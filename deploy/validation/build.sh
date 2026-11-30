@@ -10,17 +10,19 @@ GUARD_SCRIPT=${CLARIN_GUARD_SCRIPT:-/root/deploy/clarin/ops/cpu_guard.py}
 DAEMON_LIMITS_SCRIPT=${CLARIN_DAEMON_LIMITS_SCRIPT:-/root/deploy/clarin/ops/daemon_limits.py}
 : "${CLARIN_GUARD_STATE_DIR:?Set CLARIN_GUARD_STATE_DIR to the active CPU monitor state directory}"
 IMAGE_TAG=${CLARIN_IMAGE_TAG:-4d280332}
+COMPILE_BUDGET=${CLARIN_COMPILE_BUDGET:-20}
 BUILDER=${CLARIN_BUILDER:-clarin-validation}
 BUILDKIT_CONTAINER=clarin-validation-buildkit
 BUILDKIT_VOLUME=clarin_validation_buildkit_state
 BUILDKIT_SOCKET_DIR=/root/deploy/clarin/buildkit-socket
 BUILDKIT_IMAGE=${CLARIN_BUILDKIT_IMAGE:-moby/buildkit:buildx-stable-1}
-APP_ORIGIN=https://clarin-preview-179-236-90-70.sslip.io
+APP_ORIGIN=https://clarin.naperu.cloud
 ONLY=all
 if [[ ${1:-} == --only && $# == 2 ]]; then ONLY=$2; elif [[ $# != 0 ]]; then echo 'Usage: build.sh [--only backend|frontend|codex-bridge|offline-signer]' >&2; exit 2; fi
 case "$ONLY" in all|backend|frontend|codex-bridge|offline-signer) ;; *) echo 'Unsupported image' >&2; exit 2 ;; esac
 [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || exit 2
 [[ "$BUILDER" =~ ^clarin-validation[-a-zA-Z0-9]*$ ]] || exit 2
+[[ "$COMPILE_BUDGET" =~ ^([5-9]|1[0-9]|20)$ ]] || exit 2
 mkdir -p "$WORK_DIR" "$LOG_DIR"
 [[ ! -L "$ARTIFACT_DIR" ]] || { echo 'Build artifact directory must not be a symlink' >&2; exit 1; }
 install -d -m 0700 "$ARTIFACT_DIR"
@@ -94,7 +96,7 @@ else
 fi
 if docker container inspect "$BUILDKIT_CONTAINER" >/dev/null 2>&1; then
   [[ $(docker inspect --format '{{index .Config.Labels "com.clarin.validation.builder"}}' "$BUILDKIT_CONTAINER") == true ]] || { echo 'BuildKit container name is already in use' >&2; exit 1; }
-  [[ $(docker inspect --format '{{.HostConfig.CgroupParent}}' "$BUILDKIT_CONTAINER") == clarinvalidation.slice ]] || { echo 'Existing BuildKit has an unexpected cgroup parent' >&2; exit 1; }
+  [[ $(docker inspect --format '{{.HostConfig.CgroupParent}}' "$BUILDKIT_CONTAINER") == clarinbuild.slice ]] || { echo 'Existing BuildKit has an unexpected cgroup parent' >&2; exit 1; }
   [[ $(docker inspect --format '{{.HostConfig.CgroupnsMode}}' "$BUILDKIT_CONTAINER") == private ]] || { echo 'Existing BuildKit lacks a private cgroup namespace' >&2; exit 1; }
   builder_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$BUILDKIT_CONTAINER")
   grep -Fxq 'GODEBUG=disablethp=1' <<< "$builder_environment" && grep -Fxq 'GOMEMLIMIT=1GiB' <<< "$builder_environment" || { echo 'Recreate only the task-owned BuildKit container to apply its Go memory settings; preserve its cache volume' >&2; exit 1; }
@@ -102,7 +104,7 @@ if docker container inspect "$BUILDKIT_CONTAINER" >/dev/null 2>&1; then
 else
   docker run --detach --pull=never --name "$BUILDKIT_CONTAINER" \
     --label com.clarin.validation.builder=true \
-    --privileged --cgroupns private --cgroup-parent clarinvalidation.slice \
+    --privileged --cgroupns private --cgroup-parent clarinbuild.slice \
     --cpus .5 --memory 3g --memory-swap 3g --restart no \
     --env GOMAXPROCS=1 --env GODEBUG=disablethp=1 --env GOMEMLIMIT=1GiB \
     --mount "type=volume,source=$BUILDKIT_VOLUME,target=/var/lib/buildkit" \
@@ -113,8 +115,8 @@ fi
 builder_id=$(docker inspect --format '{{.Id}}' "$BUILDKIT_CONTAINER")
 builder_parent=$(docker inspect --format '{{.HostConfig.CgroupParent}}' "$builder_id")
 builder_pid=$(docker inspect --format '{{.State.Pid}}' "$builder_id")
-[[ "$builder_parent" == clarinvalidation.slice ]] || { echo 'BuildKit has an unexpected cgroup parent' >&2; exit 1; }
-grep -q '/clarinvalidation.slice/' "/proc/$builder_pid/cgroup" || { echo 'BuildKit is outside the bounded task cgroup' >&2; exit 1; }
+[[ "$builder_parent" == clarinbuild.slice ]] || { echo 'BuildKit has an unexpected cgroup parent' >&2; exit 1; }
+grep -q '/clarinbuild.slice/' "/proc/$builder_pid/cgroup" || { echo 'BuildKit is outside the bounded task cgroup' >&2; exit 1; }
 [[ $(readlink "/proc/$builder_pid/ns/cgroup") != $(readlink /proc/1/ns/cgroup) ]] || { echo 'BuildKit shares the host cgroup namespace' >&2; exit 1; }
 for _attempt in {1..60}; do
   guard
@@ -172,7 +174,7 @@ build_image() {
   local service=$1 context=$2 dockerfile=$3
   shift 3
   guard
-  await_budget 20 "$LAST_IMPORT_COMPLETED"
+  await_budget "$COMPILE_BUDGET" "$LAST_IMPORT_COMPLETED"
   ensure_builder
   stage_context "$context"
   local image="clarin-validation/$service:$IMAGE_TAG"
@@ -183,7 +185,7 @@ build_image() {
   # Docker daemon out of compilation and its BuildKit-resident memory peak.
   docker buildx build --builder "$BUILDER" --progress=plain --provenance=false --sbom=false \
     --output "type=docker,dest=$artifact" --tag "$image" \
-    --build-arg "BUILD_VERSION=$BUILD_VERSION" \
+    --build-arg "BUILD_VERSION=$BUILD_VERSION" --label "io.clarin.build-version=$BUILD_VERSION" \
     --file "$SOURCE_DIR/$dockerfile" "$@" "$WORK_DIR/$context" \
     2>&1 | tee "$LOG_DIR/build-$service.log"
   guard

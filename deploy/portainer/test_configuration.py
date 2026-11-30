@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def master_values():
             "ADMIN_PASSWORD": "unit-admin-credential", "ADMIN_EMAIL": "admin@example.invalid",
             "UTILITIES_VAULT_ACTIVE_KEY_ID": "unit-v1",
             "UTILITIES_VAULT_MASTER_KEYS": '{"unit-v1":"dGVzdC12YWx1ZQ=="}',
-            "PUBLIC_URL": config.APP_URL}
+            "PUBLIC_URL": config.MASTER_INSTANCE_URL}
 
 
 class TemplateTests(unittest.TestCase):
@@ -83,6 +84,27 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("/etc/clarin/validation:/etc/clarin/validation:ro", portainer["volumes"])
         self.assertEqual(infra["volumes"]["portainer_data"]["name"], "clarin_portainer_data")
         self.assertEqual(set(infra["services"]["traefik"]["ports"]), {"80:80", "443:443", "443:443/udp"})
+
+    def test_routes_use_canonical_host_and_preview_redirect_keeps_path_and_query(self):
+        app = json.loads((HERE / "compose.json").read_text())["services"]
+        host = "clarin.naperu.cloud"
+        preview = "clarin-preview-179-236-90-70.sslip.io"
+        backend_rules = [label for label in app["backend"]["labels"] if ".rule=" in label]
+        self.assertTrue(backend_rules and all("Host(`" + host + "`)" in label for label in backend_rules))
+        labels = dict(label.split("=", 1) for label in app["frontend"]["labels"])
+        routers = "traefik.http.routers.clarin-validation-"
+        self.assertEqual(labels[routers + "frontend-app.rule"], "Host(`" + host + "`)")
+        for alias in ("preview", "preview-http"):
+            self.assertEqual(labels[routers + alias + ".rule"], "Host(`" + preview + "`)")
+            self.assertEqual(labels[routers + alias + ".middlewares"], "clarin-validation-canonical")
+        redirect = "traefik.http.middlewares.clarin-validation-canonical.redirectregex."
+        pattern = labels[redirect + "regex"]
+        replacement = labels[redirect + "replacement"]
+        self.assertEqual(replacement, "https://" + host + "$${1}")
+        for scheme in ("http", "https"):
+            match = re.fullmatch(pattern, scheme + "://" + preview + "/dashboard/chats?filter=unread")
+            self.assertIsNotNone(match)
+            self.assertEqual(match.group(1), "/dashboard/chats?filter=unread")
 
 
 @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "Run integration checks as root on the new VPS")
@@ -138,6 +160,9 @@ class PrivateConfigurationTests(unittest.TestCase):
         self.assertTrue(backend["JWT_SECRET"] == self.values["JWT_SECRET"], "JWT mismatch")
         self.assertTrue(backend["ENV"] == worker["ENV"] == "production", "Production hardening changed")
         self.assertTrue(all(backend[key] == worker[key] for key in ("ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_EMAIL", "PUBLIC_URL")), "Worker bootstrap identity differs from backend")
+        self.assertEqual(backend["PUBLIC_URL"], "https://clarin.naperu.cloud")
+        self.assertEqual(backend["CORS_ORIGINS"], backend["PUBLIC_URL"])
+        self.assertEqual(values["frontend"]["NEXT_PUBLIC_API_URL"], backend["PUBLIC_URL"])
         self.assertTrue(all(backend[key] == self.values[key] for key in ("ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_EMAIL")), "Bootstrap identity differs from master")
         self.assertEqual(backend["LOGIN_TURNSTILE_REQUIRED"], "false")
         self.assertTrue(not backend["TURNSTILE_SITE_KEY"] and not backend["TURNSTILE_SECRET_KEY"], "Validation activated an external login provider")

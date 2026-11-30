@@ -1,0 +1,5 @@
+[Unit]
+Description=Clarin temporary build and verification jobs
+
+[Slice]
+CPUAccounting=yes

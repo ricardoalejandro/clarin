@@ -23,7 +23,9 @@ sincronización completa; `--ops-only` rechaza una copia de aplicación divergen
   puente Codex y el firmante offline no se instalan en esta etapa; sus fuentes
   permanecen en el repositorio para una activación posterior explícita.
 - Panel: <https://dokploy.naperu.cloud>, con administrador y contraseña propios.
-- Aplicación: <https://clarin-preview-179-236-90-70.sslip.io>.
+- Aplicación: <https://clarin.naperu.cloud>. Los enlaces anteriores de
+  `clarin-preview-179-236-90-70.sslip.io` redirigen a este dominio conservando
+  la ruta y los parámetros. El inicio de sesión se realiza en el dominio canónico.
 - Archivos: <https://clarin-media-preview-179-236-90-70.sslip.io>.
 
 La distribución pública histórica de MinIO ya no permite descargar la imagen.
@@ -70,7 +72,8 @@ el acceso inicial de manera privada. Una contraseña cambiada posteriormente
 desde Portainer debe actualizarse por el procedimiento operativo adecuado; el
 generador nunca rota las credenciales del panel ni de Clarín implícitamente.
 
-El maestro debe existir y corresponder a la instancia vacía de validación. El
+El maestro identifica la instancia vacía mediante su URL original de vista
+previa. La plantilla fija el dominio canónico del frontend, backend y worker. El
 generador falla si falta, si contiene una estructura inválida o si los destinos
 privados atraviesan enlaces simbólicos. Sus salidas contienen solo estado y rutas;
 las credenciales y archivos de sesión permanecen fuera de Git y de los logs.
@@ -105,8 +108,16 @@ identidad de administrador inicial para evitar que el bootstrap diverja.
    importación quedan separadas para reducir su superposición de memoria y CPU.
 6. Crear el stack `clarin` desde su API de Compose standalone, usando
    `compose.json` y las imágenes ya construidas; esperar salud real del runtime.
+   `portainer_api.py deploy` comprueba antes que las imágenes de backend y
+   frontend correspondan a la versión completa del manifiesto sincronizado.
+   Si se interrumpe una compilación, retomar el componente pendiente con
+   `build --only` para la misma versión. La sincronización conserva el
+   identificador al repetir un envío con los mismos archivos de aplicación.
 7. Ejecutar las pruebas de acceso, dashboard en navegador, WebSocket, salud,
    versión y escritura/lectura/borrado de un archivo sintético en MinIO.
+   La prueba de versión compara el identificador de `/sw.js`, el cuerpo y
+   la cabecera de `/api/version` con el manifiesto. Esto detecta imágenes
+   compiladas en momentos distintos incluso si tienen el mismo commit.
 8. Cuando Portainer y Clarín estén validados, retirar Ghost, su MySQL, Dokploy y
    su PostgreSQL administrativo, junto con los volúmenes que sean exclusivos de
    esas aplicaciones. Preservar los volúmenes de Clarín, Portainer y certificados.
@@ -154,6 +165,9 @@ correctamente antes de comenzar una carga intensiva:
 
 ```bash
 export CLARIN_GUARD_STATE_DIR="/root/deploy/clarin/logs/cpu-portainer-$(date -u +%Y%m%dT%H%M%SZ)"
+install -m 0644 /root/deploy/clarin/source/deploy/validation/clarinbuild.slice /run/systemd/system/clarinbuild.slice
+systemctl daemon-reload
+systemctl start clarinbuild.slice
 python3 /root/deploy/clarin/ops/cpu_guard.py --state-dir "$CLARIN_GUARD_STATE_DIR" start --budget 10
 python3 /root/deploy/clarin/ops/daemon_limits.py apply-parent --budget 10
 python3 /root/deploy/clarin/ops/cpu_guard.py --state-dir "$CLARIN_GUARD_STATE_DIR" verify
@@ -219,7 +233,8 @@ fi
 python3 /root/deploy/clarin/ops/daemon_limits.py restore-parent --state-file /root/deploy/clarin/ops/daemon-parent-limits.json
 python3 /root/deploy/clarin/ops/daemon_limits.py status-parent
 python3 /root/deploy/clarin/ops/cpu_guard.py --state-dir "$CLARIN_GUARD_STATE_DIR" stop
-systemctl show clarin-provision.slice docker.service containerd.service clarinvalidation.slice -p Id -p CPUQuotaPerSecUSec
+systemctl show clarin-provision.slice docker.service containerd.service clarinbuild.slice -p Id -p CPUQuotaPerSecUSec
+systemctl stop clarinbuild.slice
 ```
 
 `CLARIN_GUARD_STATE_DIR` debe señalar el directorio del monitor activo de esta
@@ -227,9 +242,10 @@ ejecución. Los comandos de restauración deben usar los mismos snapshots que la
 aplicación de cuotas: el predeterminado del padre es
 `/root/deploy/clarin/ops/daemon-parent-limits.json`; si se utilizó `--state-file`,
 repetir ese argumento con su archivo correspondiente al restaurar. El cierre
-normal usa `stop` sin `--terminate-work` y conserva la unidad
-`clarinvalidation.slice`: los contenedores de Clarín también pertenecen a ese
-slice. La verificación final debe confirmar monitores inactivos, cuotas
+normal usa `stop` sin `--terminate-work`. El constructor y las pruebas se
+ejecutan en `clarinbuild.slice`. Los contenedores de la aplicación se ejecutan
+en `clarinvalidation.slice` y siguen atendiendo si el monitor detiene una compilación.
+La verificación final debe confirmar monitores inactivos, cuotas
 restauradas, panel accesible y Clarín funcionando.
 
 Se registran disco antes/después, imágenes activas y media/pico de CPU, intervalo

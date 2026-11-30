@@ -5,10 +5,13 @@
  * Credentials, cookies, browser traces and screenshots are never printed/saved.
  */
 import fs from 'node:fs/promises'
+import { lookup } from 'node:dns/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const ORIGIN = 'https://clarin-preview-179-236-90-70.sslip.io'
+const ORIGIN = 'https://clarin.naperu.cloud'
+const MASTER_INSTANCE_URL = 'https://clarin-preview-179-236-90-70.sslip.io'
+const EXPECTED_IP = '179.236.90.70'
 const options = {
   envFile: '/root/deploy/clarin/config/validation.env',
   report: '/root/deploy/clarin/logs/browser-verification.json',
@@ -34,7 +37,7 @@ async function credentials(file) {
     values[line.slice(0, separator)] = line.slice(separator + 1)
   }
   requireCheck(Boolean(values.ADMIN_USER && values.ADMIN_PASSWORD), 'credential_missing')
-  requireCheck(values.PUBLIC_URL === ORIGIN, 'wrong_validation_origin')
+  requireCheck(values.PUBLIC_URL === MASTER_INSTANCE_URL, 'wrong_master_instance')
   return values
 }
 
@@ -58,6 +61,10 @@ try {
     requireCheck(Boolean(value) && ['--env-file', '--report'].includes(flag), 'invalid_arguments')
     options[flag === '--env-file' ? 'envFile' : 'report'] = value
   }
+  stage = 'canonical_dns'
+  const hostname = new URL(ORIGIN).hostname
+  const addresses = await lookup(hostname, { all: true })
+  requireCheck(addresses.length > 0 && addresses.every(({ address }) => address === EXPECTED_IP), 'wrong_validation_server')
   const secret = await credentials(options.envFile)
   stage = 'browser_tooling'
   const playwright = process.env.CLARIN_PLAYWRIGHT_MODULE
@@ -68,12 +75,12 @@ try {
     headless: true,
     timeout: 120_000,
     ...(process.env.CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {}),
-    args: ['--disable-dev-shm-usage', '--renderer-process-limit=2'],
+    args: ['--disable-dev-shm-usage', '--renderer-process-limit=2',
+      `--host-resolver-rules=MAP ${hostname} ${EXPECTED_IP}`],
   })
   context = await browser.newContext({
     ignoreHTTPSErrors: false,
     viewport: { width: 1366, height: 900 },
-    serviceWorkers: 'block',
   })
   const page = await context.newPage()
   page.setDefaultTimeout(120_000)
@@ -118,6 +125,43 @@ try {
   stage = 'dashboard_render'
   await page.getByRole('heading', { name: 'Resumen de la cuenta', exact: true }).waitFor({ state: 'visible' })
   requireCheck(!(await page.getByRole('heading', { name: 'No pudimos cargar el Dashboard', exact: true }).isVisible()), 'dashboard_error_screen')
+  stage = 'chats_reload'
+  await page.goto(ORIGIN + '/dashboard/chats', { waitUntil: 'domcontentloaded' })
+  // Verify the application's own WebSocket handshake after refreshing Chats.
+  // Track only the request ID and status. Handshake headers contain cookies.
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Network.enable')
+  const sockets = new Set()
+  const opened = new Promise(resolve => {
+    cdp.on('Network.webSocketCreated', ({ requestId, url }) => {
+      if (url === `wss://${hostname}/ws`) sockets.add(requestId)
+    })
+    cdp.on('Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => {
+      if (sockets.has(requestId)) resolve(response.status)
+    })
+  })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  stage = 'chats_version'
+  const apiVersion = await context.request.get(ORIGIN + '/api/version', { maxRedirects: 0 })
+  const version = (await apiVersion.json()).version
+  requireCheck(apiVersion.ok() && typeof version === 'string' && version !== 'dev' && version.length > 0 &&
+    version === apiVersion.headers()['x-clarin-version'], 'api_release_mismatch')
+  const releaseButton = page.getByTitle('Ver changelog', { exact: true })
+  await releaseButton.waitFor({ state: 'visible' })
+  requireCheck((await releaseButton.innerText()).trim() === `v${version}`, 'dashboard_release_mismatch')
+  await page.getByPlaceholder('Buscar chats...', { exact: true }).waitFor({ state: 'visible' })
+  stage = 'chats_websocket'
+  let websocketTimeout
+  try {
+    const status = await Promise.race([opened, new Promise(resolve => {
+      websocketTimeout = setTimeout(() => resolve(0), 45_000)
+    })])
+    requireCheck(status === 101, 'canonical_websocket_failed')
+  } finally {
+    clearTimeout(websocketTimeout)
+    await cdp.detach()
+  }
+  requireCheck(!(await page.getByText('Nueva versión disponible', { exact: true }).isVisible()), 'update_banner_after_reload')
   requireCheck(javascriptErrors === 0 && assetErrors === 0, 'browser_runtime_errors')
   result = {
     ok: true,
@@ -127,6 +171,10 @@ try {
       dashboard_route: true,
       dashboard_heading_rendered: true,
       dashboard_api_status: summary.status(),
+      chats_after_reload: true,
+      client_api_versions_equal: true,
+      canonical_websocket_status: 101,
+      update_banner_absent: true,
       javascript_errors: javascriptErrors,
       frontend_asset_errors: assetErrors,
     },

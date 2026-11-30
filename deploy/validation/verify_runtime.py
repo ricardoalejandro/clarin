@@ -13,6 +13,7 @@ import base64
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import http.cookiejar
 from http.cookies import SimpleCookie
 import json
@@ -29,11 +30,13 @@ import urllib.parse
 import urllib.request
 import uuid
 
-APP_HOST = "clarin-preview-179-236-90-70.sslip.io"
+APP_HOST = "clarin.naperu.cloud"
+MASTER_INSTANCE_URL = "https://clarin-preview-179-236-90-70.sslip.io"
 MEDIA_HOST = "clarin-media-preview-179-236-90-70.sslip.io"
+VALIDATION_IP = "179.236.90.70"
+LEGACY_IP = "72.61.37.46"
 APP_URL = "https://" + APP_HOST
 MEDIA_URL = "https://" + MEDIA_HOST
-PRODUCTION_HEALTH = "https://clarin.naperu.cloud/health"
 CONTAINERS = tuple("clarin-validation-" + name for name in (
     "postgres", "redis", "minio", "backend", "task-preview-worker", "frontend"))
 MAX_BODY = 4 * 1024 * 1024
@@ -116,7 +119,8 @@ def read_env(path: Path) -> dict:
     for key in ("ADMIN_USER", "ADMIN_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"):
         if not result.get(key):
             raise ValueError("Required validation credential is missing")
-    if result.get("PUBLIC_URL", APP_URL).rstrip("/") != APP_URL or result.get("MINIO_PUBLIC_URL", MEDIA_URL).rstrip("/") != MEDIA_URL:
+    if (result.get("PUBLIC_URL", "").rstrip("/") != MASTER_INSTANCE_URL or
+            result.get("MINIO_PUBLIC_URL", "").rstrip("/") != MEDIA_URL):
         raise ValueError("Credential file does not belong to the validation instance")
     return result
 
@@ -236,10 +240,20 @@ def verify_storage(client: Client, env: dict, account: str, ledger: Path) -> dic
     return {"round_trip": True, "removed": removed, "bytes": len(payload)}
 
 
+def legacy_health() -> int:
+    # The canonical name now serves the new VPS. Keep the legacy baseline
+    # bound to the previous machine, preserving TLS verification and SNI.
+    with socket.create_connection((LEGACY_IP, 443), timeout=30) as raw:
+        with ssl.create_default_context().wrap_socket(raw, server_hostname=APP_HOST) as tls:
+            tls.sendall(f"GET /health HTTP/1.1\r\nHost: {APP_HOST}\r\nConnection: close\r\n\r\n".encode())
+            with http.client.HTTPResponse(tls) as response:
+                response.begin()
+                return response.status
+
+
 def baseline() -> dict:
-    client = Client()
     try:
-        production_public = {"status": client.request(PRODUCTION_HEALTH)[0]}
+        production_public = {"status": legacy_health()}
     except Exception as error:
         # Retain the pre-existing public endpoint failure without weakening TLS
         # verification or exposing exception text/URLs/HTTP bodies.
@@ -286,7 +300,20 @@ def summarize_logs(raw: str) -> dict:
             "sql_error_markers": len(re.findall(r"(?i:\bSQLSTATE\b)|\bERROR:", raw))}
 
 
-def verify(env_file: Path, expected_commit: str, before: Path | None, report_file: Path) -> int:
+def deployed_version_matches(client: Client, expected: str) -> bool:
+    headers = {"Cache-Control": "no-cache"}
+    api_status, api_headers, body = client.request(APP_URL + "/api/version", headers=headers)
+    sw_status, _, script = client.request(APP_URL + "/sw.js", headers=headers)
+    build = re.search(rb'^const BUILD_ID = "([a-zA-Z0-9._-]+)";$', script, re.MULTILINE)
+    return bool(expected and expected != "dev" and api_status == sw_status == 200 and build and
+                json.loads(body).get("version") == api_headers.get("X-Clarin-Version") ==
+                build.group(1).decode("ascii") == expected)
+
+
+def verify(env_file: Path, expected_commit: str | None, before: Path | None, report_file: Path) -> int:
+    for host in (APP_HOST, MEDIA_HOST):
+        addresses = {addr[4][0] for addr in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        require(addresses == {VALIDATION_IP}, "Validation DNS points outside the new VPS")
     env, client, authenticated, report = read_env(env_file), Client(), Client(cookies=True), Report()
     session = {}
 
@@ -336,11 +363,10 @@ def verify(env_file: Path, expected_commit: str, before: Path | None, report_fil
     report.check("health", health)
 
     def version():
-        status, _, body = client.request(APP_URL + "/api/version")
-        value = json.loads(body)
-        require(status == 200 and expected_commit in value.get("version", ""), "Unexpected build version")
-        # Return only a bounded version identifier, never the changelog.
-        return {"expected_commit_present": True}
+        expected = json.loads(Path("/root/deploy/clarin/source/deployment-manifest.json").read_text())["build_version"]
+        require(not expected_commit or expected_commit in expected, "Unexpected release commit")
+        require(deployed_version_matches(client, expected), "Frontend and API must both serve the expected release")
+        return {"frontend_api_manifest_match": True}
     report.check("version", version)
 
     def login():
@@ -448,6 +474,30 @@ def selftest() -> int:
     from unittest import mock
 
     class ProtocolTests(unittest.TestCase):
+        def test_master_identity_is_independent_of_current_public_origin(self):
+            import tempfile
+            fixture = ("ADMIN_USER=test\nADMIN_PASSWORD=test\nMINIO_ROOT_USER=test\n"
+                       f"MINIO_ROOT_PASSWORD=test\nMINIO_PUBLIC_URL={MEDIA_URL}\n")
+            with tempfile.TemporaryDirectory() as directory:
+                file = Path(directory) / "synthetic.env"
+                file.touch(mode=0o600)
+                file.write_text(fixture + f"PUBLIC_URL={MASTER_INSTANCE_URL}\n")
+                self.assertEqual(read_env(file)["PUBLIC_URL"], MASTER_INSTANCE_URL)
+                file.write_text(fixture + f"PUBLIC_URL={APP_URL}\n")
+                with self.assertRaises(ValueError):
+                    read_env(file)
+
+        def test_same_commit_from_different_builds_is_not_a_matching_release(self):
+            release = "2026.11.30-005530-4d280332e691"
+            older = "2026.11.29-231953-4d280332e691"
+            for frontend, header, matches in ((release, release, True), (older, release, False),
+                                              (release, older, False)):
+                client = mock.Mock()
+                client.request.side_effect = [
+                    (200, {"X-Clarin-Version": header}, json.dumps({"version": release}).encode()),
+                    (200, {}, ('const BUILD_ID = "' + frontend + '";\n').encode())]
+                self.assertEqual(deployed_version_matches(client, release), matches)
+
         def test_websocket_accept_rfc_example(self):
             self.assertEqual(ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
 
@@ -472,7 +522,7 @@ def selftest() -> int:
         def test_preexisting_production_tls_failure_is_recorded_without_details(self):
             failure = urllib.error.URLError(ssl.SSLCertVerificationError("private-error-detail"))
             module = sys.modules[__name__]
-            with mock.patch.object(Client, "request", side_effect=failure):
+            with mock.patch.object(module, "legacy_health", side_effect=failure):
                 value = baseline()
             self.assertEqual(value["production_public_health"],
                              {"status": None, "error_type": "SSLCertVerificationError"})
@@ -514,7 +564,7 @@ def main() -> int:
     capture.add_argument("--output", type=Path, required=True)
     check = sub.add_parser("verify")
     check.add_argument("--env-file", type=Path, default=Path("/root/deploy/clarin/config/validation.env"))
-    check.add_argument("--expected-commit", default="4d280332")
+    check.add_argument("--expected-commit", help="Also require this commit fragment in the release identifier")
     check.add_argument("--baseline", type=Path)
     check.add_argument("--report", type=Path, default=Path("/root/deploy/clarin/logs/runtime-verification.json"))
     sub.add_parser("selftest")

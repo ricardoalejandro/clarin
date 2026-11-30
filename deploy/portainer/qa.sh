@@ -16,7 +16,7 @@ fi
 # disposable container and the dedicated temporary tooling directory.
 docker run --rm --pull=never --name clarin-browser-qa \
   --label com.clarin.validation.qa=true \
-  --cgroup-parent clarinvalidation.slice --cpus .6 \
+  --cgroup-parent clarinbuild.slice --cpus .2 \
   --memory 1536m --memory-swap 1536m --shm-size 256m \
   --user 0:0 --network clarin-proxy --entrypoint sh \
   --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \

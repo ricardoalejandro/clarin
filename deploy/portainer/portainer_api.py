@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from generate_config import resolve_template
+
 SOURCE = Path('/root/deploy/clarin/source')
 BASE = Path('/root/deploy/clarin')
 PASSWORD = Path('/etc/clarin/portainer/admin-password')
@@ -68,6 +70,44 @@ def save_state(value):
         json.dump(value, stream)
 
 
+class ReleaseMismatch(ValueError):
+    """Message contains only the service name and public recovery instructions."""
+
+
+def docker_output(*args):
+    return subprocess.check_output(['docker', *args], text=True, stderr=subprocess.PIPE, timeout=20).strip()
+
+
+def image_version(service, image):
+    metadata = json.loads(docker_output('image', 'inspect', '--format',
+        '{"id":{{json .Id}},"labels":{{json (index .Config "Labels")}}}', image))
+    label = (metadata['labels'] or {}).get('io.clarin.build-version')
+    if label:
+        return label
+    # Images from the initial deployment have no release label. Read a
+    # running instance only if Docker identifies it as the selected image.
+    container = 'clarin-validation-' + service
+    running_image = docker_output('inspect', '--format', '{{.Image}}', container)
+    if docker_output('image', 'inspect', '--format', '{{.Id}}', running_image) != metadata['id']:
+        raise ReleaseMismatch(service + ' has no verified build version; rebuild the selected image')
+    if service == 'backend':
+        version = docker_output('exec', container, 'wget', '-qO-', 'http://127.0.0.1:8080/api/version')
+        return json.loads(version)['version']
+    manifest = docker_output('exec', container, 'cat', '/app/public/offline-v5/manifest.json')
+    return json.loads(manifest)['build_id']
+
+
+def verify_image_versions(content, expected):
+    services = json.loads(content)['services']
+    if not expected or expected == 'dev':
+        raise ReleaseMismatch('Missing application release in the source manifest')
+    for service in ('backend', 'frontend'):
+        # The stack is deployed below with Env=[], so Compose uses its defaults.
+        image = resolve_template(services[service]['image'], {})
+        if image_version(service, image) != expected:
+            raise ReleaseMismatch(service + ' image differs from the source release; rebuild before deploying')
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -83,6 +123,7 @@ def main():
         raise ValueError('Duplicate Clarín stacks')
     if args.action == 'deploy':
         content = (SOURCE / 'deploy/portainer/compose.json').read_text()
+        verify_image_versions(content, json.loads((SOURCE / 'deployment-manifest.json').read_text())['build_version'])
         if matching:
             stack = api.request('/api/stacks/' + str(matching[0]['Id']) +
                  '?endpointId=' + str(endpoint), 'PUT',
@@ -141,6 +182,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except ReleaseMismatch as error:
+        print(json.dumps({'ok': False, 'error': str(error)}), flush=True)
+        raise SystemExit(1)
     except Exception as error:
         print(json.dumps({'ok': False, 'error_type': type(error).__name__}), flush=True)
         raise SystemExit(1)

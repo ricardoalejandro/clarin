@@ -19,7 +19,7 @@ import sys
 import time
 import uuid
 
-SLICE = "clarinvalidation.slice"
+SLICE = "clarinbuild.slice"
 MONITOR = "clarinvalidation-monitor.service"
 WATCHDOG = "clarinvalidation-watchdog.service"
 DEFAULT_STATE = Path("/run/clarin-validation")

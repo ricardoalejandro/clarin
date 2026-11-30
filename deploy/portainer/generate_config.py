@@ -15,7 +15,9 @@ import secrets
 import tempfile
 
 
-APP_URL = "https://clarin-preview-179-236-90-70.sslip.io"
+# The master was provisioned for the original preview. Its identity is
+# independent of the public hostname rendered into service environments.
+MASTER_INSTANCE_URL = "https://clarin-preview-179-236-90-70.sslip.io"
 PANEL_URL = "https://dokploy.naperu.cloud"
 MASTER_DIRECTORY = Path("/root/deploy/clarin/config")
 SERVICE_DIRECTORY = Path("/etc/clarin/validation")
@@ -57,7 +59,7 @@ def read_master(path: Path) -> dict:
                 "ADMIN_USER", "ADMIN_PASSWORD", "UTILITIES_VAULT_ACTIVE_KEY_ID", "UTILITIES_VAULT_MASTER_KEYS")
     if any(not values.get(key) for key in required):
         raise ValueError("Existing master lacks required credentials; refusing to rotate them")
-    if values.get("PUBLIC_URL", APP_URL).rstrip("/") != APP_URL:
+    if values.get("PUBLIC_URL", MASTER_INSTANCE_URL).rstrip("/") != MASTER_INSTANCE_URL:
         raise ValueError("Master belongs to a different application instance")
     return values
 

@@ -119,7 +119,7 @@ def archive_source(target: pathlib.Path, ops_only: bool = False) -> tuple[str, i
             archive.addfile(entry, io.BytesIO(content))
             transferred += 1
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y.%m.%d-%H%M%S")
-        manifest = {"commit": commit, "source_sha256": source_hash.hexdigest(), "build_version": f"{stamp}-{commit[:12]}", "files": files,
+        manifest = {"commit": commit, "source_sha256": source_hash.hexdigest(), "build_version": f"{stamp}-{commit[:12]}-{source_hash.hexdigest()[:12]}", "files": files,
                     "file_sha256": file_hashes, "sync_mode": "ops" if ops_only else "full"}
         data = json.dumps(manifest, indent=2).encode() + b"\n"
         entry = tarfile.TarInfo("deployment-manifest.json")
@@ -134,6 +134,9 @@ if hashlib.sha256(archive.read_bytes()).hexdigest()!=sys.argv[3]: raise SystemEx
 ops_prefixes=('deploy/validation/','deploy/portainer/')
 ops_files={'package.json','package-lock.json','docker-compose.yml'}
 def operational(name): return name.startswith(ops_prefixes) or name in ops_files
+def release_inputs(manifest):
+ return {name:digest for name,digest in manifest.get('file_sha256',{}).items()
+         if name.startswith(('backend/','frontend/','deploy/validation/Dockerfile.')) or name=='CHANGELOG.md'}
 with tarfile.open(archive) as tf:
  members=tf.getmembers()
  names=set()
@@ -155,6 +158,9 @@ with tarfile.open(archive) as tf:
    p=root/name
    if p.is_symlink() or not p.is_file() or not p.resolve().is_relative_to(root) or hashlib.sha256(p.read_bytes()).hexdigest()!=hashes[name]: raise SystemExit('Application source differs; use a full synchronization')
   if any(not operational(name) for name in set(old.get('files',[]))-set(incoming['files'])): raise SystemExit('Application source was removed; use a full synchronization')
+ # Preserve the release of the two application images across full retries and
+ # operations-only syncs, including from manifests created before this check.
+ if old.get('build_version') and release_inputs(old)==release_inputs(incoming):
   incoming['build_version']=old['build_version']
  for name in names-{'deployment-manifest.json'}:
   if name not in hashes or hashlib.sha256(tf.extractfile(name).read()).hexdigest()!=hashes[name]: raise SystemExit('Source file checksum mismatch')
@@ -244,6 +250,27 @@ def selftest() -> int:
             self.assertEqual((self.remote / "backend/main.go").read_bytes(), b"package main\n")
             self.assertEqual((self.remote / "deployment-manifest.json").read_bytes(), old_manifest)
             self.assertEqual((self.remote / "deploy/validation/task.py").read_text(), "# original helper\n")
+
+        def test_full_resync_after_ops_edit_preserves_legacy_release(self):
+            self.assertEqual(self.synchronize().returncode, 0)
+            manifest = self.remote / "deployment-manifest.json"
+            old = json.loads(manifest.read_text())
+            old["build_version"] = "2026.11.29-231953-4d280332e691"
+            manifest.write_text(json.dumps(old))
+            (self.local / "deploy/validation/task.py").write_text("# edited operation\n")
+            self.assertEqual(self.synchronize().returncode, 0)
+            self.assertEqual(json.loads(manifest.read_text())["build_version"], old["build_version"])
+            (self.local / "frontend/main.js").write_text("export default false\n")
+            self.assertEqual(self.synchronize().returncode, 0)
+            self.assertNotEqual(json.loads(manifest.read_text())["build_version"], old["build_version"])
+
+        def test_ops_only_dockerfile_change_advances_release(self):
+            self.assertEqual(self.synchronize().returncode, 0)
+            manifest = self.remote / "deployment-manifest.json"
+            old = json.loads(manifest.read_text())["build_version"]
+            (self.local / "deploy/validation/Dockerfile.frontend").write_text("FROM scratch\n")
+            self.assertEqual(self.synchronize(True).returncode, 0)
+            self.assertNotEqual(json.loads(manifest.read_text())["build_version"], old)
 
         def test_ops_only_removes_only_manifest_owned_old_operations(self):
             self.assertEqual(self.synchronize().returncode, 0)

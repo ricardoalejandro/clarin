@@ -240,6 +240,30 @@ class CleanupTests(unittest.TestCase):
 
 
 class PortainerAPITests(unittest.TestCase):
+    def test_stack_rejects_mixed_builds_with_identical_git_revision(self):
+        content = (HERE / 'compose.json').read_text()
+        release = '2026.11.30-005530-4d280332e691'
+        older = '2026.11.29-231953-4d280332e691'
+        with patch.object(api_module, 'image_version', side_effect=[release, older]), self.assertRaises(api_module.ReleaseMismatch):
+            api_module.verify_image_versions(content, release)
+        with patch.object(api_module, 'image_version', return_value=release) as version:
+            api_module.verify_image_versions(content, release)
+        self.assertEqual([call.args for call in version.call_args_list],
+                         [('backend', 'clarin-validation/backend:4d280332'),
+                          ('frontend', 'clarin-validation/frontend:4d280332')])
+
+    def test_legacy_image_release_requires_exact_running_image(self):
+        metadata = json.dumps({'id': 'selected', 'labels': None})
+        for actual_id in ('unrelated', 'selected'):
+            replies = [metadata, 'running-reference', actual_id, '{"version":"legacy-release"}']
+            with patch.object(api_module, 'docker_output', side_effect=replies) as docker:
+                if actual_id == 'unrelated':
+                    with self.assertRaises(api_module.ReleaseMismatch):
+                        api_module.image_version('backend', 'selected:tag')
+                    self.assertEqual(docker.call_count, 3)
+                else:
+                    self.assertEqual(api_module.image_version('backend', 'selected:tag'), 'legacy-release')
+
     def bare_client(self):
         client = api_module.API.__new__(api_module.API)
         client.url = 'http://127.0.0.1:9000'
