@@ -1,0 +1,5 @@
+[worker.oci]
+  max-parallelism = 1
+
+[worker.containerd]
+  enabled = false

@@ -89,6 +89,9 @@ type Config struct {
 	// Login abuse protection
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
+	// Nil preserves automatic production/configured enforcement. An explicit
+	// false is reserved for isolated validation environments without real data.
+	LoginTurnstileRequired *bool
 	// Offline Windows terminals. Production enablement requires the isolated
 	// signer and its token supplied through a read-only shared volume.
 	OfflineEnabled           bool // legacy master switch; every v2 flag is additionally fail-closed
@@ -189,6 +192,7 @@ func Load() *Config {
 		WorkWhiteboardViewsEnabled:        getEnvBool("WORK_WHITEBOARD_VIEWS_ENABLED", false),
 		TurnstileSiteKey:                  getEnv("TURNSTILE_SITE_KEY", getEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "")),
 		TurnstileSecretKey:                getEnv("TURNSTILE_SECRET_KEY", ""),
+		LoginTurnstileRequired:            getEnvOptionalBool("LOGIN_TURNSTILE_REQUIRED"),
 		OfflineEnabled:                    getEnvBool("OFFLINE_TERMINALS_ENABLED", false),
 		OfflineControlEnabled:             getEnvBool("OFFLINE_CONTROL_ENABLED", false),
 		OfflineEnrollmentEnabled:          getEnvBool("OFFLINE_ENROLLMENT_ENABLED", false),
@@ -251,6 +255,21 @@ func getEnvBool(key string, defaultValue bool) bool {
 		return defaultValue
 	}
 	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+func getEnvOptionalBool(key string) *bool {
+	value, exists := os.LookupEnv(key)
+	if !exists || value == "" {
+		return nil
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+	if err != nil {
+		// An invalid override must never disable the login challenge. Do not log
+		// the supplied value: environment variables can contain private data.
+		log.Printf("[CONFIG] invalid optional boolean; enforcing login Turnstile")
+		parsed = true
+	}
+	return &parsed
 }
 
 func getEnvInt(key string, defaultValue int) int {

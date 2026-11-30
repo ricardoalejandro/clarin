@@ -1,0 +1,105 @@
+# Clarín CRM: primera puesta en marcha en Dokploy
+
+> Documento del intento anterior. El despliegue vigente está definido en
+> `../portainer/README.md`; los helpers de CPU, compilación y verificación de esta
+> carpeta se reutilizan allí. No ejecutar el Compose histórico de Dokploy.
+
+Esta configuración levanta una instancia vacía en `vps_kvm2`. El proyecto de
+Dokploy es **Clarin CRM**, el entorno es **validacion** y el servicio Compose es
+**clarin-crm**. El proyecto `Clarin` que contiene Ghost se conserva intacto.
+
+La fuente de los cambios es la copia local
+`C:\proyectos\009.New_clarin\code-clarin`, inicialmente en el commit
+`4d280332e69140038653be684c10eb40c9840654`. El servidor recibe una copia en
+`/root/deploy/clarin/source`; las compilaciones y pruebas se ejecutan allí.
+Los archivos de configuración privada quedan fuera del checkout.
+
+## Servicios y acceso
+
+- Aplicación: <https://clarin-preview-179-236-90-70.sslip.io>.
+- Archivos: <https://clarin-media-preview-179-236-90-70.sslip.io>.
+- Ocho servicios: PostgreSQL, Redis, MinIO, firmante offline, puente Codex,
+  backend, worker de vistas previas y frontend. Backend y worker comparten imagen.
+- Imágenes propias `clarin-validation/*:${CLARIN_IMAGE_TAG:-4d280332}` previamente
+  construidas en el VPS. Dokploy despliega el Compose sin reconstruir imágenes.
+- PostgreSQL, Redis y MinIO fijan por defecto los digests observados en el
+  servidor antiguo. Los volúmenes nuevos se llaman `clarin_validation_*`.
+- Traefik recibe la aplicación y MinIO por HTTPS. API, WebSocket y MCP conservan
+  sus rutas y los límites de tamaño de solicitudes. La consola MinIO queda
+  disponible exclusivamente en la red interna.
+
+## Configuración privada
+
+El siguiente comando se ejecuta como root **en el VPS nuevo**:
+
+```bash
+python3 /root/deploy/clarin/source/deploy/validation/generate_env.py
+```
+
+Crea `/root/deploy/clarin/config/validation.env` y
+`/root/deploy/clarin/config/access.txt` con permisos `0600`, dentro de un directorio
+`0700`. Genera credenciales propias; si los archivos ya existen, conserva los
+secretos. El archivo de acceso es privado y contiene los datos del administrador
+inicial. Consultarlo por un canal privado; su contenido no debe entrar en Git,
+logs, informes ni salidas de herramientas.
+
+`environment.template.json` contiene únicamente plantillas públicas por servicio.
+El generador resuelve sus referencias desde el archivo maestro en memoria y
+escribe `/etc/dokploy/clarin-validation-config/{servicio}.env`, también con permisos
+`0600` y directorio `0700`. Las variables de un servicio no se incluyen en el
+archivo de otro. Estos archivos derivados pueden regenerarse sin rotar el maestro.
+
+Dokploy monta `/etc/dokploy` y lee los archivos mediante `env_file` en formato
+`raw` (requiere Docker Compose 2.30 o posterior). El Compose guardado en el panel
+no contiene valores secretos; el proceso no usa `saveEnvironment` ni necesita
+mostrar los archivos o pasar sus valores a una herramienta de API. La validación
+sintáctica se hace sin mostrar configuración expandida:
+
+```bash
+docker compose -f /root/deploy/clarin/source/deploy/validation/compose.json config --quiet
+```
+
+Las integraciones externas, Eros, estados de WhatsApp y funciones offline
+permanecen desactivados. El token nuevo de `codex-bridge` protege únicamente
+la comunicación interna; su volumen Codex comienza sin una sesión autenticada.
+No se copian dispositivos, mensajes, colas, sesiones WhatsApp ni claves de
+producción. Los endpoints de base de datos, Redis y MinIO pertenecen al stack
+nuevo. La configuración no depende del proxy WARP del VPS antiguo.
+
+## Recursos y verificación
+
+Durante el despliegue todos los contenedores usan el padre de cgroup
+`clarinvalidation.slice`, configurable con `CLARIN_CGROUP_PARENT`. El constructor
+dedicado y el monitor se gestionan mediante `cpu_guard.py` y los scripts de
+operación de esta carpeta. Al terminar se restauran los límites temporales;
+el cgroup puede conservarse como agrupación sin cuota temporal. Los límites
+de memoria y CPU de cada servicio forman parte de su configuración de ejecución.
+La unidad `clarinvalidation.slice` se instala sin cuota permanente para conservar
+esa agrupación después de reiniciar el VPS. El monitor aplica y retira su cuota
+temporal. El constructor usa un contenedor propio y un socket Unix privado;
+el driver `docker-container` de Buildx ignora el padre de cgroup con systemd.
+
+Las pruebas se ejecutan únicamente en el servidor nuevo. La comprobación final
+incluye salud de contenedores, `/health`, `/api/version`, acceso del administrador,
+dashboard, WebSocket, escritura/lectura en MinIO nuevo, ausencia de dispositivos
+WhatsApp y respuesta no autenticada de `/mcp`. Comprobar también que Ghost y la
+producción antigua continúan funcionando. El despliegue queda gestionado por
+Dokploy; el flujo histórico `make deploy` del VPS antiguo no se usa en esta etapa.
+
+## Migración posterior, pendiente de autorización
+
+El diagnóstico de lectura confirmó PostgreSQL **16.11**, codificación `UTF8`,
+collation `en_US.utf8` y extensiones `plpgsql` y `pg_trgm`. La base antigua ocupa
+aproximadamente **930 MB**; los objetos MinIO ocupan aproximadamente **14,4 GB**.
+
+La migración posterior requiere un respaldo lógico consistente de PostgreSQL
+con `pg_dump` versión 16 en formato personalizado, verificación de checksum y
+contenido del archivo, y restauración comprobada con `pg_restore` en un destino
+aislado. Las escrituras de producción deben coordinarse en el corte final para
+no perder cambios posteriores a la instantánea. Los adjuntos MinIO y las claves
+de cifrado necesarias se inventarían y trasladarían por separado; una copia de
+PostgreSQL no contiene los archivos multimedia.
+
+Este procedimiento está documentado para preparar la migración. En la primera
+etapa no se generan respaldos ni se restauran datos, y el dominio productivo
+continúa apuntando al sistema antiguo.

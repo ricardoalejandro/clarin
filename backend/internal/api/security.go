@@ -73,6 +73,9 @@ func (s *Server) turnstileConfigured() bool {
 }
 
 func (s *Server) turnstileRequired() bool {
+	if s.cfg.LoginTurnstileRequired != nil {
+		return *s.cfg.LoginTurnstileRequired
+	}
 	return s.cfg.IsProduction() || s.turnstileConfigured()
 }
 

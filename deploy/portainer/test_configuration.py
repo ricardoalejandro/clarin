@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Run on the new VPS only; tests use temporary, synthetic configuration."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("portainer_config", HERE / "generate_config.py")
+config = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(config)
+
+
+def parsed_env(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines()
+                if line and not line.startswith("#"))
+
+
+def master_values():
+    # Synthetic values only; assertions never render credential dictionaries.
+    return {"POSTGRES_USER": "clarin", "POSTGRES_DB": "clarin",
+            "POSTGRES_PASSWORD": "unit-postgres-credential", "REDIS_PASSWORD": "unit-redis-credential",
+            "MINIO_ROOT_USER": "unit_minio", "MINIO_ROOT_PASSWORD": "unit-minio-credential",
+            "JWT_SECRET": "unit-jwt-credential", "ADMIN_USER": "unit_admin",
+            "ADMIN_PASSWORD": "unit-admin-credential", "ADMIN_EMAIL": "admin@example.invalid",
+            "UTILITIES_VAULT_ACTIVE_KEY_ID": "unit-v1",
+            "UTILITIES_VAULT_MASTER_KEYS": '{"unit-v1":"dGVzdC12YWx1ZQ=="}',
+            "PUBLIC_URL": config.APP_URL}
+
+
+class TemplateTests(unittest.TestCase):
+    def test_resolution_preserves_json_and_applies_defaults(self):
+        value = '{"id":"single\'double\\\"$\\\\"}'
+        self.assertTrue(config.resolve_template("${VALUE:?required}", {"VALUE": value}) == value)
+        opaque = "unit-${literal-dollar-expression}"
+        self.assertTrue(config.resolve_template("${VALUE:?required}", {"VALUE": opaque}) == opaque)
+        self.assertEqual(config.resolve_template("${VALUE:-fallback}", {}), "fallback")
+        self.assertEqual(config.resolve_template("${VALUE:-fallback}", {"VALUE": ""}), "fallback")
+        self.assertEqual(config.resolve_template("literal-${MISSING}", {}), "literal-")
+
+    def test_required_and_unsafe_values_are_rejected(self):
+        for values in ({}, {"VALUE": ""}):
+            with self.assertRaises(ValueError):
+                config.resolve_template("${VALUE:?required}", values)
+        for value in ("${VALUE:+unsupported}", "literal\nnewline", "literal\0null"):
+            with self.assertRaises(ValueError):
+                config.resolve_template(value, {})
+
+    def test_app_is_six_services_with_shared_backend_image_and_private_env(self):
+        app = json.loads((HERE / "compose.json").read_text())
+        self.assertEqual(set(app["services"]), config.SERVICES)
+        self.assertEqual(app["services"]["backend"]["image"], app["services"]["task-preview-worker"]["image"])
+        for name, service in app["services"].items():
+            self.assertNotIn("build", service)
+            self.assertNotIn("ports", service)
+            self.assertNotIn("environment", service)
+            self.assertEqual(service["env_file"], [{"path": "/etc/clarin/validation/" + name + ".env", "format": "raw"}])
+            self.assertTrue(set(service.get("depends_on", {})).issubset(config.SERVICES))
+        self.assertTrue(all(volume["name"].startswith("clarin_validation_") for volume in app["volumes"].values()))
+        labels = "\n".join(label for service in app["services"].values() for label in service.get("labels", []))
+        self.assertIn("clarin-proxy", labels)
+        self.assertNotIn("dokploy-network", labels)
+        self.assertIn("2097152", labels)
+        self.assertIn("16384", labels)
+
+    def test_portainer_uses_own_volume_and_private_admin_entrypoint(self):
+        infra = json.loads((HERE / "infra.compose.json").read_text())
+        self.assertEqual(set(infra["services"]), {"portainer", "traefik"})
+        portainer = infra["services"]["portainer"]
+        self.assertNotIn("ports", portainer)
+        self.assertIn("--admin-password-file", portainer["command"])
+        self.assertIn("--http-enabled", portainer["command"])
+        self.assertIn("https://dokploy.naperu.cloud", portainer["command"])
+        self.assertIn("/etc/clarin/validation:/etc/clarin/validation:ro", portainer["volumes"])
+        self.assertEqual(infra["volumes"]["portainer_data"]["name"], "clarin_portainer_data")
+        self.assertEqual(set(infra["services"]["traefik"]["ports"]), {"80:80", "443:443", "443:443/udp"})
+
+
+@unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "Run integration checks as root on the new VPS")
+class PrivateConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="clarin-portainer-config-test-")
+        self.root = Path(self.temporary.name)
+        self.master = self.root / "master"
+        self.services = self.root / "services"
+        self.portainer = self.root / "portainer"
+        self.master.mkdir(mode=0o700)
+        self.values = master_values()
+        self.env = self.master / "validation.env"
+        self.env.write_text("".join(key + "=" + value + "\n" for key, value in self.values.items()))
+        self.env.chmod(0o600)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def invoke(self, service_directory=None):
+        return subprocess.run([sys.executable, str(HERE / "generate_config.py"),
+                               "--master-directory", str(self.master),
+                               "--service-directory", str(service_directory or self.services),
+                               "--portainer-directory", str(self.portainer)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_master_and_bootstrap_credentials_are_idempotent_and_private(self):
+        original = hashlib.sha256(self.env.read_bytes()).hexdigest()
+        first = self.invoke()
+        self.assertTrue(first.returncode == 0, "Initial private generation failed")
+        files = [self.env, self.master / "portainer-access.txt", self.portainer / "admin-password"]
+        files += sorted(self.services.glob("*.env"))
+        before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+        second = self.invoke()
+        self.assertTrue(second.returncode == 0, "Repeated private generation failed")
+        self.assertTrue(original == hashlib.sha256(self.env.read_bytes()).hexdigest(), "Master contents changed")
+        self.assertTrue(before == {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}, "Credentials changed")
+        self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files), "A private file is accessible to other users")
+        self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in (self.master, self.services, self.portainer)), "A private directory is accessible to other users")
+        output = first.stdout + first.stderr + second.stdout + second.stderr
+        secrets = [self.values[key] for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "MINIO_ROOT_PASSWORD", "JWT_SECRET", "ADMIN_PASSWORD")]
+        secrets.append((self.portainer / "admin-password").read_text())
+        self.assertTrue(all(secret not in output for secret in secrets), "A credential was printed")
+
+    def test_internal_endpoints_and_per_service_secret_boundaries(self):
+        result = self.invoke()
+        self.assertTrue(result.returncode == 0, "Private generation failed")
+        values = {name: parsed_env(self.services / (name + ".env")) for name in config.SERVICES}
+        backend, worker = values["backend"], values["task-preview-worker"]
+        self.assertTrue(backend["DATABASE_URL"] == worker["DATABASE_URL"] and "@postgres:5432/" in backend["DATABASE_URL"], "Database endpoint mismatch")
+        self.assertTrue("@redis:6379/0" in backend["REDIS_URL"], "Redis endpoint mismatch")
+        self.assertTrue(backend["MINIO_ENDPOINT"] == "minio:9000", "MinIO endpoint mismatch")
+        self.assertTrue(backend["JWT_SECRET"] == self.values["JWT_SECRET"], "JWT mismatch")
+        self.assertTrue(backend["ENV"] == worker["ENV"] == "production", "Production hardening changed")
+        self.assertTrue(all(backend[key] == worker[key] for key in ("ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_EMAIL", "PUBLIC_URL")), "Worker bootstrap identity differs from backend")
+        self.assertTrue(all(backend[key] == self.values[key] for key in ("ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_EMAIL")), "Bootstrap identity differs from master")
+        self.assertEqual(backend["LOGIN_TURNSTILE_REQUIRED"], "false")
+        self.assertTrue(not backend["TURNSTILE_SITE_KEY"] and not backend["TURNSTILE_SECRET_KEY"], "Validation activated an external login provider")
+        self.assertTrue(backend["UTILITIES_VAULT_MASTER_KEYS"] == self.values["UTILITIES_VAULT_MASTER_KEYS"], "Vault JSON changed")
+        self.assertTrue(all(backend.get(key) == "false" for key in ("EROS_ENABLED", "WHATSAPP_STATUS_ENABLED", "WHATSAPP_STATUS_SYNC_ENABLED")), "A disabled feature is enabled")
+        self.assertTrue(all(not value for key, value in backend.items() if key in ("GOOGLE_CLIENT_SECRET", "GEMINI_API_KEY", "GROQ_API_KEY", "KOMMO_ACCESS_TOKEN", "WHATSAPP_CLOUD_APP_SECRET")), "External provider configured")
+        self.assertTrue(all("POSTGRES_PASSWORD" not in values[name] for name in config.SERVICES if name != "postgres"), "Database password crossed its service boundary")
+        self.assertTrue(all("ADMIN_PASSWORD" not in values[name] for name in ("postgres", "redis", "minio", "frontend")), "Admin credential crossed its service boundary")
+        self.assertFalse((self.services / "offline-signer.env").exists())
+        self.assertFalse((self.services / "codex-bridge.env").exists())
+
+    def test_symlink_destination_is_rejected_without_writing(self):
+        target = self.root / "unrelated"
+        target.mkdir()
+        linked = self.root / "linked"
+        linked.symlink_to(target, target_is_directory=True)
+        result = self.invoke(linked)
+        self.assertTrue(result.returncode != 0, "Symlink destination was accepted")
+        self.assertTrue(not list(target.iterdir()), "Symlink target was modified")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

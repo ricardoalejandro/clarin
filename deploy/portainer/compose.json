@@ -1,0 +1,418 @@
+{
+  "name": "clarin",
+  "services": {
+    "postgres": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-postgres",
+      "image": "${POSTGRES_IMAGE:-postgres@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2}",
+      "volumes": [
+        "postgres_data:/var/lib/postgresql/data"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""
+        ],
+        "interval": "10s",
+        "timeout": "5s",
+        "retries": 12,
+        "start_period": "10s"
+      },
+      "networks": [
+        "clarin-internal"
+      ],
+      "mem_limit": "512m",
+      "cpus": 0.3,
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/postgres.env",
+          "format": "raw"
+        }
+      ]
+    },
+    "redis": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-redis",
+      "image": "${REDIS_IMAGE:-redis@sha256:ee64a64eaab618d88051c3ade8f6352d11531fcf79d9a4818b9b183d8c1d18ba}",
+      "command": [
+        "sh",
+        "-c",
+        "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""
+      ],
+      "volumes": [
+        "redis_data:/data"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"
+        ],
+        "interval": "10s",
+        "timeout": "5s",
+        "retries": 12,
+        "start_period": "10s"
+      },
+      "networks": [
+        "clarin-internal"
+      ],
+      "mem_limit": "128m",
+      "cpus": 0.1,
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/redis.env",
+          "format": "raw"
+        }
+      ]
+    },
+    "minio": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-minio",
+      "image": "${MINIO_IMAGE:-minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e}",
+      "pull_policy": "never",
+      "command": [
+        "server",
+        "/data",
+        "--console-address",
+        ":9001"
+      ],
+      "volumes": [
+        "minio_data:/data"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "mc",
+          "ready",
+          "local"
+        ],
+        "interval": "10s",
+        "timeout": "5s",
+        "retries": 12,
+        "start_period": "10s"
+      },
+      "networks": [
+        "clarin-internal",
+        "clarin-proxy"
+      ],
+      "labels": [
+        "traefik.enable=true",
+        "traefik.http.routers.clarin-validation-minio.rule=Host(`clarin-media-preview-179-236-90-70.sslip.io`)",
+        "traefik.http.routers.clarin-validation-minio.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-minio.tls=true",
+        "traefik.http.routers.clarin-validation-minio.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-minio.service=clarin-validation-minio",
+        "traefik.http.services.clarin-validation-minio.loadbalancer.server.port=9000",
+        "traefik.docker.network=clarin-proxy",
+        "traefik.http.routers.clarin-validation-minio-http.rule=Host(`clarin-media-preview-179-236-90-70.sslip.io`)",
+        "traefik.http.routers.clarin-validation-minio-http.entrypoints=web",
+        "traefik.http.routers.clarin-validation-minio-http.middlewares=clarin-validation-frontend-https",
+        "traefik.http.routers.clarin-validation-minio-http.service=clarin-validation-minio"
+      ],
+      "mem_limit": "512m",
+      "cpus": 0.3,
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/minio.env",
+          "format": "raw"
+        }
+      ]
+    },
+    "backend": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-backend",
+      "image": "clarin-validation/backend:${CLARIN_IMAGE_TAG:-4d280332}",
+      "pull_policy": "never",
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy"
+        },
+        "redis": {
+          "condition": "service_healthy"
+        },
+        "minio": {
+          "condition": "service_healthy"
+        }
+      },
+      "volumes": [
+        "whatsapp_sessions:/app/sessions"
+      ],
+      "mem_limit": "1536m",
+      "cpus": 0.5,
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "wget -q --spider http://127.0.0.1:8080/health"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 12,
+        "start_period": "180s"
+      },
+      "networks": [
+        "clarin-internal",
+        "clarin-proxy"
+      ],
+      "labels": [
+        "traefik.enable=true",
+        "traefik.docker.network=clarin-proxy",
+        "traefik.http.routers.clarin-validation-api.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && (PathPrefix(`/api`) || PathPrefix(`/ws`) || PathPrefix(`/health`))",
+        "traefik.http.routers.clarin-validation-api.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-api.tls=true",
+        "traefik.http.routers.clarin-validation-api.tls.certresolver=letsencrypt",
+        "traefik.http.services.clarin-validation-api.loadbalancer.server.port=8080",
+        "traefik.http.routers.clarin-validation-api.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-api.priority=100",
+        "traefik.http.routers.clarin-validation-offline-v4.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && PathRegexp(`(?i)^/api/(offline/v4|admin/offline-v4)(/.*)?$`)",
+        "traefik.http.routers.clarin-validation-offline-v4.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-offline-v4.tls=true",
+        "traefik.http.routers.clarin-validation-offline-v4.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-offline-v4.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-offline-v4.priority=270",
+        "traefik.http.routers.clarin-validation-offline-v4.middlewares=clarin-validation-offline-v4-limit",
+        "traefik.http.middlewares.clarin-validation-offline-v4-limit.buffering.maxRequestBodyBytes=2097152",
+        "traefik.http.middlewares.clarin-validation-offline-v4-limit.buffering.memRequestBodyBytes=65536",
+        "traefik.http.routers.clarin-validation-offline-v5.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && PathRegexp(`(?i)^/api/(offline/v5|admin/offline-v5)(/.*)?$`)",
+        "traefik.http.routers.clarin-validation-offline-v5.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-offline-v5.tls=true",
+        "traefik.http.routers.clarin-validation-offline-v5.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-offline-v5.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-offline-v5.priority=271",
+        "traefik.http.routers.clarin-validation-offline-v5.middlewares=clarin-validation-offline-v5-limit",
+        "traefik.http.middlewares.clarin-validation-offline-v5-limit.buffering.maxRequestBodyBytes=2097152",
+        "traefik.http.middlewares.clarin-validation-offline-v5-limit.buffering.memRequestBodyBytes=65536",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`POST`) && PathRegexp(`(?i)^/api/public/whiteboard-links/[0-9a-f-]+/session/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.priority=250",
+        "traefik.http.routers.clarin-validation-whiteboard-guest-session.middlewares=clarin-validation-whiteboard-guest-session-limit",
+        "traefik.http.middlewares.clarin-validation-whiteboard-guest-session-limit.buffering.maxRequestBodyBytes=16384",
+        "traefik.http.middlewares.clarin-validation-whiteboard-guest-session-limit.buffering.memRequestBodyBytes=16384",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`POST`) && PathRegexp(`(?i)^/api/whiteboards/[0-9a-f-]+/public-library-import/start/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-library-start.middlewares=clarin-validation-whiteboard-library-import-limit",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`POST`) && PathRegexp(`(?i)^/api/whiteboards/public-library-import/callback/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-library-callback.middlewares=clarin-validation-whiteboard-library-import-limit",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`POST`) && PathRegexp(`(?i)^/api/whiteboards/[0-9a-f-]+/public-library-imports/[0-9a-f-]+/complete/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-library-complete.middlewares=clarin-validation-whiteboard-library-import-limit",
+        "traefik.http.middlewares.clarin-validation-whiteboard-library-import-limit.buffering.maxRequestBodyBytes=4096",
+        "traefik.http.middlewares.clarin-validation-whiteboard-library-import-limit.buffering.memRequestBodyBytes=4096",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`POST`) && PathRegexp(`(?i)^/api/whiteboards/[0-9a-f-]+/comment-threads(/[0-9a-f-]+/replies)?/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-post.middlewares=clarin-validation-whiteboard-comment-limit",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`PATCH`) && PathRegexp(`(?i)^/api/whiteboards/[0-9a-f-]+/comment-threads/[0-9a-f-]+/(comments/[0-9a-f-]+|status)/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-patch.middlewares=clarin-validation-whiteboard-comment-limit",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && Method(`DELETE`) && PathRegexp(`(?i)^/api/whiteboards/[0-9a-f-]+/comment-threads/[0-9a-f-]+/comments/[0-9a-f-]+/?$`)",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.tls=true",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.service=clarin-validation-api",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.priority=260",
+        "traefik.http.routers.clarin-validation-whiteboard-comment-delete.middlewares=clarin-validation-whiteboard-comment-limit",
+        "traefik.http.middlewares.clarin-validation-whiteboard-comment-limit.buffering.maxRequestBodyBytes=16384",
+        "traefik.http.middlewares.clarin-validation-whiteboard-comment-limit.buffering.memRequestBodyBytes=16384",
+        "traefik.http.routers.clarin-validation-mcp.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && PathPrefix(`/mcp`)",
+        "traefik.http.routers.clarin-validation-mcp.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-mcp.tls=true",
+        "traefik.http.routers.clarin-validation-mcp.tls.certresolver=letsencrypt",
+        "traefik.http.services.clarin-validation-mcp.loadbalancer.server.port=8081",
+        "traefik.http.routers.clarin-validation-mcp.service=clarin-validation-mcp",
+        "traefik.http.routers.clarin-validation-mcp.priority=110",
+        "traefik.http.routers.clarin-validation-mcp-oauth.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && PathPrefix(`/oauth`)",
+        "traefik.http.routers.clarin-validation-mcp-oauth.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-mcp-oauth.tls=true",
+        "traefik.http.routers.clarin-validation-mcp-oauth.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-mcp-oauth.service=clarin-validation-mcp",
+        "traefik.http.routers.clarin-validation-mcp-oauth.priority=200",
+        "traefik.http.routers.clarin-validation-mcp-well-known.rule=Host(`clarin-preview-179-236-90-70.sslip.io`) && PathPrefix(`/.well-known`)",
+        "traefik.http.routers.clarin-validation-mcp-well-known.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-mcp-well-known.tls=true",
+        "traefik.http.routers.clarin-validation-mcp-well-known.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-mcp-well-known.service=clarin-validation-mcp",
+        "traefik.http.routers.clarin-validation-mcp-well-known.priority=200"
+      ],
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/backend.env",
+          "format": "raw"
+        }
+      ]
+    },
+    "task-preview-worker": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-task-preview-worker",
+      "image": "clarin-validation/backend:${CLARIN_IMAGE_TAG:-4d280332}",
+      "pull_policy": "never",
+      "user": "65532:65532",
+      "depends_on": {
+        "backend": {
+          "condition": "service_healthy"
+        },
+        "postgres": {
+          "condition": "service_healthy"
+        },
+        "minio": {
+          "condition": "service_healthy"
+        }
+      },
+      "tmpfs": [
+        "/tmp:size=512m,mode=1777"
+      ],
+      "mem_limit": "768m",
+      "cpus": 0.3,
+      "networks": [
+        "clarin-internal"
+      ],
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/task-preview-worker.env",
+          "format": "raw"
+        }
+      ]
+    },
+    "frontend": {
+      "restart": "unless-stopped",
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "container_name": "clarin-validation-frontend",
+      "image": "clarin-validation/frontend:${CLARIN_IMAGE_TAG:-4d280332}",
+      "pull_policy": "never",
+      "depends_on": {
+        "backend": {
+          "condition": "service_healthy"
+        }
+      },
+      "networks": [
+        "clarin-internal",
+        "clarin-proxy"
+      ],
+      "labels": [
+        "traefik.enable=true",
+        "traefik.docker.network=clarin-proxy",
+        "traefik.http.middlewares.clarin-validation-frontend-https.redirectscheme.scheme=https",
+        "traefik.http.middlewares.clarin-validation-frontend-https.redirectscheme.permanent=true",
+        "traefik.http.routers.clarin-validation-frontend-app.rule=Host(`clarin-preview-179-236-90-70.sslip.io`)",
+        "traefik.http.routers.clarin-validation-frontend-app.entrypoints=websecure",
+        "traefik.http.routers.clarin-validation-frontend-app.tls=true",
+        "traefik.http.routers.clarin-validation-frontend-app.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-validation-frontend-app.service=clarin-validation-frontend",
+        "traefik.http.routers.clarin-validation-frontend-app.priority=1",
+        "traefik.http.routers.clarin-validation-frontend-app-http.rule=Host(`clarin-preview-179-236-90-70.sslip.io`)",
+        "traefik.http.routers.clarin-validation-frontend-app-http.entrypoints=web",
+        "traefik.http.routers.clarin-validation-frontend-app-http.middlewares=clarin-validation-frontend-https",
+        "traefik.http.routers.clarin-validation-frontend-app-http.service=clarin-validation-frontend",
+        "traefik.http.services.clarin-validation-frontend.loadbalancer.server.port=3000"
+      ],
+      "mem_limit": "512m",
+      "cpus": 0.3,
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "node -e \"fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+        ],
+        "interval": "30s",
+        "timeout": "5s",
+        "retries": 12,
+        "start_period": "30s"
+      },
+      "env_file": [
+        {
+          "path": "/etc/clarin/validation/frontend.env",
+          "format": "raw"
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "postgres_data": {
+      "name": "clarin_validation_postgres_data"
+    },
+    "redis_data": {
+      "name": "clarin_validation_redis_data"
+    },
+    "whatsapp_sessions": {
+      "name": "clarin_validation_whatsapp_sessions"
+    },
+    "minio_data": {
+      "name": "clarin_validation_minio_data"
+    }
+  },
+  "networks": {
+    "clarin-internal": {
+      "driver": "bridge"
+    },
+    "clarin-proxy": {
+      "external": true
+    }
+  }
+}

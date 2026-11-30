@@ -1,0 +1,37 @@
+FROM node:24.21.0-alpine@sha256:be80f76cf40ec8e42b9bec49f60a55e0660f30af58d3e5a25530785b30ea67e2 AS builder
+WORKDIR /app
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_WS_URL
+ARG NEXT_PUBLIC_APP_URL
+ARG NEXT_PUBLIC_MARKETING_URL
+ARG BUILD_VERSION=dev
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL NEXT_PUBLIC_MARKETING_URL=$NEXT_PUBLIC_MARKETING_URL NEXT_PUBLIC_BUILD_VERSION=$BUILD_VERSION
+ENV NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=2048 UV_THREADPOOL_SIZE=1 npm_config_jobs=1 RAYON_NUM_THREADS=1
+COPY package*.json ./
+COPY vendor/excalidraw-clarin ./vendor/excalidraw-clarin
+COPY vendor/sheetjs ./vendor/sheetjs
+RUN npm ci --no-audit --no-fund
+COPY . .
+RUN npx --no-install tsc --noEmit --incremental false
+RUN npm run build
+
+FROM node:24.21.0-alpine@sha256:be80f76cf40ec8e42b9bec49f60a55e0660f30af58d3e5a25530785b30ea67e2 AS runner
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0
+COPY --from=builder /app/public ./public
+COPY --from=builder --chown=node:node /app/.next/standalone ./
+COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+COPY --from=builder /app/THIRD_PARTY_EXCALIDRAW.md ./THIRD_PARTY_EXCALIDRAW.md
+COPY --from=builder /app/THIRD_PARTY_FABRIC.md ./THIRD_PARTY_FABRIC.md
+COPY --from=builder /app/node_modules/xlsx/LICENSE ./THIRD_PARTY_SHEETJS_LICENSE.txt
+COPY --from=builder /app/node_modules/monaco-editor/LICENSE ./THIRD_PARTY_MONACO_LICENSE.txt
+COPY --from=builder /app/node_modules/monaco-editor/ThirdPartyNotices.txt ./THIRD_PARTY_MONACO_NOTICES.txt
+COPY --from=builder /app/node_modules/jsonc-parser/LICENSE.md ./THIRD_PARTY_JSONC_PARSER_LICENSE.md
+COPY --from=builder /app/node_modules/jsonrepair/LICENSE.md ./THIRD_PARTY_JSONREPAIR_LICENSE.md
+COPY --from=builder /app/node_modules/jsqr/LICENSE ./THIRD_PARTY_JSQR_LICENSE.txt
+COPY --from=builder /app/third_party/utilities/SAXES-LICENSE.txt ./THIRD_PARTY_SAXES_LICENSE.txt
+COPY --from=builder /app/node_modules/xmlchars/LICENSE ./THIRD_PARTY_XMLCHARS_LICENSE.txt
+RUN chmod -R a+rX /app/public && chmod a+r /app/THIRD_PARTY_EXCALIDRAW.md /app/THIRD_PARTY_FABRIC.md /app/THIRD_PARTY_SHEETJS_LICENSE.txt
+EXPOSE 3000
+USER node
+CMD ["node", "server.js"]

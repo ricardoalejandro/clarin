@@ -1,0 +1,95 @@
+{
+  "name": "clarin-infra",
+  "services": {
+    "traefik": {
+      "image": "${TRAEFIK_IMAGE:-traefik:v3.7.19@sha256:a6c0194dda77bcb804824580f36fa7edc56e315b1acfe933366c8b52844a78a4}",
+      "container_name": "clarin-traefik",
+      "restart": "unless-stopped",
+      "command": [
+        "--configFile=/etc/traefik/traefik.yml"
+      ],
+      "ports": [
+        "80:80",
+        "443:443",
+        "443:443/udp"
+      ],
+      "volumes": [
+        "/etc/clarin/traefik:/etc/traefik",
+        "/var/run/docker.sock:/var/run/docker.sock:ro"
+      ],
+      "networks": [
+        "clarin-proxy"
+      ],
+      "mem_limit": "256m",
+      "cpus": 0.15,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+    },
+    "portainer": {
+      "image": "${PORTAINER_IMAGE:-portainer/portainer-ce:2.45.4@sha256:18616fff2998f8ca0e8ebe7f028658ae1682859cf43f212f81a849c1093ad639}",
+      "container_name": "clarin-portainer",
+      "restart": "unless-stopped",
+      "command": [
+        "--http-enabled",
+        "--bind",
+        ":9000",
+        "--host",
+        "unix:///var/run/docker.sock",
+        "--admin-password-file",
+        "/run/secrets/portainer-admin-password",
+        "--trusted-origins",
+        "https://dokploy.naperu.cloud"
+      ],
+      "volumes": [
+        "portainer_data:/data",
+        "/var/run/docker.sock:/var/run/docker.sock",
+        "/etc/clarin/portainer/admin-password:/run/secrets/portainer-admin-password:ro",
+        "/etc/clarin/validation:/etc/clarin/validation:ro"
+      ],
+      "networks": [
+        "clarin-proxy"
+      ],
+      "mem_limit": "384m",
+      "cpus": 0.15,
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      },
+      "labels": [
+        "traefik.enable=true",
+        "traefik.docker.network=clarin-proxy",
+        "traefik.http.routers.clarin-portainer.rule=Host(`dokploy.naperu.cloud`)",
+        "traefik.http.routers.clarin-portainer.entrypoints=websecure",
+        "traefik.http.routers.clarin-portainer.tls=true",
+        "traefik.http.routers.clarin-portainer.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-portainer.service=clarin-portainer",
+        "traefik.http.services.clarin-portainer.loadbalancer.server.port=9000",
+        "traefik.http.routers.clarin-portainer-http.rule=Host(`dokploy.naperu.cloud`)",
+        "traefik.http.routers.clarin-portainer-http.entrypoints=web",
+        "traefik.http.routers.clarin-portainer-http.service=clarin-portainer",
+        "traefik.http.routers.clarin-portainer-http.middlewares=clarin-portainer-https",
+        "traefik.http.middlewares.clarin-portainer-https.redirectscheme.scheme=https",
+        "traefik.http.middlewares.clarin-portainer-https.redirectscheme.permanent=true"
+      ]
+    }
+  },
+  "volumes": {
+    "portainer_data": {
+      "name": "clarin_portainer_data"
+    }
+  },
+  "networks": {
+    "clarin-proxy": {
+      "name": "clarin-proxy",
+      "driver": "bridge"
+    }
+  }
+}
