@@ -3326,9 +3326,11 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		return resp, jid, err
 	}
 
+	actor, hasActor := domain.MessageSendContextFrom(ctx)
+	externalMCP := hasActor && actor.Sender.Origin == "mcp"
 	lidJID, lidErr := p.store.LIDMap.GetLIDForPN(ctx, jid.ToNonAD())
 	if lidErr != nil || lidJID.IsEmpty() {
-		if lidErr != nil {
+		if lidErr != nil && !externalMCP {
 			log.Printf("[%s] WhatsApp returned 463 for %s and LID lookup failed: %v", label, jid.ToNonAD().String(), lidErr)
 		}
 		return resp, jid, err
@@ -3337,7 +3339,9 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		return resp, jid, guardErr
 	}
 
-	log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
+	if !externalMCP {
+		log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
+	}
 	if authErr := domain.ValidateMessageSendAuthorization(ctx); authErr != nil {
 		return resp, jid, authErr
 	}
