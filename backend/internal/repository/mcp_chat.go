@@ -83,7 +83,7 @@ func ParseMCPChatCursor(raw string) (MCPChatCursor, error) {
 	return c, nil
 }
 
-const mcpAllowedWeb = ` ((c.channel_key='whatsapp_web' OR c.channel_key LIKE 'whatsapp\_web\_group:%' ESCAPE '\')
+const mcpAllowedWeb = ` (` + whatsAppWebChannelSQL + `
 	AND (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid' OR c.jid LIKE '%@g.us')
 	AND c.canonical_chat_id IS NULL) `
 const mcpChatName = `COALESCE(NULLIF(g.subject,''),NULLIF(ct.custom_name,''),NULLIF(ct.name,''),NULLIF(c.name,''),NULLIF(ct.push_name,''),CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN split_part(c.jid,'@',1) END,'Conversación')`

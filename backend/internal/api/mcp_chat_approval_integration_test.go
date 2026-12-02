@@ -203,6 +203,23 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil || len(matches) != 2 || matches[0].ID == matches[1].ID || matches[0].DeviceName == matches[1].DeviceName {
 			t.Fatalf("two device labels %v", err)
 		}
+		for id, want := range map[uuid.UUID]string{group.ID: repository.OwnerGroupChannelKey(deviceOwner), independent.ID: repository.GroupChannelKey(second), chat.ID: "whatsapp_web"} {
+			var channel string
+			if e := db.QueryRow(ctx, `SELECT channel_key FROM chats WHERE account_id=$1 AND id=$2`, account, id).Scan(&channel); e != nil || channel != want {
+				t.Fatalf("unexpected provider fixture format %v", e)
+			}
+		}
+		native, total, err := repos.Chat.GetByAccountIDWithFilters(ctx, account, domain.ChatFilter{ActorID: user, Provider: domain.DeviceProviderWhatsAppWeb, Limit: 20})
+		if err != nil || total != 3 || len(native) != 3 {
+			t.Fatalf("native WhatsApp Web chat list differs from MCP: total=%d err=%v", total, err)
+		}
+		wantIDs := map[uuid.UUID]bool{group.ID: true, independent.ID: true, chat.ID: true}
+		for _, item := range native {
+			if !wantIDs[item.ID] {
+				t.Fatal("foreign, Cloud or duplicate native conversation")
+			}
+			delete(wantIDs, item.ID)
+		}
 		history, _, err := repos.MCPChatMessages(ctx, account, true, &independent.ID, "", 50, repository.MCPChatCursor{})
 		if err != nil || len(history) != 0 {
 			t.Fatal("device history mixed")
@@ -287,7 +304,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 				}
 				sends.Add(1)
 				sender, ok := domain.MessageSendContextFrom(deliver)
-				if !ok || sender.AccountID != account || sender.ChatID != chat.ID || sender.Sender.Origin != "mcp" || sender.Sender.UserID == nil || *sender.Sender.UserID != user || sender.OperationID == nil || *sender.OperationID != a.ID || !sender.DeferAttention || body != "  texto exacto\n" || d != device || jid != chat.JID {
+				if !ok || sender.DeviceSessionFingerprint != "qa-sender-fp" || sender.AccountID != account || sender.ChatID != chat.ID || sender.Sender.Origin != "mcp" || sender.Sender.UserID == nil || *sender.Sender.UserID != user || sender.OperationID == nil || *sender.OperationID != a.ID || !sender.DeferAttention || body != "  texto exacto\n" || d != device || jid != chat.JID {
 					return nil, fmt.Errorf("incorrect dispatch context")
 				}
 				if uncertain.Load() {

@@ -37,6 +37,8 @@ Clarín oculta los mensajes temporales cuya caducidad conoce, también cuando se
 
 La lectura depende del historial local y del acceso a grupos habilitado para la cuenta. La escritura requiere un dispositivo asociado y disponible. Para grupos, Clarín vuelve a comprobar las capacidades y permisos del grupo. El MCP no crea chats, administra miembros, distribuye mensajes masivos ni permite escribir directamente a un teléfono o JID.
 
+Cada solicitud también queda vinculada a la sesión de WhatsApp del dispositivo remitente. Si se vuelve a vincular el dispositivo durante la revisión, cancela la solicitud y prepara otra. En un chat individual Clarín verifica que el identificador que recibe WhatsApp corresponda al contacto del chat en ese dispositivo. Si no puede confirmarlo, el envío se detiene.
+
 ## Retirar acceso y migrar
 
 En **Configuración → Conexiones MCP** puedes bloquear una conexión, cerrar una sesión o revocar una conexión definitivamente. La sección de actividad permite revisar el acceso sin reproducir el contenido de los mensajes.
