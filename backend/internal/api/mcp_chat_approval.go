@@ -16,6 +16,7 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
+	"github.com/naperu/clarin/internal/whatsapp"
 )
 
 // A dashboard session and the exact immutable approval are required together.
@@ -137,6 +138,10 @@ func (s *Server) dispatchMCPChatVia(ctx context.Context, claims *service.JWTClai
 	if err != nil || !enabled {
 		return "failed", nil
 	}
+	live, e := s.repos.MCPGetApproval(ctx, account, claims.UserID, a.ID, &a.ClientID, &a.SessionID)
+	if e != nil || live.State != "sending" || live.SenderUnavailable || live.SenderSessionFingerprint == "" || live.SenderSessionFingerprint != a.SenderSessionFingerprint {
+		return "failed", nil
+	}
 	chat, e := s.repos.Chat.GetByID(ctx, a.ChatID)
 	if e != nil || chat == nil || chat.ID != a.ChatID || !preparedChatMatches(chat, account, a.DeviceID, a.JID, a.Revision) {
 		return "failed", nil
@@ -158,8 +163,8 @@ func (s *Server) dispatchMCPChatVia(ctx context.Context, claims *service.JWTClai
 	}
 	// A membership refresh can take time. Check the live grant once more at
 	// dispatch, including account administration, revocation and session expiry.
-	live, e := s.repos.MCPGetApproval(ctx, account, claims.UserID, a.ID, &a.ClientID, &a.SessionID)
-	if e != nil || live.State != "sending" || live.ReplyUnavailable || (live.ReplyID != nil && (live.ReplyTo == nil || (a.Kind == "group" && !validMCPQuotedGroupSender(live.ReplyTo.SenderJID)))) {
+	live, e = s.repos.MCPGetApproval(ctx, account, claims.UserID, a.ID, &a.ClientID, &a.SessionID)
+	if e != nil || live.State != "sending" || live.SenderUnavailable || live.SenderSessionFingerprint != a.SenderSessionFingerprint || live.ReplyUnavailable || (live.ReplyID != nil && (live.ReplyTo == nil || (a.Kind == "group" && !validMCPQuotedGroupSender(live.ReplyTo.SenderJID)))) {
 		return "failed", nil
 	}
 	checkAtTransport := func(c context.Context) error {
@@ -168,17 +173,17 @@ func (s *Server) dispatchMCPChatVia(ctx context.Context, claims *service.JWTClai
 			return errMCPDispatchDenied
 		}
 		current, err := s.repos.MCPGetApproval(c, account, claims.UserID, a.ID, &a.ClientID, &a.SessionID)
-		if err != nil || current.State != "sending" || current.ReplyUnavailable {
+		if err != nil || current.State != "sending" || current.SenderUnavailable || current.SenderSessionFingerprint != a.SenderSessionFingerprint || current.ReplyUnavailable {
 			return errMCPDispatchDenied
 		}
 		return nil
 	}
-	ctx = domain.WithMessageSendContext(ctx, domain.MessageSendContext{BeforeProviderSend: checkAtTransport, AccountID: account, ChatID: a.ChatID,
+	ctx = domain.WithMessageSendContext(ctx, domain.MessageSendContext{DeviceSessionFingerprint: a.SenderSessionFingerprint, BeforeProviderSend: checkAtTransport, AccountID: account, ChatID: a.ChatID,
 		OperationID: &a.ID, BindingRevision: &a.Revision, DeferAttention: true, Sender: domain.MessageSender{Origin: "mcp", UserID: &claims.UserID, Name: a.ClientName}})
 	m, e := send(ctx, a.DeviceID, a.JID, a.Body, live.ReplyTo)
 	// A provider error can follow a successful delivery. This terminal state
 	// explicitly prevents a retry, including on HTTP timeout or persistence error.
-	if errors.Is(e, errMCPDispatchDenied) {
+	if errors.Is(e, errMCPDispatchDenied) || errors.Is(e, whatsapp.ErrMCPDestinationUnverified) {
 		return "failed", nil
 	}
 	if e != nil || m == nil || m.ID == uuid.Nil || m.ChatID != a.ChatID || m.AccountID != account {

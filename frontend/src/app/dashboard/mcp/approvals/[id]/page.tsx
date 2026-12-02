@@ -76,6 +76,7 @@ function Review({ id, scope }: { id: string; scope: string }) {
         <dt className="text-slate-600">Vencimiento</dt><dd>{new Date(a.expires_at).toLocaleString('es-PE')}</dd>
       </dl>
       {a.reply_unavailable && <p role="alert" className="text-amber-800">La cita cambió o ya no está disponible. Cancela esta solicitud para preparar otra.</p>}
+      {a.sender_unavailable && a.state === 'pending' && <p role="alert" className="text-amber-800">Ya no se puede verificar la sesión de WhatsApp del dispositivo que seleccionaste. Cancela esta solicitud y revisa el dispositivo antes de preparar otro envío.</p>}
       {a.reply_to && !a.reply_unavailable && <div className="rounded-lg border-l-4 border-emerald-600 bg-emerald-50 p-3">
         <h2 className="font-semibold">En respuesta a {a.reply_to.author || 'un mensaje del chat'}</h2>
         <p dir="auto" className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{a.reply_to.body || ('Adjunto · ' + a.reply_to.type)}</p>
@@ -83,8 +84,8 @@ function Review({ id, scope }: { id: string; scope: string }) {
       {a.body && <div><h2 className="mb-1 font-semibold">Texto del mensaje</h2><pre dir="auto" className="whitespace-break-spaces break-words rounded-lg border bg-slate-50 p-3 font-sans [overflow-wrap:anywhere]">{a.body}</pre></div>}
       <p role="status">Estado del envío · <strong>{expired ? 'Vencido' : stateLabels[a.state] || 'Desconocido'}</strong></p>
       {a.state === 'uncertain' && <p>Verifica la conversación en Clarín antes de preparar otro envío.</p>}
-      {permitted && !approveAllowed && !a.reply_unavailable && <p role="alert" className="text-amber-800">No se ha podido verificar la cuenta, el chat o el texto. Puedes cancelar la solicitud.</p>}
-      {permitted && <><p>Al aprobar, Clarín enviará este texto al chat indicado.</p><div className="flex flex-wrap gap-2">
+      {permitted && !approveAllowed && !a.reply_unavailable && !a.sender_unavailable && <p role="alert" className="text-amber-800">No se ha podido verificar la cuenta, el chat o el texto. Puedes cancelar la solicitud.</p>}
+      {permitted && <>{approveAllowed && <p>Al aprobar, Clarín enviará este texto al chat indicado.</p>}<div className="flex flex-wrap gap-2">
         <button className={control + ' border-emerald-700 bg-emerald-700 text-white'} disabled={busy || loading || !approveAllowed} onClick={() => void decide('approve')}>{busy ? 'Procesando…' : 'Aprobar y enviar'}</button>
         <button className={control} disabled={busy || loading} onClick={() => void decide('cancel')}>Cancelar envío</button>
       </div></>}

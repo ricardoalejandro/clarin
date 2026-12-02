@@ -28,6 +28,8 @@ func mcpChatApprovalMigrations() []string {
 			CHECK (state IN ('pending','sending','cancelled','sent','failed','uncertain','expired'))
 		)`,
 		`ALTER TABLE mcp_chat_approvals ADD COLUMN IF NOT EXISTS reply_to_id UUID, ADD COLUMN IF NOT EXISTS reply_digest BYTEA`,
+		`ALTER TABLE mcp_chat_approvals ADD COLUMN IF NOT EXISTS sender_owner_id UUID, ADD COLUMN IF NOT EXISTS sender_epoch_id UUID`,
+		`UPDATE mcp_chat_approvals SET state='failed',body='' WHERE state='pending' AND (sender_owner_id IS NULL OR sender_epoch_id IS NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_mcp_chat_approvals_expire ON mcp_chat_approvals(expires_at) WHERE state='pending'`,
 	}
 }

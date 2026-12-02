@@ -3301,7 +3301,7 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 }
 
 func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *DeviceInstance, jid types.JID, msg *waE2E.Message, label string) (whatsmeow.SendResponse, types.JID, error) {
-	release, lifecycleErr := p.acquireDeviceOperation(ctx, instance.AccountID, instance.ID)
+	ctx, release, lifecycleErr := p.retainDeviceOperation(ctx, instance.AccountID, instance.ID)
 	if lifecycleErr != nil {
 		return whatsmeow.SendResponse{}, types.EmptyJID, lifecycleErr
 	}
@@ -3314,6 +3314,20 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
+	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.Sender.Origin == "mcp" {
+		return deliverMCPChatOnce(jid, func(lookup bool) (types.JID, error) { return p.mcpTransportTarget(ctx, instance, jid, lookup) },
+			func(to types.JID) error {
+				if err := p.ensureOutboundAllowed(ctx, instance, to); err != nil {
+					return err
+				}
+				return nil
+			}, func(to types.JID) (whatsmeow.SendResponse, error) {
+				if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+					return whatsmeow.SendResponse{}, err
+				}
+				return instance.Client.SendMessage(ctx, to, msg, request)
+			})
+	}
 	if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
 		return whatsmeow.SendResponse{}, jid, err
 	}
@@ -3326,11 +3340,9 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		return resp, jid, err
 	}
 
-	actor, hasActor := domain.MessageSendContextFrom(ctx)
-	externalMCP := hasActor && actor.Sender.Origin == "mcp"
 	lidJID, lidErr := p.store.LIDMap.GetLIDForPN(ctx, jid.ToNonAD())
 	if lidErr != nil || lidJID.IsEmpty() {
-		if lidErr != nil && !externalMCP {
+		if lidErr != nil {
 			log.Printf("[%s] WhatsApp returned 463 for %s and LID lookup failed: %v", label, jid.ToNonAD().String(), lidErr)
 		}
 		return resp, jid, err
@@ -3339,9 +3351,7 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		return resp, jid, guardErr
 	}
 
-	if !externalMCP {
-		log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
-	}
+	log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
 	if authErr := domain.ValidateMessageSendAuthorization(ctx); authErr != nil {
 		return resp, jid, authErr
 	}

@@ -15,6 +15,7 @@ type MessageSender struct {
 }
 
 type MessageSendContext struct {
+	DeviceSessionFingerprint string
 	// When present, check a short-lived external grant immediately before each provider attempt.
 	BeforeProviderSend func(context.Context) error
 	AccountID          uuid.UUID

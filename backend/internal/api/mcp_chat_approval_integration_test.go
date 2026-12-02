@@ -74,11 +74,50 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	exec(`INSERT INTO devices(id,account_id,name,status) VALUES($1,$2,'Synthetic device','connected')`, device, account)
 	exec(`INSERT INTO mcp_clients(id,account_id,name,token_hash,allow_write) VALUES($1,$2,'QA integration','unused',true)`, client, account)
 	exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at) VALUES($1,$2,$3,'synthetic','mcp:read mcp:write',NOW()+interval '1 hour')`, session, client, user)
+	deviceOwner := uuid.New()
+	epoch := uuid.New()
+	exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid) VALUES($1,$2,'qa-owner@lid')`, deviceOwner, account)
+	exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1,$2,$3,$4,'qa-sender-fp')`, epoch, account, device, deviceOwner)
 	p := repository.MCPChatActor{Account: account, User: user, Client: client, Session: session}
 	chat, e := repos.Chat.GetOrCreate(ctx, account, device, "12@s.whatsapp.net", "Test direct")
 	if e != nil {
 		t.Fatal(e)
 	}
+	t.Run("provider destination evidence is scoped to exact chat device and session", func(t *testing.T) {
+		otherDevice := uuid.New()
+		exec(`INSERT INTO devices(id,account_id,name) VALUES($1,$2,'second synthetic device')`, otherDevice, account)
+		insertFacts := func(dev uuid.UUID, fp, lid string) {
+			exec(`INSERT INTO whatsapp_identity_scopes(account_id,device_id,session_fingerprint,session_generation) VALUES($1,$2,$3,4)`, account, dev, fp)
+			exec(`INSERT INTO whatsapp_peer_identity_aliases(account_id,device_id,pn_jid,lid_jid,source,source_priority,received_at,session_generation) VALUES($1,$2,$3,$4,'provider',1,NOW(),4)`, account, dev, chat.JID, lid)
+		}
+		read := func(ac, d, id uuid.UUID, rev int64, fp string) (string, error) {
+			_, found, e := repos.Chat.MCPChatPeerPair(ctx, ac, d, id, rev, chat.JID, fp)
+			return found, e
+		}
+		insertFacts(otherDevice, "foreign-session", "55@lid")
+		if found, e := read(account, device, chat.ID, chat.BindingRevision, "qa"); e != nil || found != "" {
+			t.Fatal("unrelated device alias used")
+		}
+		insertFacts(device, "qa", "88@lid")
+		if found, e := read(account, device, chat.ID, chat.BindingRevision, "qa"); e != nil || found != "88@lid" {
+			t.Fatalf("current scoped alias missing %v", e)
+		}
+		if found, e := read(account, device, chat.ID, chat.BindingRevision, "old"); e != nil || found != "" {
+			t.Fatal("wrong session authorized")
+		}
+		for _, q := range []struct {
+			a, d, c uuid.UUID
+			r       int64
+		}{{other, device, chat.ID, chat.BindingRevision}, {account, otherDevice, chat.ID, chat.BindingRevision}, {account, device, uuid.New(), chat.BindingRevision}, {account, device, chat.ID, chat.BindingRevision + 1}} {
+			if _, e := read(q.a, q.d, q.c, q.r, "qa"); e == nil {
+				t.Fatal("wrong chat binding authorized")
+			}
+		}
+		exec(`UPDATE whatsapp_identity_scopes SET session_generation=5 WHERE account_id=$1 AND device_id=$2`, account, device)
+		if found, e := read(account, device, chat.ID, chat.BindingRevision, "qa"); e != nil || found != "" {
+			t.Fatal("old generation authorized")
+		}
+	})
 	group, e := repos.Chat.GetOrCreateGroup(ctx, account, device, "11@g.us", "Test group")
 	if e != nil {
 		t.Fatal(e)
@@ -322,8 +361,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		t.Fatalf("once/terminal %d %v", code, e)
 	}
 	t.Run("quoted group message and per-destination guards", func(t *testing.T) {
-		owner := uuid.New()
-		exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid) VALUES($1,$2,'qa-owner@lid')`, owner, account)
+		owner := deviceOwner
 		exec(`UPDATE chats SET whatsapp_owner_id=$3,binding_state='verified_continuity',binding_revision=4 WHERE account_id=$1 AND id=$2`, account, group.ID, owner)
 		var original, hidden, foreign uuid.UUID
 		for _, v := range []struct {
@@ -463,6 +501,43 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			t.Fatal("revoked during group safety check")
 		}
 		exec(`UPDATE mcp_clients SET allow_write=TRUE WHERE id=$1`, client)
+	})
+	t.Run("re-pairing and historical approvals never change the sending identity", func(t *testing.T) {
+		otherOwner := uuid.New()
+		exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid) VALUES($1,$2,'qa-new-owner@lid')`, otherOwner, account)
+		for _, newOwner := range []uuid.UUID{deviceOwner, otherOwner} {
+			ref, _ := prepare()
+			_, preview, e := request("GET", ref, "", "", "")
+			if e != nil || preview.Approval.SenderUnavailable {
+				t.Fatalf("initial sender proof %v", e)
+			}
+			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NOW() WHERE id=$1`, epoch)
+			newEpoch := uuid.New()
+			exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1,$2,$3,$4,$5)`, newEpoch, account, device, newOwner, newEpoch.String())
+			before := sends.Load()
+			_, unavailable, e := request("GET", ref, "", "", "")
+			if e != nil || !unavailable.Approval.SenderUnavailable {
+				t.Fatal("changed sender visible as current")
+			}
+			code, review, e := request("POST", ref, "", `{"decision":"approve"}`, preview.Token)
+			if e != nil || code != 200 || review.Approval.State != "failed" || sends.Load() != before {
+				t.Fatalf("changed origin dispatched %d %v", code, e)
+			}
+			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NOW() WHERE id=$1`, newEpoch)
+			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NULL WHERE id=$1`, epoch)
+			_, review, e = request("GET", ref, "", "", "")
+			if e != nil || review.Approval.State != "failed" {
+				t.Fatal("failed approval revived")
+			}
+		}
+		ref, _ := prepare()
+		exec(`UPDATE mcp_chat_approvals SET sender_owner_id=NULL,sender_epoch_id=NULL WHERE id=$1`, ref)
+		_, preview, _ := request("GET", ref, "", "", "")
+		before := sends.Load()
+		_, out, e := request("POST", ref, "", `{"decision":"approve"}`, preview.Token)
+		if e != nil || out.Approval.State != "failed" || sends.Load() != before {
+			t.Fatal("legacy unbound approval authorized")
+		}
 	})
 	for _, decision := range []string{"cancel", "expire", "uncertain", "revoke"} {
 		ref, _ := prepare()
