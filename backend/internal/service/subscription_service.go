@@ -112,21 +112,48 @@ func (s *SubscriptionService) CheckAccess(ctx context.Context, accountID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	decision := &SubscriptionAccessDecision{
-		Allowed:  true,
-		Reason:   "active",
-		Message:  "Suscripción activa",
-		Overview: overview,
+	var sub *domain.Subscription
+	if overview != nil {
+		sub = overview.Subscription
 	}
-	if overview == nil || overview.Subscription == nil {
-		decision.Allowed = false
-		decision.Reason = "missing_subscription"
-		decision.Message = "La cuenta no tiene una suscripción configurada"
-		return decision, nil
+	decision := subscriptionDecisionAt(sub, time.Now())
+	decision.Overview = overview
+	if overview != nil {
+		overview.IsActive = decision.Allowed
 	}
+	return decision, nil
+}
 
-	subscription := overview.Subscription
-	now := time.Now()
+// External clients act on behalf of exactly one account. Its ordinary access
+// policy applies even when a global administrator issued the OAuth grant.
+// Only the decision is needed here. Avoid counting account-wide usage or
+// assembling a billing overview on every message query and provider attempt.
+func (svcs *Services) ChatGrantAccessAllowed(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	if svcs == nil || svcs.Subscription == nil || svcs.Subscription.repos == nil || accountID == uuid.Nil {
+		return false, errors.New("subscription check unavailable")
+	}
+	s := svcs.Subscription
+	active, err := s.repos.Account.IsActive(ctx, accountID)
+	if err != nil || !active {
+		return false, err
+	}
+	sub, err := s.repos.Subscription.GetByAccountID(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	if sub == nil {
+		// Preserve the same legacy account initialization used by Chats.
+		d, e := s.CheckAccess(ctx, accountID)
+		return e == nil && d != nil && d.Allowed, e
+	}
+	return subscriptionDecisionAt(sub, time.Now()).Allowed, nil
+}
+
+func subscriptionDecisionAt(subscription *domain.Subscription, now time.Time) *SubscriptionAccessDecision {
+	decision := &SubscriptionAccessDecision{Allowed: true, Reason: "active", Message: "Suscripción activa"}
+	if subscription == nil {
+		return &SubscriptionAccessDecision{Reason: "missing_subscription", Message: "La cuenta no tiene una suscripción configurada"}
+	}
 	switch subscription.Status {
 	case domain.SubscriptionStatusActive:
 		if subscription.CurrentPeriodEnd != nil && subscription.CurrentPeriodEnd.Before(now) {
@@ -167,10 +194,7 @@ func (s *SubscriptionService) CheckAccess(ctx context.Context, accountID uuid.UU
 		decision.Reason = "invalid_status"
 		decision.Message = "El estado de suscripción no es válido"
 	}
-	if overview != nil {
-		overview.IsActive = decision.Allowed
-	}
-	return decision, nil
+	return decision
 }
 
 func inactiveAccountAccessDecision(active bool) *SubscriptionAccessDecision {
@@ -388,19 +412,7 @@ func validSubscriptionStatus(status string) bool {
 }
 
 func subscriptionAllowsAccess(sub *domain.Subscription, now time.Time) bool {
-	if sub == nil {
-		return false
-	}
-	switch sub.Status {
-	case domain.SubscriptionStatusActive:
-		return sub.CurrentPeriodEnd == nil || !sub.CurrentPeriodEnd.Before(now)
-	case domain.SubscriptionStatusTrialing:
-		return sub.TrialEndsAt == nil || !sub.TrialEndsAt.Before(now)
-	case domain.SubscriptionStatusGrace:
-		return sub.GraceEndsAt == nil || !sub.GraceEndsAt.Before(now)
-	default:
-		return false
-	}
+	return subscriptionDecisionAt(sub, now).Allowed
 }
 
 func subscriptionDeadline(sub *domain.Subscription) *time.Time {

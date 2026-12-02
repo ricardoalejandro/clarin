@@ -118,6 +118,16 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 			http.Error(w, "Too many requests", 429)
 			return
 		}
+		enabled, err := s.services.ChatGrantAccessAllowed(r.Context(), g.AccountID)
+		if err != nil {
+			http.Error(w, "Account access could not be verified", http.StatusServiceUnavailable)
+			return
+		}
+		if !enabled {
+			s.recordAuthFailure(r, "account_access_denied", &g.ClientID)
+			http.Error(w, "Account access unavailable", http.StatusForbidden)
+			return
+		}
 		// No asynchronous notifications or resumable event streams are advertised.
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST, OPTIONS")

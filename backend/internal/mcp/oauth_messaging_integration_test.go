@@ -65,7 +65,8 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	exec(`INSERT INTO accounts(id,name) VALUES($1,'Cuenta A'),($2,'Cuenta B')`, a, b)
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,'mcp-qa','qa@example.invalid','unused')`, user, a)
 	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, user, a, b)
-	s := New(repository.NewRepositories(db), nil, "qa-only", "test")
+	repos := repository.NewRepositories(db)
+	s := New(repos, service.NewServices(repos, nil, nil), "qa-only", "test")
 	secondAdmin := uuid.New()
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash,is_super_admin) VALUES($1,$2,'second-qa','second@example.invalid','unused',TRUE)`, secondAdmin, a)
 	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, secondAdmin, a, b)
@@ -214,6 +215,24 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	if w := rpc("POST", token1, ""); w.Code != 200 || w.Header().Get("Mcp-Session-Id") != "" || !strings.Contains(w.Body.String(), "serverInfo") {
 		t.Fatalf("stateless initialization failed: HTTP %d", w.Code)
 	}
+	// A valid, unexpired grant cannot bypass the account suspension, even
+	// when the grantor is a global administrator. Trial and grace use the
+	// same eligibility rules as the ordinary Chats inbox.
+	exec(`UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, a)
+	for _, token := range []string{token1, second["access_token"].(string)} {
+		if w := rpc("POST", token, ""); w.Code != 403 || strings.Contains(w.Body.String(), "serverInfo") {
+			t.Fatalf("suspended account served a grant: HTTP %d", w.Code)
+		}
+	}
+	exec(`UPDATE subscriptions SET status='grace',grace_ends_at=NOW()+interval '2 days' WHERE account_id=$1`, a)
+	if w := rpc("POST", token1, ""); w.Code != 200 {
+		t.Fatalf("valid grace denied: HTTP %d", w.Code)
+	}
+	exec(`UPDATE subscriptions SET status='trialing',trial_ends_at=NOW()-interval '1 hour' WHERE account_id=$1`, a)
+	if w := rpc("POST", token1, ""); w.Code != 403 {
+		t.Fatalf("expired trial served: HTTP %d", w.Code)
+	}
+	exec(`UPDATE subscriptions SET status='active',current_period_end=NULL WHERE account_id=$1`, a)
 	if w := rpc("POST", token1, secondGrant.SessionID.String()); w.Code != 400 {
 		t.Fatal("client-supplied transport session accepted")
 	}

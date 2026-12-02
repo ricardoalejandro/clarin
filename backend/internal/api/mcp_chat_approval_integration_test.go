@@ -292,6 +292,16 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			t.Fatalf("scope/csrf %d %v", code, e)
 		}
 	}
+	exec(`UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, account)
+	code, _, e = request("GET", id, "", "", "")
+	if e != nil || code != 403 {
+		t.Fatalf("suspended preview %d %v", code, e)
+	}
+	code, _, e = request("POST", id, "", `{"decision":"approve"}`, review.Token)
+	if e != nil || code != 403 {
+		t.Fatalf("suspended decision %d %v", code, e)
+	}
+	exec(`UPDATE subscriptions SET status='active' WHERE account_id=$1`, account)
 	if sends.Load() != 0 {
 		t.Fatal("forged confirmation sent")
 	}
@@ -390,6 +400,20 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			return nil, domain.ValidateMessageSendAuthorization(ctx)
 		})
 		exec(`UPDATE mcp_clients SET allow_write=TRUE WHERE id=$1`, client)
+		// The approved body must still be held back if billing access changes
+		// after the initial check, immediately before contacting the provider.
+		blockedState, _ := s.dispatchMCPChatVia(ctx, &claims, waiting, manual, groupCheck, func(c context.Context, _ uuid.UUID, _, _ string, _ *repository.MCPChatQuote) (*domain.Message, error) {
+			exec(`UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, account)
+			if authErr := domain.ValidateMessageSendAuthorization(c); authErr != nil {
+				return nil, authErr
+			}
+			t.Fatal("suspended grant reached the provider")
+			return nil, nil
+		})
+		exec(`UPDATE subscriptions SET status='active' WHERE account_id=$1`, account)
+		if blockedState != "failed" {
+			t.Fatalf("subscription egress status %s", blockedState)
+		}
 		if delayedState != "failed" {
 			t.Fatal("egress revocation missed")
 		}

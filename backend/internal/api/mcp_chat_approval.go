@@ -36,6 +36,13 @@ func (s *Server) mcpChatReview(c *fiber.Ctx) (*repository.MCPChatApproval, *serv
 	if e != nil || id == uuid.Nil {
 		return nil, nil, fiber.ErrNotFound
 	}
+	enabled, accessErr := s.services.ChatGrantAccessAllowed(c.Context(), claims.AccountID)
+	if accessErr != nil {
+		return nil, nil, fiber.ErrServiceUnavailable
+	}
+	if !enabled {
+		return nil, nil, fiber.ErrForbidden
+	}
 	a, e := s.repos.MCPGetApproval(c.Context(), claims.AccountID, claims.UserID, id, nil, nil)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, nil, fiber.ErrNotFound
@@ -126,6 +133,10 @@ func (s *Server) dispatchMCPChat(ctx context.Context, claims *service.JWTClaims,
 }
 func (s *Server) dispatchMCPChatVia(ctx context.Context, claims *service.JWTClaims, a *repository.MCPChatApproval, device mcpManualDevice, prepare mcpPrepareGroup, send mcpSendText) (string, *uuid.UUID) {
 	account := claims.AccountID
+	enabled, err := s.services.ChatGrantAccessAllowed(ctx, account)
+	if err != nil || !enabled {
+		return "failed", nil
+	}
 	chat, e := s.repos.Chat.GetByID(ctx, a.ChatID)
 	if e != nil || chat == nil || chat.ID != a.ChatID || !preparedChatMatches(chat, account, a.DeviceID, a.JID, a.Revision) {
 		return "failed", nil
@@ -152,6 +163,10 @@ func (s *Server) dispatchMCPChatVia(ctx context.Context, claims *service.JWTClai
 		return "failed", nil
 	}
 	checkAtTransport := func(c context.Context) error {
+		enabled, err := s.services.ChatGrantAccessAllowed(c, account)
+		if err != nil || !enabled {
+			return errMCPDispatchDenied
+		}
 		current, err := s.repos.MCPGetApproval(c, account, claims.UserID, a.ID, &a.ClientID, &a.SessionID)
 		if err != nil || current.State != "sending" || current.ReplyUnavailable {
 			return errMCPDispatchDenied
