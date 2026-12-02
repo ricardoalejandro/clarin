@@ -8,7 +8,7 @@ description: Use when modifying Clarin frontend Next.js, React, TypeScript, dash
 ## Product And Vocabulary
 
 - Use "cuenta" or "tenant" for `accounts`; do not say "empresa" unless the existing UI literally says it.
-- MCP Global lives in `Admin -> MCP Global`. Do not present account API Keys or `mcp_enabled` as MCP Global configuration.
+- Manage the messaging MCP in Configuración → Conexiones MCP for the active account. Keep account API Keys separate. Only the administrator who granted access can approve a prepared WhatsApp message in Clarín.
 - Kommo API sync actions stay hidden/dormant unless the user explicitly asks to reactivate them. Local Excel import can remain active.
 
 ## UI Rules

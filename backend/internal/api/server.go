@@ -530,6 +530,11 @@ func (s *Server) setupRoutes() {
 
 	protected.Use(s.subscriptionAccessMiddleware)
 
+	// Approvals require the account session and a fresh explicit decision.
+	mcpApprovals := protected.Group("/mcp/chat-approvals", s.requirePermission(domain.PermChats))
+	mcpApprovals.Get("/:id", s.handleMCPChatApproval)
+	mcpApprovals.Post("/:id/decision", s.handleMCPChatDecision)
+
 	// Device routes
 	// GET /devices — list available devices for sending; accessible by any authenticated user
 	// (needed by chats, contacts, leads, broadcasts, events, programs pages to populate device pickers)
@@ -1438,14 +1443,16 @@ func (s *Server) setupRoutes() {
 	adminRoles.Delete("/:id", s.handleAdminDeleteRole)
 
 	// Global MCP management
-	adminMCP := admin.Group("/mcp")
-	adminMCP.Get("/clients", s.handleAdminListMCPClients)
-	adminMCP.Post("/clients", s.handleAdminCreateMCPClient)
-	adminMCP.Post("/clients/:id/rotate", s.handleAdminRotateMCPClient)
-	adminMCP.Patch("/clients/:id", s.handleAdminUpdateMCPClient)
-	adminMCP.Get("/sessions", s.handleAdminListMCPSessions)
-	adminMCP.Patch("/sessions/:id", s.handleAdminUpdateMCPSession)
-	adminMCP.Get("/audit", s.handleAdminListMCPAudit)
+	// Messaging connections are administered solely within the authenticated account.
+	accountMCP := protected.Group("/settings/mcp", s.messagingAdminMiddleware)
+	accountMCP.Get("/clients", s.handleMessagingClients)
+	accountMCP.Get("/clients/:id", s.handleMessagingClient)
+	accountMCP.Post("/clients", s.handleMessagingClientCreate)
+	accountMCP.Patch("/clients/:id", s.handleMessagingClientUpdate)
+	accountMCP.Delete("/clients/:id", s.handleMessagingClientRevoke)
+	accountMCP.Get("/sessions", s.handleMessagingSessions)
+	accountMCP.Patch("/sessions/:id", s.handleMessagingSessionClose)
+	accountMCP.Get("/audit", s.handleMessagingAudit)
 
 	// Integration management
 	adminIntegrations := admin.Group("/integrations")

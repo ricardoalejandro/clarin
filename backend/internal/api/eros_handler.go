@@ -16,8 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
-	"github.com/naperu/clarin/internal/eroscontext"
-	"github.com/naperu/clarin/internal/service"
 )
 
 type erosBridgeChatRequest struct {
@@ -31,9 +29,7 @@ type erosBridgeChatRequest struct {
 	History            []aiChatMessage `json:"history,omitempty"`
 	CurrentPage        string          `json:"current_page,omitempty"`
 	GlobalInstructions string          `json:"global_instructions,omitempty"`
-	MCPBaseURL         string          `json:"mcp_base_url,omitempty"`
 	AuthMode           string          `json:"auth_mode,omitempty"`
-	ErosContext        string          `json:"eros_context,omitempty"`
 	ResultMemory       any             `json:"result_memory,omitempty"`
 	DisableTools       bool            `json:"disable_tools,omitempty"`
 }
@@ -155,10 +151,7 @@ func (s *Server) effectiveErosSettings(ctx context.Context) (*domain.ErosSetting
 		settings.BridgeURL = s.cfg.ErosCodexBridgeURL
 	}
 	settings.BridgeURL = strings.TrimRight(strings.TrimSpace(settings.BridgeURL), "/")
-	if strings.TrimSpace(settings.MCPBaseURL) == "" {
-		settings.MCPBaseURL = s.cfg.ErosMCPBaseURL
-	}
-	settings.MCPBaseURL = strings.TrimRight(strings.TrimSpace(settings.MCPBaseURL), "/")
+	settings.MCPBaseURL = "" // Retired: Eros runs without MCP.
 	settings.Enabled = settings.Enabled && s.cfg.ErosEnabled
 	return settings, nil
 }
@@ -192,8 +185,6 @@ func (s *Server) erosStatusPayload(ctx context.Context, userID uuid.UUID) (fiber
 		"allow_user_reasoning_override": false,
 		"bridge_configured":             bridgeConfigured,
 		"credential_configured":         s.erosCredentialConfigured(),
-		"mcp_configured":                settings.MCPBaseURL != "",
-		"mcp_token_configured":          strings.TrimSpace(s.cfg.ErosMCPAccessToken) != "",
 		"max_history_messages":          settings.MaxHistoryMessages,
 	}, nil
 }
@@ -275,22 +266,6 @@ func (s *Server) handleErosChat(c *fiber.Ctx) error {
 	}
 
 	reasoningEffort, _ := automaticErosReasoning(req.Message, "chat", "", settings)
-	permissions := []string{domain.PermAll}
-	if claims, ok := c.Locals("claims").(*service.JWTClaims); ok {
-		permissions = claimsPermissions(claims)
-	}
-	legacyGrantID := uuid.New()
-	legacyGrantExpiresAt := time.Now().UTC().Add(10 * time.Minute)
-	if _, contextErr := s.repos.DB().Exec(c.Context(), `INSERT INTO eros_context_grants (id,account_id,user_id,expires_at) VALUES ($1,$2,$3,$4)`, legacyGrantID, accountID, userID, legacyGrantExpiresAt); contextErr != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "could_not_bind_eros_context"})
-	}
-	defer func() {
-		_, _ = s.repos.DB().Exec(context.Background(), `UPDATE eros_context_grants SET revoked_at=COALESCE(revoked_at,NOW()) WHERE id=$1`, legacyGrantID)
-	}()
-	erosContextToken, contextErr := eroscontext.Sign(s.cfg.JWTSecret, legacyGrantID, accountID, userID, permissions, true, time.Until(legacyGrantExpiresAt))
-	if contextErr != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "could_not_bind_eros_context"})
-	}
 	bridgeStart := time.Now()
 	leadPolicy, policyErr := s.repos.Account.GetLeadPolicy(c.Context(), accountID)
 	if policyErr != nil {
@@ -317,9 +292,8 @@ func (s *Server) handleErosChat(c *fiber.Ctx) error {
 		History:            history,
 		CurrentPage:        req.CurrentPage,
 		GlobalInstructions: settings.GlobalInstructions,
-		MCPBaseURL:         settings.MCPBaseURL,
 		AuthMode:           settings.AuthMode,
-		ErosContext:        erosContextToken,
+		DisableTools:       true,
 	})
 	bridgeDurationMS := time.Since(bridgeStart).Milliseconds()
 	if err != nil {
@@ -352,7 +326,6 @@ func (s *Server) handleErosChat(c *fiber.Ctx) error {
 		}
 		return c.Status(fiber.StatusBadGateway).JSON(resp)
 	}
-	bridgeResp.Response = strings.ReplaceAll(bridgeResp.Response, erosContextToken, "[contexto protegido]")
 	// Legacy chat may still be called by older clients. Serialize only the short
 	// local publish step; never hold an account lock during a model request.
 	required, sensitive := erosResponseLeadRequirement(erosLeadSnapshot{Version: leadPolicy.Version, Enabled: leadPolicy.LeadsEnabled, Required: inputRequiresLeads}, bridgeResp.ToolCalls)

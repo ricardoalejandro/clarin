@@ -56,8 +56,6 @@ type Config struct {
 	ErosCodexAuthMode    string
 	ErosCodexModel       string
 	ErosCodexReasoning   string
-	ErosMCPBaseURL       string
-	ErosMCPAccessToken   string
 	ErosBridgeTimeout    time.Duration
 	// Google Contacts OAuth
 	GoogleClientID     string
@@ -168,8 +166,6 @@ func Load() *Config {
 		ErosCodexAuthMode:                 getEnv("EROS_CODEX_AUTH_MODE", "chatgpt_subscription"),
 		ErosCodexModel:                    getEnv("EROS_CODEX_MODEL", "gpt-5.4-mini"),
 		ErosCodexReasoning:                getEnv("EROS_CODEX_REASONING_EFFORT", "medium"),
-		ErosMCPBaseURL:                    strings.TrimRight(getEnv("EROS_MCP_BASE_URL", ""), "/"),
-		ErosMCPAccessToken:                getEnv("EROS_MCP_ACCESS_TOKEN", ""),
 		ErosBridgeTimeout:                 getEnvDuration("EROS_CODEX_BRIDGE_TIMEOUT", 195*time.Second),
 		GoogleClientID:                    getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret:                getEnv("GOOGLE_CLIENT_SECRET", ""),

@@ -55,10 +55,8 @@ func (s *Server) handleAdminGetErosSettings(c *fiber.Ctx) error {
 		"environment": fiber.Map{
 			"project_enabled":             s.cfg.ErosEnabled,
 			"bridge_url_from_env":         s.cfg.ErosCodexBridgeURL != "",
-			"mcp_base_url_from_env":       s.cfg.ErosMCPBaseURL != "",
 			"credential_configured":       s.erosCredentialConfigured(),
 			"bridge_token_configured":     s.cfg.ErosCodexBridgeToken != "",
-			"mcp_access_token_configured": strings.TrimSpace(s.cfg.ErosMCPAccessToken) != "",
 			"bridge_timeout_seconds":      int(s.cfg.ErosBridgeTimeout.Seconds()),
 			"secrets_visible_in_admin":    false,
 			"subscription_auth_mode_hint": s.cfg.ErosCodexAuthMode,
@@ -78,7 +76,6 @@ func (s *Server) handleAdminUpdateErosSettings(c *fiber.Ctx) error {
 		Provider                   string   `json:"provider"`
 		BridgeURL                  string   `json:"bridge_url"`
 		AuthMode                   string   `json:"auth_mode"`
-		MCPBaseURL                 string   `json:"mcp_base_url"`
 		CodexModel                 string   `json:"codex_model"`
 		DefaultReasoningEffort     string   `json:"default_reasoning_effort"`
 		AllowedReasoningEfforts    []string `json:"allowed_reasoning_efforts"`
@@ -105,7 +102,7 @@ func (s *Server) handleAdminUpdateErosSettings(c *fiber.Ctx) error {
 		current.AuthMode = "chatgpt_subscription"
 	}
 	current.BridgeURL = strings.TrimRight(strings.TrimSpace(req.BridgeURL), "/")
-	current.MCPBaseURL = strings.TrimRight(strings.TrimSpace(req.MCPBaseURL), "/")
+	current.MCPBaseURL = ""
 	current.CodexModel = normalizeCodexModel(req.CodexModel, s.cfg.ErosCodexModel)
 	// The administrator owns the model. Eros owns per-run effort selection.
 	current.AllowedReasoningEfforts = []string{"low", "medium", "high", "xhigh"}
@@ -155,18 +152,15 @@ func (s *Server) handleAdminErosHealthcheck(c *fiber.Ctx) error {
 	defer cancel()
 
 	bridge := s.checkErosBridge(ctx, settings)
-	mcp := s.checkErosMCP(ctx, settings)
 
 	return c.JSON(fiber.Map{
 		"success": true,
 		"health": fiber.Map{
 			"bridge": bridge,
-			"mcp":    mcp,
 			"env": fiber.Map{
 				"project_enabled":               s.cfg.ErosEnabled,
 				"credential_configured":         s.erosCredentialConfigured(),
 				"bridge_token_configured":       s.cfg.ErosCodexBridgeToken != "",
-				"mcp_token_configured":          strings.TrimSpace(s.cfg.ErosMCPAccessToken) != "",
 				"codex_model":                   settings.CodexModel,
 				"default_reasoning_effort":      settings.DefaultReasoningEffort,
 				"allow_user_reasoning_override": settings.AllowUserReasoningOverride,
@@ -386,64 +380,5 @@ func (s *Server) checkErosBridge(ctx context.Context, settings *domain.ErosSetti
 			result["bridge_error"] = bridgeErr
 		}
 	}
-	return result
-}
-
-func (s *Server) checkErosMCP(ctx context.Context, settings *domain.ErosSettings) fiber.Map {
-	if settings.MCPBaseURL == "" {
-		return fiber.Map{"configured": false, "protected": false, "error": "mcp_base_url_not_configured"}
-	}
-	start := time.Now()
-	body := `{"jsonrpc":"2.0","id":"health","method":"tools/list"}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, settings.MCPBaseURL, strings.NewReader(body))
-	if err != nil {
-		return fiber.Map{"configured": true, "protected": false, "error": "invalid_mcp_url"}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := (&http.Client{}).Do(req)
-	if err != nil {
-		return fiber.Map{"configured": true, "protected": false, "error": err.Error(), "duration_ms": time.Since(start).Milliseconds()}
-	}
-	defer resp.Body.Close()
-	result := fiber.Map{
-		"configured":  true,
-		"protected":   resp.StatusCode == http.StatusUnauthorized,
-		"status_code": resp.StatusCode,
-		"duration_ms": time.Since(start).Milliseconds(),
-	}
-	token := strings.TrimSpace(s.cfg.ErosMCPAccessToken)
-	result["token_configured"] = token != ""
-	if token == "" {
-		result["authorized"] = false
-		result["authorized_error"] = "mcp_access_token_not_configured"
-		return result
-	}
-	authReq, err := http.NewRequestWithContext(ctx, http.MethodPost, settings.MCPBaseURL, strings.NewReader(body))
-	if err != nil {
-		result["authorized"] = false
-		result["authorized_error"] = "invalid_mcp_url"
-		return result
-	}
-	authReq.Header.Set("Content-Type", "application/json")
-	authReq.Header.Set("Accept", "application/json, text/event-stream")
-	authReq.Header.Set("Authorization", "Bearer "+token)
-	authResp, err := (&http.Client{}).Do(authReq)
-	if err != nil {
-		result["authorized"] = false
-		result["authorized_error"] = err.Error()
-		return result
-	}
-	defer authResp.Body.Close()
-	authBody, _ := io.ReadAll(io.LimitReader(authResp.Body, 64*1024))
-	authBodyText := strings.TrimSpace(string(authBody))
-	authorized := authResp.StatusCode >= 200 && authResp.StatusCode < 300
-	if authResp.StatusCode == http.StatusBadRequest && strings.Contains(authBodyText, "Invalid session ID") {
-		authorized = true
-		result["authorized_note"] = "token accepted; MCP transport requires a session id for tools/list"
-	}
-	result["authorized"] = authorized
-	result["authorized_status_code"] = authResp.StatusCode
-	result["accessible"] = result["protected"] == true && result["authorized"] == true
 	return result
 }

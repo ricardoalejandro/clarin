@@ -625,6 +625,7 @@ type OpportunitySummary struct {
 
 // Message represents a WhatsApp message
 type Message struct {
+	MCPHideAfter            *time.Time            `json:"-"`
 	SharingLimits           *MessageSharingLimits `json:"sharing_limits,omitempty"`
 	Forwarding              MessageForwarding     `json:"forwarding"`
 	ForwardingSource        string                `json:"-"`
@@ -2772,6 +2773,8 @@ type APIKey struct {
 
 // MCPClient represents a named, global MCP connection.
 type MCPClient struct {
+	AccountID         uuid.UUID          `json:"account_id"`
+	AllowWrite        bool               `json:"allow_write"`
 	ID                uuid.UUID          `json:"id"`
 	Name              string             `json:"name"`
 	ClientKind        string             `json:"client_kind"`

@@ -145,7 +145,8 @@ test('managed OpenAI device connection lifecycle', async t => {
   assert.equal(health.response.status, 200, output)
   assert.equal(health.body.codex_authenticated, true)
   assert.equal(health.body.codex_requires_openai_auth, false)
-  assert.equal(health.body.mcp_tools_count, 1)
+  assert.equal(health.body.mcp_tools_count, 0)
+  assert.equal(health.body.mcp_disabled, true)
 
   const turnPayload = {
     account_id: '11111111-1111-1111-1111-111111111111',
@@ -183,16 +184,14 @@ test('managed OpenAI device connection lifecycle', async t => {
 
   const clarificationTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'CLARIFICATION' }) })
   const clarification = await waitForTurn(baseURL, headers, { codex_thread_id:clarificationTurn.body.codex_thread_id, codex_turn_id:clarificationTurn.body.codex_turn_id })
-  assert.equal(clarification.body.success, true, output)
-  assert.equal(clarification.body.clarification.question, '¿Cuál lista deseas usar?')
-  assert.equal(clarification.body.clarification.options.length, 2)
-  assert.equal(clarification.body.clarification.allow_custom, true)
+  assert.equal(clarification.body.success, false, output)
+  assert.match(clarification.body.error, /MCP deshabilitadas/i)
 
   const failedToolsTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'ALL_TOOLS_FAIL' }) })
   const failedTools = await waitForTurn(baseURL, headers, { codex_thread_id:failedToolsTurn.body.codex_thread_id, codex_turn_id:failedToolsTurn.body.codex_turn_id })
   assert.equal(failedTools.body.success, false, output)
   assert.equal(failedTools.body.status, 'failed')
-  assert.match(failedTools.body.error, /herramientas de datos/i)
+  assert.match(failedTools.body.error, /MCP deshabilitadas/i)
 
   const laggingTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'PERSISTENCE_LAG' }) })
   const firstLagRead = await requestJSON(baseURL, '/turn/read', { method:'POST', headers, body:JSON.stringify({ codex_thread_id:laggingTurn.body.codex_thread_id,codex_turn_id:laggingTurn.body.codex_turn_id }) })

@@ -108,8 +108,6 @@ services:
       EROS_CODEX_MODEL: ${EROS_CODEX_MODEL:-}
       EROS_CODEX_REASONING_EFFORT: ${EROS_CODEX_REASONING_EFFORT:-}
       EROS_CODEX_REQUEST_TIMEOUT_MS: ${EROS_CODEX_REQUEST_TIMEOUT_MS:-180000}
-      EROS_MCP_BASE_URL: ${EROS_MCP_BASE_URL:-http://clarin-backend:8081/mcp}
-      EROS_MCP_ACCESS_TOKEN: ${EROS_MCP_ACCESS_TOKEN:-}
     volumes:
       - codex_bridge_home:/var/lib/codex
     healthcheck:
@@ -181,8 +179,6 @@ services:
       EROS_CODEX_AUTH_MODE: ${EROS_CODEX_AUTH_MODE:-chatgpt_subscription}
       EROS_CODEX_MODEL: ${EROS_CODEX_MODEL:-gpt-5.4-mini}
       EROS_CODEX_REASONING_EFFORT: ${EROS_CODEX_REASONING_EFFORT:-medium}
-      EROS_MCP_BASE_URL: ${EROS_MCP_BASE_URL:-http://clarin-backend:8081/mcp}
-      EROS_MCP_ACCESS_TOKEN: ${EROS_MCP_ACCESS_TOKEN:-}
       EROS_CODEX_BRIDGE_TIMEOUT: ${EROS_CODEX_BRIDGE_TIMEOUT:-195s}
       # Google Contacts sync
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -354,7 +350,7 @@ services:
       - "traefik.http.middlewares.clarin-whiteboard-comment-limit.buffering.maxRequestBodyBytes=16384"
       - "traefik.http.middlewares.clarin-whiteboard-comment-limit.buffering.memRequestBodyBytes=16384"
       # MCP Server (Model Context Protocol) on port 8081.
-      - "traefik.http.routers.clarin-mcp.rule=Host(`clarin.naperu.cloud`) && PathPrefix(`/mcp`)"
+      - "traefik.http.routers.clarin-mcp.rule=Host(`clarin.naperu.cloud`) && Path(`/mcp`)"
       - "traefik.http.routers.clarin-mcp.entrypoints=websecure"
       - "traefik.http.routers.clarin-mcp.tls=true"
       - "traefik.http.routers.clarin-mcp.tls.certresolver=letsencrypt"

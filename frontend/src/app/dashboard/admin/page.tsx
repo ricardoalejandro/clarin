@@ -179,69 +179,12 @@ interface StorageOrphanSummary {
   active_eligible_orphans: StorageOrphanGroup
 }
 
-interface MCPClient {
-  id: string
-  name: string
-  client_kind: string
-  scope_type: string
-  status: 'pending' | 'active' | 'blocked' | 'revoked'
-  token_prefix: string
-  oauth_redirect_uri?: string
-  oauth_client_id?: string
-  created_by_user_id?: string
-  created_at: string
-  activated_at?: string
-  last_seen_at?: string
-  blocked_at?: string
-  blocked_reason?: string
-  active_sessions?: number
-  allowed_accounts?: MCPAllowedAccount[]
-}
-
-interface MCPAllowedAccount {
-  account_id: string
-  account_name: string
-  account_slug?: string
-  is_active: boolean
-}
-
-interface MCPSession {
-  id: string
-  client_id: string
-  client_name?: string
-  transport: string
-  ip_hash?: string
-  user_agent_hash?: string
-  origin_hash?: string
-  status: 'active' | 'blocked' | 'closed'
-  block_reason?: string
-  first_seen_at: string
-  last_seen_at: string
-  disconnected_at?: string
-}
-
-interface MCPAuditEvent {
-  id: string
-  client_id?: string
-  client_name?: string
-  session_id?: string
-  event_type: string
-  tool_name?: string
-  account_ids?: string[]
-  result_count?: number
-  ip_hash?: string
-  user_agent_hash?: string
-  metadata?: Record<string, unknown>
-  created_at: string
-}
-
 interface ErosSettings {
   id: number
   enabled: boolean
   provider: string
   bridge_url: string
   auth_mode: string
-  mcp_base_url: string
   codex_model: string
   default_reasoning_effort: string
   allowed_reasoning_efforts: string[]
@@ -253,7 +196,6 @@ interface ErosSettings {
 
 interface ErosHealth {
   bridge?: Record<string, unknown>
-  mcp?: Record<string, unknown>
   env?: Record<string, unknown>
   checked_at?: string
 }
@@ -387,7 +329,7 @@ function bytesToGb(value?: number) {
   return value && value > 0 ? Math.round((value / 1024 / 1024 / 1024) * 10) / 10 : 0
 }
 
-type Tab = 'accounts' | 'users' | 'roles' | 'eros' | 'mcp' | 'offline' | 'integrations'
+type Tab = 'accounts' | 'users' | 'roles' | 'eros' | 'offline' | 'integrations'
 
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>('accounts')
@@ -395,9 +337,6 @@ export default function AdminPage() {
   const [users, setUsers] = useState<User[]>([])
   const [plans, setPlans] = useState<Plan[]>([])
   const [integrations, setIntegrations] = useState<IntegrationInstance[]>([])
-  const [mcpClients, setMcpClients] = useState<MCPClient[]>([])
-  const [mcpSessions, setMcpSessions] = useState<MCPSession[]>([])
-  const [mcpAudit, setMcpAudit] = useState<MCPAuditEvent[]>([])
   const [erosSettings, setErosSettings] = useState<ErosSettings | null>(null)
   const [erosHealth, setErosHealth] = useState<ErosHealth | null>(null)
   const [erosBusy, setErosBusy] = useState<string | null>(null)
@@ -411,7 +350,6 @@ export default function AdminPage() {
     provider: 'codex_bridge',
     bridge_url: '',
     auth_mode: 'chatgpt_subscription',
-    mcp_base_url: '',
     codex_model: 'gpt-5.4-mini',
     default_reasoning_effort: 'medium',
     allowed_reasoning_efforts: ['low', 'medium', 'high', 'xhigh'],
@@ -424,12 +362,6 @@ export default function AdminPage() {
   const [debouncedSearch, setDebouncedSearch] = useDebouncedValue(search, SEARCH_DEBOUNCE_MS)
   const searchPending = search !== debouncedSearch
   const [filterAccountId, setFilterAccountId] = useState('')
-  const [newMcpName, setNewMcpName] = useState('')
-  const [newMcpRedirectUri, setNewMcpRedirectUri] = useState('')
-  const [newMcpAccountIds, setNewMcpAccountIds] = useState<string[]>([])
-  const [revealedMcpToken, setRevealedMcpToken] = useState<string | null>(null)
-  const [revealedMcpClient, setRevealedMcpClient] = useState<MCPClient | null>(null)
-  const [mcpBusy, setMcpBusy] = useState<string | null>(null)
 
   // Modals
   const [showAccountModal, setShowAccountModal] = useState(false)
@@ -602,24 +534,6 @@ export default function AdminPage() {
     }
   }
 
-  async function fetchMCPData() {
-    try {
-      const [clientsRes, sessionsRes, auditRes] = await Promise.all([
-        fetch('/api/admin/mcp/clients', { headers }),
-        fetch('/api/admin/mcp/sessions?limit=100', { headers }),
-        fetch('/api/admin/mcp/audit?limit=100', { headers }),
-      ])
-      const [clientsData, sessionsData, auditData] = await Promise.all([
-        clientsRes.json(), sessionsRes.json(), auditRes.json()
-      ])
-      if (clientsData.success) setMcpClients(clientsData.clients || [])
-      if (sessionsData.success) setMcpSessions(sessionsData.sessions || [])
-      if (auditData.success) setMcpAudit(auditData.events || [])
-    } catch (e) {
-      console.error('Failed to fetch MCP data:', e)
-    }
-  }
-
   async function fetchErosSettings() {
     try {
       const res = await fetch('/api/admin/eros/settings', { headers })
@@ -632,7 +546,6 @@ export default function AdminPage() {
           provider: settings.provider || 'codex_bridge',
           bridge_url: settings.bridge_url || '',
           auth_mode: settings.auth_mode || 'chatgpt_subscription',
-          mcp_base_url: settings.mcp_base_url || '',
           codex_model: settings.codex_model || 'gpt-5.4-mini',
           default_reasoning_effort: settings.default_reasoning_effort || 'medium',
           allowed_reasoning_efforts: settings.allowed_reasoning_efforts?.length ? settings.allowed_reasoning_efforts : ['low', 'medium', 'high', 'xhigh'],
@@ -886,7 +799,6 @@ export default function AdminPage() {
       fetchPlans(),
       fetchRoles(),
       fetchStorageOrphans(),
-      fetchMCPData(),
       fetchErosSettings(),
       ...(KOMMO_ADMIN_UI_ENABLED ? [fetchIntegrations()] : []),
     ]).finally(() => setLoading(false))
@@ -1527,15 +1439,6 @@ export default function AdminPage() {
     (i.subdomain || '').toLowerCase().includes(debouncedSearch.toLowerCase())
   )
 
-  const filteredMCPClients = mcpClients.filter(c =>
-    c.name.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-    c.status.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-    c.token_prefix.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-    (c.allowed_accounts || []).some(a => a.account_name.toLowerCase().includes(debouncedSearch.toLowerCase()))
-  )
-
-  const activeAccounts = accounts.filter(a => a.is_active)
-
   function healthBool(value: unknown) {
     return value === true
   }
@@ -1549,18 +1452,6 @@ export default function AdminPage() {
 
   function healthPill(ok: boolean) {
     return ok ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
-  }
-
-  function toggleNewMcpAccount(accountId: string) {
-    setNewMcpAccountIds(prev =>
-      prev.includes(accountId)
-        ? prev.filter(id => id !== accountId)
-        : [...prev, accountId]
-    )
-  }
-
-  function allowedAccountIds(client: MCPClient) {
-    return (client.allowed_accounts || []).filter(a => a.is_active).map(a => a.account_id)
   }
 
   // Role CRUD
@@ -1769,133 +1660,6 @@ export default function AdminPage() {
     }
   }
 
-  async function createMCPClient() {
-    const name = newMcpName.trim()
-    const oauthRedirectUri = newMcpRedirectUri.trim()
-    if (!name || mcpBusy) return
-    if (!oauthRedirectUri) {
-      alert('Copia la URL de retorno OAuth que te muestra ChatGPT')
-      return
-    }
-    if (newMcpAccountIds.length === 0) {
-      alert('Selecciona al menos una cuenta permitida para esta conexión MCP')
-      return
-    }
-    setMcpBusy('create')
-    try {
-      const res = await fetch('/api/admin/mcp/clients', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ name, client_kind: 'chatgpt', account_ids: newMcpAccountIds, oauth_redirect_uri: oauthRedirectUri }),
-      })
-      const data = await res.json()
-      if (!data.success) {
-        alert(data.error || 'No se pudo crear la conexión MCP')
-        return
-      }
-      setNewMcpName('')
-      setNewMcpRedirectUri('')
-      setNewMcpAccountIds([])
-      setRevealedMcpToken(null)
-      setRevealedMcpClient(data.client || null)
-      await fetchMCPData()
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function updateMCPClientStatus(client: MCPClient, status: MCPClient['status']) {
-    if (mcpBusy) return
-    const labels: Record<string, string> = { active: 'activar', blocked: 'bloquear', revoked: 'revocar' }
-    if (status !== 'active' && !confirm(`¿${labels[status]} la conexión "${client.name}"?`)) return
-    setMcpBusy(client.id)
-    try {
-      const reason = status === 'blocked' ? window.prompt('Motivo del bloqueo (opcional):') || '' : ''
-      const res = await fetch(`/api/admin/mcp/clients/${client.id}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ status, reason }),
-      })
-      const data = await res.json()
-      if (!data.success) alert(data.error || 'No se pudo actualizar la conexión MCP')
-      if (data.success && status === 'revoked') {
-        setMcpClients(prev => prev.filter(item => item.id !== client.id))
-      }
-      await fetchMCPData()
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function updateMCPClientAccounts(client: MCPClient, accountId: string) {
-    if (mcpBusy) return
-    const current = allowedAccountIds(client)
-    const next = current.includes(accountId)
-      ? current.filter(id => id !== accountId)
-      : [...current, accountId]
-    if (next.length === 0) {
-      alert('Cada conexión MCP debe tener al menos una cuenta permitida')
-      return
-    }
-    setMcpBusy(client.id)
-    try {
-      const res = await fetch(`/api/admin/mcp/clients/${client.id}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ account_ids: next }),
-      })
-      const data = await res.json()
-      if (!data.success) {
-        alert(data.error || 'No se pudieron actualizar las cuentas permitidas')
-      }
-      await fetchMCPData()
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function rotateMCPClient(client: MCPClient) {
-    if (mcpBusy) return
-    if (!confirm(`¿Rotar el token de "${client.name}"? El token anterior dejará de funcionar.`)) return
-    setMcpBusy(client.id)
-    try {
-      const res = await fetch(`/api/admin/mcp/clients/${client.id}/rotate`, { method: 'POST', headers })
-      const data = await res.json()
-      if (!data.success) {
-        alert(data.error || 'No se pudo rotar el token')
-        return
-      }
-      setRevealedMcpToken(data.token || null)
-      setRevealedMcpClient(null)
-      await fetchMCPData()
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  async function updateMCPSessionStatus(session: MCPSession, status: MCPSession['status']) {
-    if (mcpBusy) return
-    if (status === 'blocked' && !confirm(`¿Bloquear esta sesión de "${session.client_name || 'MCP'}"?`)) return
-    setMcpBusy(session.id)
-    try {
-      const reason = status === 'blocked' ? window.prompt('Motivo del bloqueo (opcional):') || '' : ''
-      const res = await fetch(`/api/admin/mcp/sessions/${session.id}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({ status, reason }),
-      })
-      const data = await res.json()
-      if (!data.success) alert(data.error || 'No se pudo actualizar la sesión MCP')
-      await fetchMCPData()
-    } finally {
-      setMcpBusy(null)
-    }
-  }
-
-  function copyText(text: string) {
-    navigator.clipboard.writeText(text)
-  }
-
   const planColors: Record<string, string> = {
     free: 'bg-slate-100 text-slate-600',
     trial: 'bg-amber-100 text-amber-700',
@@ -2019,24 +1783,6 @@ export default function AdminPage() {
     return 'bg-slate-100 text-slate-700'
   }
 
-  function mcpStatusClass(status: string) {
-    if (status === 'active') return 'bg-emerald-100 text-emerald-700'
-    if (status === 'blocked') return 'bg-red-100 text-red-700'
-    if (status === 'revoked') return 'bg-slate-100 text-slate-500'
-    return 'bg-amber-100 text-amber-700'
-  }
-
-  function mcpStatusLabel(status: string) {
-    const labels: Record<string, string> = {
-      active: 'Activa',
-      blocked: 'Bloqueada',
-      revoked: 'Revocada',
-      pending: 'Pendiente',
-      closed: 'Cerrada',
-    }
-    return labels[status] || status
-  }
-
   function formatDateTime(value?: string) {
     if (!value) return 'Sin datos'
     const date = new Date(value)
@@ -2128,15 +1874,6 @@ export default function AdminPage() {
           <span className="ml-1 bg-gray-200 text-gray-600 rounded-full px-2 py-0.5 text-xs">{erosEnabledUsers}</span>
         </button>
         <button
-          onClick={() => { setTab('mcp'); setSearch(''); setDebouncedSearch('') }}
-          className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-            tab === 'mcp' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
-          }`}
-        >
-          <Bot className="w-4 h-4" /> MCP Global
-          <span className="ml-1 bg-gray-200 text-gray-600 rounded-full px-2 py-0.5 text-xs">{mcpClients.length}</span>
-        </button>
-        <button
           onClick={() => { setTab('offline'); setSearch(''); setDebouncedSearch('') }}
           className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium whitespace-nowrap transition-colors ${
             tab === 'offline' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
@@ -2163,7 +1900,7 @@ export default function AdminPage() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
             type="text"
-            placeholder={tab === 'accounts' ? 'Buscar cuentas...' : tab === 'users' ? 'Buscar usuarios...' : tab === 'roles' ? 'Buscar roles...' : tab === 'eros' ? 'Buscar usuarios con Eros...' : tab === 'mcp' ? 'Buscar conexiones MCP...' : 'Buscar...'}
+            placeholder={tab === 'accounts' ? 'Buscar cuentas...' : tab === 'users' ? 'Buscar usuarios...' : tab === 'roles' ? 'Buscar roles...' : tab === 'eros' ? 'Buscar usuarios con Eros...' : 'Buscar...'}
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="w-full pl-10 pr-16 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent"
@@ -2215,15 +1952,6 @@ export default function AdminPage() {
               className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors text-sm font-medium whitespace-nowrap disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4" /> Guardar
-            </button>
-          </div>
-        ) : tab === 'mcp' ? (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={fetchMCPData}
-              className="flex items-center gap-2 px-3 py-2 bg-slate-700 text-slate-100 rounded-lg hover:bg-slate-600 transition-colors text-sm font-medium whitespace-nowrap"
-            >
-              <RefreshCw className="w-4 h-4" /> Actualizar
             </button>
           </div>
         ) : tab === 'offline' ? null : KOMMO_ADMIN_UI_ENABLED && tab === 'integrations' ? (
@@ -2609,10 +2337,7 @@ export default function AdminPage() {
                         <span className="block text-xs text-gray-500">Servicio interno</span>
                         <input value={erosForm.bridge_url} onChange={e => setErosForm(f => ({ ...f, bridge_url: e.target.value }))} className="w-full min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500" />
                       </label>
-                      <label className="space-y-1">
-                        <span className="block text-xs text-gray-500">Acceso a datos</span>
-                        <input value={erosForm.mcp_base_url} onChange={e => setErosForm(f => ({ ...f, mcp_base_url: e.target.value }))} className="w-full min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500" />
-                      </label>
+
                       <label className="space-y-1">
                         <span className="block text-xs text-gray-500">Mensajes de contexto</span>
                         <input type="number" min={1} max={50} value={erosForm.max_history_messages} onChange={e => setErosForm(f => ({ ...f, max_history_messages: Math.max(1, Math.min(50, Number(e.target.value) || 20)) }))} className="w-full min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500" />
@@ -2677,8 +2402,6 @@ export default function AdminPage() {
                     <div className="mt-3 space-y-2 text-sm">
                       <div className="flex items-center justify-between"><span className="text-gray-600">Eros</span><span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${healthPill(healthBool(erosHealth?.bridge?.ok))}`}>{healthText(erosHealth?.bridge?.ok)}</span></div>
                       <div className="flex items-center justify-between"><span className="text-gray-600">OpenAI</span><span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${healthPill(erosOpenAIConnected)}`}>{erosOpenAIConnected ? 'Conectado' : 'Pendiente'}</span></div>
-                      <div className="flex items-center justify-between"><span className="text-gray-600">Acceso a datos</span><span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${healthPill(healthBool(erosHealth?.mcp?.authorized))}`}>{healthText(erosHealth?.mcp?.authorized)}</span></div>
-                      <div className="flex items-center justify-between"><span className="text-gray-600">Herramientas</span><span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{healthText(erosHealth?.bridge?.mcp_tools_count)}</span></div>
                       <div className="flex items-center justify-between"><span className="text-gray-600">Modelo</span><span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{String(erosHealth?.env?.codex_model || erosForm.codex_model)}</span></div>
                       <div className="flex items-center justify-between"><span className="text-gray-600">Razonamiento</span><span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{String(erosHealth?.env?.default_reasoning_effort || erosForm.default_reasoning_effort)}</span></div>
                       <div className="text-xs text-gray-400">Última prueba: {formatDateTime(erosHealth?.checked_at)}</div>
@@ -2713,204 +2436,6 @@ export default function AdminPage() {
           </div>
         ) : tab === 'offline' ? (
           <OfflineAccessAdminV5 />
-        ) : tab === 'mcp' ? (
-          <div className="p-5 space-y-6">
-            <div className="grid grid-cols-1 xl:grid-cols-[1fr_360px] gap-5">
-              <div className="rounded-lg border border-gray-200 overflow-hidden">
-                <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2"><Shield className="w-4 h-4 text-emerald-600" /> Conexiones MCP Globales</h3>
-                    <p className="text-xs text-gray-500 mt-0.5">Tokens únicos, sesiones visibles, bloqueo por conexión y auditoría.</p>
-                  </div>
-                  <span className="text-xs text-gray-400">{filteredMCPClients.length} conexiones</span>
-                </div>
-                <div className="divide-y divide-gray-100">
-                  {filteredMCPClients.length === 0 ? (
-                    <div className="p-8 text-center text-sm text-gray-400">Sin conexiones MCP</div>
-                  ) : filteredMCPClients.map(client => (
-                    <div key={client.id} className="p-4 hover:bg-gray-50">
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-gray-900">{client.name}</span>
-                            <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${mcpStatusClass(client.status)}`}>{mcpStatusLabel(client.status)}</span>
-                            <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{client.client_kind}</span>
-                          </div>
-	                          <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-gray-400">
-	                            <code>{client.oauth_client_id || client.id}</code><span>·</span><span>{client.active_sessions || 0} sesiones activas</span><span>·</span><span>Último uso: {formatDateTime(client.last_seen_at)}</span>
-	                          </div>
-                            {client.oauth_redirect_uri && (
-                              <div className="mt-1 text-xs text-gray-400 truncate">
-                                Redirect OAuth: <code>{client.oauth_redirect_uri}</code>
-                              </div>
-                            )}
-	                          <div className="flex flex-wrap items-center gap-1.5 mt-2">
-	                            {(client.allowed_accounts || []).filter(a => a.is_active).length === 0 ? (
-	                              <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700">Sin cuentas permitidas</span>
-	                            ) : (client.allowed_accounts || []).filter(a => a.is_active).map(account => (
-	                              <span key={account.account_id} className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-100">
-	                                {account.account_name}
-	                              </span>
-	                            ))}
-	                          </div>
-	                          {activeAccounts.length > 0 && (
-	                            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-1.5">
-	                              {activeAccounts.map(account => {
-	                                const selected = allowedAccountIds(client).includes(account.id)
-	                                return (
-	                                  <button
-	                                    key={account.id}
-	                                    type="button"
-	                                    onClick={() => updateMCPClientAccounts(client, account.id)}
-	                                    disabled={mcpBusy === client.id}
-	                                    className={`flex items-center gap-2 px-2 py-1.5 rounded border text-xs text-left transition-colors disabled:opacity-50 ${selected ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-gray-200 bg-white text-gray-500 hover:bg-gray-50'}`}
-	                                  >
-	                                    {selected ? <CheckSquare className="w-3.5 h-3.5 shrink-0" /> : <Square className="w-3.5 h-3.5 shrink-0" />}
-	                                    <span className="truncate">{account.name}</span>
-	                                  </button>
-	                                )
-	                              })}
-	                            </div>
-	                          )}
-	                          {client.blocked_reason && <p className="text-xs text-red-600 mt-1">{client.blocked_reason}</p>}
-	                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button onClick={() => rotateMCPClient(client)} disabled={mcpBusy === client.id || client.status === 'revoked'} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded disabled:opacity-40" title="Rotar token Bearer legacy"><RefreshCw className="w-4 h-4" /></button>
-                          {client.status === 'active' ? (
-                            <button onClick={() => updateMCPClientStatus(client, 'blocked')} disabled={mcpBusy === client.id} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded disabled:opacity-40" title="Bloquear"><Power className="w-4 h-4" /></button>
-                          ) : client.status === 'blocked' ? (
-                            <button onClick={() => updateMCPClientStatus(client, 'active')} disabled={mcpBusy === client.id} className="p-1.5 text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 rounded disabled:opacity-40" title="Reactivar"><CheckCircle2 className="w-4 h-4" /></button>
-                          ) : null}
-                          {client.status !== 'revoked' && <button onClick={() => updateMCPClientStatus(client, 'revoked')} disabled={mcpBusy === client.id} className="p-1.5 text-gray-400 hover:text-red-700 hover:bg-red-50 rounded disabled:opacity-40" title="Revocar y quitar del listado"><Trash2 className="w-4 h-4" /></button>}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-gray-200 p-4 space-y-4">
-	                <div>
-	                  <h3 className="text-sm font-semibold text-gray-900">Nueva conexión ChatGPT</h3>
-	                  <p className="text-xs text-gray-500 mt-1">Usa OAuth con PKCE. Crea una conexión por usuario o punto de acceso.</p>
-	                </div>
-	                <div className="space-y-2">
-	                  <input value={newMcpName} onChange={e => setNewMcpName(e.target.value)} className="w-full min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500" placeholder="ChatGPT - Usuario" />
-                    <input value={newMcpRedirectUri} onChange={e => setNewMcpRedirectUri(e.target.value)} onKeyDown={e => e.key === 'Enter' && createMCPClient()} className="w-full min-w-0 px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500" placeholder="URL de retorno de ChatGPT" />
-	                  <button onClick={createMCPClient} disabled={!newMcpName.trim() || !newMcpRedirectUri.trim() || newMcpAccountIds.length === 0 || mcpBusy === 'create'} className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"><Plus className="w-4 h-4" /> Crear conexión OAuth</button>
-	                </div>
-	                <div className="space-y-2">
-	                  <div className="flex items-center justify-between">
-	                    <span className="text-xs font-medium text-gray-700">Cuentas permitidas</span>
-	                    <span className="text-xs text-gray-400">{newMcpAccountIds.length} seleccionadas</span>
-	                  </div>
-	                  <div className="max-h-44 overflow-auto rounded-lg border border-gray-200 divide-y divide-gray-100">
-	                    {activeAccounts.length === 0 ? (
-	                      <div className="p-3 text-xs text-gray-400">No hay cuentas activas disponibles</div>
-	                    ) : activeAccounts.map(account => {
-	                      const selected = newMcpAccountIds.includes(account.id)
-	                      return (
-	                        <button
-	                          key={account.id}
-	                          type="button"
-	                          onClick={() => toggleNewMcpAccount(account.id)}
-	                          className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${selected ? 'bg-emerald-50 text-emerald-800' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
-	                        >
-	                          {selected ? <CheckSquare className="w-4 h-4 shrink-0" /> : <Square className="w-4 h-4 shrink-0" />}
-	                          <span className="truncate">{account.name}</span>
-	                          {account.slug && <span className="ml-auto text-xs text-gray-400 truncate">{account.slug}</span>}
-	                        </button>
-	                      )
-	                    })}
-	                  </div>
-	                </div>
-	                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 space-y-1">
-                  <p><strong>Endpoint principal:</strong> <code>https://clarin.naperu.cloud/mcp</code></p>
-                  <p><strong>Legacy SSE:</strong> <code>https://clarin.naperu.cloud/mcp/sse</code></p>
-                  <p><strong>Auth:</strong> OAuth, cliente definido por el usuario, PKCE S256.</p>
-                  <p><strong>Authorize:</strong> <code>https://clarin.naperu.cloud/oauth/authorize</code></p>
-                  <p><strong>Token:</strong> <code>https://clarin.naperu.cloud/oauth/token</code></p>
-                  <p><strong>Recurso:</strong> <code>https://clarin.naperu.cloud/mcp</code></p>
-                  <p><strong>Scopes:</strong> <code>mcp:read</code></p>
-                </div>
-                {revealedMcpClient && (
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-sm font-semibold text-emerald-900">Configuración OAuth</span>
-                      <button onClick={() => setRevealedMcpClient(null)} className="p-1 text-emerald-700 hover:bg-emerald-100 rounded"><X className="w-4 h-4" /></button>
-                    </div>
-                    <div className="space-y-2 text-xs text-emerald-900">
-                      <div>
-                        <span className="block font-medium mb-1">ID de cliente OAuth</span>
-                        <code className="block bg-white border border-emerald-200 rounded p-2 break-all">{revealedMcpClient.oauth_client_id || revealedMcpClient.id}</code>
-                        <button onClick={() => copyText(revealedMcpClient.oauth_client_id || revealedMcpClient.id)} className="mt-1 inline-flex items-center gap-1.5 px-2 py-1 bg-emerald-200 text-emerald-900 rounded text-xs font-medium hover:bg-emerald-300"><Copy className="w-3.5 h-3.5" /> Copiar</button>
-                      </div>
-                      <p>Secreto de cliente: dejar vacío. Método del token endpoint: none.</p>
-                    </div>
-                  </div>
-                )}
-                {revealedMcpToken && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="text-sm font-semibold text-amber-900">Token Bearer legacy</span>
-                      <button onClick={() => setRevealedMcpToken(null)} className="p-1 text-amber-700 hover:bg-amber-100 rounded"><X className="w-4 h-4" /></button>
-                    </div>
-                    <code className="block text-xs bg-white border border-amber-200 rounded p-2 break-all text-amber-900">{revealedMcpToken}</code>
-                    <button onClick={() => copyText(revealedMcpToken)} className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-200 text-amber-900 rounded-lg text-xs font-medium hover:bg-amber-300"><Copy className="w-3.5 h-3.5" /> Copiar</button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-              <div className="rounded-lg border border-gray-200 overflow-hidden">
-                <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-gray-900">Sesiones recientes</h3>
-                  <span className="text-xs text-gray-400">{mcpSessions.length}</span>
-                </div>
-                <div className="divide-y divide-gray-100 max-h-[360px] overflow-auto">
-                  {mcpSessions.length === 0 ? <div className="p-8 text-center text-sm text-gray-400">Sin sesiones</div> : mcpSessions.map(session => (
-                    <div key={session.id} className="p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-sm text-gray-900">{session.client_name || session.client_id}</span>
-                            <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${mcpStatusClass(session.status)}`}>{mcpStatusLabel(session.status)}</span>
-                            <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{session.transport}</span>
-                          </div>
-                          <div className="text-xs text-gray-400 mt-1">Visto: {formatDateTime(session.last_seen_at)} · IP hash {session.ip_hash?.slice(0, 10) || 'n/a'}</div>
-                        </div>
-                        {session.status === 'active' ? (
-                          <button onClick={() => updateMCPSessionStatus(session, 'blocked')} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded" title="Bloquear sesión"><Power className="w-4 h-4" /></button>
-                        ) : session.status === 'blocked' ? (
-                          <button onClick={() => updateMCPSessionStatus(session, 'active')} className="p-1.5 text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 rounded" title="Reactivar sesión"><CheckCircle2 className="w-4 h-4" /></button>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-gray-200 overflow-hidden">
-                <div className="px-4 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-gray-900">Auditoría MCP</h3>
-                  <span className="text-xs text-gray-400">{mcpAudit.length}</span>
-                </div>
-                <div className="divide-y divide-gray-100 max-h-[360px] overflow-auto">
-                  {mcpAudit.length === 0 ? <div className="p-8 text-center text-sm text-gray-400">Sin eventos de auditoría</div> : mcpAudit.map(event => (
-                    <div key={event.id} className="p-4">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${event.event_type.includes('failure') || event.event_type.includes('denied') ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>{event.event_type}</span>
-                        {event.tool_name && <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{event.tool_name}</span>}
-                        <span className="ml-auto text-xs text-gray-400">{formatDateTime(event.created_at)}</span>
-                      </div>
-                      <div className="text-xs text-gray-500 mt-1">{event.client_name || 'Sin cliente'} · IP hash {event.ip_hash?.slice(0, 10) || 'n/a'}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
         ) : KOMMO_ADMIN_UI_ENABLED && tab === 'integrations' ? (
           <table className="w-full text-sm">
             <thead className="bg-gray-50 sticky top-0">

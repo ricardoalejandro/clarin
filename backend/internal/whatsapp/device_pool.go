@@ -1309,6 +1309,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		QuotedIsFromMe:  quotedIsFromMe,
 	}
 
+	markMCPDisappearing(msg, evt)
 	applyProviderEventForwarding(msg, evt)
 	msg.IsViewOnce = msg.IsViewOnce || evt.IsViewOnce
 
@@ -2299,6 +2300,7 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 				IsViewOnce:             content.IsViewOnce || parsedEvt.IsViewOnce,
 			}
 
+			markMCPDisappearing(msg, parsedEvt)
 			applyProviderEventForwarding(msg, parsedEvt)
 			quote := p.extractMessageQuote(ctx, instance, chat.ID, parsedEvt.Message)
 			quote.Apply(msg)
@@ -2718,6 +2720,7 @@ func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceIns
 		PollMaxSelections: maxSelections,
 	}
 
+	markMCPDisappearing(msg, evt)
 	if history, _ := ctx.Value(groupHistoryContextKey{}).(bool); history {
 		msg.IsRead = true
 		msg.Sender = &domain.MessageSender{Origin: "history"}
@@ -3278,6 +3281,9 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
+		if send, ok := domain.MessageSendContextFrom(ctx); ok && send.Sender.Origin == "mcp" {
+			return nil, fmt.Errorf("WhatsApp aceptó el mensaje pero no se pudo confirmar su registro")
+		}
 		log.Printf("[SendMessage] Failed to save message: %v", err)
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
@@ -3308,6 +3314,9 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
+	if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+		return whatsmeow.SendResponse{}, jid, err
+	}
 	resp, err := instance.Client.SendMessage(ctx, jid, msg, request)
 	if err == nil {
 		return resp, p.sentMessageChatIdentity(ctx, instance, jid, resp), nil
@@ -3329,6 +3338,9 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 
 	log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
+	if authErr := domain.ValidateMessageSendAuthorization(ctx); authErr != nil {
+		return resp, jid, authErr
+	}
 	lidResp, retryErr := instance.Client.SendMessage(ctx, lidJID, msg, request)
 	if retryErr != nil {
 		return resp, jid, fmt.Errorf("%w; LID retry to %s also failed: %v", err, lidJID.ToNonAD().String(), retryErr)
@@ -3452,6 +3464,9 @@ func (p *DevicePool) SendReplyMessage(ctx context.Context, deviceID uuid.UUID, t
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
+		if send, ok := domain.MessageSendContextFrom(ctx); ok && send.Sender.Origin == "mcp" {
+			return nil, fmt.Errorf("WhatsApp aceptó la respuesta pero no se pudo confirmar su registro")
+		}
 		log.Printf("[SendReplyMessage] Failed to save message: %v", err)
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
