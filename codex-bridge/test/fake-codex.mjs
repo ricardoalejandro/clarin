@@ -89,7 +89,8 @@ rl.on('line', line => {
     case 'account/login/start': {
       loginSequence += 1
       const loginId = `login-${loginSequence}`
-      const timer = setTimeout(() => completeLogin(loginId), 180)
+      // The first code models a human who cancels, independent of host scheduling.
+      const timer = loginSequence === 1 ? null : setTimeout(() => completeLogin(loginId), 180)
       pendingLogin = { id: loginId, timer }
       send({
         id: message.id,
