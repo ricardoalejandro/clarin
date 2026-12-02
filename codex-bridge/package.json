@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Private Clarin Eros bridge for Codex app-server and Clarin MCP tools.",
+  "description": "Private Clarin Eros bridge for Codex app-server without messaging tools.",
   "scripts": {
     "start": "node server.js",
     "check": "node --check server.js",

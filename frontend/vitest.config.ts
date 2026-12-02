@@ -14,6 +14,7 @@ export default defineConfig({
     setupFiles: ['./vitest.setup.ts'],
     include: [
       'src/proxy.test.ts',
+      'src/app/oauth/**/*.test.ts',
       'src/utils/chatInbox.test.ts',
       'src/utils/chatGroupsPins.test.ts',
       'src/utils/chatMentions.test.ts',

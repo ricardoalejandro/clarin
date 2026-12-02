@@ -507,6 +507,7 @@ func (p *DevicePool) handleGroupMessage(ctx context.Context, instance *DeviceIns
 		status = "sent"
 	}
 	msg := &domain.Message{AccountID: instance.AccountID, DeviceID: &instance.ID, ChatID: chat.ID, MessageID: evt.Info.ID, FromJID: &sender, FromName: strPtr(evt.Info.PushName), Body: &content.Body, MessageType: &content.MessageType, MediaURL: content.MediaURL, MediaMimetype: content.MediaMimetype, MediaFilename: content.MediaFilename, MediaSize: content.MediaSize, MediaAssetID: content.MediaAssetID, IsFromMe: evt.Info.IsFromMe, Status: &status, Timestamp: evt.Info.Timestamp, Latitude: content.Latitude, Longitude: content.Longitude, ContactName: content.ContactName, ContactPhone: content.ContactPhone, ContactVCard: content.ContactVCard, IsViewOnce: content.IsViewOnce || evt.IsViewOnce, Mentions: groupMessageMentions(evt.Message)}
+	markMCPDisappearing(msg, evt)
 	applyProviderEventForwarding(msg, evt)
 	msg.MediaUnavailableReason = content.MediaUnavailableReason
 	quote := p.extractMessageQuote(ctx, instance, chat.ID, evt.Message)

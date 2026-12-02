@@ -104,6 +104,13 @@ const nextConfig = {
       { source: '/login', headers: loginHeaders },
       { source: '/signup', headers: noStore },
       { source: '/dashboard/:path*', headers: noStore },
+      { source: '/dashboard/mcp/approvals/:id', headers: [
+        ...noStore,
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'" },
+        { key: 'X-Frame-Options', value: 'DENY' },
+        { key: 'Referrer-Policy', value: 'no-referrer' },
+        { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+      ] },
       { source: '/dashboard/whiteboards/:path*', headers: whiteboardHeaders },
       { source: '/dashboard/tasks/:path*', headers: whiteboardHeaders },
       { source: '/shared/whiteboards/:path*', headers: whiteboardHeaders },

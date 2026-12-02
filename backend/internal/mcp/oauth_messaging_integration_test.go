@@ -1,0 +1,295 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/service"
+	"github.com/naperu/clarin/pkg/database"
+)
+
+// Creates and drops only a randomly named database on the explicitly supplied QA cluster.
+func TestMessagingOAuthLifecycle(t *testing.T) {
+	raw := os.Getenv("MCP_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("requires MCP_TEST_DATABASE_URL pointing to disposable PostgreSQL")
+	}
+	ctx := context.Background()
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		t.Fatal("invalid QA database URL")
+	}
+	u.Path = "/postgres"
+	admin, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal("cannot access QA database")
+	}
+	defer admin.Close()
+	name := "clarin_mcp_oauth_qa_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err = admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	}()
+	u.Path = "/" + name
+	db, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err = database.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b, user := uuid.New(), uuid.New(), uuid.New()
+	exec(`INSERT INTO accounts(id,name) VALUES($1,'Cuenta A'),($2,'Cuenta B')`, a, b)
+	exec(`INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,'mcp-qa','qa@example.invalid','unused')`, user, a)
+	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, user, a, b)
+	s := New(repository.NewRepositories(db), nil, "qa-only", "test")
+	secondAdmin := uuid.New()
+	exec(`INSERT INTO users(id,account_id,username,email,password_hash,is_super_admin) VALUES($1,$2,'second-qa','second@example.invalid','unused',TRUE)`, secondAdmin, a)
+	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, secondAdmin, a, b)
+	if ok, err := s.repos.MCP.IsMessagingAdmin(ctx, b, secondAdmin); err != nil || ok {
+		t.Fatal("global superadmin granted access through an agent membership")
+	}
+	repo := s.repos.MCP
+	cb := "https://chatgpt.com/connector/oauth/fixture"
+	c, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.CreateMessagingClient(ctx, b, user, "unauthorized", cb, true); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("account B creation %v", err)
+	}
+	if _, err = repo.GetMessagingClient(ctx, b, c.ID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("account B could read connection")
+	}
+	if err = repo.ChangeMessagingClient(ctx, b, user, c.ID, "revoked", ""); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("account B could revoke connection")
+	}
+	v := strings.Repeat("x", 50)
+	q := url.Values{"client_id": {c.ID.String()}, "redirect_uri": {cb}, "response_type": {"code"}, "resource": {mcpResourceURI}, "scope": {"mcp:read mcp:write"}, "code_challenge_method": {"S256"}, "code_challenge": {pkceChallenge(v)}, "state": {"opaque-state"}}
+	signedIn := true
+	activeAccount := a
+	activeUser := user
+	authorize := s.oauthConsentHandler(func(context.Context, string) (*service.JWTClaims, error) {
+		if !signedIn {
+			return nil, errors.New("logged out")
+		}
+		return &service.JWTClaims{AccountID: activeAccount, UserID: activeUser}, nil
+	})
+	request := func(h http.Handler, method, target, origin string, f url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(f.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.AddCookie(&http.Cookie{Name: "auth-token", Value: "synthetic-login"})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	callConsent := func(method, origin, proof, decision string) *httptest.ResponseRecorder {
+		return request(authorize, method, "/oauth/authorize?"+q.Encode(), origin, url.Values{"consent": {proof}, "decision": {decision}})
+	}
+	proof := func() string {
+		t.Helper()
+		w := callConsent("GET", "", "", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "&lt;ChatGPT QA&gt;") {
+			t.Fatalf("expected escaped consent %d", w.Code)
+		}
+		m := regexp.MustCompile(`name="consent" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+		if len(m) != 2 {
+			t.Fatal("missing consent proof")
+		}
+		return m[1]
+	}
+	token := func(f url.Values, want int) map[string]any {
+		t.Helper()
+		w := request(s.oauthTokenHandler(), "POST", "/oauth/token", "", f)
+		if w.Code != want {
+			t.Fatalf("token status %d, want %d", w.Code, want)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	codeForm := func(code string) url.Values {
+		return url.Values{"grant_type": {"authorization_code"}, "client_id": {c.ID.String()}, "code": {code}, "resource": {mcpResourceURI}, "redirect_uri": {cb}, "code_verifier": {v}}
+	}
+	doGrant := func() map[string]any {
+		t.Helper()
+		p := proof()
+		w := callConsent("POST", mcpPublicBaseURL, p, "allow")
+		u, e := url.Parse(w.Header().Get("Location"))
+		if e != nil || w.Code != 303 || u.Query().Get("state") != "opaque-state" || u.Query().Get("code") == "" {
+			t.Fatalf("consent failed %d", w.Code)
+		}
+		if callConsent("POST", mcpPublicBaseURL, p, "allow").Code != 409 {
+			t.Fatal("approval replayed")
+		}
+		f := codeForm(u.Query().Get("code"))
+		f.Set("code_verifier", strings.Repeat("w", 50))
+		token(f, 400)
+		f.Set("code_verifier", v)
+		pair := token(f, 200)
+		token(f, 400)
+		return pair
+	}
+	refreshForm := func(pair map[string]any) url.Values {
+		return url.Values{"grant_type": {"refresh_token"}, "client_id": {c.ID.String()}, "refresh_token": {pair["refresh_token"].(string)}}
+	}
+	grant := func(pair map[string]any) (*repository.MCPGrant, error) {
+		return repo.AuthenticateMessagingToken(ctx, hashKey(pair["access_token"].(string)), mcpResourceURI)
+	}
+	p := proof()
+	if callConsent("POST", "https://wrong.invalid", p, "allow").Code != 403 {
+		t.Fatal("CSRF accepted")
+	}
+	signedIn = false
+	if callConsent("POST", mcpPublicBaseURL, p, "allow").Code != 401 {
+		t.Fatal("logged-out browser accepted")
+	}
+	signedIn = true
+	activeAccount = b
+	if callConsent("GET", "", "", "").Code != 403 {
+		t.Fatal("wrong active account accepted")
+	}
+	activeAccount = a
+	denied := callConsent("POST", mcpPublicBaseURL, proof(), "deny")
+	if denied.Code != 303 || !strings.Contains(denied.Header().Get("Location"), "error=access_denied") {
+		t.Fatal("denial failed")
+	}
+	first := doGrant()
+	g, err := grant(first)
+	if err != nil || g.UserID != user || g.AccountID != a || g.ClientID != c.ID {
+		t.Fatalf("bad grant %v", err)
+	}
+	if err = repo.CloseMessagingSession(ctx, b, user, g.SessionID); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("other tenant closed session")
+	}
+	// Independent consents by different administrators must never share sessions.
+	activeUser = secondAdmin
+	second := doGrant()
+	secondGrant, err := grant(second)
+	if err != nil || secondGrant.UserID != secondAdmin || secondGrant.SessionID == g.SessionID {
+		t.Fatal("grantor identity conflated")
+	}
+	activeUser = user
+	rpc := func(method, token, session string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"QA","version":"1"}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if session != "" {
+			req.Header.Set("Mcp-Session-Id", session)
+		}
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, req)
+		return w
+	}
+	token1 := first["access_token"].(string)
+	if w := rpc("POST", token1, ""); w.Code != 200 || w.Header().Get("Mcp-Session-Id") != "" || !strings.Contains(w.Body.String(), "serverInfo") {
+		t.Fatalf("stateless initialization failed: HTTP %d", w.Code)
+	}
+	if w := rpc("POST", token1, secondGrant.SessionID.String()); w.Code != 400 {
+		t.Fatal("client-supplied transport session accepted")
+	}
+	if w := rpc("GET", token1, ""); w.Code != 405 {
+		t.Fatal("notification stream accepted")
+	}
+	f := refreshForm(first)
+	fresh := token(f, 200)
+	token(f, 400)
+	if _, err = grant(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.CloseMessagingSession(ctx, a, user, g.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = grant(fresh); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("closed session active")
+	}
+	token(refreshForm(fresh), 400)
+	if _, err = grant(second); err != nil {
+		t.Fatal("closing one grant revoked another administrator's consent")
+	}
+	next := doGrant()
+	exec(`UPDATE user_accounts SET role='agent' WHERE user_id=$1 AND account_id=$2`, user, a)
+	if _, err = grant(next); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("lost role still authorized")
+	}
+	if callConsent("GET", "", "", "").Code != 403 {
+		t.Fatal("lost role can approve")
+	}
+	exec(`UPDATE user_accounts SET role='admin' WHERE user_id=$1 AND account_id=$2`, user, a)
+	token(refreshForm(next), 400)
+	next = doGrant()
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "blocked", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = grant(next); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("unblocking revived access")
+	}
+	token(refreshForm(next), 400)
+	next = doGrant()
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "revoked", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", ""); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("revoked client revived")
+	}
+	token(refreshForm(next), 400)
+	if rows, err := repo.ListMessagingSessions(ctx, b); err != nil || len(rows) != 0 {
+		t.Fatal("cross-account session listing")
+	}
+	if rows, err := repo.ListMessagingAudit(ctx, b); err != nil || len(rows) != 0 {
+		t.Fatal("cross-account audit listing")
+	}
+	// Model an installation containing a legacy connection alongside the new one, then replay migration twice.
+	legacy := uuid.New()
+	exec(`INSERT INTO mcp_clients(id,name,token_hash) VALUES($1,'legacy QA','synthetic-hash')`, legacy)
+	exec(`INSERT INTO mcp_client_accounts(client_id,account_id) VALUES($1,$2)`, legacy, b)
+	exec(`DELETE FROM app_data_migrations WHERE key='mcp_messaging_oauth_cutover_v1'`)
+	survivor, err := repo.CreateMessagingClient(ctx, a, user, "new QA", cb, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err = database.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var retired bool
+	if err = db.QueryRow(ctx, `SELECT status='revoked' AND NOT EXISTS(SELECT FROM mcp_client_accounts WHERE client_id=$1) FROM mcp_clients WHERE id=$1`, legacy).Scan(&retired); err != nil || !retired {
+		t.Fatal("legacy connection not retired")
+	}
+	if _, err = repo.ActiveMessagingClient(ctx, survivor.ID); err != nil {
+		t.Fatal("new connection retired on restart")
+	}
+}

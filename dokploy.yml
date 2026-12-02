@@ -49,8 +49,6 @@ envExample:
   - EROS_CODEX_REASONING_EFFORT
   - EROS_CODEX_REQUEST_TIMEOUT_MS
   - EROS_CODEX_BRIDGE_TIMEOUT
-  - EROS_MCP_BASE_URL
-  - EROS_MCP_ACCESS_TOKEN
 
 # Volumes (persistent storage)
 volumes:
