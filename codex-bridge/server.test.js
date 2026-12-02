@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import test from 'node:test'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
+const testWaitMs = Math.min(120_000, Math.max(5_000, Number(process.env.CLARIN_BRIDGE_TEST_WAIT_MS) || 5_000))
 const fakeCodex = path.join(root, 'test', 'fake-codex.mjs')
 const bridgeToken = 'integration-test-token'
 
@@ -29,7 +30,7 @@ async function requestJSON(baseURL, pathname, options = {}) {
   return { response, body }
 }
 
-async function waitForBridge(baseURL, timeoutMs = 5000) {
+async function waitForBridge(baseURL, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -45,7 +46,7 @@ async function waitForBridge(baseURL, timeoutMs = 5000) {
   throw new Error('bridge did not start in time')
 }
 
-async function waitForConnected(baseURL, timeoutMs = 4000) {
+async function waitForConnected(baseURL, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const { body } = await requestJSON(baseURL, '/auth/status', {
@@ -57,7 +58,7 @@ async function waitForConnected(baseURL, timeoutMs = 4000) {
   throw new Error('device login did not complete in time')
 }
 
-async function waitForTurn(baseURL, headers, locator, timeoutMs = 4000) {
+async function waitForTurn(baseURL, headers, locator, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const result = await requestJSON(baseURL, '/turn/read', {
@@ -162,7 +163,6 @@ test('managed OpenAI device connection lifecycle', async t => {
   })
   assert.equal(unauthorizedTurn.response.status, 401)
 
-  const startedAt = Date.now()
   const startedTurn = await requestJSON(baseURL, '/turn/start', {
     method: 'POST',
     headers,
@@ -172,7 +172,6 @@ test('managed OpenAI device connection lifecycle', async t => {
   assert.equal(startedTurn.body.success, true)
   assert.match(startedTurn.body.codex_thread_id, /^thread-/)
   assert.match(startedTurn.body.codex_turn_id, /^turn-/)
-  assert.ok(Date.now() - startedAt < 1000, 'turn/start should not wait for model completion')
 
   const completedTurn = await waitForTurn(baseURL, headers, {
     codex_thread_id: startedTurn.body.codex_thread_id,
@@ -215,6 +214,10 @@ test('managed OpenAI device connection lifecycle', async t => {
     headers,
     body: JSON.stringify({ ...turnPayload, message: 'KEEP_RUNNING' })
   })
+  // KEEP_RUNNING completes only after interruption. Returning these IDs proves
+  // turn/start is asynchronous without relying on the host's CPU budget.
+  assert.equal(runningTurn.response.status, 202, output)
+  assert.ok(runningTurn.body.codex_turn_id)
   const interrupted = await requestJSON(baseURL, '/turn/interrupt', {
     method: 'POST',
     headers,
