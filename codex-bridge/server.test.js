@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -75,7 +75,6 @@ async function waitForTurn(baseURL, headers, locator, timeoutMs = testWaitMs) {
 test('managed OpenAI device connection lifecycle', async t => {
   const port = await freePort()
   const codexHome = await mkdtemp(path.join(tmpdir(), 'clarin-codex-bridge-test-'))
-  await chmod(fakeCodex, 0o755)
   let output = ''
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
@@ -83,6 +82,7 @@ test('managed OpenAI device connection lifecycle', async t => {
       ...process.env,
       PORT: String(port),
       CODEX_HOME: codexHome,
+      EROS_CODEX_WORKDIR: path.join(codexHome, 'workdir'),
       CODEX_BIN: fakeCodex,
       EROS_CODEX_BRIDGE_TOKEN: bridgeToken,
       EROS_MCP_BASE_URL: 'http://clarin.test/mcp',
@@ -92,9 +92,11 @@ test('managed OpenAI device connection lifecycle', async t => {
   })
   child.stdout.on('data', chunk => { output += chunk.toString('utf8') })
   child.stderr.on('data', chunk => { output += chunk.toString('utf8') })
+  const closed = new Promise(resolve => child.once('close', resolve))
   t.after(async () => {
     if (child.exitCode === null) child.kill('SIGTERM')
-    await rm(codexHome, { recursive: true, force: true })
+    await closed
+    await rm(codexHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
   })
 
   const baseURL = `http://127.0.0.1:${port}`

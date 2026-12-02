@@ -218,7 +218,10 @@ class CodexAppServer {
   async start() {
     await prepareCodexHome()
     this.authIssue = null
-    const child = spawn(CODEX_BIN, ['app-server', '--stdio'], {
+    // A configured Node entry point can also run on hosts without POSIX shebangs.
+    const nodeEntry = /\.(?:mjs|cjs|js)$/i.test(CODEX_BIN)
+    const args = ['app-server', '--stdio']
+    const child = spawn(nodeEntry ? process.execPath : CODEX_BIN, nodeEntry ? [CODEX_BIN, ...args] : args, {
       cwd: WORKDIR,
       env: codexEnv(),
       stdio: ['pipe', 'pipe', 'pipe']
