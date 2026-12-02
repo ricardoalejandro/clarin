@@ -139,7 +139,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		return out
 	}
 	codeForm := func(code string) url.Values {
-		return url.Values{"grant_type": {"authorization_code"}, "client_id": {c.ID.String()}, "code": {code}, "resource": {mcpResourceURI}, "redirect_uri": {cb}, "code_verifier": {v}}
+		return url.Values{"grant_type": {"authorization_code"}, "client_id": {q.Get("client_id")}, "code": {code}, "resource": {mcpResourceURI}, "redirect_uri": {cb}, "code_verifier": {v}}
 	}
 	doGrant := func() map[string]any {
 		t.Helper()
@@ -215,6 +215,26 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	if w := rpc("POST", token1, ""); w.Code != 200 || w.Header().Get("Mcp-Session-Id") != "" || !strings.Contains(w.Body.String(), "serverInfo") {
 		t.Fatalf("stateless initialization failed: HTTP %d", w.Code)
 	}
+	t.Run("five tools over HTTP with scoped OAuth grants", func(t *testing.T) {
+		// Obtain three real OAuth credentials, including read-only consent for a
+		// write-capable registration and independent write consent in another tenant.
+		q.Set("scope", "mcp:read")
+		readOnly := doGrant()
+		foreign, foreignUser := uuid.New(), uuid.New()
+		exec(`INSERT INTO accounts(id,name) VALUES($1,'HTTP synthetic other')`, foreign)
+		exec(`INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,'mcp-other-http','other-http@example.invalid','unused')`, foreignUser, foreign)
+		exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin') ON CONFLICT(user_id,account_id) DO UPDATE SET role='admin'`, foreignUser, foreign)
+		foreignClient, e := repo.CreateMessagingClient(ctx, foreign, foreignUser, "<ChatGPT QA>", cb, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		q.Set("scope", "mcp:read mcp:write")
+		q.Set("client_id", foreignClient.ID.String())
+		activeAccount, activeUser = foreign, foreignUser
+		defer func() { q.Set("client_id", c.ID.String()); activeAccount, activeUser = a, user }()
+		foreignPair := doGrant()
+		assertMessagingHTTPTools(t, s, db, a, foreign, token1, readOnly["access_token"].(string), foreignPair["access_token"].(string))
+	})
 	// A valid, unexpired grant cannot bypass the account suspension, even
 	// when the grantor is a global administrator. Trial and grace use the
 	// same eligibility rules as the ordinary Chats inbox.

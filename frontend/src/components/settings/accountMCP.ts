@@ -7,7 +7,7 @@ export interface Connection {
 export interface Session { id: string; client_name?: string; status: string; last_seen_at: string }
 export interface Audit { id: string; event_type: string; tool_name?: string; client_name?: string; created_at: string }
 export interface Approval {
-  account_id: string; account_name: string; reply_unavailable?: boolean
+  account_id: string; account_name: string; reply_unavailable?: boolean; sender_unavailable?: boolean
   id: string; chat_id: string; chat_name: string; kind: string; device_name: string; body: string
   state: string; expires_at: string; client_name: string
   reply_to?: { id: string; author: string; body: string; type: string }
@@ -26,7 +26,7 @@ export function canDecide(approval: Approval, csrf: string | undefined, now: num
 
 export function canApprove(approval: Approval, csrf: string | undefined, now: number) {
   return canDecide(approval, csrf, now) && approvalID.test(approval.account_id) && approvalID.test(approval.chat_id)
-    && (approval.kind === 'direct' || approval.kind === 'group') && Boolean(approval.body?.trim()) && !approval.reply_unavailable
+    && (approval.kind === 'direct' || approval.kind === 'group') && Boolean(approval.body?.trim()) && !approval.reply_unavailable && !approval.sender_unavailable
 }
 
 export function newClientPayload(name: string, redirect: string, write: boolean) {

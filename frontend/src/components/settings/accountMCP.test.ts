@@ -25,7 +25,7 @@ describe('account-scoped MCP', () => {
     const before = Date.parse(pending.expires_at) - 1
     const exact = {...pending, account_id:'00000000-0000-4000-a000-000000000001', chat_id:'00000000-0000-4000-a000-000000000002', body:'  texto\n', kind:'direct'}
     expect(canApprove(exact,'fixture',before)).toBe(true)
-    for (const patch of [{account_id:''},{chat_id:'ambiguous'},{kind:'unknown'},{body:' '},{reply_unavailable:true}]) {
+    for (const patch of [{account_id:''},{chat_id:'ambiguous'},{kind:'unknown'},{body:' '},{reply_unavailable:true},{sender_unavailable:true}]) {
       const candidate = {...exact, ...patch}
       expect(canApprove(candidate,'fixture',before)).toBe(false)
       expect(canDecide(candidate,'fixture',before)).toBe(true)

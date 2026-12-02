@@ -83,7 +83,7 @@ func ParseMCPChatCursor(raw string) (MCPChatCursor, error) {
 	return c, nil
 }
 
-const mcpAllowedWeb = ` ((c.channel_key='whatsapp_web' OR c.channel_key LIKE 'whatsapp\_web\_group:%' ESCAPE '\')
+const mcpAllowedWeb = ` (` + whatsAppWebChannelSQL + `
 	AND (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid' OR c.jid LIKE '%@g.us')
 	AND c.canonical_chat_id IS NULL) `
 const mcpChatName = `COALESCE(NULLIF(g.subject,''),NULLIF(ct.custom_name,''),NULLIF(ct.name,''),NULLIF(c.name,''),NULLIF(ct.push_name,''),CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN split_part(c.jid,'@',1) END,'Conversación')`
@@ -244,27 +244,29 @@ func (r *Repositories) mcpQuote(ctx context.Context, account, chat, id uuid.UUID
 }
 
 type MCPChatApproval struct {
-	AccountID        uuid.UUID     `json:"account_id"`
-	AccountName      string        `json:"account_name"`
-	ReplyID          *uuid.UUID    `json:"-"`
-	ReplyDigest      []byte        `json:"-"`
-	ReplyTo          *MCPChatQuote `json:"reply_to,omitempty"`
-	ReplyUnavailable bool          `json:"reply_unavailable,omitempty"`
-	ID               uuid.UUID     `json:"id"`
-	ChatID           uuid.UUID     `json:"chat_id"`
-	ChatName         string        `json:"chat_name"`
-	DeviceName       string        `json:"device_name"`
-	Kind             string        `json:"kind"`
-	Body             string        `json:"body"`
-	State            string        `json:"state"`
-	ExpiresAt        time.Time     `json:"expires_at"`
-	ClientName       string        `json:"client_name"`
-	MessageID        *uuid.UUID    `json:"message_id,omitempty"`
-	DeviceID         uuid.UUID     `json:"-"`
-	JID              string        `json:"-"`
-	Revision         int64         `json:"-"`
-	ClientID         uuid.UUID     `json:"-"`
-	SessionID        uuid.UUID     `json:"-"`
+	SenderUnavailable        bool          `json:"sender_unavailable,omitempty"`
+	SenderSessionFingerprint string        `json:"-"`
+	AccountID                uuid.UUID     `json:"account_id"`
+	AccountName              string        `json:"account_name"`
+	ReplyID                  *uuid.UUID    `json:"-"`
+	ReplyDigest              []byte        `json:"-"`
+	ReplyTo                  *MCPChatQuote `json:"reply_to,omitempty"`
+	ReplyUnavailable         bool          `json:"reply_unavailable,omitempty"`
+	ID                       uuid.UUID     `json:"id"`
+	ChatID                   uuid.UUID     `json:"chat_id"`
+	ChatName                 string        `json:"chat_name"`
+	DeviceName               string        `json:"device_name"`
+	Kind                     string        `json:"kind"`
+	Body                     string        `json:"body"`
+	State                    string        `json:"state"`
+	ExpiresAt                time.Time     `json:"expires_at"`
+	ClientName               string        `json:"client_name"`
+	MessageID                *uuid.UUID    `json:"message_id,omitempty"`
+	DeviceID                 uuid.UUID     `json:"-"`
+	JID                      string        `json:"-"`
+	Revision                 int64         `json:"-"`
+	ClientID                 uuid.UUID     `json:"-"`
+	SessionID                uuid.UUID     `json:"-"`
 }
 
 const mcpWriteGrant = `EXISTS (SELECT FROM mcp_active_chat_grants grantrow WHERE grantrow.session_id=a.session_id
@@ -293,10 +295,10 @@ func (r *Repositories) MCPPrepareChat(ctx context.Context, p MCPChatActor, chat,
 		digest = q.digest()
 	}
 	var id uuid.UUID
-	e := r.DB().QueryRow(ctx, `INSERT INTO mcp_chat_approvals(account_id,client_id,session_id,user_id,chat_id,device_id,jid,binding_revision,chat_name,device_name,idempotency_key,request_hash,body,reply_to_id,reply_digest)
-	SELECT c.account_id,$2,$3,$4,c.id,c.device_id,c.jid,c.binding_revision,`+mcpChatName+`,COALESCE(d.name,''),$6,$7,$8,$10,$11
-	FROM chats c`+mcpChatJoins+` WHERE c.account_id=$1 AND c.id=$5 AND c.device_id IS NOT NULL AND `+mcpAllowedWeb+`
-	AND (c.jid NOT LIKE '%@g.us' OR ($9 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id IS NOT NULL))
+	e := r.DB().QueryRow(ctx, `INSERT INTO mcp_chat_approvals(account_id,client_id,session_id,user_id,chat_id,device_id,jid,binding_revision,chat_name,device_name,idempotency_key,request_hash,body,reply_to_id,reply_digest,sender_owner_id,sender_epoch_id)
+	SELECT c.account_id,$2,$3,$4,c.id,c.device_id,c.jid,c.binding_revision,`+mcpChatName+`,COALESCE(d.name,''),$6,$7,$8,$10,$11,epoch.owner_id,epoch.id
+	FROM chats c`+mcpChatJoins+` JOIN whatsapp_device_owner_epochs epoch ON epoch.account_id=c.account_id AND epoch.device_id=c.device_id AND epoch.ended_at IS NULL AND epoch.session_fingerprint<>'' WHERE c.account_id=$1 AND c.id=$5 AND c.device_id IS NOT NULL AND `+mcpAllowedWeb+`
+	AND (c.jid NOT LIKE '%@g.us' OR ($9 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id=epoch.owner_id))
 	AND EXISTS(SELECT FROM mcp_active_chat_grants x WHERE x.account_id=$1 AND x.client_id=$2 AND x.session_id=$3 AND x.user_id=$4 AND 'mcp:write'=ANY(string_to_array(x.scope,' ')))
 	ON CONFLICT(session_id,idempotency_key) DO UPDATE SET idempotency_key=EXCLUDED.idempotency_key
 	WHERE mcp_chat_approvals.account_id=EXCLUDED.account_id AND mcp_chat_approvals.user_id=EXCLUDED.user_id AND mcp_chat_approvals.request_hash=EXCLUDED.request_hash RETURNING id`, p.Account, p.Client, p.Session, p.User, chat, key, approvalHash(chat, body, replies...), body, groups, reply, digest).Scan(&id)
@@ -311,11 +313,12 @@ func (r *Repositories) MCPGetApproval(ctx context.Context, account, user, id uui
 	CASE WHEN a.state='pending' AND NOW()<a.expires_at THEN a.body ELSE '' END,
 	CASE WHEN a.state='pending' AND NOW()>=a.expires_at THEN 'expired' WHEN a.state IN ('sending','uncertain') AND persisted.id IS NOT NULL THEN 'sent'
 	WHEN a.state='sending' AND a.claimed_at<NOW()-interval '2 minutes' THEN 'uncertain' ELSE a.state END,
-	a.expires_at,c.name,COALESCE(a.message_id,persisted.id),a.device_id,a.jid,a.binding_revision,a.client_id,a.session_id,a.reply_to_id,a.reply_digest,a.account_id,account.name
+	a.expires_at,c.name,COALESCE(a.message_id,persisted.id),a.device_id,a.jid,a.binding_revision,a.client_id,a.session_id,a.reply_to_id,a.reply_digest,a.account_id,account.name,epoch.id IS NULL,COALESCE(epoch.session_fingerprint,'')
 	FROM mcp_chat_approvals a JOIN mcp_clients c ON c.id=a.client_id JOIN accounts account ON account.id=a.account_id
+	LEFT JOIN whatsapp_device_owner_epochs epoch ON epoch.account_id=a.account_id AND epoch.device_id=a.device_id AND epoch.id=a.sender_epoch_id AND epoch.owner_id=a.sender_owner_id AND epoch.ended_at IS NULL AND epoch.session_fingerprint<>''
 	LEFT JOIN LATERAL(SELECT m.id FROM messages m WHERE m.account_id=a.account_id AND m.chat_id=a.chat_id AND m.send_operation_id=a.id AND m.sender->>'origin'='mcp' AND m.sender->>'user_id'=a.user_id::text LIMIT 1) persisted ON true
 	WHERE a.account_id=$1 AND a.user_id=$2 AND a.id=$3 AND ($4::uuid IS NULL OR a.client_id=$4) AND ($5::uuid IS NULL OR a.session_id=$5) AND `+mcpWriteGrant, account, user, id, client, session).
-		Scan(&a.ID, &a.ChatID, &a.ChatName, &a.DeviceName, &a.Kind, &a.Body, &a.State, &a.ExpiresAt, &a.ClientName, &a.MessageID, &a.DeviceID, &a.JID, &a.Revision, &a.ClientID, &a.SessionID, &a.ReplyID, &a.ReplyDigest, &a.AccountID, &a.AccountName)
+		Scan(&a.ID, &a.ChatID, &a.ChatName, &a.DeviceName, &a.Kind, &a.Body, &a.State, &a.ExpiresAt, &a.ClientName, &a.MessageID, &a.DeviceID, &a.JID, &a.Revision, &a.ClientID, &a.SessionID, &a.ReplyID, &a.ReplyDigest, &a.AccountID, &a.AccountName, &a.SenderUnavailable, &a.SenderSessionFingerprint)
 	if e == nil && a.ReplyID != nil && (a.State == "pending" || a.State == "sending") {
 		q, qe := r.mcpQuote(ctx, account, a.ChatID, *a.ReplyID)
 		if qe != nil && !errors.Is(qe, pgx.ErrNoRows) {
@@ -337,9 +340,9 @@ func (r *Repositories) MCPClaimApproval(ctx context.Context, account, user, id u
 	if approve {
 		state = "sending"
 	}
-	tag, e := r.DB().Exec(ctx, `WITH claimed AS(UPDATE mcp_chat_approvals a SET state=$4::text,claimed_at=NOW(),body='' WHERE a.account_id=$1 AND a.user_id=$2 AND a.id=$3 AND a.state='pending' AND a.expires_at>NOW() AND `+mcpWriteGrant+` RETURNING account_id,user_id,id,session_id,client_id)
+	tag, e := r.DB().Exec(ctx, `WITH claimed AS(UPDATE mcp_chat_approvals a SET state=CASE WHEN $4::text='sending' AND NOT EXISTS(SELECT FROM whatsapp_device_owner_epochs ep WHERE ep.account_id=a.account_id AND ep.device_id=a.device_id AND ep.id=a.sender_epoch_id AND ep.owner_id=a.sender_owner_id AND ep.ended_at IS NULL AND ep.session_fingerprint<>'') THEN 'failed' ELSE $4::text END,claimed_at=NOW(),body='' WHERE a.account_id=$1 AND a.user_id=$2 AND a.id=$3 AND a.state='pending' AND a.expires_at>NOW() AND `+mcpWriteGrant+` RETURNING account_id,user_id,id,session_id,client_id,state)
 	INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata)
-	SELECT client_id,session_id,'chat_approval_'||$4::text,ARRAY[account_id::text],jsonb_build_object('approval_id',id,'user_id',user_id) FROM claimed`, account, user, id, state)
+	SELECT client_id,session_id,'chat_approval_'||state,ARRAY[account_id::text],jsonb_build_object('approval_id',id,'user_id',user_id) FROM claimed`, account, user, id, state)
 	return tag.RowsAffected() == 1, e
 }
 func (r *Repositories) MCPFinishApproval(ctx context.Context, account, user, id uuid.UUID, state string, msg *uuid.UUID) error {

@@ -1860,6 +1860,12 @@ func (r *ChatRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID
 	return chats, nil
 }
 
+// WhatsApp Web uses the original device key for legacy groups even after
+// rebinding. Newly created canonical groups use the durable owner identity.
+const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web' OR (c.jid LIKE '%@g.us' AND
+ (c.channel_key ~ '^whatsapp_web_group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  OR c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text))))`
+
 func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]*domain.Chat, int, error) {
 	// Build dynamic query
 	baseQuery := `
@@ -1880,7 +1886,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	case domain.DeviceProviderWhatsAppCloudAPI:
 		baseQuery += " AND c.channel_key LIKE 'whatsapp_cloud_api:%'"
 	case domain.DeviceProviderWhatsAppWeb:
-		baseQuery += " AND (c.channel_key = 'whatsapp_web' OR c.channel_key LIKE 'whatsapp_web_group:%')"
+		baseQuery += " AND " + whatsAppWebChannelSQL
 	}
 
 	if filter.Kind == "direct" {
