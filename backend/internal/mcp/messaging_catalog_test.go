@@ -66,7 +66,7 @@ func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_chat_history", "get_chat_message_status", chatTimeToolName, "list_chats", "search_chat_messages", "send_chat_message"}) {
+	if !slices.Equal(names, []string{"get_chat_history", "get_chat_message_status", "get_connected_line", chatTimeToolName, "list_chats", "search_chat_messages", "send_chat_message"}) {
 		t.Fatalf("catalog = %v", names)
 	}
 	for _, name := range []string{"list_accounts", "get_lead_detail", "render_file_export", "get_event_summary", "send_message", "prepare_chat_message"} {

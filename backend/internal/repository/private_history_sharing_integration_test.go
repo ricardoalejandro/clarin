@@ -148,6 +148,12 @@ func TestPrivateHistoricalCopyRejectsOtherAccountChatAndSender(t *testing.T) {
 	// explicitly choose it later; the old prepared device must fail now.
 	replacement := uuid.New()
 	integrityExec(t, pool, `INSERT INTO devices(id,account_id,name,status) VALUES($1,$2,'Replacement synthetic','connected')`, replacement, f.account)
+	// Both companions prove the same WhatsApp line before moving its sender.
+	for _, d := range []uuid.UUID{f.device, replacement} {
+		if _, err := NewRepositories(pool).Chat.BindWhatsAppOwner(ctx, f.account, d, "51900000300@s.whatsapp.net", "", d.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	integrityExec(t, pool, `UPDATE chats SET device_id=$3 WHERE account_id=$1 AND id=$2`, f.account, f.source.ID, replacement)
 	allowed, err := r.MessageSharingDeviceAllowed(ctx, f.account, f.source.ID, f.device, source, domain.MessageSharingCopy)
 	if err != nil || allowed {

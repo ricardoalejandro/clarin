@@ -54,7 +54,7 @@ func (r *ChatRepository) GroupParticipant(ctx context.Context, accountID, chatID
 
 // Match once for the page, then project CRM fields only through an allowed
 // Contact module or an actual private chat linked to that Contact.
-func (r *ChatRepository) GroupMemberContacts(ctx context.Context, accountID uuid.UUID, members []domain.GroupParticipant, allowContacts bool) (map[int]uuid.UUID, map[uuid.UUID]GroupMemberContact, error) {
+func (r *ChatRepository) GroupMemberContacts(ctx context.Context, accountID uuid.UUID, members []domain.GroupParticipant, allowContacts bool, device uuid.UUID) (map[int]uuid.UUID, map[uuid.UUID]GroupMemberContact, error) {
 	identities := make([]domain.WhatsAppGroupReportIdentity, 0, len(members))
 	for i, m := range members {
 		var phone *string
@@ -85,8 +85,8 @@ func (r *ChatRepository) GroupMemberContacts(ctx context.Context, accountID uuid
 		return canonical, visible, nil
 	}
 	rows, err := r.db.Query(ctx, `SELECT c.id,COALESCE(NULLIF(BTRIM(c.custom_name),''),NULLIF(BTRIM(CONCAT_WS(' ',c.name,c.last_name)),''),NULLIF(BTRIM(c.push_name),''),NULLIF(c.phone,''),c.jid),COALESCE(c.avatar_url,''),private_chat.id
- FROM contacts c LEFT JOIN LATERAL (SELECT ch.id FROM chats ch WHERE ch.account_id=c.account_id AND ch.contact_id=c.id AND ch.channel_key='whatsapp_web' AND ch.jid NOT LIKE '%@g.us' ORDER BY ch.created_at,ch.id LIMIT 1) private_chat ON TRUE
- WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND c.is_group=FALSE AND ($3::bool OR private_chat.id IS NOT NULL)`, accountID, ids, allowContacts)
+ FROM contacts c LEFT JOIN LATERAL (SELECT ch.id FROM chats ch WHERE ch.account_id=c.account_id AND ch.contact_id=c.id AND ch.device_id IS NOT NULL AND ch.channel_key=clarin_device_chat_channel(ch.account_id,$4) AND ch.channel_key NOT LIKE 'whatsapp_cloud_api:%' AND ch.jid NOT LIKE '%@g.us' ORDER BY ch.created_at,ch.id LIMIT 1) private_chat ON TRUE
+ WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND c.is_group=FALSE AND ($3::bool OR private_chat.id IS NOT NULL)`, accountID, ids, allowContacts, device)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -70,6 +70,7 @@ export const reconcileChatIdentity = (current: Chat[], reconciliation: ChatIdent
   const { source_chat_id: sourceChatId, canonical_chat: canonicalChat } = reconciliation
   if (!sourceChatId || !canonicalChat?.id) return current
   const next = current.filter(chat => chat.id !== sourceChatId && chat.id !== canonicalChat.id)
+  if (next.length === current.length) return current
   next.push(mergeReconciledChatIdentity(current, reconciliation))
   return orderInbox(next, 'all')
 }

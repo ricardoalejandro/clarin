@@ -22,6 +22,15 @@ func (s *Server) SendMCPChat(ctx context.Context, p repository.MCPChatActor, cha
 		return nil, &repository.MCPSendUnavailable{Reason: "El servicio de WhatsApp no está disponible."}
 	}
 	return s.sendMCPChatVia(ctx, p, chat, key, body, groups, s.requireManualDeviceForAccount, s.pool.PrepareGroupSend, func(c context.Context, d uuid.UUID, to, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
+		if file, ok := domain.MCPChatFileFromContext(c); ok {
+			if file.AssetID == uuid.Nil {
+				return nil, &repository.MCPSendUnavailable{Reason: "El archivo no está disponible para enviar."}
+			}
+			if q != nil {
+				return s.services.Chat.SendMediaReplyMessageWithFilename(c, d, to, body, file.MediaURL, file.MediaType, file.DisplayName, q.ProviderID, q.TransportBody(), q.SenderJID, q.FromMe)
+			}
+			return s.services.Chat.SendMediaMessageWithFilename(c, d, to, body, file.MediaURL, file.MediaType, file.DisplayName)
+		}
 		if q != nil {
 			return s.services.Chat.SendReplyMessage(c, d, to, body, q.ProviderID, q.TransportBody(), q.SenderJID, q.FromMe)
 		}
@@ -30,7 +39,12 @@ func (s *Server) SendMCPChat(ctx context.Context, p repository.MCPChatActor, cha
 }
 
 func (s *Server) sendMCPChatVia(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, device mcpManualDevice, prepareGroup mcpPrepareGroup, send mcpSendText, replies ...uuid.UUID) (*repository.MCPSendResult, error) {
-	if chat == uuid.Nil || key == uuid.Nil || strings.TrimSpace(body) == "" || !utf8.ValidString(body) || strings.ContainsRune(body, '\x00') || utf8.RuneCountInString(body) > 4096 || len(replies) > 1 || (len(replies) == 1 && replies[0] == uuid.Nil) {
+	return s.sendMCPChatFileVia(ctx, p, chat, key, body, groups, device, prepareGroup, send, s.prepareMCPChatFile, replies...)
+}
+
+func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, device mcpManualDevice, prepareGroup mcpPrepareGroup, send mcpSendText, prepareFile func(context.Context, uuid.UUID, domain.MCPChatFile) (context.Context, error), replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+	file, hasFile := domain.MCPChatFileFromContext(ctx)
+	if chat == uuid.Nil || key == uuid.Nil || (strings.TrimSpace(body) == "" && (!hasFile || body != "")) || !utf8.ValidString(body) || strings.ContainsRune(body, '\x00') || utf8.RuneCountInString(body) > 4096 || (hasFile && utf8.RuneCountInString(body) > 1024) || len(replies) > 1 || (len(replies) == 1 && replies[0] == uuid.Nil) {
 		return nil, &repository.MCPSendUnavailable{Reason: "El chat, el texto o la clave del envío no son válidos."}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
@@ -81,6 +95,33 @@ func (s *Server) sendMCPChatVia(ctx context.Context, p repository.MCPChatActor, 
 		if isGroup && !validMCPQuotedGroupSender(quote.SenderJID) {
 			return nil, &repository.MCPSendUnavailable{Reason: "No se pudo verificar el autor del mensaje citado."}
 		}
+	}
+
+	if hasFile {
+		ctx, err = prepareFile(ctx, p.Account, file)
+		if err != nil {
+			return nil, err
+		}
+		// Uploading media contacts the provider before the final message hook.
+		// Recheck the grant and sender after downloading/staging the user's file.
+		prepared, ok := domain.MCPChatFileFromContext(ctx)
+		if !ok || prepared.AssetID == uuid.Nil {
+			return nil, &repository.MCPSendUnavailable{Reason: "El archivo no está disponible."}
+		}
+		prepared.BeforeUpload = func(c context.Context) error {
+			if err := checkAccess(c); err != nil {
+				return err
+			}
+			current, err := s.repos.MCPResolveSendTarget(c, p, chat, groups)
+			if err != nil {
+				return err
+			}
+			if current != target {
+				return &repository.MCPSendUnavailable{Reason: "La línea seleccionada cambió antes de subir el archivo."}
+			}
+			return nil
+		}
+		ctx = domain.WithMCPChatFile(ctx, prepared)
 	}
 
 	id := uuid.New()

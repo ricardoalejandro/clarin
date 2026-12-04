@@ -9,6 +9,8 @@ No application environment or command arguments are recorded in guard state.
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -23,8 +25,10 @@ SLICE = "clarinbuild.slice"
 MONITOR = "clarinvalidation-monitor.service"
 WATCHDOG = "clarinvalidation-watchdog.service"
 DEFAULT_STATE = Path("/run/clarin-validation")
-INTERVAL = 0.5  # two samples per second leave room for scheduler jitter
-STALE = 1.5
+INTERVAL = 1.0
+MIN_INTERVAL = 0.95
+MAX_INTERVAL = 1.10
+STALE = MAX_INTERVAL
 RESUME_SECONDS = 60.0
 
 
@@ -43,6 +47,11 @@ def atomic_json(path: Path, value: dict) -> None:
 
 def load_state(directory: Path) -> dict:
     return json.loads((directory / "state.json").read_text())
+
+
+def fresh(state: dict) -> bool:
+    end = state.get("monotonic") if isinstance(state, dict) else None
+    return type(end) in (int, float) and 0 <= time.monotonic() - end <= STALE
 
 
 def cgroup() -> Path:
@@ -105,26 +114,86 @@ def effective_quota_argument(effective: str) -> str:
 
 
 def read_cpu() -> tuple[float, list[int]]:
-    line = Path("/proc/stat").read_text().splitlines()[0].split()
+    with Path("/proc/stat").open(encoding="ascii") as stream:
+        line = stream.readline().split()
     if not line or line[0] != "cpu" or len(line) < 9:
         raise ValueError("Invalid aggregate /proc/stat sample")
+    if not all(field.isdigit() for field in line[1:9]):
+        raise ValueError("Invalid aggregate /proc/stat counters")
     values = list(map(int, line[1:9]))
     return time.monotonic(), values
 
 
 def delta_cpu(previous: tuple, current: tuple) -> dict:
     elapsed = current[0] - previous[0]
+    if not MIN_INTERVAL <= elapsed <= MAX_INTERVAL or any(
+            len(row) != 8 or any(type(v) is not int or v < 0 for v in row)
+            for row in (previous[1], current[1])):
+        raise ValueError("Missing, stale, or invalid CPU interval")
     delta = [b - a for a, b in zip(previous[1], current[1])]
     total = sum(delta)
-    if not 0 < elapsed <= 1.0 or total <= 0 or min(delta) < 0:
+    if total <= 0 or min(delta) < 0:
         raise ValueError("Missing, stale, or invalid CPU interval")
     # guest/guest_nice are already included in user/nice; do not add them.
-    return {"interval": elapsed,
-            "cpu": 100.0 * sum(delta[i] for i in (0, 1, 2, 5, 6)) / total,
+    busy = total - delta[3] - delta[4]
+    return {"interval": elapsed, "total_ticks": total, "busy_ticks": busy,
+            "steal_ticks": delta[7], "iowait_ticks": delta[4],
+            "cpu": 100.0 * busy / total,
+            "execution": 100.0 * (busy - delta[7]) / total,
             "idle": 100.0 * delta[3] / total,
             "iowait": 100.0 * delta[4] / total,
             "steal": 100.0 * delta[7] / total,
             "nonidle": 100.0 * (total - delta[3]) / total}
+
+
+def averages(busy: int, total: int, steal: int, iowait: int) -> dict:
+    return {name + "_average": 100.0 * ticks / total if total else None
+            for name, ticks in (("cpu", busy), ("execution", busy - steal),
+                                ("steal", steal), ("iowait", iowait),
+                                ("nonidle", busy + iowait))}
+
+
+class CPUStats:
+    def __init__(self):
+        self.values = {"samples": 0, "cpu_sum": 0.0, "crossings55": 0, "crossings60": 0,
+                       "lost_measurements": 0, "sample_interval": INTERVAL,
+                       "interval_min": None, "interval_max": None, "last_600": None,
+                       **averages(0, 0, 0, 0)}
+        for name in ("cpu", "execution", "iowait", "steal", "nonidle"):
+            self.values[name + "_peak"] = 0.0
+        self.counters = ("busy_ticks", "total_ticks", "steal_ticks", "iowait_ticks")
+        self.values.update(dict.fromkeys(self.counters, 0))
+        self.window = deque(maxlen=600)
+        self.last_cpu = None
+
+    def lost(self):
+        self.values["lost_measurements"] += 1
+        self.window.clear()
+        self.values["last_600"] = None
+        self.last_cpu = None
+
+    def record(self, metrics, start_utc, end_utc):
+        v = self.values
+        v["samples"] += 1
+        v["cpu_sum"] += metrics["cpu"]  # legacy diagnostic, averages use ticks
+        interval = metrics["interval"]
+        v["interval_min"] = min(v["interval_min"] or interval, interval)
+        v["interval_max"] = max(v["interval_max"] or interval, interval)
+        for name in ("cpu", "execution", "iowait", "steal", "nonidle"):
+            v[name + "_peak"] = max(v[name + "_peak"], metrics[name])
+        for threshold in (55, 60):
+            if metrics["cpu"] >= threshold and (self.last_cpu is None or self.last_cpu < threshold):
+                v["crossings" + str(threshold)] += 1
+        self.last_cpu = metrics["cpu"]
+        for name in self.counters:
+            v[name] += metrics[name]
+        v.update(averages(*(v[name] for name in self.counters)))
+        self.window.append((start_utc, metrics))
+        if len(self.window) == 600:
+            totals = (sum(m[name] for _, m in self.window) for name in self.counters)
+            v["last_600"] = {"start_utc": self.window[0][0], "end_utc": end_utc,
+                             "samples": 600, "seconds": sum(m["interval"] for _, m in self.window),
+                             **averages(*totals)}
 
 
 class Policy:
@@ -166,8 +235,8 @@ class Policy:
                 self.cool_since = None
             elif self.cool_since is None:
                 self.cool_since = now
-            elif now - self.cool_since >= RESUME_SECONDS:
-                self.budget = max(5, self.budget // 2)
+            elif now - self.cool_since >= RESUME_SECONDS and self.budget > 1:
+                self.budget = max(1, self.budget // 2)
                 self.mode, self.cool_since = "running", None
                 self.stable_since = now
                 return "resume"
@@ -196,17 +265,15 @@ class Policy:
 
 def event(directory: Path, name: str, **values) -> None:
     with (directory / "events.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"monotonic": time.monotonic(), "event": name,
+        stream.write(json.dumps({"monotonic": time.monotonic(), "utc": datetime.now(timezone.utc).isoformat(), "event": name,
                                  **values}, separators=(",", ":")) + "\n")
 
 
 def monitor(directory: Path, budget: int) -> int:
     policy = Policy(budget)
-    stats = {"samples": 0, "cpu_sum": 0.0, "cpu_peak": 0.0,
-             "iowait_peak": 0.0, "steal_peak": 0.0, "nonidle_peak": 0.0,
-             "crossings55": 0, "crossings60": 0, "lost_measurements": 0,
-             "sample_interval": INTERVAL}
-    previous = read_cpu()
+    stats = CPUStats()
+    previous, previous_utc = None, None
+    next_read = time.monotonic()
     stopping = False
 
     def terminate(_signal, _frame):
@@ -216,25 +283,31 @@ def monitor(directory: Path, budget: int) -> int:
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
     while not stopping:
-        deadline = previous[0] + INTERVAL
-        time.sleep(max(0.0, deadline - time.monotonic()))
-        action, metrics = None, None
+        time.sleep(max(0.0, next_read - time.monotonic()))
+        action, metrics, current = None, None, None
+        end_utc = datetime.now(timezone.utc).isoformat()
         try:
             current = read_cpu()
-            metrics = delta_cpu(previous, current)
-            previous = current
+            end_utc = datetime.now(timezone.utc).isoformat()
             if (directory / "lost").exists():
                 (directory / "lost").unlink()
                 policy.lost()
-                stats["lost_measurements"] += 1
+                stats.lost()
+                kill_work()
+                event(directory, "watchdog_gap")
+                previous = None
+            if previous is None:
+                # A new anchor after startup or a gap cannot authorize any work.
+                previous, previous_utc = current, end_utc
+                next_read = current[0] + INTERVAL
+                atomic_json(directory / "state.json", {
+                    "mode": policy.mode, "monotonic": current[0], "utc": end_utc,
+                    "latest": None, "budget_one_core_percent": policy.budget,
+                    "stable_since": policy.stable_since, "cool_since": policy.cool_since,
+                    **stats.values})
+                continue
+            metrics = delta_cpu(previous, current)
             action = policy.sample(metrics["cpu"], current[0])
-            stats["samples"] += 1
-            stats["cpu_sum"] += metrics["cpu"]
-            for name in ("cpu", "iowait", "steal", "nonidle"):
-                stats[name + "_peak"] = max(stats[name + "_peak"], metrics[name])
-            if action in ("pause", "kill"):
-                stats["crossings55"] += 1
-                stats["crossings60"] += int(metrics["cpu"] >= 60.0)
             if action == "pause":
                 freeze(True)
             elif action == "kill":
@@ -262,23 +335,25 @@ def monitor(directory: Path, budget: int) -> int:
                 atomic_json(directory / "budget-result.json", {
                     "request_id": request.get("request_id"), "accepted": rejection is None,
                     "reason": rejection, "budget_one_core_percent": policy.budget})
+            stats.record(metrics, previous_utc, end_utc)
         except Exception as exc:
-            stats["lost_measurements"] += 1
+            metrics = None
+            stats.lost()
             action = policy.lost()
             kill_work()
             event(directory, "invalid_sample", error=type(exc).__name__)
-            previous = read_cpu()
-        now = time.monotonic()
+        now = current[0] if current is not None else time.monotonic()
+        next_read = now + INTERVAL
         state = {"mode": policy.mode, "budget_one_core_percent": policy.budget,
-                 "monotonic": now, "cool_since": policy.cool_since,
+                 "monotonic": now, "utc": end_utc, "cool_since": policy.cool_since,
                  "stable_since": policy.stable_since,
-                 "latest": metrics, **stats,
-                 "cpu_average": stats["cpu_sum"] / stats["samples"]
-                 if stats["samples"] else None}
+                 "latest": metrics, **stats.values}
         atomic_json(directory / "state.json", state)
         with (directory / "samples.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"monotonic": now, "valid": metrics is not None,
+            stream.write(json.dumps({"monotonic": now, "start_utc": previous_utc, "end_utc": end_utc,
+                                     "valid": metrics is not None,
                                      **(metrics or {})}) + "\n")
+        previous, previous_utc = current, end_utc
         if action:
             event(directory, action, budget=policy.budget)
     return 0
@@ -289,15 +364,15 @@ def watchdog(directory: Path) -> int:
     while not (directory / "closing").exists():
         try:
             state = load_state(directory)
-            healthy = 0 <= time.monotonic() - state["monotonic"] <= STALE
-        except (OSError, ValueError, KeyError):
+            healthy = fresh(state)
+        except (OSError, ValueError):
             healthy = False
         if not healthy and not last_failure:
             kill_work()
             (directory / "lost").touch(mode=0o600)
             event(directory, "watchdog_stale_kill")
         last_failure = not healthy
-        time.sleep(0.2)
+        time.sleep(0.05)
     return 0
 
 
@@ -329,7 +404,7 @@ def start(directory: Path, budget: int) -> int:
         for name in ("samples.jsonl", "events.jsonl"):
             (directory / name).touch(mode=0o600)
         script = str(Path(__file__).resolve())
-        for unit, command in ((WATCHDOG, "watchdog"), (MONITOR, "monitor")):
+        for unit, command in ((MONITOR, "monitor"), (WATCHDOG, "watchdog")):
             args = ["systemd-run", "--quiet", "--collect", "--unit=" + unit,
                     "--property=Restart=no", sys.executable, script,
                     "--state-dir", str(directory), command]
@@ -337,7 +412,7 @@ def start(directory: Path, budget: int) -> int:
                 args += ["--budget", str(budget)]
             created_units.append(unit)
             subprocess.run(args, check=True)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             state = load_state(directory)
             if state.get("samples", 0) >= 4 and state["mode"] == "running":
@@ -380,7 +455,7 @@ def budget_request(directory: Path, percent: int) -> int:
     if not 5 <= percent <= 60:
         raise ValueError("Budget must be 5..60 percent of one CPU")
     state = load_state(directory)
-    if not 0 <= time.monotonic() - state["monotonic"] <= STALE:
+    if not fresh(state):
         raise RuntimeError("Guard measurement is stale")
     request_id = uuid.uuid4().hex
     atomic_json(directory / "budget-request.json", {
@@ -399,14 +474,14 @@ def budget_request(directory: Path, percent: int) -> int:
 
 def status(directory: Path) -> int:
     state = load_state(directory)
-    state["fresh"] = 0 <= time.monotonic() - state["monotonic"] <= STALE
+    state["fresh"] = fresh(state)
     print(json.dumps(state))
     return 0 if state["fresh"] and state["mode"] == "running" else 75
 
 
 def verify_runtime_quota(directory: Path) -> int:
     state = load_state(directory)
-    if not 0 <= time.monotonic() - state["monotonic"] <= STALE:
+    if not fresh(state):
         raise RuntimeError("Guard measurement is stale")
     actual = verify_kernel_quota(state["budget_one_core_percent"])
     parent_state = Path("/root/deploy/clarin/ops/daemon-parent-limits.json")
@@ -431,7 +506,7 @@ def run(directory: Path, command: list[str], cwd: str | None) -> int:
     if not command:
         raise ValueError("A task command is required")
     state = load_state(directory)
-    if not (0 <= time.monotonic() - state["monotonic"] <= STALE and state["mode"] == "running"):
+    if not (fresh(state) and state["mode"] == "running"):
         raise RuntimeError("Guard prevents starting new work")
     unit = "clarinvalidation-task-" + uuid.uuid4().hex[:12]
     args = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
@@ -467,17 +542,87 @@ def selftest() -> int:
     import unittest
 
     class GuardTests(unittest.TestCase):
-        def test_delta_excludes_steal_and_iowait_from_cpu(self):
-            row = delta_cpu((0.0, [0] * 8), (0.5, [20, 1, 9, 50, 5, 2, 3, 10]))
-            self.assertEqual(row["cpu"], 35.0)
+        def test_host_aggregate_ignores_guest_and_cpu_rows(self):
+            from unittest.mock import mock_open, patch
+            content = "cpu 20 1 9 50 5 2 3 10 7 1\ncpu0 1 2 3 4 5 6 7 8\n"
+            with patch.object(Path, "open", mock_open(read_data=content)):
+                _, counters = read_cpu()
+            row = delta_cpu((0.0, [0] * 8), (1.0, counters))
+            self.assertEqual(row["cpu"], 45.0)
+            self.assertEqual(row["execution"], 35.0)
             self.assertEqual(row["nonidle"], 50.0)
             self.assertEqual(row["steal"], 10.0)
             self.assertEqual(row["iowait"], 5.0)
 
         def test_invalid_and_expired_intervals_fail_closed(self):
-            for current in ((1.01, [1] * 8), (0.5, [0] * 8), (0.5, [-1] * 8)):
+            for duration in (0.95, 1.0, 1.10):
+                self.assertEqual(delta_cpu((0, [0]*8), (duration, [1]*8))["interval"], duration)
+            for current in ((0.5, [1] * 8), (0.949, [1]*8), (1.101, [1]*8),
+                            (float("nan"), [1]*8), (1, [0]*8), (1, [-1]*8),
+                            (1, [1]*7), (1, [1]*9), (1, [None]*8)):
                 with self.assertRaises(ValueError):
                     delta_cpu((0.0, [0] * 8), current)
+            with self.assertRaises(ValueError):
+                delta_cpu((0, [2]*8), (1, [1, 5, 5, 5, 5, 5, 5, 5]))
+            from unittest.mock import mock_open, patch
+            for content in ("cpu0 1 1 1 1 1 1 1 1", "cpu 1 1 1", "cpu 1 -1 1 1 1 1 1 1"):
+                with patch.object(Path, "open", mock_open(read_data=content)), self.assertRaises(ValueError):
+                    read_cpu()
+
+        def test_weighted_averages_threshold_crossings_and_ten_minute_gaps(self):
+            stats = CPUStats()
+            for i in range(600):
+                counts = [25, 0, 0, 40, 0, 0, 0, 35] if i % 2 else [0, 0, 0, 20, 0, 0, 0, 0]
+                stats.record(delta_cpu((i, [0]*8), (i+1, counts)), i, i+1)
+            for metrics in (stats.values, stats.values["last_600"]):
+                self.assertEqual(metrics["cpu_average"], 50.0)
+                self.assertAlmostEqual(metrics["execution_average"], 100 * 25 / 120)
+                self.assertEqual(metrics["samples"], 600)
+            self.assertEqual(stats.values["crossings55"], 300)
+            self.assertEqual(stats.values["crossings60"], 300)
+            self.assertEqual(stats.values["last_600"]["start_utc"], 0)
+            self.assertEqual(stats.values["last_600"]["end_utc"], 600)
+            stats.lost()
+            self.assertIsNone(stats.values["last_600"])
+            self.assertEqual(stats.values["lost_measurements"], 1)
+            self.assertEqual(stats.values["cpu_average"], 50.0)
+
+        def test_monitor_kills_on_steal_stale_window_and_unreadable_counters(self):
+            from unittest.mock import patch
+            import tempfile
+            now = [0.0]
+            def sleep(seconds):
+                now[0] += seconds
+            counts = [
+                (0, [0]*8), (1, [10, 0, 0, 90, 0, 0, 0, 0]),
+                (2, [25, 0, 0, 135, 0, 0, 0, 40]),  # 55% incl. steal
+                (3, [40, 0, 0, 175, 0, 0, 0, 85]),  # 60% incl. steal
+                (4.2, [41, 0, 0, 280, 0, 0, 0, 85]), None]
+            handlers = {}
+            def read():
+                row = counts.pop(0)
+                if row is None:
+                    handlers[signal.SIGTERM](None, None)
+                    raise OSError("synthetic unavailable sample")
+                now[0] = row[0]
+                return row
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch(__name__ + ".signal.signal", side_effect=handlers.__setitem__), \
+                    patch(__name__ + ".read_cpu", side_effect=read), \
+                    patch(__name__ + ".time.monotonic", side_effect=lambda: now[0]), \
+                    patch(__name__ + ".time.sleep", side_effect=sleep), \
+                    patch(__name__ + ".freeze") as frozen, patch(__name__ + ".kill_work") as killed:
+                monitor(Path(tmp), 10)
+                report = load_state(Path(tmp))
+                self.assertEqual(report["mode"], "stopped")
+                self.assertEqual(report["samples"], 3)
+                self.assertEqual(report["lost_measurements"], 2)
+                self.assertEqual(report["crossings55"], 1)
+                self.assertEqual(report["crossings60"], 1)
+                self.assertEqual(report["cpu_peak"], 60)
+                self.assertEqual(report["execution_peak"], 15)
+                self.assertEqual(killed.call_count, 3)
+                self.assertEqual([c.args for c in frozen.call_args_list], [(False,), (True,)])
 
         def test_pause_stop_and_continuous_cooldown(self):
             policy = Policy(50)

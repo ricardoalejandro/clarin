@@ -187,8 +187,8 @@ func TestWhatsAppGroupContinuityPostgresRejectsUnprovenHistory(t *testing.T) {
 	if err = repo.HydrateGroups(ctx, f.account, []*domain.Chat{private}); err != nil {
 		t.Fatal(err)
 	}
-	if private.BindingState != "" || private.DeviceID == nil || *private.DeviceID != current {
-		t.Fatal("ordinary private conversation was marked pending continuity")
+	if private.BindingState != "verified_continuity" || private.DeviceID == nil || *private.DeviceID != current {
+		t.Fatal("group hydration changed the verified private line")
 	}
 	fresh, err := repo.GetOrCreateGroup(ctx, f.account, current, jid, "Fresh")
 	if err != nil {

@@ -15,7 +15,8 @@ type storageLinkPreviewUseAdapter struct{}
 // Startup/upload failures remain durable inventory candidates after a full day.
 // Live references and recoveries are checked separately under the deletion barrier.
 const storageLinkPreviewAssetSQL = `content_hash LIKE 'link_preview:%' AND object_key LIKE account_id::text||'/link-previews/%'`
-const storageLinkPreviewAssetLeaseSQL = `(` + storageLinkPreviewAssetSQL + `) AND updated_at>NOW()-INTERVAL '24 hours' AND status<>'deleted'`
+const storageChatUploadAssetSQL = `(` + storageLinkPreviewAssetSQL + `) OR (content_hash LIKE 'mcp_file:%' AND object_key LIKE account_id::text||'/mcp-attachments/%')`
+const storageChatUploadLeaseSQL = `(` + storageChatUploadAssetSQL + `) AND updated_at>NOW()-INTERVAL '24 hours' AND status<>'deleted'`
 
 func init() {
 	storageAdditionalUseAdapters = append(storageAdditionalUseAdapters, storageLinkPreviewUseAdapter{})

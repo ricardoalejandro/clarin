@@ -3971,6 +3971,7 @@ func Migrate(db *pgxpool.Pool) error {
 	migrations = append(migrations, storageAdminCleanupMigrations()...)
 	migrations = append(migrations, automationRuntimeMigration)
 	migrations = append(migrations, eventParticipantSelectionMigrations()...)
+	migrations = append(migrations, PrivateChatChannelFunctionSQL, PrivateChatBindingTriggerSQL, privateLineHistorySQL)
 
 	var dataTx pgx.Tx
 	var dataMigrationKey string

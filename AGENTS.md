@@ -182,6 +182,7 @@ If a task touches multiple areas, read all matching skills before editing.
 
 ## Mandatory Deployment Rule
 
+- Measure CPU on the VPS itself over SSH for builds, transfers and verification. Take the first eight numeric counters from the aggregate `cpu` row in `/proc/stat` at both ends of a monotonic one-second interval. With `T = Δ(user + nice + system + idle + iowait + irq + softirq + steal)`, the Hostinger percentage is `100 × (T − Δidle − Δiowait) / T`. Apply the 55% pause and 60% stop thresholds to this value. Compare it with `100 − %idle − %iowait` on the `all` row of `LC_ALL=C mpstat -P ALL 1`. Record execution and steal separately, discard invalid intervals, and divide summed busy ticks by summed total ticks for a period average. Check the [one-second measurement and guard procedure](deploy/validation/README.md#medición-de-cpu-del-anfitrión).
 - If the user asks to deploy, says "despliega", "aplica en producción", "aplícalo", "main", or otherwise makes clear the change must reach the running system, do not stop at tests or builds.
 - Deploy from `/root/proyect/clarin` with the repository deployment flow: `make deploy`.
 - A deployment is not complete until runtime verification has actually run:

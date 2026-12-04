@@ -16,11 +16,12 @@ El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.clo
 
 | Herramienta | Uso |
 | --- | --- |
-| `list_chats` | Lista conversaciones existentes, incluidas las archivadas. Usa `kind=direct` para individuales o `kind=group` para grupos. |
+| `get_connected_line` | Devuelve el nombre y el número internacional de la línea conectada con `mcp:read`. Requiere una sesión de WhatsApp verificada y vigente. |
+| `list_chats` | Lista conversaciones de la cuenta, incluidas las archivadas. En chats individuales devuelve `contact_phone` y `is_self_chat` cuando se conocen. Los campos sin evidencia y los de grupos valen `null`. Usa `device_name` para identificar la línea del historial. |
 | `list_chat_messages_by_time` | Consulta en conjunto los mensajes recibidos y enviados de la línea elegida, desde una fecha hasta la hora del servidor. Requiere `mcp:read` y admite páginas numeradas. |
 | `get_chat_history` | Recupera el historial almacenado por Clarín para un `chat_id`, empezando por los mensajes más recientes. |
 | `search_chat_messages` | Busca texto en los mensajes visibles. Puedes restringir la búsqueda a un chat. |
-| `send_chat_message` | Envía texto a un chat individual o grupo existente de la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
+| `send_chat_message` | Envía texto, una imagen JPEG/PNG o un PDF a un chat por `chat_id` o a un número internacional por `recipient_phone` desde la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
 | `get_chat_message_status` | Consulta el resultado usando `operation_id` con la misma conexión y usuario autorizados. Requiere `mcp:send`. |
 
 Usa el identificador que devuelve Clarín para elegir el chat, especialmente cuando hay varios dispositivos o conversaciones con nombres parecidos. Los listados de chats, historial y búsqueda se continúan con el cursor y los mismos filtros. La cuenta se obtiene del acceso autorizado.
@@ -104,14 +105,14 @@ Respuesta a `{"query_id":"a918aec7-b493-4ef8-a3d8-419c2dc97172","page":2}`.
 
 ## Enviar y responder
 
-1. Identifica con `list_chats` el `chat_id` de la conversación de la línea configurada. Comprueba el destino antes de enviar, especialmente si hay nombres repetidos.
-2. Llama a `send_chat_message` con `chat_id`, `body` (de 1 a 4096 caracteres) y una `idempotency_key` UUID nueva para ese mensaje. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
+1. Consulta `get_connected_line` para conocer el remitente. El chat consigo misma de esa línea es su autochat. Si el usuario desea recibir algo en su número personal desde la línea de su asistente, el destino es el número personal que el usuario ha identificado. Un mismo nombre puede aparecer en varias líneas. `is_self_chat` describe el chat respecto de la línea que figura en esa fila del listado.
+2. Llama a `send_chat_message` con exactamente un destino, el `chat_id` de `list_chats` o un `recipient_phone` en formato E.164 con signo + y código de país. Para texto, añade `body` de 1 a 4096 caracteres. Para un adjunto, añade `file` y, si corresponde, un pie en `body` de hasta 1024 caracteres. Usa una `idempotency_key` UUID nueva por operación. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
 3. Si se pierde la respuesta, repite la llamada con la misma clave, chat, texto y cita. Si ya tienes el `operation_id`, pásalo a `get_chat_message_status`. El estado `sending` indica que el envío sigue en curso. Si recibes `uncertain`, revisa el chat antes de iniciar otro envío. El estado `sent` indica que Clarín registró el envío y el destinatario puede leerlo más tarde.
 4. La cuenta comparte un límite de 50 envíos MCP en cualquier ventana de 60 segundos entre todas sus líneas y conexiones. Cuando el servidor devuelve `rate_limited`, espera el tiempo indicado por `retry_after_seconds` y reutiliza la clave de la misma intención.
 
-La lectura depende del historial local y del acceso a grupos habilitado para la cuenta. La escritura requiere un dispositivo asociado y disponible. Para grupos, Clarín vuelve a comprobar las capacidades y permisos del grupo. El MCP no crea chats, administra miembros, distribuye mensajes masivos ni permite escribir directamente a un teléfono o JID.
+La lectura depende del historial local y del acceso a grupos habilitado para la cuenta. La escritura requiere un dispositivo asociado y disponible. Para grupos, Clarín vuelve a comprobar las capacidades y permisos del grupo. Con `recipient_phone`, Clarín comprueba el número en WhatsApp y abre su conversación en la línea autorizada si hace falta. Las preferencias de contacto, los permisos de la conexión y el límite de envíos se aplican también al primer mensaje. Cada llamada admite un solo destinatario.
 
-Para cambiar de línea, entra en **Configuración → Conexiones MCP → Editar**, selecciona el nuevo remitente y pulsa **Guardar cambios**. Si se desconectó la línea, comprueba su conexión y pulsa **Actualizar**. Si se volvió a vincular por QR, selecciona de nuevo la línea verificada. El destinatario debe tener una conversación existente en esa línea. En un chat individual Clarín comprueba que el identificador de WhatsApp corresponda al contacto de la conversación.
+Para cambiar de línea, entra en **Configuración → Conexiones MCP → Editar**, selecciona el nuevo remitente y pulsa **Guardar cambios**. Si se desconectó la línea, comprueba su conexión y pulsa **Actualizar**. Si se volvió a vincular por QR, selecciona de nuevo la línea verificada. En un chat individual Clarín comprueba que el identificador de WhatsApp corresponda al contacto de la conversación.
 
 ## Retirar acceso y migrar
 
@@ -145,3 +146,11 @@ go test -count=1 -v -run '^(TestChatTimeQueryArguments|TestMessagingPublicCatalo
 ```
 
 Comprueba que las tres integraciones indiquen `PASS`. Con las variables desactivadas, Go puede terminar correctamente después de omitirlas. Las pruebas usan bases desechables y la entrega de mensajes se simula. La integración por período recorre las 50 páginas de una consulta, prueba revocaciones y ejecuta el plan de consulta SQL. La de OAuth comprueba el catálogo y las llamadas por HTTP.
+
+## Enviar un archivo desde ChatGPT
+
+Adjunta una imagen JPEG o PNG, o un documento PDF, y pide a ChatGPT que lo envíe al chat o número deseado. Cada llamada a `send_chat_message` admite un archivo de hasta **10 MiB** y un pie opcional de hasta **1024 caracteres**. Las imágenes admiten hasta 16 megapíxeles y 16 384 píxeles por lado. Se aplica el espacio disponible de la cuenta de Clarín. La conexión usa la línea indicada en «Enviar desde». Para consultar un resultado incierto, conserva la misma clave de operación.
+
+La herramienta declara `file` en `_meta["openai/fileParams"]`. ChatGPT aporta `file_id` y `download_url` y puede incluir `file_name` y `mime_type`. Clarín valida el contenido, guarda el archivo en el almacenamiento de la cuenta y vuelve a comprobar la autorización antes del envío. Los registros y las respuestas omiten la dirección de descarga temporal. [Referencia de archivos de OpenAI](https://developers.openai.com/plugins/reference#file-apis)
+
+El backend permite inicialmente el origen exacto `https://files.oaiusercontent.com`. Si el conector usa otro origen firmado, verifica con OpenAI el **nombre de host**, configura `MCP_OPENAI_FILE_ORIGINS` en el entorno del backend con los orígenes HTTPS exactos separados por comas y activa esa configuración. Usa nombres del servicio bajo `oaiusercontent.com`, `openai.com` o `chatgpt.com`, sin rutas, parámetros, puertos adicionales ni comodines. La descarga admite únicamente direcciones IP públicas y una respuesta directa del origen configurado. [Orientación de red de OpenAI](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)

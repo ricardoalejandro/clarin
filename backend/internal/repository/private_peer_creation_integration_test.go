@@ -97,8 +97,8 @@ func TestPrivatePeerCreationSerializesPNLIDAndSyncAcrossDevices(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	type output struct {
-		contact, chat uuid.UUID
-		err           error
+		contact, chat, device uuid.UUID
+		err                   error
 	}
 	results := make(chan output, 24)
 	start := make(chan struct{})
@@ -120,7 +120,7 @@ func TestPrivatePeerCreationSerializesPNLIDAndSyncAcrossDevices(t *testing.T) {
 			r := NewRepositories(pool)
 			if i%4 == 0 {
 				c, e := r.Contact.GetOrCreate(ctx, account, &dev, jid, "", "Synthetic", "", false)
-				out := output{err: e}
+				out := output{err: e, device: dev}
 				if c != nil {
 					out.contact = c.ID
 				}
@@ -128,7 +128,7 @@ func TestPrivatePeerCreationSerializesPNLIDAndSyncAcrossDevices(t *testing.T) {
 				return
 			}
 			c, e := r.Chat.GetOrCreate(ctx, account, dev, jid, "Synthetic")
-			out := output{err: e}
+			out := output{err: e, device: dev}
 			if c != nil {
 				out.chat = c.ID
 				if c.ContactID != nil {
@@ -141,7 +141,8 @@ func TestPrivatePeerCreationSerializesPNLIDAndSyncAcrossDevices(t *testing.T) {
 	close(start)
 	wg.Wait()
 	close(results)
-	var contact, chat uuid.UUID
+	var contact uuid.UUID
+	chats := map[uuid.UUID]uuid.UUID{}
 	for got := range results {
 		if got.err != nil {
 			t.Fatal(got.err)
@@ -153,15 +154,18 @@ func TestPrivatePeerCreationSerializesPNLIDAndSyncAcrossDevices(t *testing.T) {
 			t.Fatal("concurrent aliases created multiple Contacts")
 		}
 		if got.chat != uuid.Nil {
-			if chat == uuid.Nil {
-				chat = got.chat
+			if chats[got.device] == uuid.Nil {
+				chats[got.device] = got.chat
 			}
-			if got.chat != chat {
+			if got.chat != chats[got.device] {
 				t.Fatal("concurrent aliases created multiple Chats")
 			}
 		}
 	}
-	privatePeerCounts(t, pool, account, 1, 1, 0)
+	if len(chats) != 2 || chats[device] == chats[second] {
+		t.Fatal("devices shared a private chat")
+	}
+	privatePeerCounts(t, pool, account, 1, 2, 0)
 }
 
 func TestPrivatePeerCreationKeepsDivergentLegacyContactsAndMessages(t *testing.T) {
@@ -299,7 +303,7 @@ func TestPrivatePeerCreationRetainsTwoHistoriesOfSameContact(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondID := uuid.New()
-	integrityExec(t, pool, `INSERT INTO chats(id,account_id,device_id,contact_id,jid,channel_key) VALUES($1,$2,$3,$4,$5,'whatsapp_web')`, secondID, account, device, *first.ContactID, lid)
+	integrityExec(t, pool, `INSERT INTO chats(id,account_id,device_id,contact_id,jid,channel_key) VALUES($1,$2,$3,$4,$5,clarin_device_chat_channel($2,$3))`, secondID, account, device, *first.ContactID, lid)
 	privatePeerProof(t, pool, account, device, pn, lid)
 	for _, entry := range []struct {
 		jid string

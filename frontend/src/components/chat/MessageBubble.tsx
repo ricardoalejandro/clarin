@@ -655,6 +655,9 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
       case 'delivered':
         return <CheckCheck className="w-4 h-4 text-gray-400" aria-label="Entregado" role="img" />
       case 'sending':
+        if (message.send_phase === 'uncertain' && message.message_type === 'text' && onRetry) {
+          return <button type="button" onClick={() => onRetry(message)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 focus-visible:ring-2 focus-visible:ring-amber-500" aria-label="Comprobar el estado del envío"><Clock className="h-4 w-4" aria-hidden />Sin confirmar · Comprobar</button>
+        }
         return <span className="inline-flex items-center gap-1 text-[10px] text-slate-500" role="status"><Clock className={`w-4 h-4 text-gray-400 ${message.send_phase === 'uncertain' ? '' : 'animate-pulse motion-reduce:animate-none'}`} aria-hidden />{message.send_phase === 'uncertain' ? 'Sin confirmar' : message.send_phase === 'uploading' ? 'Subiendo archivo…' : 'Enviando…'}</span>
       case 'failed':
         return (

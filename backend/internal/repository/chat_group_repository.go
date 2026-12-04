@@ -52,7 +52,27 @@ func (r *ChatRepository) GetOrCreateGroup(ctx context.Context, accountID, device
 
 func (r *ChatRepository) FindByDeviceJID(ctx context.Context, accountID, deviceID uuid.UUID, jid string) (*domain.Chat, error) {
 	if !domain.IsGroupJID(jid) {
-		return r.FindByJID(ctx, accountID, jid)
+		channel, err := deviceChatChannel(ctx, r.db, accountID, deviceID)
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var id uuid.UUID
+		err = r.db.QueryRow(ctx, `SELECT c.id FROM chats c
+		 WHERE c.account_id=$1 AND c.channel_key=$4::text AND c.canonical_chat_id IS NULL
+		 AND (c.jid=$3 OR EXISTS(SELECT 1 FROM whatsapp_peer_identity_aliases a JOIN whatsapp_identity_scopes s
+		    ON s.account_id=a.account_id AND s.device_id=a.device_id AND s.session_generation=a.session_generation AND s.session_fingerprint<>''
+		    WHERE a.account_id=$1 AND a.device_id=$2 AND ((a.pn_jid=$3 AND a.lid_jid=c.jid) OR (a.lid_jid=$3 AND a.pn_jid=c.jid))))
+		 ORDER BY (c.jid=$3) DESC LIMIT 1`, accountID, deviceID, jid, channel).Scan(&id)
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return r.GetByID(ctx, id)
 	}
 	if ownerID, err := r.deviceWhatsAppOwner(ctx, accountID, deviceID); err != nil {
 		return nil, err

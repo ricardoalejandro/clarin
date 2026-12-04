@@ -54,7 +54,7 @@ func TestManualWhatsAppOpeningUsesContactBeforeChatLock(t *testing.T) {
 	jid, phone := "51900000007@s.whatsapp.net", "51900000007"
 	integrityExec(t, pool, `INSERT INTO devices(id,account_id,name,phone,status) VALUES($1,$2,'Synthetic sender','51900000001','connected')`, deviceID, f.account)
 	integrityExec(t, pool, `UPDATE contacts SET jid=$2,phone=$3 WHERE id=$1`, f.contact, jid, phone)
-	integrityExec(t, pool, `INSERT INTO chats(id,account_id,device_id,contact_id,jid,channel_key) VALUES($1,$2,$3,$4,$5,'whatsapp_web')`, chatID, f.account, deviceID, f.contact, jid)
+	integrityExec(t, pool, `INSERT INTO chats(id,account_id,device_id,contact_id,jid,channel_key) VALUES($1,$2,$3,$4,$5,clarin_device_chat_channel($2,$3))`, chatID, f.account, deviceID, f.contact, jid)
 	// Model the first lock of inbound GetOrCreate's Contact→Chat CTE.
 	inbound, err := pool.Begin(ctx)
 	if err != nil {
@@ -107,27 +107,15 @@ func TestManualWhatsAppSenderTransaction(t *testing.T) {
 	if chat.ContactID == nil {
 		t.Fatal("chat has no Contact parent")
 	}
-	firstID := chat.ID
-	if _, err = repo.OpenManualWhatsAppChat(ctx, f.account, b, chat.ContactID, chat.JID, "51900000009", "", nil); !errors.Is(err, ErrWhatsAppSenderConfirmation) {
-		t.Fatalf("unconfirmed switch: %v", err)
+	second, err := repo.OpenManualWhatsAppChat(ctx, f.account, b, chat.ContactID, chat.JID, "51900000009", "", nil)
+	if err != nil || second.ID == chat.ID || second.ContactID == nil || *second.ContactID != *chat.ContactID || second.DeviceID == nil || *second.DeviceID != b {
+		t.Fatalf("second line must own a separate history for the same Contact: %v", err)
 	}
 	stored, err := repo.GetByID(ctx, chat.ID)
 	if err != nil || stored.DeviceID == nil || *stored.DeviceID != a {
-		t.Fatal("rejected switch changed sender")
+		t.Fatal("opening a second line changed the first sender")
 	}
-	history, err := repo.WhatsAppSenderContext(ctx, f.account, chat.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	confirmation := &WhatsAppSenderConfirmation{DeviceID: b, DevicePhone: "51900000002", HistoryRevision: history.Revision}
-	chat, err = repo.OpenManualWhatsAppChat(ctx, f.account, b, chat.ContactID, chat.JID, "51900000009", "", confirmation)
-	if err != nil || chat.ID != firstID || chat.DeviceID == nil || *chat.DeviceID != b {
-		t.Fatalf("confirmed switch did not reuse chat: %v", err)
-	}
-	stale := &WhatsAppSenderConfirmation{DeviceID: c, DevicePhone: "51900000003", HistoryRevision: history.Revision}
-	if _, err = repo.OpenManualWhatsAppChat(ctx, f.account, c, chat.ContactID, chat.JID, "51900000009", "", stale); !errors.Is(err, ErrWhatsAppSenderConfirmation) {
-		t.Fatalf("stale history accepted: %v", err)
-	}
+	chat = second
 	if _, err = repo.OpenManualWhatsAppChat(ctx, uuid.New(), b, chat.ContactID, chat.JID, "51900000009", "", nil); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("cross-account sender accepted: %v", err)
 	}
@@ -147,7 +135,7 @@ func TestManualWhatsAppSenderTransaction(t *testing.T) {
 		t.Fatalf("disconnected sender created new chat: %v", err)
 	}
 	var count int
-	if err = pool.QueryRow(ctx, `SELECT COUNT(*) FROM chats WHERE account_id=$1 AND jid=$2`, f.account, chat.JID).Scan(&count); err != nil || count != 1 {
+	if err = pool.QueryRow(ctx, `SELECT COUNT(*) FROM chats WHERE account_id=$1 AND jid=$2`, f.account, chat.JID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("duplicate chat: count=%d err=%v", count, err)
 	}
 	if err = pool.QueryRow(ctx, `SELECT COUNT(*) FROM messages WHERE account_id=$1 AND chat_id=$2`, f.account, chat.ID).Scan(&count); err != nil || count != 0 {

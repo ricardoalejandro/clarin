@@ -90,7 +90,7 @@ func (r *ChatRepository) GetPendingIdentitiesByDevice(ctx context.Context, accou
 		SELECT id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,
 		       unread_count,is_archived,is_pinned,created_at,updated_at
 		FROM chats
-		WHERE account_id=$1 AND device_id=$2 AND channel_key='whatsapp_web' AND jid LIKE '%@lid'
+		WHERE account_id=$1 AND device_id=$2 AND channel_key=clarin_device_chat_channel(account_id,device_id) AND jid LIKE '%@lid'
 		ORDER BY last_message_at DESC NULLS LAST,id
 	`, accountID, deviceID)
 	if err != nil {
@@ -138,7 +138,7 @@ func (r *ChatRepository) ReconcileLIDChat(
 	if err := tx.QueryRow(ctx, `
 		SELECT jid, contact_id
 		FROM chats
-		WHERE id=$1 AND account_id=$2 AND device_id=$3 AND channel_key='whatsapp_web'
+		WHERE id=$1 AND account_id=$2 AND device_id=$3 AND channel_key=clarin_device_chat_channel(account_id,device_id)
 		FOR UPDATE
 	`, canonicalChatID, accountID, deviceID).Scan(&canonicalJID, &result.CanonicalContactID); err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func (r *ChatRepository) ReconcileLIDChat(
 	err = tx.QueryRow(ctx, `
 		SELECT id, contact_id
 		FROM chats
-		WHERE account_id=$1 AND device_id=$2 AND channel_key='whatsapp_web' AND LOWER(jid)=LOWER($3)
+		WHERE account_id=$1 AND device_id=$2 AND channel_key=clarin_device_chat_channel(account_id,device_id) AND LOWER(jid)=LOWER($3)
 		FOR UPDATE
 	`, accountID, deviceID, lidJID).Scan(&sourceChatID, &result.SourceContactID)
 	if err == pgx.ErrNoRows {

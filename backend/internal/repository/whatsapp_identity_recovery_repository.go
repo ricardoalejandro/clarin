@@ -173,7 +173,7 @@ func (r *ChatRepository) IdentityRecoveryPrivatePNCandidates(ctx context.Context
  JOIN devices d ON d.id=names.device_id AND d.account_id=c.account_id
  LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=d.account_id AND scope.device_id=d.id
  WHERE names.device_id=$2 AND (scope.session_started_at IS NULL OR names.synced_at>=scope.session_started_at)
- AND EXISTS(SELECT 1 FROM chats ch WHERE ch.account_id=c.account_id AND ch.device_id=d.id AND ch.contact_id=c.id AND ch.jid NOT LIKE '%@g.us' AND ch.channel_key='whatsapp_web'))
+ AND EXISTS(SELECT 1 FROM chats ch WHERE ch.account_id=c.account_id AND ch.device_id=d.id AND ch.contact_id=c.id AND ch.jid NOT LIKE '%@g.us' AND ch.channel_key=clarin_device_chat_channel(ch.account_id,ch.device_id)))
  SELECT pn FROM candidates WHERE pn ~ '^[0-9]{7,15}@s[.]whatsapp[.]net$' AND pn>$3::text ORDER BY pn LIMIT $4`, accountID, deviceID, after, limit)
 	if err != nil {
 		return nil, err

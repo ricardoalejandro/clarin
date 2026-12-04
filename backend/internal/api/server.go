@@ -1531,11 +1531,20 @@ func (s *Server) authMiddleware(c *fiber.Ctx) error {
 		})
 	}
 
+	start := time.Now()
 	claims, session, err := s.services.Auth.ValidateTokenWithSession(c.Context(), token, s.cfg.JWTSecret)
 	if err != nil {
+		if errors.Is(err, service.ErrAuthSessionUnavailable) {
+			log.Printf("[AuthUnavailable] dependency=redis_session elapsed_ms=%d", time.Since(start).Milliseconds())
+		}
 		return writeAuthValidationFailure(c, err)
 	}
+	start = time.Now()
 	if err := s.hydrateAccountScopedClaims(c.Context(), claims); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			pool := s.repos.DB().Stat()
+			log.Printf("[AuthUnavailable] dependency=postgres_membership elapsed_ms=%d pool_acquired=%d pool_max=%d", time.Since(start).Milliseconds(), pool.AcquiredConns(), pool.MaxConns())
+		}
 		return writeAccountAuthorityFailure(c, err)
 	}
 
@@ -2788,6 +2797,17 @@ func (s *Server) handleGetChatOpportunity(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true, "lead": opportunity})
 }
 
+func (s *Server) findPrivateChatForRequest(c *fiber.Ctx, accountID uuid.UUID, jid string) (*domain.Chat, error) {
+	if selected := strings.TrimSpace(c.Query("device_id")); selected != "" {
+		device, err := uuid.Parse(selected)
+		if err != nil {
+			return nil, fiber.ErrBadRequest
+		}
+		return s.repos.Chat.FindByDeviceJID(c.Context(), accountID, device, jid)
+	}
+	return s.services.Chat.FindByJID(c.Context(), accountID, jid)
+}
+
 func (s *Server) handleFindChatByPhone(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	phone := c.Params("phone")
@@ -2799,7 +2819,10 @@ func (s *Server) handleFindChatByPhone(c *fiber.Ctx) error {
 	normalized := kommo.NormalizePhone(phone)
 	jid := normalized + "@s.whatsapp.net"
 
-	chat, err := s.services.Chat.FindByJID(c.Context(), accountID, jid)
+	chat, err := s.findPrivateChatForRequest(c, accountID, jid)
+	if err == fiber.ErrBadRequest {
+		return err
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
@@ -3292,7 +3315,10 @@ func (s *Server) handleResolveWhatsAppChat(c *fiber.Ctx) error {
 	}
 
 	jid := normalized + "@s.whatsapp.net"
-	chat, err := s.services.Chat.FindByJID(c.Context(), accountID, jid)
+	chat, err := s.findPrivateChatForRequest(c, accountID, jid)
+	if err == fiber.ErrBadRequest {
+		return err
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
@@ -3354,7 +3380,8 @@ func (s *Server) handleResolveWhatsAppChat(c *fiber.Ctx) error {
 		}
 		devicePhone := normalizeDevicePhone(device)
 		relation := "new_chat"
-		if chat != nil {
+		hasHistory := chat != nil && chat.DeviceID != nil && *chat.DeviceID == device.ID
+		if hasHistory {
 			switch {
 			case historicalPhone == "":
 				relation = "history_unknown"
@@ -3374,11 +3401,11 @@ func (s *Server) handleResolveWhatsAppChat(c *fiber.Ctx) error {
 			"runtime_capabilities":  device.RuntimeCapabilities,
 			"normalized_phone":      devicePhone,
 			"historical_relation":   relation,
-			"matches_historical":    historicalPhone != "" && devicePhone == historicalPhone,
-			"has_different_number":  chat != nil && historicalPhone != "" && devicePhone != "" && devicePhone != historicalPhone,
-			"history_unknown":       chat != nil && historicalPhone == "",
+			"matches_historical":    hasHistory && historicalPhone != "" && devicePhone == historicalPhone,
+			"has_different_number":  hasHistory && historicalPhone != "" && devicePhone != "" && devicePhone != historicalPhone,
+			"history_unknown":       hasHistory && historicalPhone == "",
 			"history_revision":      historyRevision,
-			"requires_confirmation": chat != nil && (historicalPhone == "" || devicePhone == "" || devicePhone != historicalPhone),
+			"requires_confirmation": hasHistory && (historicalPhone == "" || devicePhone == "" || devicePhone != historicalPhone),
 		})
 	}
 
@@ -3498,7 +3525,7 @@ func (s *Server) handleCreateNewChat(c *fiber.Ctx) error {
 		}
 	}
 
-	existingChat, err := s.services.Chat.FindByJID(c.Context(), accountID, canonicalJID)
+	existingChat, err := s.repos.Chat.FindByDeviceJID(c.Context(), accountID, deviceID, canonicalJID)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
@@ -3942,8 +3969,10 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 		if _, _, _, audioFailure := audioSendError(err); audioFailure {
 			return writeAudioSendError(c, err)
 		}
-		log.Printf("[SendMessage] failed account=%s device=%s to=%s media=%t quoted=%t error=%v",
-			accountID, deviceID, req.To, req.MediaURL != "" && req.MediaType != "", req.QuotedMessageID != "", err)
+		if errors.Is(err, domain.ErrSendOutcomePending) {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "code": "send_outcome_pending", "error": err.Error()})
+		}
+		log.Printf("[SendMessage] failed media=%t quoted=%t error_type=%T", req.MediaURL != "" && req.MediaType != "", req.QuotedMessageID != "", err)
 		if strings.Contains(err.Error(), "server returned error 463") {
 			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
 				"success": false,
@@ -16020,7 +16049,7 @@ func (s *Server) storageReferencedObjectKeysWithInventory(ctx context.Context, i
 		{"whiteboard_revisions", "snapshot_object_key", "", true},
 	}
 	if includeInventory {
-		columns = append(columns, refColumn{"media_assets", "object_key", `(status = 'active' AND NOT (` + storageLinkPreviewAssetSQL + `) OR (` + storageLinkPreviewAssetLeaseSQL + `))
+		columns = append(columns, refColumn{"media_assets", "object_key", `(status = 'active' AND NOT (` + storageChatUploadAssetSQL + `) OR (` + storageChatUploadLeaseSQL + `))
 			AND NOT EXISTS (
 				SELECT 1 FROM storage_objects draft_object
 				WHERE draft_object.account_id = media_assets.account_id

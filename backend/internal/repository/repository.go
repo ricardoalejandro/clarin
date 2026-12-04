@@ -1297,18 +1297,26 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 }
 
 func (r *ChatRepository) channelKeyForDevice(ctx context.Context, accountID, deviceID uuid.UUID) (string, error) {
-	var provider string
-	if err := r.db.QueryRow(ctx, `
-		SELECT COALESCE(NULLIF(provider, ''), $3)
-		FROM devices
-		WHERE account_id = $1 AND id = $2
-	`, accountID, deviceID, domain.DeviceProviderWhatsAppWeb).Scan(&provider); err != nil {
-		return "", err
+	return deviceChatChannel(ctx, r.db, accountID, deviceID)
+}
+
+type companionSessionKey struct{}
+
+// Inbound provider events carry the originating session through all nested writes.
+// A delayed event from a previous pairing must never attach to the new line.
+func WithCompanionSession(ctx context.Context, fingerprint string) context.Context {
+	return context.WithValue(ctx, companionSessionKey{}, fingerprint)
+}
+
+func deviceChatChannel(ctx context.Context, db contactIdentityQuerier, accountID, deviceID uuid.UUID) (string, error) {
+	var channel string
+	fingerprint, scoped := ctx.Value(companionSessionKey{}).(string)
+	if scoped && fingerprint == "" {
+		return "", ErrChatBindingChanged
 	}
-	if provider == domain.DeviceProviderWhatsAppCloudAPI {
-		return domain.DeviceProviderWhatsAppCloudAPI + ":" + deviceID.String(), nil
-	}
-	return domain.DeviceProviderWhatsAppWeb, nil
+	err := db.QueryRow(ctx, `SELECT key FROM clarin_device_chat_channel($1,$2) key WHERE key IS NOT NULL
+	 AND ($3::text='' OR EXISTS(SELECT 1 FROM whatsapp_device_owner_epochs e WHERE e.account_id=$1 AND e.device_id=$2 AND e.ended_at IS NULL AND e.session_fingerprint=$3))`, accountID, deviceID, fingerprint).Scan(&channel)
+	return channel, err
 }
 
 // GetOrCreateForContact creates the canonical WhatsApp chat while preserving an
@@ -1333,16 +1341,9 @@ func (r *ChatRepository) GetOrCreateForContact(ctx context.Context, accountID, d
 	if !contactExists {
 		return nil, pgx.ErrNoRows
 	}
-	var provider string
-	if err := tx.QueryRow(ctx, `
-		SELECT COALESCE(NULLIF(provider, ''), $3)
-		FROM devices WHERE id=$1 AND account_id=$2
-	`, deviceID, accountID, domain.DeviceProviderWhatsAppWeb).Scan(&provider); err != nil {
+	channelKey, err := deviceChatChannel(ctx, tx, accountID, deviceID)
+	if err != nil {
 		return nil, err
-	}
-	channelKey := domain.DeviceProviderWhatsAppWeb
-	if provider == domain.DeviceProviderWhatsAppCloudAPI {
-		channelKey = domain.DeviceProviderWhatsAppCloudAPI + ":" + deviceID.String()
 	}
 
 	if chat, handled, err := reuseVerifiedPrivateChatForContact(ctx, tx, accountID, deviceID, contactID, jid, name); handled {
@@ -1772,29 +1773,17 @@ func firstNonEmptyPlain(values ...string) string {
 	return ""
 }
 
+// A lookup without a selected line can only open an unambiguous conversation.
 func (r *ChatRepository) FindByJID(ctx context.Context, accountID uuid.UUID, jid string) (*domain.Chat, error) {
-	chat := &domain.Chat{}
-	err := r.db.QueryRow(ctx, `
-		SELECT c.id, c.account_id, c.device_id, c.contact_id, c.jid, c.name, c.last_message, c.last_message_at,
-		       c.unread_count, c.is_archived, c.is_pinned, c.created_at, c.updated_at,
-		       d.name, d.phone, d.status
-		FROM chats c
-		LEFT JOIN devices d ON c.device_id = d.id
-		WHERE c.account_id = $1 AND c.jid = $2 AND c.channel_key = 'whatsapp_web'
-	`, accountID, jid).Scan(
-		&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name,
-		&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
-		&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt,
-		&chat.DeviceName, &chat.DevicePhone, &chat.DeviceStatus,
-	)
-	if err == pgx.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
+	var id *uuid.UUID
+	err := r.db.QueryRow(ctx, `SELECT CASE WHEN count(*)=1 THEN (array_agg(c.id))[1] END FROM chats c
+	 WHERE c.account_id=$1 AND c.jid=$2 AND c.device_id IS NOT NULL AND c.canonical_chat_id IS NULL
+	 AND c.channel_key=clarin_device_chat_channel(c.account_id,c.device_id)
+	 AND c.channel_key NOT LIKE 'whatsapp_cloud_api:%'`, accountID, jid).Scan(&id)
+	if err != nil || id == nil {
 		return nil, err
 	}
-	setChatIdentityState(chat)
-	return chat, nil
+	return r.GetByID(ctx, *id)
 }
 
 func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Chat, error) {
@@ -1860,24 +1849,22 @@ func (r *ChatRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID
 	return chats, nil
 }
 
-// WhatsApp Web uses the original device key for legacy groups even after
-// rebinding. Newly created canonical groups use the durable owner identity.
-const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web' OR (c.jid LIKE '%@g.us' AND
+// Device-keyed history remains visible after detaching a companion. Owner-keyed
+// conversations retain their authenticated line even while it is offline.
+const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web'
+ OR (c.jid NOT LIKE '%@g.us' AND (c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text)
+ OR c.channel_key=('whatsapp_web_device:'||c.device_id::text)
+ OR (c.device_id IS NULL AND c.channel_key ~ '^whatsapp_web_device:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')))
+ OR (c.jid LIKE '%@g.us' AND
  (c.channel_key ~ '^whatsapp_web_group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   OR c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text))))`
 
 func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]*domain.Chat, int, error) {
-	// Build dynamic query
-	baseQuery := `
-		FROM chats c
-		` + effectiveChatUserPreferenceJoinSQL + `
-		LEFT JOIN devices d ON c.device_id = d.id
-		LEFT JOIN contacts ctc ON ctc.id = c.contact_id AND ctc.account_id = c.account_id
-		LEFT JOIN LATERAL (SELECT bool_or(is_blocked) AS is_blocked FROM leads WHERE c.jid NOT LIKE '%@g.us' AND account_id=c.account_id AND jid=c.jid) l ON TRUE
-		WHERE c.account_id = $1 AND c.canonical_chat_id IS NULL AND c.jid NOT LIKE '%@newsletter' AND c.jid NOT LIKE '%@broadcast'
-	`
-	args := []interface{}{accountID, filter.ActorID}
-	argNum := 3
+	// The count and page share only membership predicates. Joins used to display
+	// each row belong after the page boundary and must not inflate the count.
+	baseQuery := ` WHERE c.account_id=$1 AND c.canonical_chat_id IS NULL AND c.jid NOT LIKE '%@newsletter' AND c.jid NOT LIKE '%@broadcast'`
+	args := []any{accountID}
+	argNum := 2
 
 	// Provider separation is based on the durable channel identity rather than
 	// the current device row, which keeps historical chats correctly scoped if
@@ -1904,7 +1891,10 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 
 	// Tag filter (filter by contact tags)
 	if len(filter.TagIDs) > 0 {
-		baseQuery += fmt.Sprintf(" AND ctc.id IN (SELECT contact_id FROM contact_tags WHERE tag_id = ANY($%d))", argNum)
+		baseQuery += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM contact_tags ct
+			JOIN tags t ON t.id=ct.tag_id AND t.account_id=c.account_id
+			JOIN contacts contact ON contact.id=ct.contact_id AND contact.account_id=c.account_id
+			WHERE ct.contact_id=c.contact_id AND ct.tag_id=ANY($%d::uuid[]))`, argNum)
 		args = append(args, filter.TagIDs)
 		argNum++
 	}
@@ -1928,7 +1918,9 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 
 	// Search filter
 	if filter.Search != "" {
-		baseQuery += fmt.Sprintf(" AND (c.name ILIKE $%d OR c.jid ILIKE $%d OR ctc.custom_name ILIKE $%d OR ctc.name ILIKE $%d OR ctc.push_name ILIKE $%d OR ctc.phone ILIKE $%d)", argNum, argNum, argNum, argNum, argNum, argNum)
+		baseQuery += fmt.Sprintf(` AND (c.name ILIKE $%[1]d OR c.jid ILIKE $%[1]d OR EXISTS (
+			SELECT 1 FROM contacts contact WHERE contact.account_id=c.account_id AND contact.id=c.contact_id AND
+			(contact.custom_name ILIKE $%[1]d OR contact.name ILIKE $%[1]d OR contact.push_name ILIKE $%[1]d OR contact.phone ILIKE $%[1]d)))`, argNum)
 		args = append(args, "%"+filter.Search+"%")
 		argNum++
 	}
@@ -1962,33 +1954,41 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 
 	// Count total
 	var total int
-	countQuery := "SELECT COUNT(DISTINCT c.id) " + baseQuery
+	countQuery := "SELECT COUNT(*) FROM chats c" + baseQuery
+	started := time.Now()
 	if err := r.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	counted := time.Now()
 
-	// Get data — DISTINCT ON prevents duplicate rows when multiple leads share the same JID
-	selectQuery := `
-		SELECT
-		       c.id, c.account_id, c.device_id, c.contact_id, c.jid, c.name, c.last_message, c.last_message_at,
-		       c.unread_count, c.is_archived, COALESCE(cp.is_pinned,FALSE),cp.pinned_at,COALESCE(cp.version,0),
-		       c.last_inbound_at, c.last_outbound_at, c.customer_service_window_expires_at, c.last_message_provider,
-		       c.created_at, c.updated_at,
-		       d.name, d.phone,
-		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,
-		       COALESCE(l.is_blocked, false), c.waiting_since, c.waiting_since IS NOT NULL, c.state_version
-	` + baseQuery
+	// Resolve only this actor's preferences once. An explicit canonical unpin
+	// outranks an old alias pin, exactly as in SetUserPin and ApplyUserPins.
+	selectQuery := fmt.Sprintf(`WITH prefs AS (
+		SELECT DISTINCT ON (COALESCE(source.canonical_chat_id,source.id))
+			COALESCE(source.canonical_chat_id,source.id) AS chat_id, p.is_pinned,p.pinned_at,p.version
+		FROM chat_user_preferences p
+		JOIN chats source ON source.account_id=p.account_id AND source.id=p.chat_id
+		WHERE p.account_id=$1 AND p.user_id=$%d::uuid
+		ORDER BY COALESCE(source.canonical_chat_id,source.id), (p.chat_id=COALESCE(source.canonical_chat_id,source.id)) DESC,
+			p.version DESC,p.pinned_at DESC NULLS LAST,p.chat_id
+	), page AS MATERIALIZED (
+		SELECT c.id, COALESCE(cp.is_pinned,FALSE) AS is_pinned,cp.pinned_at,COALESCE(cp.version,0) AS pin_version
+		FROM chats c LEFT JOIN prefs cp ON cp.chat_id=c.id`, argNum) + baseQuery
+	args = append(args, filter.ActorID)
+	argNum++
+	pageOrder := chatPinOrderSQL
 	if filter.PendingOnly {
 		if filter.AfterWaitingAt != nil {
 			selectQuery += fmt.Sprintf(" AND (c.waiting_since,c.id)>($%d::timestamptz,$%d::uuid)", argNum, argNum+1)
 			args = append(args, *filter.AfterWaitingAt, filter.AfterID)
 		}
-		selectQuery += " ORDER BY c.waiting_since,c.id"
+		pageOrder = "c.waiting_since,c.id"
 	} else {
 		cursorSQL, cursorArgs := chatListCursorSQL(filter.ListCursor, argNum)
-		selectQuery += cursorSQL + " ORDER BY " + chatPinOrderSQL
+		selectQuery += cursorSQL
 		args = append(args, cursorArgs...)
 	}
+	selectQuery += " ORDER BY " + pageOrder
 
 	// Apply pagination
 	if filter.Limit > 0 {
@@ -1998,13 +1998,24 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		}
 	}
 
+	selectQuery += `) SELECT
+		c.id,c.account_id,c.device_id,c.contact_id,c.jid,c.name,c.last_message,c.last_message_at,
+		c.unread_count,c.is_archived,cp.is_pinned,cp.pinned_at,cp.pin_version,
+		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,
+		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,
+		(c.jid NOT LIKE '%@g.us' AND EXISTS (SELECT 1 FROM leads l WHERE l.account_id=c.account_id AND l.jid=c.jid AND l.is_blocked)),
+		c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
+		FROM page cp JOIN chats c ON c.account_id=$1 AND c.id=cp.id
+		LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id
+		LEFT JOIN contacts ctc ON ctc.account_id=c.account_id AND ctc.id=c.contact_id
+		ORDER BY ` + pageOrder
 	rows, err := r.db.Query(ctx, selectQuery, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	var chats []*domain.Chat
+	chats := []*domain.Chat{}
 	for rows.Next() {
 		chat := &domain.Chat{}
 		if err := rows.Scan(
@@ -2023,6 +2034,13 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		chats = append(chats, chat)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if time.Since(started) >= time.Second {
+		log.Printf("[ChatListSlow] count_ms=%d page_ms=%d device_filtered=%t cursor=%t",
+			counted.Sub(started).Milliseconds(), time.Since(counted).Milliseconds(), len(filter.DeviceIDs) > 0, filter.ListCursor != nil || filter.AfterWaitingAt != nil)
+	}
 	return chats, total, nil
 }
 
@@ -2431,19 +2449,19 @@ type ContactRepository struct {
 }
 
 // UpdateStatus updates the delivery status of a message by its WhatsApp message_id
-func (r *MessageRepository) UpdateStatus(ctx context.Context, accountID uuid.UUID, chatJID string, messageID string, status string) error {
+func (r *MessageRepository) UpdateStatus(ctx context.Context, accountID, chatID uuid.UUID, messageID string, status string) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE messages SET status = $1
 		WHERE account_id = $2 AND message_id = $3 AND is_from_me = true
-		AND chat_id IN (SELECT id FROM chats WHERE account_id = $2 AND jid = $4)
-	`, status, accountID, messageID, chatJID)
+		AND chat_id=$4
+	`, status, accountID, messageID, chatID)
 	return err
 }
 
 // UpdateStatusUpgrade persists receipt timestamps while keeping status monotonic.
 // A delayed delivered receipt may still fill delivered_at after read_at was seen,
 // but it can never downgrade the visible state from read to delivered.
-func (r *MessageRepository) UpdateStatusUpgrade(ctx context.Context, accountID uuid.UUID, chatJID string, messageID string, status string, receiptAt time.Time) error {
+func (r *MessageRepository) UpdateStatusUpgrade(ctx context.Context, accountID, chatID uuid.UUID, messageID string, status string, receiptAt time.Time) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE messages
 		SET status = CASE
@@ -2461,14 +2479,14 @@ func (r *MessageRepository) UpdateStatusUpgrade(ctx context.Context, accountID u
 				ELSE read_at
 			END
 		WHERE account_id = $2 AND message_id = $3 AND is_from_me = true
-		AND chat_id IN (SELECT id FROM chats WHERE account_id = $2 AND jid = $4)
+		AND chat_id=$4
 		AND $1::text IN ('sent', 'delivered', 'read')
-	`, status, accountID, messageID, chatJID, receiptAt)
+	`, status, accountID, messageID, chatID, receiptAt)
 	return err
 }
 
 // MarkAsRevoked marks a message as revoked (deleted for everyone)
-func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID uuid.UUID, chatJID string, messageID string) error {
+func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID, chatID uuid.UUID, messageID string) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -2477,43 +2495,30 @@ func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID uuid.UU
 	if err = lockLinkPreviewReferenceWrite(ctx, tx, accountID); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT id FROM chats WHERE account_id=$1 AND jid=$2 ORDER BY id FOR UPDATE`, accountID, chatJID)
-	if err != nil {
+	var locked uuid.UUID
+	if err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE account_id=$1 AND id=$2 FOR UPDATE`, accountID, chatID).Scan(&locked); err != nil {
 		return err
 	}
-	var ids []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE messages SET is_revoked=true,body=NULL,link_preview=NULL,link_preview_media_asset_id=NULL WHERE account_id=$1 AND chat_id=ANY($2) AND message_id=$3`, accountID, ids, messageID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE messages SET is_revoked=true,body=NULL,link_preview=NULL,link_preview_media_asset_id=NULL WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, accountID, chatID, messageID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE chats c SET
 	 unread_count=(SELECT COUNT(*) FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE)),
 	 waiting_since=(SELECT MIN(timestamp) FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND NOT m.is_from_me AND NOT COALESCE(m.is_revoked,FALSE) AND COALESCE(m.sender->>'origin','')<>'history'
 	 AND (c.attention_through_at IS NULL OR (m.timestamp,m.id)>(c.attention_through_at,c.attention_through_id))),state_version=state_version+1
-	 WHERE c.account_id=$1 AND c.id=ANY($2)`, accountID, ids); err != nil {
+	 WHERE c.account_id=$1 AND c.id=$2`, accountID, chatID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
 // UpdateBody updates the body text of an edited message
-func (r *MessageRepository) UpdateBody(ctx context.Context, accountID uuid.UUID, chatJID string, messageID string, newBody string) error {
+func (r *MessageRepository) UpdateBody(ctx context.Context, accountID, chatID uuid.UUID, messageID string, newBody string) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE messages SET body = $4, is_edited = true,link_preview=NULL,link_preview_media_asset_id=NULL
 		WHERE account_id = $1 AND message_id = $2
-		AND chat_id IN (SELECT id FROM chats WHERE account_id = $1 AND jid = $3)
-	`, accountID, messageID, chatJID, newBody)
+		AND chat_id=$3
+	`, accountID, messageID, chatID, newBody)
 	return err
 }
 

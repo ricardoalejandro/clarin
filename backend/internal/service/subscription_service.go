@@ -132,21 +132,37 @@ func (svcs *Services) ChatGrantAccessAllowed(ctx context.Context, accountID uuid
 	if svcs == nil || svcs.Subscription == nil || svcs.Subscription.repos == nil || accountID == uuid.Nil {
 		return false, errors.New("subscription check unavailable")
 	}
-	s := svcs.Subscription
+	decision, err := svcs.Subscription.chatAccessDecision(ctx, accountID)
+	return err == nil && decision != nil && decision.Allowed, err
+}
+
+// The inbox does not render account usage. Fetch the billing overview only
+// when needed to preserve the subscription-denied response used by clients.
+func (s *SubscriptionService) CheckChatListAccess(ctx context.Context, accountID uuid.UUID) (*SubscriptionAccessDecision, error) {
+	decision, err := s.chatAccessDecision(ctx, accountID)
+	if err != nil || decision.Allowed || decision.Reason == "account_inactive" || decision.Overview != nil {
+		return decision, err
+	}
+	return s.CheckAccess(ctx, accountID)
+}
+
+func (s *SubscriptionService) chatAccessDecision(ctx context.Context, accountID uuid.UUID) (*SubscriptionAccessDecision, error) {
 	active, err := s.repos.Account.IsActive(ctx, accountID)
-	if err != nil || !active {
-		return false, err
+	if err != nil {
+		return nil, err
+	}
+	if decision := inactiveAccountAccessDecision(active); decision != nil {
+		return decision, nil
 	}
 	sub, err := s.repos.Subscription.GetByAccountID(ctx, accountID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if sub == nil {
 		// Preserve the same legacy account initialization used by Chats.
-		d, e := s.CheckAccess(ctx, accountID)
-		return e == nil && d != nil && d.Allowed, e
+		return s.CheckAccess(ctx, accountID)
 	}
-	return subscriptionDecisionAt(sub, time.Now()).Allowed, nil
+	return subscriptionDecisionAt(sub, time.Now()), nil
 }
 
 func subscriptionDecisionAt(subscription *domain.Subscription, now time.Time) *SubscriptionAccessDecision {

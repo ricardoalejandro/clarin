@@ -37,6 +37,7 @@ function authHeaders() {
 
 interface WhatsAppChatRequestOptions {
   contactId?: string | null
+  deviceId?: string
   signal?: AbortSignal
   senderConfirmation?: { device_id: string; device_phone: string; history_revision: string }
 }
@@ -62,6 +63,7 @@ export async function resolveWhatsAppChat(phone: string, options: WhatsAppChatRe
   const cleanPhone = cleanWhatsAppPhone(phone)
   const query = new URLSearchParams()
   if (options.contactId) query.set('contact_id', options.contactId)
+  if (options.deviceId) query.set('device_id', options.deviceId)
   const suffix = query.size ? `?${query.toString()}` : ''
   const res = await fetch(`/api/chats/resolve-whatsapp/${cleanPhone}${suffix}`, {
     headers: authHeaders(),

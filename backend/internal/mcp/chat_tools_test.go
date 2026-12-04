@@ -35,6 +35,10 @@ func TestMCPChatToolInputs(t *testing.T) {
 		args map[string]any
 		ok   bool
 	}{
+		{"get_connected_line", nil, true}, {"get_connected_line", map[string]any{"account_id": id}, false},
+		{"send_chat_message", map[string]any{"recipient_phone": "+15550100001", "body": "test", "idempotency_key": id}, true},
+		{"send_chat_message", map[string]any{"recipient_phone": "+15550100001", "chat_id": id, "body": "test", "idempotency_key": id}, false},
+		{"send_chat_message", map[string]any{"recipient_phone": "15550100001@lid", "body": "test", "idempotency_key": id}, false},
 		{"list_chats", nil, true}, {"list_chats", map[string]any{"kind": "group", "limit": float64(1)}, true},
 		{"list_chats", map[string]any{"account_id": id}, false}, {"list_chats", map[string]any{"kind": "cloud"}, false}, {"list_chats", map[string]any{"limit": 1.5}, false},
 		{"get_chat_history", map[string]any{"chat_id": id}, true}, {"get_chat_history", map[string]any{"phone": "test"}, false}, {"get_chat_history", map[string]any{"chat_id": id, "cursor": "!"}, false},
