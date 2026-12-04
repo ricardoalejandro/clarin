@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/service"
 )
 
 func TestMCPChatFileContent(t *testing.T) {
@@ -34,7 +35,7 @@ func TestMCPChatFileContent(t *testing.T) {
 		ok         bool
 	}{
 		{"", "", pngData.Bytes(), true}, {"foo.jpeg", "image/jpeg", jpegData.Bytes(), true}, {"doc.pdf", "application/pdf", pdf, true},
-		{"foo.jpg", "image/jpeg", pngData.Bytes(), false}, {"doc.pdf", "", []byte("%PDF-1.4\ntruncated"), false}, {"img.png", "", pngData.Bytes()[:30], false}, {"bad.html", "", pngData.Bytes(), false}, {"", "", []byte("plain"), false},
+		{"foo.jpg", "image/jpeg", pngData.Bytes(), false}, {"doc.pdf", "", []byte("%PDF-1.4\ntruncated"), false}, {"img.png", "", pngData.Bytes()[:30], false}, {"bad.html", "", pngData.Bytes(), false}, {"", "", []byte("plain"), true},
 	} {
 		got, err := validateMCPChatFile(domain.MCPChatFile{Name: tc.name, MIME: tc.mime}, tc.data)
 		if (err == nil) != tc.ok || (tc.ok && (got.Filename == "" || got.MediaType == "")) {
@@ -45,22 +46,22 @@ func TestMCPChatFileContent(t *testing.T) {
 
 // Called by TestMCPChatMessagingIntegration in its isolated PostgreSQL account.
 func testMCPChatFileDelivery(t *testing.T, s *Server, p repository.MCPChatActor, chat, device uuid.UUID, manual mcpManualDevice) {
-	var data bytes.Buffer
-	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
-		t.Fatal(err)
-	}
-	file := domain.MCPChatFile{ID: "file_synthetic", Name: "foto.png", DownloadURL: "https://files.oaiusercontent.com/fixture"}
+	data := officeChatFixture(t, "word/document.xml", "wordprocessingml.document")
+	docx := domain.ChatAttachmentMIMEForExtension(".docx")
+	// An actual native file can omit both filename and MIME. The download
+	// response supplies the display name without changing the retry hash.
+	file := domain.MCPChatFile{ID: "file_synthetic", DownloadURL: "https://files.oaiusercontent.com/fixture"}
 	key := uuid.New()
 	downloads, uploads, sends := 0, 0, 0
 	var assetID uuid.UUID
-	prepare := func(c context.Context, account uuid.UUID, f domain.MCPChatFile) (context.Context, error) {
+	prepare := func(c context.Context, account uuid.UUID, f domain.MCPChatFile, caption string) (context.Context, error) {
 		if account != p.Account {
 			t.Fatal("file prepared in a different account")
 		}
 		downloads++
-		return s.stageMCPChatFile(c, account, f, data.Bytes(), func(_ context.Context, key string, contents []byte, mime string) (string, error) {
+		return s.stageMCPChatFile(c, account, f, caption, service.MCPFileDownload{Data: data, Filename: "Carta.docx", ContentType: "application/octet-stream"}, func(_ context.Context, key string, contents []byte, mime string) (string, error) {
 			uploads++
-			if !strings.HasPrefix(key, account.String()+"/mcp-attachments/") || mime != "image/png" || !bytes.Equal(contents, data.Bytes()) {
+			if !strings.HasPrefix(key, account.String()+"/mcp-attachments/") || mime != docx || !bytes.Equal(contents, data) {
 				t.Fatal("invalid stored file")
 			}
 			return "", nil
@@ -69,7 +70,7 @@ func testMCPChatFileDelivery(t *testing.T, s *Server, p repository.MCPChatActor,
 	transport := func(c context.Context, d uuid.UUID, to, body string, _ *repository.MCPChatQuote) (*domain.Message, error) {
 		f, ok := domain.MCPChatFileFromContext(c)
 		op, hasOp := domain.MessageSendContextFrom(c)
-		if !ok || !hasOp || d != device || op.ChatID != chat || f.AssetID == uuid.Nil || f.DownloadURL != "" || f.MediaType != "image" || f.DisplayName != "foto.png" {
+		if !ok || !hasOp || d != device || op.ChatID != chat || f.AssetID == uuid.Nil || f.DownloadURL != "" || f.MediaType != "document" || f.DisplayName != "Carta.docx" || f.Name != "" || f.MIME != "" {
 			t.Fatal("invalid attachment provider context")
 		}
 		if err := f.BeforeUpload(c); err != nil {

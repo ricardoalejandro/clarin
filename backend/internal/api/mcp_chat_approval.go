@@ -42,12 +42,16 @@ func (s *Server) sendMCPChatVia(ctx context.Context, p repository.MCPChatActor, 
 	return s.sendMCPChatFileVia(ctx, p, chat, key, body, groups, device, prepareGroup, send, s.prepareMCPChatFile, replies...)
 }
 
-func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, device mcpManualDevice, prepareGroup mcpPrepareGroup, send mcpSendText, prepareFile func(context.Context, uuid.UUID, domain.MCPChatFile) (context.Context, error), replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, device mcpManualDevice, prepareGroup mcpPrepareGroup, send mcpSendText, prepareFile func(context.Context, uuid.UUID, domain.MCPChatFile, string) (context.Context, error), replies ...uuid.UUID) (*repository.MCPSendResult, error) {
 	file, hasFile := domain.MCPChatFileFromContext(ctx)
 	if chat == uuid.Nil || key == uuid.Nil || (strings.TrimSpace(body) == "" && (!hasFile || body != "")) || !utf8.ValidString(body) || strings.ContainsRune(body, '\x00') || utf8.RuneCountInString(body) > 4096 || (hasFile && utf8.RuneCountInString(body) > 1024) || len(replies) > 1 || (len(replies) == 1 && replies[0] == uuid.Nil) {
 		return nil, &repository.MCPSendUnavailable{Reason: "El chat, el texto o la clave del envío no son válidos."}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	timeout := 40 * time.Second
+	if hasFile {
+		timeout = domain.MCPChatFileTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	checkAccess := func(c context.Context) error {
 		ok, err := s.services.ChatGrantAccessAllowed(c, p.Account)
@@ -98,7 +102,7 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 	}
 
 	if hasFile {
-		ctx, err = prepareFile(ctx, p.Account, file)
+		ctx, err = prepareFile(ctx, p.Account, file, body)
 		if err != nil {
 			return nil, err
 		}

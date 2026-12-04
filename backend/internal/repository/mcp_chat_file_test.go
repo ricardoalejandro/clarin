@@ -17,6 +17,11 @@ func TestMCPIntentFileReplay(t *testing.T) {
 	}
 	admitted := hash(file.WithContent([]byte("file A")), chat, "caption")
 	file.DownloadURL = "temporary-b"
+	asDocument := file
+	asDocument.AsDocument = true
+	if matchesMCPIntent(hash(asDocument, chat, "caption"), admitted) {
+		t.Fatal("delivery mode was not part of the operation's identity")
+	}
 	if !matchesMCPIntent(hash(file, chat, "caption"), admitted) || !matchesMCPIntent(hash(file.WithContent([]byte("file A")), chat, "caption"), admitted) {
 		t.Fatal("signed URL renewal altered intent")
 	}

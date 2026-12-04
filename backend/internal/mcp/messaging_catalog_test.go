@@ -42,6 +42,10 @@ func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 	var names []string
 	for _, tool := range result.Tools {
 		names = append(names, tool.Name)
+		asDocument, exists := tool.InputSchema.Properties["as_document"]
+		if exists != (tool.Name == "send_chat_message") || (exists && (asDocument.Type != "boolean" || slices.Contains(tool.InputSchema.Required, "as_document"))) {
+			t.Fatalf("%s exposes an invalid document mode", tool.Name)
+		}
 		if tool.Name == chatTimeToolName {
 			if !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint || len(tool.InputSchema.Properties) != 6 {
 				t.Fatal("unexpected time-query input or annotations")
