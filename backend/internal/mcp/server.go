@@ -25,6 +25,7 @@ import (
 // Each HTTP request is authorized by a single-account OAuth grant.
 type MCPServer struct {
 	GroupsEnabledForAccount func(uuid.UUID) bool
+	SendChat                func(context.Context, repository.MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*repository.MCPSendResult, error)
 	mcpServer               *server.MCPServer
 	repos                   *repository.Repositories
 	services                *service.Services
@@ -228,7 +229,7 @@ type MCPPrincipal struct {
 }
 
 func (p *MCPPrincipal) HasScope(scope string) bool {
-	if scope != "mcp:read" && scope != "mcp:write" {
+	if scope != "mcp:read" && scope != "mcp:send" {
 		return false
 	}
 	for _, v := range p.GrantedScopes {
@@ -340,6 +341,11 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 			}
 			auditErr := s.repos.MCP.RecordAuditEvent(ctx, &domain.MCPAuditEvent{ClientID: &p.ClientID, SessionID: &p.SessionID, EventType: event, ToolName: req.Params.Name, AccountIDs: []string{p.AccountID.String()}, IPHash: p.IPHash, UserAgentHash: p.UserAgentHash, Metadata: map[string]any{"user_id": p.UserID.String()}})
 			if auditErr != nil {
+				// Dispatch records the send independently. Preserve its receipt when
+				// the additional tool-call audit cannot be written.
+				if req.Params.Name == "send_chat_message" && err == nil && result != nil && !result.IsError {
+					return result, nil
+				}
 				return errResult("no se pudo registrar la operación"), nil
 			}
 			return result, err
@@ -348,7 +354,7 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 }
 
 func jsonResult(data interface{}) *mcp.CallToolResult {
-	b, err := json.MarshalIndent(data, "", "  ")
+	b, err := json.Marshal(data)
 	if err != nil {
 		return errResult("error al serializar resultado: " + err.Error())
 	}

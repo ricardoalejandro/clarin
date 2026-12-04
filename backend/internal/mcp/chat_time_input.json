@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "from": {"type": "string", "format": "date-time", "description": "Obligatorio al crear la consulta. Fecha inicial inclusiva en RFC 3339 con zona horaria. El final exclusivo lo fija Clarín."},
+    "kind": {"type": "string", "enum": ["all", "direct", "group"], "default": "all"},
+    "chat_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}, "minItems": 1, "uniqueItems": true, "description": "UUID de conversaciones concretas. Omítelo para consultar todos los chats accesibles de la línea."},
+    "page_size": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50},
+    "page": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "La primera llamada usa la página 1. Con query_id puedes saltar a cualquier página existente."},
+    "query_id": {"type": "string", "format": "uuid", "description": "Obligatorio al continuar la consulta. Envía únicamente el UUID que devolvió Clarín y el número de page."}
+  },
+  "additionalProperties": false
+}

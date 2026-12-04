@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "required": ["query_id", "from", "to", "page", "page_size", "total_messages", "total_pages", "messages"],
+  "additionalProperties": false,
+  "properties": {
+    "query_id": {"type": "string", "format": "uuid"},
+    "from": {"type": "string", "format": "date-time"},
+    "to": {"type": "string", "format": "date-time"},
+    "page": {"type": "integer", "minimum": 1},
+    "page_size": {"type": "integer", "minimum": 1, "maximum": 50},
+    "total_messages": {"type": "integer", "minimum": 0},
+    "total_pages": {"type": "integer", "minimum": 0},
+    "messages": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["id", "chat_id", "chat_name", "chat_kind", "timestamp", "text", "attachment_type", "unavailable"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "chat_id": {"type": "string", "format": "uuid"},
+          "chat_name": {"type": "string"},
+          "chat_kind": {"enum": ["direct", "group"]},
+          "direction": {"enum": ["incoming", "outgoing"]},
+          "sender_name": {"type": "string"},
+          "timestamp": {"type": "string", "format": "date-time"},
+          "text": {"type": ["string", "null"]},
+          "attachment_type": {"type": ["string", "null"]},
+          "unavailable": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

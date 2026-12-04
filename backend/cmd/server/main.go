@@ -203,25 +203,11 @@ func main() {
 	// Initialize and start MCP server (Model Context Protocol) for external clients.
 	mcpServer := clarinMCP.New(repos, services, cfg.JWTSecret, Version)
 	mcpServer.GroupsEnabledForAccount = devicePool.GroupsEnabledForAccount
+	mcpServer.SendChat = server.SendMCPChat
 	mcpServer.Start("8081")
 
 	// Start event tag auto-sync worker
 	eventSyncCtx, eventSyncCancel := context.WithCancel(context.Background())
-	// Expired and interrupted approval drafts must be cleared even on idle accounts.
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-eventSyncCtx.Done():
-				return
-			case <-ticker.C:
-				if err := repos.MCPExpireChatDrafts(eventSyncCtx); err != nil && eventSyncCtx.Err() == nil {
-					log.Print("[MCP] could not expire pending message drafts")
-				}
-			}
-		}
-	}()
 	server.StartEventTagSyncWorker(eventSyncCtx)
 	server.StartLeadTrashPurgeWorker(eventSyncCtx)
 	server.StartErosRunWorker(eventSyncCtx)

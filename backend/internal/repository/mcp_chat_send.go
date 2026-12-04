@@ -1,0 +1,200 @@
+package repository
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type MCPSendResult struct {
+	OperationID uuid.UUID  `json:"operation_id"`
+	ChatID      uuid.UUID  `json:"chat_id"`
+	State       string     `json:"state"`
+	MessageID   *uuid.UUID `json:"message_id,omitempty"`
+}
+
+type MCPSendUnavailable struct{ Reason string }
+
+func (e *MCPSendUnavailable) Error() string { return e.Reason }
+
+var ErrMCPSendConflict = errors.New("La clave de envío ya se usó con otro mensaje, destino o cita.")
+var errMCPSenderChanged = &MCPSendUnavailable{"La línea seleccionada o el destino cambió. Comprueba «Enviar desde» y la conversación en Clarín."}
+
+type MCPRateLimitError struct{ RetryAfterSeconds int }
+
+func (e *MCPRateLimitError) Error() string {
+	return "Se alcanzó el límite de 50 envíos MCP por cuenta en 60 segundos."
+}
+
+type MCPSendTarget struct {
+	DeviceID, EpochID            uuid.UUID
+	JID, Fingerprint, ClientName string
+	ChatRevision, SenderRevision int64
+}
+
+func sendIntentHash(chat uuid.UUID, body string, replies ...uuid.UUID) []byte {
+	for _, reply := range replies {
+		body += "\x00" + reply.String()
+	}
+	h := sha256.Sum256([]byte(chat.String() + "\x00" + body))
+	return h[:]
+}
+
+// A reauthorized administrator of the same connection can reconcile a lost
+// response. The current grant must still authorize direct sends for this actor.
+const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_direct_chat_grants g WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
+	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))) `
+
+type mcpSendQueryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func mcpSendRecord(ctx context.Context, db mcpSendQueryer, p MCPChatActor, column string, value uuid.UUID, hash []byte) (*MCPSendResult, error) {
+	var r MCPSendResult
+	var stored []byte
+	// "column" is chosen only by the two internal call sites.
+	err := db.QueryRow(ctx, `SELECT a.id,a.chat_id,CASE WHEN m.id IS NOT NULL THEN 'sent'
+		WHEN a.state='sending' AND a.reserved_at < now()-interval '2 minutes' THEN 'uncertain' ELSE a.state END,
+		COALESCE(a.message_id,m.id),a.request_hash
+		FROM mcp_direct_sends a LEFT JOIN LATERAL(SELECT m.id FROM messages m
+			WHERE a.state IN('sending','uncertain') AND m.account_id=a.account_id AND m.chat_id=a.chat_id AND m.send_operation_id=a.id
+			AND m.sender->>'origin'='mcp' AND m.sender->>'user_id'=a.user_id::text LIMIT 1) m ON true
+		WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.`+column+`=$5 AND `+mcpSenderGrant,
+		p.Account, p.Client, p.User, p.Session, value).Scan(&r.OperationID, &r.ChatID, &r.State, &r.MessageID, &stored)
+	if err != nil {
+		return nil, err
+	}
+	if hash != nil && !bytes.Equal(hash, stored) {
+		return nil, ErrMCPSendConflict
+	}
+	return &r, nil
+}
+
+func (r *Repositories) MCPSendStatus(ctx context.Context, p MCPChatActor, id uuid.UUID) (*MCPSendResult, error) {
+	return mcpSendRecord(ctx, r.DB(), p, "id", id, nil)
+}
+
+func (r *Repositories) MCPFindSend(ctx context.Context, p MCPChatActor, chat, key uuid.UUID, body string, replies ...uuid.UUID) (*MCPSendResult, error) {
+	existing, err := mcpSendRecord(ctx, r.DB(), p, "idempotency_key", key, sendIntentHash(chat, body, replies...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return existing, err
+}
+
+func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, chat uuid.UUID, groups, lock bool) (MCPSendTarget, error) {
+	var target MCPSendTarget
+	sql := `SELECT c.device_id,c.jid,c.binding_revision,sender.epoch_id,sender.session_fingerprint,client.sender_revision,client.name
+	FROM chats c JOIN mcp_clients client ON client.account_id=c.account_id AND client.id=$2 AND client.sender_device_id=c.device_id
+	JOIN (` + mcpConnectedSendersSQL + `) sender ON sender.account_id=c.account_id AND sender.device_id=c.device_id
+	AND sender.owner_id=client.sender_owner_id AND sender.epoch_id=client.sender_epoch_id AND sender.phone=client.sender_phone
+	JOIN mcp_active_direct_chat_grants g ON g.account_id=c.account_id AND g.client_id=client.id AND g.user_id=$3 AND g.session_id=$4
+	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))
+	JOIN mcp_sessions active_session ON active_session.id=g.session_id AND active_session.expires_at>clock_timestamp()
+	WHERE c.account_id=$1 AND c.id=$5 AND ` + mcpAllowedWeb +
+		` AND (c.jid NOT LIKE '%@g.us' OR ($6 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id=sender.owner_id))`
+	if lock {
+		// Serialize admission with revocation and physical line changes as well
+		// as client edits. PostgreSQL locks the base rows of both inner views.
+		sql += " FOR SHARE OF client,c,sender,g"
+	}
+	err := db.QueryRow(ctx, sql, p.Account, p.Client, p.User, p.Session, chat, groups).Scan(&target.DeviceID, &target.JID, &target.ChatRevision, &target.EpochID, &target.Fingerprint, &target.SenderRevision, &target.ClientName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return target, errMCPSenderChanged
+	}
+	return target, err
+}
+
+func (r *Repositories) MCPResolveSendTarget(ctx context.Context, p MCPChatActor, chat uuid.UUID, groups bool) (MCPSendTarget, error) {
+	return mcpResolveSender(ctx, r.DB(), p, chat, groups, false)
+}
+
+func (r *Repositories) MCPSendQuote(ctx context.Context, account, chat, id uuid.UUID) (*MCPChatQuote, error) {
+	q, err := r.mcpQuote(ctx, account, chat, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, &MCPSendUnavailable{"El mensaje citado ya no está disponible en esta conversación."}
+	}
+	return q, err
+}
+
+// Exactly one admission per intent. The account lock orders all connections'
+// reservations. Sample the database clock after waiting for that lock, and commit
+// before entering the provider. No provider call is retried on an ambiguous commit.
+func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target MCPSendTarget, id, chat, key uuid.UUID, body string, groups bool, replies ...uuid.UUID) (*MCPSendResult, error) {
+	tx, err := r.DB().Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,189273))`, p.Account.String())
+	if err != nil {
+		return nil, err
+	}
+	hash := sendIntentHash(chat, body, replies...)
+	prior, err := mcpSendRecord(ctx, tx, p, "idempotency_key", key, hash)
+	if err == nil {
+		return prior, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	current, err := mcpResolveSender(ctx, tx, p, chat, groups, true)
+	if err != nil {
+		return nil, err
+	}
+	if current.DeviceID != target.DeviceID || current.EpochID != target.EpochID || current.SenderRevision != target.SenderRevision ||
+		current.Fingerprint != target.Fingerprint || current.JID != target.JID || current.ChatRevision != target.ChatRevision {
+		return nil, errMCPSenderChanged
+	}
+	if len(replies) > 0 {
+		// A quote may expire or be revoked while waiting for another connection
+		// to reserve its slot. Lock and check it after acquiring the account lock.
+		var visible bool
+		err = tx.QueryRow(ctx, `SELECT NOT mcp_chat_message_hidden(account_id,id,is_revoked,is_view_once,mcp_hide_after)
+			AND (mcp_hide_after IS NULL OR mcp_hide_after>clock_timestamp()) FROM messages
+			WHERE account_id=$1 AND chat_id=$2 AND id=$3 FOR SHARE`, p.Account, chat, replies[0]).Scan(&visible)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !visible) {
+			return nil, &MCPSendUnavailable{"El mensaje citado ya no está disponible en esta conversación."}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var wait int
+	err = tx.QueryRow(ctx, `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS t),
+	recent AS MATERIALIZED (SELECT a.reserved_at FROM mcp_direct_sends a,instant WHERE a.account_id=$1 AND a.reserved_at>instant.t-interval '60 seconds'
+		ORDER BY a.reserved_at DESC LIMIT 50),
+	budget AS(SELECT CASE WHEN count(*)<50 THEN 0 ELSE GREATEST(1,ceil(extract(epoch FROM min(reserved_at)+interval '60 seconds'-(SELECT t FROM instant)))::int) END AS wait FROM recent),
+	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state)
+		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending' FROM instant,budget WHERE budget.wait=0 RETURNING id)
+	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision).Scan(&wait)
+	if err != nil {
+		return nil, err
+	}
+	if wait > 0 {
+		return nil, &MCPRateLimitError{RetryAfterSeconds: wait}
+	}
+	return nil, tx.Commit(ctx)
+}
+
+func (r *Repositories) MCPFinishSend(ctx context.Context, p MCPChatActor, id uuid.UUID, message *uuid.UUID) (*MCPSendResult, error) {
+	var result MCPSendResult
+	state := "uncertain"
+	if message != nil {
+		state = "sent"
+	}
+	err := r.DB().QueryRow(ctx, `WITH finished AS(UPDATE mcp_direct_sends SET state=$5,message_id=$6
+	WHERE id=$4 AND account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$7 AND state='sending'
+	RETURNING id,chat_id,state,message_id,session_id),
+	audited AS(INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata)
+	SELECT $2,session_id,'chat_send_'||state,ARRAY[$1::uuid::text],jsonb_build_object('operation_id',id,'user_id',$3::uuid) FROM finished)
+	SELECT id,chat_id,state,message_id FROM finished`, p.Account, p.Client, p.User, id, state, message, p.Session).Scan(&result.OperationID, &result.ChatID, &result.State, &result.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}

@@ -1,12 +1,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -15,13 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
-	"github.com/naperu/clarin/pkg/config"
 	"github.com/naperu/clarin/pkg/database"
 )
 
@@ -73,11 +68,12 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin') ON CONFLICT(user_id,account_id) DO UPDATE SET role='admin'`, user, account)
 	exec(`INSERT INTO devices(id,account_id,name,status) VALUES($1,$2,'Synthetic device','connected')`, device, account)
 	exec(`INSERT INTO mcp_clients(id,account_id,name,token_hash,allow_write) VALUES($1,$2,'QA integration','unused',true)`, client, account)
-	exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at) VALUES($1,$2,$3,'synthetic','mcp:read mcp:write',NOW()+interval '1 hour')`, session, client, user)
+	exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at) VALUES($1,$2,$3,'synthetic','mcp:read mcp:send',NOW()+interval '1 hour')`, session, client, user)
 	deviceOwner := uuid.New()
 	epoch := uuid.New()
-	exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid) VALUES($1,$2,'qa-owner@lid')`, deviceOwner, account)
+	exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid,own_pn) VALUES($1,$2,'qa-owner@lid','15550100000@s.whatsapp.net')`, deviceOwner, account)
 	exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1,$2,$3,$4,'qa-sender-fp')`, epoch, account, device, deviceOwner)
+	exec(`UPDATE mcp_clients SET sender_device_id=$2,sender_owner_id=$3,sender_epoch_id=$4,sender_phone='+15550100000',sender_revision=1 WHERE id=$1`, client, device, deviceOwner, epoch)
 	p := repository.MCPChatActor{Account: account, User: user, Client: client, Session: session}
 	chat, e := repos.Chat.GetOrCreate(ctx, account, device, "12@s.whatsapp.net", "Test direct")
 	if e != nil {
@@ -248,353 +244,318 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil || len(rows) != 0 {
 			t.Fatalf("expired body searchable %v", err)
 		}
-		if _, err = repos.MCPPrepareChat(ctx, p, chat.ID, uuid.New(), "reply", true, message.ID); err == nil {
+		if _, err = repos.MCPSendQuote(ctx, account, chat.ID, message.ID); err == nil {
 			t.Fatal("expired quote available")
 		}
 	})
-	prepare := func() (uuid.UUID, uuid.UUID) {
-		t.Helper()
-		k := uuid.New()
-		id, e := repos.MCPPrepareChat(ctx, p, chat.ID, k, "  texto exacto\n", true)
-		if e != nil {
-			t.Fatal(e)
-		}
-		return id, k
-	}
-	id, key := prepare()
-	if same, e := repos.MCPPrepareChat(ctx, p, chat.ID, key, "  texto exacto\n", true); e != nil || same != id {
-		t.Fatalf("idempotent prepare %v", e)
-	}
-	if _, e := repos.MCPPrepareChat(ctx, p, chat.ID, key, "texto distinto", true); e == nil {
-		t.Fatal("idempotency collision")
-	}
-	claims := service.JWTClaims{AccountID: account, UserID: user, Role: "admin", SessionID: "dashboard-session"}
-	s := &Server{cfg: &config.Config{JWTSecret: "synthetic-qa-only"}, repos: repos, services: service.NewServices(repos, nil, nil)}
+	s := &Server{repos: repos, services: service.NewServices(repos, nil, nil)}
 	manual := func(c context.Context, ac, id uuid.UUID) (*domain.Device, error) {
-		d, e := repos.Device.GetByID(c, id)
-		if e != nil || !deviceBelongsToAccount(d, ac) || !deviceCanSendManual(d) {
-			return nil, fmt.Errorf("offline synthetic device")
+		d, err := repos.Device.GetByID(c, id)
+		if err != nil || !deviceBelongsToAccount(d, ac) || !deviceCanSendManual(d) {
+			return nil, errors.New("offline synthetic device")
 		}
 		return d, nil
 	}
 	var sends atomic.Int32
-	var uncertain atomic.Bool
-	app := fiber.New()
-	app.Use(func(c *fiber.Ctx) error {
-		actor := claims
-		switch c.Get("X-QA-Actor") {
-		case "foreign":
-			actor.AccountID = other
-		case "other_user":
-			actor.UserID = uuid.Nil
-		case "other_session":
-			actor.SessionID = "other"
-		case "agent":
-			actor.Role = "agent"
+	provider := func(c context.Context, d uuid.UUID, jid, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
+		from, ok := domain.MessageSendContextFrom(c)
+		if !ok || from.OperationID == nil || from.BindingRevision == nil || from.Sender.UserID == nil || *from.Sender.UserID != user || from.Sender.Origin != "mcp" || from.DeviceSessionFingerprint != "qa-sender-fp" || d != device {
+			return nil, errors.New("invalid synthetic transport context")
 		}
-		c.Locals("claims", &actor)
-		return c.Next()
-	})
-	app.Get("/approvals/:id", s.handleMCPChatApproval)
-	app.Post("/approvals/:id/decision", func(c *fiber.Ctx) error {
-		return s.mcpChatDecisionWith(c, func(ctx context.Context, actor *service.JWTClaims, a *repository.MCPChatApproval) (string, *uuid.UUID) {
-			return s.dispatchMCPChatVia(ctx, actor, a, manual, nil, func(deliver context.Context, d uuid.UUID, jid, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
-				if e := domain.ValidateMessageSendAuthorization(deliver); e != nil {
-					return nil, e
-				}
-				sends.Add(1)
-				sender, ok := domain.MessageSendContextFrom(deliver)
-				if !ok || sender.DeviceSessionFingerprint != "qa-sender-fp" || sender.AccountID != account || sender.ChatID != chat.ID || sender.Sender.Origin != "mcp" || sender.Sender.UserID == nil || *sender.Sender.UserID != user || sender.OperationID == nil || *sender.OperationID != a.ID || !sender.DeferAttention || body != "  texto exacto\n" || d != device || jid != chat.JID {
-					return nil, fmt.Errorf("incorrect dispatch context")
-				}
-				if uncertain.Load() {
-					return nil, context.DeadlineExceeded
-				}
-				return &domain.Message{ID: uuid.New(), ChatID: chat.ID, AccountID: account}, nil
-			})
-		})
-	})
-	type response struct {
-		Approval repository.MCPChatApproval `json:"approval"`
-		Token    string                     `json:"csrf_token"`
-	}
-	request := func(method string, ref uuid.UUID, actor, body, token string) (int, response, error) {
-		path := "/approvals/" + ref.String()
-		if method == "POST" {
-			path += "/decision"
+		if err := domain.ValidateMessageSendAuthorization(c); err != nil {
+			return nil, err
 		}
-		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-QA-Actor", actor)
-		req.Header.Set("X-MCP-CSRF", token)
-		reply, e := app.Test(req, -1)
-		if e != nil {
-			return 0, response{}, e
-		}
-		defer reply.Body.Close()
-		var result response
-		if reply.StatusCode == 200 {
-			e = json.NewDecoder(reply.Body).Decode(&result)
-		}
-		return reply.StatusCode, result, e
-	}
-	code, review, e := request("GET", id, "", "", "")
-	if e != nil || code != 200 || review.Approval.Body != "  texto exacto\n" || review.Token == "" || sends.Load() != 0 {
-		t.Fatalf("preview %d %v", code, e)
-	}
-	for _, try := range []struct{ actor, token string }{{"foreign", review.Token}, {"agent", review.Token}, {"other_user", review.Token}, {"other_session", review.Token}, {"", "fake"}} {
-		code, _, e = request("POST", id, try.actor, `{"decision":"approve"}`, try.token)
-		if e != nil || code < 400 {
-			t.Fatalf("scope/csrf %d %v", code, e)
-		}
-	}
-	exec(`UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, account)
-	code, _, e = request("GET", id, "", "", "")
-	if e != nil || code != 403 {
-		t.Fatalf("suspended preview %d %v", code, e)
-	}
-	code, _, e = request("POST", id, "", `{"decision":"approve"}`, review.Token)
-	if e != nil || code != 403 {
-		t.Fatalf("suspended decision %d %v", code, e)
-	}
-	exec(`UPDATE subscriptions SET status='active' WHERE account_id=$1`, account)
-	if sends.Load() != 0 {
-		t.Fatal("forged confirmation sent")
-	}
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			code, _, e := request(http.MethodPost, id, "", `{"decision":"approve"}`, review.Token)
-			if e != nil || code != 200 {
-				t.Errorf("duplicate approval %d %v", code, e)
+		sends.Add(1)
+		m := &domain.Message{AccountID: account, ChatID: from.ChatID, DeviceID: &d, MessageID: from.OperationID.String(), SendOperationID: from.OperationID, Sender: &from.Sender, Timestamp: time.Now(), IsFromMe: true, Body: &body, MessageType: strPtr("text")}
+		if q != nil {
+			if jid != group.JID || q.ProviderID != "1" || q.Author != "Autor grupal" || q.SenderJID != "qa@lid" || q.FromMe {
+				return nil, errors.New("incorrect quote")
 			}
-		}()
+			m.QuotedBody = strPtr(q.TransportBody())
+			m.QuotedMessageID = &q.ProviderID
+			m.QuotedSender = &q.SenderJID
+			m.QuotedIsFromMe = &q.FromMe
+		}
+		return m, repos.Message.Create(c, m)
 	}
-	wg.Wait()
-	code, result, e := request("GET", id, "", "", "")
-	if e != nil || code != 200 || result.Approval.State != "sent" || result.Approval.Body != "" || sends.Load() != 1 {
-		t.Fatalf("once/terminal %d %v", code, e)
+	send := func(actor repository.MCPChatActor, key uuid.UUID, body string, transport mcpSendText) (*repository.MCPSendResult, error) {
+		return s.sendMCPChatVia(ctx, actor, chat.ID, key, body, true, manual, nil, transport)
 	}
-	t.Run("quoted group message and per-destination guards", func(t *testing.T) {
-		owner := deviceOwner
-		exec(`UPDATE chats SET whatsapp_owner_id=$3,binding_state='verified_continuity',binding_revision=4 WHERE account_id=$1 AND id=$2`, account, group.ID, owner)
+
+	// Initialize the synthetic trial before racing requests on this account.
+	if allowed, err := s.services.ChatGrantAccessAllowed(ctx, account); err != nil || !allowed {
+		t.Fatalf("fixture subscription: %v", err)
+	}
+	second := p
+	second.Client = uuid.New()
+	second.Session = uuid.New()
+	exec(`INSERT INTO mcp_clients(id,account_id,name,token_hash,sender_device_id,sender_owner_id,sender_epoch_id,sender_phone,sender_revision)
+	      SELECT $1,account_id,'second QA','second-unused',sender_device_id,sender_owner_id,sender_epoch_id,sender_phone,sender_revision FROM mcp_clients WHERE id=$2`, second.Client, client)
+	exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
+	      VALUES($1,$2,$3,'second synthetic','mcp:read mcp:send',NOW()+interval '1 hour')`, second.Session, second.Client, user)
+	t.Run("duplicate deliveries and operation visibility", func(t *testing.T) {
+		key := uuid.New()
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		ids := make(chan uuid.UUID, 8)
+		before := sends.Load()
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				result, err := send(p, key, "  same text\n", provider)
+				if err != nil || result == nil {
+					t.Errorf("duplicate: %v", err)
+					return
+				}
+				ids <- result.OperationID
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(ids)
+		var id uuid.UUID
+		for candidate := range ids {
+			if id == uuid.Nil {
+				id = candidate
+			}
+			if candidate != id {
+				t.Error("duplicate operation")
+			}
+		}
+		if sends.Load() != before+1 {
+			t.Fatalf("provider calls=%d", sends.Load()-before)
+		}
+		res, err := repos.MCPSendStatus(ctx, p, id)
+		if err != nil || res.State != "sent" || res.MessageID == nil {
+			t.Fatalf("status: %+v %v", res, err)
+		}
+		if _, err := send(p, key, "same text", provider); !errors.Is(err, repository.ErrMCPSendConflict) {
+			t.Fatalf("changed intent: %v", err)
+		}
+		actors := []repository.MCPChatActor{second, p, p, p}
+		actors[1].User = uuid.New()
+		actors[2].Account = other
+		actors[3].Session = uuid.New()
+		for _, actor := range actors {
+			if _, err := repos.MCPSendStatus(ctx, actor, id); err == nil {
+				t.Fatal("foreign operation disclosed")
+			}
+		}
+		exec(`UPDATE mcp_sessions SET scope='mcp:read' WHERE id=$1`, session)
+		if _, err := repos.MCPSendStatus(ctx, p, id); err == nil {
+			t.Fatal("read-only grant read direct operation")
+		}
+		exec(`UPDATE mcp_sessions SET scope='mcp:read mcp:send' WHERE id=$1`, session)
+	})
+
+	t.Run("exact group, privacy and quoted reply", func(t *testing.T) {
+		exec(`UPDATE chats SET whatsapp_owner_id=$3,binding_state='verified_continuity',binding_revision=4 WHERE account_id=$1 AND id=$2`, account, group.ID, deviceOwner)
 		var original, hidden, foreign uuid.UUID
 		for _, v := range []struct {
-			a, c uuid.UUID
-			id   string
-			dst  *uuid.UUID
-		}{{account, group.ID, "1", &original}, {account, group.ID, "2", &hidden}, {account, chat.ID, "0", &foreign}} {
-			if e := db.QueryRow(ctx, `SELECT id FROM messages WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, v.a, v.c, v.id).Scan(v.dst); e != nil {
-				t.Fatal(e)
+			chat     uuid.UUID
+			provider string
+			id       *uuid.UUID
+		}{{group.ID, "1", &original}, {group.ID, "2", &hidden}, {chat.ID, "0", &foreign}} {
+			if err := db.QueryRow(ctx, `SELECT id FROM messages WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, account, v.chat, v.provider).Scan(v.id); err != nil {
+				t.Fatal(err)
 			}
 		}
-		for _, quoted := range []uuid.UUID{hidden, foreign} {
-			if _, e := repos.MCPPrepareChat(ctx, p, group.ID, uuid.New(), "result", true, quoted); e == nil {
-				t.Fatal("unsafe citation")
+		groupCheck := func(c context.Context, ac, d, ch uuid.UUID, jid string, _ []domain.MessageMention, required bool) (context.Context, error) {
+			if ac != account || d != device || ch != group.ID || jid != group.JID || !required {
+				return nil, errors.New("wrong group")
 			}
-		}
-		if _, e := repos.MCPPrepareChat(ctx, p, group.ID, uuid.New(), "result", false, original); e == nil {
-			t.Fatal("group feature disabled")
-		}
-		key := uuid.New()
-		ref, e := repos.MCPPrepareChat(ctx, p, group.ID, key, "result", true, original)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = repos.MCPPrepareChat(ctx, p, group.ID, key, "result", true); e == nil {
-			t.Fatal("changed quote reused key")
-		}
-		a, e := repos.MCPGetApproval(ctx, account, user, ref, &client, &session)
-		if e != nil || a.ReplyTo == nil || a.ReplyTo.Author != "Autor grupal" || a.ReplyTo.Body != "visible group" {
-			t.Fatalf("quote preview %v", e)
-		}
-		claimed, e := repos.MCPClaimApproval(ctx, account, user, ref, true)
-		if e != nil || !claimed {
-			t.Fatalf("group claim %v", e)
-		}
-		var checks, calls int
-		groupCheck := func(ctx context.Context, ac, dev, ch uuid.UUID, jid string, _ []domain.MessageMention, requires bool) (context.Context, error) {
-			checks++
-			if ac != account || dev != device || ch != group.ID || jid != group.JID || !requires {
-				return nil, fmt.Errorf("invalid group validation")
-			}
-			return ctx, nil
-		}
-		send := func(ctx context.Context, dev uuid.UUID, jid, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
-			calls++
-			if dev != device || jid != group.JID || q == nil || q.ProviderID != "1" || q.SenderJID != "qa@lid" || q.Author != "Autor grupal" || q.FromMe {
-				return nil, fmt.Errorf("wrong quoted participant")
-			}
-			sender := q.SenderJID
-			fromMe := q.FromMe
-			quotedBody := q.TransportBody()
-			msg := &domain.Message{AccountID: account, ChatID: group.ID, DeviceID: &device, MessageID: "qa-outbound-reply", Timestamp: base.Add(time.Second), IsFromMe: true, Body: &body, MessageType: strPtr("text"), QuotedBody: &quotedBody, QuotedMessageID: &q.ProviderID, QuotedSender: &sender, QuotedIsFromMe: &fromMe}
-			e := repos.Message.Create(ctx, msg)
-			return msg, e
-		}
-		state, mid := s.dispatchMCPChatVia(ctx, &claims, a, manual, groupCheck, send)
-		if state != "sent" || mid == nil || checks != 1 || calls != 1 {
-			t.Fatalf("group dispatch state=%s checks=%d sends=%d", state, checks, calls)
-		}
-		// Recheck right at provider egress even if an external lease delayed it after dispatch.
-		delayed, e := repos.MCPPrepareChat(ctx, p, group.ID, uuid.New(), "delayed", true)
-		if e != nil {
-			t.Fatal(e)
-		}
-		waiting, e := repos.MCPGetApproval(ctx, account, user, delayed, nil, nil)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = repos.MCPClaimApproval(ctx, account, user, delayed, true); e != nil {
-			t.Fatal(e)
-		}
-		delayedState, _ := s.dispatchMCPChatVia(ctx, &claims, waiting, manual, groupCheck, func(ctx context.Context, dev uuid.UUID, jid, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
-			exec(`UPDATE mcp_clients SET allow_write=FALSE WHERE id=$1`, client)
-			return nil, domain.ValidateMessageSendAuthorization(ctx)
-		})
-		exec(`UPDATE mcp_clients SET allow_write=TRUE WHERE id=$1`, client)
-		// The approved body must still be held back if billing access changes
-		// after the initial check, immediately before contacting the provider.
-		blockedState, _ := s.dispatchMCPChatVia(ctx, &claims, waiting, manual, groupCheck, func(c context.Context, _ uuid.UUID, _, _ string, _ *repository.MCPChatQuote) (*domain.Message, error) {
-			exec(`UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, account)
-			if authErr := domain.ValidateMessageSendAuthorization(c); authErr != nil {
-				return nil, authErr
-			}
-			t.Fatal("suspended grant reached the provider")
-			return nil, nil
-		})
-		exec(`UPDATE subscriptions SET status='active' WHERE account_id=$1`, account)
-		if blockedState != "failed" {
-			t.Fatalf("subscription egress status %s", blockedState)
-		}
-		if delayedState != "failed" {
-			t.Fatal("egress revocation missed")
-		}
-		if e = repos.MCPFinishApproval(ctx, account, user, ref, state, mid); e != nil {
-			t.Fatal(e)
-		}
-		reloaded, _, e := repos.MCPChatMessages(ctx, account, true, &group.ID, "result", 10, repository.MCPChatCursor{})
-		if e != nil || len(reloaded) != 1 || reloaded[0].ReplyTo == nil || reloaded[0].ReplyTo.ID != original || reloaded[0].ReplyTo.Author != "Autor grupal" {
-			t.Fatalf("quote after reload %v", e)
-		}
-		changed, e := repos.MCPPrepareChat(ctx, p, group.ID, uuid.New(), "never send", true, original)
-		if e != nil {
-			t.Fatal(e)
-		}
-		a, e = repos.MCPGetApproval(ctx, account, user, changed, nil, nil)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = repos.MCPClaimApproval(ctx, account, user, changed, true); e != nil {
-			t.Fatal(e)
-		}
-		exec(`UPDATE messages SET is_revoked=TRUE WHERE id=$1 AND account_id=$2`, original, account)
-		state, _ = s.dispatchMCPChatVia(ctx, &claims, a, manual, groupCheck, send)
-		if state != "failed" || calls != 1 {
-			t.Fatal("revoked original sent")
-		}
-		reloaded, _, e = repos.MCPChatMessages(ctx, account, true, &group.ID, "result", 10, repository.MCPChatCursor{})
-		if e != nil || len(reloaded) != 1 || reloaded[0].ReplyTo != nil {
-			t.Fatal("cached revoked quote leaked")
-		}
-		race, e := repos.MCPPrepareChat(ctx, p, group.ID, uuid.New(), "race", true)
-		if e != nil {
-			t.Fatal(e)
-		}
-		a, e = repos.MCPGetApproval(ctx, account, user, race, nil, nil)
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = repos.MCPClaimApproval(ctx, account, user, race, true); e != nil {
-			t.Fatal(e)
-		}
-		state, _ = s.dispatchMCPChatVia(ctx, &claims, a, manual, func(c context.Context, ac, dev, ch uuid.UUID, j string, m []domain.MessageMention, r bool) (context.Context, error) {
-			exec(`UPDATE mcp_clients SET allow_write=FALSE WHERE id=$1`, client)
 			return c, nil
-		}, send)
-		if state != "failed" || calls != 1 {
-			t.Fatal("revoked during group safety check")
 		}
-		exec(`UPDATE mcp_clients SET allow_write=TRUE WHERE id=$1`, client)
-	})
-	t.Run("re-pairing and historical approvals never change the sending identity", func(t *testing.T) {
-		otherOwner := uuid.New()
-		exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid) VALUES($1,$2,'qa-new-owner@lid')`, otherOwner, account)
-		for _, newOwner := range []uuid.UUID{deviceOwner, otherOwner} {
-			ref, _ := prepare()
-			_, preview, e := request("GET", ref, "", "", "")
-			if e != nil || preview.Approval.SenderUnavailable {
-				t.Fatalf("initial sender proof %v", e)
-			}
-			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NOW() WHERE id=$1`, epoch)
-			newEpoch := uuid.New()
-			exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1,$2,$3,$4,$5)`, newEpoch, account, device, newOwner, newEpoch.String())
-			before := sends.Load()
-			_, unavailable, e := request("GET", ref, "", "", "")
-			if e != nil || !unavailable.Approval.SenderUnavailable {
-				t.Fatal("changed sender visible as current")
-			}
-			code, review, e := request("POST", ref, "", `{"decision":"approve"}`, preview.Token)
-			if e != nil || code != 200 || review.Approval.State != "failed" || sends.Load() != before {
-				t.Fatalf("changed origin dispatched %d %v", code, e)
-			}
-			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NOW() WHERE id=$1`, newEpoch)
-			exec(`UPDATE whatsapp_device_owner_epochs SET ended_at=NULL WHERE id=$1`, epoch)
-			_, review, e = request("GET", ref, "", "", "")
-			if e != nil || review.Approval.State != "failed" {
-				t.Fatal("failed approval revived")
-			}
+		groupSend := func(id uuid.UUID, allowed bool, quote uuid.UUID) (*repository.MCPSendResult, error) {
+			return s.sendMCPChatVia(ctx, p, group.ID, id, "QA group reply", allowed, manual, groupCheck, provider, quote)
 		}
-		ref, _ := prepare()
-		exec(`UPDATE mcp_chat_approvals SET sender_owner_id=NULL,sender_epoch_id=NULL WHERE id=$1`, ref)
-		_, preview, _ := request("GET", ref, "", "", "")
 		before := sends.Load()
-		_, out, e := request("POST", ref, "", `{"decision":"approve"}`, preview.Token)
-		if e != nil || out.Approval.State != "failed" || sends.Load() != before {
-			t.Fatal("legacy unbound approval authorized")
+		for _, quote := range []uuid.UUID{hidden, foreign} {
+			if _, err := groupSend(uuid.New(), true, quote); err == nil {
+				t.Fatal("unsafe quote authorized")
+			}
+		}
+		if _, err := groupSend(uuid.New(), false, original); err == nil {
+			t.Fatal("groups disabled")
+		}
+		res, err := groupSend(uuid.New(), true, original)
+		if err != nil || res.State != "sent" || sends.Load() != before+1 {
+			t.Fatalf("group send: %+v %v", res, err)
+		}
+		rows, _, err := repos.MCPChatMessages(ctx, account, true, &group.ID, "QA group reply", 10, repository.MCPChatCursor{})
+		if err != nil || len(rows) != 1 || rows[0].ReplyTo == nil || rows[0].ReplyTo.ID != original {
+			t.Fatalf("persisted quote: %v", err)
 		}
 	})
-	for _, decision := range []string{"cancel", "expire", "uncertain", "revoke"} {
-		ref, _ := prepare()
-		_, v, _ := request("GET", ref, "", "", "")
-		switch decision {
-		case "cancel":
-			_, v, e = request("POST", ref, "", `{"decision":"cancel"}`, v.Token)
-			if e != nil || v.Approval.State != "cancelled" {
-				t.Fatal("cancel")
-			}
-		case "expire":
-			exec(`UPDATE mcp_chat_approvals SET expires_at=NOW()-interval '1 second' WHERE id=$1`, ref)
-			_, v, e = request("POST", ref, "", `{"decision":"approve"}`, v.Token)
-			if e != nil || v.Approval.State != "expired" {
-				t.Fatal("expiry")
-			}
-			if e = repos.MCPExpireChatDrafts(ctx); e != nil {
-				t.Fatal(e)
-			}
-			var blank bool
-			if e = db.QueryRow(ctx, `SELECT body='' AND state='expired' FROM mcp_chat_approvals WHERE id=$1`, ref).Scan(&blank); e != nil || !blank {
-				t.Fatal("expired plaintext retention")
-			}
-		case "uncertain":
-			uncertain.Store(true)
-			for range 2 {
-				_, result, e = request("POST", ref, "", `{"decision":"approve"}`, v.Token)
-				if e != nil || result.Approval.State != "uncertain" {
-					t.Fatal("uncertain state")
-				}
-			}
-		case "revoke":
-			exec(`UPDATE mcp_sessions SET status='closed' WHERE id=$1`, session)
-			code, _, e = request("POST", ref, "", `{"decision":"approve"}`, v.Token)
-			if e != nil || code != 404 {
-				t.Fatalf("revoked %d %v", code, e)
+
+	t.Run("suppressed contact and off-account chats cannot dispatch", func(t *testing.T) {
+		exec(`INSERT INTO contact_suppressions(account_id,identity_type,normalized_value) VALUES($1,'jid',$2)`, account, chat.JID)
+		defer exec(`DELETE FROM contact_suppressions WHERE account_id=$1 AND normalized_value=$2`, account, chat.JID)
+		before := sends.Load()
+		for _, dest := range []uuid.UUID{chat.ID, foreignChat, cloud} {
+			_, err := s.sendMCPChatVia(ctx, p, dest, uuid.New(), "blocked", true, manual, nil, provider)
+			var blocked *repository.MCPSendUnavailable
+			if !errors.As(err, &blocked) {
+				t.Fatalf("missing rejection: %v", err)
 			}
 		}
-	}
-	if sends.Load() != 2 {
-		t.Fatalf("sent %d times", sends.Load())
-	}
+		if sends.Load() != before {
+			t.Fatal("unauthorized destination reached provider")
+		}
+	})
+	t.Run("authorization changes during preflight do not reserve or send", func(t *testing.T) {
+		tests := []struct {
+			name, change, restore string
+			target                uuid.UUID
+		}{
+			{"sender changed and restored", `UPDATE mcp_clients SET sender_revision=sender_revision+2 WHERE id=$1`, "", client},
+			{"offline", `UPDATE devices SET status='disconnected' WHERE id=$1`, `UPDATE devices SET status='connected' WHERE id=$1`, device},
+			{"line epoch ended", `UPDATE whatsapp_device_owner_epochs SET ended_at=now() WHERE id=$1`, `UPDATE whatsapp_device_owner_epochs SET ended_at=NULL WHERE id=$1`, epoch},
+			{"read-only consent", `UPDATE mcp_sessions SET scope='mcp:read' WHERE id=$1`, `UPDATE mcp_sessions SET scope='mcp:read mcp:send' WHERE id=$1`, session},
+			{"revoked session", `UPDATE mcp_sessions SET status='closed' WHERE id=$1`, `UPDATE mcp_sessions SET status='active' WHERE id=$1`, session},
+			{"billing suspended", `UPDATE subscriptions SET status='suspended' WHERE account_id=$1`, `UPDATE subscriptions SET status='active' WHERE account_id=$1`, account},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				key := uuid.New()
+				before := sends.Load()
+				guarded := func(c context.Context, d uuid.UUID, jid, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
+					exec(tc.change, tc.target)
+					if tc.restore != "" {
+						defer exec(tc.restore, tc.target)
+					}
+					return provider(c, d, jid, body, q)
+				}
+				_, err := send(p, key, "blocked", guarded)
+				var rejected *repository.MCPSendUnavailable
+				if !errors.As(err, &rejected) || sends.Load() != before {
+					t.Fatalf("egress allowed: %v", err)
+				}
+				var count int
+				if err := db.QueryRow(ctx, `SELECT count(*) FROM mcp_direct_sends WHERE idempotency_key=$1`, key).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("reserved for rejection: %d %v", count, err)
+				}
+			})
+		}
+	})
+	t.Run("timeout after admission stays uncertain without resending", func(t *testing.T) {
+		key := uuid.New()
+		before := sends.Load()
+		timeout := func(c context.Context, _ uuid.UUID, _, _ string, _ *repository.MCPChatQuote) (*domain.Message, error) {
+			if err := domain.ValidateMessageSendAuthorization(c); err != nil {
+				return nil, err
+			}
+			sends.Add(1)
+			return nil, context.DeadlineExceeded
+		}
+		res, err := send(p, key, "timeout", timeout)
+		if err != nil || res.State != "uncertain" {
+			t.Fatalf("timeout: %+v %v", res, err)
+		}
+		retry, err := send(p, key, "timeout", provider)
+		if err != nil || retry.State != "uncertain" || retry.OperationID != res.OperationID || sends.Load() != before+1 {
+			t.Fatalf("uncertain replay: %+v %v", retry, err)
+		}
+	})
+	t.Run("50 per rolling minute across connections", func(t *testing.T) {
+		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '2 minutes' WHERE account_id=$1`, account)
+		keys := make([]uuid.UUID, 51)
+		actors := []repository.MCPChatActor{p, second}
+		type outcome struct {
+			i   int
+			res *repository.MCPSendResult
+			err error
+		}
+		out := make(chan outcome, len(keys))
+		start := make(chan struct{})
+		before := sends.Load()
+		for i := range keys {
+			keys[i] = uuid.New()
+			go func(i int) {
+				<-start
+				res, err := send(actors[i%2], keys[i], "quota QA", provider)
+				out <- outcome{i, res, err}
+			}(i)
+		}
+		close(start)
+		accepted, rejected, denied, successful := 0, 0, -1, -1
+		for range keys {
+			o := <-out
+			var limit *repository.MCPRateLimitError
+			switch {
+			case o.err == nil && o.res != nil && o.res.State == "sent":
+				accepted++
+				successful = o.i
+			case errors.As(o.err, &limit) && limit.RetryAfterSeconds >= 1 && limit.RetryAfterSeconds <= 60:
+				rejected++
+				denied = o.i
+			default:
+				t.Errorf("unexpected quota result: %+v %v", o.res, o.err)
+			}
+		}
+		if accepted != 50 || rejected != 1 || sends.Load() != before+50 {
+			t.Fatalf("accepted=%d rejected=%d provider=%d", accepted, rejected, sends.Load()-before)
+		}
+		t.Run("another account still has a full budget", func(t *testing.T) {
+			tenant := repository.MCPChatActor{Account: other, User: user, Client: uuid.New(), Session: uuid.New()}
+			otherLine, otherOwner, otherEpoch := uuid.New(), uuid.New(), uuid.New()
+			exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES ($1,$2,'admin')`, user, other)
+			exec(`INSERT INTO devices(id,account_id,name,status) VALUES ($1,$2,'Other line','connected')`, otherLine, other)
+			exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_pn) VALUES ($1,$2,'15550100001@s.whatsapp.net')`, otherOwner, other)
+			exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES ($1,$2,$3,$4,'qa-other')`, otherEpoch, other, otherLine, otherOwner)
+			exec(`UPDATE chats SET device_id=$3 WHERE account_id=$1 AND id=$2`, other, foreignChat, otherLine)
+			exec(`INSERT INTO mcp_clients(id,account_id,name,token_hash,sender_device_id,sender_owner_id,sender_epoch_id,sender_phone,sender_revision)
+			      VALUES ($1,$2,'Other tenant','other-tenant-unused',$3,$4,$5,'+15550100001',1)`, tenant.Client, other, otherLine, otherOwner, otherEpoch)
+			exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
+			      VALUES ($1,$2,$3,'other-tenant','mcp:read mcp:send',NOW()+interval '1 hour')`, tenant.Session, tenant.Client, user)
+			target, err := repos.MCPResolveSendTarget(ctx, tenant, foreignChat, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := uuid.New()
+			if prior, err := repos.MCPAdmitSend(ctx, tenant, target, id, foreignChat, uuid.New(), "other", false); err != nil || prior != nil {
+				t.Fatalf("another account throttled: %v", err)
+			}
+			exec(`UPDATE mcp_direct_sends SET reserved_at=NOW()-interval '3 minutes' WHERE id=$1`, id)
+			res, err := repos.MCPSendStatus(ctx, tenant, id)
+			if err != nil || res.State != "uncertain" {
+				t.Fatalf("crash before response: %+v %v", res, err)
+			}
+		})
+		if _, err := send(actors[successful%2], keys[successful], "quota QA", provider); err != nil || sends.Load() != before+50 {
+			t.Fatalf("quota on duplicate: %v", err)
+		}
+		var inWindow int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM mcp_direct_sends WHERE account_id=$1 AND reserved_at>clock_timestamp()-interval '60 seconds'`, account).Scan(&inWindow); err != nil || inWindow != 50 {
+			t.Fatalf("window rows=%d %v", inWindow, err)
+		}
+		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '55 seconds' WHERE account_id=$1 AND idempotency_key=$2`, account, keys[successful])
+		var limit *repository.MCPRateLimitError
+		if _, err := send(actors[denied%2], keys[denied], "quota QA", provider); !errors.As(err, &limit) || limit.RetryAfterSeconds > 5 {
+			t.Fatalf("window precise wait: %v", err)
+		}
+		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '60 seconds' WHERE account_id=$1 AND idempotency_key=$2`, account, keys[successful])
+		res, err := send(actors[denied%2], keys[denied], "quota QA", provider)
+		if err != nil || res.State != "sent" || sends.Load() != before+51 {
+			t.Fatalf("rolling boundary retry: %+v %v", res, err)
+		}
+	})
+	t.Run("legacy pending approvals are retired without a send", func(t *testing.T) {
+		key, id := uuid.New(), uuid.New()
+		before := sends.Load()
+		exec(`INSERT INTO mcp_chat_approvals(id,account_id,session_id,client_id,user_id,chat_id,device_id,jid,binding_revision,chat_name,device_name,idempotency_key,request_hash,body)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'12@s.whatsapp.net',1,'QA','QA',$8,'old','pending synthetic text')`, id, account, session, client, user, chat.ID, device, key)
+		if err := database.Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+		var state, body string
+		if err := db.QueryRow(ctx, `SELECT state,body FROM mcp_chat_approvals WHERE id=$1`, id).Scan(&state, &body); err != nil || state != "cancelled" || body != "" {
+			t.Fatalf("legacy pending state: %q %v", state, err)
+		}
+		if op, err := repos.MCPFindSend(ctx, p, chat.ID, key, "pending synthetic text"); err != nil || op != nil || sends.Load() != before {
+			t.Fatalf("legacy approval turned into direct operation: %v", err)
+		}
+	})
 }

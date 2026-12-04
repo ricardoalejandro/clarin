@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
 )
 
 func messagingAccount(c *fiber.Ctx) uuid.UUID { v, _ := c.Locals("account_id").(uuid.UUID); return v }
@@ -20,6 +21,9 @@ func mcpFail(c *fiber.Ctx, status int, msg string) error {
 	return c.Status(status).JSON(fiber.Map{"success": false, "error": msg})
 }
 func mcpDBFailure(c *fiber.Ctx, err error) error {
+	if errors.Is(err, repository.ErrMCPSenderUnavailable) {
+		return mcpFail(c, 409, "La línea seleccionada ya no está disponible. Actualiza las líneas de WhatsApp.")
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mcpFail(c, 404, "No se encontró la conexión o sesión en esta cuenta.")
 	}
@@ -55,6 +59,51 @@ func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
 	return d.Decode(v) == nil && d.Decode(&struct{}{}) == io.EOF
 }
 func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
+
+type messagingSenderConfig struct {
+	AllowSend      *bool      `json:"allow_send"`
+	SenderDeviceID *uuid.UUID `json:"sender_device_id"`
+	SenderEpochID  *uuid.UUID `json:"sender_epoch_id"`
+	LineDeviceID   *uuid.UUID `json:"line_device_id"`
+	LineEpochID    *uuid.UUID `json:"line_epoch_id"`
+}
+
+// A nil selection preserves the binding. An empty selection clears the line and direct sends.
+func (cfg messagingSenderConfig) selection() (*repository.MCPSenderSelection, bool) {
+	device, epoch := cfg.LineDeviceID, cfg.LineEpochID
+	if cfg.SenderDeviceID != nil || cfg.SenderEpochID != nil {
+		if cfg.AllowSend == nil || !*cfg.AllowSend || device != nil || epoch != nil {
+			return nil, false
+		}
+		device, epoch = cfg.SenderDeviceID, cfg.SenderEpochID
+	}
+	if cfg.AllowSend == nil {
+		return nil, device == nil && epoch == nil
+	}
+	if !*cfg.AllowSend && device == nil && epoch == nil {
+		return &repository.MCPSenderSelection{}, true
+	}
+	if device == nil || epoch == nil || *device == uuid.Nil || *epoch == uuid.Nil {
+		return nil, false
+	}
+	return &repository.MCPSenderSelection{DeviceID: *device, EpochID: *epoch, ReadOnly: !*cfg.AllowSend}, true
+}
+func (s *Server) liveMessagingSender(id uuid.UUID) bool {
+	return s.pool != nil && s.pool.IsDeviceConnected(id)
+}
+func (s *Server) handleMessagingSenders(c *fiber.Ctx) error {
+	senders, err := s.repos.MCP.ListMessagingSenders(c.Context(), messagingAccount(c))
+	if err != nil {
+		return mcpDBFailure(c, err)
+	}
+	available := senders[:0]
+	for _, sender := range senders {
+		if s.liveMessagingSender(sender.ID) {
+			available = append(available, sender)
+		}
+	}
+	return c.JSON(fiber.Map{"success": true, "senders": available})
+}
 func (s *Server) handleMessagingClients(c *fiber.Ctx) error {
 	x, err := s.repos.MCP.ListMessagingClients(c.Context(), messagingAccount(c))
 	if err != nil {
@@ -75,9 +124,9 @@ func (s *Server) handleMessagingClient(c *fiber.Ctx) error {
 }
 func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	var req struct {
-		Name       string `json:"name"`
-		Redirect   string `json:"oauth_redirect_uri"`
-		AllowWrite bool   `json:"allow_write"`
+		Name     string `json:"name"`
+		Redirect string `json:"oauth_redirect_uri"`
+		messagingSenderConfig
 	}
 	if !decodeMessagingJSON(c, &req) {
 		return mcpFail(c, 400, "Configuración de conexión no válida.")
@@ -87,7 +136,14 @@ func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	if req.Name == "" || utf8.RuneCountInString(req.Name) > 100 || !domain.ValidMCPChatGPTRedirect(req.Redirect) {
 		return mcpFail(c, 400, "Indica un nombre y la URL de retorno OAuth exacta que muestra ChatGPT.")
 	}
-	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, req.AllowWrite)
+	sender, valid := req.selection()
+	if !valid {
+		return mcpFail(c, 400, "Revisa los permisos y la línea de WhatsApp seleccionada.")
+	}
+	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
+		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
+	}
+	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, sender)
 	if err != nil {
 		return mcpDBFailure(c, err)
 	}
@@ -101,8 +157,9 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 	var req struct {
 		Status string  `json:"status"`
 		Name   *string `json:"name"`
+		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil) {
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil) {
 		return mcpFail(c, 400, "Cambio de conexión no válido.")
 	}
 	name := ""
@@ -112,7 +169,14 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 			return mcpFail(c, 400, "Nombre no válido.")
 		}
 	}
-	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, req.Status, name); err != nil {
+	sender, valid := req.selection()
+	if !valid {
+		return mcpFail(c, 400, "Revisa los permisos y la línea de WhatsApp seleccionada.")
+	}
+	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
+		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
+	}
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, req.Status, name, sender); err != nil {
 		return mcpDBFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true})
@@ -122,7 +186,7 @@ func (s *Server) handleMessagingClientRevoke(c *fiber.Ctx) error {
 	if err != nil {
 		return mcpFail(c, 404, "Conexión no encontrada.")
 	}
-	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, "revoked", ""); err != nil {
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, "revoked", "", nil); err != nil {
 		return mcpDBFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true})

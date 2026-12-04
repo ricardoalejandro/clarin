@@ -530,11 +530,6 @@ func (s *Server) setupRoutes() {
 
 	protected.Use(s.subscriptionAccessMiddleware)
 
-	// Approvals require the account session and a fresh explicit decision.
-	mcpApprovals := protected.Group("/mcp/chat-approvals", s.requirePermission(domain.PermChats))
-	mcpApprovals.Get("/:id", s.handleMCPChatApproval)
-	mcpApprovals.Post("/:id/decision", s.handleMCPChatDecision)
-
 	// Device routes
 	// GET /devices — list available devices for sending; accessible by any authenticated user
 	// (needed by chats, contacts, leads, broadcasts, events, programs pages to populate device pickers)
@@ -1445,6 +1440,7 @@ func (s *Server) setupRoutes() {
 	// Global MCP management
 	// Messaging connections are administered solely within the authenticated account.
 	accountMCP := protected.Group("/settings/mcp", s.messagingAdminMiddleware)
+	accountMCP.Get("/senders", s.handleMessagingSenders)
 	accountMCP.Get("/clients", s.handleMessagingClients)
 	accountMCP.Get("/clients/:id", s.handleMessagingClient)
 	accountMCP.Post("/clients", s.handleMessagingClientCreate)
