@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,7 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 		name = user.Username
 	}
 	var req struct {
+		DeviceID   string `json:"device_id"`
 		ChatID     string `json:"chat_id"`
 		To         string `json:"to"`
 		Through    string `json:"attention_through_message_id"`
@@ -57,7 +59,11 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 			return fiber.ErrNotFound
 		}
 	} else if req.To != "" {
-		target, err = s.repos.Chat.FindByJID(c.Context(), accountID, req.To)
+		deviceID, parseErr := uuid.Parse(req.DeviceID)
+		if parseErr != nil {
+			return fiber.ErrBadRequest
+		}
+		target, err = s.repos.Chat.FindByDeviceJID(c.Context(), accountID, deviceID, req.To)
 		if err != nil {
 			return fiber.ErrInternalServerError
 		}
@@ -103,7 +109,11 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 			// Recover a lost HTTP response from the message persisted with this operation.
 			var chatID uuid.UUID
 			var messageID string
-			if e := s.repos.DB().QueryRow(c.Context(), `SELECT chat_id,message_id FROM messages WHERE account_id=$1 AND send_operation_id=$2 LIMIT 1`, accountID, operationID).Scan(&chatID, &messageID); e == nil {
+			if e := s.repos.DB().QueryRow(c.Context(), `SELECT m.chat_id,m.message_id FROM chat_send_operations o
+			 JOIN messages m ON m.account_id=o.account_id AND m.is_from_me AND
+			  (m.send_operation_id=o.id OR (m.device_id=o.provider_device_id AND m.message_id=o.provider_message_id
+			   AND (o.provider_chat_id IS NULL OR o.provider_chat_id=m.chat_id)))
+			 WHERE o.account_id=$1 AND o.id=$2 AND o.user_id=$3 LIMIT 1`, accountID, operationID, userID).Scan(&chatID, &messageID); e == nil {
 				message, e := s.repos.Message.GetByMessageID(c.Context(), chatID, messageID)
 				if e == nil {
 					return c.JSON(fiber.Map{"success": true, "message": message})
@@ -117,24 +127,41 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 				return fiber.ErrConflict
 			}
 		}
+		value.RecordProviderAttempt = func(ctx context.Context, deviceID uuid.UUID, stanza string) error {
+			tag, err := s.repos.DB().Exec(ctx, `UPDATE chat_send_operations SET provider_device_id=$4,
+			  provider_chat_id=$5,provider_message_id=$6 WHERE account_id=$1 AND id=$2 AND user_id=$3 AND state='sending'`,
+				accountID, operationID, userID, deviceID, nullableChatID(value.ChatID), stanza)
+			if err == nil && tag.RowsAffected() != 1 {
+				return pgx.ErrNoRows
+			}
+			return err
+		}
 	}
 	c.Context().SetUserValue(domain.MessageSendContextKey, value)
 	err = c.Next()
 	if value.OperationID != nil {
 		state := "uncertain"
 		var response struct {
-			Success bool `json:"success"`
+			Success bool   `json:"success"`
+			Code    string `json:"code"`
 		}
 		_ = json.Unmarshal(c.Response().Body(), &response)
 		if err == nil && c.Response().StatusCode() < 300 && response.Success {
 			state = "sent"
-		} else if err == nil && c.Response().StatusCode() < 500 {
+		} else if err == nil && c.Response().StatusCode() < 500 && response.Code != "send_outcome_pending" {
 			state = "failed"
 		}
 		// Timeouts/server errors stay uncertain; replay checks persistence rather than sending again.
 		_, _ = s.repos.DB().Exec(c.Context(), `UPDATE chat_send_operations SET state=$3,response=$4::jsonb,updated_at=NOW() WHERE account_id=$1 AND id=$2`, accountID, operationID, state, json.RawMessage(validResponseJSON(c.Response().Body())))
 	}
 	return err
+}
+
+func nullableChatID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 func validResponseJSON(body []byte) []byte {

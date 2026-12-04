@@ -109,7 +109,7 @@ func (s *Server) projectGroupParticipantsWithSnapshot(c *fiber.Ctx, chat *domain
 		members[i].AvatarURL = "/api/chats/" + chat.ID.String() + "/group/participants/" + url.PathEscape(members[i].JID) + "/avatar?preview=true"
 	}
 	claims, _ := c.Locals("claims").(*service.JWTClaims)
-	canonical, visible, err := s.repos.Chat.GroupMemberContacts(c.Context(), chat.AccountID, members, groupActorCanReadContacts(claims))
+	canonical, visible, err := s.repos.Chat.GroupMemberContacts(c.Context(), chat.AccountID, members, groupActorCanReadContacts(claims), *chat.DeviceID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -349,7 +349,7 @@ func (s *Server) handleOpenGroupParticipantChat(c *fiber.Ctx) error {
 	if !hmac.Equal([]byte(current.Profile.IdentityFingerprint), []byte(req.IdentityFingerprint)) {
 		return groupMemberIdentityChanged(c)
 	}
-	existing, err := s.services.Chat.FindByJID(c.Context(), scope.Chat.AccountID, canonicalJID)
+	existing, err := s.repos.Chat.FindByDeviceJID(c.Context(), scope.Chat.AccountID, scope.Profile.DeviceID, canonicalJID)
 	if err != nil {
 		return fiber.ErrInternalServerError
 	}

@@ -11,7 +11,7 @@ import (
 )
 
 func validOutgoingChatContext(send domain.MessageSendContext, chat *domain.Chat, accountID, deviceID uuid.UUID, original, verifiedAlternate string) bool {
-	return send.AccountID == accountID && send.ChatID != uuid.Nil && chat != nil && chat.AccountID == accountID && (send.BindingRevision == nil || *send.BindingRevision == chat.BindingRevision) && chat.ID == send.ChatID && chat.DeviceID != nil && *chat.DeviceID == deviceID && (chat.JID == original || (verifiedAlternate != "" && chat.JID == verifiedAlternate))
+	return send.AccountID == accountID && send.ChatID != uuid.Nil && chat != nil && chat.BindingState != "conflict" && chat.BindingState != "pending" && chat.AccountID == accountID && (send.BindingRevision == nil || *send.BindingRevision == chat.BindingRevision) && chat.ID == send.ChatID && chat.DeviceID != nil && *chat.DeviceID == deviceID && (chat.JID == original || (verifiedAlternate != "" && chat.JID == verifiedAlternate))
 }
 
 // Transport may use a different PN/LID address, but that cannot select another

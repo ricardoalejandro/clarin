@@ -116,9 +116,27 @@ func (r *ChatRepository) BindWhatsAppOwner(ctx context.Context, accountID, devic
  ON CONFLICT(account_id,device_id,session_fingerprint) DO UPDATE SET ended_at=NULL WHERE whatsapp_device_owner_epochs.owner_id=EXCLUDED.owner_id RETURNING owner_id`, accountID, deviceID, ownerID, fingerprint).Scan(&recorded); err != nil {
 		return uuid.Nil, err
 	}
+	// A device-only projection predating the first owner observation can be promoted
+	// in place. Never give it to a different owner after a re-pair, or overwrite
+	// an independently established history for that owner and destination.
+	if _, err = tx.Exec(ctx, `UPDATE chats c SET channel_key=$3
+	 WHERE c.account_id=$1 AND c.device_id=$2 AND c.channel_key='whatsapp_web_device:'||$2::text
+	 AND NOT EXISTS(SELECT 1 FROM whatsapp_device_owner_epochs e WHERE e.account_id=$1 AND e.device_id=$2 AND e.owner_id<>$4)
+	 AND NOT EXISTS(SELECT 1 FROM chats other WHERE other.account_id=c.account_id AND other.jid=c.jid AND other.channel_key=$3)
+	 AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND m.is_from_me
+	  AND (regexp_replace(lower(COALESCE(m.from_jid,'')), ':[0-9]+@','@') <> ALL(ARRAY[$5::text,$6::text]) OR COALESCE(m.from_jid,'')=''))`,
+		accountID, deviceID, OwnerGroupChannelKey(ownerID), ownerID, ownPN, ownLID); err != nil {
+		return uuid.Nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE chats SET device_id=NULL,binding_state='pending' WHERE account_id=$1 AND device_id=$2 AND channel_key='whatsapp_web_device:'||$2::text`, accountID, deviceID); err != nil {
+		return uuid.Nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE chats SET device_id=$2 WHERE account_id=$1 AND device_id IS NULL AND channel_key=$3 AND (jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net')`, accountID, deviceID, OwnerGroupChannelKey(ownerID)); err != nil {
+		return uuid.Nil, err
+	}
 	// Re-pairing the same Clarin UUID with another own identity must not make
 	// that new number the sender of the prior identity's group history.
-	if _, err = tx.Exec(ctx, `UPDATE chats SET device_id=NULL,binding_revision=binding_revision+1,binding_state='pending',updated_at=NOW() WHERE account_id=$1 AND device_id=$2 AND jid LIKE '%@g.us' AND whatsapp_owner_id IS NOT NULL AND whatsapp_owner_id<>$3`, accountID, deviceID, ownerID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE chats SET device_id=NULL,binding_revision=binding_revision+1,binding_state='pending',updated_at=NOW() WHERE account_id=$1 AND device_id=$2 AND whatsapp_owner_id IS NOT NULL AND whatsapp_owner_id<>$3`, accountID, deviceID, ownerID); err != nil {
 		return uuid.Nil, err
 	}
 	return ownerID, tx.Commit(ctx)
@@ -185,6 +203,7 @@ func (r *ChatRepository) ConversationChatIDs(ctx context.Context, accountID, cha
 
 func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.UUID, chats []*domain.Chat) error {
 	ids := []uuid.UUID{}
+	var linked []*domain.Chat
 	byID := map[uuid.UUID]*domain.Chat{}
 	for _, c := range chats {
 		if c != nil && c.AccountID == accountID {
@@ -195,7 +214,10 @@ func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.U
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT c.id,c.device_id,c.jid,c.whatsapp_owner_id,c.canonical_chat_id,c.binding_revision,c.binding_state,COALESCE((SELECT array_agg(a.id ORDER BY a.id) FROM chats a WHERE a.account_id=c.account_id AND a.canonical_chat_id=c.id),'{}'::uuid[]) FROM chats c WHERE c.account_id=$1 AND c.id=ANY($2::uuid[])`, accountID, ids)
+	rows, err := r.db.Query(ctx, `SELECT c.id,c.device_id,c.jid,c.whatsapp_owner_id,c.canonical_chat_id,c.binding_revision,CASE
+	 WHEN c.channel_key='whatsapp_web' AND (c.jid LIKE '%@lid' OR c.jid LIKE '%@s.whatsapp.net') THEN 'conflict'
+	 WHEN starts_with(c.channel_key,'whatsapp_web_device:') THEN 'pending'
+	 WHEN c.whatsapp_owner_id IS NULL THEN '' ELSE c.binding_state END,COALESCE((SELECT array_agg(a.id ORDER BY a.id) FROM chats a WHERE a.account_id=c.account_id AND a.canonical_chat_id=c.id),'{}'::uuid[]) FROM chats c WHERE c.account_id=$1 AND c.id=ANY($2::uuid[])`, accountID, ids)
 	if err != nil {
 		return err
 	}
@@ -222,16 +244,16 @@ func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.U
 		c.CanonicalChatID = canonical
 		c.BindingRevision = revision
 		c.BindingState = state
-		if owner == nil {
-			c.BindingState = ""
-		}
 		c.AliasChatIDs = aliases
+		if len(aliases) > 0 {
+			linked = append(linked, c)
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
 	rows.Close()
-	if err = r.HydrateConversationState(ctx, accountID, chats); err != nil {
+	if err = r.HydrateConversationState(ctx, accountID, linked); err != nil {
 		return err
 	}
 	return r.HydratePrivatePeerIdentity(ctx, accountID, chats)

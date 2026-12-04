@@ -17,7 +17,7 @@ func (*chatBindingError) Error() string {
 // The client captures these headers when preparing a mutation. Resolving an old
 // URL is allowed; silently changing the sender of a prepared operation is not.
 func preparedChatMatches(chat *domain.Chat, accountID, deviceID uuid.UUID, recipient string, revision int64) bool {
-	return chat != nil && chat.AccountID == accountID && chat.DeviceID != nil && *chat.DeviceID == deviceID && chat.JID == strings.TrimSpace(recipient) && chat.BindingRevision == revision && (!domain.IsGroupJID(chat.JID) || (chat.BindingState == "verified_continuity" && chat.WhatsAppOwnerID != nil))
+	return chat != nil && chat.BindingState != "conflict" && chat.BindingState != "pending" && chat.AccountID == accountID && chat.DeviceID != nil && *chat.DeviceID == deviceID && chat.JID == strings.TrimSpace(recipient) && chat.BindingRevision == revision && (!domain.IsGroupJID(chat.JID) || (chat.BindingState == "verified_continuity" && chat.WhatsAppOwnerID != nil))
 }
 func (s *Server) validatePreparedChat(c *fiber.Ctx, accountID, deviceID uuid.UUID, recipient string) error {
 	rawID, rawRevision := c.Get("X-Chat-ID"), c.Get("X-Chat-Binding-Revision")

@@ -43,6 +43,7 @@ func mcpChatApprovalMigrations() []string {
 			reserved_at TIMESTAMPTZ NOT NULL, state TEXT NOT NULL CHECK(state IN ('sending','sent','uncertain')),
 			message_id UUID, UNIQUE(account_id,client_id,user_id,idempotency_key)
 		)`,
+		`ALTER TABLE mcp_direct_sends ADD COLUMN IF NOT EXISTS recipient_hash BYTEA`,
 		`CREATE INDEX IF NOT EXISTS idx_mcp_direct_sends_quota ON mcp_direct_sends(account_id,reserved_at DESC)`,
 	}
 }

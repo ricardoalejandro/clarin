@@ -125,7 +125,10 @@ describe('Chat canonical reconciliation', () => {
   fireEvent.click(screen.getByRole('button',{name:'Enviar mensaje'}));
   const canonical={...saved,body:'Mensaje de carrera',timestamp:new Date().toISOString()};
   await act(async()=>emit('message_sent',{chat_id:'chat-1',message:canonical}));
-  await act(async()=>emit('message_status',{chat_jid:chat.jid,message_ids:[canonical.message_id],status:'read',timestamp:'2026-10-07T01:00:00Z'}));
+  const receipt={chat_id:chat.id,device_id:chat.device_id,chat_jid:chat.jid,message_ids:[canonical.message_id],status:'read',timestamp:'2026-10-07T01:00:00Z'};
+  await act(async()=>{ emit('message_status',{...receipt,device_id:'other-device'}); emit('message_status',{...receipt,chat_id:'other-chat'}) });
+  expect(screen.getByTestId('message-status')).toHaveTextContent('sent');
+  await act(async()=>emit('message_status',receipt));
   expect(screen.getByTestId('message-status')).toHaveTextContent('read');
   await act(async()=>resolveSend(jsonResponse({success:true,message:canonical})));
   expect(screen.getByTestId('message-status')).toHaveTextContent('read');

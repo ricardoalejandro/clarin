@@ -32,7 +32,7 @@ func senderContext(ctx context.Context, q contactIdentityQuerier, accountID, cha
 	var deviceID, devicePhone, deviceJID, fromJID, messageID string
 	err := q.QueryRow(ctx, `
 		SELECT COALESCE(c.device_id::text,''),COALESCE(d.phone,''),COALESCE(d.jid,''),
-		       COALESCE(m.from_jid,''),COALESCE(m.id::text,'')
+		       CASE WHEN m.from_jid LIKE '%@s.whatsapp.net' THEN m.from_jid ELSE '' END,COALESCE(m.id::text,'')
 		FROM chats c LEFT JOIN devices d ON d.id=c.device_id AND d.account_id=c.account_id
 		LEFT JOIN LATERAL (
 			SELECT id,from_jid FROM messages WHERE account_id=c.account_id AND chat_id=c.id
@@ -69,11 +69,20 @@ func senderConfirmationMatches(confirmation *WhatsAppSenderConfirmation, deviceI
 // messages. Contact precedes Chat in the lock order, matching ingestion's CTE.
 // The later locked chat read revalidates ownership and the confirmation snapshot.
 func (r *ChatRepository) OpenManualWhatsAppChat(ctx context.Context, accountID, deviceID uuid.UUID, selectedContactID *uuid.UUID, jid, phone, name string, confirmation *WhatsAppSenderConfirmation) (*domain.Chat, error) {
+	return r.openManualWhatsAppChat(ctx, accountID, deviceID, selectedContactID, jid, phone, name, confirmation, nil)
+}
+
+func (r *ChatRepository) openManualWhatsAppChat(ctx context.Context, accountID, deviceID uuid.UUID, selectedContactID *uuid.UUID, jid, phone, name string, confirmation *WhatsAppSenderConfirmation, validate func(context.Context, pgx.Tx) error) (*domain.Chat, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	if validate != nil {
+		if err = validate(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	var devicePhone, deviceJID, provider, status string
 	var deleting bool
 	if err = tx.QueryRow(ctx, `SELECT COALESCE(phone,''),COALESCE(jid,''),COALESCE(NULLIF(provider,''),'whatsapp_web'),delete_operation_id IS NOT NULL,COALESCE(status,'') FROM devices WHERE id=$1 AND account_id=$2 FOR SHARE`, deviceID, accountID).Scan(&devicePhone, &deviceJID, &provider, &deleting, &status); err != nil {
@@ -85,14 +94,29 @@ func (r *ChatRepository) OpenManualWhatsAppChat(ctx context.Context, accountID, 
 	if status != domain.DeviceStatusConnected {
 		return nil, ErrWhatsAppSenderUnavailable
 	}
+	peer, err := verifiedPrivatePeerTx(ctx, tx, accountID, deviceID, jid)
+	if err != nil {
+		return nil, err
+	}
+	if peer == nil {
+		return nil, ErrWhatsAppSenderUnavailable
+	}
 	if err = validateGroupParticipantChatGuard(ctx, tx, accountID, deviceID, jid, phone); err != nil {
+		return nil, err
+	}
+	channel := peer.channel
+	routeJID := jid
+	// Keep the requested phone for Contact validation and the stored JID for routing.
+	err = tx.QueryRow(ctx, `SELECT c.jid FROM chats c WHERE c.account_id=$1 AND c.channel_key=$2
+	 AND c.jid=ANY($3::text[]) ORDER BY (c.jid=$4) DESC LIMIT 1`, accountID, channel, privatePeerAddresses(peer), jid).Scan(&routeJID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	selectedPhone := senderPhone(firstNonEmptyPlain(devicePhone, deviceJID))
 	// Read the current parent without taking a Chat lock. All Contact writes
 	// below are rolled back if the later canonical history/ownership check fails.
 	var linkedContactID *uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT contact_id FROM chats WHERE account_id=$1 AND channel_key='whatsapp_web' AND jid=$2`, accountID, jid).Scan(&linkedContactID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err = tx.QueryRow(ctx, `SELECT contact_id FROM chats WHERE account_id=$1 AND channel_key=$3::text AND jid=$2`, accountID, routeJID, channel).Scan(&linkedContactID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if err = validateGroupParticipantContactSelection(ctx, selectedContactID, linkedContactID); err != nil {
@@ -156,13 +180,13 @@ func (r *ChatRepository) OpenManualWhatsAppChat(ctx context.Context, accountID, 
 	if _, err = applyDurableSuppressionToContact(ctx, tx, accountID, *contactID); err != nil {
 		return nil, err
 	}
-	inserted, err := tx.Exec(ctx, `INSERT INTO chats(account_id,device_id,jid,name,channel_key,contact_id) VALUES($1,$2,$3,NULLIF($4,''),'whatsapp_web',$5) ON CONFLICT(account_id,channel_key,jid) DO NOTHING`, accountID, deviceID, jid, name, *contactID)
+	inserted, err := tx.Exec(ctx, `INSERT INTO chats(account_id,device_id,jid,name,channel_key,contact_id) VALUES($1,$2,$3,NULLIF($4,''),$6::text,$5) ON CONFLICT(account_id,channel_key,jid) DO NOTHING`, accountID, deviceID, routeJID, name, *contactID, channel)
 	if err != nil {
 		return nil, err
 	}
 	var chatID uuid.UUID
 	var currentContactID *uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT id,contact_id FROM chats WHERE account_id=$1 AND channel_key='whatsapp_web' AND jid=$2 FOR UPDATE`, accountID, jid).Scan(&chatID, &currentContactID); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT id,contact_id FROM chats WHERE account_id=$1 AND channel_key=$3::text AND jid=$2 FOR UPDATE`, accountID, routeJID, channel).Scan(&chatID, &currentContactID); err != nil {
 		return nil, err
 	}
 	if currentContactID != nil && *currentContactID != *contactID {
@@ -191,6 +215,5 @@ func (r *ChatRepository) OpenManualWhatsAppChat(ctx context.Context, accountID, 
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	setChatIdentityState(chat)
-	return chat, nil
+	return r.GetByID(ctx, chat.ID)
 }

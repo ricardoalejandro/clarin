@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
 import { senderConfirmation, type WhatsAppDeviceOption } from '@/lib/whatsappChatLauncher'
+import { textSendResult } from './chatTextSend'
 
 interface Device {
   id: string
@@ -62,6 +63,7 @@ interface NewChatModalProps {
   isOpen: boolean
   onClose: () => void
   devices: Device[]
+  preferredDeviceId?: string
   onChatCreated: (chatId: string, confirmedDeviceId?: string) => void
 }
 
@@ -89,10 +91,21 @@ interface WindowGeometry {
 
 interface CompletionState {
   warning: string
+  uncertain: boolean
   chatId: string
   deviceId: string
-  to: string
-  initialMessage: string
+  payload: string
+}
+
+async function sendInitialText(chatId: string, deviceId: string, payload: string, signal?: AbortSignal) {
+  try {
+    const response = await fetch('/api/messages/send', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: payload,
+    })
+    return textSendResult(response.status, await response.json().catch(() => null), chatId, deviceId)
+  } catch {
+    return textSendResult(0, null, chatId, deviceId)
+  }
 }
 
 const SEARCH_PAGE_SIZE = 20
@@ -199,7 +212,7 @@ function authHeaders() {
   return { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
 }
 
-export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }: NewChatModalProps) {
+export default function NewChatModal({ isOpen, onClose, devices, preferredDeviceId, onChatCreated }: NewChatModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
@@ -250,8 +263,8 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
       const provider = device.provider || 'whatsapp_web'
       return device.status === 'connected'
         && provider === 'whatsapp_web'
-        && device.runtime_capabilities?.can_start_chat !== false
-        && device.runtime_capabilities?.can_check_whatsapp !== false
+        && device.runtime_capabilities?.can_start_chat === true
+        && device.runtime_capabilities?.can_check_whatsapp === true
     }),
     [devices],
   )
@@ -280,8 +293,8 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
-      const firstDevice = compatibleDevices[0]?.id || ''
-      setSelectedDevice(firstDevice)
+      const initialDevice = preferredDeviceId ? compatibleDevices.find(device => device.id === preferredDeviceId) : compatibleDevices.length === 1 ? compatibleDevices[0] : undefined
+      setSelectedDevice(initialDevice?.id || '')
       setMode('search')
       setSearchTerm('')
       setSettledSearchTerm('')
@@ -318,12 +331,12 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
       interactionCleanupRef.current?.()
     }
     wasOpenRef.current = isOpen
-  }, [compatibleDevices, isOpen])
+  }, [compatibleDevices, preferredDeviceId, isOpen])
 
   useEffect(() => {
     if (!isOpen) return
-    if (!compatibleDevices.some(device => device.id === selectedDevice)) {
-      setSelectedDevice(compatibleDevices[0]?.id || '')
+    if (selectedDevice && !compatibleDevices.some(device => device.id === selectedDevice)) {
+      setSelectedDevice('')
       invalidateValidation()
     }
   }, [compatibleDevices, invalidateValidation, isOpen, selectedDevice])
@@ -594,13 +607,13 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
         || result.name
         || data.verified_name
         || undefined
-      let existingChat: ExistingChat | null = result.chat?.id ? result.chat : null
+      let existingChat: ExistingChat | null = null
 
       let senderChoice: WhatsAppDeviceOption | undefined
       let historicalPhone = ''
       {
         try {
-          const resolveResponse = await fetch(`/api/chats/resolve-whatsapp/${normalizedPhone}`, {
+          const resolveResponse = await fetch(`/api/chats/resolve-whatsapp/${normalizedPhone}?device_id=${encodeURIComponent(selectedDevice)}`, {
             headers: authHeaders(),
             signal: controller.signal,
           })
@@ -665,7 +678,6 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
           device_id: selectedDevice,
           contact_id: mode === 'search' ? selectedContact?.id : undefined,
           phone: validation.normalizedPhone,
-          initial_message: message || undefined,
           sender_confirmation: validation.senderChoice?.requires_confirmation ? senderConfirmation(validation.senderChoice) : undefined,
         }),
         signal: controller.signal,
@@ -682,24 +694,22 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
         throw new Error(data.error || 'No pudimos iniciar la conversación')
       }
 
-      const chatId = data.chat?.id || data.chat_id || validation.existingChat?.id
-      if (!chatId) throw new Error('El servidor no devolvió la conversación creada')
+      const chatId = data.chat?.id
+      if (!chatId || data.chat?.device_id !== selectedDevice || !data.chat.jid) throw new Error('No se pudo confirmar la conversación y su línea de envío.')
 
       onChatCreated(chatId, selectedDevice)
-      if (data.warning) {
-        const canonicalRecipient = String(data.chat?.jid || data.jid || validation.jid || '').trim()
-        setCompletion({
-          warning: data.warning || 'La conversación está lista, pero el mensaje inicial no pudo enviarse.',
-          chatId,
-          deviceId: selectedDevice,
-          to: canonicalRecipient,
-          initialMessage: message,
-        })
-        setRetryInitialMessageError('')
-        window.requestAnimationFrame(() => dialogRef.current?.focus())
-      } else {
-        onCloseRef.current()
+      if (message) {
+        const payload = JSON.stringify({ chat_id: chatId, device_id: selectedDevice, to: data.chat.jid, body: message, client_operation_id: crypto.randomUUID() })
+        const result = await sendInitialText(chatId, selectedDevice, payload, controller.signal)
+        if (controller.signal.aborted || requestId !== submitRequestRef.current || !isOpenRef.current) return
+        if (result.state !== 'confirmed') {
+          setCompletion({ warning: result.detail, uncertain: result.state === 'uncertain', chatId, deviceId: selectedDevice, payload })
+          setRetryInitialMessageError('')
+          window.requestAnimationFrame(() => dialogRef.current?.focus())
+          return
+        }
       }
+      onCloseRef.current()
     } catch (error) {
       if (controller.signal.aborted || requestId !== submitRequestRef.current || !isOpenRef.current) return
       setSubmitError(error instanceof Error ? error.message : 'No pudimos iniciar la conversación')
@@ -714,28 +724,17 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
 
   const retryInitialMessage = async () => {
     if (!completion || retryingInitialMessageRef.current) return
-    if (!completion.to || !completion.initialMessage) {
-      setRetryInitialMessageError('No se pudo determinar el destinatario canónico. Abre la conversación para enviar el mensaje.')
-      return
-    }
-
     retryingInitialMessageRef.current = true
     setRetryingInitialMessage(true)
     setRetryInitialMessageError('')
     const requestId = submitRequestRef.current
     try {
-      const response = await fetch('/api/messages/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({
-          device_id: completion.deviceId,
-          to: completion.to,
-          body: completion.initialMessage,
-        }),
-      })
-      const data = await response.json().catch(() => ({}))
+      const result = await sendInitialText(completion.chatId, completion.deviceId, completion.payload)
       if (requestId !== submitRequestRef.current || !isOpenRef.current) return
-      if (!response.ok || !data.success) throw new Error(data.error || 'No se pudo reenviar el mensaje inicial.')
+      if (result.state !== 'confirmed') {
+        setCompletion({ ...completion, warning: result.detail, uncertain: completion.uncertain || result.state === 'uncertain' })
+        return
+      }
       onChatCreated(completion.chatId, completion.deviceId)
       onCloseRef.current()
     } catch (error) {
@@ -928,9 +927,6 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
                 </span>
                 <h3 className="mt-5 text-xl font-semibold text-slate-900">Conversación creada</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-600">{completion.warning}</p>
-                <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm text-amber-800">
-                  No se perdió la conversación. Puedes reintentar el mismo mensaje ahora o enviarlo desde el panel de chat.
-                </div>
                 {retryInitialMessageError && (
                   <div className="mt-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-left text-sm text-red-800" role="alert">
                     {retryInitialMessageError}
@@ -942,11 +938,11 @@ export default function NewChatModal({ isOpen, onClose, devices, onChatCreated }
               <button
                 type="button"
                 onClick={() => void retryInitialMessage()}
-                disabled={retryingInitialMessage || !completion.to || !completion.initialMessage}
+                disabled={retryingInitialMessage}
                 className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-amber-300 bg-white px-5 text-sm font-semibold text-amber-800 transition hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {retryingInitialMessage ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                {retryingInitialMessage ? 'Reintentando…' : 'Reintentar mensaje'}
+                {retryingInitialMessage ? 'Comprobando…' : completion.uncertain ? 'Comprobar envío' : 'Reintentar mensaje'}
               </button>
               <button
                 type="button"

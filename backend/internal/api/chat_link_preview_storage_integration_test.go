@@ -88,7 +88,7 @@ func TestChatLinkPreviewStorageIntegration(t *testing.T) {
 		t.Fatal("active deduplication lost canonical object")
 	}
 	var leased bool
-	if err = db.QueryRow(ctx, `SELECT `+storageLinkPreviewAssetLeaseSQL+` FROM media_assets WHERE id=$1`, asset).Scan(&leased); err != nil || !leased {
+	if err = db.QueryRow(ctx, `SELECT `+storageChatUploadLeaseSQL+` FROM media_assets WHERE id=$1`, asset).Scan(&leased); err != nil || !leased {
 		t.Fatal("dedupe did not renew GC lease")
 	}
 	message := uuid.New()

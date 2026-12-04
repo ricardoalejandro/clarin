@@ -215,7 +215,9 @@ func TestMCPChatMessagesByTimeIntegration(t *testing.T) {
 	group := f.chat(t, line, "120363000000000001@g.us", "Archivo QA")
 	otherChat := f.chat(t, other, "12025550181@s.whatsapp.net", "Otra línea QA")
 	foreignChat := f.chat(t, foreign, "12025550182@s.whatsapp.net", "Otro tenant QA")
-	f.exec(t, `UPDATE chats SET whatsapp_owner_id=NULL WHERE id=$1`, direct)
+	// Reproduce the legacy shared projection. Its message rows still need
+	// individual origin checks when another line wrote to this conversation.
+	f.exec(t, `UPDATE chats SET whatsapp_owner_id=NULL,channel_key='whatsapp_web' WHERE id=$1`, direct)
 	f.exec(t, `UPDATE chats SET is_archived=true WHERE id=$1 AND whatsapp_owner_id=$2`, group, line.owner)
 	var archived bool
 	if err := f.db.QueryRow(f.ctx, `SELECT is_archived FROM chats WHERE id=$1`, group).Scan(&archived); err != nil || !archived {

@@ -25,6 +25,7 @@ import (
 // Each HTTP request is authorized by a single-account OAuth grant.
 type MCPServer struct {
 	GroupsEnabledForAccount func(uuid.UUID) bool
+	ResolveSendPhone        func(context.Context, repository.MCPChatActor, string, uuid.UUID) (uuid.UUID, error)
 	SendChat                func(context.Context, repository.MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*repository.MCPSendResult, error)
 	mcpServer               *server.MCPServer
 	repos                   *repository.Repositories

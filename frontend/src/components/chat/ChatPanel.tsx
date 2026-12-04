@@ -20,6 +20,7 @@ import { mergeMessageForwarding, forwardActionIssue } from './messageForwarding'
 import { hasSameMessageIdentity, mergeCanonicalMessage, mergeCanonicalMessageProjection, mergeFetchedMessages, mergeMessageLinkPreview, orderChatMessages, reconcileOptimisticMessage } from './messageState'
 import { updateEditedMessageProjection, updateLinkPreviewProjection, updateRevokedMessageProjection, type LinkPreviewUpdate } from './linkPreviewState'
 import { chatReadError } from './chatReadError'
+import { textSendResult } from './chatTextSend'
 import { applyDeviceDeletionResult, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import type { DeviceDeletionResult } from '@/types/chat'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
@@ -1911,9 +1912,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
           const receiptTimestamp = typeof payload.timestamp === 'string' ? payload.timestamp : undefined
           const statusOrder: Record<string, number> = { sending: 0, sent: 1, delivered: 2, read: 3 }
           const newLevel = statusOrder[newStatus] ?? -1
-          if (chat && payload.chat_jid === chat.jid && msgIds.length > 0 && newLevel >= 0) {
+          if (chatId && payload.chat_id === chatId && chat?.device_id && payload.device_id === chat.device_id && msgIds.length > 0 && newLevel >= 0) {
             updateMessages(prev => prev.map(m => {
-              if (!msgIds.includes(m.message_id)) return m
+              if (!m.is_from_me || !msgIds.includes(m.message_id)) return m
               const currentLevel = statusOrder[m.status] ?? -1
               const next: Message = newLevel > currentLevel ? { ...m, status: newStatus } : { ...m }
               if (newStatus === 'delivered' && receiptTimestamp && !next.delivered_at) next.delivered_at = receiptTimestamp
@@ -2200,13 +2201,40 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     }
   }
 
+  const sendFrozenText = async (tempId: string, body: string, targetChatId: string, targetDeviceId: string, wasUncertain = false) => {
+    const scope = getAuthScope()
+    let result: ReturnType<typeof textSendResult>
+    try {
+      const response = await chatRequest('/api/messages/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
+        body,
+      })
+      result = textSendResult(response.status, await response.json().catch(() => null), targetChatId, targetDeviceId)
+    } catch {
+      result = textSendResult(0, null, targetChatId, targetDeviceId)
+    }
+    if (scope !== getAuthScope() || !textSendPayloadsRef.current.has(tempId)) return
+    if (result.state === 'confirmed') {
+      textSendPayloadsRef.current.delete(tempId)
+      const canonical = result.message
+      updateMessagesForChat(targetChatId, rows => reconcileOptimisticMessage(rows, tempId, canonical))
+      return
+    }
+    const uncertain = result.state === 'uncertain' || wasUncertain
+    updateMessagesForChat(targetChatId, rows => rows.map(row => row.id === tempId
+      ? { ...row, status: uncertain ? 'sending' : 'failed', send_phase: uncertain ? 'uncertain' : undefined }
+      : row))
+    if (activeChatIdRef.current === targetChatId) setComposerFeedback({ kind: uncertain ? 'info' : 'error', message: result.detail })
+  }
+
   const handleSendMessage = async () => {
     if (suspendedRef.current) return
     if (quickReplyDraft) {
       await handleSendQuickReplyDraft()
       return
     }
-    if (effectiveReadOnly || (!messageText.trim() && !forwardingMsg) || !chat || !deviceId) return
+    if (effectiveReadOnly || (!messageText.trim() && !forwardingMsg) || !chat || !deviceId || !chatId) return
 
     const serialized = serializeMentions(messageText, messageMentions)
     const text = serialized.body.trim()
@@ -2218,11 +2246,6 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     activeMessageSendRef.current = requestSequence
     if (targetChatId) sendingChatsRef.current.add(targetChatId)
     setSendingMessage(true)
-
-    const updateTargetMessages = (updater: (prev: Message[]) => Message[]) => {
-      if (targetChatId) updateMessagesForChat(targetChatId, updater)
-      else updateMessages(updater)
-    }
 
     const finishMessageSend = () => {
       if (targetChatId) sendingChatsRef.current.delete(targetChatId)
@@ -2318,7 +2341,6 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     updateMessages(prev => [...prev, optimisticMsg])
     scrollToBottom()
 
-    const token = localStorage.getItem('token')
     const attentionBoundary = observedIncomingBoundary(messagesCacheRef.current.get(targetChatId!)?.messages || messages, chat)
     const frozenPayload = JSON.stringify({
                 client_operation_id: crypto.randomUUID(),
@@ -2337,29 +2359,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
             })
     textSendPayloadsRef.current.set(tempId, frozenPayload)
     try {
-        const res = await chatRequest('/api/messages/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: frozenPayload,
-        })
-        const data = await res.json()
-
-        if (res.ok && data.success) {
-            textSendPayloadsRef.current.delete(tempId)
-            // Always update the optimistic message from the API response
-            const realMsg = data.message
-            if (realMsg) {
-                updateTargetMessages(prev => reconcileOptimisticMessage(prev, tempId, realMsg as Message))
-            } else {
-                updateTargetMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'sent' } : m))
-            }
-        } else {
-            updateTargetMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m))
-            // alert('Error al enviar mensaje: ' + (data.error || 'Desconocido'))
-        }
-    } catch (err) {
-        updateTargetMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m))
-        console.error(err)
+        await sendFrozenText(tempId, frozenPayload, targetChatId, deviceId)
     } finally {
         finishMessageSend()
     }
@@ -2462,16 +2462,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       if (sendingChatsRef.current.has(targetChatId)) return
       sendingChatsRef.current.add(targetChatId)
       setSendingMessage(true)
-      updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === failedMsg.id ? { ...message, status: 'sending' } : message))
+      updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === failedMsg.id ? { ...message, status: 'sending', send_phase: 'sending' } : message))
       try {
-        const response = await chatRequest('/api/messages/send', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: frozenPayload })
-        const data = await response.json().catch(() => ({}))
-        if (!response.ok || !data.success) throw new Error(data.error || 'No se pudo enviar. Puedes reintentar sin duplicar el mensaje.')
-        textSendPayloadsRef.current.delete(failedMsg.id)
-        updateMessagesForChat(targetChatId, previous => data.message ? reconcileOptimisticMessage(previous, failedMsg.id, data.message) : previous.map(message => message.id === failedMsg.id ? { ...message, status: 'sent' } : message))
-      } catch (error) {
-        updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === failedMsg.id ? { ...message, status: 'failed' } : message))
-        if (activeChatIdRef.current === targetChatId) setComposerFeedback({ kind: 'error', message: error instanceof Error ? error.message : 'No se pudo enviar el mensaje.' })
+        await sendFrozenText(failedMsg.id, frozenPayload, targetChatId, targetDeviceId, failedMsg.send_phase === 'uncertain')
       } finally {
         sendingChatsRef.current.delete(targetChatId)
         if (activeChatIdRef.current === targetChatId) setSendingMessage(false)

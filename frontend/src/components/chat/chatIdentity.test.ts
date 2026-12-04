@@ -13,6 +13,11 @@ const chat = (id: string, jid: string, overrides: Partial<Chat> = {}): Chat => (
 })
 
 describe('pending WhatsApp chat identity', () => {
+  it('keeps an unrelated identity event out of a filtered device inbox', () => {
+    const selected = [chat('selected', 'a@lid', { device_id: 'a' })]
+    const event = { source_chat_id: 'before', canonical_chat: chat('after', 'b@lid', { device_id: 'b' }) }
+    expect(reconcileChatIdentity(selected, event)).toBe(selected)
+  })
   it('never renders LID digits as a phone or fallback name', () => {
     const pending = chat('lid-chat', '65657383165996@lid', { identity_pending: true })
     expect(isPendingChatIdentity(pending)).toBe(true)

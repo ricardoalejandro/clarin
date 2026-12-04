@@ -84,15 +84,15 @@ func TestGroupMemberReadsAndCanonicalOpeningIsolation(t *testing.T) {
 	var beforeContacts, beforeChats int
 	integrityScanCount(t, pool, `SELECT count(*) FROM contacts WHERE account_id=$1`, f.account, &beforeContacts)
 	integrityScanCount(t, pool, `SELECT count(*) FROM chats WHERE account_id=$1`, f.account, &beforeChats)
-	canonical, visible, err := repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, false)
+	canonical, visible, err := repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, false, device)
 	if err != nil || canonical[0] != f.contact || len(visible) != 0 {
 		t.Fatalf("Chats-only leaked Contact: %+v %+v %v", canonical, visible, err)
 	}
-	_, visible, err = repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, true)
+	_, visible, err = repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, true, device)
 	if err != nil || visible[f.contact].Name != "Canonical private name" {
 		t.Fatalf("authorized Contact missing: %+v %v", visible, err)
 	}
-	_, foreign, err := repo.GroupMemberContacts(ctx, other.account, []domain.GroupParticipant{member}, true)
+	_, foreign, err := repo.GroupMemberContacts(ctx, other.account, []domain.GroupParticipant{member}, true, device)
 	if err != nil || len(foreign) != 0 {
 		t.Fatalf("cross-account identity: %+v %v", foreign, err)
 	}
@@ -191,7 +191,7 @@ func TestGroupMemberReadsAndCanonicalOpeningIsolation(t *testing.T) {
 	if err != nil || private.ContactID == nil || *private.ContactID != f.contact {
 		t.Fatalf("canonical open failed: %+v %v", private, err)
 	}
-	_, visible, err = repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, false)
+	_, visible, err = repo.GroupMemberContacts(ctx, f.account, []domain.GroupParticipant{member}, false, device)
 	if err != nil || visible[f.contact].DirectChatID == nil || *visible[f.contact].DirectChatID != private.ID {
 		t.Fatalf("real private-chat context missing: %+v %v", visible, err)
 	}

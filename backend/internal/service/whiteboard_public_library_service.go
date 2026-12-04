@@ -112,6 +112,10 @@ func unsafePublicLibraryIP(ip net.IP) bool {
 // official host. Redirects are rejected and a DNS result in a private range is
 // never contacted, even if the public hostname is rebound.
 func NewPublicWhiteboardLibraryHTTPClient() *http.Client {
+	return pinnedPublicHostClient(publicLibraryHost, publicLibraryFetchTimeout, ErrWhiteboardPublicLibrary)
+}
+
+func pinnedPublicHostClient(allowedHost string, timeout time.Duration, denied error) *http.Client {
 	resolver := net.DefaultResolver
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 20 * time.Second}
 	transport := &http.Transport{
@@ -125,16 +129,16 @@ func NewPublicWhiteboardLibraryHTTPClient() *http.Client {
 	}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || !strings.EqualFold(host, publicLibraryHost) || port != "443" {
-			return nil, ErrWhiteboardPublicLibrary
+		if err != nil || !strings.EqualFold(host, allowedHost) || port != "443" {
+			return nil, denied
 		}
-		addresses, err := resolver.LookupIPAddr(ctx, publicLibraryHost)
+		addresses, err := resolver.LookupIPAddr(ctx, allowedHost)
 		if err != nil || len(addresses) == 0 {
-			return nil, fmt.Errorf("resolve public library host: %w", err)
+			return nil, denied
 		}
 		for _, address := range addresses {
 			if unsafePublicLibraryIP(address.IP) {
-				return nil, ErrWhiteboardPublicLibrary
+				return nil, denied
 			}
 		}
 		var lastErr error
@@ -149,9 +153,9 @@ func NewPublicWhiteboardLibraryHTTPClient() *http.Client {
 	}
 	return &http.Client{
 		Transport: transport,
-		Timeout:   publicLibraryFetchTimeout,
+		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return ErrWhiteboardPublicLibrary
+			return denied
 		},
 	}
 }

@@ -175,7 +175,7 @@ func TestChatAttentionIntegration(t *testing.T) {
 	state(0, false)
 	third := create("in-3", false, base.Add(5*time.Second), "")
 	state(1, true)
-	if err = repos.Message.MarkAsRevoked(ctx, account, chat.JID, third.MessageID); err != nil {
+	if err = repos.Message.MarkAsRevoked(ctx, account, chat.ID, third.MessageID); err != nil {
 		t.Fatal(err)
 	}
 	state(0, false)
@@ -238,7 +238,7 @@ func TestChatAttentionIntegration(t *testing.T) {
 		t.Fatal("spoofed sender accepted")
 	}
 	// A later revocation cannot invalidate a previously observed boundary or replay.
-	if err = repos.Message.MarkAsRevoked(ctx, account, chat.JID, fourth.MessageID); err != nil {
+	if err = repos.Message.MarkAsRevoked(ctx, account, chat.ID, fourth.MessageID); err != nil {
 		t.Fatal(err)
 	}
 	code, _ = request(payload)
@@ -260,6 +260,17 @@ func TestChatAttentionIntegration(t *testing.T) {
 	code, _ = request(payload)
 	if code != 409 || calls != 1 {
 		t.Fatal("uncertain outcome repeated the provider send")
+	}
+	// A provider echo may be persisted by the inbound worker without the
+	// browser operation. Only the matching device, conversation and stanza count.
+	exec(`UPDATE chat_send_operations SET provider_message_id=$3,provider_chat_id=$4,provider_device_id=$5
+	 WHERE account_id=$1 AND id=$2`, account, operation, sent.Message.MessageID, chat.ID, uuid.New())
+	if code, _ = request(payload); code != 409 || calls != 1 {
+		t.Fatal("echo from a different line confirmed the operation")
+	}
+	exec(`UPDATE chat_send_operations SET provider_device_id=$3 WHERE account_id=$1 AND id=$2`, account, operation, device)
+	if code, _ = request(payload); code != 200 || calls != 1 {
+		t.Fatal("matching provider echo was not recovered without a resend")
 	}
 	// Legacy and ordered quick replies round-trip without converting the caption to text.
 	asset, e := repos.MediaAsset.Upsert(ctx, repository.MediaAssetUpsert{AccountID: account, ContentHash: "chat-qa", ObjectKey: account.String() + "/qa.png", MediaType: "image", ContentType: "image/png", Filename: "qa.png", SizeBytes: 1})
