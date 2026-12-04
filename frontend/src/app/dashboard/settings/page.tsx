@@ -27,6 +27,7 @@ import type { Pipeline } from '@/types/contact'
 import OfflineAccessPanel from '@/components/settings/OfflineAccessPanelV5'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields'
+import AccountMCPPanel from '@/components/settings/AccountMCPPanel'
 import QuickRepliesSettings from '@/components/settings/QuickRepliesSettings'
 import type { Device } from '@/types/chat'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
@@ -89,11 +90,12 @@ interface UserProfile {
   role: string
   account_id?: string
   is_super_admin?: boolean
+  mcp_admin?: boolean
   is_admin?: boolean
   permissions?: string[]
 }
 
-// ─── API Keys / MCP Panel ───────────────────────────────────────────────────
+// ─── API Keys Panel ───────────────────────────────────────────────────
 function APIKeysPanel() {
   const [apiKeys, setApiKeys] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -151,33 +153,7 @@ function APIKeysPanel() {
 
   return (
     <div className="space-y-6">
-      {/* MCP Info Banner */}
-      <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl p-4">
-        <div className="flex items-start gap-3">
-          <div className="w-8 h-8 bg-emerald-100 rounded-lg flex items-center justify-center flex-shrink-0 mt-0.5">
-            <Key className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-emerald-900">API Keys de cuenta</h3>
-            <p className="text-xs text-emerald-700 mt-1 leading-relaxed">
-              Estas claves son para integraciones legacy de una cuenta específica. El acceso MCP seguro y global se administra desde Administración → MCP Global.
-            </p>
-            <div className="mt-3 flex items-center gap-2">
-              <span className="text-[10px] font-mono bg-white/70 text-emerald-800 px-2 py-1 rounded border border-emerald-200">
-                Administración → MCP Global
-              </span>
-              <button
-                onClick={() => handleCopy('Administración → MCP Global')}
-                className="p-1 text-emerald-600 hover:text-emerald-800 transition"
-                title="Copiar URL"
-              >
-                <Copy className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
+      <p className="text-sm text-slate-600">Estas claves pertenecen a las integraciones de la cuenta. Para autorizar mensajería de WhatsApp desde otra aplicación, abre Conexiones MCP.</p>
       {/* Revealed Key Modal */}
       {revealedKey && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
@@ -278,48 +254,6 @@ function APIKeysPanel() {
         )}
       </div>
 
-      {/* Connection Instructions */}
-      <div className="border-t border-slate-200 pt-6">
-        <h3 className="text-sm font-medium text-slate-900 mb-3">MCP global seguro</h3>
-        <div className="space-y-4 text-xs text-slate-600 leading-relaxed">
-          <div className="flex items-start gap-3 bg-slate-50 rounded-xl p-3">
-            <span className="w-5 h-5 bg-slate-200 text-slate-600 rounded-full flex items-center justify-center text-[10px] font-bold flex-shrink-0 mt-0.5">1</span>
-            <div>
-              <p className="font-medium text-slate-800">Usa Administración → MCP Global</p>
-              <p className="text-slate-500 mt-0.5">Crea una conexión única por usuario o punto de acceso de ChatGPT.</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3 bg-slate-50 rounded-xl p-3">
-            <span className="w-5 h-5 bg-slate-200 text-slate-600 rounded-full flex items-center justify-center text-[10px] font-bold flex-shrink-0 mt-0.5">2</span>
-            <div>
-              <p className="font-medium text-slate-800">Configura ChatGPT con OAuth</p>
-              <div className="text-slate-500 mt-1 space-y-1">
-                <p>• <strong>Nombre:</strong> Clarin</p>
-                <p>• <strong>URL principal:</strong> <code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://clarin.naperu.cloud/mcp</code></p>
-                <p>• <strong>URL legacy SSE:</strong> <code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://clarin.naperu.cloud/mcp/sse</code></p>
-                <p>• <strong>Autenticación:</strong> OAuth, cliente definido por el usuario, PKCE S256.</p>
-                <p>• <strong>Authorize:</strong> <code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://clarin.naperu.cloud/oauth/authorize</code></p>
-                <p>• <strong>Token:</strong> <code className="bg-white px-1 py-0.5 rounded border border-slate-200">https://clarin.naperu.cloud/oauth/token</code></p>
-                <p>• <strong>Scope:</strong> <code className="bg-white px-1 py-0.5 rounded border border-slate-200">mcp:read</code></p>
-              </div>
-            </div>
-          </div>
-          <div className="flex items-start gap-3 bg-slate-50 rounded-xl p-3">
-            <span className="w-5 h-5 bg-slate-200 text-slate-600 rounded-full flex items-center justify-center text-[10px] font-bold flex-shrink-0 mt-0.5">3</span>
-            <div>
-              <p className="font-medium text-slate-800">Consulta primero las cuentas</p>
-              <p className="text-slate-500 mt-0.5">El MCP global expone list_accounts y exige account_id o account_slug en las herramientas con datos sensibles.</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Also available: manual API Key */}
-        <div className="mt-4 bg-slate-50 rounded-xl p-3">
-          <p className="text-[11px] text-slate-500">
-            <strong>Nota:</strong> Las API Keys de esta pantalla ya no autentican el MCP global.
-          </p>
-        </div>
-      </div>
     </div>
   )
 }
@@ -1134,6 +1068,7 @@ export default function SettingsPage() {
           email: u.email,
           name: u.display_name || u.username,
           role: u.role,
+          mcp_admin: u.role === 'admin' || u.role === 'super_admin',
           account_id: u.account_id,
           is_super_admin: u.is_super_admin,
           is_admin: u.is_admin,
@@ -1166,7 +1101,7 @@ export default function SettingsPage() {
             setIncomingStageId(data.account.default_incoming_stage_id || '')
           }
           if (data.user) {
-            setUser(prev => ({ ...prev!, ...data.user, account_id: prev?.account_id }))
+            setUser(prev => ({ ...prev!, ...data.user, account_id: prev?.account_id, mcp_admin: prev?.mcp_admin }))
             setFormData(prev => ({
               ...prev,
               userName: data.user?.name || prev.userName,
@@ -1804,6 +1739,7 @@ export default function SettingsPage() {
     { id: 'notifications', label: 'Notificaciones', icon: Bell },
     { id: 'offline', label: 'Offline', icon: HardDrive },
     ...((user?.is_super_admin || user?.is_admin) ? [{ id: 'api-keys', label: 'API Keys', icon: Key }] : []),
+    ...(user?.mcp_admin ? [{ id: 'mcp', label: 'Conexiones MCP', icon: Link2 }] : []),
     { id: 'security', label: 'Seguridad', icon: Shield },
   ]
 
@@ -2890,7 +2826,10 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {/* API Keys / MCP Tab */}
+          {activeTab === 'mcp' && user && (user.mcp_admin && user.account_id
+            ? <AccountMCPPanel key={user.id + ':' + user.account_id} accountId={user.account_id} accountName={account?.id === user.account_id ? account.name : ''} />
+            : <p role="alert" className="text-sm text-slate-600">Necesitas administrar esta cuenta para gestionar sus conexiones MCP.</p>)}
+          {/* API Keys */}
           {activeTab === 'api-keys' && (
             <APIKeysPanel />
           )}

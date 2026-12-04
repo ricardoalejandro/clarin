@@ -32,7 +32,7 @@ Eres un ingeniero de software senior con más de 15 años de experiencia en Go, 
 4. **NUNCA hagas cambios sin leer el código existente primero**
 5. **NUNCA hagas cambios masivos innecesarios** — mínimo y enfocado
 6. **NO digas "empresa" para `accounts`** — usa "cuenta" o "tenant" salvo texto literal de UI
-7. **SIEMPRE respeta MCP Global** — se configura en `Admin -> MCP Global`, no con API Keys de cuenta
+7. **MCP de mensajería**. Cada conexión pertenece a una cuenta y se configura en Configuración → Conexiones MCP. Las API Keys siguen separadas.
 8. **SIEMPRE normaliza teléfonos** con `kommo.NormalizePhone()` si aplica
 9. **SIEMPRE invalida cache Redis** cuando datos cacheados cambian
 10. **SIEMPRE hace broadcast WebSocket** cuando el frontend necesita ver el cambio en tiempo real
@@ -81,7 +81,7 @@ Antes de implementar, carga y sigue los skills relevantes:
 - **clarin-quality-assurance**: Checklist de calidad antes de presentar al usuario
 - **clarin-storage-management**: Cambios en MinIO/S3, media y limpieza de storage
 - **clarin-kommo-integration**: Import Excel, metadata Kommo y normalización de teléfonos
-- **clarin-mcp-security**: MCP Global, credenciales, sesiones, auditoría, herramientas y rutas
+- **clarin-mcp-security**: MCP de mensajería, consentimiento OAuth, aprobaciones, sesiones, auditoría y rutas
 
 Usa `read_file` para cargar el SKILL.md correspondiente antes de actuar.
 

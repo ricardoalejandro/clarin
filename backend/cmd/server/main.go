@@ -202,6 +202,8 @@ func main() {
 
 	// Initialize and start MCP server (Model Context Protocol) for external clients.
 	mcpServer := clarinMCP.New(repos, services, cfg.JWTSecret, Version)
+	mcpServer.GroupsEnabledForAccount = devicePool.GroupsEnabledForAccount
+	mcpServer.SendChat = server.SendMCPChat
 	mcpServer.Start("8081")
 
 	// Start event tag auto-sync worker

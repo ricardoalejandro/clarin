@@ -2,442 +2,384 @@ package mcp
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/service"
 )
 
 const (
 	mcpPublicBaseURL       = "https://clarin.naperu.cloud"
 	mcpResourceURI         = mcpPublicBaseURL + "/mcp"
 	mcpOAuthScope          = "mcp:read"
+	mcpOAuthSendScope      = "mcp:send"
 	mcpOAuthCodeTTL        = 5 * time.Minute
-	mcpOAuthAccessTokenTTL = 1 * time.Hour
+	mcpOAuthAccessTokenTTL = time.Hour
 	mcpOAuthRefreshTTL     = 30 * 24 * time.Hour
 )
 
 func setMCPAuthChallenge(w http.ResponseWriter, reason string) {
-	value := fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, mcpPublicBaseURL)
+	v := `Bearer resource_metadata="` + mcpPublicBaseURL + `/.well-known/oauth-protected-resource"`
 	if reason != "" && reason != "missing_authorization" {
-		value += `, error="invalid_token"`
+		v += `, error="invalid_token"`
 	}
-	w.Header().Set("WWW-Authenticate", value)
+	w.Header().Set("WWW-Authenticate", v)
 }
-
 func (s *MCPServer) oauthProtectedResourceMetadataHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		if r.Method != "GET" {
+			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{
-			"resource":                 mcpResourceURI,
-			"authorization_servers":    []string{mcpPublicBaseURL},
-			"scopes_supported":         []string{mcpOAuthScope},
-			"bearer_methods_supported": []string{"header"},
-		})
+		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}, "bearer_methods_supported": []string{"header"}})
+	}
+}
+func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			w.WriteHeader(405)
+			return
+		}
+		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}})
 	}
 }
 
-func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		writeOAuthJSON(w, map[string]any{
-			"issuer":                                mcpPublicBaseURL,
-			"authorization_endpoint":                mcpPublicBaseURL + "/oauth/authorize",
-			"token_endpoint":                        mcpPublicBaseURL + "/oauth/token",
-			"response_types_supported":              []string{"code"},
-			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-			"code_challenge_methods_supported":      []string{"S256"},
-			"token_endpoint_auth_methods_supported": []string{"none"},
-			"scopes_supported":                      []string{mcpOAuthScope},
-		})
+func normalizedMessagingScope(raw string, allowSend bool) (string, bool) {
+	ss := strings.Fields(raw)
+	if len(ss) == 0 {
+		return mcpOAuthScope, true
 	}
+	read, send := false, false
+	for _, scope := range ss {
+		switch scope {
+		case mcpOAuthScope:
+			if read {
+				return "", false
+			}
+			read = true
+		case mcpOAuthSendScope:
+			if send || !allowSend {
+				return "", false
+			}
+			send = true
+		default:
+			return "", false
+		}
+	}
+	if !read {
+		return "", false
+	}
+	if send {
+		return mcpOAuthScope + " " + mcpOAuthSendScope, true
+	}
+	return mcpOAuthScope, true
+}
+
+var pkceVerifier = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
+func pkceChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+func validPKCEChallenge(ch string) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(ch)
+	return err == nil && len(raw) == 32 && base64.RawURLEncoding.EncodeToString(raw) == ch
+}
+func randomOAuthSecret(prefix string) (string, error) {
+	var b [32]byte
+	_, err := rand.Read(b[:])
+	return prefix + hex.EncodeToString(b[:]), err
+}
+
+// The consent proof is bound to this browser login and the exact OAuth request,
+// including caller state. Its digest is single-use when the code is persisted.
+func consentMAC(secret, browser string, q url.Values, nonce string) string {
+	h := hmac.New(sha256.New, []byte(secret))
+	fmt.Fprintf(h, "clarin/mcp/consent/v1\n%s\n%s\n%s", hashKey(browser), q.Encode(), nonce)
+	return hex.EncodeToString(h.Sum(nil))
+}
+func issueConsent(secret, browser string, q url.Values, now time.Time) (string, error) {
+	n, err := randomOAuthSecret(strconv.FormatInt(now.Unix(), 10) + ".")
+	if err != nil {
+		return "", err
+	}
+	return n + "." + consentMAC(secret, browser, q, n), nil
+}
+func validConsent(secret, browser string, q url.Values, proof string, now time.Time) bool {
+	p := strings.Split(proof, ".")
+	if len(p) != 3 || len(p[1]) != 64 {
+		return false
+	}
+	t, err := strconv.ParseInt(p[0], 10, 64)
+	if err != nil || t > now.Unix() || now.Unix()-t > int64(mcpOAuthCodeTTL/time.Second) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(p[2]), []byte(consentMAC(secret, browser, q, p[0]+"."+p[1]))) == 1
+}
+
+const mcpConsentCSS = `
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f7fb; color: #162236; font-family: system-ui, sans-serif; }
+main { width: min(100% - 32px, 560px); margin: 48px auto; }
+.brand { color: #334a72; font-size: 15px; font-weight: 750; letter-spacing: .03em; margin-bottom: 20px; }
+.card { background: white; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 12px 40px #172b4d10; padding: 32px; }
+h1 { font-size: clamp(24px, 5vw, 30px); line-height: 1.2; margin: 0 0 12px; }
+p { color: #526178; line-height: 1.55; margin: 0 0 20px; }
+strong { color: #162236; overflow-wrap: anywhere; }
+.details { background: #f6f8fc; border: 1px solid #e7edf5; border-radius: 12px; padding: 18px; margin: 24px 0; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+ul { color: #3f4e65; padding-left: 20px; line-height: 1.5; margin: 0; }
+li + li { margin-top: 8px; }
+form { display: flex; gap: 12px; flex-wrap: wrap; }
+button { border: 1px solid #d8e0eb; border-radius: 10px; background: white; color: #263b5d; cursor: pointer; font: inherit; font-weight: 650; padding: 12px 20px; }
+button[value="allow"] { background: #2659c4; border-color: #2659c4; color: white; }
+button:focus-visible { outline: 3px solid #98b9ff; outline-offset: 2px; }
+@media (max-width: 480px) { main { margin: 24px auto; } .card { padding: 24px; } form { flex-direction: column; } }
+`
+
+var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head><body><main><div class="brand">Clarín</div><section class="card"><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><div class="details"><h2>Permisos solicitados</h2><ul><li>Leer mensajes individuales y de grupos habilitados.</li>{{if .Send}}<li>Enviar mensajes de texto directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}</ul></div><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form></section></main></body></html>`))
+
+func mcpConsentCSP(callback string) string {
+	hash := sha256.Sum256([]byte(mcpConsentCSS))
+	policy := "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'; form-action 'self'"
+	if callback != "" {
+		policy += " " + callback
+	}
+	return policy + "; frame-ancestors 'none'; base-uri 'none'"
 }
 
 func (s *MCPServer) oauthAuthorizeHandler() http.HandlerFunc {
+	return s.oauthConsentHandler(func(ctx context.Context, browser string) (*service.JWTClaims, error) {
+		return s.services.Auth.ValidateTokenReadOnly(ctx, browser, s.jwtSecret)
+	})
+}
+func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, string) (*service.JWTClaims, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		w.Header().Set("Cache-Control", "no-store")
+		if !s.allowMCPRate("oauth-consent:"+remoteIP(r), 600) {
+			http.Error(w, "Too many requests", 429)
+			return
+		}
+		w.Header().Set("Referrer-Policy", "strict-origin")
+		w.Header().Set("Content-Security-Policy", mcpConsentCSP(""))
+		if r.Method != "GET" && r.Method != "POST" {
+			w.WriteHeader(405)
 			return
 		}
 		q := r.URL.Query()
-		redirectURI := strings.TrimSpace(q.Get("redirect_uri"))
-		state := q.Get("state")
-
-		client, err := s.validateOAuthAuthorizeRequest(r.Context(), q)
-		if err != nil {
-			if redirectURI != "" && isAllowedChatGPTRedirectURI(redirectURI) {
-				redirectWithOAuthError(w, r, redirectURI, state, "invalid_request", err.Error())
+		for _, v := range q {
+			if len(v) != 1 {
+				http.Error(w, "Solicitud OAuth no válida", 400)
 				return
 			}
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
 		}
-
-		claims, err := s.currentOAuthUser(r)
+		id, err := uuid.Parse(q.Get("client_id"))
 		if err != nil {
-			next := mcpPublicBaseURL + r.URL.RequestURI()
-			http.Redirect(w, r, mcpPublicBaseURL+"/login?next="+url.QueryEscape(next), http.StatusFound)
+			http.Error(w, "Cliente no válido", 400)
 			return
 		}
-		if !claims.IsSuperAdmin {
-			http.Error(w, "solo un super_admin puede autorizar conexiones MCP OAuth", http.StatusForbidden)
+		c, err := s.repos.MCP.ActiveMessagingClient(r.Context(), id)
+		if err != nil || !domain.ValidMCPChatGPTRedirect(q.Get("redirect_uri")) || c.OAuthRedirectURI != q.Get("redirect_uri") {
+			http.Error(w, "Cliente o retorno no válido", 400)
 			return
 		}
-
-		rawCode, err := randomOAuthSecret("clarin_mcp_code_")
+		// Some browsers apply form-action to the final 303 redirect. Allow the
+		// exact registered callback as well as the same-origin consent submission.
+		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
+		scope, ok := normalizedMessagingScope(q.Get("scope"), c.AllowSend)
+		if !ok || q.Get("response_type") != "code" || q.Get("resource") != mcpResourceURI || q.Get("code_challenge_method") != "S256" || !validPKCEChallenge(q.Get("code_challenge")) {
+			http.Error(w, "Solicitud OAuth, permisos o PKCE no válidos", 400)
+			return
+		}
+		cookie, err := r.Cookie("auth-token")
+		if err != nil || cookie.Value == "" {
+			if r.Method == "GET" {
+				redirectOAuthLogin(w, r)
+			} else {
+				http.Error(w, "Inicia sesión de nuevo", 401)
+			}
+			return
+		}
+		claims, err := validateBrowser(r.Context(), cookie.Value)
 		if err != nil {
-			http.Error(w, "could not create authorization code", http.StatusInternalServerError)
+			if r.Method == "GET" {
+				redirectOAuthLogin(w, r)
+			} else {
+				http.Error(w, "Sesión no válida", 401)
+			}
 			return
 		}
-		code := &domain.MCPOAuthCode{
-			ID:                  uuid.New(),
-			CodeHash:            hashKey(rawCode),
-			ClientID:            client.ID,
-			RedirectURI:         redirectURI,
-			CodeChallenge:       q.Get("code_challenge"),
-			CodeChallengeMethod: q.Get("code_challenge_method"),
-			Resource:            q.Get("resource"),
-			Scope:               normalizeOAuthScope(q.Get("scope")),
-			UserID:              claims.UserID,
-			ExpiresAt:           time.Now().Add(mcpOAuthCodeTTL),
-			IPHash:              hashKey(remoteIP(r)),
-			UserAgentHash:       hashKey(r.UserAgent()),
-			CreatedAt:           time.Now(),
-		}
-		if err := s.repos.MCP.CreateOAuthCode(r.Context(), code); err != nil {
-			http.Error(w, "could not store authorization code", http.StatusInternalServerError)
+		if claims.AccountID != c.AccountID {
+			http.Error(w, "Selecciona la cuenta de esta conexión en Clarín.", 403)
 			return
 		}
-		_ = s.repos.MCP.RecordAuditEvent(context.Background(), &domain.MCPAuditEvent{
-			ClientID:      &client.ID,
-			EventType:     "oauth_authorized",
-			IPHash:        code.IPHash,
-			UserAgentHash: code.UserAgentHash,
-			Metadata:      map[string]any{"user_id": claims.UserID.String(), "scope": code.Scope, "resource": code.Resource},
-		})
-
-		out := redirectAppend(redirectURI, "code", rawCode)
-		if state != "" {
-			out = redirectAppend(out, "state", state)
+		var name string
+		if err = s.repos.DB().QueryRow(r.Context(), `SELECT a.name FROM accounts a JOIN mcp_chat_account_admins u ON u.account_id=a.id WHERE a.id=$1 AND u.user_id=$2`, c.AccountID, claims.UserID).Scan(&name); err != nil {
+			http.Error(w, "Se requiere un administrador activo de esta cuenta.", 403)
+			return
 		}
-		http.Redirect(w, r, out, http.StatusFound)
+		browserProof := cookie.Value
+		if strings.Contains(scope, mcpOAuthSendScope) {
+			browserProof += fmt.Sprintf("/sender/%d", c.SenderRevision)
+		}
+		if r.Method == "GET" {
+			proof, err := issueConsent(s.jwtSecret, browserProof, q, time.Now())
+			if err != nil {
+				http.Error(w, "No se pudo preparar el consentimiento", 500)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Send": strings.Contains(scope, mcpOAuthSendScope), "Sender": c.SenderPhone})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if r.Header.Get("Origin") != mcpPublicBaseURL || r.ParseForm() != nil || !validConsent(s.jwtSecret, browserProof, q, r.PostForm.Get("consent"), time.Now()) {
+			http.Error(w, "Confirmación de autorización no válida o vencida.", 403)
+			return
+		}
+		out, _ := url.Parse(c.OAuthRedirectURI)
+		params := url.Values{}
+		if state := q.Get("state"); state != "" {
+			params.Set("state", state)
+		}
+		switch r.PostForm.Get("decision") {
+		case "deny":
+			params.Set("error", "access_denied")
+		case "allow":
+			code, err := randomOAuthSecret("clarin_mcp_code_")
+			if err != nil {
+				http.Error(w, "No se pudo autorizar", 500)
+				return
+			}
+			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")), c.SenderRevision)
+			if err != nil {
+				http.Error(w, "La autorización ya no está disponible.", 409)
+				return
+			}
+			params.Set("code", code)
+		default:
+			http.Error(w, "Decisión no válida", 400)
+			return
+		}
+		out.RawQuery = params.Encode()
+		http.Redirect(w, r, out.String(), http.StatusSeeOther)
 	}
+}
+
+func redirectOAuthLogin(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, mcpPublicBaseURL+"/login?next="+url.QueryEscape(mcpPublicBaseURL+"/oauth/authorize?"+r.URL.RawQuery), 302)
 }
 
 func (s *MCPServer) oauthTokenHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		if !s.allowMCPRate("oauth-token:"+remoteIP(r), 600) {
+			writeOAuthError(w, 429, "temporarily_unavailable", "too many requests")
 			return
 		}
-		if err := r.ParseForm(); err != nil {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form")
+		if r.Method != "POST" {
+			w.WriteHeader(405)
 			return
 		}
-		if strings.TrimSpace(r.Form.Get("client_secret")) != "" || r.Header.Get("Authorization") != "" {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client authentication is not supported for this public MCP client")
+		r.Body = http.MaxBytesReader(w, r.Body, 16384)
+		if r.ParseForm() != nil {
+			writeOAuthError(w, 400, "invalid_request", "invalid form")
 			return
 		}
-		switch r.Form.Get("grant_type") {
+		f := r.PostForm
+		for _, vs := range f {
+			if len(vs) != 1 {
+				writeOAuthError(w, 400, "invalid_request", "duplicate field")
+				return
+			}
+		}
+		if r.Header.Get("Authorization") != "" || f.Get("client_secret") != "" {
+			writeOAuthError(w, 400, "invalid_client", "public client required")
+			return
+		}
+		id, err := uuid.Parse(f.Get("client_id"))
+		resource := f.Get("resource")
+		if resource == "" {
+			resource = mcpResourceURI
+		}
+		if err != nil || resource != mcpResourceURI {
+			writeOAuthError(w, 400, "invalid_target", "invalid client or resource")
+			return
+		}
+		now := time.Now()
+		p := repository.MCPTokenExchange{ClientID: id, Resource: resource, AccessUntil: now.Add(mcpOAuthAccessTokenTTL), RefreshUntil: now.Add(mcpOAuthRefreshTTL), IPHash: hashKey(remoteIP(r)), AgentHash: hashKey(r.UserAgent())}
+		switch f.Get("grant_type") {
 		case "authorization_code":
-			s.handleOAuthAuthorizationCodeGrant(w, r)
+			if f.Get("code") == "" || !domain.ValidMCPChatGPTRedirect(f.Get("redirect_uri")) || !pkceVerifier.MatchString(f.Get("code_verifier")) {
+				writeOAuthError(w, 400, "invalid_grant", "invalid authorization code parameters")
+				return
+			}
+			p.CodeHash = hashKey(f.Get("code"))
+			p.RedirectURI = f.Get("redirect_uri")
+			p.Challenge = pkceChallenge(f.Get("code_verifier"))
 		case "refresh_token":
-			s.handleOAuthRefreshTokenGrant(w, r)
+			if f.Get("refresh_token") == "" {
+				writeOAuthError(w, 400, "invalid_grant", "missing refresh token")
+				return
+			}
+			if f.Get("scope") != "" {
+				writeOAuthError(w, 400, "invalid_scope", "omit scope to retain the original grant")
+				return
+			}
+			p.RefreshHash = hashKey(f.Get("refresh_token"))
 		default:
-			writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "only authorization_code and refresh_token are supported")
-		}
-	}
-}
-
-func (s *MCPServer) handleOAuthAuthorizationCodeGrant(w http.ResponseWriter, r *http.Request) {
-	clientID, err := uuid.Parse(strings.TrimSpace(r.Form.Get("client_id")))
-	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "invalid client_id")
-		return
-	}
-	redirectURI := strings.TrimSpace(r.Form.Get("redirect_uri"))
-	resource := strings.TrimSpace(r.Form.Get("resource"))
-	if resource == "" {
-		resource = mcpResourceURI
-	}
-	if resource != mcpResourceURI {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource")
-		return
-	}
-
-	code, err := s.repos.MCP.ConsumeOAuthCode(r.Context(), hashKey(r.Form.Get("code")))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid, expired, or already used")
+			writeOAuthError(w, 400, "unsupported_grant_type", "unsupported grant type")
 			return
 		}
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not consume authorization code")
-		return
-	}
-	if code.ClientID != clientID || code.RedirectURI != redirectURI || code.Resource != mcpResourceURI {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code does not match this request")
-		return
-	}
-	if !verifyPKCE(r.Form.Get("code_verifier"), code.CodeChallenge) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
-		return
-	}
-	client, err := s.repos.MCP.GetClientByID(r.Context(), clientID)
-	if err != nil || client == nil || client.Status != domain.MCPStatusActive || client.OAuthRedirectURI != redirectURI {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "MCP OAuth client is not active")
-		return
-	}
-
-	accessToken, err := randomOAuthSecret("clarin_mcp_at_")
-	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not create access token")
-		return
-	}
-	refreshToken, err := randomOAuthSecret("clarin_mcp_rt_")
-	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not create refresh token")
-		return
-	}
-	now := time.Now()
-	expiresAt := now.Add(mcpOAuthAccessTokenTTL)
-	refreshExpiresAt := now.Add(mcpOAuthRefreshTTL)
-	if err := s.repos.MCP.CreateOAuthTokenPair(r.Context(), hashKey(accessToken), hashKey(refreshToken), clientID, resource, code.Scope, expiresAt, refreshExpiresAt); err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not store access token")
-		return
-	}
-	_ = s.repos.MCP.RecordAuditEvent(context.Background(), &domain.MCPAuditEvent{
-		ClientID:      &clientID,
-		EventType:     "oauth_token_issued",
-		IPHash:        hashKey(remoteIP(r)),
-		UserAgentHash: hashKey(r.UserAgent()),
-		Metadata:      map[string]any{"scope": code.Scope, "resource": resource, "expires_in": int(mcpOAuthAccessTokenTTL.Seconds())},
-	})
-	writeOAuthJSON(w, map[string]any{
-		"access_token":  accessToken,
-		"token_type":    "Bearer",
-		"expires_in":    int(mcpOAuthAccessTokenTTL.Seconds()),
-		"refresh_token": refreshToken,
-		"resource":      mcpResourceURI,
-		"scope":         code.Scope,
-	})
-}
-
-func (s *MCPServer) handleOAuthRefreshTokenGrant(w http.ResponseWriter, r *http.Request) {
-	clientID, err := uuid.Parse(strings.TrimSpace(r.Form.Get("client_id")))
-	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "invalid client_id")
-		return
-	}
-	resource := strings.TrimSpace(r.Form.Get("resource"))
-	if resource == "" {
-		resource = mcpResourceURI
-	}
-	if resource != mcpResourceURI {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_target", "invalid resource")
-		return
-	}
-	refreshToken := strings.TrimSpace(r.Form.Get("refresh_token"))
-	if refreshToken == "" {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "missing refresh_token")
-		return
-	}
-	accessToken, err := randomOAuthSecret("clarin_mcp_at_")
-	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not create access token")
-		return
-	}
-	nextRefreshToken, err := randomOAuthSecret("clarin_mcp_rt_")
-	if err != nil {
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not create refresh token")
-		return
-	}
-	now := time.Now()
-	rotated, err := s.repos.MCP.RotateOAuthRefreshToken(
-		r.Context(),
-		hashKey(refreshToken),
-		hashKey(nextRefreshToken),
-		hashKey(accessToken),
-		clientID,
-		resource,
-		now.Add(mcpOAuthAccessTokenTTL),
-		now.Add(mcpOAuthRefreshTTL),
-	)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "refresh token is invalid, expired, or already used")
+		access, err := randomOAuthSecret("clarin_mcp_at_")
+		if err != nil {
+			writeOAuthError(w, 500, "server_error", "token unavailable")
 			return
 		}
-		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not rotate refresh token")
-		return
+		refresh, err := randomOAuthSecret("clarin_mcp_rt_")
+		if err != nil {
+			writeOAuthError(w, 500, "server_error", "token unavailable")
+			return
+		}
+		p.AccessHash = hashKey(access)
+		p.NextRefreshHash = hashKey(refresh)
+		g, err := s.repos.MCP.ExchangeMessagingTokens(r.Context(), p)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				writeOAuthError(w, 400, "invalid_grant", "authorization unavailable or already consumed")
+			} else {
+				writeOAuthError(w, 500, "server_error", "token unavailable")
+			}
+			return
+		}
+		writeOAuthJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(mcpOAuthAccessTokenTTL.Seconds()), "refresh_token": refresh, "resource": resource, "scope": g.Scope})
 	}
-	client, err := s.repos.MCP.GetClientByID(r.Context(), clientID)
-	if err != nil || client == nil || client.Status != domain.MCPStatusActive {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client", "MCP OAuth client is not active")
-		return
-	}
-	_ = s.repos.MCP.RecordAuditEvent(context.Background(), &domain.MCPAuditEvent{
-		ClientID:      &clientID,
-		EventType:     "oauth_token_refreshed",
-		IPHash:        hashKey(remoteIP(r)),
-		UserAgentHash: hashKey(r.UserAgent()),
-		Metadata:      map[string]any{"scope": rotated.Scope, "resource": resource, "expires_in": int(mcpOAuthAccessTokenTTL.Seconds())},
-	})
-	writeOAuthJSON(w, map[string]any{
-		"access_token":  accessToken,
-		"token_type":    "Bearer",
-		"expires_in":    int(mcpOAuthAccessTokenTTL.Seconds()),
-		"refresh_token": nextRefreshToken,
-		"resource":      mcpResourceURI,
-		"scope":         rotated.Scope,
-	})
 }
-
-func (s *MCPServer) validateOAuthAuthorizeRequest(ctx context.Context, q url.Values) (*domain.MCPClient, error) {
-	if q.Get("response_type") != "code" {
-		return nil, errors.New("response_type debe ser code")
-	}
-	clientID, err := uuid.Parse(strings.TrimSpace(q.Get("client_id")))
-	if err != nil {
-		return nil, errors.New("client_id inválido")
-	}
-	client, err := s.repos.MCP.GetClientByID(ctx, clientID)
-	if err != nil {
-		return nil, err
-	}
-	if client == nil || client.Status != domain.MCPStatusActive {
-		return nil, errors.New("cliente OAuth MCP no activo")
-	}
-	redirectURI := strings.TrimSpace(q.Get("redirect_uri"))
-	if redirectURI == "" || redirectURI != client.OAuthRedirectURI || !isAllowedChatGPTRedirectURI(redirectURI) {
-		return nil, errors.New("redirect_uri no coincide con la conexión MCP")
-	}
-	if strings.TrimSpace(q.Get("resource")) != mcpResourceURI {
-		return nil, errors.New("resource inválido")
-	}
-	if normalizeOAuthScope(q.Get("scope")) != mcpOAuthScope {
-		return nil, errors.New("scope inválido")
-	}
-	if q.Get("code_challenge_method") != "S256" || strings.TrimSpace(q.Get("code_challenge")) == "" {
-		return nil, errors.New("PKCE S256 es obligatorio")
-	}
-	return client, nil
-}
-
-func (s *MCPServer) currentOAuthUser(r *http.Request) (*serviceJWTClaims, error) {
-	cookie, err := r.Cookie("auth-token")
-	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return nil, errors.New("missing auth cookie")
-	}
-	claims, err := s.services.Auth.ValidateToken(cookie.Value, s.jwtSecret)
-	if err != nil {
-		return nil, err
-	}
-	// OAuth authorization is a global MCP administration action. Never trust
-	// the role or super-admin snapshot embedded in a previously issued JWT:
-	// account roles are not global authority, and both activation and the
-	// global super-admin bit can change while the cookie is still valid.
-	var active, globalSuperAdmin bool
-	if err := s.repos.DB().QueryRow(r.Context(), `SELECT is_active,COALESCE(is_super_admin,FALSE)
-		FROM users WHERE id=$1`, claims.UserID).Scan(&active, &globalSuperAdmin); err != nil {
-		return nil, err
-	}
-	if !active {
-		return nil, errors.New("inactive OAuth user")
-	}
-	return &serviceJWTClaims{
-		UserID:       claims.UserID,
-		IsSuperAdmin: globalSuperAdmin,
-	}, nil
-}
-
-type serviceJWTClaims struct {
-	UserID       uuid.UUID
-	IsSuperAdmin bool
-}
-
-func isAllowedChatGPTRedirectURI(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && parsed.Scheme == "https" && parsed.Host == "chatgpt.com" && strings.HasPrefix(parsed.Path, "/connector/oauth/") && parsed.RawQuery == "" && parsed.Fragment == ""
-}
-
-func normalizeOAuthScope(raw string) string {
-	parts := strings.Fields(strings.TrimSpace(raw))
-	if len(parts) == 0 {
-		return mcpOAuthScope
-	}
-	if len(parts) == 1 && parts[0] == mcpOAuthScope {
-		return mcpOAuthScope
-	}
-	return strings.Join(parts, " ")
-}
-
-func verifyPKCE(verifier, challenge string) bool {
-	if verifier == "" || challenge == "" {
-		return false
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:]) == challenge
-}
-
-func randomOAuthSecret(prefix string) (string, error) {
-	b := make([]byte, 40)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return prefix + hex.EncodeToString(b), nil
-}
-
-func redirectAppend(raw, key, value string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	q := parsed.Query()
-	q.Set(key, value)
-	parsed.RawQuery = q.Encode()
-	return parsed.String()
-}
-
-func redirectWithOAuthError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
-	out := redirectAppend(redirectURI, "error", code)
-	if description != "" {
-		out = redirectAppend(out, "error_description", description)
-	}
-	if state != "" {
-		out = redirectAppend(out, "state", state)
-	}
-	http.Redirect(w, r, out, http.StatusFound)
-}
-
 func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
 	writeOAuthJSONStatus(w, status, map[string]any{"error": code, "error_description": description})
 }
-
-func writeOAuthJSON(w http.ResponseWriter, payload map[string]any) {
-	writeOAuthJSONStatus(w, http.StatusOK, payload)
-}
-
-func writeOAuthJSONStatus(w http.ResponseWriter, status int, payload map[string]any) {
+func writeOAuthJSON(w http.ResponseWriter, p map[string]any) { writeOAuthJSONStatus(w, 200, p) }
+func writeOAuthJSONStatus(w http.ResponseWriter, status int, p map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_ = json.NewEncoder(w).Encode(p)
 }

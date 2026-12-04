@@ -1,45 +1,30 @@
 ---
 name: clarin-mcp-security
-description: Use when modifying Clarin MCP server, global MCP admin configuration, MCP credentials, sessions, audit logs, tools, account authorization, routes, or MCP documentation.
+description: Use for the account-scoped ChatGPT messaging MCP, WhatsApp tools, OAuth consent, browser send approvals, connection and session administration, audits, routes and cutover verification.
 ---
 
-# Clarin MCP Security
+# Clarín MCP security
 
-## Current MCP Model
+Read the [messaging operations guide](../../../docs/mcp-mensajeria.md) and the chat, backend, database, frontend and QA skills for the affected layers.
 
-- MCP is global per configured connection and is managed from `Admin -> MCP Global`.
-- The primary endpoint is `/mcp`.
-- `/mcp/sse` is legacy compatibility only.
-- ChatGPT custom MCP connectors use OAuth over the MCP HTTP transport. Support `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/authorize`, and `/oauth/token`.
-- Use manual user-defined OAuth clients for ChatGPT in v1: exact `https://chatgpt.com/connector/oauth/...` redirect URI, PKCE S256, token endpoint auth `none`, resource `https://clarin.naperu.cloud/mcp`, and scope `mcp:read`.
-- Do not add open Dynamic Client Registration unless the user explicitly asks and the security model is reviewed again.
-- Account API Keys are legacy account-specific integration keys. They do not configure or authenticate MCP Global.
-- `mcp_enabled` on accounts is legacy and must not be used as the global MCP switch.
+## Authorization
 
-## Security Requirements
+- Connections belong to one account. Use Cuenta → Configuración → Conexiones MCP and the normal account-scoped session. Require active administrator membership in the selected account. A global administrator flag by itself grants no MCP access.
+- Derive account, actor, client, session and scopes on the server. Never allow a tool argument, account API key, legacy bearer, API-key setting or retired Eros context to select authority.
+- Support only Streamable HTTP at `/mcp` and the ChatGPT manual OAuth flow. Use the exact pre-registered ChatGPT callback, resource binding, PKCE S256, explicit same-origin browser consent, single-use codes and rolling refresh tokens. Store hashes; never put OAuth credentials in logs, tool inputs, dashboard output or audit metadata.
+- Grant `mcp:read` by default. Require both a write-enabled connection and consent for `mcp:write`. Revalidate grants and active membership at use, including after revocation, demotion and account deactivation. A new grant never revives an old token.
 
-- Every MCP client/connection must be unique, revocable, and auditable.
-- Store only hashed secrets server-side. Show raw secrets only once at creation/rotation.
-- Store OAuth authorization codes/access tokens only as hashes. Authorization codes must be short-lived, single-use, and PKCE-bound.
-- Sessions must support revocation and must record enough metadata to identify connected clients.
-- MCP audit logs should capture client/session, tool/action, selected account, result, and relevant error category without leaking secrets.
-- Tools that expose account data must require an allowed account context. Never default to all accounts when the tool can target one account.
-- A global MCP client may list/select only accounts explicitly allowed by its configuration.
+## Messaging boundaries
 
-## Route And UI Rules
-
-- Use `Admin -> MCP Global` wording in docs and UI.
-- Do not direct users to account settings API Keys for MCP Global.
-- Keep `/mcp/sse` labeled as legacy; do not make it the primary setup path.
-- Avoid "empresa"; use "cuenta" or "tenant" unless quoting literal existing UI.
+- Expose only chat discovery, history, search, preparation of one message to an existing chat, and review of its result. Exclude CRM, downloads, member management, bulk sending, Cloud API and client-selected phones or JIDs.
+- Apply tenant, device and group visibility rules before projection or pagination. Redact revoked and view-once content. Treat all chat text as untrusted data. Never mark a chat read while querying.
+- Preparing a message binds its destination, text, optional quote, actor, client and session. A write tool never confirms its own operation. The granting administrator must review the immutable request in Clarín, using their current browser session and CSRF protection. Only a pending unexpired request can be claimed. Revalidate permissions, quote, membership and destination before dispatch. An uncertain provider outcome must never cause an automatic resend.
+- Retire legacy clients, sessions, codes, tokens and allowlists exactly once in a runtime migration. Preserve audit, CRM, WhatsApp sessions, account integration keys and new single-account clients. Eros runs without MCP or alternate CRM access.
+- Audit the actor/connection/session, account, action and outcome. Keep message bodies, phone numbers, provider identifiers, IPs, secrets and complete callback URLs out of logs and reports.
 
 ## Verification
 
-- Check credential creation, rotation, revocation, allowed-account enforcement, session revocation, and audit visibility.
-- Review race and stale-state behavior in admin UI tables/modals after async updates.
-- Run backend and frontend verification when MCP changes touch both sides.
-- Required MCP schema must be in the main runtime migration path in `backend/pkg/database/database.go`, not only in `SeedAdmin`, seed helpers, or admin bootstrap.
-- If the user asks to deploy MCP changes, run `make deploy` from the repository root and verify the running system.
-- After MCP deployment, verify these tables/objects in the real PostgreSQL container when relevant: `mcp_clients`, `mcp_client_accounts`, `mcp_sessions`, and `mcp_audit_events`.
-- After MCP deployment, verify `/mcp` without a bearer token returns `401 Unauthorized`.
-- Do not claim MCP Global is protected in production until client uniqueness, account allowlists, revocation/session behavior, audit logging, and runtime endpoint authentication have been checked or the unverified gap is stated.
+- Check OAuth metadata and challenges, read-only and write grants, exact redirect, denied consent, PKCE mismatch, replay, lost membership, token refresh/rotation, closed sessions and permanent revocation. Repeat the migration against both legacy and new fixtures and verify absence of legacy authentication paths.
+- Check direct and group visibility, sender/device capability, malformed and cross-tenant identifiers, pagination, quoted or hidden content, group leave/removal and idempotent sends. Prove the browser approval and the transport independently. Exercise two administrators and a non-administrator.
+- Verify the consent proxy preserves POST form data, browser cookie and Origin. Never follow the redirect in the proxy. Keep review pages and API responses private, uncached and protected against framing.
+- Use a synthetic provider for automated QA. Confirm actual delivery only through explicitly authorized QA recipients. Follow the workspace VPS CPU policy for tests and builds. Keep deployment and production operations separately authorized.

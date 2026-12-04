@@ -66,9 +66,7 @@ async function mockAdmin(page: Page) {
         active_eligible_orphans: { objects: 0, bytes: 0 },
       },
     })
-    if (path === '/api/admin/mcp/clients') return json(route, { success: true, clients: [] })
-    if (path === '/api/admin/mcp/sessions') return json(route, { success: true, sessions: [] })
-    if (path === '/api/admin/mcp/audit') return json(route, { success: true, events: [] })
+    expect(path, 'global administration must not request retired MCP routes').not.toMatch(/^\/api\/admin\/mcp(?:\/|$)/)
     if (path === '/api/admin/eros/settings') return json(route, { success: true, settings: {} })
     if (path === '/api/admin/eros/openai/status') return json(route, { success: true, connection: { connected: false, login: { status: 'idle' } } })
     if (path === '/api/eros/status') return json(route, { success: true })

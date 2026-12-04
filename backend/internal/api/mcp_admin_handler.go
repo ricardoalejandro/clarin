@@ -1,293 +1,223 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
+	"bytes"
+	"encoding/json"
 	"errors"
-	"log"
-	"net/url"
+	"io"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
 )
 
-func generateMCPToken() (string, error) {
-	b := make([]byte, 40)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return "clarin_mcp_" + hex.EncodeToString(b), nil
+func messagingAccount(c *fiber.Ctx) uuid.UUID { v, _ := c.Locals("account_id").(uuid.UUID); return v }
+func messagingUser(c *fiber.Ctx) uuid.UUID    { v, _ := c.Locals("user_id").(uuid.UUID); return v }
+func mcpFail(c *fiber.Ctx, status int, msg string) error {
+	return c.Status(status).JSON(fiber.Map{"success": false, "error": msg})
 }
-
-func hashMCPToken(token string) string {
-	h := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(h[:])
+func mcpDBFailure(c *fiber.Ctx, err error) error {
+	if errors.Is(err, repository.ErrMCPSenderUnavailable) {
+		return mcpFail(c, 409, "La línea seleccionada ya no está disponible. Actualiza las líneas de WhatsApp.")
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mcpFail(c, 404, "No se encontró la conexión o sesión en esta cuenta.")
+	}
+	return mcpFail(c, 500, "No se pudo completar la operación MCP.")
 }
-
-func mcpTokenPrefix(token string) string {
-	if len(token) <= 22 {
-		return token + "..."
+func (s *Server) messagingAdminMiddleware(c *fiber.Ctx) error {
+	if messagingAccount(c) == uuid.Nil || messagingUser(c) == uuid.Nil {
+		return mcpFail(c, 401, "Se requiere iniciar sesión.")
 	}
-	return token[:22] + "..."
-}
-
-func validateChatGPTRedirectURI(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", errors.New("configura la URL de retorno OAuth de ChatGPT para esta conexión")
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host != "chatgpt.com" || !strings.HasPrefix(parsed.Path, "/connector/oauth/") {
-		return "", errors.New("la URL de retorno OAuth debe ser exactamente la URL https://chatgpt.com/connector/oauth/... que muestra ChatGPT")
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", errors.New("la URL de retorno OAuth no debe incluir query ni fragment")
-	}
-	return parsed.String(), nil
-}
-
-func (s *Server) handleAdminListMCPClients(c *fiber.Ctx) error {
-	clients, err := s.repos.MCP.ListClients(c.Context(), c.QueryBool("include_revoked", false))
+	ok, err := s.repos.MCP.IsMessagingAdmin(c.Context(), messagingAccount(c), messagingUser(c))
 	if err != nil {
-		log.Printf("[MCP-ADMIN] list clients: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to list MCP clients"})
+		return mcpDBFailure(c, err)
 	}
-	if clients == nil {
-		clients = []*domain.MCPClient{}
+	if !ok {
+		return mcpFail(c, 403, "Solo un administrador de esta cuenta puede gestionar conexiones MCP.")
 	}
-	return c.JSON(fiber.Map{"success": true, "clients": clients})
+	switch c.Method() {
+	case "POST", "PATCH", "DELETE":
+		if c.Get("X-Requested-With") != "Clarin-MCP" || (c.Get("Origin") != "" && !s.isAllowedRequestOriginForRequest(c, c.Get("Origin"))) {
+			return mcpFail(c, 403, "Origen de la solicitud no válido.")
+		}
+	}
+	c.Set("Cache-Control", "no-store")
+	return c.Next()
 }
 
-func (s *Server) handleAdminCreateMCPClient(c *fiber.Ctx) error {
+func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
+	if len(c.Body()) > 4096 {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(c.Body()))
+	d.DisallowUnknownFields()
+	return d.Decode(v) == nil && d.Decode(&struct{}{}) == io.EOF
+}
+func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
+
+type messagingSenderConfig struct {
+	AllowSend      *bool      `json:"allow_send"`
+	SenderDeviceID *uuid.UUID `json:"sender_device_id"`
+	SenderEpochID  *uuid.UUID `json:"sender_epoch_id"`
+	LineDeviceID   *uuid.UUID `json:"line_device_id"`
+	LineEpochID    *uuid.UUID `json:"line_epoch_id"`
+}
+
+// A nil selection preserves the binding. An empty selection clears the line and direct sends.
+func (cfg messagingSenderConfig) selection() (*repository.MCPSenderSelection, bool) {
+	device, epoch := cfg.LineDeviceID, cfg.LineEpochID
+	if cfg.SenderDeviceID != nil || cfg.SenderEpochID != nil {
+		if cfg.AllowSend == nil || !*cfg.AllowSend || device != nil || epoch != nil {
+			return nil, false
+		}
+		device, epoch = cfg.SenderDeviceID, cfg.SenderEpochID
+	}
+	if cfg.AllowSend == nil {
+		return nil, device == nil && epoch == nil
+	}
+	if !*cfg.AllowSend && device == nil && epoch == nil {
+		return &repository.MCPSenderSelection{}, true
+	}
+	if device == nil || epoch == nil || *device == uuid.Nil || *epoch == uuid.Nil {
+		return nil, false
+	}
+	return &repository.MCPSenderSelection{DeviceID: *device, EpochID: *epoch, ReadOnly: !*cfg.AllowSend}, true
+}
+func (s *Server) liveMessagingSender(id uuid.UUID) bool {
+	return s.pool != nil && s.pool.IsDeviceConnected(id)
+}
+func (s *Server) handleMessagingSenders(c *fiber.Ctx) error {
+	senders, err := s.repos.MCP.ListMessagingSenders(c.Context(), messagingAccount(c))
+	if err != nil {
+		return mcpDBFailure(c, err)
+	}
+	available := senders[:0]
+	for _, sender := range senders {
+		if s.liveMessagingSender(sender.ID) {
+			available = append(available, sender)
+		}
+	}
+	return c.JSON(fiber.Map{"success": true, "senders": available})
+}
+func (s *Server) handleMessagingClients(c *fiber.Ctx) error {
+	x, err := s.repos.MCP.ListMessagingClients(c.Context(), messagingAccount(c))
+	if err != nil {
+		return mcpDBFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "clients": x})
+}
+func (s *Server) handleMessagingClient(c *fiber.Ctx) error {
+	id, err := messagingID(c)
+	if err != nil {
+		return mcpFail(c, 404, "Conexión no encontrada.")
+	}
+	x, err := s.repos.MCP.GetMessagingClient(c.Context(), messagingAccount(c), id)
+	if err != nil {
+		return mcpDBFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "client": x})
+}
+func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	var req struct {
-		Name             string   `json:"name"`
-		ClientKind       string   `json:"client_kind"`
-		AccountIDs       []string `json:"account_ids"`
-		OAuthRedirectURI string   `json:"oauth_redirect_uri"`
+		Name     string `json:"name"`
+		Redirect string `json:"oauth_redirect_uri"`
+		messagingSenderConfig
 	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid request"})
-	}
-	accountIDs, err := s.parseMCPAccountIDs(c, req.AccountIDs)
-	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": err.Error()})
+	if !decodeMessagingJSON(c, &req) {
+		return mcpFail(c, 400, "Configuración de conexión no válida.")
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		req.Name = "Cliente MCP Global"
+	req.Redirect = strings.TrimSpace(req.Redirect)
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > 100 || !domain.ValidMCPChatGPTRedirect(req.Redirect) {
+		return mcpFail(c, 400, "Indica un nombre y la URL de retorno OAuth exacta que muestra ChatGPT.")
 	}
-	if req.ClientKind == "" {
-		req.ClientKind = domain.MCPClientKindChatGPT
+	sender, valid := req.selection()
+	if !valid {
+		return mcpFail(c, 400, "Revisa los permisos y la línea de WhatsApp seleccionada.")
 	}
-	if req.ClientKind != domain.MCPClientKindChatGPT {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "client_kind must be chatgpt"})
+	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
+		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
 	}
-	oauthRedirectURI, err := validateChatGPTRedirectURI(req.OAuthRedirectURI)
+	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, sender)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpDBFailure(c, err)
 	}
-
-	rawToken, err := generateMCPToken()
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to generate token"})
-	}
-	now := time.Now()
-	userID, _ := c.Locals("user_id").(uuid.UUID)
-	client := &domain.MCPClient{
-		ID:               uuid.New(),
-		Name:             req.Name,
-		ClientKind:       req.ClientKind,
-		ScopeType:        domain.MCPScopeSelectedAccounts,
-		Status:           domain.MCPStatusActive,
-		TokenHash:        hashMCPToken(rawToken),
-		TokenPrefix:      mcpTokenPrefix(rawToken),
-		OAuthRedirectURI: oauthRedirectURI,
-		CreatedByUserID:  &userID,
-		CreatedAt:        now,
-		ActivatedAt:      &now,
-	}
-	if err := s.repos.MCP.CreateClientWithAccounts(c.Context(), client, accountIDs); err != nil {
-		log.Printf("[MCP-ADMIN] create client: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to create MCP client"})
-	}
-	client.OAuthClientID = client.ID.String()
-	client.AllowedAccounts, _ = s.repos.MCP.ListClientAccounts(c.Context(), client.ID)
-	_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-		ClientID:  &client.ID,
-		EventType: "client_created",
-		Metadata:  map[string]any{"created_by": userID.String(), "client_kind": client.ClientKind, "allowed_account_count": len(accountIDs), "oauth_redirect_host": "chatgpt.com"},
-	})
-	return c.Status(201).JSON(fiber.Map{"success": true, "client": client, "token": rawToken})
+	return c.Status(201).JSON(fiber.Map{"success": true, "client": x})
 }
-
-func (s *Server) handleAdminRotateMCPClient(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
+func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
+	id, err := messagingID(c)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid id"})
-	}
-	rawToken, err := generateMCPToken()
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to generate token"})
-	}
-	if err := s.repos.MCP.RotateClientToken(c.Context(), id, hashMCPToken(rawToken), mcpTokenPrefix(rawToken)); err != nil {
-		log.Printf("[MCP-ADMIN] rotate client: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to rotate MCP token"})
-	}
-	_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-		ClientID:  &id,
-		EventType: "client_token_rotated",
-	})
-	return c.JSON(fiber.Map{"success": true, "token": rawToken})
-}
-
-func (s *Server) handleAdminUpdateMCPClient(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
-	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid id"})
+		return mcpFail(c, 404, "Conexión no encontrada.")
 	}
 	var req struct {
-		Name             *string   `json:"name"`
-		Status           string    `json:"status"`
-		Reason           string    `json:"reason"`
-		AccountIDs       *[]string `json:"account_ids"`
-		OAuthRedirectURI *string   `json:"oauth_redirect_uri"`
+		Status string  `json:"status"`
+		Name   *string `json:"name"`
+		messagingSenderConfig
 	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid request"})
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil) {
+		return mcpFail(c, 400, "Cambio de conexión no válido.")
 	}
+	name := ""
 	if req.Name != nil {
-		name := strings.TrimSpace(*req.Name)
-		if name == "" {
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": "name cannot be empty"})
-		}
-		if err := s.repos.MCP.RenameClient(c.Context(), id, name); err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to rename MCP client"})
+		name = strings.TrimSpace(*req.Name)
+		if name == "" || utf8.RuneCountInString(name) > 100 {
+			return mcpFail(c, 400, "Nombre no válido.")
 		}
 	}
-	if req.OAuthRedirectURI != nil {
-		redirectURI, err := validateChatGPTRedirectURI(*req.OAuthRedirectURI)
-		if err != nil {
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": err.Error()})
-		}
-		if err := s.repos.MCP.UpdateClientOAuthRedirectURI(c.Context(), id, redirectURI); err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to update OAuth redirect URI"})
-		}
-		_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-			ClientID:  &id,
-			EventType: "client_oauth_redirect_updated",
-			Metadata:  map[string]any{"redirect_host": "chatgpt.com"},
-		})
+	sender, valid := req.selection()
+	if !valid {
+		return mcpFail(c, 400, "Revisa los permisos y la línea de WhatsApp seleccionada.")
 	}
-	if req.Status != "" {
-		switch req.Status {
-		case domain.MCPStatusActive, domain.MCPStatusBlocked, domain.MCPStatusRevoked:
-		default:
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid status"})
-		}
-		if err := s.repos.MCP.UpdateClientStatus(c.Context(), id, req.Status, strings.TrimSpace(req.Reason)); err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to update MCP client"})
-		}
-		_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-			ClientID:  &id,
-			EventType: "client_" + req.Status,
-			Metadata:  map[string]any{"reason": req.Reason},
-		})
+	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
+		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
 	}
-	if req.AccountIDs != nil {
-		accountIDs, err := s.parseMCPAccountIDs(c, *req.AccountIDs)
-		if err != nil {
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": err.Error()})
-		}
-		if err := s.repos.MCP.SetClientAccounts(c.Context(), id, accountIDs); err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to update allowed accounts"})
-		}
-		_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-			ClientID:  &id,
-			EventType: "client_accounts_updated",
-			Metadata:  map[string]any{"allowed_account_count": len(accountIDs)},
-		})
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, req.Status, name, sender); err != nil {
+		return mcpDBFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true})
 }
-
-func (s *Server) parseMCPAccountIDs(c *fiber.Ctx, rawIDs []string) ([]uuid.UUID, error) {
-	if len(rawIDs) == 0 {
-		return nil, errors.New("selecciona al menos una cuenta permitida para esta conexión MCP")
-	}
-	seen := make(map[uuid.UUID]struct{}, len(rawIDs))
-	accountIDs := make([]uuid.UUID, 0, len(rawIDs))
-	for _, raw := range rawIDs {
-		id, err := uuid.Parse(strings.TrimSpace(raw))
-		if err != nil {
-			return nil, errors.New("account_id inválido")
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		var active bool
-		err = s.repos.DB().QueryRow(c.Context(), `SELECT COALESCE(is_active, true) FROM accounts WHERE id = $1`, id).Scan(&active)
-		if err != nil || !active {
-			return nil, errors.New("una de las cuentas permitidas no existe o no está activa")
-		}
-		seen[id] = struct{}{}
-		accountIDs = append(accountIDs, id)
-	}
-	if len(accountIDs) == 0 {
-		return nil, errors.New("selecciona al menos una cuenta permitida para esta conexión MCP")
-	}
-	return accountIDs, nil
-}
-
-func (s *Server) handleAdminListMCPSessions(c *fiber.Ctx) error {
-	sessions, err := s.repos.MCP.ListSessions(c.Context(), c.QueryInt("limit", 200))
+func (s *Server) handleMessagingClientRevoke(c *fiber.Ctx) error {
+	id, err := messagingID(c)
 	if err != nil {
-		log.Printf("[MCP-ADMIN] list sessions: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to list MCP sessions"})
+		return mcpFail(c, 404, "Conexión no encontrada.")
 	}
-	if sessions == nil {
-		sessions = []*domain.MCPSession{}
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, "revoked", "", nil); err != nil {
+		return mcpDBFailure(c, err)
 	}
-	return c.JSON(fiber.Map{"success": true, "sessions": sessions})
+	return c.JSON(fiber.Map{"success": true})
 }
-
-func (s *Server) handleAdminUpdateMCPSession(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
+func (s *Server) handleMessagingSessions(c *fiber.Ctx) error {
+	x, err := s.repos.MCP.ListMessagingSessions(c.Context(), messagingAccount(c))
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid id"})
+		return mcpDBFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "sessions": x})
+}
+func (s *Server) handleMessagingSessionClose(c *fiber.Ctx) error {
+	id, err := messagingID(c)
+	if err != nil {
+		return mcpFail(c, 404, "Sesión no encontrada.")
 	}
 	var req struct {
 		Status string `json:"status"`
-		Reason string `json:"reason"`
 	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid request"})
+	if !decodeMessagingJSON(c, &req) || (req.Status != "closed" && req.Status != "blocked") {
+		return mcpFail(c, 400, "Estado de sesión no válido.")
 	}
-	if req.Status != domain.MCPStatusActive && req.Status != domain.MCPStatusBlocked && req.Status != "closed" {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid status"})
+	if err = s.repos.MCP.CloseMessagingSession(c.Context(), messagingAccount(c), messagingUser(c), id); err != nil {
+		return mcpDBFailure(c, err)
 	}
-	if err := s.repos.MCP.UpdateSessionStatus(c.Context(), id, req.Status, strings.TrimSpace(req.Reason)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to update MCP session"})
-	}
-	_ = s.repos.MCP.RecordAuditEvent(c.Context(), &domain.MCPAuditEvent{
-		SessionID: &id,
-		EventType: "session_" + req.Status,
-		Metadata:  map[string]any{"reason": req.Reason},
-	})
 	return c.JSON(fiber.Map{"success": true})
 }
-
-func (s *Server) handleAdminListMCPAudit(c *fiber.Ctx) error {
-	events, err := s.repos.MCP.ListAuditEvents(c.Context(), c.QueryInt("limit", 200))
+func (s *Server) handleMessagingAudit(c *fiber.Ctx) error {
+	x, err := s.repos.MCP.ListMessagingAudit(c.Context(), messagingAccount(c))
 	if err != nil {
-		log.Printf("[MCP-ADMIN] list audit: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "failed to list MCP audit"})
+		return mcpDBFailure(c, err)
 	}
-	if events == nil {
-		events = []*domain.MCPAuditEvent{}
-	}
-	return c.JSON(fiber.Map{"success": true, "events": events})
+	return c.JSON(fiber.Map{"success": true, "events": x})
 }

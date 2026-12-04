@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
-	"github.com/naperu/clarin/internal/eroscontext"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
 )
@@ -529,16 +528,7 @@ func (s *Server) processErosChatRun(ctx context.Context, run *domain.ErosRun) er
 	if max := settings.MaxHistoryMessages; max > 0 && len(history) > max {
 		history = history[len(history)-max:]
 	}
-	contextToken, err := eroscontext.Sign(s.cfg.JWTSecret, run.ID, run.AccountID, run.UserID, run.Permissions, false, 10*time.Minute)
-	if err != nil {
-		return err
-	}
-	resultMemory, _ := s.repos.ErosResultSet.ListRecent(ctx, run.AccountID, run.UserID, run.ConversationID, 5)
-	resultMemory = visibleErosResultMemory(resultMemory, leadPolicy.LeadsEnabled)
 	inputRequiresLeads := leadPolicy.LeadsEnabled && s.erosHistoryRequiresLeads(ctx, run.AccountID, run.UserID, historyMessages)
-	for _, set := range resultMemory {
-		inputRequiresLeads = inputRequiresLeads || leadResultSet(set)
-	}
 	snapshot, err := s.erosRunPolicySnapshot(ctx, run, *leadPolicy, inputRequiresLeads)
 	if err != nil {
 		return err
@@ -559,10 +549,8 @@ func (s *Server) processErosChatRun(ctx context.Context, run *domain.ErosRun) er
 		History:            history,
 		CurrentPage:        params.CurrentPage,
 		GlobalInstructions: settings.GlobalInstructions,
-		MCPBaseURL:         settings.MCPBaseURL,
 		AuthMode:           settings.AuthMode,
-		ErosContext:        contextToken,
-		ResultMemory:       resultMemory,
+		DisableTools:       true,
 	}
 	started := time.Now()
 	turnCtx, cancelTurn := context.WithTimeout(ctx, 180*time.Second)
@@ -632,7 +620,6 @@ func (s *Server) processErosChatRun(ctx context.Context, run *domain.ErosRun) er
 	if !bridgeResp.Success || strings.TrimSpace(bridgeResp.Response) == "" {
 		return fmt.Errorf("bridge failed: %s", strings.TrimSpace(bridgeResp.Error))
 	}
-	bridgeResp.Response = strings.ReplaceAll(bridgeResp.Response, contextToken, "[contexto protegido]")
 	run.CodexThreadID = bridgeResp.CodexThreadID
 	run.CodexTurnID = bridgeResp.CodexTurnID
 	response := displayErosFileExportResponse(strings.TrimSpace(bridgeResp.Response), bridgeResp.FileExports)

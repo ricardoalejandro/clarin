@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process'
 import test from 'node:test'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
+const testWaitMs = Math.min(120_000, Math.max(5_000, Number(process.env.CLARIN_BRIDGE_TEST_WAIT_MS) || 5_000))
 const fakeCodex = path.join(root, 'test', 'fake-codex.mjs')
 const bridgeToken = 'integration-test-token'
 
@@ -29,7 +30,7 @@ async function requestJSON(baseURL, pathname, options = {}) {
   return { response, body }
 }
 
-async function waitForBridge(baseURL, timeoutMs = 5000) {
+async function waitForBridge(baseURL, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
@@ -45,7 +46,7 @@ async function waitForBridge(baseURL, timeoutMs = 5000) {
   throw new Error('bridge did not start in time')
 }
 
-async function waitForConnected(baseURL, timeoutMs = 4000) {
+async function waitForConnected(baseURL, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const { body } = await requestJSON(baseURL, '/auth/status', {
@@ -57,7 +58,7 @@ async function waitForConnected(baseURL, timeoutMs = 4000) {
   throw new Error('device login did not complete in time')
 }
 
-async function waitForTurn(baseURL, headers, locator, timeoutMs = 4000) {
+async function waitForTurn(baseURL, headers, locator, timeoutMs = testWaitMs) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const result = await requestJSON(baseURL, '/turn/read', {
@@ -74,7 +75,6 @@ async function waitForTurn(baseURL, headers, locator, timeoutMs = 4000) {
 test('managed OpenAI device connection lifecycle', async t => {
   const port = await freePort()
   const codexHome = await mkdtemp(path.join(tmpdir(), 'clarin-codex-bridge-test-'))
-  await chmod(fakeCodex, 0o755)
   let output = ''
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
@@ -82,6 +82,7 @@ test('managed OpenAI device connection lifecycle', async t => {
       ...process.env,
       PORT: String(port),
       CODEX_HOME: codexHome,
+      EROS_CODEX_WORKDIR: path.join(codexHome, 'workdir'),
       CODEX_BIN: fakeCodex,
       EROS_CODEX_BRIDGE_TOKEN: bridgeToken,
       EROS_MCP_BASE_URL: 'http://clarin.test/mcp',
@@ -91,9 +92,11 @@ test('managed OpenAI device connection lifecycle', async t => {
   })
   child.stdout.on('data', chunk => { output += chunk.toString('utf8') })
   child.stderr.on('data', chunk => { output += chunk.toString('utf8') })
+  const closed = new Promise(resolve => child.once('close', resolve))
   t.after(async () => {
     if (child.exitCode === null) child.kill('SIGTERM')
-    await rm(codexHome, { recursive: true, force: true })
+    await closed
+    await rm(codexHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
   })
 
   const baseURL = `http://127.0.0.1:${port}`
@@ -145,7 +148,8 @@ test('managed OpenAI device connection lifecycle', async t => {
   assert.equal(health.response.status, 200, output)
   assert.equal(health.body.codex_authenticated, true)
   assert.equal(health.body.codex_requires_openai_auth, false)
-  assert.equal(health.body.mcp_tools_count, 1)
+  assert.equal(health.body.mcp_tools_count, 0)
+  assert.equal(health.body.mcp_disabled, true)
 
   const turnPayload = {
     account_id: '11111111-1111-1111-1111-111111111111',
@@ -161,7 +165,6 @@ test('managed OpenAI device connection lifecycle', async t => {
   })
   assert.equal(unauthorizedTurn.response.status, 401)
 
-  const startedAt = Date.now()
   const startedTurn = await requestJSON(baseURL, '/turn/start', {
     method: 'POST',
     headers,
@@ -171,7 +174,6 @@ test('managed OpenAI device connection lifecycle', async t => {
   assert.equal(startedTurn.body.success, true)
   assert.match(startedTurn.body.codex_thread_id, /^thread-/)
   assert.match(startedTurn.body.codex_turn_id, /^turn-/)
-  assert.ok(Date.now() - startedAt < 1000, 'turn/start should not wait for model completion')
 
   const completedTurn = await waitForTurn(baseURL, headers, {
     codex_thread_id: startedTurn.body.codex_thread_id,
@@ -183,16 +185,14 @@ test('managed OpenAI device connection lifecycle', async t => {
 
   const clarificationTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'CLARIFICATION' }) })
   const clarification = await waitForTurn(baseURL, headers, { codex_thread_id:clarificationTurn.body.codex_thread_id, codex_turn_id:clarificationTurn.body.codex_turn_id })
-  assert.equal(clarification.body.success, true, output)
-  assert.equal(clarification.body.clarification.question, '¿Cuál lista deseas usar?')
-  assert.equal(clarification.body.clarification.options.length, 2)
-  assert.equal(clarification.body.clarification.allow_custom, true)
+  assert.equal(clarification.body.success, false, output)
+  assert.match(clarification.body.error, /MCP deshabilitadas/i)
 
   const failedToolsTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'ALL_TOOLS_FAIL' }) })
   const failedTools = await waitForTurn(baseURL, headers, { codex_thread_id:failedToolsTurn.body.codex_thread_id, codex_turn_id:failedToolsTurn.body.codex_turn_id })
   assert.equal(failedTools.body.success, false, output)
   assert.equal(failedTools.body.status, 'failed')
-  assert.match(failedTools.body.error, /herramientas de datos/i)
+  assert.match(failedTools.body.error, /MCP deshabilitadas/i)
 
   const laggingTurn = await requestJSON(baseURL, '/turn/start', { method:'POST', headers, body:JSON.stringify({ ...turnPayload, message:'PERSISTENCE_LAG' }) })
   const firstLagRead = await requestJSON(baseURL, '/turn/read', { method:'POST', headers, body:JSON.stringify({ codex_thread_id:laggingTurn.body.codex_thread_id,codex_turn_id:laggingTurn.body.codex_turn_id }) })
@@ -216,6 +216,10 @@ test('managed OpenAI device connection lifecycle', async t => {
     headers,
     body: JSON.stringify({ ...turnPayload, message: 'KEEP_RUNNING' })
   })
+  // KEEP_RUNNING completes only after interruption. Returning these IDs proves
+  // turn/start is asynchronous without relying on the host's CPU budget.
+  assert.equal(runningTurn.response.status, 202, output)
+  assert.ok(runningTurn.body.codex_turn_id)
   const interrupted = await requestJSON(baseURL, '/turn/interrupt', {
     method: 'POST',
     headers,

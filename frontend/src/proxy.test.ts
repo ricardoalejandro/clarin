@@ -56,6 +56,14 @@ describe('Next proxy host boundary and session navigation', () => {
     expect(response.headers.get('location')).toBe(`https://${APP_HOST}/login`)
   })
 
+  it('does not preserve retired messaging URLs as login destinations', async () => {
+    const { proxy } = await import('./proxy')
+    const path = '/dashboard/mcp/approvals/00000000-0000-4000-a000-000000000001'
+    const next = new URL(proxy(request(path + '?ignored=yes')).headers.get('location')!)
+    expect(next.pathname).toBe('/login')
+    expect(next.searchParams.has('next')).toBe(false)
+  })
+
   it.each(['auth-token=synthetic-cookie', 'refresh-token=synthetic-refresh'])('preserves existing client validation for cookie presence without granting or rewriting identity', async cookie => {
     const { proxy } = await import('./proxy')
     const input = request('/dashboard/tasks', APP_HOST, cookie)

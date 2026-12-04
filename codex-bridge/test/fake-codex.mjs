@@ -89,7 +89,8 @@ rl.on('line', line => {
     case 'account/login/start': {
       loginSequence += 1
       const loginId = `login-${loginSequence}`
-      const timer = setTimeout(() => completeLogin(loginId), 180)
+      // The first code models a human who cancels, independent of host scheduling.
+      const timer = loginSequence === 1 ? null : setTimeout(() => completeLogin(loginId), 180)
       pendingLogin = { id: loginId, timer }
       send({
         id: message.id,
@@ -124,7 +125,7 @@ rl.on('line', line => {
       break
     case 'thread/start': {
       const toolsDisabled = String(message.params?.baseInstructions || '').includes('Todas las herramientas, incluido MCP, están deshabilitadas')
-      if (toolsDisabled && (message.params?.config?.mcp_servers?.clarin?.enabled !== false || message.params?.config?.web_search !== 'disabled' || !Array.isArray(message.params?.dynamicTools))) {
+      if (!toolsDisabled || (message.params?.config?.mcp_servers?.clarin?.enabled !== false || message.params?.config?.web_search !== 'disabled' || !Array.isArray(message.params?.dynamicTools))) {
         send({ id: message.id, error: { message: 'tool isolation was not applied to the report thread' } })
         break
       }

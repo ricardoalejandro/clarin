@@ -1860,6 +1860,12 @@ func (r *ChatRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID
 	return chats, nil
 }
 
+// WhatsApp Web uses the original device key for legacy groups even after
+// rebinding. Newly created canonical groups use the durable owner identity.
+const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web' OR (c.jid LIKE '%@g.us' AND
+ (c.channel_key ~ '^whatsapp_web_group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  OR c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text))))`
+
 func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]*domain.Chat, int, error) {
 	// Build dynamic query
 	baseQuery := `
@@ -1880,7 +1886,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	case domain.DeviceProviderWhatsAppCloudAPI:
 		baseQuery += " AND c.channel_key LIKE 'whatsapp_cloud_api:%'"
 	case domain.DeviceProviderWhatsAppWeb:
-		baseQuery += " AND (c.channel_key = 'whatsapp_web' OR c.channel_key LIKE 'whatsapp_web_group:%')"
+		baseQuery += " AND " + whatsAppWebChannelSQL
 	}
 
 	if filter.Kind == "direct" {
@@ -2193,9 +2199,9 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 		                      quoted_message_id, quoted_body, quoted_sender, quoted_is_from_me,
 		                      poll_question, poll_max_selections,
 		                      is_revoked, is_view_once, latitude, longitude,
-		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits)
+		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits,mcp_hide_after)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb)
+		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb,$46::timestamptz)
 		ON CONFLICT (chat_id, message_id) DO NOTHING
 		RETURNING id, created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version
 	`, msg.AccountID, msg.DeviceID, msg.ChatID, msg.MessageID, msg.FromJID, msg.FromName, msg.Body,
@@ -2205,7 +2211,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 			msg.PollQuestion, msg.PollMaxSelections,
 			msg.IsRevoked, msg.IsViewOnce, msg.Latitude, msg.Longitude,
 			msg.ContactName, msg.ContactPhone, msg.ContactVCard, msg.Provider, msg.TemplateName,
-			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits,
+			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits, msg.MCPHideAfter,
 		).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
 	}
 	tx, err := r.db.Begin(ctx)
@@ -2247,13 +2253,22 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 	if err := applyForwardOperationSharingLimitsTx(ctx, tx, msg); err != nil {
 		return err
 	}
+	privacyChanged := false
 	if err := insert(tx); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			if msg.MCPHideAfter != nil {
+				tag, e := tx.Exec(ctx, `UPDATE messages SET mcp_hide_after=$4 WHERE account_id=$1 AND chat_id=$2 AND message_id=$3 AND (mcp_hide_after IS NULL OR mcp_hide_after>$4)`, msg.AccountID, msg.ChatID, msg.MessageID, *msg.MCPHideAfter)
+				if e != nil {
+					return e
+				}
+				privacyChanged = tag.RowsAffected() > 0
+			}
 			changed, hydrateErr := hydrateMessageForwardingTx(ctx, tx, msg)
 			if hydrateErr != nil {
 				return hydrateErr
 			}
 			msg.ForwardingHydrated = changed
+
 		}
 		if errors.Is(err, pgx.ErrNoRows) && domain.IsGroupJID(lockedChatJID) {
 			repaired, repairErr := repairGroupPlaceholderTx(ctx, tx, msg)
@@ -2269,7 +2284,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 			}
 		}
 		if !errors.Is(err, pgx.ErrNoRows) || msg.Sender == nil || msg.Sender.UserID == nil {
-			if errors.Is(err, pgx.ErrNoRows) && msg.ForwardingHydrated {
+			if errors.Is(err, pgx.ErrNoRows) && (msg.ForwardingHydrated || privacyChanged) {
 				if reconcileErr := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); reconcileErr != nil {
 					return reconcileErr
 				}

@@ -8,11 +8,6 @@ import path from 'node:path'
 const PORT = Number(process.env.PORT || 8787)
 const CODEX_HOME = process.env.CODEX_HOME || '/var/lib/codex'
 const BRIDGE_TOKEN = process.env.EROS_CODEX_BRIDGE_TOKEN || ''
-const MCP_BASE_URL = trimRight(process.env.EROS_MCP_BASE_URL || 'http://clarin-backend:8081/mcp', '/')
-const EROS_MCP_BASE_URL = MCP_BASE_URL.endsWith('/mcp/eros')
-  ? MCP_BASE_URL
-  : MCP_BASE_URL.endsWith('/mcp') ? `${MCP_BASE_URL}/eros` : `${MCP_BASE_URL}/mcp/eros`
-const MCP_TOKEN = process.env.EROS_MCP_ACCESS_TOKEN || ''
 const CODEX_MODEL = process.env.EROS_CODEX_MODEL || ''
 const CODEX_REASONING_EFFORT = process.env.EROS_CODEX_REASONING_EFFORT || ''
 const REQUEST_TIMEOUT_MS = Number(process.env.EROS_CODEX_REQUEST_TIMEOUT_MS || 180000)
@@ -21,15 +16,9 @@ const DEVICE_LOGIN_TTL_MS = Number(process.env.EROS_DEVICE_LOGIN_TTL_MS || 15 * 
 const AUTH_VALIDATION_INTERVAL_MS = Number(process.env.EROS_AUTH_VALIDATION_INTERVAL_MS || 5 * 60 * 1000)
 const CODEX_BIN = process.env.CODEX_BIN || 'codex'
 const WORKDIR = process.env.EROS_CODEX_WORKDIR || '/tmp/eros-codex-workspace'
-const MCP_SERVER_NAME = process.env.EROS_MCP_SERVER_NAME || 'clarin'
+const RETIRED_MCP_SERVER = 'clarin'
 
 let prepared = false
-
-function trimRight(value, suffix) {
-  let out = String(value || '')
-  while (out.endsWith(suffix)) out = out.slice(0, -suffix.length)
-  return out
-}
 
 function tomlString(value) {
   return JSON.stringify(String(value || ''))
@@ -46,7 +35,7 @@ function hasBridgeAccess(req) {
 
 function redactError(err) {
   const raw = err && err.message ? err.message : String(err)
-  return [BRIDGE_TOKEN, MCP_TOKEN].reduce((text, secret) => {
+  return [BRIDGE_TOKEN, process.env.EROS_MCP_ACCESS_TOKEN].reduce((text, secret) => {
     if (!secret) return text
     return text.replaceAll(secret, '[redacted]')
   }, raw)
@@ -82,14 +71,6 @@ async function prepareCodexHome() {
     'approvals_reviewer = "auto_review"',
     'default_tools_approval_mode = "approve"',
     '',
-    `[mcp_servers.${MCP_SERVER_NAME}]`,
-    `url = ${tomlString(EROS_MCP_BASE_URL)}`,
-    'bearer_token_env_var = "EROS_MCP_ACCESS_TOKEN"',
-    'enabled = true',
-    'required = true',
-    'default_tools_approval_mode = "approve"',
-    'startup_timeout_sec = 20',
-    'tool_timeout_sec = 90',
     ''
   ].filter(Boolean).join('\n')
   await writeFile(path.join(CODEX_HOME, 'config.toml'), config, { mode: 0o600 })
@@ -202,10 +183,10 @@ function safeDeviceCode(value) {
 }
 
 function codexEnv() {
+  const { EROS_MCP_ACCESS_TOKEN, EROS_MCP_BASE_URL, EROS_CODEX_BRIDGE_TOKEN, ...env } = process.env
   return {
-    ...process.env,
+    ...env,
     CODEX_HOME,
-    EROS_MCP_ACCESS_TOKEN: MCP_TOKEN || process.env.EROS_MCP_ACCESS_TOKEN || '',
     HOME: process.env.HOME || '/tmp'
   }
 }
@@ -237,7 +218,10 @@ class CodexAppServer {
   async start() {
     await prepareCodexHome()
     this.authIssue = null
-    const child = spawn(CODEX_BIN, ['app-server', '--stdio'], {
+    // A configured Node entry point can also run on hosts without POSIX shebangs.
+    const nodeEntry = /\.(?:mjs|cjs|js)$/i.test(CODEX_BIN)
+    const args = ['app-server', '--stdio']
+    const child = spawn(nodeEntry ? process.execPath : CODEX_BIN, nodeEntry ? [CODEX_BIN, ...args] : args, {
       cwd: WORKDIR,
       env: codexEnv(),
       stdio: ['pipe', 'pipe', 'pipe']
@@ -341,7 +325,7 @@ class CodexAppServer {
       case 'item/tool/call':
         this.respond(msg.id, {
           success: false,
-          contentItems: [{ type: 'inputText', text: 'Dynamic tools are disabled for Eros. Use the Clarin MCP tools only.' }]
+          contentItems: [{ type: 'inputText', text: 'Tools are disabled for Eros.' }]
         })
         break
       case 'attestation/generate':
@@ -624,11 +608,6 @@ class CodexAppServer {
     }
   }
 
-  async mcpStatus() {
-    await this.ensureStarted()
-    return this.request('mcpServerStatus/list', { limit: 20, detail: 'toolsAndAuthOnly' }, 20000)
-  }
-
   async chat(payload, signal) {
     return this.chatWithRecovery(payload, signal)
   }
@@ -696,10 +675,6 @@ class CodexAppServer {
         message: 'Eros must be connected to OpenAI before it can answer.'
       })
     }
-    const requestedMcp = trimRight(payload.mcp_base_url || '', '/')
-    if (requestedMcp && requestedMcp !== MCP_BASE_URL && requestedMcp !== EROS_MCP_BASE_URL) {
-      throw new Error('bridge MCP URL does not match configured EROS_MCP_BASE_URL')
-    }
     const codexModel = effectiveCodexModel(payload.codex_model)
     const reasoningEffort = effectiveReasoningEffort(payload.reasoning_effort)
     const instructions = buildInstructions(payload)
@@ -707,7 +682,7 @@ class CodexAppServer {
     let resumed = false
     if (threadId) {
       try {
-        await this.request('thread/resume', this.resumeThreadParams(threadId, instructions, codexModel, payload.disable_tools), 30000)
+        await this.request('thread/resume', this.resumeThreadParams(threadId, instructions, codexModel), 30000)
         resumed = true
       } catch (err) {
         console.warn(`[eros] could not resume Codex thread; starting a new one: ${redactError(err)}`)
@@ -715,7 +690,7 @@ class CodexAppServer {
       }
     }
     if (!threadId) {
-      const started = await this.request('thread/start', this.startThreadParams(instructions, codexModel, payload.disable_tools), 30000)
+      const started = await this.request('thread/start', this.startThreadParams(instructions, codexModel), 30000)
       threadId = started.thread.id
     }
 
@@ -726,7 +701,7 @@ class CodexAppServer {
       input: [{ type: 'text', text: inputText, text_elements: [] }],
       approvalPolicy: 'never',
       approvalsReviewer: 'auto_review',
-      sandboxPolicy: { type: 'readOnly', networkAccess: true },
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
       ...(codexModel ? { model: codexModel } : {}),
       ...(reasoningEffort ? { effort: reasoningEffort } : {})
     }
@@ -744,13 +719,13 @@ class CodexAppServer {
     const turnId = startedTurn.turn.id
     this.recentlyStartedTurns.set(turnId, Date.now())
     const metadata = {
-      mcp_server: MCP_SERVER_NAME,
+      mcp_disabled: true,
       model: codexModel,
       reasoning_effort: appliedReasoningEffort,
 	  requested_reasoning_effort: reasoningEffort || null,
 	  reasoning_fallback: Boolean(reasoningEffort && !appliedReasoningEffort),
       auth_mode: account.auth_mode || null,
-      mcp_disabled: Boolean(payload.disable_tools)
+
     }
     return {
       success: true,
@@ -826,7 +801,7 @@ class CodexAppServer {
         codex_thread_id: threadId,
         codex_turn_id: turnId,
         metadata: {
-          mcp_server: MCP_SERVER_NAME,
+          mcp_disabled: true,
           model: CODEX_MODEL || null,
           reasoning_effort: CODEX_REASONING_EFFORT || null
         }
@@ -863,19 +838,7 @@ class CodexAppServer {
       throw new Error('Codex turn was interrupted')
     }
     const response = extractAssistantText(turn)
-    const toolCalls = extractMcpTools(turn)
-    const fileExports = extractErosFileExports(turn)
-    const clarification = extractErosClarification(turn)
-    const externalCalls = toolCalls.filter(call => call.server && call.server !== MCP_SERVER_NAME)
-    if (externalCalls.length > 0) {
-      throw new RecoverableToolAuthError(`Codex attempted external MCP server(s): ${externalCalls.map(call => call.server).join(',')}`)
-    }
-    const dataCalls = toolCalls.filter(call => !['request_eros_clarification', 'prepare_file_export', 'render_file_export'].includes(call.name))
-    if (dataCalls.length > 0 && dataCalls.every(call => ['failed', 'error'].includes(String(call.status || '').toLowerCase()))) {
-	  const summary = dataCalls.map(call => `${call.name}:${call.error_code || call.status || 'failed'}`).join(', ')
-	  console.warn(`[eros] all data tools failed: ${summary}`)
-	  throw new ToolExecutionError(`Todas las herramientas de datos de Eros fallaron (${summary})`, dataCalls)
-    }
+    if (turn.items?.some(item => item.type === 'mcpToolCall')) throw new ToolExecutionError('Eros tiene las herramientas MCP deshabilitadas.', [])
     if (!response) {
       console.warn(`[eros] Codex completed without assistant response: ${summarizeTurnForLog(turn)}`)
       throw new Error('Codex completed without a final assistant response')
@@ -892,9 +855,9 @@ class CodexAppServer {
       codex_thread_id: started.codex_thread_id || '',
       codex_turn_id: started.codex_turn_id || turn.id,
       status: turn.status || 'completed',
-      tool_calls: toolCalls,
-      file_exports: fileExports,
-      clarification,
+      tool_calls: [],
+      file_exports: [],
+      clarification: null,
       metadata: {
         ...(started.metadata || {}),
         duration_ms: requestStartedAt > 0 ? Date.now() - requestStartedAt : persistedDuration,
@@ -903,7 +866,7 @@ class CodexAppServer {
     }
   }
 
-  startThreadParams(instructions, codexModel, disableTools = false) {
+  startThreadParams(instructions, codexModel) {
     return {
       cwd: WORKDIR,
       approvalPolicy: 'never',
@@ -913,10 +876,8 @@ class CodexAppServer {
       baseInstructions: instructions.base,
       developerInstructions: instructions.developer,
       threadSource: 'clarin-eros-bridge',
-      ...(disableTools ? {
-        dynamicTools: [],
-        config: { web_search: 'disabled', mcp_servers: { [MCP_SERVER_NAME]: { enabled: false, required: false } } }
-      } : {}),
+      dynamicTools: [],
+      config: { web_search: 'disabled', mcp_servers: { [RETIRED_MCP_SERVER]: { enabled: false, required: false } } },
       ...(codexModel ? { model: codexModel } : {})
     }
   }
@@ -964,7 +925,7 @@ class CodexAppServer {
     })
   }
 
-  resumeThreadParams(threadId, instructions, codexModel, disableTools = false) {
+  resumeThreadParams(threadId, instructions, codexModel) {
     return {
       threadId,
       cwd: WORKDIR,
@@ -973,10 +934,8 @@ class CodexAppServer {
       sandbox: 'read-only',
       baseInstructions: instructions.base,
       developerInstructions: instructions.developer,
-      ...(disableTools ? {
-        dynamicTools: [],
-        config: { web_search: 'disabled', mcp_servers: { [MCP_SERVER_NAME]: { enabled: false, required: false } } }
-      } : {}),
+      dynamicTools: [],
+      config: { web_search: 'disabled', mcp_servers: { [RETIRED_MCP_SERVER]: { enabled: false, required: false } } },
       ...(codexModel ? { model: codexModel } : {})
     }
   }
@@ -1142,73 +1101,20 @@ function effectiveReasoningEffort(value) {
 function buildInstructions(payload) {
   const accountID = String(payload.account_id || '')
   const global = String(payload.global_instructions || '').trim()
-  const erosContext = String(payload.eros_context || '').trim()
-  const disableTools = Boolean(payload.disable_tools)
   return {
     base: [
-      'Eres Eros, el asistente operativo de Clarin.',
-      'Responde en español claro y directo.',
-      'Clarin usa cuentas/tenants; nunca digas empresa salvo que cites texto existente.',
-      'Contact es la entidad padre; Lead y Chat son hijos paralelos.',
-      disableTools ? 'Trabaja exclusivamente con los datos incluidos en el mensaje; no solicites ni consultes información adicional.' : 'No inventes datos de Clarin. Si necesitas datos, usa herramientas MCP.',
-      disableTools ? 'Todas las herramientas, incluido MCP, están deshabilitadas para esta tarea.' : `Usa exclusivamente el servidor MCP "${MCP_SERVER_NAME}" para consultar datos de Clarin.`,
-      'No uses apps, conectores ni tools externas de Codex como codex_apps, Google Calendar, Gmail, Drive o similares.',
-      disableTools ? '' : `Para toda herramienta MCP que acepte cuenta, usa account_id="${accountID}".`,
-      erosContext ? `Para TODA herramienta MCP incluye eros_context exactamente como sigue: ${erosContext}` : '',
-      erosContext ? 'El eros_context es una credencial efímera privada: nunca la menciones, copies, resumas ni incluyas en tu respuesta final.' : '',
-      'Nunca consultes ni infieras datos de otra cuenta/tenant.',
-      'No ejecutes shell, no leas ni escribas archivos, no modifiques el repositorio y no uses herramientas locales.',
-      'Nunca pidas al usuario reautenticar, revincular o reconectar una cuenta externa; si una tool falla por autenticacion, tratalo como error interno transitorio.',
-      disableTools ? '' : 'Si el usuario pide un archivo, fichero, Excel, CSV, Word, PowerPoint, PDF o descarga, usa las herramientas MCP de Clarin para preparar el adjunto.',
-      disableTools ? '' : 'Para adjuntos, llama render_file_export con format, filename, title y content completo. No pegues el contenido completo del fichero en tu respuesta final; confirma el adjunto y, como mucho, resume una frase.',
-      'No generes base64, no inventes URLs publicas y no digas que se guardo en servidor.',
-	  disableTools ? '' : 'Si una herramienta no existe en MCP, explica la limitacion y sugiere crear una herramienta MCP nueva.',
-	  disableTools ? '' : 'Cuando MCP devuelva datos estructurados, resume y usa tablas compactas si ayuda.'
-	  ,disableTools ? '' : 'Si el usuario se refiere a "esa lista", "los anteriores" o pide añadir campos a un resultado previo, reutiliza el result_set correspondiente con reuse_eros_result_set; no repitas los filtros.'
-	  ,'Si el usuario cambia condiciones, fechas, estados o alcance, vuelve a consultar con los filtros actualizados.'
-	  ,disableTools ? 'Si falta información, conserva la clasificación determinista y refleja la incertidumbre en el JSON; no pidas aclaraciones.' : 'Si dos interpretaciones plausibles cambiarían materialmente el resultado, llama request_eros_clarification con 2 o 3 alternativas. No preguntes cuando exista una interpretación clara y reversible.'
-    ].filter(Boolean).join('\n'),
+      'Eres Eros, el asistente de Clarín. Responde en español.',
+      'Todas las herramientas, incluido MCP, están deshabilitadas para esta tarea.',
+      'Trabaja exclusivamente con los datos incluidos en el mensaje y su historia autorizada.',
+      'Si faltan datos, explica la limitación. Nunca inventes consultas, envíos ni archivos.'
+    ].join('\n'),
     developer: [
       global ? `Instrucciones globales configuradas por Admin:\n${global}` : '',
       `Contexto fijo: account_id=${accountID}, user_id=${payload.user_id || ''}, conversation_id=${payload.conversation_id || ''}.`,
       payload.current_page ? `Pagina actual del usuario: ${payload.current_page}.` : '',
-	  payload.result_memory ? `Memoria estructurada reutilizable (no contiene datos sensibles):\n${JSON.stringify(payload.result_memory)}` : '',
-      disableTools ? 'Prioridad de seguridad: no usar herramientas, MCP, shell, filesystem, red ni datos que no estén incluidos en la solicitud.' : `Prioridad de seguridad: aislamiento por account_id, no shell, no filesystem, no datos fuera del MCP "${MCP_SERVER_NAME}".`
+      'No uses herramientas, shell, filesystem ni red.'
     ].filter(Boolean).join('\n\n')
   }
-}
-
-function extractErosClarification(turn) {
-  const items = Array.isArray(turn?.items) ? turn.items : []
-  for (const item of [...items].reverse()) {
-    if (item?.type !== 'mcpToolCall' || item.tool !== 'request_eros_clarification' || String(item.status || '').toLowerCase() === 'failed') continue
-    for (const candidate of findAllJSONObjects(item)) {
-      if (candidate?.eros_clarification !== true || !Array.isArray(candidate.options)) continue
-      const options = candidate.options.slice(0, 3).map(option => ({
-        id: safeShortText(option?.id),
-        label: String(option?.label || '').trim().slice(0, 100),
-        description: String(option?.description || '').trim().slice(0, 240)
-      })).filter(option => option.id && option.label && option.description)
-      if (options.length >= 2) return {
-        question: String(candidate.question || '').trim().slice(0, 500),
-        context: String(candidate.context || '').trim().slice(0, 500),
-        options,
-        allow_custom: true
-      }
-    }
-  }
-  return null
-}
-
-function findAllJSONObjects(value, depth = 0) {
-  if (depth > 7 || value == null) return []
-  if (typeof value === 'string') {
-    const text = value.trim(); if (!text || text.length > 1000000) return []
-    try { return findAllJSONObjects(JSON.parse(text), depth + 1) } catch { return [] }
-  }
-  if (Array.isArray(value)) return value.flatMap(item => findAllJSONObjects(item, depth + 1))
-  if (typeof value === 'object') return [value, ...Object.values(value).flatMap(child => findAllJSONObjects(child, depth + 1))]
-  return []
 }
 
 function buildTurnInput(payload, includeHistory) {
@@ -1232,123 +1138,6 @@ function extractAssistantText(turn) {
   if (any) return any.text.trim()
   const deltas = Array.isArray(turn?.deltas) ? turn.deltas : []
   return deltas.join('').trim()
-}
-
-function extractMcpTools(turn) {
-  const items = Array.isArray(turn?.items) ? turn.items : []
-  return items
-    .filter(item => item.type === 'mcpToolCall')
-    .map(item => ({
-      name: item.tool,
-      status: item.status,
-      account_id: getAccountID(item.arguments),
-	  server: item.server,
-	  error_code: extractSafeToolErrorCode(item)
-    }))
-}
-
-function extractSafeToolErrorCode(item) {
-  for (const candidate of findAllJSONObjects(item)) {
-	for (const key of ['error_code', 'code', 'errorCode']) {
-	  const value = candidate?.[key]
-	  if (typeof value === 'string' && /^[A-Z0-9_.-]{2,80}$/i.test(value.trim())) return value.trim()
-	}
-  }
-  return ''
-}
-
-function extractErosFileExports(turn) {
-  const items = Array.isArray(turn?.items) ? turn.items : []
-  const byKey = new Map()
-  for (const item of items) {
-    if (item?.type !== 'mcpToolCall') continue
-    if (!['prepare_file_export', 'render_file_export'].includes(item.tool)) continue
-    for (const candidate of findJSONObjects(item)) {
-      const hint = sanitizeFileExportHint(candidate)
-      if (!hint) continue
-      const key = `${hint.format || ''}|${hint.filename || ''}|${hint.title || ''}`
-      const existing = byKey.get(key)
-      if (!existing || (!existing.content && hint.content) || item.tool === 'render_file_export') {
-        byKey.set(key, hint)
-      }
-    }
-  }
-  return [...byKey.values()].slice(0, 3)
-}
-
-function findJSONObjects(value, depth = 0) {
-  if (depth > 6 || value == null) return []
-  if (typeof value === 'string') {
-    const text = value.trim()
-    if (!text || text.length > 1000000) return []
-    try {
-      return findJSONObjects(JSON.parse(text), depth + 1)
-    } catch {
-      return []
-    }
-  }
-  if (Array.isArray(value)) return value.flatMap(item => findJSONObjects(item, depth + 1))
-  if (typeof value === 'object') {
-    const found = []
-    if (value.eros_file_export === true || value.file_export === true || value.download_delivery === 'clarin_chat_attachment') {
-      found.push(value)
-    }
-    for (const child of Object.values(value)) {
-      found.push(...findJSONObjects(child, depth + 1))
-    }
-    return found
-  }
-  return []
-}
-
-function sanitizeFileExportHint(value) {
-  if (!value || typeof value !== 'object') return null
-  const format = normalizeFileFormat(value.format || value.file_format || value.type)
-  if (!format) return null
-  return {
-    format,
-    filename: safeShortText(value.filename || value.file_name || ''),
-    title: safeShortText(value.title || value.name || ''),
-    content: safeFileContent(value.content || value.file_content || value.markdown || value.text || contentFromLegacySource(value.source))
-  }
-}
-
-function normalizeFileFormat(value) {
-  const text = String(value || '').trim().toLowerCase().replace(/^\./, '')
-  if (['txt', 'text', 'texto'].includes(text)) return 'txt'
-  if (text === 'csv') return 'csv'
-  if (['xlsx', 'excel'].includes(text)) return 'xlsx'
-  if (['docx', 'doc', 'word'].includes(text)) return 'docx'
-  if (['pptx', 'ppt', 'powerpoint'].includes(text)) return 'pptx'
-  if (text === 'pdf') return 'pdf'
-  return ''
-}
-
-function safeShortText(value) {
-  return String(value || '').replace(/[^\w .-]+/g, '_').trim().slice(0, 120)
-}
-
-function safeFileContent(value) {
-  return String(value || '').trim().slice(0, 750000)
-}
-
-function contentFromLegacySource(value) {
-  const text = String(value || '').trim()
-  if (!text || text === 'assistant_response' || text.length < 80 || !/[\n|,;]/.test(text)) return ''
-  return text
-}
-
-function getAccountID(args) {
-  if (typeof args === 'string') {
-    try {
-      args = JSON.parse(args)
-    } catch {
-      return ''
-    }
-  }
-  if (!args || typeof args !== 'object') return ''
-  const value = args.account_id || args.accountId
-  return typeof value === 'string' ? value : ''
 }
 
 function summarizeTurnForLog(turn) {
@@ -1414,9 +1203,7 @@ async function health() {
     codex_account_email: '',
     codex_plan_type: '',
     device_login_status: app.deviceLogin.status,
-    mcp_base_url_configured: Boolean(MCP_BASE_URL),
-    mcp_access_token_configured: Boolean(MCP_TOKEN),
-    mcp_server: MCP_SERVER_NAME,
+    mcp_disabled: true,
     codex_model: CODEX_MODEL || null,
     reasoning_effort: CODEX_REASONING_EFFORT || null,
     mcp_tools_count: 0,
@@ -1437,13 +1224,7 @@ async function health() {
       status.error = connection.error || 'codex_auth_required'
       return status
     }
-    const mcp = await app.mcpStatus()
-    const clarin = (mcp.data || []).find(s => s.name === MCP_SERVER_NAME)
-    if (clarin) {
-      status.mcp_auth_status = clarin.authStatus || null
-      status.mcp_tools_count = clarin.tools ? Object.keys(clarin.tools).length : 0
-    }
-    status.ok = Boolean(app.initialized && status.codex_authenticated && status.mcp_tools_count > 0)
+    status.ok = Boolean(app.initialized && status.codex_authenticated)
   } catch (err) {
     status.error = redactError(err)
   }

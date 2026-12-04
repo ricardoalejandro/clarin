@@ -9,3 +9,7 @@ export async function GET(request: Request) {
 export async function HEAD(request: Request) {
   return proxyOAuthRequest(request, '/oauth/authorize')
 }
+
+export async function POST(request: Request) {
+  return proxyOAuthRequest(request, '/oauth/authorize')
+}

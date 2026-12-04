@@ -1,0 +1,156 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/whatsapp"
+)
+
+type mcpManualDevice func(context.Context, uuid.UUID, uuid.UUID) (*domain.Device, error)
+type mcpSendText func(context.Context, uuid.UUID, string, string, *repository.MCPChatQuote) (*domain.Message, error)
+type mcpPrepareGroup func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, []domain.MessageMention, bool) (context.Context, error)
+
+func (s *Server) SendMCPChat(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+	if s.pool == nil || s.services == nil || s.services.Chat == nil {
+		return nil, &repository.MCPSendUnavailable{Reason: "El servicio de WhatsApp no está disponible."}
+	}
+	return s.sendMCPChatVia(ctx, p, chat, key, body, groups, s.requireManualDeviceForAccount, s.pool.PrepareGroupSend, func(c context.Context, d uuid.UUID, to, body string, q *repository.MCPChatQuote) (*domain.Message, error) {
+		if q != nil {
+			return s.services.Chat.SendReplyMessage(c, d, to, body, q.ProviderID, q.TransportBody(), q.SenderJID, q.FromMe)
+		}
+		return s.services.Chat.SendMessage(c, d, to, body)
+	}, replies...)
+}
+
+func (s *Server) sendMCPChatVia(ctx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, device mcpManualDevice, prepareGroup mcpPrepareGroup, send mcpSendText, replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+	if chat == uuid.Nil || key == uuid.Nil || strings.TrimSpace(body) == "" || !utf8.ValidString(body) || strings.ContainsRune(body, '\x00') || utf8.RuneCountInString(body) > 4096 || len(replies) > 1 || (len(replies) == 1 && replies[0] == uuid.Nil) {
+		return nil, &repository.MCPSendUnavailable{Reason: "El chat, el texto o la clave del envío no son válidos."}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	checkAccess := func(c context.Context) error {
+		ok, err := s.services.ChatGrantAccessAllowed(c, p.Account)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &repository.MCPSendUnavailable{Reason: "El acceso a la mensajería de esta cuenta está deshabilitado."}
+		}
+		return nil
+	}
+	if err := checkAccess(ctx); err != nil {
+		return nil, err
+	}
+	prior, err := s.repos.MCPFindSend(ctx, p, chat, key, body, replies...)
+	if prior != nil || err != nil {
+		return prior, err
+	}
+	target, err := s.repos.MCPResolveSendTarget(ctx, p, chat, groups)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = device(ctx, p.Account, target.DeviceID); err != nil {
+		return nil, &repository.MCPSendUnavailable{Reason: "La línea seleccionada no está disponible para enviar."}
+	}
+	if err = s.ensureOutboundContactAllowed(ctx, p.Account, target.JID); err != nil {
+		return nil, &repository.MCPSendUnavailable{Reason: "Este destino no admite mensajes salientes."}
+	}
+	isGroup := domain.IsGroupJID(target.JID)
+	if isGroup {
+		if !groups || prepareGroup == nil {
+			return nil, &repository.MCPSendUnavailable{Reason: "El envío a grupos no está disponible."}
+		}
+		ctx, err = prepareGroup(ctx, p.Account, target.DeviceID, chat, target.JID, nil, true)
+		if err != nil {
+			return nil, &repository.MCPSendUnavailable{Reason: "La línea seleccionada no tiene acceso de envío verificado en este grupo."}
+		}
+	}
+	var quote *repository.MCPChatQuote
+	if len(replies) > 0 {
+		quote, err = s.repos.MCPSendQuote(ctx, p.Account, chat, replies[0])
+		if err != nil {
+			return nil, err
+		}
+		if isGroup && !validMCPQuotedGroupSender(quote.SenderJID) {
+			return nil, &repository.MCPSendUnavailable{Reason: "No se pudo verificar el autor del mensaje citado."}
+		}
+	}
+
+	id := uuid.New()
+	admitted := false
+	var admissionErr error
+	authorize := func(c context.Context) error {
+		if err := checkAccess(c); err != nil {
+			return err
+		}
+		if isGroup && s.pool != nil && !s.pool.GroupsEnabledForAccount(p.Account) {
+			return &repository.MCPSendUnavailable{Reason: "El envío a grupos fue deshabilitado."}
+		}
+		if quote != nil {
+			current, err := s.repos.MCPSendQuote(c, p.Account, chat, quote.ID)
+			if err != nil {
+				return err
+			}
+			if *current != *quote {
+				return &repository.MCPSendUnavailable{Reason: "El mensaje citado cambió antes del envío."}
+			}
+		}
+		var err error
+		prior, err = s.repos.MCPAdmitSend(c, p, target, id, chat, key, body, groups, replies...)
+		if err != nil {
+			return err
+		}
+		if prior != nil {
+			return errors.New("send intent already processed")
+		}
+		admitted = true
+		return nil
+	}
+	ctx = domain.WithMessageSendContext(ctx, domain.MessageSendContext{
+		AccountID: p.Account, ChatID: chat, OperationID: &id, BindingRevision: &target.ChatRevision,
+		DeviceSessionFingerprint: target.Fingerprint, DeferAttention: true,
+		Sender: domain.MessageSender{Origin: "mcp", UserID: &p.User, Name: target.ClientName},
+		BeforeProviderSend: func(c context.Context) error {
+			admissionErr = authorize(c)
+			return admissionErr
+		},
+	})
+	m, sendErr := send(ctx, target.DeviceID, target.JID, body, quote)
+	if prior != nil {
+		return prior, nil
+	}
+	if admissionErr != nil {
+		return nil, admissionErr
+	}
+	if !admitted {
+		if errors.Is(sendErr, whatsapp.ErrMCPDestinationUnverified) {
+			return nil, &repository.MCPSendUnavailable{Reason: "No se pudo verificar el destinatario de esta conversación."}
+		}
+		return nil, &repository.MCPSendUnavailable{Reason: "No se pudo iniciar el envío. Comprueba la conexión y los permisos de la línea."}
+	}
+	var message *uuid.UUID
+	if sendErr == nil && m != nil && m.ID != uuid.Nil && m.ChatID == chat && m.AccountID == p.Account {
+		message = &m.ID
+	}
+	// Persist an indeterminate or accepted delivery even after disconnection.
+	// The committed admission itself prevents replay if this final update fails.
+	finish, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	result, err := s.repos.MCPFinishSend(finish, p, id, message)
+	if message != nil {
+		s.invalidateChatCaches(p.Account, &chat)
+	}
+	return result, err
+}
+
+func validMCPQuotedGroupSender(jid string) bool {
+	left, right, ok := strings.Cut(jid, "@")
+	return ok && left != "" && (right == "s.whatsapp.net" || right == "lid")
+}

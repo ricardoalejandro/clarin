@@ -15,13 +15,17 @@ type MessageSender struct {
 }
 
 type MessageSendContext struct {
-	AccountID      uuid.UUID
-	ChatID         uuid.UUID
-	Sender         MessageSender
-	ThroughAt      *time.Time
-	ThroughID      *uuid.UUID
-	DeferAttention bool
-	OperationID    *uuid.UUID
+	DeviceSessionFingerprint string
+	// When present, check a short-lived external grant immediately before each provider attempt.
+	BeforeProviderSend func(context.Context) error
+	AccountID          uuid.UUID
+	ChatID             uuid.UUID
+	Sender             MessageSender
+	ThroughAt          *time.Time
+	ThroughID          *uuid.UUID
+	DeferAttention     bool
+	BindingRevision    *int64
+	OperationID        *uuid.UUID
 }
 
 const MessageSendContextKey = "clarin.message-send-context"
@@ -50,4 +54,11 @@ type QuickReplyItem struct {
 	Type         string     `json:"type"`
 	Text         string     `json:"text,omitempty"`
 	AttachmentID *uuid.UUID `json:"attachment_id,omitempty"`
+}
+
+func ValidateMessageSendAuthorization(ctx context.Context) error {
+	if send, ok := MessageSendContextFrom(ctx); ok && send.BeforeProviderSend != nil {
+		return send.BeforeProviderSend(ctx)
+	}
+	return nil
 }

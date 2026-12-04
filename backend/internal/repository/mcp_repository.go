@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,508 +12,407 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 )
 
-type MCPRepository struct {
-	db *pgxpool.Pool
+type MCPRepository struct{ db *pgxpool.Pool }
+
+func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_chat_account_admins WHERE account_id=$1 AND user_id=$2)`, account, user).Scan(&ok)
+	return ok, err
 }
 
-func (r *MCPRepository) CreateClient(ctx context.Context, client *domain.MCPClient) error {
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO mcp_clients (
-			id, name, client_kind, scope_type, status, token_hash, token_prefix,
-			oauth_redirect_uri, created_by_user_id, created_at, activated_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, client.ID, client.Name, client.ClientKind, client.ScopeType, client.Status, client.TokenHash, client.TokenPrefix, client.OAuthRedirectURI, client.CreatedByUserID, client.CreatedAt, client.ActivatedAt)
-	return err
+const mcpClientFields = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,''),sender_revision,
+	COALESCE(sender_device_id,read_device_id),COALESCE(sender_epoch_id,read_epoch_id),COALESCE(sender_phone,read_phone,''),
+	status,oauth_redirect_uri,created_at,last_seen_at`
+
+func scanMCPClient(row pgx.Row) (*domain.MCPClient, error) {
+	var c domain.MCPClient
+	err := row.Scan(&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
+		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt)
+	c.AllowSend = c.SenderDeviceID != nil
+	c.ClientKind = domain.MCPClientKindChatGPT
+	c.ScopeType = "account"
+	c.OAuthClientID = c.ID.String()
+	return &c, err
 }
 
-func (r *MCPRepository) CreateClientWithAccounts(ctx context.Context, client *domain.MCPClient, accountIDs []uuid.UUID) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+// Identity comes from the authenticated WhatsApp owner, never from a contact or an
+// editable device phone. An epoch changes when a device is paired with another session.
+const mcpConnectedSendersSQL = `SELECT account_id,device_id,name,phone,owner_id,epoch_id,session_fingerprint
+	FROM mcp_verified_chat_lines WHERE device_status='connected'`
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mcp_clients (
-			id, name, client_kind, scope_type, status, token_hash, token_prefix,
-			oauth_redirect_uri, created_by_user_id, created_at, activated_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, client.ID, client.Name, client.ClientKind, client.ScopeType, client.Status, client.TokenHash, client.TokenPrefix, client.OAuthRedirectURI, client.CreatedByUserID, client.CreatedAt, client.ActivatedAt); err != nil {
-		return err
-	}
-
-	for _, accountID := range accountIDs {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO mcp_client_accounts (client_id, account_id)
-			VALUES ($1, $2)
-			ON CONFLICT DO NOTHING
-		`, client.ID, accountID); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit(ctx)
+type MCPSenderSelection struct {
+	DeviceID, EpochID uuid.UUID
+	ReadOnly          bool
 }
 
-func (r *MCPRepository) ListClients(ctx context.Context, includeRevoked bool) ([]*domain.MCPClient, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT c.id, c.name, c.client_kind, c.scope_type, c.status, c.token_prefix, COALESCE(c.oauth_redirect_uri, ''),
-		       c.created_by_user_id, c.created_at, c.activated_at, c.last_seen_at, c.blocked_at,
-		       COALESCE(c.blocked_reason, ''),
-		       COALESCE(COUNT(s.id) FILTER (WHERE s.status = 'active'), 0) AS active_sessions
-		FROM mcp_clients c
-		LEFT JOIN mcp_sessions s ON s.client_id = c.id
-		WHERE ($1 OR c.status <> 'revoked')
-		GROUP BY c.id
-		ORDER BY c.created_at DESC
-	`, includeRevoked)
+type MCPMessagingSender struct {
+	ID      uuid.UUID `json:"id"`
+	EpochID uuid.UUID `json:"epoch_id"`
+	Name    string    `json:"name"`
+	Phone   string    `json:"phone"`
+}
+
+var ErrMCPSenderUnavailable = errors.New("MCP sender is unavailable")
+
+func (r *MCPRepository) ListMessagingSenders(ctx context.Context, account uuid.UUID) ([]MCPMessagingSender, error) {
+	rows, err := r.db.Query(ctx, `SELECT device_id,epoch_id,name,phone FROM (`+mcpConnectedSendersSQL+`) sender WHERE account_id=$1 ORDER BY name,phone,device_id`, account)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var clients []*domain.MCPClient
+	out := []MCPMessagingSender{}
 	for rows.Next() {
-		client := &domain.MCPClient{}
-		if err := rows.Scan(
-			&client.ID, &client.Name, &client.ClientKind, &client.ScopeType, &client.Status, &client.TokenPrefix,
-			&client.OAuthRedirectURI, &client.CreatedByUserID, &client.CreatedAt, &client.ActivatedAt, &client.LastSeenAt, &client.BlockedAt,
-			&client.BlockedReason, &client.ActiveSessions,
-		); err != nil {
+		var item MCPMessagingSender
+		if err = rows.Scan(&item.ID, &item.EpochID, &item.Name, &item.Phone); err != nil {
 			return nil, err
 		}
-		clients = append(clients, client)
+		out = append(out, item)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return out, rows.Err()
+}
+
+func setMessagingSender(ctx context.Context, tx pgx.Tx, account, client uuid.UUID, selection MCPSenderSelection) error {
+	type line struct {
+		device, epoch, owner *uuid.UUID
+		phone                *string
 	}
-	for _, client := range clients {
-		if err := r.hydrateClientAccounts(ctx, client); err != nil {
-			return nil, err
+	var sender, reader line
+	if selection != (MCPSenderSelection{}) {
+		if selection.DeviceID == uuid.Nil || selection.EpochID == uuid.Nil {
+			return ErrMCPSenderUnavailable
 		}
-	}
-	return clients, nil
-}
-
-func (r *MCPRepository) GetClientByTokenHash(ctx context.Context, tokenHash string) (*domain.MCPClient, error) {
-	client := &domain.MCPClient{}
-	err := r.db.QueryRow(ctx, `
-		SELECT id, name, client_kind, scope_type, status, token_hash, token_prefix, COALESCE(oauth_redirect_uri, ''),
-		       created_by_user_id, created_at, activated_at, last_seen_at, blocked_at,
-		       COALESCE(blocked_reason, '')
-		FROM mcp_clients
-		WHERE token_hash = $1
-	`, tokenHash).Scan(
-		&client.ID, &client.Name, &client.ClientKind, &client.ScopeType, &client.Status, &client.TokenHash, &client.TokenPrefix,
-		&client.OAuthRedirectURI, &client.CreatedByUserID, &client.CreatedAt, &client.ActivatedAt, &client.LastSeenAt, &client.BlockedAt,
-		&client.BlockedReason,
-	)
-	if err == pgx.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := r.hydrateClientAccounts(ctx, client); err != nil {
-		return nil, err
-	}
-	return client, nil
-}
-
-func (r *MCPRepository) GetClientByID(ctx context.Context, id uuid.UUID) (*domain.MCPClient, error) {
-	client := &domain.MCPClient{}
-	err := r.db.QueryRow(ctx, `
-		SELECT id, name, client_kind, scope_type, status, token_hash, token_prefix, COALESCE(oauth_redirect_uri, ''),
-		       created_by_user_id, created_at, activated_at, last_seen_at, blocked_at,
-		       COALESCE(blocked_reason, '')
-		FROM mcp_clients
-		WHERE id = $1
-	`, id).Scan(
-		&client.ID, &client.Name, &client.ClientKind, &client.ScopeType, &client.Status, &client.TokenHash, &client.TokenPrefix,
-		&client.OAuthRedirectURI, &client.CreatedByUserID, &client.CreatedAt, &client.ActivatedAt, &client.LastSeenAt, &client.BlockedAt,
-		&client.BlockedReason,
-	)
-	if err == pgx.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := r.hydrateClientAccounts(ctx, client); err != nil {
-		return nil, err
-	}
-	return client, nil
-}
-
-func (r *MCPRepository) CreateOAuthCode(ctx context.Context, code *domain.MCPOAuthCode) error {
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO mcp_oauth_codes (
-			id, code_hash, client_id, redirect_uri, code_challenge, code_challenge_method,
-			resource, scope, user_id, expires_at, ip_hash, user_agent_hash, created_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-	`, code.ID, code.CodeHash, code.ClientID, code.RedirectURI, code.CodeChallenge, code.CodeChallengeMethod, code.Resource, code.Scope, code.UserID, code.ExpiresAt, code.IPHash, code.UserAgentHash, code.CreatedAt)
-	return err
-}
-
-func (r *MCPRepository) ConsumeOAuthCode(ctx context.Context, codeHash string) (*domain.MCPOAuthCode, error) {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	code := &domain.MCPOAuthCode{}
-	err = tx.QueryRow(ctx, `
-		SELECT id, code_hash, client_id, redirect_uri, code_challenge, code_challenge_method,
-		       resource, scope, user_id, expires_at, consumed_at, COALESCE(ip_hash, ''),
-		       COALESCE(user_agent_hash, ''), created_at
-		FROM mcp_oauth_codes
-		WHERE code_hash = $1
-		FOR UPDATE
-	`, codeHash).Scan(
-		&code.ID, &code.CodeHash, &code.ClientID, &code.RedirectURI, &code.CodeChallenge, &code.CodeChallengeMethod,
-		&code.Resource, &code.Scope, &code.UserID, &code.ExpiresAt, &code.ConsumedAt, &code.IPHash,
-		&code.UserAgentHash, &code.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if code.ConsumedAt != nil || time.Now().After(code.ExpiresAt) {
-		return nil, pgx.ErrNoRows
-	}
-	if _, err := tx.Exec(ctx, `UPDATE mcp_oauth_codes SET consumed_at = NOW() WHERE id = $1`, code.ID); err != nil {
-		return nil, err
-	}
-	return code, tx.Commit(ctx)
-}
-
-func (r *MCPRepository) CreateOAuthToken(ctx context.Context, tokenHash string, clientID uuid.UUID, resource, scope string, expiresAt time.Time) error {
-	return r.CreateOAuthTokenPair(ctx, tokenHash, "", clientID, resource, scope, expiresAt, time.Time{})
-}
-
-func (r *MCPRepository) CreateOAuthTokenPair(ctx context.Context, accessTokenHash, refreshTokenHash string, clientID uuid.UUID, resource, scope string, accessExpiresAt, refreshExpiresAt time.Time) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mcp_oauth_tokens (id, token_hash, client_id, resource, scope, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NOW())
-	`, uuid.New(), accessTokenHash, clientID, resource, scope, accessExpiresAt); err != nil {
-		return err
-	}
-	if refreshTokenHash != "" {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO mcp_oauth_refresh_tokens (id, token_hash, client_id, resource, scope, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, NOW())
-		`, uuid.New(), refreshTokenHash, clientID, resource, scope, refreshExpiresAt); err != nil {
+		selected := &sender
+		if selection.ReadOnly {
+			selected = &reader
+		}
+		err := tx.QueryRow(ctx, `SELECT device_id,epoch_id,owner_id,phone FROM (`+mcpConnectedSendersSQL+`) sender
+			WHERE account_id=$1 AND device_id=$2 AND epoch_id=$3 FOR SHARE`, account, selection.DeviceID, selection.EpochID).
+			Scan(&selected.device, &selected.epoch, &selected.owner, &selected.phone)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrMCPSenderUnavailable
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return tx.Commit(ctx)
-}
-
-func (r *MCPRepository) RotateOAuthRefreshToken(ctx context.Context, oldRefreshHash, newRefreshHash, newAccessHash string, clientID uuid.UUID, resource string, accessExpiresAt, refreshExpiresAt time.Time) (*domain.MCPOAuthRefreshToken, error) {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	refreshToken := &domain.MCPOAuthRefreshToken{}
-	err = tx.QueryRow(ctx, `
-		SELECT id, token_hash, client_id, resource, scope, expires_at, revoked_at, last_used_at, created_at
-		FROM mcp_oauth_refresh_tokens
-		WHERE token_hash = $1
-		  AND client_id = $2
-		  AND resource = $3
-		  AND revoked_at IS NULL
-		  AND expires_at > NOW()
-		FOR UPDATE
-	`, oldRefreshHash, clientID, resource).Scan(
-		&refreshToken.ID, &refreshToken.TokenHash, &refreshToken.ClientID, &refreshToken.Resource, &refreshToken.Scope,
-		&refreshToken.ExpiresAt, &refreshToken.RevokedAt, &refreshToken.LastUsedAt, &refreshToken.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE mcp_oauth_refresh_tokens
-		SET revoked_at = NOW(), last_used_at = NOW()
-		WHERE id = $1
-	`, refreshToken.ID); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mcp_oauth_tokens (id, token_hash, client_id, resource, scope, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NOW())
-	`, uuid.New(), newAccessHash, refreshToken.ClientID, resource, refreshToken.Scope, accessExpiresAt); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO mcp_oauth_refresh_tokens (id, token_hash, client_id, resource, scope, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, NOW())
-	`, uuid.New(), newRefreshHash, refreshToken.ClientID, resource, refreshToken.Scope, refreshExpiresAt); err != nil {
-		return nil, err
-	}
-	return refreshToken, tx.Commit(ctx)
-}
-
-func (r *MCPRepository) GetClientByOAuthTokenHash(ctx context.Context, tokenHash, resource string) (*domain.MCPClient, error) {
-	client := &domain.MCPClient{}
-	err := r.db.QueryRow(ctx, `
-		SELECT c.id, c.name, c.client_kind, c.scope_type, c.status, c.token_hash, c.token_prefix,
-		       COALESCE(c.oauth_redirect_uri, ''), c.created_by_user_id, c.created_at, c.activated_at,
-		       c.last_seen_at, c.blocked_at, COALESCE(c.blocked_reason, '')
-		FROM mcp_oauth_tokens t
-		JOIN mcp_clients c ON c.id = t.client_id
-		WHERE t.token_hash = $1
-		  AND t.resource = $2
-		  AND t.revoked_at IS NULL
-		  AND t.expires_at > NOW()
-	`, tokenHash, resource).Scan(
-		&client.ID, &client.Name, &client.ClientKind, &client.ScopeType, &client.Status, &client.TokenHash, &client.TokenPrefix,
-		&client.OAuthRedirectURI, &client.CreatedByUserID, &client.CreatedAt, &client.ActivatedAt,
-		&client.LastSeenAt, &client.BlockedAt, &client.BlockedReason,
-	)
-	if err == pgx.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if _, err := r.db.Exec(ctx, `UPDATE mcp_oauth_tokens SET last_used_at = NOW() WHERE token_hash = $1`, tokenHash); err != nil {
-		return nil, err
-	}
-	if err := r.hydrateClientAccounts(ctx, client); err != nil {
-		return nil, err
-	}
-	return client, nil
-}
-
-func (r *MCPRepository) SetClientAccounts(ctx context.Context, clientID uuid.UUID, accountIDs []uuid.UUID) error {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
+	tag, err := tx.Exec(ctx, `UPDATE mcp_clients SET sender_device_id=$3,sender_epoch_id=$4,sender_owner_id=$5,sender_phone=$6,
+		read_device_id=$7,read_epoch_id=$8,read_owner_id=$9,read_phone=$10,sender_revision=sender_revision+1,updated_at=NOW()
+		WHERE account_id=$1 AND id=$2 AND (sender_device_id,sender_epoch_id,sender_owner_id,sender_phone,read_device_id,read_epoch_id,read_owner_id,read_phone)
+		IS DISTINCT FROM ($3::uuid,$4::uuid,$5::uuid,$6::text,$7::uuid,$8::uuid,$9::uuid,$10::text)`,
+		account, client, sender.device, sender.epoch, sender.owner, sender.phone, reader.device, reader.epoch, reader.owner, reader.phone)
+	if err != nil || tag.RowsAffected() == 0 || sender.device != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
-
-	if _, err := tx.Exec(ctx, `DELETE FROM mcp_client_accounts WHERE client_id = $1`, clientID); err != nil {
-		return err
-	}
-	for _, accountID := range accountIDs {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO mcp_client_accounts (client_id, account_id)
-			VALUES ($1, $2)
-			ON CONFLICT DO NOTHING
-		`, clientID, accountID); err != nil {
+	// Removing the capability preserves read access. Turning it on again requires fresh consent.
+	for _, query := range []string{
+		`UPDATE mcp_oauth_codes SET consumed_at=NOW() WHERE client_id=$1 AND consumed_at IS NULL AND scope='mcp:read mcp:send'`,
+		`UPDATE mcp_oauth_tokens SET scope='mcp:read' WHERE client_id=$1 AND scope='mcp:read mcp:send'`,
+		`UPDATE mcp_oauth_refresh_tokens SET scope='mcp:read' WHERE client_id=$1 AND scope='mcp:read mcp:send'`,
+		`UPDATE mcp_sessions SET scope='mcp:read' WHERE client_id=$1 AND scope='mcp:read mcp:send'`,
+	} {
+		if _, err = tx.Exec(ctx, query, client); err != nil {
 			return err
-		}
-	}
-	return tx.Commit(ctx)
-}
-
-func (r *MCPRepository) hydrateClientAccounts(ctx context.Context, client *domain.MCPClient) error {
-	client.OAuthClientID = client.ID.String()
-	accounts, err := r.ListClientAccounts(ctx, client.ID)
-	if err != nil {
-		return err
-	}
-	client.AllowedAccounts = accounts
-	client.AllowedAccountIDs = make([]uuid.UUID, 0, len(accounts))
-	for _, account := range accounts {
-		if account.IsActive {
-			client.AllowedAccountIDs = append(client.AllowedAccountIDs, account.AccountID)
 		}
 	}
 	return nil
 }
 
-func (r *MCPRepository) ListClientAccounts(ctx context.Context, clientID uuid.UUID) ([]domain.MCPClientAccount, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(a.is_active, true)
-		FROM mcp_client_accounts mca
-		JOIN accounts a ON a.id = mca.account_id
-		WHERE mca.client_id = $1
-		ORDER BY a.name ASC
-	`, clientID)
+func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user uuid.UUID, name, redirect string, sender *MCPSenderSelection) (*domain.MCPClient, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	id := uuid.New()
+	// Legacy schemas require a unique token_hash. This sentinel cannot be used as a bearer.
+	tag, err := tx.Exec(ctx, `INSERT INTO mcp_clients(id,name,account_id,oauth_redirect_uri,token_hash,scope_type,created_by_user_id,activated_at)
+		SELECT $1,$2,$3,$4,'oauth-only:'||$1::uuid::text,'account',$5,NOW() FROM mcp_chat_account_admins WHERE account_id=$3 AND user_id=$5 FOR SHARE`, id, name, account, redirect, user)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, pgx.ErrNoRows
+	}
+	if sender != nil {
+		if err = setMessagingSender(ctx, tx, account, id, *sender); err != nil {
+			return nil, err
+		}
+	}
+	c, err := scanMCPClient(tx.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND id=$2`, account, id))
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'client_created',ARRAY[$2::text],jsonb_build_object('actor_id',$3::uuid,'allow_send',$4::bool,'sender_device_id',$5::uuid,'line_device_id',$6::uuid))`, id, account.String(), user, c.AllowSend, c.SenderDeviceID, c.LineDeviceID); err != nil {
+		return nil, err
+	}
+	return c, tx.Commit(ctx)
+}
+
+func (r *MCPRepository) ListMessagingClients(ctx context.Context, account uuid.UUID) ([]*domain.MCPClient, error) {
+	rows, err := r.db.Query(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND status<>'revoked' ORDER BY created_at DESC,id`, account)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	accounts := make([]domain.MCPClientAccount, 0)
+	res := []*domain.MCPClient{}
 	for rows.Next() {
-		var account domain.MCPClientAccount
-		if err := rows.Scan(&account.AccountID, &account.AccountName, &account.AccountSlug, &account.IsActive); err != nil {
+		c, err := scanMCPClient(rows)
+		if err != nil {
 			return nil, err
 		}
-		accounts = append(accounts, account)
+		res = append(res, c)
 	}
-	return accounts, rows.Err()
+	return res, rows.Err()
 }
 
-func (r *MCPRepository) RotateClientToken(ctx context.Context, id uuid.UUID, tokenHash, tokenPrefix string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE mcp_clients
-		SET token_hash = $2, token_prefix = $3, status = 'active', activated_at = COALESCE(activated_at, NOW()), updated_at = NOW()
-		WHERE id = $1 AND status <> 'revoked'
-	`, id, tokenHash, tokenPrefix)
-	return err
+func (r *MCPRepository) GetMessagingClient(ctx context.Context, account, id uuid.UUID) (*domain.MCPClient, error) {
+	return scanMCPClient(r.db.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND id=$2 AND status<>'revoked'`, account, id))
 }
 
-func (r *MCPRepository) UpdateClientStatus(ctx context.Context, id uuid.UUID, status, reason string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE mcp_clients
-		SET status = $2,
-		    blocked_at = CASE WHEN $2 = 'blocked' THEN NOW() ELSE blocked_at END,
-		    blocked_reason = CASE WHEN $2 = 'blocked' THEN $3 ELSE '' END,
-		    updated_at = NOW()
-		WHERE id = $1
-	`, id, status, reason)
-	return err
+// Public OAuth metadata is available only for an active, manually registered client.
+func (r *MCPRepository) ActiveMessagingClient(ctx context.Context, id uuid.UUID) (*domain.MCPClient, error) {
+	return scanMCPClient(r.db.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients c WHERE id=$1 AND status='active' AND EXISTS(SELECT FROM accounts a WHERE a.id=c.account_id AND a.is_active)`, id))
 }
 
-func (r *MCPRepository) RenameClient(ctx context.Context, id uuid.UUID, name string) error {
-	_, err := r.db.Exec(ctx, `UPDATE mcp_clients SET name = $2, updated_at = NOW() WHERE id = $1`, id, name)
-	return err
-}
-
-func (r *MCPRepository) UpdateClientOAuthRedirectURI(ctx context.Context, id uuid.UUID, redirectURI string) error {
-	_, err := r.db.Exec(ctx, `UPDATE mcp_clients SET oauth_redirect_uri = $2, updated_at = NOW() WHERE id = $1`, id, redirectURI)
-	return err
-}
-
-func (r *MCPRepository) TouchClient(ctx context.Context, id uuid.UUID) {
-	_, _ = r.db.Exec(ctx, `UPDATE mcp_clients SET last_seen_at = NOW(), updated_at = NOW() WHERE id = $1`, id)
-}
-
-func (r *MCPRepository) UpsertSession(ctx context.Context, session *domain.MCPSession) (*domain.MCPSession, error) {
-	row := r.db.QueryRow(ctx, `
-		INSERT INTO mcp_sessions (
-			id, client_id, transport, session_key_hash, ip_hash, user_agent_hash, origin_hash,
-			status, first_seen_at, last_seen_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', NOW(), NOW())
-		ON CONFLICT (client_id, session_key_hash) DO UPDATE
-		SET last_seen_at = NOW(),
-		    transport = EXCLUDED.transport,
-		    ip_hash = EXCLUDED.ip_hash,
-		    user_agent_hash = EXCLUDED.user_agent_hash,
-		    origin_hash = EXCLUDED.origin_hash
-		RETURNING id, client_id, transport, session_key_hash, COALESCE(ip_hash, ''), COALESCE(user_agent_hash, ''),
-		          COALESCE(origin_hash, ''), status, COALESCE(block_reason, ''), first_seen_at, last_seen_at, disconnected_at
-	`, session.ID, session.ClientID, session.Transport, session.SessionKeyHash, session.IPHash, session.UserAgentHash, session.OriginHash)
-
-	out := &domain.MCPSession{}
-	err := row.Scan(
-		&out.ID, &out.ClientID, &out.Transport, &out.SessionKeyHash, &out.IPHash, &out.UserAgentHash,
-		&out.OriginHash, &out.Status, &out.BlockReason, &out.FirstSeenAt, &out.LastSeenAt, &out.DisconnectedAt,
-	)
-	return out, err
-}
-
-func (r *MCPRepository) ListSessions(ctx context.Context, limit int) ([]*domain.MCPSession, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 200
+func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user, id uuid.UUID, status, name string, sender *MCPSenderSelection) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	rows, err := r.db.Query(ctx, `
-		SELECT s.id, s.client_id, c.name, s.transport, s.session_key_hash,
-		       COALESCE(s.ip_hash, ''), COALESCE(s.user_agent_hash, ''), COALESCE(s.origin_hash, ''),
-		       s.status, COALESCE(s.block_reason, ''), s.first_seen_at, s.last_seen_at, s.disconnected_at
-		FROM mcp_sessions s
-		JOIN mcp_clients c ON c.id = s.client_id
-		ORDER BY s.last_seen_at DESC
-		LIMIT $1
-	`, limit)
+	defer tx.Rollback(ctx)
+	var current string
+	err = tx.QueryRow(ctx, `SELECT c.status FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c`, account, id, user).Scan(&current)
+	if err != nil {
+		return err
+	}
+	if status == "" {
+		status = current
+	}
+	if _, err = tx.Exec(ctx, `UPDATE mcp_clients SET name=COALESCE(NULLIF($3::text,''),name),status=$4::text,updated_at=NOW(),blocked_at=CASE WHEN $4='blocked' THEN NOW() ELSE blocked_at END WHERE account_id=$1 AND id=$2`, account, id, name, status); err != nil {
+		return err
+	}
+	if sender != nil {
+		if err = setMessagingSender(ctx, tx, account, id, *sender); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata)
+			SELECT id,'client_sender_configured',ARRAY[account_id::text],jsonb_build_object('actor_id',$3::uuid,'sender_device_id',sender_device_id,
+			'line_device_id',COALESCE(sender_device_id,read_device_id)) FROM mcp_clients WHERE account_id=$1 AND id=$2`, account, id, user); err != nil {
+			return err
+		}
+	}
+	if status != "active" {
+		for _, q := range []string{
+			`UPDATE mcp_oauth_codes SET consumed_at=NOW() WHERE client_id=$1 AND consumed_at IS NULL`,
+			`UPDATE mcp_oauth_tokens SET revoked_at=NOW() WHERE client_id=$1 AND revoked_at IS NULL`,
+			`UPDATE mcp_oauth_refresh_tokens SET revoked_at=NOW() WHERE client_id=$1 AND revoked_at IS NULL`,
+			`UPDATE mcp_sessions SET status='closed',disconnected_at=NOW() WHERE client_id=$1 AND status='active'`,
+		} {
+			if _, err = tx.Exec(ctx, q, id); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,$2,ARRAY[$3::text],jsonb_build_object('actor_id',$4::uuid))`, id, "client_"+status, account.String(), user); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MCPOAuthCode, consentHash string, senderRevision int64) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var account uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT c.account_id FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$2
+	WHERE c.id=$1 AND c.status='active' AND c.oauth_redirect_uri=$3 AND ($4::text='mcp:read' OR (c.sender_device_id IS NOT NULL AND c.sender_revision=$5 AND $4='mcp:read mcp:send')) FOR SHARE OF c,a`, code.ClientID, code.UserID, code.RedirectURI, code.Scope, senderRevision).Scan(&account)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO mcp_oauth_codes(id,code_hash,client_id,redirect_uri,code_challenge,code_challenge_method,resource,scope,user_id,expires_at,consent_hash)
+	VALUES($1,$2,$3,$4,$5,'S256',$6,$7,$8,$9,$10)`, code.ID, code.CodeHash, code.ClientID, code.RedirectURI, code.CodeChallenge, code.Resource, code.Scope, code.UserID, code.ExpiresAt, consentHash)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'oauth_authorized',ARRAY[$2::text],jsonb_build_object('user_id',$3::uuid,'scope',$4::text))`, code.ClientID, account.String(), code.UserID, code.Scope); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+type MCPTokenExchange struct {
+	ClientID                                                                                                uuid.UUID
+	Resource, CodeHash, RedirectURI, Challenge, RefreshHash, AccessHash, NextRefreshHash, IPHash, AgentHash string
+	AccessUntil, RefreshUntil                                                                               time.Time
+}
+type MCPGrant struct {
+	AccountID, UserID, ClientID, SessionID uuid.UUID
+	Scope, ClientName                      string
+}
+
+// Exchange, refresh, suspension and permanent revocation serialize on the client
+// row. A repeated authorization code or refresh cannot create a second pair.
+func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenExchange) (*MCPGrant, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	g := &MCPGrant{ClientID: p.ClientID}
+	err = tx.QueryRow(ctx, `SELECT c.account_id,c.name FROM mcp_clients c JOIN accounts a ON a.id=c.account_id AND a.is_active WHERE c.id=$1 AND c.status='active' FOR UPDATE OF c`, p.ClientID).Scan(&g.AccountID, &g.ClientName)
+	if err != nil {
+		return nil, err
+	}
+	// Serialize grants with administrator demotion/account suspension. Holding
+	// a share lock on the view locks its underlying membership, user and account.
+	actorQuery := `SELECT a.user_id FROM mcp_chat_account_admins a WHERE a.account_id=$1 AND a.user_id=(
+	   SELECT user_id FROM mcp_oauth_codes WHERE client_id=$2 AND code_hash=$3) FOR SHARE OF a`
+	proofHash := p.CodeHash
+	if p.RefreshHash != "" {
+		actorQuery = `SELECT a.user_id FROM mcp_chat_account_admins a WHERE a.account_id=$1 AND a.user_id=(
+	   SELECT s.user_id FROM mcp_sessions s JOIN mcp_oauth_refresh_tokens rt ON s.id=rt.session_id WHERE rt.client_id=$2 AND rt.token_hash=$3) FOR SHARE OF a`
+		proofHash = p.RefreshHash
+	}
+	if err = tx.QueryRow(ctx, actorQuery, g.AccountID, g.ClientID, proofHash).Scan(&g.UserID); err != nil {
+		return nil, err
+	}
+	if p.RefreshHash == "" {
+		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_codes oc SET consumed_at=NOW() FROM mcp_chat_account_admins a,mcp_clients c
+		WHERE oc.client_id=c.id AND c.id=$1 AND oc.code_hash=$2 AND oc.redirect_uri=$3 AND c.oauth_redirect_uri=oc.redirect_uri AND oc.resource=$4
+		AND oc.code_challenge=$5 AND oc.code_challenge_method='S256' AND oc.expires_at>NOW() AND oc.consumed_at IS NULL AND oc.consent_hash IS NOT NULL
+		AND a.account_id=c.account_id AND a.user_id=oc.user_id AND (oc.scope='mcp:read' OR (c.sender_device_id IS NOT NULL AND oc.scope='mcp:read mcp:send'))
+		RETURNING oc.user_id,oc.scope`, p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&g.UserID, &g.Scope)
+		if err != nil {
+			return nil, err
+		}
+		g.SessionID = uuid.New()
+		_, err = tx.Exec(ctx, `INSERT INTO mcp_sessions(id,client_id,user_id,scope,expires_at,session_key_hash,ip_hash,user_agent_hash)
+		VALUES($1,$2,$3,$4,$5,$1::uuid::text,$6,$7)`, g.SessionID, p.ClientID, g.UserID, g.Scope, p.RefreshUntil, p.IPHash, p.AgentHash)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_refresh_tokens t SET revoked_at=NOW(),last_used_at=NOW() FROM mcp_active_direct_chat_grants g
+		WHERE t.client_id=$1 AND t.token_hash=$2 AND t.resource=$3 AND t.revoked_at IS NULL AND t.expires_at>NOW()
+		AND g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope RETURNING g.user_id,g.scope,g.session_id`,
+			p.ClientID, p.RefreshHash, p.Resource).Scan(&g.UserID, &g.Scope, &g.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		_, err = tx.Exec(ctx, `UPDATE mcp_sessions SET expires_at=$2,last_seen_at=NOW() WHERE id=$1 AND status='active'`, g.SessionID, p.RefreshUntil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, v := range []struct {
+		q, hash string
+		until   time.Time
+	}{
+		{`INSERT INTO mcp_oauth_tokens(token_hash,client_id,session_id,resource,scope,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, p.AccessHash, p.AccessUntil},
+		{`INSERT INTO mcp_oauth_refresh_tokens(token_hash,client_id,session_id,resource,scope,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, p.NextRefreshHash, p.RefreshUntil},
+	} {
+		if _, err = tx.Exec(ctx, v.q, v.hash, p.ClientID, g.SessionID, p.Resource, g.Scope, v.until); err != nil {
+			return nil, err
+		}
+	}
+	event := "oauth_token_issued"
+	if p.RefreshHash != "" {
+		event = "oauth_token_refreshed"
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata) VALUES($1,$2,$3,ARRAY[$4::text],jsonb_build_object('actor_id',$5::uuid,'scope',$6::text))`, g.ClientID, g.SessionID, event, g.AccountID.String(), g.UserID, g.Scope); err != nil {
+		return nil, err
+	}
+	return g, tx.Commit(ctx)
+}
+
+func (r *MCPRepository) AuthenticateMessagingToken(ctx context.Context, hash, resource string) (*MCPGrant, error) {
+	g := &MCPGrant{}
+	err := r.db.QueryRow(ctx, `WITH auth_grant AS (
+		SELECT g.*,c.name FROM mcp_oauth_tokens t JOIN mcp_active_direct_chat_grants g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
+		JOIN mcp_clients c ON c.id=g.client_id WHERE t.token_hash=$1 AND t.resource=$2 AND t.revoked_at IS NULL AND t.expires_at>NOW()
+	), touch_session AS(UPDATE mcp_sessions s SET last_seen_at=NOW() FROM auth_grant g WHERE s.id=g.session_id AND s.last_seen_at<NOW()-INTERVAL '1 minute'),
+	touch_client AS(UPDATE mcp_clients c SET last_seen_at=NOW() FROM auth_grant g WHERE g.client_id=c.id AND (c.last_seen_at IS NULL OR c.last_seen_at<NOW()-INTERVAL '1 minute'))
+	SELECT account_id,user_id,client_id,session_id,scope,name FROM auth_grant`, hash, resource).Scan(&g.AccountID, &g.UserID, &g.ClientID, &g.SessionID, &g.Scope, &g.ClientName)
+	return g, err
+}
+
+func (r *MCPRepository) CloseMessagingSession(ctx context.Context, account, user, id uuid.UUID) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var client uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT c.id FROM mcp_clients c JOIN mcp_sessions s ON s.client_id=c.id JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND s.id=$2 FOR UPDATE OF c`, account, id, user).Scan(&client)
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`UPDATE mcp_sessions SET status='closed',disconnected_at=COALESCE(disconnected_at,NOW()) WHERE id=$1`,
+		`UPDATE mcp_oauth_tokens SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL`,
+		`UPDATE mcp_oauth_refresh_tokens SET revoked_at=NOW() WHERE session_id=$1 AND revoked_at IS NULL`,
+	} {
+		if _, err = tx.Exec(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids) VALUES($1,$2,'session_closed',ARRAY[$3::text])`, client, id, account.String()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *MCPRepository) ListMessagingSessions(ctx context.Context, account uuid.UUID) ([]*domain.MCPSession, error) {
+	rows, err := r.db.Query(ctx, `SELECT s.id,s.client_id,c.name,s.transport,s.status,s.first_seen_at,s.last_seen_at,s.disconnected_at FROM mcp_sessions s JOIN mcp_clients c ON c.id=s.client_id WHERE c.account_id=$1 ORDER BY s.last_seen_at DESC,s.id LIMIT 200`, account)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var sessions []*domain.MCPSession
+	res := []*domain.MCPSession{}
 	for rows.Next() {
-		session := &domain.MCPSession{}
-		if err := rows.Scan(
-			&session.ID, &session.ClientID, &session.ClientName, &session.Transport, &session.SessionKeyHash,
-			&session.IPHash, &session.UserAgentHash, &session.OriginHash,
-			&session.Status, &session.BlockReason, &session.FirstSeenAt, &session.LastSeenAt, &session.DisconnectedAt,
-		); err != nil {
+		var v domain.MCPSession
+		if err := rows.Scan(&v.ID, &v.ClientID, &v.ClientName, &v.Transport, &v.Status, &v.FirstSeenAt, &v.LastSeenAt, &v.DisconnectedAt); err != nil {
 			return nil, err
 		}
-		sessions = append(sessions, session)
+		res = append(res, &v)
 	}
-	return sessions, rows.Err()
+	return res, rows.Err()
 }
 
-func (r *MCPRepository) UpdateSessionStatus(ctx context.Context, id uuid.UUID, status, reason string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE mcp_sessions
-		SET status = $2,
-		    block_reason = CASE WHEN $2 = 'blocked' THEN $3 ELSE '' END,
-		    disconnected_at = CASE WHEN $2 IN ('blocked', 'closed') THEN NOW() ELSE disconnected_at END
-		WHERE id = $1
-	`, id, status, reason)
-	return err
-}
-
-func (r *MCPRepository) RecordAuditEvent(ctx context.Context, event *domain.MCPAuditEvent) error {
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
+func (r *MCPRepository) RecordAuditEvent(ctx context.Context, e *domain.MCPAuditEvent) error {
+	if e.AccountIDs == nil {
+		e.AccountIDs = []string{}
 	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = time.Now()
-	}
-	metadata := []byte("{}")
-	if event.Metadata != nil {
-		if raw, err := json.Marshal(event.Metadata); err == nil {
-			metadata = raw
+	m := []byte("{}")
+	if e.Metadata != nil {
+		var err error
+		m, err = json.Marshal(e.Metadata)
+		if err != nil {
+			return err
 		}
 	}
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO mcp_audit_events (
-			id, client_id, session_id, event_type, tool_name, account_ids, result_count,
-			ip_hash, user_agent_hash, metadata, created_at
-		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, event.ID, event.ClientID, event.SessionID, event.EventType, event.ToolName, event.AccountIDs, event.ResultCount, event.IPHash, event.UserAgentHash, metadata, event.CreatedAt)
+	_, err := r.db.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,tool_name,account_ids,result_count,ip_hash,user_agent_hash,metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, e.ClientID, e.SessionID, e.EventType, e.ToolName, e.AccountIDs, e.ResultCount, e.IPHash, e.UserAgentHash, m)
 	return err
 }
-
-func (r *MCPRepository) ListAuditEvents(ctx context.Context, limit int) ([]*domain.MCPAuditEvent, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 200
-	}
-	rows, err := r.db.Query(ctx, `
-		SELECT e.id, e.client_id, COALESCE(c.name, ''), e.session_id, e.event_type, COALESCE(e.tool_name, ''),
-		       COALESCE(e.account_ids, ARRAY[]::TEXT[]), COALESCE(e.result_count, 0),
-		       COALESCE(e.ip_hash, ''), COALESCE(e.user_agent_hash, ''), COALESCE(e.metadata, '{}'::jsonb), e.created_at
-		FROM mcp_audit_events e
-		LEFT JOIN mcp_clients c ON c.id = e.client_id
-		ORDER BY e.created_at DESC
-		LIMIT $1
-	`, limit)
+func (r *MCPRepository) ListMessagingAudit(ctx context.Context, account uuid.UUID) ([]*domain.MCPAuditEvent, error) {
+	rows, err := r.db.Query(ctx, `SELECT e.id,e.client_id,c.name,e.session_id,e.event_type,e.tool_name,e.account_ids,e.result_count,e.metadata,e.created_at FROM mcp_audit_events e JOIN mcp_clients c ON c.id=e.client_id WHERE c.account_id=$1 ORDER BY e.created_at DESC,e.id LIMIT 200`, account)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var events []*domain.MCPAuditEvent
+	res := []*domain.MCPAuditEvent{}
 	for rows.Next() {
-		event := &domain.MCPAuditEvent{}
-		var metadata []byte
-		if err := rows.Scan(
-			&event.ID, &event.ClientID, &event.ClientName, &event.SessionID, &event.EventType, &event.ToolName,
-			&event.AccountIDs, &event.ResultCount, &event.IPHash, &event.UserAgentHash, &metadata, &event.CreatedAt,
-		); err != nil {
+		var e domain.MCPAuditEvent
+		var b []byte
+		if err := rows.Scan(&e.ID, &e.ClientID, &e.ClientName, &e.SessionID, &e.EventType, &e.ToolName, &e.AccountIDs, &e.ResultCount, &b, &e.CreatedAt); err != nil {
 			return nil, err
 		}
-		if len(metadata) > 0 {
-			_ = json.Unmarshal(metadata, &event.Metadata)
+		if err = json.Unmarshal(b, &e.Metadata); err != nil {
+			return nil, err
 		}
-		events = append(events, event)
+		res = append(res, &e)
 	}
-	return events, rows.Err()
+	return res, rows.Err()
 }
