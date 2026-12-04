@@ -18,6 +18,8 @@ import (
 type MCPChatActor struct{ Account, Client, User, Session uuid.UUID }
 
 type MCPChatSummary struct {
+	ContactPhone  *string    `json:"contact_phone"`
+	IsSelfChat    *bool      `json:"is_self_chat"`
 	ID            uuid.UUID  `json:"id"`
 	Name          string     `json:"name"`
 	Kind          string     `json:"kind"`
@@ -111,8 +113,16 @@ func (r *Repositories) MCPListChats(ctx context.Context, account uuid.UUID, grou
 	if cur.filter != "" {
 		return nil, "", errors.New("message cursor cannot be used to list chats")
 	}
-	rows, e := r.DB().Query(ctx, `SELECT c.id,`+mcpChatName+`, CASE WHEN c.jid LIKE '%@g.us' THEN 'group' ELSE 'direct' END,COALESCE(d.name,''),c.last_message_at
-		FROM chats c`+mcpChatJoins+`WHERE c.account_id=$1 AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us')
+	rows, e := r.DB().Query(ctx, `SELECT c.id,`+mcpChatName+`, CASE WHEN c.jid LIKE '%@g.us' THEN 'group' ELSE 'direct' END,COALESCE(d.name,''),c.last_message_at,
+		CASE WHEN peer.pn ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' THEN '+'||split_part(peer.pn,'@',1) END,
+		CASE WHEN c.jid=owner.own_lid THEN true WHEN peer.pn ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' AND owner.own_pn IS NOT NULL THEN peer.pn=owner.own_pn END
+		FROM chats c`+mcpChatJoins+`
+		LEFT JOIN whatsapp_conversation_owners owner ON owner.account_id=c.account_id AND owner.id=c.whatsapp_owner_id AND c.jid NOT LIKE '%@g.us'
+		LEFT JOIN whatsapp_device_owner_epochs epoch ON epoch.account_id=c.account_id AND epoch.device_id=c.device_id AND epoch.owner_id=owner.id AND epoch.ended_at IS NULL
+		LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=epoch.account_id AND scope.device_id=epoch.device_id AND scope.session_fingerprint=epoch.session_fingerprint
+		LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=c.jid
+		CROSS JOIN LATERAL(SELECT CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid WHEN c.jid=owner.own_lid THEN owner.own_pn ELSE pair.pn_jid END AS pn) peer
+		WHERE c.account_id=$1 AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us')
 		AND ($3='all' OR ($3='group')=(c.jid LIKE '%@g.us')) AND ($4='' OR strpos(lower(`+mcpChatName+`),lower($4))>0)
 		AND ($5::uuid IS NULL OR (COALESCE(c.last_message_at,'-infinity'),c.id)<(COALESCE($6::timestamptz,'-infinity'),$5::uuid))
 		ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $7`, account, groups, kind, q, cur.ID, cur.At, limit+1)
@@ -129,7 +139,7 @@ func (r *Repositories) MCPListChats(ctx context.Context, account uuid.UUID, grou
 			break
 		}
 		var x MCPChatSummary
-		if e = rows.Scan(&x.ID, &x.Name, &x.Kind, &x.DeviceName, &x.LastMessageAt); e != nil {
+		if e = rows.Scan(&x.ID, &x.Name, &x.Kind, &x.DeviceName, &x.LastMessageAt, &x.ContactPhone, &x.IsSelfChat); e != nil {
 			return nil, "", e
 		}
 		result = append(result, x)

@@ -31,4 +31,12 @@ CREATE TABLE IF NOT EXISTS whatsapp_peer_identity_aliases (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_peer_identity_name ON messages(account_id,device_id,from_jid,timestamp DESC,id DESC)
  WHERE is_from_me=FALSE AND NULLIF(BTRIM(from_name),'') IS NOT NULL;
+CREATE OR REPLACE FUNCTION clarin_peer_lookup_phone(raw_phone text) RETURNS text
+ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $phone$
+ SELECT CASE WHEN digits ~ '^9[0-9]{8}$' THEN '51'||digits ELSE digits END
+ FROM (SELECT regexp_replace(raw_phone,'[^0-9]','','g') AS digits) normalized
+$phone$;
+CREATE INDEX IF NOT EXISTS idx_contacts_peer_lookup_phone ON contacts(account_id,clarin_peer_lookup_phone(phone));
+CREATE INDEX IF NOT EXISTS idx_contacts_peer_lookup_jid ON contacts(account_id,lower(btrim(jid)));
+CREATE INDEX IF NOT EXISTS idx_contact_phones_peer_lookup ON contact_phones(clarin_peer_lookup_phone(phone),contact_id);
 `

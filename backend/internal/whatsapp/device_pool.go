@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -568,6 +569,13 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		return
 	}
 	defer release()
+	switch rawEvt.(type) {
+	case *events.Message, *events.Receipt, *events.HistorySync:
+		if instance.Client == nil || instance.Client.Store == nil {
+			return
+		}
+		ctx = repository.WithCompanionSession(ctx, deviceSessionFingerprint(instance.Client.Store))
+	}
 	switch evt := rawEvt.(type) {
 	case *events.Connected:
 		p.handleConnected(ctx, instance)
@@ -1110,23 +1118,19 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	if protocolMsg := groupEventProtocol(evt); protocolMsg != nil {
 		if protocolMsg.GetType() == waE2E.ProtocolMessage_REVOKE {
 			revokedID := protocolMsg.GetKey().GetID()
-			chatJID := evt.Info.Chat.ToNonAD().String()
-			if _, identity, identityErr := p.getOrCreateMessageChat(ctx, instance, evt.Info.MessageSource, ""); identityErr == nil && !identity.JID.IsEmpty() {
-				chatJID = identity.JID.ToNonAD().String()
+			chat, err := p.repos.Chat.FindByDeviceJID(ctx, instance.AccountID, instance.ID, evt.Info.Chat.ToNonAD().String())
+			if err != nil || chat == nil {
+				return
 			}
-
-			// Mark message as revoked in DB
-			if err := p.repos.Message.MarkAsRevoked(ctx, instance.AccountID, chatJID, revokedID); err != nil {
-				log.Printf("[Revoke] Failed to mark message %s as revoked: %v", revokedID, err)
+			if err := p.repos.Message.MarkAsRevoked(ctx, instance.AccountID, chat.ID, revokedID); err != nil {
+				log.Printf("[Revoke] Failed to persist revocation: %v", err)
+				return
 			}
-			if chat, err := p.repos.Chat.FindByJID(ctx, instance.AccountID, chatJID); err == nil && chat != nil {
-				p.invalidateChatCaches(instance.AccountID, chat.ID)
-			} else {
-				p.invalidateAccountMessageCaches(instance.AccountID)
-			}
-
+			p.invalidateChatCaches(instance.AccountID, chat.ID)
+			chatJID := chat.JID
 			// Broadcast revocation to frontend
-			p.hub.BroadcastToAccount(instance.AccountID, ws.EventMessageRevoked, map[string]interface{}{
+			p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventMessageRevoked, map[string]interface{}{
+				"chat_id": chat.ID, "device_id": instance.ID,
 				"chat_jid":   chatJID,
 				"message_id": revokedID,
 				"is_from_me": evt.Info.IsFromMe,
@@ -1897,8 +1901,7 @@ func (p *DevicePool) handleReceipt(ctx context.Context, instance *DeviceInstance
 	case types.ReceiptTypeDelivered:
 		status = "delivered"
 	case types.ReceiptTypeReadSelf, types.ReceiptTypePlayedSelf:
-		identity := p.resolveMessagePeerIdentity(ctx, instance, evt.MessageSource)
-		chat, err := p.repos.Chat.FindByJID(ctx, instance.AccountID, identity.JID.ToNonAD().String())
+		chat, err := p.repos.Chat.FindByDeviceJID(ctx, instance.AccountID, instance.ID, evt.Chat.ToNonAD().String())
 		if err == nil && chat != nil {
 			for _, id := range evt.MessageIDs {
 				_, _, _ = p.repos.Chat.MarkAsRead(ctx, instance.AccountID, chat.ID, id)
@@ -1920,22 +1923,26 @@ func (p *DevicePool) handleReceipt(ctx context.Context, instance *DeviceInstance
 		return
 	}
 
-	identity := p.resolveMessagePeerIdentity(ctx, instance, evt.MessageSource)
-	chatJID := identity.JID.ToNonAD().String()
+	chat, err := p.repos.Chat.FindByDeviceJID(ctx, instance.AccountID, instance.ID, evt.Chat.ToNonAD().String())
+	if err != nil || chat == nil {
+		return
+	}
+	chatJID := chat.JID
 
 	log.Printf("[Receipt] type=%s status=%s chat=%s msgs=%v", evt.Type, status, chatJID, evt.MessageIDs)
 
 	// Persist receipt status in database (only upgrade: sent→delivered→read)
 	if len(evt.MessageIDs) > 0 {
 		for _, msgID := range evt.MessageIDs {
-			if err := p.repos.Message.UpdateStatusUpgrade(ctx, instance.AccountID, chatJID, msgID, status, evt.Timestamp); err != nil {
+			if err := p.repos.Message.UpdateStatusUpgrade(ctx, instance.AccountID, chat.ID, msgID, status, evt.Timestamp); err != nil {
 				log.Printf("[Receipt] Failed to update status for %s: %v", msgID, err)
 			}
 		}
 	}
 
 	// Broadcast receipt status to frontend
-	p.hub.BroadcastToAccount(instance.AccountID, ws.EventMessageStatus, map[string]interface{}{
+	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventMessageStatus, map[string]interface{}{
+		"chat_id": chat.ID, "device_id": instance.ID,
 		"message_ids": evt.MessageIDs,
 		"chat_jid":    chatJID,
 		"status":      status,
@@ -2875,7 +2882,7 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 	// Provider push names include group-only authors. Only address-book entries
 	// or an existing direct conversation may flow into personal CRM contacts.
 	directPeers := map[string]bool{}
-	rows, peerErr := p.repos.DB().Query(ctx, `SELECT jid FROM chats WHERE account_id=$1 AND channel_key='whatsapp_web' AND jid NOT LIKE '%@g.us'`, instance.AccountID)
+	rows, peerErr := p.repos.DB().Query(ctx, `SELECT jid FROM chats WHERE account_id=$1 AND channel_key=clarin_device_chat_channel($1,$2) AND jid NOT LIKE '%@g.us'`, instance.AccountID, instance.ID)
 	if peerErr != nil {
 		return
 	}
@@ -3260,7 +3267,7 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 
 	chat, err := p.outgoingMessageChat(ctx, instance, jid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get/create chat: %w", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 
 	// Create message record
@@ -3281,10 +3288,7 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
-		if send, ok := domain.MessageSendContextFrom(ctx); ok && send.Sender.Origin == "mcp" {
-			return nil, fmt.Errorf("WhatsApp aceptó el mensaje pero no se pudo confirmar su registro")
-		}
-		log.Printf("[SendMessage] Failed to save message: %v", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -3314,6 +3318,11 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
+	if send, ok := domain.MessageSendContextFrom(ctx); ok && send.RecordProviderAttempt != nil {
+		if err := send.RecordProviderAttempt(ctx, instance.ID, request.ID); err != nil {
+			return whatsmeow.SendResponse{}, jid, err
+		}
+	}
 	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.Sender.Origin == "mcp" {
 		return deliverMCPChatOnce(jid, func(lookup bool) (types.JID, error) { return p.mcpTransportTarget(ctx, instance, jid, lookup) },
 			func(to types.JID) error {
@@ -3371,6 +3380,19 @@ func (p *DevicePool) ensureOutboundAllowed(ctx context.Context, instance *Device
 	}
 	if instance == nil || instance.AccountID == uuid.Nil {
 		return fmt.Errorf("no se pudo validar la cuenta del dispositivo")
+	}
+	if instance.Client == nil || instance.Client.Store == nil || instance.Client.Store.ID == nil {
+		return repository.ErrChatBindingChanged
+	}
+	var active bool
+	err := p.repos.DB().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM whatsapp_device_owner_epochs e JOIN whatsapp_conversation_owners o
+	 ON o.account_id=e.account_id AND o.id=e.owner_id WHERE e.account_id=$1 AND e.device_id=$2 AND e.ended_at IS NULL
+	 AND e.session_fingerprint=$3 AND o.own_pn=$4)`, instance.AccountID, instance.ID, deviceSessionFingerprint(instance.Client.Store), instance.Client.Store.ID.ToNonAD().String()).Scan(&active)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return repository.ErrChatBindingChanged
 	}
 	identities := []string{recipient.ToNonAD().String(), recipient.User}
 	if p.store != nil && p.store.LIDMap != nil {
@@ -3453,7 +3475,7 @@ func (p *DevicePool) SendReplyMessage(ctx context.Context, deviceID uuid.UUID, t
 
 	chat, err := p.outgoingMessageChat(ctx, instance, jid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get/create chat: %w", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 
 	// Create message record
@@ -3478,10 +3500,7 @@ func (p *DevicePool) SendReplyMessage(ctx context.Context, deviceID uuid.UUID, t
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
-		if send, ok := domain.MessageSendContextFrom(ctx); ok && send.Sender.Origin == "mcp" {
-			return nil, fmt.Errorf("WhatsApp aceptó la respuesta pero no se pudo confirmar su registro")
-		}
-		log.Printf("[SendReplyMessage] Failed to save message: %v", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -3654,7 +3673,7 @@ func (p *DevicePool) SendPoll(ctx context.Context, deviceID uuid.UUID, to, quest
 
 	chat, err := p.outgoingMessageChat(ctx, instance, jid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get/create chat: %w", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 
 	message := &domain.Message{
@@ -3676,7 +3695,7 @@ func (p *DevicePool) SendPoll(ctx context.Context, deviceID uuid.UUID, to, quest
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
-		log.Printf("[SendPoll] Failed to save message: %v", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -4014,12 +4033,27 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 	}
 
 	// Upload to WhatsApp with retry for transient network errors
-	log.Printf("[UploadMedia] Uploading %s (%d bytes)", mediaType, len(data))
+	file, mcpFile := domain.MCPChatFileFromContext(ctx)
+	if mcpFile {
+		actor, ok := domain.MessageSendContextFrom(ctx)
+		digest := sha256.Sum256(data)
+		if !ok || actor.AccountID != instance.AccountID || actor.Sender.Origin != "mcp" || instance.Client.Store == nil ||
+			file.AssetID == uuid.Nil || !bytes.Equal(file.ContentSHA256, digest[:]) || file.MediaURL != mediaURL || file.MediaType != mediaType ||
+			actor.DeviceSessionFingerprint == "" || deviceSessionFingerprint(instance.Client.Store) != actor.DeviceSessionFingerprint ||
+			p.requirePeerIdentitySession(instance, actor.DeviceSessionFingerprint) != nil || file.BeforeUpload == nil {
+			return nil, ErrMCPDestinationUnverified
+		}
+		if err := file.BeforeUpload(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		log.Printf("[UploadMedia] Uploading %s (%d bytes)", mediaType, len(data))
+	}
 	var uploaded whatsmeow.UploadResponse
 	var uploadErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		uploaded, uploadErr = instance.Client.Upload(ctx, data, waMediaType)
-		if uploadErr == nil {
+		if uploadErr == nil || mcpFile {
 			break
 		}
 		errStr := uploadErr.Error()
@@ -4044,7 +4078,9 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 		return nil, fmt.Errorf("failed to upload to WhatsApp: %w", uploadErr)
 	}
 
-	log.Printf("[UploadMedia] Upload complete: %s (%d bytes)", mediaType, len(data))
+	if !mcpFile {
+		log.Printf("[UploadMedia] Upload complete: %s (%d bytes)", mediaType, len(data))
+	}
 	return &PreUploadedMedia{
 		URL:              uploaded.URL,
 		DirectPath:       uploaded.DirectPath,
@@ -4155,7 +4191,7 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 
 	chat, err := p.outgoingMessageChat(ctx, instance, jid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get/create chat: %w", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 
 	// Create message record
@@ -4182,6 +4218,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	if media.MediaType == domain.MessageTypeDocument {
 		message.MediaFilename = strPtr(documentFilename)
 	}
+	if file, ok := domain.MCPChatFileFromContext(ctx); ok && file.AssetID != uuid.Nil && file.MediaURL == media.OriginalURL {
+		message.MediaAssetID = &file.AssetID
+	}
 	if quote != nil {
 		message.QuotedMessageID = strPtr(quote.messageID)
 		message.QuotedBody = strPtr(quote.body)
@@ -4195,7 +4234,7 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	}
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
-		log.Printf("[SendPreUploadedMedia] Failed to save message: %v", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -4210,7 +4249,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 		"message": message,
 	})
 
-	log.Printf("[SendPreUploadedMedia] %s -> %s: [%s]", instance.JID, jid.String(), media.MediaType)
+	if _, mcpFile := domain.MCPChatFileFromContext(ctx); !mcpFile {
+		log.Printf("[SendPreUploadedMedia] %s -> %s: [%s]", instance.JID, jid.String(), media.MediaType)
+	}
 	return message, nil
 }
 
@@ -4301,7 +4342,7 @@ func (p *DevicePool) SendContactMessage(ctx context.Context, deviceID uuid.UUID,
 
 	chat, err := p.outgoingMessageChat(ctx, instance, jid)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get/create chat: %w", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 
 	// Create message record
@@ -4324,7 +4365,7 @@ func (p *DevicePool) SendContactMessage(ctx context.Context, deviceID uuid.UUID,
 	}
 
 	if err := p.repos.Message.Create(ctx, dbMsg); err != nil {
-		log.Printf("[SendContactMessage] Failed to save message: %v", err)
+		return nil, domain.ErrSendOutcomePending
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 

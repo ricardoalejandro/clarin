@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/domain"
 )
 
 // ReserveLinkPreviewMedia records the object before uploading any bytes. A
@@ -23,6 +24,30 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 	if _, err = hex.DecodeString(strings.TrimPrefix(hash, "link_preview:")); err != nil {
 		return id, "", false, fmt.Errorf("invalid link preview hash")
 	}
+	return r.reserveChatMedia(ctx, accountID, hash, size, "link-preview.jpg", "image/jpeg", "image", "link_preview", "link-previews", ".jpg")
+}
+
+func (r *MediaAssetRepository) ReserveMCPChatFile(ctx context.Context, accountID uuid.UUID, digest []byte, size int64, filename, mime string) (uuid.UUID, string, bool, error) {
+	var kind, ext string
+	switch mime {
+	case "image/jpeg":
+		kind, ext = "image", ".jpg"
+	case "image/png":
+		kind, ext = "image", ".png"
+	case "application/pdf":
+		kind, ext = "document", ".pdf"
+	default:
+		return uuid.Nil, "", false, errors.New("unsupported chat file")
+	}
+	if accountID == uuid.Nil || len(digest) != 32 || filename == "" || size <= 0 || size > domain.MCPFileMaxBytes {
+		return uuid.Nil, "", false, errors.New("invalid chat file")
+	}
+	return r.reserveChatMedia(ctx, accountID, "mcp_file:"+hex.EncodeToString(digest), size, filename, mime, kind, "mcp_file", "mcp-attachments", ext)
+}
+
+func (r *MediaAssetRepository) reserveChatMedia(ctx context.Context, accountID uuid.UUID, hash string, size int64, filename, mime, kind, source, folder, ext string) (id uuid.UUID, key string, reused bool, err error) {
+	staging := source + "_uploading"
+	base := accountID.String() + "/" + folder + "/" + strings.TrimPrefix(hash, source+":")
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return id, "", false, err
@@ -41,8 +66,13 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 		return id, "", false, err
 	}
 	if err == nil && status == "active" {
-		if !validLinkPreviewObjectKey(accountID, key) {
-			return id, "", false, fmt.Errorf("invalid stored link preview object")
+		if key != base+ext {
+			retired, ok := strings.CutPrefix(key, base+"-")
+			suffix, match := strings.CutSuffix(retired, ext)
+			objectID, parseErr := uuid.Parse(suffix)
+			if !ok || !match || parseErr != nil || suffix != objectID.String() {
+				return id, "", false, errors.New("invalid stored chat media object")
+			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE media_assets SET updated_at=NOW() WHERE account_id=$1 AND id=$2`, accountID, id)
 		if err == nil {
@@ -50,7 +80,7 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 		}
 		return id, key, true, err
 	}
-	if err == nil && (strings.Contains(status, "deleting") || (status == "link_preview_uploading" && time.Since(updated) < 10*time.Minute)) {
+	if err == nil && (strings.Contains(status, "deleting") || (status == staging && time.Since(updated) < 10*time.Minute)) {
 		return id, "", false, ErrMediaAssetDeletionInProgress
 	}
 	if id != uuid.Nil {
@@ -73,19 +103,19 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 		return id, "", false, fmt.Errorf("account storage limit reached")
 	}
 	// Never reuse a retired physical key: a previous purge may still be retrying.
-	key = accountID.String() + "/link-previews/" + strings.TrimPrefix(hash, "link_preview:") + ".jpg"
+	key = base + ext
 	if id != uuid.Nil {
-		key = accountID.String() + "/link-previews/" + strings.TrimPrefix(hash, "link_preview:") + "-" + uuid.NewString() + ".jpg"
+		key = base + "-" + uuid.NewString() + ext
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO media_assets(account_id,content_hash,object_key,media_type,content_type,filename,size_bytes,status)
-	VALUES($1,$2,$3,'image','image/jpeg','link-preview.jpg',$4,'link_preview_uploading')
-	ON CONFLICT(account_id,content_hash) DO UPDATE SET object_key=EXCLUDED.object_key,size_bytes=EXCLUDED.size_bytes,status='link_preview_uploading',deleted_at=NULL,updated_at=NOW()
-	RETURNING id`, accountID, hash, key, size).Scan(&id)
+	VALUES($1,$2,$3,$5,$6,$7,$4,$8)
+	ON CONFLICT(account_id,content_hash) DO UPDATE SET object_key=EXCLUDED.object_key,size_bytes=EXCLUDED.size_bytes,status=EXCLUDED.status,deleted_at=NULL,updated_at=NOW()
+	RETURNING id`, accountID, hash, key, size, kind, mime, filename, staging).Scan(&id)
 	if err != nil {
 		return id, "", false, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO storage_objects(account_id,object_key,media_type,content_type,filename,size_bytes,source,status)
-	VALUES($1,$2,'image','image/jpeg','link-preview.jpg',$3,'link_preview','active')`, accountID, key, size)
+	VALUES($1,$2,$4,$5,$6,$3,$7,'active')`, accountID, key, size, kind, mime, filename, source)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -93,6 +123,14 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 }
 
 func (r *MediaAssetRepository) CompleteLinkPreviewMedia(ctx context.Context, accountID, id uuid.UUID, key string, uploaded bool) error {
+	return r.completeChatMedia(ctx, accountID, id, key, "link_preview", uploaded)
+}
+
+func (r *MediaAssetRepository) CompleteMCPChatFile(ctx context.Context, accountID, id uuid.UUID, key string, uploaded bool) error {
+	return r.completeChatMedia(ctx, accountID, id, key, "mcp_file", uploaded)
+}
+
+func (r *MediaAssetRepository) completeChatMedia(ctx context.Context, accountID, id uuid.UUID, key, source string, uploaded bool) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -105,14 +143,14 @@ func (r *MediaAssetRepository) CompleteLinkPreviewMedia(ctx context.Context, acc
 	if uploaded {
 		status = "active"
 	}
-	tag, err := tx.Exec(ctx, `UPDATE media_assets SET status=$4,updated_at=NOW() WHERE account_id=$1 AND id=$2 AND object_key=$3 AND status='link_preview_uploading'`, accountID, id, key, status)
+	tag, err := tx.Exec(ctx, `UPDATE media_assets SET status=$4,updated_at=NOW() WHERE account_id=$1 AND id=$2 AND object_key=$3 AND status=$5`, accountID, id, key, status, source+"_uploading")
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrMediaAssetDeletionInProgress
 	}
-	_, err = tx.Exec(ctx, `UPDATE storage_objects SET status=$3,updated_at=NOW() WHERE account_id=$1 AND object_key=$2 AND source='link_preview'`, accountID, key, status)
+	_, err = tx.Exec(ctx, `UPDATE storage_objects SET status=$3,updated_at=NOW() WHERE account_id=$1 AND object_key=$2 AND source=$4`, accountID, key, status, source)
 	if err != nil {
 		return err
 	}

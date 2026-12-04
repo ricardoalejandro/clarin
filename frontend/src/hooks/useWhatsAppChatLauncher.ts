@@ -159,7 +159,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
       if (!isCurrent(activeRequest.generation, activeRequest.sessionKey)) return
       if (!result.success || !result.chat) {
         if (result.code === 'sender_confirmation_required') {
-          const resolution = await resolveWhatsAppChat(phone, { contactId: activeRequest.contactId, signal: activeRequest.controller.signal })
+          const resolution = await resolveWhatsAppChat(phone, { contactId: activeRequest.contactId, deviceId: deviceOption.id, signal: activeRequest.controller.signal })
           if (!isCurrent(activeRequest.generation, activeRequest.sessionKey)) return
           if (resolution.success && resolution.devices.length) {
             setState(current => ({ ...current, phase: 'choosing_device', chat: resolution.chat || null, device: null, devices: resolution.devices, historicalPhone: resolution.historical_phone || '', error: '', notice: 'El canal o el historial cambió. Confirma desde qué número deseas continuar.' }))

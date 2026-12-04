@@ -19,7 +19,11 @@ func (s *Server) subscriptionAccessMiddleware(c *fiber.Ctx) error {
 	if !ok {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"success": false, "error": "Unauthorized"})
 	}
-	decision, err := s.services.Subscription.CheckAccess(c.Context(), accountID)
+	checkAccess := s.services.Subscription.CheckAccess
+	if c.Method() == fiber.MethodGet && strings.TrimSuffix(c.Path(), "/") == "/api/chats" {
+		checkAccess = s.services.Subscription.CheckChatListAccess
+	}
+	decision, err := checkAccess(c.Context(), accountID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar la suscripción"})
 	}

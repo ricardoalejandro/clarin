@@ -2,10 +2,13 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var ErrSendOutcomePending = errors.New("WhatsApp aceptó el envío. Pendiente de confirmar en el historial")
 
 // MessageSender is an immutable attribution, never a name supplied by the composer.
 type MessageSender struct {
@@ -15,6 +18,9 @@ type MessageSender struct {
 }
 
 type MessageSendContext struct {
+	// The browser send ledger records the stanza before dispatch so a later echo
+	// can prove delivery even if the local insert or HTTP response is lost.
+	RecordProviderAttempt func(context.Context, uuid.UUID, string) error
 	DeviceSessionFingerprint string
 	// When present, check a short-lived external grant immediately before each provider attempt.
 	BeforeProviderSend func(context.Context) error

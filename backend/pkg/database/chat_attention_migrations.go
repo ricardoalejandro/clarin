@@ -26,6 +26,8 @@ func chatAttentionMigrations() []string {
 		 PRIMARY KEY(account_id,id)
 		)`,
 		`ALTER TABLE quick_replies ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::jsonb`,
+		`ALTER TABLE chat_send_operations ADD COLUMN IF NOT EXISTS provider_device_id UUID,
+		  ADD COLUMN IF NOT EXISTS provider_chat_id UUID, ADD COLUMN IF NOT EXISTS provider_message_id TEXT`,
 		// Versioned once: neither a restart nor historical re-import resets a user's attention decisions.
 		`DO $$ BEGIN
 		 IF NOT EXISTS (SELECT 1 FROM migration_flags WHERE key='chat_attention_20260921') THEN

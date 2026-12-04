@@ -51,6 +51,8 @@ const ROW_MENU_HEIGHT = 260
 const VIEWPORT_MARGIN = 8
 const CHAT_LIST_RECONCILE_DELAY = 280
 const CHAT_EVENT_DEDUPE_WINDOW = 30_000
+const SNAPSHOT_MAX_AGE_MS = 60_000
+const SNAPSHOT_LIMIT = 12
 
 type LayoutMode = 'compact' | 'medium' | 'wide'
 type ResizePanel = 'left' | 'right'
@@ -104,6 +106,12 @@ const messageTimestampValue = (value?: string) => {
 }
 
 export default function ChatsPage() {
+  const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
+  if (isAuthIdentityChanging(scope)) return <p role="status" className="p-4 text-sm text-slate-600">Actualizando la sesión…</p>
+  return <ScopedChatsPage key={scope} />
+}
+
+function ScopedChatsPage() {
   const { setConversationActive } = useChatMobileChrome()
   const pageRef = useRef<HTMLDivElement>(null)
   const chatListRef = useRef<HTMLDivElement>(null)
@@ -225,7 +233,7 @@ export default function ChatsPage() {
     if (!filterDates.validate()) return
     setInboxView(filterDraft.view); setFilterHasReaction(filterDraft.reaction); setReactionFromMe(filterDraft.from); setReactionEmojis(filterDraft.emojis); setReactionRange(filterDraft.range); setReactionCustomFrom(filterDates.value('from', filterDraft.customFrom)); setReactionCustomTo(filterDates.value('to', filterDraft.customTo)); setShowMobileFilters(false)
   }
-  const chatQueryKey = JSON.stringify([pins.scope, chatKind, filterDevices, filterUnread, filterPending, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
+  const chatQueryKey = JSON.stringify([pins.scope, chatKind, [...filterDevices].sort(), filterUnread, filterPending, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
   const activeChatQueryKeyRef = useRef(chatQueryKey)
   activeChatQueryKeyRef.current = chatQueryKey
 
@@ -258,6 +266,9 @@ export default function ChatsPage() {
   const queryStartedAtRef = useRef(Date.now())
   const preserveContinuityQueryRef = useRef(false)
   const continuitySilentQueryRef = useRef('')
+  const firstPages = useRef(new Map<string, { received: number; rows: Chat[]; total: number }>())
+  const firstPageReady = useRef(false)
+  const accessDenied = useRef(false)
 
   // A cursor and its rows belong to one filter/auth snapshot. Clear them before
   // the new scope paints, so scrolling cannot cancel its first page with an old cursor.
@@ -283,13 +294,17 @@ export default function ChatsPage() {
     offsetRef.current = 0
     queueAnchorRef.current = undefined
     listAnchorRef.current = null
-    chatsRef.current = []
-    setChatRows([])
+    const saved = firstPages.current.get(chatQueryKey)
+    const snapshot = saved && performance.now() - saved.received < SNAPSHOT_MAX_AGE_MS ? saved : null
+    const rows = snapshot ? reconcileInboxPage([], snapshot.rows.map(pins.project), canonicalStatesRef.current, inboxView, false) : []
+    firstPageReady.current = Boolean(snapshot)
+    chatsRef.current = rows
+    setChatRows(rows)
     setHasMore(false)
     setLoadingMore(false)
-    setTotalChats(0)
+    setTotalChats(snapshot?.total || 0)
     setChatListError('')
-    setLoading(true)
+    setLoading(!snapshot)
     if (chatListRef.current) chatListRef.current.scrollTop = 0
   }, [chatQueryKey])
 
@@ -320,6 +335,20 @@ export default function ChatsPage() {
     if (contactPanelRef.current?.canClose() === false) return false
     navigate(); return true
   }, [selectedChat])
+
+  const changeDeviceFilter = (ids: string[]) => {
+    const change = () => {
+      navigationGenerationRef.current++
+      if (selectedChat && ids.length && !ids.includes(selectedChat.device_id || '')) {
+        setParticipantPrivate(null)
+        setShowContactInfo(false)
+        setCompactSurface('list')
+      }
+      setFilterDevices(ids)
+    }
+    if (selectedChat && ids.length && !ids.includes(selectedChat.device_id || '')) navigateFromDetails(change)
+    else change()
+  }
 
   // Virtualizer for chat list
   const chatVirtualizer = useVirtualizer({
@@ -641,13 +670,35 @@ export default function ChatsPage() {
     return true
   }
 
+  const discardUnauthorizedChats = useCallback((status: number, data: { code?: string; error?: string } | null) => {
+    if (status !== 401 && status !== 403 && data?.code !== 'session_scope_changed') return
+    accessDenied.current = true
+    firstPages.current.clear()
+    firstPageReady.current = false
+    chatCacheRef.current.clear()
+    canonicalStatesRef.current.clear()
+    chatsRequestAbortRef.current?.abort()
+    chatsReconcileAbortRef.current?.abort()
+    for (const controller of continuityRequestsRef.current.values()) controller.abort()
+    if (reconcileTimerRef.current) clearTimeout(reconcileTimerRef.current)
+    devicesRequestSequenceRef.current++
+    navigationGenerationRef.current++
+    chatsRef.current = []
+    cursorRef.current = ''
+    setChatRows([]); setDevices([]); setTotalChats(0); setHasMore(false)
+    setSelectedChat(null); setSelectedChats(new Set()); setParticipantPrivate(null); setShowContactInfo(false); setCompactSurface('list')
+    setShowNewChatModal(false); setShowOwnStatuses(false); setLoading(false); setLoadingMore(false)
+    setChatListError(chatReadError(data?.error, 'Vuelve a comprobar el acceso a tu cuenta.', status, data?.code))
+  }, [])
+
   // Foreground requests may show loading UI. WebSocket reconciliation is silent
   // and uses its own sequence so it can never cancel a user-triggered query.
   const fetchChats = useCallback(async (reset: boolean = true, options: { silent?: boolean; after?: { id: string; waiting_since: string } } = {}) => {
     const requestScope = pins.scope
     if (getAuthScope() !== requestScope || isAuthIdentityChanging(requestScope) || chatQueryKey !== activeChatQueryKeyRef.current) return null
     if (!reset && (paginationQueryKeyRef.current !== chatQueryKey || chatsRequestAbortRef.current || !cursorRef.current)) return null
-    const silent = Boolean(options.silent && reset)
+    if (options.silent && !firstPageReady.current && chatsRequestAbortRef.current && !chatsRequestAbortRef.current.signal.aborted) return null
+    const silent = Boolean(options.silent && reset && firstPageReady.current)
     const sequenceRef = silent ? chatsReconcileSequenceRef : chatsRequestSequenceRef
     const abortRef = silent ? chatsReconcileAbortRef : chatsRequestAbortRef
     abortRef.current?.abort()
@@ -659,7 +710,7 @@ export default function ChatsPage() {
     const requestRevision = inboxRevisionRef.current
     const offset = reset || filterPending ? 0 : offsetRef.current
     if (reset && !silent) {
-      setLoading(true)
+      setLoading(!firstPageReady.current)
       setLoadingMore(false)
       setChatListError('')
     } else if (!reset) {
@@ -695,14 +746,30 @@ export default function ChatsPage() {
       params.append('limit', String(requestLimit))
       params.append('offset', String(offset))
 
-      const res = await fetch(`/api/chats?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      })
-      const data = await res.json().catch(() => null)
-      if (!res.ok || !data?.success) throw new Error(chatReadError(data?.error, 'No se pudo cargar esta vista.', res.status))
-      if (controller.signal.aborted || requestSequence !== sequenceRef.current || requestQueryKey !== activeChatQueryKeyRef.current || getAuthScope() !== requestScope) return
+      const current = () => !controller.signal.aborted && requestSequence === sequenceRef.current && requestQueryKey === activeChatQueryKeyRef.current && getAuthScope() === requestScope
+      const readPage = async () => {
+        const res = await fetch(`/api/chats?${params}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+        return { res, data: await res.json().catch(() => null) }
+      }
+      let { res, data } = await readPage()
+      if (!current()) return
+      if (reset && !silent && res.status === 503 && data?.code === 'authorization_unavailable') {
+        await new Promise(resolve => setTimeout(resolve, 250))
+        if (!current()) return
+        const retry = await readPage()
+        res = retry.res
+        data = retry.data
+        if (!current()) return
+      }
+      if (!res.ok || !data?.success || (data.chats !== null && !Array.isArray(data.chats))) {
+        discardUnauthorizedChats(res.status, data)
+        throw new Error(chatReadError(data?.error, 'No se pudo cargar esta vista.', res.status, data?.code))
+      }
       if (data.success) {
+        if (accessDenied.current) {
+          accessDenied.current = false
+          void fetchDevices()
+        }
         setChatListError('')
         let newChats: Chat[] = (data.chats || []).map((row: Chat) => {
           const canonicalId = continuityAliasesRef.current.get(row.id)
@@ -711,7 +778,8 @@ export default function ChatsPage() {
           if (known && bindingRevision(known) > bindingRevision(row)) return pins.project(known)
           return pins.project(row)
         })
-        newChats = [...new Map(newChats.map(row => [row.id, row])).values()]
+        const matchesDevice = (row: Chat) => !filterDevices.length || filterDevices.includes(row.device_id || '')
+        newChats = [...new Map(newChats.map(row => [row.id, row])).values()].filter(matchesDevice)
         for (const row of newChats) if (row.binding_state) acceptContinuitySnapshot(row)
         setSelectedChat(current => {
           if (!current) return current
@@ -721,8 +789,15 @@ export default function ChatsPage() {
           return mergeChatSnapshot(current.id === snapshot.id ? current : null, snapshot)
         })
         const total: number = data.total ?? 0
-        let serverOffset = offset + newChats.length
+        let serverOffset = offset + (data.chats?.length || 0)
         let nextCursor = data.next_cursor || ''
+        if (reset && !options.after) {
+          firstPageReady.current = true
+          const rows = newChats.filter(row => !deletedChatIdsRef.current.has(row.id))
+          firstPages.current.delete(requestQueryKey)
+          if (firstPages.current.size >= SNAPSHOT_LIMIT) firstPages.current.delete(firstPages.current.keys().next().value!)
+          firstPages.current.set(requestQueryKey, { rows, total, received: performance.now() })
+        }
         // Revalidate the whole loaded window, in bounded pages. Keeping omitted
         // rows blindly would retain chats that no longer match search/reactions.
         if (silent && !options.after) {
@@ -733,13 +808,16 @@ export default function ChatsPage() {
             pageParams.set('cursor', nextCursor)
             const pageResponse = await fetch(`/api/chats?${pageParams}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
             const page = await pageResponse.json().catch(() => null)
-            if (!pageResponse.ok || !page?.success || !Array.isArray(page.chats)) throw new Error(chatReadError(page?.error, 'No se pudieron actualizar las conversaciones.', pageResponse.status))
             if (controller.signal.aborted || requestSequence !== sequenceRef.current || requestQueryKey !== activeChatQueryKeyRef.current || getAuthScope() !== requestScope) return
+            if (!pageResponse.ok || !page?.success || !Array.isArray(page.chats)) {
+              discardUnauthorizedChats(pageResponse.status, page)
+              throw new Error(chatReadError(page?.error, 'No se pudieron actualizar las conversaciones.', pageResponse.status, page?.code))
+            }
             serverOffset += page.chats.length
             nextCursor = page.next_cursor || ''
             const known = new Set(newChats.map(chat => chat.id))
             const unique = (page.chats as Chat[]).filter(chat => !known.has(chat.id))
-            newChats = [...newChats, ...unique.map(pins.project)]
+            newChats = [...newChats, ...unique.map(pins.project).filter(matchesDevice)]
             if (!page.chats.length || !unique.length) break
           }
         }
@@ -761,7 +839,7 @@ export default function ChatsPage() {
             const unique = newChats.filter(c => !existingIds.has(c.id))
             return reconcileInboxPage(prev, unique, canonicalStatesRef.current, inboxView, true)
           })
-          offsetRef.current = offset + newChats.length
+          offsetRef.current = serverOffset
         }
         if (!options.after) {
           cursorRef.current = nextCursor
@@ -802,23 +880,33 @@ export default function ChatsPage() {
 
   const fetchDevices = useCallback(async () => {
     const requestSequence = ++devicesRequestSequenceRef.current
+    const scope = getAuthScope()
     const token = localStorage.getItem('token')
     try {
       const res = await fetch('/api/devices', { headers: { Authorization: `Bearer ${token}` } })
       const data = await res.json()
-      if (requestSequence === devicesRequestSequenceRef.current && res.ok && data.success) {
+      if (getAuthScope() !== scope || requestSequence !== devicesRequestSequenceRef.current) return
+      if (!res.ok) {
+        discardUnauthorizedChats(res.status, data)
+        return
+      }
+      if (!accessDenied.current && data.success) {
         const snapshot: Device[] = data.devices || []
         setDevices(snapshot)
         setFilterDevices(current => reconcileChatDeviceFilters(current, snapshot))
       }
     } catch {}
-  }, [])
+  }, [discardUnauthorizedChats])
 
   useEffect(() => {
     fetchChats(true, { silent: continuitySilentQueryRef.current === chatQueryKey })
     continuitySilentQueryRef.current = ''
-    fetchDevices()
-  }, [fetchChats, fetchDevices])
+  }, [fetchChats, chatQueryKey])
+
+  useEffect(() => {
+    void fetchDevices()
+    return () => { devicesRequestSequenceRef.current++ }
+  }, [fetchDevices])
 
   // Debounce search
   useEffect(() => {
@@ -981,12 +1069,14 @@ export default function ChatsPage() {
   // WebSocket for List Updates
   useEffect(() => {
     const unsubscribe = subscribeWebSocket((data: unknown) => {
+      if (accessDenied.current || getAuthScope() !== pins.scope) return
       const msg = data as { event?: string; type?: string; data?: unknown; message?: unknown }
       const eventType = msg.event || msg.type
       if (eventType === 'chat_deleted') {
         const payload = msg.data as { chat_ids?: unknown; all?: unknown }
         const all = payload?.all === true
         if (!all && !Array.isArray(payload?.chat_ids)) return
+        firstPages.current.clear()
         const rawIds = all ? [...chatsRef.current.map(chat => chat.id), selectedChatIdRef.current] : payload.chat_ids as unknown[]
         const ids = new Set(rawIds.filter((id): id is string => typeof id === 'string' && !deletedChatIdsRef.current.has(id)))
         if (!all && !ids.size) return
@@ -1015,6 +1105,7 @@ export default function ChatsPage() {
       } else if (eventType === 'chat_continuity_reconciled') {
         const continuity = parseChatContinuityEvent(msg.data)
         if (!continuity || (continuitySeenRef.current.get(continuity.canonical_chat_id) || 0) > continuity.binding_revision) return
+        firstPages.current.clear()
         continuityRequestsRef.current.get(continuity.canonical_chat_id)?.abort()
         const controller = new AbortController(), scope = pins.scope
         continuityRequestsRef.current.set(continuity.canonical_chat_id, controller)
@@ -1022,13 +1113,23 @@ export default function ChatsPage() {
         void fetch('/api/chats/' + encodeURIComponent(continuity.canonical_chat_id), { credentials: 'include', cache: 'no-store', signal: controller.signal, headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
           .then(response => response.ok ? response.json() : Promise.reject(new Error('continuity_unavailable'))).then(data => {
             if (controller.signal.aborted || getAuthScope() !== scope || isAuthIdentityChanging(scope) || !data.success || !data.chat) return
-            if (acceptContinuitySnapshot(data.chat, data.device, continuity)) { void fetchDevices(); scheduleChatReconciliation() }
-          }).catch(() => { if (!controller.signal.aborted && getAuthScope() === scope) scheduleChatReconciliation() })
-          .finally(() => { if (continuityRequestsRef.current.get(continuity.canonical_chat_id) === controller) continuityRequestsRef.current.delete(continuity.canonical_chat_id) })
+            if (acceptContinuitySnapshot(data.chat, data.device, continuity)) void fetchDevices()
+          }).catch(() => {}).finally(() => {
+            if (continuityRequestsRef.current.get(continuity.canonical_chat_id) === controller) continuityRequestsRef.current.delete(continuity.canonical_chat_id)
+            if (!controller.signal.aborted && getAuthScope() === scope && !isAuthIdentityChanging(scope)) scheduleChatReconciliation()
+          })
       } else if (eventType === 'chat_identity_reconciled') {
         const reconciliation = msg.data as ChatIdentityReconciliation
         if (reconciliation?.source_chat_id && reconciliation?.canonical_chat?.id) {
-          setChats(current => reconcileChatIdentity(current, reconciliation))
+          firstPages.current.clear()
+          const canonical = reconciliation.canonical_chat
+          // Membership in a search/reaction result can only be proved by the list endpoint.
+          if (!debouncedSearch && !filterHasReaction) setChats(current => {
+            if (filterDevices.length && !filterDevices.includes(canonical.device_id || '') || chatKind !== 'all' && isGroupChat(canonical) !== (chatKind === 'group')) {
+              return current.filter(row => row.id !== canonical.id && row.id !== reconciliation.source_chat_id)
+            }
+            return orderInbox(reconcileChatIdentity(current, reconciliation).filter(row => matchesInbox(row, inboxView)), inboxView)
+          })
           setSelectedChat(current => {
             if (!current) return current
             if (current.id === reconciliation.source_chat_id || current.id === reconciliation.canonical_chat.id) {
@@ -1059,12 +1160,13 @@ export default function ChatsPage() {
       } else if (eventType === 'contact_update') {
         scheduleChatReconciliation()
       } else if (eventType === 'device_status' || eventType === 'device_deletion') {
+        if (eventType === 'device_deletion') firstPages.current.clear()
         fetchDevices()
         if (eventType === 'device_deletion') scheduleChatReconciliation()
       }
     })
     return () => unsubscribe()
-  }, [applyMessageToChatList, closeRowMenu, fetchDevices, filterHasReaction, reconcileChatUnread, scheduleChatReconciliation, inboxView])
+  }, [applyMessageToChatList, closeRowMenu, fetchDevices, filterHasReaction, filterDevices, debouncedSearch, chatKind, pins.scope, reconcileChatUnread, scheduleChatReconciliation, inboxView])
 
   const panelBounds = useCallback((panel: ResizePanel) => {
     const width = pageRef.current?.getBoundingClientRect().width || containerWidth
@@ -1226,6 +1328,11 @@ export default function ChatsPage() {
       const data = await response.json().catch(() => null)
       if (!response.ok || !data?.success) throw new Error(data?.error || 'No se pudieron eliminar las conversaciones.')
       const deletedIds = new Set(ids)
+      firstPages.current.clear()
+      for (const id of ids) {
+        deletedChatIdsRef.current.add(id)
+        chatCacheRef.current.delete(id)
+      }
       setDeleteRequest(null)
       setSelectedChats(new Set())
       setSelectionMode(false)
@@ -1261,7 +1368,10 @@ export default function ChatsPage() {
           setListFeedback('El canal cambió en otra sesión. Vuelve a elegir el número de envío; tu borrador se conserva.')
           return
         }
-        if (openChat(applyChatState(data.chat, data.chat_state))) setExplicitSenderSession(value => value + 1)
+        if (openChat(applyChatState(data.chat, data.chat_state))) {
+          if (confirmedDeviceId && filterDevices.length && !filterDevices.includes(confirmedDeviceId)) setFilterDevices([confirmedDeviceId])
+          setExplicitSenderSession(value => value + 1)
+        }
       }).catch(() => {
         if (generation === navigationGenerationRef.current) setListFeedback('La conversación se creó, pero no se pudo abrir. Búscala en la lista para volver a intentarlo.')
       })
@@ -1292,6 +1402,7 @@ export default function ChatsPage() {
   const selectedDeviceName = selectedChat?.device_name || selectedDevice?.name
   const selectedDevicePhone = selectedChat?.device_phone || selectedDevice?.phone
   const selectedDeviceProvider = selectedDevice?.provider || 'whatsapp_web'
+  const outsideDeviceFilter = Boolean(selectedChat && filterDevices.length && !filterDevices.includes(selectedChat.device_id || ''))
   const selectedChatReadOnly = !selectedChat?.device_id
     || !selectedDevice
     || selectedDevice.status !== 'connected'
@@ -1316,7 +1427,7 @@ export default function ChatsPage() {
               </div>
             ) : (
               <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
-                <DeviceSelector devices={devices} selectedDeviceIds={filterDevices} onDeviceChange={setFilterDevices} className="min-w-0 flex-1" compact />
+                <DeviceSelector devices={devices} selectedDeviceIds={filterDevices} onDeviceChange={changeDeviceFilter} className="min-w-0 flex-1" compact />
                 <button type="button" onClick={() => setShowNewChatModal(true)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 sm:h-10 sm:w-10" aria-label="Nuevo chat" title="Nuevo chat"><Plus className="h-4 w-4" /></button>
                 <button ref={toolbarMenuTriggerRef} type="button" onClick={() => setShowToolbarMenu(value => !value)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-10 sm:w-9" aria-label="Más acciones de chats" aria-haspopup="menu" aria-expanded={showToolbarMenu}>{syncingGroups ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreVertical className="h-4 w-4" />}</button>
                 {showToolbarMenu && <ConversationMenu anchor={toolbarMenuTriggerRef} label="Acciones de chats" onClose={() => setShowToolbarMenu(false)}>
@@ -1579,7 +1690,7 @@ export default function ChatsPage() {
       {/* Main Chat Panel */}
       <div className={`${layoutMode === 'compact' && compactSurface === 'list' ? 'hidden' : 'flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-slate-50/70`} style={layoutMode === 'compact' ? undefined : { minWidth: CHAT_PANEL_MIN }}>
         {selectedChat && (
-              <div className={compactSurface === 'list' ? 'hidden' : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
+              <div className={compactSurface === 'list' || outsideDeviceFilter ? 'hidden' : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
 	            <ChatPanel
 	                chatId={selectedChat.id}
                     explicitSenderSession={explicitSenderSession}
@@ -1592,6 +1703,8 @@ export default function ChatsPage() {
                   onTogglePin={() => void pins.toggle(selectedChat)}
                   pinPending={pins.pending.has(selectedChat.id)}
 	                readOnly={selectedChatReadOnly}
+                  readOnlyReason={!selectedChat.device_id ? 'Historial de solo lectura. No hay una línea de WhatsApp verificada disponible para enviar.' : undefined}
+                  suspended={outsideDeviceFilter}
 	                onClose={closeConversation}
 	                onContactInfoToggle={show => {
 	                  if (show) openContactInfo()
@@ -1607,7 +1720,7 @@ export default function ChatsPage() {
 	            />
               </div>
         )}
-        {(!selectedChat || compactSurface === 'list') && (
+        {(!selectedChat || compactSurface === 'list' || outsideDeviceFilter) && (
             <div className="flex flex-1 flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.08)_1px,transparent_1px)] bg-[length:22px_22px] p-8 text-center text-slate-400">
                 <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <MessageCircle className="h-7 w-7 text-emerald-500" />
@@ -1619,7 +1732,7 @@ export default function ChatsPage() {
       </div>
 
       {/* Right Resizer + Contact Panel (3rd column) */}
-      {showContactInfo && selectedChat && (
+      {showContactInfo && selectedChat && !outsideDeviceFilter && (
         <>
           {layoutMode === 'wide' && <div
             role="separator"
@@ -1726,6 +1839,7 @@ export default function ChatsPage() {
         onClose={() => setShowNewChatModal(false)}
         onChatCreated={handleChatCreated}
         devices={devices}
+        preferredDeviceId={filterDevices.length === 1 ? filterDevices[0] : undefined}
       />
 
       <OwnStatusesCenter

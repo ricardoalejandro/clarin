@@ -142,9 +142,9 @@ func TestChatPreferencesIntegration(t *testing.T) {
 	if len(normalPage) != 1 || normalPage[0].ID != chats[2].ID || normalPage[0].LastMessageAt != nil {
 		t.Fatal("pinned cursor skipped null-activity normal chat")
 	}
-	emptyPage, _ := list(u, &domain.ChatListCursor{ID: chats[2].ID})
-	if len(emptyPage) != 0 {
-		t.Fatal("null-activity cursor repeated a chat")
+	emptyPage, emptyPageTotal := list(u, &domain.ChatListCursor{ID: chats[2].ID})
+	if emptyPage == nil || len(emptyPage) != 0 || emptyPageTotal != 3 {
+		t.Fatal("empty cursor page must serialize an empty array and retain the filtered total")
 	}
 	// A PN/LID resolution must preserve preferences for each actor before the
 	// source chat cascades away. The other user's canonical pin stays private.
@@ -181,4 +181,59 @@ func TestChatPreferencesIntegration(t *testing.T) {
 	if err = db.QueryRow(ctx, `SELECT count(*) FROM chat_user_preferences WHERE account_id=$1 AND chat_id=$2`, a, chats[0].ID).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatal("deleted chat retained preferences")
 	}
+
+	t.Run("filter and pin a canonical chat with an alias", func(t *testing.T) {
+		root := chats[1]
+		alias, tag := uuid.New(), uuid.New()
+		exec(`INSERT INTO chats(id,account_id,device_id,contact_id,jid,canonical_chat_id)
+			VALUES($1,$2,$3,$4,'inbox-alias@g.us',$5)`, alias, a, d, root.ContactID, root.ID)
+		exec(`INSERT INTO chat_user_preferences(account_id,user_id,chat_id,is_pinned,pinned_at,version)
+			VALUES($1,$2,$3,true,now(),99)`, a, u, alias)
+		exec(`UPDATE contacts SET custom_name='Needle' WHERE account_id=$1 AND id=$2`, a, root.ContactID)
+		exec(`INSERT INTO tags(id,account_id,name) VALUES($1,$2,'Pinned inbox')`, tag, a)
+		exec(`INSERT INTO contact_tags(contact_id,tag_id) VALUES($1,$2)`, root.ContactID, tag)
+		filter := domain.ChatFilter{ActorID: u, TagIDs: []uuid.UUID{tag}, Search: "Needl", DeviceIDs: []uuid.UUID{d}, Limit: 1, UseCursor: true}
+		check := func(wantPin bool, version int64) {
+			t.Helper()
+			page, total, err := repos.Chat.GetByAccountIDWithFilters(ctx, a, filter)
+			if err != nil || len(page) != 1 || total != 1 || page[0].ID != root.ID || page[0].IsPinned != wantPin || page[0].PinVersion != version {
+				t.Fatalf("filtered total or effective preference incorrect: total=%d err=%v", total, err)
+			}
+		}
+		exec(`DELETE FROM chat_user_preferences WHERE account_id=$1 AND user_id=$2 AND chat_id=$3`, a, u, root.ID)
+		check(true, 99)
+		exec(`INSERT INTO chat_user_preferences(account_id,user_id,chat_id,is_pinned,version) VALUES($1,$2,$3,false,1)`, a, u, root.ID)
+		check(false, 1)
+		filter.DeviceIDs = []uuid.UUID{uuid.New()}
+		page, total, err := repos.Chat.GetByAccountIDWithFilters(ctx, a, filter)
+		if err != nil || page == nil || len(page) != 0 || total != 0 {
+			t.Fatal("unexpected rows for another device", err)
+		}
+	})
+
+	t.Run("LID proof respects other contact phone numbers", func(t *testing.T) {
+		account, device := privatePeerFixture(t, db)
+		const lid = "890122@lid"
+		chat, err := repos.Chat.GetOrCreate(ctx, account, device, lid, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		privatePeerProof(t, db, account, device, "51900000122@s.whatsapp.net", lid)
+		check := func(pending bool) {
+			t.Helper()
+			err := repos.Chat.HydratePrivatePeerIdentity(ctx, account, []*domain.Chat{chat})
+			if err != nil || chat.IdentityPending != pending || (chat.ContactPhone == nil) != pending {
+				t.Fatal("unexpected identity after conflict lookup", err)
+			}
+		}
+		other := uuid.New()
+		exec(`INSERT INTO contacts(id,account_id,jid) VALUES($1,$2,'other@lid')`, other, account)
+		exec(`INSERT INTO contacts(account_id,jid,phone) VALUES($1,'foreign@lid','900 000 122')`, b)
+		check(false)
+		exec(`UPDATE contacts SET phone='900 000 122' WHERE account_id=$1 AND id=$2`, account, other)
+		check(true)
+		exec(`UPDATE contacts SET phone=NULL WHERE account_id=$1 AND id=$2`, account, other)
+		exec(`INSERT INTO contact_phones(contact_id,phone) VALUES($1,'+51 900-000-122')`, other)
+		check(true)
+	})
 }

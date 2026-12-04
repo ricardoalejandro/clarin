@@ -1099,7 +1099,11 @@ func (s *ChatService) GetByAccountIDWithFilters(ctx context.Context, accountID u
 	}
 	chats, total, err := s.repos.Chat.GetByAccountIDWithFilters(ctx, accountID, filter)
 	if err == nil {
+		started := time.Now()
 		err = s.repos.Chat.HydrateGroups(ctx, accountID, chats)
+		if elapsed := time.Since(started); elapsed >= time.Second {
+			log.Printf("[ChatListSlow] hydrate_ms=%d page_size=%d", elapsed.Milliseconds(), len(chats))
+		}
 	}
 	return chats, total, err
 }

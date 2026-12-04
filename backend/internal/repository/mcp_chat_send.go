@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/domain"
 )
 
 type MCPSendResult struct {
@@ -44,6 +46,30 @@ func sendIntentHash(chat uuid.UUID, body string, replies ...uuid.UUID) []byte {
 	return h[:]
 }
 
+// Native file IDs are stable across temporary signed URLs. The first digest
+// lets a retry recover an admitted result without downloading the file again.
+// Admission additionally binds the validated bytes to the operation.
+func mcpIntentHash(ctx context.Context, chat uuid.UUID, body string, replies ...uuid.UUID) []byte {
+	text := sendIntentHash(chat, body, replies...)
+	file, ok := domain.MCPChatFileFromContext(ctx)
+	if !ok {
+		return text
+	}
+	metadata, _ := json.Marshal([]string{file.ID, file.Name, file.MIME})
+	digest := sha256.New()
+	digest.Write(text)
+	digest.Write(metadata)
+	ref := digest.Sum([]byte{1})
+	return append(ref, file.ContentSHA256...)
+}
+
+func matchesMCPIntent(hash, stored []byte) bool {
+	if len(hash) == 1+sha256.Size && hash[0] == 1 && len(stored) == 1+2*sha256.Size {
+		return bytes.Equal(hash, stored[:len(hash)])
+	}
+	return bytes.Equal(hash, stored)
+}
+
 // A reauthorized administrator of the same connection can reconcile a lost
 // response. The current grant must still authorize direct sends for this actor.
 const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_direct_chat_grants g WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
@@ -68,7 +94,7 @@ func mcpSendRecord(ctx context.Context, db mcpSendQueryer, p MCPChatActor, colum
 	if err != nil {
 		return nil, err
 	}
-	if hash != nil && !bytes.Equal(hash, stored) {
+	if hash != nil && !matchesMCPIntent(hash, stored) {
 		return nil, ErrMCPSendConflict
 	}
 	return &r, nil
@@ -79,7 +105,7 @@ func (r *Repositories) MCPSendStatus(ctx context.Context, p MCPChatActor, id uui
 }
 
 func (r *Repositories) MCPFindSend(ctx context.Context, p MCPChatActor, chat, key uuid.UUID, body string, replies ...uuid.UUID) (*MCPSendResult, error) {
-	existing, err := mcpSendRecord(ctx, r.DB(), p, "idempotency_key", key, sendIntentHash(chat, body, replies...))
+	existing, err := mcpSendRecord(ctx, r.DB(), p, "idempotency_key", key, mcpIntentHash(ctx, chat, body, replies...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -96,7 +122,7 @@ func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, ch
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))
 	JOIN mcp_sessions active_session ON active_session.id=g.session_id AND active_session.expires_at>clock_timestamp()
 	WHERE c.account_id=$1 AND c.id=$5 AND ` + mcpAllowedWeb +
-		` AND (c.jid NOT LIKE '%@g.us' OR ($6 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id=sender.owner_id))`
+		` AND ((c.jid NOT LIKE '%@g.us' AND c.channel_key='whatsapp_web_owner:'||sender.owner_id::text) OR (c.jid LIKE '%@g.us' AND $6 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id=sender.owner_id))`
 	if lock {
 		// Serialize admission with revocation and physical line changes as well
 		// as client edits. PostgreSQL locks the base rows of both inner views.
@@ -134,7 +160,10 @@ func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target 
 	if err != nil {
 		return nil, err
 	}
-	hash := sendIntentHash(chat, body, replies...)
+	if file, ok := domain.MCPChatFileFromContext(ctx); ok && len(file.ContentSHA256) != sha256.Size {
+		return nil, &MCPSendUnavailable{"No se pudo verificar el archivo antes del envío."}
+	}
+	hash := mcpIntentHash(ctx, chat, body, replies...)
 	prior, err := mcpSendRecord(ctx, tx, p, "idempotency_key", key, hash)
 	if err == nil {
 		return prior, nil
@@ -169,9 +198,15 @@ func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target 
 	recent AS MATERIALIZED (SELECT a.reserved_at FROM mcp_direct_sends a,instant WHERE a.account_id=$1 AND a.reserved_at>instant.t-interval '60 seconds'
 		ORDER BY a.reserved_at DESC LIMIT 50),
 	budget AS(SELECT CASE WHEN count(*)<50 THEN 0 ELSE GREATEST(1,ceil(extract(epoch FROM min(reserved_at)+interval '60 seconds'-(SELECT t FROM instant)))::int) END AS wait FROM recent),
-	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state)
-		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending' FROM instant,budget WHERE budget.wait=0 RETURNING id)
-	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision).Scan(&wait)
+	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state,recipient_hash)
+		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending',
+		(SELECT sha256(convert_to('+'||split_part(CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid WHEN c.jid=o.own_lid THEN o.own_pn ELSE pair.pn_jid END,'@',1),'UTF8'))
+		 FROM chats c LEFT JOIN whatsapp_conversation_owners o ON o.account_id=c.account_id AND o.id=c.whatsapp_owner_id
+		 LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=c.account_id AND scope.device_id=c.device_id AND scope.session_fingerprint=$12
+		 LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=c.jid
+		 WHERE c.account_id=$1 AND c.id=$8 AND c.jid NOT LIKE '%@g.us')
+		FROM instant,budget WHERE budget.wait=0 RETURNING id)
+	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision, target.Fingerprint).Scan(&wait)
 	if err != nil {
 		return nil, err
 	}

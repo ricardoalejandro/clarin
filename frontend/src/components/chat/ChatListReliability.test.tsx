@@ -3,11 +3,11 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 const socket=vi.hoisted(()=>({listeners:new Set<(x:unknown)=>void>(),setActive:vi.fn()}));
 vi.mock('@/lib/api',()=>({subscribeWebSocket:vi.fn((listener:(x:unknown)=>void)=>{socket.listeners.add(listener);return ()=>socket.listeners.delete(listener)})}));
 vi.mock('@/components/chat/ChatMobileChromeContext',()=>({announceChatConversationActive:vi.fn(),useChatMobileChrome:()=>({setConversationActive:socket.setActive})}));
-vi.mock('@/components/chat/DeviceSelector',()=>({default:()=>null}));
+vi.mock('@/components/chat/DeviceSelector',()=>({default:({onDeviceChange}:{onDeviceChange:(ids:string[])=>void})=><><button onClick={()=>onDeviceChange(['a'])}>Filtro A</button><button onClick={()=>onDeviceChange(['b'])}>Filtro B</button></>}));
 vi.mock('@/components/chat/NewChatModal',()=>({default:()=>null}));
 vi.mock('@/components/chat/OwnStatusesCenter',()=>({default:()=>null}));
 vi.mock('@/components/chat/ContactPanel',()=>({default:()=>null}));
-vi.mock('@/components/chat/ChatPanel',()=>({default:()=>null}));
+vi.mock('@/components/chat/ChatPanel',()=>({default:({chatId,suspended}:{chatId:string;suspended?:boolean})=><input data-testid="composer" data-chat={chatId} disabled={suspended} />}));
 vi.mock('@tanstack/react-virtual',()=>({useVirtualizer:({count,getItemKey}:{count:number;getItemKey:(index:number)=>string})=>({getTotalSize:()=>count*80,getVirtualItems:()=>Array.from({length:count},(_,index)=>({index,key:getItemKey(index),start:index*80,size:80,end:(index+1)*80})),measureElement:vi.fn()})}));
 import ChatsPage from '@/app/dashboard/chats/page';
 const chat={id:'chat-audit',name:'Nombre filtro QA',contact_name:'Nombre filtro QA',jid:'51999990001@s.whatsapp.net',device_id:'device-audit',last_message:'Audit',last_message_at:'2026-10-07T00:00:00Z',unread_count:0,state_version:1,needs_reply:false};
@@ -169,6 +169,56 @@ describe('Chat list canonical membership',()=>{
 describe('Chat list loaded window and remote deletion',()=>{
  beforeEach(()=>{localStorage.clear();socket.listeners.clear();vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({width:1440,height:900,top:0,bottom:900,left:0,right:1440,x:0,y:0,toJSON(){}})});
  afterEach(()=>{cleanup();vi.unstubAllGlobals();socket.listeners.clear()});
+ it('restores the selected line before revalidation, keeps its draft isolated and discards late rows',async()=>{
+  const a={...chat,id:'a-direct',device_id:'a',contact_name:'Contacto A'};
+  const b={...chat,id:'b-direct',device_id:'b',contact_name:'Contacto B'};
+  const pending: Array<(response:Response)=>void>=[];
+  let readsA=0;
+  const fetcher=vi.fn((input:RequestInfo|URL)=>{
+   const url=new URL(String(input),'http://test.invalid');
+   if(url.pathname==='/api/devices')return Promise.resolve(json({success:true,devices:[{id:'a'},{id:'b'}]}));
+   if(url.pathname!=='/api/chats')return Promise.resolve(json({success:true}));
+   const device=url.searchParams.get('device_ids');
+   if(!device)return Promise.resolve(json({success:true,chats:[],total:0}));
+   if(device==='a' && readsA++===0)return Promise.resolve(json({success:true,chats:[a],total:1}));
+   return new Promise<Response>(resolve=>pending.push(resolve));
+  });
+  vi.stubGlobal('fetch',fetcher);render(<ChatsPage/>);
+  fireEvent.click(screen.getByRole('button',{name:'Filtro A'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Conversación con Contacto A'}));
+  const editor=screen.getByTestId('composer');
+  fireEvent.change(editor,{target:{value:'Borrador A'}});
+  fireEvent.click(screen.getByRole('button',{name:'Filtro B'}));
+  expect(editor).toBeDisabled();
+  expect(screen.queryByRole('button',{name:'Conversación con Contacto A'})).toBeNull();
+  await waitFor(()=>expect(pending).toHaveLength(1));
+  fireEvent.click(screen.getByRole('button',{name:'Filtro A'}));
+  const restored=screen.getByRole('button',{name:'Conversación con Contacto A'});
+  await act(async()=>pending[0](json({success:true,chats:[b],total:1})));
+  expect(screen.queryByRole('button',{name:'Conversación con Contacto B'})).toBeNull();
+  fireEvent.click(restored);
+  expect(screen.getByTestId('composer')).toHaveValue('Borrador A');
+  expect(fetcher.mock.calls.filter(([url])=>String(url)==='/api/devices')).toHaveLength(1);
+  await act(async()=>pending[1]({...json({success:false,error:'Forbidden'}),status:403,ok:false}));
+  expect(screen.queryByRole('button',{name:'Conversación con Contacto A'})).toBeNull();
+  expect(screen.queryByTestId('composer')).toBeNull();
+ });
+ it('recovers a cold page cancelled by a pin event and retries transient authorization only once',async()=>{
+  let reads=0;
+  vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL)=>{
+   const url=new URL(String(input),'http://test.invalid');
+   if(!url.searchParams.has('device_ids'))return Promise.resolve(json(url.pathname==='/api/chats'?{success:true,chats:[],total:0}:{success:true,devices:[{id:'a'}]}));
+   if(++reads===1)return new Promise<Response>(()=>{});
+   if(reads===2)return Promise.resolve({...json({success:false,code:'authorization_unavailable'}),status:503,ok:false});
+   return Promise.resolve(json({success:true,chats:[{...chat,device_id:'a'}],total:1}));
+  }));
+  render(<ChatsPage/>);
+  fireEvent.click(screen.getByRole('button',{name:'Filtro A'}));
+  await waitFor(()=>expect(reads).toBe(1));
+  await act(async()=>emit('chat_pin_updated',{chat_id:chat.id,is_pinned:true,pin_version:1}));
+  expect(await screen.findByRole('button',{name:'Conversación con '+chat.name},{timeout:3500})).toBeInTheDocument();
+  expect(reads).toBe(3);
+ });
  it('does not paginate a new kind with the previous cursor while its first page is pending',async()=>{
   let finishGroup!:(response:Response)=>void;
   const group={...chat,id:'group-page',jid:'120001@g.us',kind:'group',name:'Grupo correcto',contact_name:'Grupo correcto'};

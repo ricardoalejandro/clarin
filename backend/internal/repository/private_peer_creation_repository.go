@@ -15,8 +15,8 @@ import (
 // A provider pair is usable only while its observing device's authenticated
 // session remains current. Durable CRM aliases do not establish provider proof.
 type verifiedPrivatePeer struct {
-	requested, pn, lid string
-	verified           bool
+	requested, pn, lid, channel string
+	verified                    bool
 }
 type privatePeerCreation struct {
 	contactID uuid.UUID
@@ -61,6 +61,10 @@ func verifiedPrivatePeerTx(ctx context.Context, tx pgx.Tx, accountID, deviceID u
 		return nil, err
 	}
 	peer.requested = requested
+	peer.channel, err = deviceChatChannel(ctx, tx, accountID, deviceID)
+	if err != nil {
+		return nil, err
+	}
 	// Both entry addresses and all observing devices share these account locks.
 	// Lock each address in stable order, including the PN used by exact creates.
 	addresses := privatePeerAddresses(&peer)
@@ -110,14 +114,14 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 	}
 	phone := phoneFromJID(peer.pn)
 	addresses := privatePeerAddresses(peer)
-	rows, err := tx.Query(ctx, `SELECT c.id,c.jid,EXISTS(SELECT 1 FROM chats exact_chat WHERE exact_chat.account_id=c.account_id AND exact_chat.contact_id=c.id AND exact_chat.channel_key='whatsapp_web' AND LOWER(BTRIM(exact_chat.jid))=$5::text) FROM contacts c
+	rows, err := tx.Query(ctx, `SELECT c.id,c.jid,EXISTS(SELECT 1 FROM chats exact_chat WHERE exact_chat.account_id=c.account_id AND exact_chat.contact_id=c.id AND exact_chat.channel_key=$6::text AND LOWER(BTRIM(exact_chat.jid))=$5::text) FROM contacts c
  WHERE c.account_id=$1 AND c.is_group=FALSE AND (
  LOWER(BTRIM(c.jid))=ANY($2::text[])
- OR EXISTS(SELECT 1 FROM chats exact_chat WHERE exact_chat.account_id=c.account_id AND exact_chat.contact_id=c.id AND exact_chat.channel_key='whatsapp_web' AND LOWER(BTRIM(exact_chat.jid))=$5::text)
+ OR EXISTS(SELECT 1 FROM chats exact_chat WHERE exact_chat.account_id=c.account_id AND exact_chat.contact_id=c.id AND exact_chat.channel_key=$6::text AND LOWER(BTRIM(exact_chat.jid))=$5::text)
  OR ($4::bool AND EXISTS(SELECT 1 FROM contact_aliases a WHERE a.account_id=c.account_id AND a.contact_id=c.id AND ((a.alias_type='jid' AND a.normalized_value=ANY($2::text[])) OR (a.alias_type='phone' AND a.normalized_value=$3::text))))
  OR ($3::text<>'' AND CASE WHEN LENGTH(REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g'))=9 AND REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g') LIKE '9%' THEN '51'||REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g') ELSE REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g') END=$3::text)
  OR EXISTS(SELECT 1 FROM contact_phones p WHERE p.contact_id=c.id AND $3::text<>'' AND CASE WHEN LENGTH(REGEXP_REPLACE(p.phone,'[^0-9]','','g'))=9 AND REGEXP_REPLACE(p.phone,'[^0-9]','','g') LIKE '9%' THEN '51'||REGEXP_REPLACE(p.phone,'[^0-9]','','g') ELSE REGEXP_REPLACE(p.phone,'[^0-9]','','g') END=$3::text)
- ) ORDER BY c.id FOR UPDATE OF c`, accountID, addresses, phone, peer.verified || phone != "", peer.requested)
+ ) ORDER BY c.id FOR UPDATE OF c`, accountID, addresses, phone, peer.verified || phone != "", peer.requested, peer.channel)
 	if err != nil {
 		return nil, true, err
 	}
@@ -222,7 +226,7 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		}
 		// A Contact can own multiple phones. Only this verified pair is eligible;
 		// never reuse an arbitrary chat merely because contact_id happens to match.
-		chats, e := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key='whatsapp_web' AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY id FOR UPDATE`, accountID, addresses)
+		chats, e := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key=$3::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY id FOR UPDATE`, accountID, addresses, peer.channel)
 		if e != nil {
 			return nil, true, e
 		}
@@ -264,10 +268,10 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		}
 		chat := &domain.Chat{}
 		err = tx.QueryRow(ctx, `INSERT INTO chats(account_id,device_id,contact_id,jid,name,channel_key)
- VALUES($1,$2,$3,$4::text,NULLIF($5::text,''),'whatsapp_web')
+ VALUES($1,$2,$3,$4::text,NULLIF($5::text,''),$6::text)
  ON CONFLICT(account_id,channel_key,jid) DO UPDATE SET device_id=EXCLUDED.device_id,
  name=COALESCE(NULLIF(EXCLUDED.name,''),chats.name),updated_at=NOW()
- RETURNING id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,unread_count,is_archived,is_pinned,created_at,updated_at`, accountID, deviceID, result.contactID, chatJID, name).Scan(&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name, &chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived, &chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt)
+ RETURNING id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,unread_count,is_archived,is_pinned,created_at,updated_at`, accountID, deviceID, result.contactID, chatJID, name, peer.channel).Scan(&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name, &chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived, &chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt)
 		if err != nil {
 			return nil, true, err
 		}
@@ -310,7 +314,7 @@ func reuseVerifiedPrivateChatForContact(ctx context.Context, tx pgx.Tx, accountI
 		return nil, true, ErrContactIdentityConflict
 	}
 
-	rows, err := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key='whatsapp_web' AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY (LOWER(BTRIM(jid))=$3::text) DESC,id FOR UPDATE`, accountID, privatePeerAddresses(peer), peer.requested)
+	rows, err := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key=$4::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY (LOWER(BTRIM(jid))=$3::text) DESC,id FOR UPDATE`, accountID, privatePeerAddresses(peer), peer.requested, peer.channel)
 	if err != nil {
 		return nil, true, err
 	}
@@ -374,13 +378,18 @@ func (r *ChatRepository) HydratePrivatePeerIdentity(ctx context.Context, account
  JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id AND d.delete_operation_id IS NULL AND COALESCE(NULLIF(d.provider,''),'whatsapp_web')='whatsapp_web'
  JOIN whatsapp_identity_scopes s ON s.account_id=d.account_id AND s.device_id=d.id AND s.session_fingerprint<>''
  JOIN whatsapp_peer_identity_aliases a ON a.account_id=s.account_id AND a.device_id=s.device_id AND a.session_generation=s.session_generation AND a.lid_jid=LOWER(BTRIM(c.jid))
- WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND c.channel_key='whatsapp_web'
- AND NOT EXISTS(SELECT 1 FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id AND (
- LOWER(BTRIM(other.jid))=ANY(ARRAY[a.pn_jid,a.lid_jid])
- OR CASE WHEN LENGTH(REGEXP_REPLACE(COALESCE(other.phone,''),'[^0-9]','','g'))=9 AND REGEXP_REPLACE(COALESCE(other.phone,''),'[^0-9]','','g') LIKE '9%' THEN '51'||REGEXP_REPLACE(COALESCE(other.phone,''),'[^0-9]','','g') ELSE REGEXP_REPLACE(COALESCE(other.phone,''),'[^0-9]','','g') END=SPLIT_PART(a.pn_jid,'@',1)
- OR EXISTS(SELECT 1 FROM contact_aliases ca WHERE ca.account_id=other.account_id AND ca.contact_id=other.id AND ((ca.alias_type='jid' AND ca.normalized_value=ANY(ARRAY[a.pn_jid,a.lid_jid])) OR (ca.alias_type='phone' AND ca.normalized_value=SPLIT_PART(a.pn_jid,'@',1))))
- OR EXISTS(SELECT 1 FROM contact_phones cp WHERE cp.contact_id=other.id AND CASE WHEN LENGTH(REGEXP_REPLACE(cp.phone,'[^0-9]','','g'))=9 AND REGEXP_REPLACE(cp.phone,'[^0-9]','','g') LIKE '9%' THEN '51'||REGEXP_REPLACE(cp.phone,'[^0-9]','','g') ELSE REGEXP_REPLACE(cp.phone,'[^0-9]','','g') END=SPLIT_PART(a.pn_jid,'@',1))
- ))`, accountID, ids)
+ WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND c.channel_key=clarin_device_chat_channel(c.account_id,c.device_id)
+ AND c.contact_id IS NOT NULL
+ AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
+   AND LOWER(BTRIM(other.jid))=ANY(ARRAY[a.pn_jid,a.lid_jid]))
+ AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
+   AND clarin_peer_lookup_phone(other.phone)=SPLIT_PART(a.pn_jid,'@',1))
+ AND NOT EXISTS (SELECT FROM contact_aliases ca JOIN contacts other ON other.id=ca.contact_id AND other.account_id=ca.account_id
+   WHERE ca.account_id=c.account_id AND ca.contact_id<>c.contact_id
+   AND ((ca.alias_type='jid' AND ca.normalized_value=ANY(ARRAY[a.pn_jid,a.lid_jid]))
+     OR (ca.alias_type='phone' AND ca.normalized_value=SPLIT_PART(a.pn_jid,'@',1))))
+ AND NOT EXISTS (SELECT FROM contact_phones cp JOIN contacts other ON other.id=cp.contact_id AND other.account_id=c.account_id
+   WHERE cp.contact_id<>c.contact_id AND clarin_peer_lookup_phone(cp.phone)=SPLIT_PART(a.pn_jid,'@',1))`, accountID, ids)
 	if err != nil {
 		return err
 	}

@@ -18,6 +18,13 @@ const baseMessage: Message = {
 }
 
 describe('MessageBubble message actions', () => {
+  it('offers an explicit status check for an uncertain text', () => {
+    const check = vi.fn()
+    render(<MessageBubble message={{ ...baseMessage, is_from_me: true, status: 'sending', send_phase: 'uncertain' }} onRetry={check} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar el estado del envío' }))
+    expect(check).toHaveBeenCalledOnce()
+    expect(screen.queryByLabelText('Enviado')).toBeNull()
+  })
   it('labels an uncertain attachment without implying failure, delivery or offering a send retry', () => {
     render(<MessageBubble message={{ ...baseMessage, is_from_me: true, status: 'sending', send_phase: 'uncertain', message_type: 'audio' }} onRetry={vi.fn()} />)
     expect(screen.getByRole('status')).toHaveTextContent('Sin confirmar')

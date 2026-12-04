@@ -204,6 +204,9 @@ func validateForwardDestinationLimits(source *domain.Message, chats []*domain.Ch
 }
 
 func (s *Server) validateForwardTarget(ctx context.Context, accountID, deviceID uuid.UUID, target *domain.Chat) (context.Context, error) {
+	if target != nil && (target.BindingState == "conflict" || target.BindingState == "pending") {
+		return ctx, forwardFailure(409, "forward_destination_unavailable", "No se pudo confirmar la conexión de destino.")
+	}
 	if target == nil || target.AccountID != accountID || target.DeviceID == nil || *target.DeviceID != deviceID || target.ContactID == nil {
 		return ctx, forwardFailure(404, "forward_destination_not_found", "Uno de los destinos ya no está disponible en este dispositivo.")
 	}

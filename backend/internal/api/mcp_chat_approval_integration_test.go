@@ -199,7 +199,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil || len(matches) != 2 || matches[0].ID == matches[1].ID || matches[0].DeviceName == matches[1].DeviceName {
 			t.Fatalf("two device labels %v", err)
 		}
-		for id, want := range map[uuid.UUID]string{group.ID: repository.OwnerGroupChannelKey(deviceOwner), independent.ID: repository.GroupChannelKey(second), chat.ID: "whatsapp_web"} {
+		for id, want := range map[uuid.UUID]string{group.ID: repository.OwnerGroupChannelKey(deviceOwner), independent.ID: repository.GroupChannelKey(second), chat.ID: repository.OwnerGroupChannelKey(deviceOwner)} {
 			var channel string
 			if e := db.QueryRow(ctx, `SELECT channel_key FROM chats WHERE account_id=$1 AND id=$2`, account, id).Scan(&channel); e != nil || channel != want {
 				t.Fatalf("unexpected provider fixture format %v", e)
@@ -286,6 +286,94 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	if allowed, err := s.services.ChatGrantAccessAllowed(ctx, account); err != nil || !allowed {
 		t.Fatalf("fixture subscription: %v", err)
 	}
+	t.Run("native file account storage and replay", func(t *testing.T) {
+		testMCPChatFileDelivery(t, s, p, chat.ID, device, manual)
+	})
+	t.Run("verified connected line, new recipient and stable key", func(t *testing.T) {
+		line, err := repos.MCPConnectedLine(ctx, p)
+		if err != nil || line.Name != "Synthetic device" || line.Phone != "+15550100000" {
+			t.Fatalf("unverified connected line: %v", err)
+		}
+		checks := 0
+		phone := "+15550100009"
+		lookup := func(c context.Context, d uuid.UUID, phones []string) ([]domain.WhatsAppCheckResult, error) {
+			if len(phones) != 1 || phones[0] != phone || d != device {
+				t.Fatal("wrong provider lookup")
+			}
+			checks++
+			return []domain.WhatsAppCheckResult{{IsOnWhatsApp: true, Phone: phone, JID: "15550100009@s.whatsapp.net"}}, nil
+		}
+		key := uuid.New()
+		newChat, err := s.resolveMCPSendPhoneVia(ctx, p, phone, key, lookup)
+		if err != nil || newChat == uuid.Nil {
+			t.Fatal("new recipient", err)
+		}
+		target, err := repos.MCPResolveSendTarget(ctx, p, newChat, false)
+		if err != nil || target.DeviceID != device {
+			t.Fatal("wrong connected sender", err)
+		}
+		operation := uuid.New()
+		defer exec(`DELETE FROM mcp_direct_sends WHERE id=$1`, operation)
+		if old, e := repos.MCPAdmitSend(ctx, p, target, operation, newChat, key, "synthetic", false); e != nil || old != nil {
+			t.Fatal("admission", e)
+		}
+		again, err := s.resolveMCPSendPhoneVia(ctx, p, phone, key, lookup)
+		if err != nil || again != newChat || checks != 1 {
+			t.Fatal("phone retry called provider or changed chat", err)
+		}
+		record, err := repos.MCPFindSend(ctx, p, newChat, key, "synthetic")
+		if err != nil || record == nil || record.OperationID != operation {
+			t.Fatal("chat-ID retry did not recover phone operation", err)
+		}
+		if _, err = s.resolveMCPSendPhoneVia(ctx, p, "+15550100010", key, lookup); !errors.Is(err, repository.ErrMCPSendConflict) {
+			t.Fatal("changed destination reused the key", err)
+		}
+		self, err := repos.Chat.GetOrCreate(ctx, account, device, "15550100000@s.whatsapp.net", "Synthetic self")
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, _, err := repos.MCPListChats(ctx, account, false, "direct", "", 50, repository.MCPChatCursor{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verified := map[uuid.UUID]bool{newChat: false, self.ID: true}
+		for _, item := range list {
+			if want, ok := verified[item.ID]; ok {
+				if item.ContactPhone == nil || item.IsSelfChat == nil || *item.IsSelfChat != want || (want && *item.ContactPhone != line.Phone) || (!want && *item.ContactPhone != phone) {
+					t.Fatal("incorrect personal/recipient phone")
+				}
+				delete(verified, item.ID)
+			}
+		}
+		if len(verified) != 0 {
+			t.Fatal("private chats missing")
+		}
+		readonly := p
+		readonly.Session = uuid.New()
+		exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at) VALUES($1,$2,$3,'phone-readonly','mcp:read',now()+interval '1 hour')`, readonly.Session, client, user)
+		if info, err := repos.MCPConnectedLine(ctx, readonly); err != nil || info.Phone != line.Phone {
+			t.Fatal("read-only session cannot see its own selected line", err)
+		}
+		if _, err = s.resolveMCPSendPhoneVia(ctx, readonly, phone, uuid.New(), lookup); err == nil || checks != 1 {
+			t.Fatal("read-only grant reached provider")
+		}
+		blockedPhone := "+15550100010"
+		blockedJID := "15550100010@s.whatsapp.net"
+		exec(`INSERT INTO contact_suppressions(account_id,identity_type,normalized_value) VALUES($1,'jid',$2)`, account, blockedJID)
+		if _, err = s.resolveMCPSendPhoneVia(ctx, p, blockedPhone, uuid.New(), lookup); err == nil || checks != 1 {
+			t.Fatal("suppressed recipient reached provider")
+		}
+		exec(`DELETE FROM contact_suppressions WHERE account_id=$1 AND normalized_value=$2`, account, blockedJID)
+		mismatch := func(context.Context, uuid.UUID, []string) ([]domain.WhatsAppCheckResult, error) {
+			return []domain.WhatsAppCheckResult{{IsOnWhatsApp: true, JID: "15550100011@s.whatsapp.net"}}, nil
+		}
+		if _, err = s.resolveMCPSendPhoneVia(ctx, p, blockedPhone, uuid.New(), mismatch); err == nil {
+			t.Fatal("provider resolved a different recipient")
+		}
+		if c, err := repos.Chat.FindByDeviceJID(ctx, account, device, blockedJID); err != nil || c != nil {
+			t.Fatal("an unverified or suppressed recipient acquired a chat", err)
+		}
+	})
 	second := p
 	second.Client = uuid.New()
 	second.Session = uuid.New()
@@ -505,7 +593,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			exec(`INSERT INTO devices(id,account_id,name,status) VALUES ($1,$2,'Other line','connected')`, otherLine, other)
 			exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_pn) VALUES ($1,$2,'15550100001@s.whatsapp.net')`, otherOwner, other)
 			exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES ($1,$2,$3,$4,'qa-other')`, otherEpoch, other, otherLine, otherOwner)
-			exec(`UPDATE chats SET device_id=$3 WHERE account_id=$1 AND id=$2`, other, foreignChat, otherLine)
+			exec(`UPDATE chats SET device_id=$3,channel_key=clarin_device_chat_channel($1,$3) WHERE account_id=$1 AND id=$2`, other, foreignChat, otherLine)
 			exec(`INSERT INTO mcp_clients(id,account_id,name,token_hash,sender_device_id,sender_owner_id,sender_epoch_id,sender_phone,sender_revision)
 			      VALUES ($1,$2,'Other tenant','other-tenant-unused',$3,$4,$5,'+15550100001',1)`, tenant.Client, other, otherLine, otherOwner, otherEpoch)
 			exec(`INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
