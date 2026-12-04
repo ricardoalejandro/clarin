@@ -38,7 +38,9 @@ type mcpFileFailure struct {
 func (e *mcpFileFailure) Error() string {
 	switch e.stage {
 	case "origin":
-		return "El servidor del archivo de ChatGPT no figura entre los orígenes permitidos en Clarín."
+		return "El servidor del archivo no figura entre los orígenes permitidos para esta conexión en Clarín."
+	case "egress":
+		return "El descargador de adjuntos de Clarín no está disponible. Vuelve a intentarlo con la misma clave de envío."
 	case "url":
 		return "El enlace de descarga del archivo de ChatGPT no es válido. Vuelve a adjuntar el archivo."
 	case "http":
@@ -57,13 +59,29 @@ func (e *mcpFileFailure) Error() string {
 	return fmt.Sprintf("Clarín no pudo descargar el archivo de ChatGPT (%s).", e.class)
 }
 
-func allowedMCPFileHost(host string, origins []string) bool {
-	official := func(zone string) bool { return host == zone || strings.HasSuffix(host, "."+zone) }
-	if !official("oaiusercontent.com") && !official("chatgpt.com") && !official("openai.com") {
+func allowedMCPFileHost(host string, policy domain.MCPFilePolicy, defaults []string) bool {
+	origin, err := domain.NormalizeMCPFileOrigin("https://" + host)
+	if err != nil {
 		return false
 	}
-	for _, origin := range origins {
-		if strings.ToLower(strings.TrimSpace(origin)) == "https://"+host {
+	switch policy.Mode {
+	case domain.MCPFileModeTrusted:
+		return true
+	case domain.MCPFileModeRestricted:
+	default:
+		return false
+	}
+	origins := policy.Origins
+	if origins == nil {
+		// Legacy global origins were restricted to these provider domains.
+		official := func(zone string) bool { return host == zone || strings.HasSuffix(host, "."+zone) }
+		if !official("oaiusercontent.com") && !official("chatgpt.com") && !official("openai.com") {
+			return false
+		}
+		origins = defaults
+	}
+	for _, configured := range origins {
+		if strings.EqualFold(strings.TrimSpace(configured), origin) {
 			return true
 		}
 	}
@@ -72,21 +90,26 @@ func allowedMCPFileHost(host string, origins []string) bool {
 
 // The signer chooses the URL path and query. Only the operator chooses eligible
 // origins, and the pinned transport checks every address from DNS on each dial.
-func mcpFileOrigin(raw string, origins []string) (*url.URL, error) {
+func mcpFileOrigin(raw string, policy domain.MCPFilePolicy, defaults []string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 8192 || strings.ContainsAny(raw, "\\\r\n") || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.Host != u.Hostname() || u.Path == "" || u.Path == "/" {
 		return nil, &mcpFileFailure{stage: "url", class: "invalid_url"}
 	}
 	host := strings.ToLower(u.Host)
-	if !allowedMCPFileHost(host, origins) {
+	if !allowedMCPFileHost(host, policy, defaults) {
 		return nil, &mcpFileFailure{stage: "origin", class: "not_allowed"}
 	}
 	return u, nil
 }
 
-func DownloadMCPChatFile(ctx context.Context, raw string, origins []string) (download MCPFileDownload, err error) {
+func DownloadMCPChatFile(ctx context.Context, raw string, policy domain.MCPFilePolicy, defaults []string, socket string) (download MCPFileDownload, err error) {
+	start := time.Now()
 	defer func() {
 		var failure *mcpFileFailure
+		if err == nil {
+			u, _ := url.Parse(raw)
+			log.Printf("[MCPFileDownload] stage=complete host=%q origin_allowed=true http_status=200 class=ok elapsed_ms=%d", strings.ToLower(u.Hostname()), time.Since(start).Milliseconds())
+		}
 		if errors.As(err, &failure) {
 			host := ""
 			if u, parseErr := url.Parse(raw); parseErr == nil {
@@ -96,14 +119,27 @@ func DownloadMCPChatFile(ctx context.Context, raw string, origins []string) (dow
 				}
 			}
 			log.Printf("[MCPFileDownload] stage=%s host=%q origin_allowed=%t http_status=%d class=%s",
-				failure.stage, host, allowedMCPFileHost(host, origins), failure.status, failure.class)
+				failure.stage, host, allowedMCPFileHost(host, policy, defaults), failure.status, failure.class)
 		}
 	}()
-	u, err := mcpFileOrigin(raw, origins)
+	u, err := mcpFileOrigin(raw, policy, defaults)
 	if err != nil {
 		return download, err
 	}
+	if socket != "" {
+		return downloadViaMCPEgress(ctx, u, socket)
+	}
+	// Older installations can still download explicitly permitted origins.
+	// A trusted connection must always use the isolated egress worker.
+	if policy.Mode == domain.MCPFileModeTrusted {
+		return download, &mcpFileFailure{stage: "egress", class: "unavailable"}
+	}
+	return fetchMCPFile(ctx, u)
+}
+
+func fetchMCPFile(ctx context.Context, u *url.URL) (MCPFileDownload, error) {
 	client := pinnedPublicHostClient(u.Hostname(), 25*time.Second, errMCPFileDownload)
+	client.Transport.(*http.Transport).MaxResponseHeaderBytes = 32 << 10
 	// Keep the original HTTP status for diagnostics without following Location.
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	defer client.CloseIdleConnections()
@@ -143,6 +179,10 @@ func readMCPChatFile(ctx context.Context, u *url.URL, client *http.Client) (down
 		return download, &mcpFileFailure{stage: "connect", class: downloadErrorClass(err)}
 	}
 	defer resp.Body.Close()
+	return readMCPFileResponse(resp)
+}
+
+func readMCPFileResponse(resp *http.Response) (download MCPFileDownload, err error) {
 	status := resp.StatusCode
 	if status != http.StatusOK {
 		return download, &mcpFileFailure{stage: "http", class: "status", status: status}

@@ -92,17 +92,17 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	}
 	line := seedSender(a, "12025550101")
 	cb := "https://chatgpt.com/connector/oauth/fixture"
-	c, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, line)
+	c, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, line, repository.MCPClientSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = repo.CreateMessagingClient(ctx, b, user, "unauthorized", cb, line); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err = repo.CreateMessagingClient(ctx, b, user, "unauthorized", cb, line, repository.MCPClientSettings{}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("account B creation %v", err)
 	}
 	if c.SenderPhone != "+12025550101" || !c.AllowSend || c.SenderRevision == 0 {
 		t.Fatal("selected line is missing")
 	}
-	if _, err = repo.CreateMessagingClient(ctx, a, user, "stale sender", cb, &repository.MCPSenderSelection{DeviceID: line.DeviceID, EpochID: uuid.New()}); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
+	if _, err = repo.CreateMessagingClient(ctx, a, user, "stale sender", cb, &repository.MCPSenderSelection{DeviceID: line.DeviceID, EpochID: uuid.New()}, repository.MCPClientSettings{}); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
 		t.Fatal("stale sender epoch was accepted")
 	}
 	if rows, err := repo.ListMessagingClients(ctx, a); err != nil || len(rows) != 1 {
@@ -132,7 +132,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		directRevision := rev(c.ID)
 		reader := *line
 		reader.ReadOnly = true
-		client, err := repo.CreateMessagingClient(ctx, a, user, "Lectura QA", cb, &reader)
+		client, err := repo.CreateMessagingClient(ctx, a, user, "Lectura QA", cb, &reader, repository.MCPClientSettings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		}
 		foreign := seedSender(b, "12025550109")
 		foreign.ReadOnly = true
-		if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", foreign); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
+		if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", foreign, repository.MCPClientSettings{}); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
 			t.Fatal("foreign line accepted")
 		}
 		exec(`UPDATE devices SET status='disconnected' WHERE id=$1`, line.DeviceID)
@@ -156,7 +156,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		exec(`UPDATE devices SET status='connected' WHERE id=$1`, line.DeviceID)
 		update := func(selection *repository.MCPSenderSelection) {
 			t.Helper()
-			if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", selection); err != nil {
+			if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", selection, repository.MCPClientSettings{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -176,14 +176,14 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		}
 	})
 	exec(`UPDATE devices SET status='disconnected' WHERE id=$1`, line.DeviceID)
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", line); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", line, repository.MCPClientSettings{}); !errors.Is(err, repository.ErrMCPSenderUnavailable) {
 		t.Fatal("disconnected sender was accepted")
 	}
 	exec(`UPDATE devices SET status='connected' WHERE id=$1`, line.DeviceID)
 	if _, err = repo.GetMessagingClient(ctx, b, c.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("account B could read connection")
 	}
-	if err = repo.ChangeMessagingClient(ctx, b, user, c.ID, "revoked", "", nil); !errors.Is(err, pgx.ErrNoRows) {
+	if err = repo.ChangeMessagingClient(ctx, b, user, c.ID, "revoked", "", nil, repository.MCPClientSettings{}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("account B could revoke connection")
 	}
 	v := strings.Repeat("x", 50)
@@ -316,7 +316,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	if w := rpc("POST", token1, ""); w.Code != 200 || w.Header().Get("Mcp-Session-Id") != "" || !strings.Contains(w.Body.String(), "serverInfo") {
 		t.Fatalf("stateless initialization failed: HTTP %d", w.Code)
 	}
-	t.Run("six tools over HTTP with scoped OAuth grants", func(t *testing.T) {
+	t.Run("tools over HTTP with scoped OAuth grants", func(t *testing.T) {
 		// Obtain three real OAuth credentials, including read-only consent for a
 		// write-capable registration and independent write consent in another tenant.
 		q.Set("scope", "mcp:read")
@@ -325,7 +325,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		exec(`INSERT INTO accounts(id,name) VALUES($1,'HTTP synthetic other')`, foreign)
 		exec(`INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,'mcp-other-http','other-http@example.invalid','unused')`, foreignUser, foreign)
 		exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin') ON CONFLICT(user_id,account_id) DO UPDATE SET role='admin'`, foreignUser, foreign)
-		foreignClient, e := repo.CreateMessagingClient(ctx, foreign, foreignUser, "<ChatGPT QA>", cb, seedSender(foreign, "12025550102"))
+		foreignClient, e := repo.CreateMessagingClient(ctx, foreign, foreignUser, "<ChatGPT QA>", cb, seedSender(foreign, "12025550102"), repository.MCPClientSettings{})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -335,6 +335,95 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		defer func() { q.Set("client_id", c.ID.String()); activeAccount, activeUser = a, user }()
 		foreignPair := doGrant()
 		assertMessagingHTTPTools(t, s, db, a, foreign, token1, readOnly["access_token"].(string), foreignPair["access_token"].(string), line.DeviceID)
+	})
+	t.Run("file policy and least-privilege send grants", func(t *testing.T) {
+		client, e := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, line, repository.MCPClientSettings{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		q.Set("client_id", client.ID.String())
+		defer func() { q.Set("client_id", c.ID.String()); q.Set("scope", "mcp:read mcp:send") }()
+		q.Set("scope", "mcp:read")
+		reader := doGrant()
+		q.Set("scope", "mcp:read mcp:send")
+		writer := doGrant()
+		gr, e := grant(writer)
+		if e != nil {
+			t.Fatal(e)
+		}
+		actor := repository.MCPChatActor{Account: a, User: user, Session: gr.SessionID, Client: client.ID}
+		policy, e := repo.ChatFilePolicy(ctx, actor)
+		if e != nil || policy.Mode != "restricted" || policy.Origins != nil {
+			t.Fatalf("incorrect inherited policy: %#v %v", policy, e)
+		}
+		trusted, yes := "trusted", true
+		empty := []string{}
+		if e = repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", nil, repository.MCPClientSettings{Mode: &trusted, Origins: &empty, SendOnly: &yes}); e != nil {
+			t.Fatal(e)
+		}
+		policy, e = repo.ChatFilePolicy(ctx, actor)
+		if e != nil || policy.Mode != trusted || policy.Origins == nil || len(policy.Origins) != 0 {
+			t.Fatal("incorrect explicit policy", e)
+		}
+		for _, other := range []repository.MCPChatActor{{Account: b, Client: actor.Client, User: user, Session: actor.Session}, {Account: a, Client: c.ID, User: user, Session: actor.Session}, {Account: a, Client: actor.Client, User: secondAdmin, Session: actor.Session}} {
+			if _, e = repo.ChatFilePolicy(ctx, other); !errors.Is(e, pgx.ErrNoRows) {
+				t.Fatal("cross-boundary file download", e)
+			}
+		}
+		if gr, e = grant(writer); e != nil || gr.Scope != "mcp:send" {
+			t.Fatal("mixed grant did not lose read", e)
+		}
+		if _, e = grant(reader); !errors.Is(e, pgx.ErrNoRows) {
+			t.Fatal("reader gained a new grant", e)
+		}
+		if _, e = repos.MCPConnectedLine(ctx, actor); e != nil {
+			t.Fatal("cannot identify sender", e)
+		}
+		if chats, _, err := repos.MCPListChats(ctx, actor, true, "all", "", 10, repository.MCPChatCursor{}); err != nil || len(chats) > 0 {
+			t.Fatal("send-only session saw chats", err)
+		}
+		if msgs, _, err := repos.MCPChatMessages(ctx, actor, true, nil, "", 10, repository.MCPChatCursor{}); err != nil || len(msgs) > 0 {
+			t.Fatal("send-only session saw history", err)
+		}
+		page := callConsent("GET", "", "", "")
+		if page.Code != 200 || strings.Contains(page.Body.String(), "Leer mensajes individuales") {
+			t.Fatal("incorrect consent for send-only profile")
+		}
+		if fresh := doGrant(); fresh["scope"] != "mcp:send" {
+			t.Fatal("read was granted")
+		}
+		q.Set("scope", "mcp:send")
+		if fresh := doGrant(); fresh["scope"] != "mcp:send" {
+			t.Fatal("explicit send scope was rejected")
+		}
+		q.Set("scope", "mcp:read mcp:send")
+		minimalConsent := proof()
+		off := false
+		var inherited []string
+		if e = repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", nil, repository.MCPClientSettings{SendOnly: &off, Origins: &inherited}); e != nil {
+			t.Fatal(e)
+		}
+		if response := callConsent("POST", mcpPublicBaseURL, minimalConsent, "allow"); response.Code != 403 {
+			t.Fatalf("minimal consent was reusable across privilege expansion: %d", response.Code)
+		}
+		if gr, e = grant(writer); e != nil || gr.Scope != "mcp:send" {
+			t.Fatal("old consent regained read", e)
+		}
+		if _, e = grant(reader); !errors.Is(e, pgx.ErrNoRows) {
+			t.Fatal("read-only session resurrected", e)
+		}
+		if e = repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", &repository.MCPSenderSelection{}, repository.MCPClientSettings{}); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = repo.ChatFilePolicy(ctx, actor); !errors.Is(e, pgx.ErrNoRows) {
+			t.Fatal("removed sender can download", e)
+		}
+		if e = repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", line, repository.MCPClientSettings{}); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = grant(writer); !errors.Is(e, pgx.ErrNoRows) {
+			t.Fatal("removed sender regained grant", e)
+		}
 	})
 	// A valid, unexpired grant cannot bypass the account suspension, even
 	// when the grantor is a global administrator. Trial and grace use the
@@ -387,10 +476,10 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	exec(`UPDATE user_accounts SET role='admin' WHERE user_id=$1 AND account_id=$2`, user, a)
 	token(refreshForm(next), 400)
 	next = doGrant()
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "blocked", "", nil); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "blocked", "", nil, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", "", nil); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", "", nil, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = grant(next); !errors.Is(err, pgx.ErrNoRows) {
@@ -400,7 +489,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	next = doGrant()
 	staleProof := proof()
 	otherLine := seedSender(a, "12025550103")
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", otherLine); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", otherLine, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	if callConsent("POST", mcpPublicBaseURL, staleProof, "allow").Code != 403 {
@@ -414,13 +503,13 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	if pendingURL.Query().Get("code") == "" {
 		t.Fatal("expected pending authorization code")
 	}
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", &repository.MCPSenderSelection{}); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", &repository.MCPSenderSelection{}, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	if g, err := grant(next); err != nil || g.Scope != "mcp:read" {
 		t.Fatal("removing sender failed to downgrade live access")
 	}
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", line); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "", "", line, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	token(codeForm(pendingURL.Query().Get("code")), 400)
@@ -435,10 +524,10 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		t.Fatal("refresh upgraded scope after sender removal")
 	}
 	next = doGrant()
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "revoked", "", nil); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "revoked", "", nil, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", "", nil); !errors.Is(err, pgx.ErrNoRows) {
+	if err = repo.ChangeMessagingClient(ctx, a, user, c.ID, "active", "", nil, repository.MCPClientSettings{}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("revoked client revived")
 	}
 	token(refreshForm(next), 400)
@@ -453,7 +542,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	exec(`INSERT INTO mcp_clients(id,name,token_hash) VALUES($1,'legacy QA','synthetic-hash')`, legacy)
 	exec(`INSERT INTO mcp_client_accounts(client_id,account_id) VALUES($1,$2)`, legacy, b)
 	exec(`DELETE FROM app_data_migrations WHERE key IN ('mcp_messaging_oauth_cutover_v1','mcp_direct_send_cutover_v1')`)
-	survivor, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, nil)
+	survivor, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, nil, repository.MCPClientSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +565,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	if g, e := grant(legacyPair); e != nil || g.Scope != "mcp:read" {
 		t.Fatal("legacy access did not migrate to read-only")
 	}
-	if err = repo.ChangeMessagingClient(ctx, a, user, survivor.ID, "", "", line); err != nil {
+	if err = repo.ChangeMessagingClient(ctx, a, user, survivor.ID, "", "", line, repository.MCPClientSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	legacyForm := refreshForm(legacyPair)

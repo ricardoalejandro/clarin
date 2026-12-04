@@ -5,7 +5,6 @@ import (
 	"context"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,7 +43,7 @@ func mcpPDFHasCrossReference(data []byte) bool {
 	return mcpPDFStreamHeader.Match(header) && mcpPDFXRefType.Match(header)
 }
 
-func (s *Server) prepareMCPChatFile(ctx context.Context, account uuid.UUID, file domain.MCPChatFile, caption string) (context.Context, error) {
+func (s *Server) prepareMCPChatFile(ctx context.Context, actor repository.MCPChatActor, file domain.MCPChatFile, caption string) (context.Context, error) {
 	if s.storage == nil || s.cfg == nil {
 		return ctx, &repository.MCPSendUnavailable{Reason: "El almacenamiento de archivos no está disponible."}
 	}
@@ -54,11 +53,15 @@ func (s *Server) prepareMCPChatFile(ctx context.Context, account uuid.UUID, file
 	default:
 		return ctx, &repository.MCPSendUnavailable{Reason: "Se están preparando otros archivos. Vuelve a intentarlo con la misma clave de envío."}
 	}
-	data, err := service.DownloadMCPChatFile(ctx, file.DownloadURL, s.cfg.MCPFileOrigins)
+	policy, err := s.repos.MCP.ChatFilePolicy(ctx, actor)
+	if err != nil {
+		return ctx, err
+	}
+	data, err := service.DownloadMCPChatFile(ctx, file.DownloadURL, policy, s.cfg.MCPFileOrigins, s.cfg.MCPFileEgressSocket)
 	if err != nil {
 		return ctx, &repository.MCPSendUnavailable{Reason: err.Error()}
 	}
-	return s.stageMCPChatFile(ctx, account, file, caption, data, s.storage.UploadObject)
+	return s.stageMCPChatFile(ctx, actor.Account, file, caption, data, s.storage.UploadObject)
 }
 
 var mcpFilePreparationSlots = make(chan struct{}, 2)
@@ -78,9 +81,6 @@ func (s *Server) stageMCPChatFile(ctx context.Context, account uuid.UUID, file d
 	info, err := validateMCPChatFile(hints, data)
 	if err != nil {
 		return ctx, err
-	}
-	if strings.HasPrefix(info.ContentType, "audio/") && caption != "" {
-		return ctx, &repository.MCPSendUnavailable{Reason: "El audio se envía sin pie de texto, también como documento."}
 	}
 	file = file.WithContent(data)
 	id, key, reused, err := s.repos.MediaAsset.ReserveMCPChatFile(ctx, account, file.ContentSHA256, int64(len(data)), info.Filename, info.ContentType)

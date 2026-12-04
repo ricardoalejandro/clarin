@@ -35,9 +35,9 @@ func (r *MediaAssetRepository) ReserveMCPChatFile(ctx context.Context, accountID
 	if accountID == uuid.Nil || len(digest) != 32 || filename == "" || size <= 0 || size > domain.MCPFileMaxBytes {
 		return uuid.Nil, "", false, errors.New("invalid chat file")
 	}
-	kind, _, _ := strings.Cut(mime, "/")
-	if kind != "image" && kind != "audio" && kind != "video" {
-		kind = "document"
+	kind := "document"
+	if strings.HasPrefix(mime, "image/") && mime != "image/svg+xml" {
+		kind = "image"
 	}
 	return r.reserveChatMedia(ctx, accountID, mcpChatFileHash(digest, ext), size, filename, mime, kind, "mcp_file", "mcp-attachments", ext)
 }

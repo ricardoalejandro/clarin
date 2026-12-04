@@ -120,12 +120,14 @@ services:
       - clarin-internal
 
   backend:
+    image: "${COMPOSE_PROJECT_NAME:-clarin}-backend"
     build:
       context: ./backend
       dockerfile: ../deploy/Dockerfile.backend
     container_name: clarin-backend
     restart: unless-stopped
     environment:
+      MCP_FILE_EGRESS_SOCKET: /run/clarin-mcp-fetch/worker.sock
       DATABASE_URL: postgres://${POSTGRES_USER:-clarin}:${POSTGRES_PASSWORD}@clarin-postgres:5432/${POSTGRES_DB:-clarin}?sslmode=disable
       REDIS_URL: redis://clarin-redis:6379
       JWT_SECRET: ${JWT_SECRET}
@@ -234,8 +236,11 @@ services:
         condition: service_started
       offline-signer:
         condition: service_healthy
+      mcp-file-egress:
+        condition: service_started
     volumes:
       - whatsapp_sessions:/app/sessions
+      - mcp_file_socket:/run/clarin-mcp-fetch:ro
       - offline_signer_auth:/run/clarin-offline-signer:ro
       - ${OFFLINE_ARTIFACTS_DIR:-./.runtime/offline/artifacts}:/run/clarin-offline-artifacts:ro
     mem_limit: 1536m
@@ -371,6 +376,30 @@ services:
       - "traefik.http.routers.clarin-mcp-well-known.service=clarin-mcp"
       - "traefik.http.routers.clarin-mcp-well-known.priority=200"
 
+  mcp-file-egress:
+    image: "${COMPOSE_PROJECT_NAME:-clarin}-backend"
+    pull_policy: never
+    command: ["/app/clarin", "mcp-file-egress"]
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.20
+    volumes:
+      - mcp_file_socket:/run/clarin-mcp-fetch
+    networks:
+      - mcp-file-egress
+    labels: ["traefik.enable=false"]
+    healthcheck:
+      test: ["CMD", "/app/clarin", "mcp-file-egress-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
   task-preview-worker:
     build:
       context: ./backend
@@ -455,6 +484,12 @@ services:
       - "traefik.http.services.clarin-frontend.loadbalancer.server.port=3000"
 
 volumes:
+  mcp_file_socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1m,uid=65532,gid=65532,mode=0750
   postgres_data:
   redis_data:
   whatsapp_sessions:
@@ -463,6 +498,10 @@ volumes:
   offline_signer_key:
   offline_signer_auth:
 networks:
+  mcp-file-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
   clarin-internal:
     driver: bridge
     enable_ipv6: true

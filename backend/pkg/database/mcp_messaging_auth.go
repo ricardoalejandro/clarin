@@ -6,6 +6,9 @@ func mcpMessagingAuthMigrations() []string {
 	return []string{
 		`ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS account_id UUID REFERENCES accounts(id) ON DELETE CASCADE`,
 		`ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS allow_write BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS send_only BOOLEAN NOT NULL DEFAULT FALSE,
+		 ADD COLUMN IF NOT EXISTS file_download_mode TEXT NOT NULL DEFAULT 'restricted' CHECK (file_download_mode IN ('restricted','trusted')),
+		 ADD COLUMN IF NOT EXISTS file_origins TEXT[] CHECK (cardinality(file_origins)<=32)`,
 		// Bind the sender to an authenticated WhatsApp owner epoch. Keep its snapshot when
 		// a device is unlinked so an administrator can see and replace the unavailable line.
 		`ALTER TABLE mcp_clients ADD COLUMN IF NOT EXISTS sender_device_id UUID,
@@ -75,14 +78,43 @@ func mcpMessagingAuthMigrations() []string {
 		   SELECT ua.account_id,ua.user_id FROM user_accounts ua JOIN accounts a ON a.id=ua.account_id AND a.is_active
 		   JOIN users u ON u.id=ua.user_id AND u.is_active
 		   WHERE ua.role IN ('admin','super_admin')`,
-		// Older preview workers run their own migrations on restart. Give this
-		// grant contract a separate view so they cannot replace its scope rules.
+		// A previous worker recreates its original view on startup. New callers
+		// use a separate name; the old view cannot consume send-only grants.
 		`CREATE OR REPLACE VIEW mcp_active_direct_chat_grants AS
 		   SELECT s.id AS session_id,c.account_id,s.user_id,c.id AS client_id,s.scope
 		   FROM mcp_clients c JOIN mcp_sessions s ON s.client_id=c.id
 		   JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=s.user_id
-		   WHERE c.status='active' AND s.status='active' AND s.expires_at>NOW()
+		   WHERE c.status='active' AND s.status='active' AND s.expires_at>NOW() AND NOT c.send_only
+		   AND c.file_download_mode='restricted' AND c.file_origins IS NULL
 		   AND (s.scope='mcp:read' OR (s.scope='mcp:read mcp:send' AND c.sender_device_id IS NOT NULL))`,
+		`CREATE OR REPLACE VIEW mcp_active_chat_grants_v2 AS
+		   SELECT s.id AS session_id,c.account_id,s.user_id,c.id AS client_id,s.scope
+		   FROM mcp_clients c JOIN mcp_sessions s ON s.client_id=c.id
+		   JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=s.user_id
+		   WHERE c.status='active' AND s.status='active' AND s.expires_at>NOW()
+		   AND ((NOT c.send_only AND s.scope='mcp:read') OR (c.sender_device_id IS NOT NULL AND
+		    (s.scope='mcp:send' OR (NOT c.send_only AND s.scope='mcp:read mcp:send'))))`,
+		// Even a previous binary that does not understand send_only cannot issue
+		// a read grant on that client. Serialize with profile edits.
+		`CREATE OR REPLACE FUNCTION mcp_enforce_profile_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+		 DECLARE minimal boolean;
+		 BEGIN
+		  SELECT send_only INTO minimal FROM mcp_clients WHERE id=NEW.client_id FOR SHARE;
+		  IF minimal AND NEW.scope<>'mcp:send' THEN RAISE EXCEPTION 'MCP client scope exceeds configured permissions' USING ERRCODE='23514'; END IF;
+		  RETURN NEW;
+		 END $$`,
+		`CREATE OR REPLACE TRIGGER mcp_profile_code_scope BEFORE INSERT OR UPDATE OF scope,client_id ON mcp_oauth_codes FOR EACH ROW EXECUTE FUNCTION mcp_enforce_profile_scope()`,
+		`CREATE OR REPLACE TRIGGER mcp_profile_session_scope BEFORE INSERT OR UPDATE OF scope,client_id ON mcp_sessions FOR EACH ROW EXECUTE FUNCTION mcp_enforce_profile_scope()`,
+		// Removing a sender using either a new or an old admin worker must
+		// permanently retire its exclusive send grants.
+		`CREATE OR REPLACE FUNCTION mcp_retire_send_only_sender() RETURNS trigger LANGUAGE plpgsql AS $$
+		 BEGIN
+		  UPDATE mcp_oauth_codes SET consumed_at=NOW() WHERE client_id=NEW.id AND scope='mcp:send' AND consumed_at IS NULL;
+		  UPDATE mcp_sessions SET status='closed',disconnected_at=NOW() WHERE client_id=NEW.id AND scope='mcp:send' AND status='active';
+		  RETURN NEW;
+		 END $$`,
+		`CREATE OR REPLACE TRIGGER mcp_send_only_sender_removed AFTER UPDATE OF sender_device_id ON mcp_clients FOR EACH ROW
+		 WHEN (OLD.sender_device_id IS NOT NULL AND NEW.sender_device_id IS NULL) EXECUTE FUNCTION mcp_retire_send_only_sender()`,
 	}
 }
 

@@ -5067,7 +5067,13 @@ func storageContentType(objectKey, explicitContentType, storedContentType string
 	return "application/octet-stream"
 }
 
-func setStorageResponseHeaders(c *fiber.Ctx, contentType, cacheControl, etag, lastModified, defaultFilename string) {
+func setStorageResponseHeaders(c *fiber.Ctx, contentType, cacheControl, etag, lastModified, objectKey string) {
+	defaultFilename := filepath.Base(objectKey)
+	if strings.Contains(objectKey, "/mcp-attachments/") && isChatXMLType(domain.ChatAttachmentMIMEForExtension(filepath.Ext(defaultFilename))) {
+		contentType = "application/octet-stream"
+		c.Set(fiber.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": defaultFilename}))
+		c.Set(fiber.HeaderXContentTypeOptions, "nosniff")
+	}
 	c.Set(fiber.HeaderContentType, contentType)
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
 	c.Set(fiber.HeaderETag, etag)
@@ -5102,7 +5108,7 @@ func (s *Server) serveStorageObject(c *fiber.Ctx, objectKey, cacheControl, expli
 	etag := fmt.Sprintf("\"%x\"", etagHash[:])
 	lastModified := info.LastModified.UTC().Format(time.RFC1123)
 	setMediaCacheHeaders := func() {
-		setStorageResponseHeaders(c, contentType, cacheControl, etag, lastModified, filepath.Base(objectKey))
+		setStorageResponseHeaders(c, contentType, cacheControl, etag, lastModified, objectKey)
 	}
 
 	ifNoneMatch := c.Get("If-None-Match")
