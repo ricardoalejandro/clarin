@@ -7,13 +7,16 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 	s := New(nil, nil, "", "test")
 	rpc := func(request string) map[string]json.RawMessage {
 		t.Helper()
-		v := s.mcpServer.HandleMessage(context.Background(), json.RawMessage(request))
+		ctx := context.WithValue(context.Background(), ctxKeyPrincipal, &MCPPrincipal{ClientID: uuid.New(), GrantedScopes: []string{"mcp:read", "mcp:send"}})
+		v := s.mcpServer.HandleMessage(ctx, json.RawMessage(request))
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
@@ -83,6 +86,36 @@ func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 		s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s returned %d", path, rec.Code)
+		}
+	}
+}
+
+func TestSendOnlyToolCatalog(t *testing.T) {
+	s := New(nil, nil, "", "test")
+	p := &MCPPrincipal{ClientID: uuid.New(), GrantedScopes: []string{"mcp:send"}}
+	ctx := context.WithValue(context.Background(), ctxKeyPrincipal, p)
+	response := s.mcpServer.HandleMessage(ctx, json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	b, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rpc struct {
+		Result struct{ Tools []struct{ Name string } }
+	}
+	if err = json.Unmarshal(b, &rpc); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range rpc.Result.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"get_chat_message_status", "get_connected_line", "send_chat_message"}) {
+		t.Fatal(names)
+	}
+	for _, name := range []string{"list_chats", "get_chat_history", "search_chat_messages", chatTimeToolName, "unknown"} {
+		if p.canUseChatTool(name) {
+			t.Fatal("unexpected access", name)
 		}
 	}
 }

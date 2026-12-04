@@ -133,7 +133,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	} {
 		exec(`INSERT INTO messages(account_id,chat_id,message_id,from_jid,body,is_from_me,is_view_once,is_revoked,timestamp) VALUES($1,$2,$3,'qa@lid',$4,false,$5,$6,$7)`, m.account, m.chat, fmt.Sprint(i), m.body, m.hidden, m.revoked, base)
 	}
-	page, cursor, e := repos.MCPListChats(ctx, account, true, "all", "", 1, repository.MCPChatCursor{})
+	page, cursor, e := repos.MCPListChats(ctx, p, true, "all", "", 1, repository.MCPChatCursor{})
 	if e != nil || len(page) != 1 || cursor == "" {
 		t.Fatalf("chat pagination %d %v", len(page), e)
 	}
@@ -141,11 +141,11 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	page2, cursor, e := repos.MCPListChats(ctx, account, true, "all", "", 1, cr)
+	page2, cursor, e := repos.MCPListChats(ctx, p, true, "all", "", 1, cr)
 	if e != nil || len(page2) != 1 || page2[0].ID == page[0].ID || cursor != "" {
 		t.Fatalf("chat final page %v", e)
 	}
-	msgs, _, e := repos.MCPChatMessages(ctx, account, true, nil, "visible", 20, repository.MCPChatCursor{})
+	msgs, _, e := repos.MCPChatMessages(ctx, p, true, nil, "visible", 20, repository.MCPChatCursor{})
 	if e != nil || len(msgs) != 2 {
 		t.Fatalf("global search %v count %d", e, len(msgs))
 	}
@@ -158,7 +158,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	if !found {
 		t.Fatal("group sender projection missing")
 	}
-	msgs, next, e := repos.MCPChatMessages(ctx, account, true, &group.ID, "", 2, repository.MCPChatCursor{})
+	msgs, next, e := repos.MCPChatMessages(ctx, p, true, &group.ID, "", 2, repository.MCPChatCursor{})
 	if e != nil || len(msgs) != 2 || next == "" {
 		t.Fatalf("history page %v", e)
 	}
@@ -166,7 +166,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	rest, _, e := repos.MCPChatMessages(ctx, account, true, &group.ID, "", 2, cr)
+	rest, _, e := repos.MCPChatMessages(ctx, p, true, &group.ID, "", 2, cr)
 	if e != nil || len(rest) != 1 {
 		t.Fatalf("final history page %v", e)
 	}
@@ -183,7 +183,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		t.Fatal("hidden projection missing")
 	}
 	for _, id := range []uuid.UUID{foreignChat, cloud, group.ID} {
-		if _, _, e = repos.MCPChatMessages(ctx, account, false, &id, "", 10, repository.MCPChatCursor{}); e == nil {
+		if _, _, e = repos.MCPChatMessages(ctx, p, false, &id, "", 10, repository.MCPChatCursor{}); e == nil {
 			t.Fatal("out-of-scope conversation returned")
 		}
 	}
@@ -195,7 +195,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil || independent.ID == group.ID {
 			t.Fatalf("group isolation %v", err)
 		}
-		matches, _, err := repos.MCPListChats(ctx, account, true, "group", "Test group", 20, repository.MCPChatCursor{})
+		matches, _, err := repos.MCPListChats(ctx, p, true, "group", "Test group", 20, repository.MCPChatCursor{})
 		if err != nil || len(matches) != 2 || matches[0].ID == matches[1].ID || matches[0].DeviceName == matches[1].DeviceName {
 			t.Fatalf("two device labels %v", err)
 		}
@@ -216,7 +216,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			}
 			delete(wantIDs, item.ID)
 		}
-		history, _, err := repos.MCPChatMessages(ctx, account, true, &independent.ID, "", 50, repository.MCPChatCursor{})
+		history, _, err := repos.MCPChatMessages(ctx, p, true, &independent.ID, "", 50, repository.MCPChatCursor{})
 		if err != nil || len(history) != 0 {
 			t.Fatal("device history mixed")
 		}
@@ -225,7 +225,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		for i, jid := range []string{"aa@lid", "aa@lid", "bb@lid"} {
 			exec(`INSERT INTO messages(account_id,chat_id,message_id,from_jid,body,timestamp) VALUES($1,$2,$3,$4,'anonymousQA',$5)`, account, group.ID, fmt.Sprintf("anonymous-%d", i), jid, base.Add(time.Duration(i)*time.Second))
 		}
-		rows, _, err := repos.MCPChatMessages(ctx, account, true, &group.ID, "anonymousQA", 20, repository.MCPChatCursor{})
+		rows, _, err := repos.MCPChatMessages(ctx, p, true, &group.ID, "anonymousQA", 20, repository.MCPChatCursor{})
 		if err != nil || len(rows) != 3 || rows[2].Author != rows[1].Author || rows[0].Author == rows[1].Author || !strings.HasPrefix(rows[0].Author, "Participante ") || strings.Contains(rows[0].Author, "lid") {
 			t.Fatalf("anonymous group labels %v", err)
 		}
@@ -240,7 +240,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		}
 		message.MCPHideAfter = &expiry
 		_ = repos.Message.Create(ctx, message) // provider replay can add privacy metadata
-		rows, _, err = repos.MCPChatMessages(ctx, account, true, &chat.ID, "disappearingQA", 20, repository.MCPChatCursor{})
+		rows, _, err = repos.MCPChatMessages(ctx, p, true, &chat.ID, "disappearingQA", 20, repository.MCPChatCursor{})
 		if err != nil || len(rows) != 0 {
 			t.Fatalf("expired body searchable %v", err)
 		}
@@ -332,7 +332,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, _, err := repos.MCPListChats(ctx, account, false, "direct", "", 50, repository.MCPChatCursor{})
+		list, _, err := repos.MCPListChats(ctx, p, false, "direct", "", 50, repository.MCPChatCursor{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -472,7 +472,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		if err != nil || res.State != "sent" || sends.Load() != before+1 {
 			t.Fatalf("group send: %+v %v", res, err)
 		}
-		rows, _, err := repos.MCPChatMessages(ctx, account, true, &group.ID, "QA group reply", 10, repository.MCPChatCursor{})
+		rows, _, err := repos.MCPChatMessages(ctx, p, true, &group.ID, "QA group reply", 10, repository.MCPChatCursor{})
 		if err != nil || len(rows) != 1 || rows[0].ReplyTo == nil || rows[0].ReplyTo.ID != original {
 			t.Fatalf("persisted quote: %v", err)
 		}

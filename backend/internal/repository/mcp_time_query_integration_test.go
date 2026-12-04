@@ -92,7 +92,7 @@ func (f timeQueryFixture) line(t *testing.T, existing *timeQueryLine, pn string)
 	f.exec(t, `INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint,started_at)
 		VALUES($1,$2,$3,$4,$5,now()-interval '90 days')`, epoch, a.Account, dev, owner, epoch.String())
 	client, err := f.repos.MCP.CreateMessagingClient(f.ctx, a.Account, a.User, "Test QA", "https://chatgpt.com/connector/oauth/fixture",
-		&MCPSenderSelection{DeviceID: dev, EpochID: epoch, ReadOnly: true})
+		&MCPSenderSelection{DeviceID: dev, EpochID: epoch, ReadOnly: true}, MCPClientSettings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestMCPChatMessagesByTimeIntegration(t *testing.T) {
 		f.exec(t, `UPDATE user_accounts SET role='agent' WHERE account_id=$1 AND user_id=$2`, foreign.actor.Account, foreign.actor.User)
 		f.denied(t, foreign.actor, true, MCPTimeQuery{QueryID: foreignSnapshot.QueryID, Page: 1}, nil)
 		changed := f.page(t, line.actor, true, q)
-		if err := f.repos.MCP.ChangeMessagingClient(f.ctx, line.actor.Account, line.actor.User, line.actor.Client, "", "", &MCPSenderSelection{DeviceID: other.device, EpochID: other.epoch, ReadOnly: true}); err != nil {
+		if err := f.repos.MCP.ChangeMessagingClient(f.ctx, line.actor.Account, line.actor.User, line.actor.Client, "", "", &MCPSenderSelection{DeviceID: other.device, EpochID: other.epoch, ReadOnly: true}, MCPClientSettings{}); err != nil {
 			t.Fatal(err)
 		}
 		f.denied(t, line.actor, true, MCPTimeQuery{QueryID: changed.QueryID, Page: 1}, nil)

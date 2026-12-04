@@ -22,12 +22,13 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 
 const mcpClientFields = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,''),sender_revision,
 	COALESCE(sender_device_id,read_device_id),COALESCE(sender_epoch_id,read_epoch_id),COALESCE(sender_phone,read_phone,''),
-	status,oauth_redirect_uri,created_at,last_seen_at`
+	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins`
 
 func scanMCPClient(row pgx.Row) (*domain.MCPClient, error) {
 	var c domain.MCPClient
 	err := row.Scan(&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
-		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt)
+		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt,
+		&c.SendOnly, &c.Mode, &c.Origins)
 	c.AllowSend = c.SenderDeviceID != nil
 	c.ClientKind = domain.MCPClientKindChatGPT
 	c.ScopeType = "account"
@@ -117,7 +118,7 @@ func setMessagingSender(ctx context.Context, tx pgx.Tx, account, client uuid.UUI
 	return nil
 }
 
-func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user uuid.UUID, name, redirect string, sender *MCPSenderSelection) (*domain.MCPClient, error) {
+func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user uuid.UUID, name, redirect string, sender *MCPSenderSelection, settings MCPClientSettings) (*domain.MCPClient, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -137,6 +138,9 @@ func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user
 		if err = setMessagingSender(ctx, tx, account, id, *sender); err != nil {
 			return nil, err
 		}
+	}
+	if err = setMCPClientSettings(ctx, tx, account, id, user, false, settings); err != nil {
+		return nil, err
 	}
 	c, err := scanMCPClient(tx.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND id=$2`, account, id))
 	if err != nil {
@@ -174,14 +178,15 @@ func (r *MCPRepository) ActiveMessagingClient(ctx context.Context, id uuid.UUID)
 	return scanMCPClient(r.db.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients c WHERE id=$1 AND status='active' AND EXISTS(SELECT FROM accounts a WHERE a.id=c.account_id AND a.is_active)`, id))
 }
 
-func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user, id uuid.UUID, status, name string, sender *MCPSenderSelection) error {
+func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user, id uuid.UUID, status, name string, sender *MCPSenderSelection, settings MCPClientSettings) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	var current string
-	err = tx.QueryRow(ctx, `SELECT c.status FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c`, account, id, user).Scan(&current)
+	var wasSendOnly bool
+	err = tx.QueryRow(ctx, `SELECT c.status,c.send_only FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c FOR SHARE OF a`, account, id, user).Scan(&current, &wasSendOnly)
 	if err != nil {
 		return err
 	}
@@ -200,6 +205,13 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 			'line_device_id',COALESCE(sender_device_id,read_device_id)) FROM mcp_clients WHERE account_id=$1 AND id=$2`, account, id, user); err != nil {
 			return err
 		}
+	}
+	if sender != nil && (sender.ReadOnly || sender.DeviceID == uuid.Nil) && wasSendOnly && settings.SendOnly == nil {
+		off := false
+		settings.SendOnly = &off
+	}
+	if err = setMCPClientSettings(ctx, tx, account, id, user, wasSendOnly, settings); err != nil {
+		return err
 	}
 	if status != "active" {
 		for _, q := range []string{
@@ -227,7 +239,9 @@ func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MC
 	defer tx.Rollback(ctx)
 	var account uuid.UUID
 	err = tx.QueryRow(ctx, `SELECT c.account_id FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$2
-	WHERE c.id=$1 AND c.status='active' AND c.oauth_redirect_uri=$3 AND ($4::text='mcp:read' OR (c.sender_device_id IS NOT NULL AND c.sender_revision=$5 AND $4='mcp:read mcp:send')) FOR SHARE OF c,a`, code.ClientID, code.UserID, code.RedirectURI, code.Scope, senderRevision).Scan(&account)
+	WHERE c.id=$1 AND c.status='active' AND c.oauth_redirect_uri=$3 AND
+	 ((NOT c.send_only AND $4::text='mcp:read') OR (c.sender_device_id IS NOT NULL AND c.sender_revision=$5 AND
+	  ($4='mcp:send' OR (NOT c.send_only AND $4='mcp:read mcp:send')))) FOR SHARE OF c,a`, code.ClientID, code.UserID, code.RedirectURI, code.Scope, senderRevision).Scan(&account)
 	if err != nil {
 		return err
 	}
@@ -282,7 +296,8 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_codes oc SET consumed_at=NOW() FROM mcp_chat_account_admins a,mcp_clients c
 		WHERE oc.client_id=c.id AND c.id=$1 AND oc.code_hash=$2 AND oc.redirect_uri=$3 AND c.oauth_redirect_uri=oc.redirect_uri AND oc.resource=$4
 		AND oc.code_challenge=$5 AND oc.code_challenge_method='S256' AND oc.expires_at>NOW() AND oc.consumed_at IS NULL AND oc.consent_hash IS NOT NULL
-		AND a.account_id=c.account_id AND a.user_id=oc.user_id AND (oc.scope='mcp:read' OR (c.sender_device_id IS NOT NULL AND oc.scope='mcp:read mcp:send'))
+		AND a.account_id=c.account_id AND a.user_id=oc.user_id AND ((NOT c.send_only AND oc.scope='mcp:read') OR
+		 (c.sender_device_id IS NOT NULL AND (oc.scope='mcp:send' OR (NOT c.send_only AND oc.scope='mcp:read mcp:send'))))
 		RETURNING oc.user_id,oc.scope`, p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&g.UserID, &g.Scope)
 		if err != nil {
 			return nil, err
@@ -294,7 +309,7 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 			return nil, err
 		}
 	} else {
-		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_refresh_tokens t SET revoked_at=NOW(),last_used_at=NOW() FROM mcp_active_direct_chat_grants g
+		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_refresh_tokens t SET revoked_at=NOW(),last_used_at=NOW() FROM mcp_active_chat_grants_v2 g
 		WHERE t.client_id=$1 AND t.token_hash=$2 AND t.resource=$3 AND t.revoked_at IS NULL AND t.expires_at>NOW()
 		AND g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope RETURNING g.user_id,g.scope,g.session_id`,
 			p.ClientID, p.RefreshHash, p.Resource).Scan(&g.UserID, &g.Scope, &g.SessionID)
@@ -330,7 +345,7 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 func (r *MCPRepository) AuthenticateMessagingToken(ctx context.Context, hash, resource string) (*MCPGrant, error) {
 	g := &MCPGrant{}
 	err := r.db.QueryRow(ctx, `WITH auth_grant AS (
-		SELECT g.*,c.name FROM mcp_oauth_tokens t JOIN mcp_active_direct_chat_grants g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
+		SELECT g.*,c.name FROM mcp_oauth_tokens t JOIN mcp_active_chat_grants_v2 g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
 		JOIN mcp_clients c ON c.id=g.client_id WHERE t.token_hash=$1 AND t.resource=$2 AND t.revoked_at IS NULL AND t.expires_at>NOW()
 	), touch_session AS(UPDATE mcp_sessions s SET last_seen_at=NOW() FROM auth_grant g WHERE s.id=g.session_id AND s.last_seen_at<NOW()-INTERVAL '1 minute'),
 	touch_client AS(UPDATE mcp_clients c SET last_seen_at=NOW() FROM auth_grant g WHERE g.client_id=c.id AND (c.last_seen_at IS NULL OR c.last_seen_at<NOW()-INTERVAL '1 minute'))

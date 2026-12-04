@@ -35,6 +35,24 @@ var (
 )
 
 func main() {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "mcp-file-egress":
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+			defer stop()
+			if err := service.ServeMCPFileWorker(ctx); err != nil {
+				log.Fatalf("MCP file worker: %v", err)
+			}
+			return
+		case "mcp-file-egress-health":
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if !service.MCPFileWorkerHealthy(ctx) {
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	log.Printf("🚀 Clarin CRM v%s (built %s)", Version, BuildTime)
 	// Load configuration
 	cfg := config.Load()

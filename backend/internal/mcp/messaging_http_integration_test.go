@@ -88,8 +88,8 @@ func assertMessagingHTTPTools(t *testing.T, s *MCPServer, db *pgxpool.Pool, a, o
 		t.Fatal(err)
 	}
 	catalog.Body.Close()
-	if catalog.StatusCode != 200 || len(listed.Result.Tools) != 6 || !slices.ContainsFunc(listed.Result.Tools, func(tool struct{ Name string }) bool { return tool.Name == chatTimeToolName }) {
-		t.Fatal("read grant could not discover the six-tool catalog over HTTP")
+	if catalog.StatusCode != 200 || len(listed.Result.Tools) != 5 || !slices.ContainsFunc(listed.Result.Tools, func(tool struct{ Name string }) bool { return tool.Name == chatTimeToolName }) {
+		t.Fatal("read grant could not discover the read-only catalog over HTTP")
 	}
 	call := func(bearer, name string, args map[string]any, denied bool) map[string]json.RawMessage {
 		t.Helper()
@@ -103,7 +103,17 @@ func assertMessagingHTTPTools(t *testing.T, s *MCPServer, db *pgxpool.Pool, a, o
 				StructuredContent map[string]json.RawMessage    `json:"structuredContent"`
 			} `json:"result"`
 		}
-		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&msg) != nil || len(msg.Error) > 0 || msg.Result == nil || msg.Result.IsError != denied {
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&msg) != nil {
+			t.Fatalf("%s unexpected response (HTTP %d)", name, resp.StatusCode)
+		}
+		if denied && bearer == read && (name == "send_chat_message" || name == "get_chat_message_status") {
+			var rpcError struct{ Code int }
+			if msg.Result != nil || json.Unmarshal(msg.Error, &rpcError) != nil || rpcError.Code != -32602 {
+				t.Fatal("filtered tool must be inaccessible to this client")
+			}
+			return nil
+		}
+		if len(msg.Error) > 0 || msg.Result == nil || msg.Result.IsError != denied {
 			t.Fatalf("%s denied=%t, unexpected MCP result (HTTP %d)", name, denied, resp.StatusCode)
 		}
 		if denied {

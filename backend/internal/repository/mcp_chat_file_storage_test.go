@@ -18,9 +18,14 @@ func TestMCPChatFileStorageFormat(t *testing.T) {
 	if mcpChatFileHash(digest[:], ".csv") == mcpChatFileHash(digest[:], ".txt") {
 		t.Fatal("different MIME types could reuse the wrong stored representation")
 	}
-	for _, ext := range []string{".DOC", ".docx", ".xlsx", ".pptx", ".rar", ".mp4", ".opus"} {
+	for _, ext := range []string{".DOC", ".docx", ".pdf", ".txt", ".SVG", ".bpmn", ".xml", ".jpeg", ".jpg", ".png", ".gif", ".webp"} {
 		if mime := domain.ChatAttachmentMIMEForExtension(ext); mime == "" || domain.ChatAttachmentExtension(mime) == "" {
 			t.Errorf("no storage type for supported %s attachment", ext)
+		}
+	}
+	for _, ext := range []string{".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".zip", ".rar", ".mp4", ".opus", ".wav", ".mp3"} {
+		if got := domain.ChatAttachmentMIMEForExtension(ext); got != "" {
+			t.Errorf("MCP storage accepts retired type %s", ext)
 		}
 	}
 }

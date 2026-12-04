@@ -72,15 +72,15 @@ func TestMCPMessageWindowCursor(t *testing.T) {
 		{account, true, &chat, "hola", window},
 		{uuid.New(), false, &chat, "hola", window},
 	} {
-		if _, _, err := (&Repositories{}).MCPChatMessages(context.Background(), tc.account, tc.groups, tc.chat, tc.query, 1, cursor, tc.window); err == nil {
+		if _, _, err := (&Repositories{}).MCPChatMessages(context.Background(), MCPChatActor{Account: tc.account}, tc.groups, tc.chat, tc.query, 1, cursor, tc.window); err == nil {
 			t.Fatal("dated cursor accepted a different filter")
 		}
 	}
 	legacy := MCPChatCursor{At: &until, ID: &message}
-	if _, _, err := (&Repositories{}).MCPChatMessages(context.Background(), account, false, &chat, "hola", 1, legacy, window); err == nil {
+	if _, _, err := (&Repositories{}).MCPChatMessages(context.Background(), MCPChatActor{Account: account}, false, &chat, "hola", 1, legacy, window); err == nil {
 		t.Fatal("legacy cursor accepted a date filter")
 	}
-	if _, _, err := (&Repositories{}).MCPListChats(context.Background(), account, false, "all", "", 1, cursor); err == nil {
+	if _, _, err := (&Repositories{}).MCPListChats(context.Background(), MCPChatActor{Account: account}, false, "all", "", 1, cursor); err == nil {
 		t.Fatal("list_chats accepted a dated message cursor")
 	}
 	for _, raw := range []string{"v2.bad." + legacy.Encode(), "v2." + filter, "v2." + filter + "." + (MCPChatCursor{ID: &chat}).Encode(), encoded + strings.Repeat("a", 129)} {

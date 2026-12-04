@@ -17,9 +17,9 @@ func (r *Repositories) MCPConnectedLine(ctx context.Context, actor MCPChatActor)
 	var result MCPConnectedLine
 	err := r.DB().QueryRow(ctx, `SELECT v.name,v.phone FROM mcp_selected_chat_lines l
 	 JOIN mcp_verified_chat_lines v USING(account_id,device_id,epoch_id,owner_id,phone)
-	 JOIN mcp_active_direct_chat_grants g USING(account_id,client_id)
+	 JOIN mcp_active_chat_grants_v2 g USING(account_id,client_id)
 	 WHERE l.account_id=$1 AND l.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
-	 AND 'mcp:read'=ANY(string_to_array(g.scope,' ')) AND v.device_status='connected'`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&result.Name, &result.Phone)
+	 AND v.device_status='connected'`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&result.Name, &result.Phone)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func mcpPhoneLine(ctx context.Context, db mcpSendQueryer, p MCPChatActor, lock b
 	q := `SELECT s.device_id,s.epoch_id,s.session_fingerprint,c.sender_revision FROM mcp_clients c
 	 JOIN (` + mcpConnectedSendersSQL + `) s ON s.account_id=c.account_id AND s.device_id=c.sender_device_id
 	 AND s.epoch_id=c.sender_epoch_id AND s.owner_id=c.sender_owner_id AND s.phone=c.sender_phone
-	 JOIN mcp_active_direct_chat_grants g ON g.account_id=c.account_id AND g.client_id=c.id AND g.user_id=$3 AND g.session_id=$4
+	 JOIN mcp_active_chat_grants_v2 g ON g.account_id=c.account_id AND g.client_id=c.id AND g.user_id=$3 AND g.session_id=$4
 	 WHERE c.account_id=$1 AND c.id=$2 AND 'mcp:send'=ANY(string_to_array(g.scope,' '))`
 	if lock {
 		q += " FOR SHARE OF c,s,g"

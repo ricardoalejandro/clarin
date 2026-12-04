@@ -21,6 +21,9 @@ func mcpFail(c *fiber.Ctx, status int, msg string) error {
 	return c.Status(status).JSON(fiber.Map{"success": false, "error": msg})
 }
 func mcpDBFailure(c *fiber.Ctx, err error) error {
+	if errors.Is(err, repository.ErrMCPClientSettings) {
+		return mcpFail(c, 400, err.Error())
+	}
 	if errors.Is(err, repository.ErrMCPSenderUnavailable) {
 		return mcpFail(c, 409, "La línea seleccionada ya no está disponible. Actualiza las líneas de WhatsApp.")
 	}
@@ -51,7 +54,7 @@ func (s *Server) messagingAdminMiddleware(c *fiber.Ctx) error {
 }
 
 func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
-	if len(c.Body()) > 4096 {
+	if len(c.Body()) > 16384 {
 		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(c.Body()))
@@ -61,11 +64,33 @@ func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
 func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
 
 type messagingSenderConfig struct {
-	AllowSend      *bool      `json:"allow_send"`
-	SenderDeviceID *uuid.UUID `json:"sender_device_id"`
-	SenderEpochID  *uuid.UUID `json:"sender_epoch_id"`
-	LineDeviceID   *uuid.UUID `json:"line_device_id"`
-	LineEpochID    *uuid.UUID `json:"line_epoch_id"`
+	SendOnly         *bool           `json:"send_only"`
+	FileDownloadMode *string         `json:"file_download_mode"`
+	FileOrigins      json.RawMessage `json:"file_origins"`
+	AllowSend        *bool           `json:"allow_send"`
+	SenderDeviceID   *uuid.UUID      `json:"sender_device_id"`
+	SenderEpochID    *uuid.UUID      `json:"sender_epoch_id"`
+	LineDeviceID     *uuid.UUID      `json:"line_device_id"`
+	LineEpochID      *uuid.UUID      `json:"line_epoch_id"`
+}
+
+func (cfg messagingSenderConfig) settings() (repository.MCPClientSettings, error) {
+	settings := repository.MCPClientSettings{SendOnly: cfg.SendOnly, Mode: cfg.FileDownloadMode}
+	if cfg.FileDownloadMode != nil && *cfg.FileDownloadMode != domain.MCPFileModeRestricted && *cfg.FileDownloadMode != domain.MCPFileModeTrusted {
+		return settings, repository.ErrMCPClientSettings
+	}
+	if cfg.FileOrigins != nil {
+		var entries []string
+		if err := json.Unmarshal(cfg.FileOrigins, &entries); err != nil {
+			return settings, domain.ErrMCPFileOrigin
+		}
+		origins, err := domain.NormalizeMCPFileOrigins(entries)
+		if err != nil {
+			return settings, err
+		}
+		settings.Origins = &origins
+	}
+	return settings, nil
 }
 
 // A nil selection preserves the binding. An empty selection clears the line and direct sends.
@@ -109,7 +134,15 @@ func (s *Server) handleMessagingClients(c *fiber.Ctx) error {
 	if err != nil {
 		return mcpDBFailure(c, err)
 	}
-	return c.JSON(fiber.Map{"success": true, "clients": x})
+	defaults := []string{}
+	if s.cfg != nil {
+		for _, raw := range s.cfg.MCPFileOrigins {
+			if origin, e := domain.NormalizeMCPFileOrigin(raw); e == nil {
+				defaults = append(defaults, origin)
+			}
+		}
+	}
+	return c.JSON(fiber.Map{"success": true, "clients": x, "default_file_origins": defaults})
 }
 func (s *Server) handleMessagingClient(c *fiber.Ctx) error {
 	id, err := messagingID(c)
@@ -143,7 +176,11 @@ func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
 		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
 	}
-	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, sender)
+	settings, err := req.settings()
+	if err != nil {
+		return mcpFail(c, 400, err.Error())
+	}
+	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, sender, settings)
 	if err != nil {
 		return mcpDBFailure(c, err)
 	}
@@ -159,7 +196,7 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 		Name   *string `json:"name"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil) {
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil) {
 		return mcpFail(c, 400, "Cambio de conexión no válido.")
 	}
 	name := ""
@@ -176,7 +213,11 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 	if sender != nil && sender.DeviceID != uuid.Nil && !s.liveMessagingSender(sender.DeviceID) {
 		return mcpDBFailure(c, repository.ErrMCPSenderUnavailable)
 	}
-	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, req.Status, name, sender); err != nil {
+	settings, err := req.settings()
+	if err != nil {
+		return mcpFail(c, 400, err.Error())
+	}
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, req.Status, name, sender, settings); err != nil {
 		return mcpDBFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true})
@@ -186,7 +227,7 @@ func (s *Server) handleMessagingClientRevoke(c *fiber.Ctx) error {
 	if err != nil {
 		return mcpFail(c, 404, "Conexión no encontrada.")
 	}
-	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, "revoked", "", nil); err != nil {
+	if err = s.repos.MCP.ChangeMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), id, "revoked", "", nil, repository.MCPClientSettings{}); err != nil {
 		return mcpDBFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true})

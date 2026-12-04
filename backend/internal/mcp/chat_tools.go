@@ -37,9 +37,9 @@ func (s *MCPServer) registerChatTools(srv *server.MCPServer) {
 		mcp.WithString("chat_id", mcp.Description("UUID exacto de la conversación. Indica chat_id o recipient_phone.")),
 		mcp.WithString("recipient_phone", mcp.Description("Un número internacional completo con + y código de país. Envía desde la línea conectada, incluso si todavía no existe la conversación.")),
 		mcp.WithString("reply_to_message_id", mcp.Description("UUID del mensaje visible en esta conversación que se desea citar.")),
-		mcp.WithString("body", mcp.Description("Texto exacto a enviar, hasta 4096 caracteres. Los archivos admiten un pie opcional de hasta 1024 caracteres, salvo los de audio.")),
+		mcp.WithString("body", mcp.Description("Texto exacto a enviar, hasta 4096 caracteres. Los archivos admiten un pie opcional de hasta 1024 caracteres.")),
 		nativeChatFile,
-		mcp.WithBoolean("as_document", mcp.Description("Opcional al adjuntar un archivo. Usa true para conservar una imagen, GIF o audio como documento. Si se omite, se usa el tipo de envío habitual del archivo. Los documentos Word, Excel, PowerPoint y PDF se envían como documentos automáticamente.")),
+		mcp.WithBoolean("as_document", mcp.Description("Usa true para enviar el original de una imagen o GIF como documento. Word, PDF, TXT, SVG, BPMN y XML se envían como documentos automáticamente.")),
 		mcp.WithString("idempotency_key", mcp.Required(), mcp.Description("UUID único por intención de envío."))), s.mcpChatHandler("send_chat_message"))
 	srv.AddTool(readOnlyTool("get_chat_message_status", mcp.WithDescription("Consulta el resultado de un envío de esta conexión."), mcp.WithString("operation_id", mcp.Required(), mcp.Description("UUID devuelto por send_chat_message."))), s.mcpChatHandler("get_chat_message_status"))
 }
@@ -255,8 +255,7 @@ func (s *MCPServer) mcpChatHandler(tool string) server.ToolHandlerFunc {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		p, e := s.getPrincipal(ctx)
-		scope, _ := chatToolSpec(tool)
-		if e != nil || p.AccountID == uuid.Nil || p.UserID == uuid.Nil || p.SessionID == uuid.Nil || !p.HasScope(scope) {
+		if e != nil || p.AccountID == uuid.Nil || p.UserID == uuid.Nil || p.SessionID == uuid.Nil || !p.canUseChatTool(tool) {
 			return errResult("Operación no autorizada"), nil
 		}
 		groups := s.GroupsEnabledForAccount != nil && s.GroupsEnabledForAccount(p.AccountID)
@@ -267,27 +266,27 @@ func (s *MCPServer) mcpChatHandler(tool string) server.ToolHandlerFunc {
 		if e != nil {
 			return errResult(e.Error()), nil
 		}
+		actor := repository.MCPChatActor{Account: p.AccountID, User: p.UserID, Client: p.ClientID, Session: p.SessionID}
 		switch tool {
 		case "get_connected_line":
-			line, err := s.repos.MCPConnectedLine(ctx, repository.MCPChatActor{Account: p.AccountID, User: p.UserID, Client: p.ClientID, Session: p.SessionID})
+			line, err := s.repos.MCPConnectedLine(ctx, actor)
 			if err != nil {
 				return errResult("No hay una línea de WhatsApp conectada y verificada para esta conexión."), nil
 			}
 			return jsonResult(line), nil
 		case "list_chats":
-			list, next, e := s.repos.MCPListChats(ctx, p.AccountID, groups, v.kind, v.query, v.limit, v.cursor)
+			list, next, e := s.repos.MCPListChats(ctx, actor, groups, v.kind, v.query, v.limit, v.cursor)
 			if e != nil {
 				return errResult("No se pudieron consultar las conversaciones"), nil
 			}
 			return jsonResult(map[string]any{"chats": list, "next_cursor": next}), nil
 		case "get_chat_history", "search_chat_messages":
-			msgs, next, e := s.repos.MCPChatMessages(ctx, p.AccountID, groups, v.chat, v.query, v.limit, v.cursor, v.window)
+			msgs, next, e := s.repos.MCPChatMessages(ctx, actor, groups, v.chat, v.query, v.limit, v.cursor, v.window)
 			if e != nil {
 				return errResult("No se pudieron consultar los mensajes de esta conversación"), nil
 			}
 			return jsonResult(map[string]any{"messages": msgs, "next_cursor": v.nextMessageCursor(next)}), nil
 		case "send_chat_message", "get_chat_message_status":
-			actor := repository.MCPChatActor{Account: p.AccountID, User: p.UserID, Client: p.ClientID, Session: p.SessionID}
 			var result *repository.MCPSendResult
 			if tool == "get_chat_message_status" {
 				result, e = s.repos.MCPSendStatus(ctx, actor, *v.operation)

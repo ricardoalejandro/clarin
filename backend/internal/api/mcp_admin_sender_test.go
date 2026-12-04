@@ -40,3 +40,24 @@ func TestMessagingSenderSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagingFileSettingsPatch(t *testing.T) {
+	for _, test := range []struct {
+		body                        string
+		present, inherited, invalid bool
+	}{
+		{`{}`, false, false, false}, {`{"file_origins":null}`, true, true, false},
+		{`{"file_origins":[]}`, true, false, false}, {`{"file_origins":["https://upload.example.net"]}`, true, false, false},
+		{`{"file_origins":"https://upload.example.net"}`, false, false, true}, {`{"file_download_mode":"open"}`, false, false, true},
+		{`{"file_origins":["https://x.example.net/private?q=test"]}`, false, false, true},
+	} {
+		var cfg messagingSenderConfig
+		if err := json.Unmarshal([]byte(test.body), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		s, err := cfg.settings()
+		if (err != nil) != test.invalid || (s.Origins != nil) != test.present || (s.Origins != nil && *s.Origins == nil) != test.inherited {
+			t.Fatalf("%s: %+v %v", test.body, s, err)
+		}
+	}
+}
