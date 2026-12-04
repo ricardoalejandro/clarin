@@ -61,7 +61,7 @@ type mcpTimeLine struct {
 func mcpTimeCurrentLine(ctx context.Context, tx pgx.Tx, actor MCPChatActor) (mcpTimeLine, error) {
 	var l mcpTimeLine
 	err := tx.QueryRow(ctx, `SELECT l.device_id,l.owner_id,l.epoch_id,l.line_revision
-		FROM mcp_selected_chat_lines l JOIN mcp_active_direct_chat_grants g USING(account_id,client_id)
+		FROM mcp_selected_chat_lines l JOIN mcp_active_chat_grants_v2 g USING(account_id,client_id)
 		WHERE l.account_id=$1 AND l.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
 		AND 'mcp:read'=ANY(string_to_array(g.scope,' '))`, actor.Account, actor.Client, actor.User, actor.Session).
 		Scan(&l.device, &l.owner, &l.epoch, &l.revision)

@@ -63,10 +63,22 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 		rateByIP:  make(map[string]*mcpRateWindow),
 	}
 
+	// The SDK hides unauthorized tools at both discovery and dispatch. Calls
+	// it rejects before the handler still need their existing audit receipt.
+	hooks := &server.Hooks{}
+	hooks.AddBeforeCallTool(func(ctx context.Context, _ any, req *mcp.CallToolRequest) {
+		p, err := s.getPrincipal(ctx)
+		scope, _ := chatToolSpec(req.Params.Name)
+		if err == nil && scope != "" && !p.canUseChatTool(req.Params.Name) {
+			_ = s.auditChatTool(ctx, p, req.Params.Name, "tool_denied")
+		}
+	})
 	mcpSrv := server.NewMCPServer(
 		"Clarín · Chats de WhatsApp",
 		buildVersion,
 		server.WithToolCapabilities(true),
+		server.WithHooks(hooks),
+		server.WithToolFilter(s.authorizedChatTools),
 		server.WithToolHandlerMiddleware(s.auditToolCallMiddleware()),
 	)
 
@@ -241,6 +253,25 @@ func (p *MCPPrincipal) HasScope(scope string) bool {
 	return false
 }
 
+func (p *MCPPrincipal) canUseChatTool(name string) bool {
+	scope, _ := chatToolSpec(name)
+	return p.HasScope(scope) || (name == "get_connected_line" && p.HasScope(mcpOAuthSendScope))
+}
+
+func (s *MCPServer) authorizedChatTools(ctx context.Context, tools []mcp.Tool) []mcp.Tool {
+	p, err := s.getPrincipal(ctx)
+	if err != nil {
+		return []mcp.Tool{}
+	}
+	available := make([]mcp.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if p.canUseChatTool(tool.Name) {
+			available = append(available, tool)
+		}
+	}
+	return available
+}
+
 func (s *MCPServer) getPrincipal(ctx context.Context) (*MCPPrincipal, error) {
 	principal, ok := ctx.Value(ctxKeyPrincipal).(*MCPPrincipal)
 	if !ok || principal == nil || principal.ClientID == uuid.Nil {
@@ -322,6 +353,10 @@ func (s *MCPServer) recordAuthFailure(r *http.Request, reason string, clientID *
 	})
 }
 
+func (s *MCPServer) auditChatTool(ctx context.Context, p *MCPPrincipal, tool, event string) error {
+	return s.repos.MCP.RecordAuditEvent(ctx, &domain.MCPAuditEvent{ClientID: &p.ClientID, SessionID: &p.SessionID, EventType: event, ToolName: tool, AccountIDs: []string{p.AccountID.String()}, IPHash: p.IPHash, UserAgentHash: p.UserAgentHash, Metadata: map[string]any{"user_id": p.UserID.String()}})
+}
+
 func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 	return func(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -329,9 +364,8 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 			if err != nil {
 				return errResult("conexión MCP no autorizada"), nil
 			}
-			scope, _ := chatToolSpec(req.Params.Name)
 			var result *mcp.CallToolResult
-			if _, scopeErr := s.getAccountIDFromRequest(ctx, req); scopeErr != nil || scope == "" || !p.HasScope(scope) {
+			if _, scopeErr := s.getAccountIDFromRequest(ctx, req); scopeErr != nil || !p.canUseChatTool(req.Params.Name) {
 				result = errResult("la conexión no permite esta operación")
 			} else {
 				result, err = next(ctx, req)
@@ -340,7 +374,7 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 			if err != nil || result == nil || result.IsError {
 				event = "tool_denied"
 			}
-			auditErr := s.repos.MCP.RecordAuditEvent(ctx, &domain.MCPAuditEvent{ClientID: &p.ClientID, SessionID: &p.SessionID, EventType: event, ToolName: req.Params.Name, AccountIDs: []string{p.AccountID.String()}, IPHash: p.IPHash, UserAgentHash: p.UserAgentHash, Metadata: map[string]any{"user_id": p.UserID.String()}})
+			auditErr := s.auditChatTool(ctx, p, req.Params.Name, event)
 			if auditErr != nil {
 				// Dispatch records the send independently. Preserve its receipt when
 				// the additional tool-call audit cannot be written.

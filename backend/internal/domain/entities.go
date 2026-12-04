@@ -2773,6 +2773,8 @@ type APIKey struct {
 
 // MCPClient represents a named, global MCP connection.
 type MCPClient struct {
+	MCPFilePolicy
+	SendOnly          bool               `json:"send_only"`
 	AccountID         uuid.UUID          `json:"account_id"`
 	AllowSend         bool               `json:"allow_send"`
 	SenderDeviceID    *uuid.UUID         `json:"sender_device_id,omitempty"`

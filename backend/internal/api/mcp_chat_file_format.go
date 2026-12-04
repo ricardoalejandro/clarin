@@ -14,6 +14,8 @@ import (
 	"mime"
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gabriel-vasile/mimetype"
 	"github.com/naperu/clarin/internal/domain"
@@ -27,16 +29,8 @@ func chatFileMIME(raw string) string {
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
 	switch base {
-	case "audio/x-m4a", "audio/m4a":
-		return "audio/mp4"
-	case "audio/mp3", "audio/x-mpeg":
-		return "audio/mpeg"
-	case "audio/x-wav", "audio/vnd.wave", "audio/wave":
-		return "audio/wav"
-	case "video/3gp":
-		return "video/3gpp"
-	case "application/x-rar", "application/x-rar-compressed":
-		return "application/vnd.rar"
+	case "text/xml":
+		return "application/xml"
 	case "application/x-zip", "application/x-zip-compressed":
 		return "application/zip"
 	case "application/x-pdf":
@@ -50,7 +44,7 @@ func chatFileMIME(raw string) string {
 }
 
 func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAttachment, error) {
-	invalid := &repository.MCPSendUnavailable{Reason: "El contenido del archivo no es válido o no coincide con un formato admitido en Chats."}
+	invalid := &repository.MCPSendUnavailable{Reason: "El contenido, el nombre o el tipo del archivo no corresponde a un adjunto permitido por el MCP."}
 	if len(data) == 0 || len(data) > domain.MCPFileMaxBytes {
 		return normalizedTaskAttachment{}, &repository.MCPSendUnavailable{Reason: "El archivo debe contener datos y pesar como máximo 32 MiB."}
 	}
@@ -59,26 +53,23 @@ func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAt
 	expected := domain.ChatAttachmentMIMEForExtension(ext)
 	claimed := chatFileMIME(file.MIME)
 	detected := chatFileMIME(mimetype.Detect(data).String())
+	xmlInput := bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	switch {
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("PK\x05\x06")):
-		detected = chatArchiveMIME(data, detected)
+		detected = chatWordPackageMIME(data)
 	case bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
 		detected = chatLegacyOfficeMIME(data)
-	case detected == "text/plain" || detected == "text/csv":
-		if expected == "text/csv" || claimed == "text/csv" {
-			detected = "text/csv"
-		} else if expected == "text/plain" || claimed == "text/plain" {
-			detected = "text/plain"
+	case isChatXMLType(expected) || isChatXMLType(claimed) || bytes.HasPrefix(bytes.TrimSpace(xmlInput), []byte("<")):
+		detected = chatXMLMIME(xmlInput)
+		// BPMN modelers also export the same XML under a .xml name.
+		if detected == "application/bpmn+xml" && expected == "application/xml" {
+			detected = expected
 		}
-	case (detected == "audio/ogg" || detected == "application/ogg") && bytes.HasPrefix(data, []byte("OggS")) && bytes.Contains(data[:min(len(data), 512)], []byte("OpusHead")):
-		// Opus uses the Ogg container. Preserve the inventoried type of the same
-		// bytes across .ogg and .opus sends.
-		detected = "audio/ogg"
-		if expected == "audio/opus" {
-			expected = detected
-		}
-		if claimed == "audio/opus" || claimed == "application/ogg" {
-			claimed = detected
+	case detected == "text/plain":
+		if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool {
+			return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
+		}) >= 0 {
+			return normalizedTaskAttachment{}, invalid
 		}
 	}
 	canonicalExt := domain.ChatAttachmentExtension(detected)
@@ -87,8 +78,9 @@ func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAt
 	}
 	generic := claimed == "" || claimed == "application/octet-stream" || claimed == "binary/octet-stream"
 	// Signed downloads sometimes describe an Office package by its container.
-	container := (claimed == "application/zip" && strings.HasPrefix(detected, "application/vnd.openxmlformats-officedocument.")) ||
-		(claimed == "application/x-ole-storage" && (expected == "application/msword" || expected == "application/vnd.ms-excel" || expected == "application/vnd.ms-powerpoint"))
+	container := (claimed == "application/zip" && detected == domain.ChatAttachmentMIMEForExtension(".docx")) ||
+		(claimed == "application/x-ole-storage" && detected == "application/msword") ||
+		((claimed == "application/xml" || claimed == "text/plain") && isChatXMLType(detected))
 	if !generic && !container && claimed != detected {
 		return normalizedTaskAttachment{}, invalid
 	}
@@ -100,22 +92,15 @@ func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAt
 	}
 	kind := domain.MessageTypeDocument
 	switch {
-	case strings.HasPrefix(detected, "video/"):
-		if file.AsDocument {
-			return normalizedTaskAttachment{}, &repository.MCPSendUnavailable{Reason: "El video se envía como video en Chats."}
-		}
-		kind = domain.MessageTypeVideo
 	case detected == "image/gif" && !file.AsDocument:
 		kind = domain.MessageTypeGIF
-	case strings.HasPrefix(detected, "image/") && !file.AsDocument:
+	case strings.HasPrefix(detected, "image/") && detected != "image/svg+xml" && !file.AsDocument:
 		kind = domain.MessageTypeImage
-	case strings.HasPrefix(detected, "audio/") && !file.AsDocument:
-		kind = domain.MessageTypeAudio
 	}
-	if (kind == domain.MessageTypeVideo || kind == domain.MessageTypeGIF) && len(data) > domain.MCPChatVideoMaxBytes {
-		return normalizedTaskAttachment{}, &repository.MCPSendUnavailable{Reason: "El GIF o video supera el máximo de 15 MiB para reproducción en Chats."}
+	if kind == domain.MessageTypeGIF && len(data) > domain.MCPChatVideoMaxBytes {
+		return normalizedTaskAttachment{}, &repository.MCPSendUnavailable{Reason: "El GIF supera el máximo de 15 MiB para su reproducción en Chats."}
 	}
-	if strings.HasPrefix(detected, "image/") && !validChatImage(detected, data) || detected == "application/pdf" && !mcpPDFHasCrossReference(data) {
+	if strings.HasPrefix(detected, "image/") && detected != "image/svg+xml" && !validChatImage(detected, data) || detected == "application/pdf" && !mcpPDFHasCrossReference(data) {
 		return normalizedTaskAttachment{}, invalid
 	}
 	return normalizedTaskAttachment{Filename: name, ContentType: detected, MediaType: kind, Extension: canonicalExt}, nil
@@ -123,24 +108,25 @@ func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAt
 
 // Read the Office package's main content declaration. Identical ZIP magic,
 // names in a nested document and a filename alone cannot identify a DOCX.
-func chatArchiveMIME(data []byte, sniffed string) string {
+func chatWordPackageMIME(data []byte) string {
 	ar, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return ""
 	}
 	var manifest *zip.File
 	for _, file := range ar.File {
+		if strings.HasSuffix(strings.ToLower(file.Name), "/vbaproject.bin") {
+			return ""
+		}
 		if file.Name == "[Content_Types].xml" {
+			if manifest != nil {
+				return ""
+			}
 			manifest = file
-			break
 		}
 	}
 	if manifest == nil {
-		// Preserve explicit detection of unsupported ZIP-based formats such as APK.
-		if sniffed != "application/zip" {
-			return ""
-		}
-		return "application/zip"
+		return ""
 	}
 	const maxManifest = 1 << 20
 	if manifest.UncompressedSize64 > maxManifest {
@@ -166,15 +152,7 @@ func chatArchiveMIME(data []byte, sniffed string) string {
 		return ""
 	}
 	for _, part := range types.Parts {
-		var ext string
-		switch part.Type {
-		case "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml":
-			ext = ".docx"
-		case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml":
-			ext = ".xlsx"
-		case "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml":
-			ext = ".pptx"
-		default:
+		if part.Type != "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" {
 			continue
 		}
 		main, err := ar.Open(strings.TrimPrefix(part.Name, "/"))
@@ -182,9 +160,9 @@ func chatArchiveMIME(data []byte, sniffed string) string {
 			return ""
 		}
 		main.Close()
-		return domain.ChatAttachmentMIMEForExtension(ext)
+		return domain.ChatAttachmentMIMEForExtension(".docx")
 	}
-	return "application/zip"
+	return ""
 }
 
 func chatLegacyOfficeMIME(data []byte) string {
@@ -192,18 +170,18 @@ func chatLegacyOfficeMIME(data []byte) string {
 	if err != nil {
 		return ""
 	}
+	word := false
 	for _, f := range doc.File {
+		if strings.EqualFold(f.Name, "VBA") || strings.EqualFold(f.Name, "Macros") {
+			return ""
+		}
 		if len(f.Path) != 0 || f.Size == 0 || f.FileInfo().IsDir() {
 			continue
 		}
-		switch f.Name {
-		case "WordDocument":
-			return "application/msword"
-		case "Workbook", "Book":
-			return "application/vnd.ms-excel"
-		case "PowerPoint Document":
-			return "application/vnd.ms-powerpoint"
-		}
+		word = word || f.Name == "WordDocument"
+	}
+	if word {
+		return "application/msword"
 	}
 	return ""
 }

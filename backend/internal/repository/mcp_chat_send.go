@@ -76,7 +76,7 @@ func matchesMCPIntent(hash, stored []byte) bool {
 
 // A reauthorized administrator of the same connection can reconcile a lost
 // response. The current grant must still authorize direct sends for this actor.
-const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_direct_chat_grants g WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
+const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_chat_grants_v2 g WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))) `
 
 type mcpSendQueryer interface {
@@ -122,7 +122,7 @@ func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, ch
 	FROM chats c JOIN mcp_clients client ON client.account_id=c.account_id AND client.id=$2 AND client.sender_device_id=c.device_id
 	JOIN (` + mcpConnectedSendersSQL + `) sender ON sender.account_id=c.account_id AND sender.device_id=c.device_id
 	AND sender.owner_id=client.sender_owner_id AND sender.epoch_id=client.sender_epoch_id AND sender.phone=client.sender_phone
-	JOIN mcp_active_direct_chat_grants g ON g.account_id=c.account_id AND g.client_id=client.id AND g.user_id=$3 AND g.session_id=$4
+	JOIN mcp_active_chat_grants_v2 g ON g.account_id=c.account_id AND g.client_id=client.id AND g.user_id=$3 AND g.session_id=$4
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))
 	JOIN mcp_sessions active_session ON active_session.id=g.session_id AND active_session.expires_at>clock_timestamp()
 	WHERE c.account_id=$1 AND c.id=$5 AND ` + mcpAllowedWeb +

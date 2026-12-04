@@ -2,10 +2,29 @@ package api
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
 )
+
+func TestMCPMarkupDownloadsAreAttachments(t *testing.T) {
+	app := fiber.New()
+	app.Get("/:filename", func(c *fiber.Ctx) error {
+		setStorageResponseHeaders(c, "image/svg+xml", "private, no-store", "etag", "", "account/mcp-attachments/"+c.Params("filename"))
+		return c.SendString("fixture")
+	})
+	for _, ext := range []string{"svg", "bpmn", "xml"} {
+		resp, err := app.Test(httptest.NewRequest("GET", "/file."+ext, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.Header.Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s download headers allow inline interpretation", ext)
+		}
+	}
+}
 
 func TestStorageContentType(t *testing.T) {
 	tests := []struct {

@@ -54,8 +54,9 @@ func testMCPChatFileDelivery(t *testing.T, s *Server, p repository.MCPChatActor,
 	key := uuid.New()
 	downloads, uploads, sends := 0, 0, 0
 	var assetID uuid.UUID
-	prepare := func(c context.Context, account uuid.UUID, f domain.MCPChatFile, caption string) (context.Context, error) {
-		if account != p.Account {
+	prepare := func(c context.Context, actor repository.MCPChatActor, f domain.MCPChatFile, caption string) (context.Context, error) {
+		account := actor.Account
+		if actor != p {
 			t.Fatal("file prepared in a different account")
 		}
 		downloads++

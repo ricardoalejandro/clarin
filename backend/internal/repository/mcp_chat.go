@@ -109,7 +109,9 @@ const mcpChatJoins = ` LEFT JOIN contacts ct ON ct.account_id=c.account_id AND c
 	LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id
 	LEFT JOIN chat_groups g ON g.account_id=c.account_id AND g.chat_id=c.id `
 
-func (r *Repositories) MCPListChats(ctx context.Context, account uuid.UUID, groups bool, kind, q string, limit int, cur MCPChatCursor) ([]MCPChatSummary, string, error) {
+const mcpHistoryGrant = `EXISTS (SELECT FROM mcp_active_chat_grants_v2 g WHERE g.account_id=$1 AND g.client_id=$8 AND g.user_id=$9 AND g.session_id=$10 AND 'mcp:read'=ANY(string_to_array(g.scope,' ')))`
+
+func (r *Repositories) MCPListChats(ctx context.Context, actor MCPChatActor, groups bool, kind, q string, limit int, cur MCPChatCursor) ([]MCPChatSummary, string, error) {
 	if cur.filter != "" {
 		return nil, "", errors.New("message cursor cannot be used to list chats")
 	}
@@ -122,10 +124,10 @@ func (r *Repositories) MCPListChats(ctx context.Context, account uuid.UUID, grou
 		LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=epoch.account_id AND scope.device_id=epoch.device_id AND scope.session_fingerprint=epoch.session_fingerprint
 		LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=c.jid
 		CROSS JOIN LATERAL(SELECT CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid WHEN c.jid=owner.own_lid THEN owner.own_pn ELSE pair.pn_jid END AS pn) peer
-		WHERE c.account_id=$1 AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us')
+		WHERE c.account_id=$1 AND `+mcpHistoryGrant+` AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us')
 		AND ($3='all' OR ($3='group')=(c.jid LIKE '%@g.us')) AND ($4='' OR strpos(lower(`+mcpChatName+`),lower($4))>0)
 		AND ($5::uuid IS NULL OR (COALESCE(c.last_message_at,'-infinity'),c.id)<(COALESCE($6::timestamptz,'-infinity'),$5::uuid))
-		ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $7`, account, groups, kind, q, cur.ID, cur.At, limit+1)
+		ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $7`, actor.Account, groups, kind, q, cur.ID, cur.At, limit+1, actor.Client, actor.User, actor.Session)
 	if e != nil {
 		return nil, "", e
 	}
@@ -184,7 +186,8 @@ func messageWindowSQLTime(t time.Time) time.Time {
 	return us
 }
 
-func (r *Repositories) MCPChatMessages(ctx context.Context, account uuid.UUID, groups bool, chat *uuid.UUID, q string, limit int, cur MCPChatCursor, windows ...MCPMessageWindow) ([]MCPChatMessage, string, error) {
+func (r *Repositories) MCPChatMessages(ctx context.Context, actor MCPChatActor, groups bool, chat *uuid.UUID, q string, limit int, cur MCPChatCursor, windows ...MCPMessageWindow) ([]MCPChatMessage, string, error) {
+	account := actor.Account
 	var window MCPMessageWindow
 	if len(windows) > 1 {
 		return nil, "", errors.New("only one message window may be specified")
@@ -201,7 +204,9 @@ func (r *Repositories) MCPChatMessages(ctx context.Context, account uuid.UUID, g
 	}
 	if chat != nil {
 		var ok bool
-		e := r.DB().QueryRow(ctx, `SELECT EXISTS(SELECT FROM chats c WHERE account_id=$1 AND id=$2 AND `+mcpAllowedWeb+` AND ($3 OR c.jid NOT LIKE '%@g.us'))`, account, *chat, groups).Scan(&ok)
+		e := r.DB().QueryRow(ctx, `SELECT EXISTS(SELECT FROM chats c JOIN mcp_active_chat_grants_v2 g ON g.account_id=c.account_id
+		 WHERE c.account_id=$1 AND c.id=$2 AND g.client_id=$4 AND g.user_id=$5 AND g.session_id=$6 AND 'mcp:read'=ANY(string_to_array(g.scope,' '))
+		 AND `+mcpAllowedWeb+` AND ($3 OR c.jid NOT LIKE '%@g.us'))`, account, *chat, groups, actor.Client, actor.User, actor.Session).Scan(&ok)
 		if e != nil {
 			return nil, "", e
 		}
@@ -209,7 +214,7 @@ func (r *Repositories) MCPChatMessages(ctx context.Context, account uuid.UUID, g
 			return nil, "", pgx.ErrNoRows
 		}
 	}
-	args := []any{account, groups, chat, q, cur.ID, cur.At, limit + 1}
+	args := []any{account, groups, chat, q, cur.ID, cur.At, limit + 1, actor.Client, actor.User, actor.Session}
 	datePredicate := ""
 	if window.Since != nil {
 		args = append(args, messageWindowSQLTime(*window.Since))
@@ -228,7 +233,7 @@ func (r *Repositories) MCPChatMessages(ctx context.Context, account uuid.UUID, g
 		CASE WHEN mcp_chat_message_hidden(m.account_id,m.id,m.is_revoked,m.is_view_once,m.mcp_hide_after) THEN '' ELSE COALESCE(m.body,'') END AS body
 	FROM messages m JOIN chats src ON src.id=m.chat_id AND src.account_id=m.account_id
 	JOIN chats c ON c.id=COALESCE(src.canonical_chat_id,src.id) AND c.account_id=src.account_id
-	WHERE m.account_id=$1 AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us') AND ($3::uuid IS NULL OR c.id=$3)`+datePredicate+`
+	WHERE m.account_id=$1 AND `+mcpHistoryGrant+` AND `+mcpAllowedWeb+` AND ($2 OR c.jid NOT LIKE '%@g.us') AND ($3::uuid IS NULL OR c.id=$3)`+datePredicate+`
 	AND NOT EXISTS (SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
 	AND ($4='' OR (NOT mcp_chat_message_hidden(m.account_id,m.id,m.is_revoked,m.is_view_once,m.mcp_hide_after) AND strpos(lower(m.body),lower($4))>0))
 	AND ($5::uuid IS NULL OR (m.timestamp,m.id)<($6::timestamptz,$5)) ORDER BY m.timestamp DESC,m.id DESC LIMIT $7)

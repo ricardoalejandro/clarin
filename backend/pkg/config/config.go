@@ -22,6 +22,7 @@ type Config struct {
 	AdminEmail                string
 	CORSOrigins               []string
 	MCPFileOrigins            []string
+	MCPFileEgressSocket       string
 	// MinIO Storage
 	MinioEndpoint  string
 	MinioAccessKey string
@@ -139,6 +140,7 @@ func Load() *Config {
 		AdminEmail:                        getEnv("ADMIN_EMAIL", "admin@clarin.local"),
 		CORSOrigins:                       origins,
 		MCPFileOrigins:                    strings.Split(getEnv("MCP_OPENAI_FILE_ORIGINS", "https://files.oaiusercontent.com"), ","),
+		MCPFileEgressSocket:               os.Getenv("MCP_FILE_EGRESS_SOCKET"),
 		MinioEndpoint:                     getEnv("MINIO_ENDPOINT", "localhost:9000"),
 		MinioAccessKey:                    getEnv("MINIO_ACCESS_KEY", "clarinadmin"),
 		MinioSecretKey:                    getEnv("MINIO_SECRET_KEY", "clarinadmin"),

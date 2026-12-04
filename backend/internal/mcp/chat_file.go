@@ -24,7 +24,7 @@ func nativeChatFile(t *mcp.Tool) {
 	}
 	t.InputSchema.Properties["file"] = map[string]any{
 		"type":        "object",
-		"description": fmt.Sprintf("Un adjunto de ChatGPT. Admite imágenes JPEG, PNG o WebP, GIF, vídeo, audio y documentos PDF, Word (DOC/DOCX), Excel, PowerPoint, TXT, CSV, ZIP o RAR. Hasta %d MiB por archivo, o %d MiB para vídeo y GIF en reproducción.", domain.MCPFileMaxBytes>>20, domain.MCPChatVideoMaxBytes>>20),
+		"description": fmt.Sprintf("Un archivo JPEG, PNG, WebP, GIF, Word (DOC/DOCX), PDF, TXT, SVG, BPMN o XML. SVG, BPMN y XML se entregan como documentos originales. Hasta %d MiB por archivo o %d MiB para GIF en reproducción.", domain.MCPFileMaxBytes>>20, domain.MCPChatVideoMaxBytes>>20),
 		"properties":  properties, "required": []string{"download_url", "file_id"}, "additionalProperties": false,
 	}
 }

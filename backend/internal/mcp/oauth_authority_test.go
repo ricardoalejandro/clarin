@@ -21,14 +21,14 @@ func TestConsentPageStylesMatchCSP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body.String(), "Enviar mensajes de texto directamente") || !strings.Contains(body.String(), "10000000000") {
+	if !strings.Contains(body.String(), "Enviar mensajes y archivos directamente") || !strings.Contains(body.String(), "10000000000") {
 		t.Fatal("direct consent did not identify the action and configured sender")
 	}
 	var readOnly bytes.Buffer
 	if err := mcpConsentPage.Execute(&readOnly, map[string]any{"Send": false, "Sender": "+10000000000"}); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(readOnly.String(), "Enviar mensajes de texto") || strings.Contains(readOnly.String(), "10000000000") {
+	if strings.Contains(readOnly.String(), "Enviar mensajes y archivos") || strings.Contains(readOnly.String(), "10000000000") {
 		t.Fatal("read-only consent included the direct sender")
 	}
 	hash := sha256.Sum256([]byte(mcpConsentCSS))
@@ -85,6 +85,16 @@ func TestMessagingConsentBoundToBrowserRequestAndExpiry(t *testing.T) {
 	}
 }
 func TestMessagingScopePKCEAndCallback(t *testing.T) {
+	for _, requested := range []string{"mcp:send", "mcp:read mcp:send", "mcp:send mcp:read"} {
+		if got, ok := normalizedMessagingScope(requested, true, true); !ok || got != "mcp:send" {
+			t.Fatal("minimal scope was widened", requested, got)
+		}
+	}
+	for _, requested := range []string{"", "mcp:read", "mcp:send mcp:send", "mcp:write"} {
+		if _, ok := normalizedMessagingScope(requested, true, true); ok {
+			t.Fatal("unexpected scope", requested)
+		}
+	}
 	for _, c := range []struct {
 		s         string
 		allow, ok bool
@@ -93,7 +103,7 @@ func TestMessagingScopePKCEAndCallback(t *testing.T) {
 		{"", false, true, "mcp:read"}, {"mcp:read", false, true, "mcp:read"}, {"mcp:send mcp:read", true, true, "mcp:read mcp:send"},
 		{"mcp:read mcp:send", false, false, ""}, {"mcp:send", true, false, ""}, {"mcp:read mcp:write", true, false, ""}, {"mcp:read crm", true, false, ""}, {"mcp:read mcp:read", true, false, ""},
 	} {
-		v, ok := normalizedMessagingScope(c.s, c.allow)
+		v, ok := normalizedMessagingScope(c.s, c.allow, false)
 		if v != c.want || ok != c.ok {
 			t.Errorf("%q: got %q %t", c.s, v, ok)
 		}

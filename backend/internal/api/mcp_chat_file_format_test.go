@@ -87,11 +87,7 @@ func TestMCPChatOfficeFormats(t *testing.T) {
 		data []byte
 	}{
 		{".docx", officeChatFixture(t, "word/document.xml", "wordprocessingml.document")},
-		{".xlsx", officeChatFixture(t, "xl/workbook.xml", "spreadsheetml.sheet")},
-		{".pptx", officeChatFixture(t, "ppt/presentation.xml", "presentationml.presentation")},
 		{".doc", legacyOfficeChatFixture("WordDocument")},
-		{".xls", legacyOfficeChatFixture("Workbook")},
-		{".ppt", legacyOfficeChatFixture("PowerPoint Document")},
 	} {
 		t.Run(tc.ext, func(t *testing.T) {
 			for _, f := range []domain.MCPChatFile{{}, {Name: "informe" + tc.ext, MIME: "application/octet-stream"}, {Name: "informe" + tc.ext, MIME: domain.ChatAttachmentMIMEForExtension(tc.ext), AsDocument: true}} {
@@ -102,9 +98,11 @@ func TestMCPChatOfficeFormats(t *testing.T) {
 			}
 		})
 	}
-	for _, data := range [][]byte{legacyOfficeChatFixture("Unrelated Stream"), officeChatFixture(t, "slides/anything", "custom.type"), officeChatFixture(t, "xl/workbook.xml", "spreadsheetml.sheet")} {
-		if _, err := validateMCPChatFile(domain.MCPChatFile{Name: "escrito.docx"}, data); err == nil {
-			t.Fatal("wrong container passed as Word")
+	for _, data := range [][]byte{legacyOfficeChatFixture("Unrelated Stream"), legacyOfficeChatFixture("Workbook"), legacyOfficeChatFixture("PowerPoint Document"), officeChatFixture(t, "slides/anything", "custom.type"), officeChatFixture(t, "xl/workbook.xml", "spreadsheetml.sheet"), officeChatFixture(t, "ppt/presentation.xml", "presentationml.presentation")} {
+		for _, name := range []string{"", "escrito.docx"} {
+			if _, err := validateMCPChatFile(domain.MCPChatFile{Name: name}, data); err == nil {
+				t.Fatal("unsupported Office or ZIP container accepted")
+			}
 		}
 	}
 }
@@ -124,9 +122,9 @@ func TestMCPChatAttachmentModesAndLimits(t *testing.T) {
 		kind     string
 	}{
 		{"clip.gif", gifData.Bytes(), false, "gif"}, {"clip.gif", gifData.Bytes(), true, "document"},
-		{"audio.wav", wav, false, "audio"}, {"audio.wav", wav, true, "document"},
-		{"clip.mp4", video, false, "video"}, {"clip.mp4", video, true, ""},
-		{"tabla.csv", []byte("a,b\n1,2\n"), false, "document"},
+		{"audio.wav", wav, false, ""}, {"audio.wav", wav, true, ""},
+		{"clip.mp4", video, false, ""}, {"clip.mp4", video, true, ""},
+		{"tabla.csv", []byte("a,b\n1,2\n"), false, ""},
 		{"informe.txt", []byte("hello"), false, "document"},
 		{"ejecutable.exe", []byte("text"), false, ""}, {"texto.txt", []byte("<html><body>page</body></html>"), false, ""},
 	} {
@@ -136,9 +134,9 @@ func TestMCPChatAttachmentModesAndLimits(t *testing.T) {
 		}
 	}
 	large := make([]byte, domain.MCPFileMaxBytes+1)
-	copy(large, video)
-	if _, err := validateMCPChatFile(domain.MCPChatFile{Name: "video.mp4"}, large[:domain.MCPChatVideoMaxBytes+1]); err == nil {
-		t.Fatal("oversized video accepted")
+	copy(large, gifData.Bytes())
+	if _, err := validateMCPChatFile(domain.MCPChatFile{Name: "clip.gif"}, large[:domain.MCPChatVideoMaxBytes+1]); err == nil {
+		t.Fatal("oversized GIF playback accepted")
 	}
 	if _, err := validateMCPChatFile(domain.MCPChatFile{Name: "file.txt"}, large); err == nil {
 		t.Fatal("oversized file accepted")
