@@ -3984,6 +3984,15 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 		return nil, fmt.Errorf("failed to load media: %w", err)
 	}
 	originalMimetype := mimetype
+	file, mcpFile := domain.MCPChatFileFromContext(ctx)
+	if mcpFile {
+		// Bind the inventoried source. A GIF will subsequently be converted to
+		// the MP4 rendition required by WhatsApp, which has a different digest.
+		digest := sha256.Sum256(data)
+		if !bytes.Equal(file.ContentSHA256, digest[:]) {
+			return nil, ErrMCPDestinationUnverified
+		}
+	}
 	var audio *preparedAudio
 	if mediaType == domain.MessageTypeAudio {
 		audio, err = prepareAudioForUpload(ctx, data)
@@ -4033,18 +4042,13 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 	}
 
 	// Upload to WhatsApp with retry for transient network errors
-	file, mcpFile := domain.MCPChatFileFromContext(ctx)
 	if mcpFile {
 		actor, ok := domain.MessageSendContextFrom(ctx)
-		digest := sha256.Sum256(data)
 		if !ok || actor.AccountID != instance.AccountID || actor.Sender.Origin != "mcp" || instance.Client.Store == nil ||
-			file.AssetID == uuid.Nil || !bytes.Equal(file.ContentSHA256, digest[:]) || file.MediaURL != mediaURL || file.MediaType != mediaType ||
+			file.AssetID == uuid.Nil || file.MediaURL != mediaURL || file.MediaType != mediaType ||
 			actor.DeviceSessionFingerprint == "" || deviceSessionFingerprint(instance.Client.Store) != actor.DeviceSessionFingerprint ||
 			p.requirePeerIdentitySession(instance, actor.DeviceSessionFingerprint) != nil || file.BeforeUpload == nil {
 			return nil, ErrMCPDestinationUnverified
-		}
-		if err := file.BeforeUpload(ctx); err != nil {
-			return nil, err
 		}
 	} else {
 		log.Printf("[UploadMedia] Uploading %s (%d bytes)", mediaType, len(data))
@@ -4052,6 +4056,11 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 	var uploaded whatsmeow.UploadResponse
 	var uploadErr error
 	for attempt := 0; attempt < 5; attempt++ {
+		if mcpFile {
+			if err := file.BeforeUpload(ctx); err != nil {
+				return nil, err
+			}
+		}
 		uploaded, uploadErr = instance.Client.Upload(ctx, data, waMediaType)
 		if uploadErr == nil || mcpFile {
 			break

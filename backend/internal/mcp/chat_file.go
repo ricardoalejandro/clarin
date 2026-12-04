@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,8 +23,9 @@ func nativeChatFile(t *mcp.Tool) {
 		properties[name] = map[string]any{"type": "string"}
 	}
 	t.InputSchema.Properties["file"] = map[string]any{
-		"type": "object", "description": "Un archivo adjunto de ChatGPT, imagen JPEG/PNG o documento PDF, hasta 10 MiB.",
-		"properties": properties, "required": []string{"download_url", "file_id"}, "additionalProperties": false,
+		"type":        "object",
+		"description": fmt.Sprintf("Un adjunto de ChatGPT. Admite imágenes JPEG, PNG o WebP, GIF, vídeo, audio y documentos PDF, Word (DOC/DOCX), Excel, PowerPoint, TXT, CSV, ZIP o RAR. Hasta %d MiB por archivo, o %d MiB para vídeo y GIF en reproducción.", domain.MCPFileMaxBytes>>20, domain.MCPChatVideoMaxBytes>>20),
+		"properties":  properties, "required": []string{"download_url", "file_id"}, "additionalProperties": false,
 	}
 }
 

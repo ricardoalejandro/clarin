@@ -55,7 +55,11 @@ func mcpIntentHash(ctx context.Context, chat uuid.UUID, body string, replies ...
 	if !ok {
 		return text
 	}
-	metadata, _ := json.Marshal([]string{file.ID, file.Name, file.MIME})
+	fields := []string{file.ID, file.Name, file.MIME}
+	if file.AsDocument {
+		fields = append(fields, "as_document")
+	}
+	metadata, _ := json.Marshal(fields)
 	digest := sha256.New()
 	digest.Write(text)
 	digest.Write(metadata)

@@ -183,7 +183,7 @@ func (s *MCPServer) Start(port string) {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      domain.MCPChatFileTimeout + 30*time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
 	go func() {

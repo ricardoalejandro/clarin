@@ -21,7 +21,7 @@ El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.clo
 | `list_chat_messages_by_time` | Consulta en conjunto los mensajes recibidos y enviados de la línea elegida, desde una fecha hasta la hora del servidor. Requiere `mcp:read` y admite páginas numeradas. |
 | `get_chat_history` | Recupera el historial almacenado por Clarín para un `chat_id`, empezando por los mensajes más recientes. |
 | `search_chat_messages` | Busca texto en los mensajes visibles. Puedes restringir la búsqueda a un chat. |
-| `send_chat_message` | Envía texto, una imagen JPEG/PNG o un PDF a un chat por `chat_id` o a un número internacional por `recipient_phone` desde la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
+| `send_chat_message` | Envía texto, imágenes, GIF, vídeo, audio o documentos, incluidos Word, a un chat por `chat_id` o a un número internacional por `recipient_phone` desde la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
 | `get_chat_message_status` | Consulta el resultado usando `operation_id` con la misma conexión y usuario autorizados. Requiere `mcp:send`. |
 
 Usa el identificador que devuelve Clarín para elegir el chat, especialmente cuando hay varios dispositivos o conversaciones con nombres parecidos. Los listados de chats, historial y búsqueda se continúan con el cursor y los mismos filtros. La cuenta se obtiene del acceso autorizado.
@@ -106,7 +106,7 @@ Respuesta a `{"query_id":"a918aec7-b493-4ef8-a3d8-419c2dc97172","page":2}`.
 ## Enviar y responder
 
 1. Consulta `get_connected_line` para conocer el remitente. El chat consigo misma de esa línea es su autochat. Si el usuario desea recibir algo en su número personal desde la línea de su asistente, el destino es el número personal que el usuario ha identificado. Un mismo nombre puede aparecer en varias líneas. `is_self_chat` describe el chat respecto de la línea que figura en esa fila del listado.
-2. Llama a `send_chat_message` con exactamente un destino, el `chat_id` de `list_chats` o un `recipient_phone` en formato E.164 con signo + y código de país. Para texto, añade `body` de 1 a 4096 caracteres. Para un adjunto, añade `file` y, si corresponde, un pie en `body` de hasta 1024 caracteres. Usa una `idempotency_key` UUID nueva por operación. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
+2. Llama a `send_chat_message` con exactamente un destino, el `chat_id` de `list_chats` o un `recipient_phone` en formato E.164 con signo + y código de país. Para texto, añade `body` de 1 a 4096 caracteres. Para un adjunto, añade `file`. Las imágenes, los vídeos, los GIF y los documentos admiten un pie opcional en `body` de hasta 1024 caracteres. Los archivos de audio se envían sin pie. Usa una `idempotency_key` UUID nueva por operación. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
 3. Si se pierde la respuesta, repite la llamada con la misma clave, chat, texto y cita. Si ya tienes el `operation_id`, pásalo a `get_chat_message_status`. El estado `sending` indica que el envío sigue en curso. Si recibes `uncertain`, revisa el chat antes de iniciar otro envío. El estado `sent` indica que Clarín registró el envío y el destinatario puede leerlo más tarde.
 4. La cuenta comparte un límite de 50 envíos MCP en cualquier ventana de 60 segundos entre todas sus líneas y conexiones. Cuando el servidor devuelve `rate_limited`, espera el tiempo indicado por `retry_after_seconds` y reutiliza la clave de la misma intención.
 
@@ -149,8 +149,22 @@ Comprueba que las tres integraciones indiquen `PASS`. Con las variables desactiv
 
 ## Enviar un archivo desde ChatGPT
 
-Adjunta una imagen JPEG o PNG, o un documento PDF, y pide a ChatGPT que lo envíe al chat o número deseado. Cada llamada a `send_chat_message` admite un archivo de hasta **10 MiB** y un pie opcional de hasta **1024 caracteres**. Las imágenes admiten hasta 16 megapíxeles y 16 384 píxeles por lado. Se aplica el espacio disponible de la cuenta de Clarín. La conexión usa la línea indicada en «Enviar desde». Para consultar un resultado incierto, conserva la misma clave de operación.
+Adjunta el archivo en ChatGPT e indica su destino. Por ejemplo, «Envía este Word al chat seleccionado y añade “Versión para revisión”». Cada llamada admite un archivo y consume el espacio disponible de la cuenta de Clarín.
 
-La herramienta declara `file` en `_meta["openai/fileParams"]`. ChatGPT aporta `file_id` y `download_url` y puede incluir `file_name` y `mime_type`. Clarín valida el contenido, guarda el archivo en el almacenamiento de la cuenta y vuelve a comprobar la autorización antes del envío. Los registros y las respuestas omiten la dirección de descarga temporal. [Referencia de archivos de OpenAI](https://developers.openai.com/plugins/reference#file-apis)
+| Archivo | Envío | Tamaño máximo |
+| --- | --- | --- |
+| Word (DOC, DOCX), Excel (XLS, XLSX), PowerPoint (PPT, PPTX), PDF, TXT, CSV, ZIP y RAR | Documento | 32 MiB |
+| JPEG, PNG y WebP | Imagen | 32 MiB |
+| GIF | Animación en formato de vídeo | 15 MiB |
+| MP4, 3GP y MOV | Vídeo | 15 MiB |
+| MP3, Ogg con Opus y AAC, incluido M4A con AAC | Audio | 32 MiB |
+
+Para conservar como documento una imagen, un GIF o un archivo de audio, usa `as_document: true` junto a `file`. Ese modo admite hasta 32 MiB, incluido un GIF original o una grabación WAV. Word, Excel, PowerPoint y los demás documentos de la tabla se envían como documento automáticamente. El audio se envía sin pie también cuando se entrega como documento.
+
+La conexión usa la línea indicada en «Enviar desde». Para consultar un resultado incierto, conserva la misma clave de operación. Un cambio del adjunto o del modo de envío requiere una clave nueva.
+
+Si un adjunto falla antes de devolver un identificador de operación, busca `[MCPFileDownload]` en los registros del backend a la hora del intento. El evento indica la etapa, el nombre del servidor, si el origen estaba permitido, el estado HTTP (0 si no hubo respuesta) y la clase de error. Con un 403, 404 o 410, prueba con un archivo recién adjuntado. Ante un fallo de DNS, TLS o tiempo de espera, comprueba la conectividad desde el backend. Si se rechaza el origen, verifica el dominio observado antes de ajustar la configuración.
+
+La herramienta declara `file` en `_meta["openai/fileParams"]`. ChatGPT aporta `file_id` y una `download_url` temporal y puede incluir `file_name` y `mime_type`. Clarín descarga el archivo, valida el contenido, lo guarda en el almacenamiento de la cuenta y vuelve a comprobar la autorización antes del envío. Los registros y las respuestas omiten la URL temporal. Si esa dirección vence, ChatGPT puede proporcionar una nueva para el mismo archivo. Un widget puede solicitarla con `window.openai.getFileDownloadUrl({ fileId })`. [Referencia de archivos de OpenAI](https://developers.openai.com/plugins/reference#file-apis)
 
 El backend permite inicialmente el origen exacto `https://files.oaiusercontent.com`. Si el conector usa otro origen firmado, verifica con OpenAI el **nombre de host**, configura `MCP_OPENAI_FILE_ORIGINS` en el entorno del backend con los orígenes HTTPS exactos separados por comas y activa esa configuración. Usa nombres del servicio bajo `oaiusercontent.com`, `openai.com` o `chatgpt.com`, sin rutas, parámetros, puertos adicionales ni comodines. La descarga admite únicamente direcciones IP públicas y una respuesta directa del origen configurado. [Orientación de red de OpenAI](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)

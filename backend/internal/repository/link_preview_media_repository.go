@@ -28,21 +28,30 @@ func (r *MediaAssetRepository) ReserveLinkPreviewMedia(ctx context.Context, acco
 }
 
 func (r *MediaAssetRepository) ReserveMCPChatFile(ctx context.Context, accountID uuid.UUID, digest []byte, size int64, filename, mime string) (uuid.UUID, string, bool, error) {
-	var kind, ext string
-	switch mime {
-	case "image/jpeg":
-		kind, ext = "image", ".jpg"
-	case "image/png":
-		kind, ext = "image", ".png"
-	case "application/pdf":
-		kind, ext = "document", ".pdf"
-	default:
+	ext := domain.ChatAttachmentExtension(mime)
+	if ext == "" {
 		return uuid.Nil, "", false, errors.New("unsupported chat file")
 	}
 	if accountID == uuid.Nil || len(digest) != 32 || filename == "" || size <= 0 || size > domain.MCPFileMaxBytes {
 		return uuid.Nil, "", false, errors.New("invalid chat file")
 	}
-	return r.reserveChatMedia(ctx, accountID, "mcp_file:"+hex.EncodeToString(digest), size, filename, mime, kind, "mcp_file", "mcp-attachments", ext)
+	kind, _, _ := strings.Cut(mime, "/")
+	if kind != "image" && kind != "audio" && kind != "video" {
+		kind = "document"
+	}
+	return r.reserveChatMedia(ctx, accountID, mcpChatFileHash(digest, ext), size, filename, mime, kind, "mcp_file", "mcp-attachments", ext)
+}
+
+func mcpChatFileHash(digest []byte, ext string) string {
+	// Preserve existing asset references. New formats can share identical bytes
+	// (e.g. CSV and TXT) but must serve the requested MIME on every download.
+	const prefix = "mcp_file:"
+	switch ext {
+	case ".jpg", ".png", ".pdf":
+		return prefix + hex.EncodeToString(digest)
+	default:
+		return prefix + strings.TrimPrefix(ext, ".") + "-" + hex.EncodeToString(digest)
+	}
 }
 
 func (r *MediaAssetRepository) reserveChatMedia(ctx context.Context, accountID uuid.UUID, hash string, size int64, filename, mime, kind, source, folder, ext string) (id uuid.UUID, key string, reused bool, err error) {
