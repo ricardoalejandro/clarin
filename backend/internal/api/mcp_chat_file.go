@@ -3,11 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
-	"net/http"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,48 +13,6 @@ import (
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
 )
-
-func validateMCPChatFile(file domain.MCPChatFile, data []byte) (normalizedTaskAttachment, error) {
-	invalid := &repository.MCPSendUnavailable{Reason: "El archivo debe ser una imagen JPEG o PNG válida, o un documento PDF, de hasta 10 MiB."}
-	if len(data) == 0 || len(data) > domain.MCPFileMaxBytes {
-		return normalizedTaskAttachment{}, invalid
-	}
-	mime := http.DetectContentType(data)
-	if file.MIME != "" && file.MIME != "application/octet-stream" && file.MIME != mime {
-		return normalizedTaskAttachment{}, invalid
-	}
-	switch mime {
-	case "image/png", "image/jpeg":
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 16_000_000 {
-			return normalizedTaskAttachment{}, invalid
-		}
-		if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
-			return normalizedTaskAttachment{}, invalid
-		}
-	case "application/pdf":
-		if !mcpPDFHasCrossReference(data) {
-			return normalizedTaskAttachment{}, invalid
-		}
-	default:
-		return normalizedTaskAttachment{}, invalid
-	}
-	name := sanitizeSurveyUploadFilename(file.Name)
-	if name == "" {
-		name = "adjunto"
-	}
-	extension := extensionForTaskAttachment(mime)
-	ext := strings.ToLower(path.Ext(name))
-	if ext == "" {
-		name += extension
-	} else if ext != extension && !(extension == ".jpg" && ext == ".jpeg") {
-		return normalizedTaskAttachment{}, invalid
-	}
-	if _, err := validateSurveyUploadContent(&domain.SurveyQuestion{}, name, mime, data); err != nil {
-		return normalizedTaskAttachment{}, invalid
-	}
-	return normalizeTaskAttachment(name, mime, data)
-}
 
 var mcpPDFHeader = regexp.MustCompile(`^%PDF-(1\.[0-7]|2\.0)[\r\n]`)
 var mcpPDFStreamHeader = regexp.MustCompile(`^[0-9]+[[:space:]]+[0-9]+[[:space:]]+obj[[:space:]]*<<`)
@@ -91,7 +44,7 @@ func mcpPDFHasCrossReference(data []byte) bool {
 	return mcpPDFStreamHeader.Match(header) && mcpPDFXRefType.Match(header)
 }
 
-func (s *Server) prepareMCPChatFile(ctx context.Context, account uuid.UUID, file domain.MCPChatFile) (context.Context, error) {
+func (s *Server) prepareMCPChatFile(ctx context.Context, account uuid.UUID, file domain.MCPChatFile, caption string) (context.Context, error) {
 	if s.storage == nil || s.cfg == nil {
 		return ctx, &repository.MCPSendUnavailable{Reason: "El almacenamiento de archivos no está disponible."}
 	}
@@ -105,16 +58,29 @@ func (s *Server) prepareMCPChatFile(ctx context.Context, account uuid.UUID, file
 	if err != nil {
 		return ctx, &repository.MCPSendUnavailable{Reason: err.Error()}
 	}
-	return s.stageMCPChatFile(ctx, account, file, data, s.storage.UploadObject)
+	return s.stageMCPChatFile(ctx, account, file, caption, data, s.storage.UploadObject)
 }
 
 var mcpFilePreparationSlots = make(chan struct{}, 2)
 
-func (s *Server) stageMCPChatFile(ctx context.Context, account uuid.UUID, file domain.MCPChatFile, data []byte, upload func(context.Context, string, []byte, string) (string, error)) (context.Context, error) {
+func (s *Server) stageMCPChatFile(ctx context.Context, account uuid.UUID, file domain.MCPChatFile, caption string, download service.MCPFileDownload, upload func(context.Context, string, []byte, string) (string, error)) (context.Context, error) {
 	unavailable := &repository.MCPSendUnavailable{Reason: "No se pudo guardar el archivo. Comprueba el espacio disponible de la cuenta y vuelve a intentarlo."}
-	info, err := validateMCPChatFile(file, data)
+	data := download.Data
+	// Native metadata is part of the stable idempotency hash. Response headers
+	// can fill missing display hints but never change the hashed request.
+	hints := file
+	if hints.Name == "" {
+		hints.Name = download.Filename
+	}
+	if hints.MIME == "" {
+		hints.MIME = download.ContentType
+	}
+	info, err := validateMCPChatFile(hints, data)
 	if err != nil {
 		return ctx, err
+	}
+	if strings.HasPrefix(info.ContentType, "audio/") && caption != "" {
+		return ctx, &repository.MCPSendUnavailable{Reason: "El audio se envía sin pie de texto, también como documento."}
 	}
 	file = file.WithContent(data)
 	id, key, reused, err := s.repos.MediaAsset.ReserveMCPChatFile(ctx, account, file.ContentSHA256, int64(len(data)), info.Filename, info.ContentType)

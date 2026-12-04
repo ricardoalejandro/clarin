@@ -25,6 +25,7 @@ const (
 )
 
 var ErrWhiteboardPublicLibrary = errors.New("invalid public whiteboard library")
+var errPublicHostDNS = errors.New("public host lookup failed")
 
 var whiteboardPublicLibraryIPv6GlobalPrefix = netip.MustParsePrefix("2000::/3")
 
@@ -134,7 +135,11 @@ func pinnedPublicHostClient(allowedHost string, timeout time.Duration, denied er
 		}
 		addresses, err := resolver.LookupIPAddr(ctx, allowedHost)
 		if err != nil || len(addresses) == 0 {
-			return nil, denied
+			var dnsError *net.DNSError
+			if errors.As(err, &dnsError) && dnsError.Timeout() {
+				return nil, errors.Join(denied, errPublicHostDNS, context.DeadlineExceeded)
+			}
+			return nil, errors.Join(denied, errPublicHostDNS)
 		}
 		for _, address := range addresses {
 			if unsafePublicLibraryIP(address.IP) {
