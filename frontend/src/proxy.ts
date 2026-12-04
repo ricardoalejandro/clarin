@@ -1,4 +1,3 @@
-import { approvalPath } from './lib/mcpApprovalPath'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 
@@ -37,9 +36,7 @@ export function proxy(request: NextRequest) {
   // Dashboard routes: the client will validate/refresh the session.
   if (pathname.startsWith('/dashboard')) {
     if (!hasAnyAuth) {
-      const login = new URL('/login', request.url)
-      if (approvalPath.test(pathname)) login.searchParams.set('next', pathname)
-      return NextResponse.redirect(login)
+      return NextResponse.redirect(new URL('/login', request.url))
     }
     return NextResponse.next()
   }

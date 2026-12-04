@@ -1,24 +1,38 @@
 package api
 
 import (
-	"github.com/google/uuid"
-	"github.com/naperu/clarin/internal/service"
+	"context"
+	"errors"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/repository"
 )
 
-func TestMCPChatReviewTokenBoundToDashboardSessionAndDestination(t *testing.T) {
-	s := service.JWTClaims{AccountID: uuid.New(), UserID: uuid.New(), SessionID: uuid.NewString()}
+func TestMCPSendRejectsInvalidIntentBeforeDispatch(t *testing.T) {
 	id := uuid.New()
-	base := mcpReviewToken("test", &s, id)
-	changed := s
-	changed.SessionID = uuid.NewString()
-	other := s
-	other.AccountID = uuid.New()
-	user := s
-	user.UserID = uuid.New()
-	for _, token := range []string{mcpReviewToken("test", &changed, id), mcpReviewToken("test", &other, id), mcpReviewToken("test", &user, id), mcpReviewToken("test", &s, uuid.New()), mcpReviewToken("different", &s, id)} {
-		if token == base {
-			t.Fatal("review token transferable")
-		}
+	for _, tc := range []struct {
+		label     string
+		chat, key uuid.UUID
+		body      string
+		replies   []uuid.UUID
+	}{
+		{"missing chat", uuid.Nil, id, "text", nil},
+		{"missing key", id, uuid.Nil, "text", nil},
+		{"blank", id, id, " \n", nil},
+		{"NUL", id, id, "text\x00other", nil},
+		{"invalid utf8", id, id, string([]byte{0xff}), nil},
+		{"too long", id, id, strings.Repeat("á", 4097), nil},
+		{"missing quote", id, id, "text", []uuid.UUID{uuid.Nil}},
+		{"two quotes", id, id, "text", []uuid.UUID{id, id}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			_, err := (&Server{}).sendMCPChatVia(context.Background(), repository.MCPChatActor{}, tc.chat, tc.key, tc.body, true, nil, nil, nil, tc.replies...)
+			var invalid *repository.MCPSendUnavailable
+			if !errors.As(err, &invalid) {
+				t.Fatalf("expected validation error: %v", err)
+			}
+		})
 	}
 }

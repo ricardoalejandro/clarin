@@ -29,7 +29,20 @@ func mcpChatApprovalMigrations() []string {
 		)`,
 		`ALTER TABLE mcp_chat_approvals ADD COLUMN IF NOT EXISTS reply_to_id UUID, ADD COLUMN IF NOT EXISTS reply_digest BYTEA`,
 		`ALTER TABLE mcp_chat_approvals ADD COLUMN IF NOT EXISTS sender_owner_id UUID, ADD COLUMN IF NOT EXISTS sender_epoch_id UUID`,
-		`UPDATE mcp_chat_approvals SET state='failed',body='' WHERE state='pending' AND (sender_owner_id IS NULL OR sender_epoch_id IS NULL)`,
+		// Retire every browser approval without handing it to the direct sender.
+		// Previously dispatched operations and their audit trail are preserved.
+		`UPDATE mcp_chat_approvals SET state='cancelled',body='' WHERE state='pending'`,
 		`CREATE INDEX IF NOT EXISTS idx_mcp_chat_approvals_expire ON mcp_chat_approvals(expires_at) WHERE state='pending'`,
+		// Retain the quota and idempotency ledger when a device, chat or OAuth
+		// connection is replaced. No message text or phone number is stored here.
+		`CREATE TABLE IF NOT EXISTS mcp_direct_sends (
+			id UUID PRIMARY KEY, account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			client_id UUID NOT NULL, user_id UUID NOT NULL, session_id UUID NOT NULL,
+			idempotency_key UUID NOT NULL, request_hash BYTEA NOT NULL, chat_id UUID NOT NULL,
+			device_id UUID NOT NULL, sender_epoch_id UUID NOT NULL, sender_revision BIGINT NOT NULL,
+			reserved_at TIMESTAMPTZ NOT NULL, state TEXT NOT NULL CHECK(state IN ('sending','sent','uncertain')),
+			message_id UUID, UNIQUE(account_id,client_id,user_id,idempotency_key)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mcp_direct_sends_quota ON mcp_direct_sends(account_id,reserved_at DESC)`,
 	}
 }

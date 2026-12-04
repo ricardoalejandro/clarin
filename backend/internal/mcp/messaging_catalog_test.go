@@ -27,8 +27,13 @@ func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 	list := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	var result struct {
 		Tools []struct {
-			Name        string
-			InputSchema struct{ Properties map[string]any }
+			Name         string
+			Annotations  struct{ ReadOnlyHint, DestructiveHint bool }
+			OutputSchema struct{ Properties map[string]json.RawMessage }
+			InputSchema  struct {
+				Properties map[string]struct{ Type string }
+				Required   []string
+			}
 		}
 	}
 	if err := json.Unmarshal(list["result"], &result); err != nil {
@@ -37,17 +42,34 @@ func TestMessagingPublicCatalogAndRetiredRoutes(t *testing.T) {
 	var names []string
 	for _, tool := range result.Tools {
 		names = append(names, tool.Name)
-		for _, selector := range []string{"account_id", "account_slug", "eros_context", "phone", "jid"} {
+		if tool.Name == chatTimeToolName {
+			if !tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint || len(tool.InputSchema.Properties) != 6 {
+				t.Fatal("unexpected time-query input or annotations")
+			}
+			for _, field := range []string{"query_id", "from", "to", "page", "page_size", "total_messages", "total_pages", "messages"} {
+				if _, ok := tool.OutputSchema.Properties[field]; !ok {
+					t.Fatalf("time-query output schema missing %s", field)
+				}
+			}
+		}
+		messages := tool.Name == "get_chat_history" || tool.Name == "search_chat_messages"
+		for bound, wantType := range map[string]string{"since": "string", "until": "string", "last_hours": "number"} {
+			property, exposed := tool.InputSchema.Properties[bound]
+			if exposed != messages || (exposed && (property.Type != wantType || slices.Contains(tool.InputSchema.Required, bound))) {
+				t.Fatalf("%s: invalid schema for %s", tool.Name, bound)
+			}
+		}
+		for _, selector := range []string{"account_id", "account_slug", "eros_context", "phone", "jid", "sender_device_id", "sender_phone"} {
 			if _, ok := tool.InputSchema.Properties[selector]; ok {
 				t.Fatalf("%s exposes %s", tool.Name, selector)
 			}
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_chat_history", "get_chat_message_status", "list_chats", "prepare_chat_message", "search_chat_messages"}) {
+	if !slices.Equal(names, []string{"get_chat_history", "get_chat_message_status", chatTimeToolName, "list_chats", "search_chat_messages", "send_chat_message"}) {
 		t.Fatalf("catalog = %v", names)
 	}
-	for _, name := range []string{"list_accounts", "get_lead_detail", "render_file_export", "get_event_summary", "send_message"} {
+	for _, name := range []string{"list_accounts", "get_lead_detail", "render_file_export", "get_event_summary", "send_message", "prepare_chat_message"} {
 		if len(rpc(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + name + `","arguments":{}}}`)["error"]) == 0 {
 			t.Fatalf("retired tool %s is callable", name)
 		}

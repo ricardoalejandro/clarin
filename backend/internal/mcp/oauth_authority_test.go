@@ -1,13 +1,46 @@
 package mcp
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/naperu/clarin/internal/domain"
 )
+
+func TestConsentPageStylesMatchCSP(t *testing.T) {
+	var body bytes.Buffer
+	err := mcpConsentPage.Execute(&body, map[string]any{
+		"Client": "<client>", "Account": "<account>", "Proof": "proof", "Send": true, "Sender": "+10000000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body.String(), "Enviar mensajes de texto directamente") || !strings.Contains(body.String(), "10000000000") {
+		t.Fatal("direct consent did not identify the action and configured sender")
+	}
+	var readOnly bytes.Buffer
+	if err := mcpConsentPage.Execute(&readOnly, map[string]any{"Send": false, "Sender": "+10000000000"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(readOnly.String(), "Enviar mensajes de texto") || strings.Contains(readOnly.String(), "10000000000") {
+		t.Fatal("read-only consent included the direct sender")
+	}
+	hash := sha256.Sum256([]byte(mcpConsentCSS))
+	styleHash := "'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'"
+	if !strings.Contains(mcpConsentCSP("https://chatgpt.com/connector/oauth/test"), styleHash) ||
+		!strings.Contains(body.String(), "<style>"+mcpConsentCSS+"</style>") {
+		t.Fatal("consent styles do not match the CSP hash")
+	}
+	if strings.Contains(body.String(), "<client>") || !strings.Contains(body.String(), "&lt;client&gt;") {
+		t.Fatal("client name is not HTML-escaped")
+	}
+}
 
 func TestMessagingTransportIdentityAndOrigin(t *testing.T) {
 	r := httptest.NewRequest("POST", "/mcp", nil)
@@ -43,7 +76,7 @@ func TestMessagingConsentBoundToBrowserRequestAndExpiry(t *testing.T) {
 		q    url.Values
 		t    time.Time
 	}{
-		{"other", "test-browser", q, at}, {"test-secret", "other", q, at}, {"test-secret", "test-browser", url.Values{"scope": {"mcp:read mcp:write"}}, at},
+		{"other", "test-browser", q, at}, {"test-secret", "other", q, at}, {"test-secret", "test-browser", url.Values{"scope": {"mcp:read mcp:send"}}, at},
 		{"test-secret", "test-browser", q, at.Add(mcpOAuthCodeTTL + time.Second)}, {"test-secret", "test-browser", q, at.Add(-time.Minute)},
 	} {
 		if validConsent(v.s, v.b, v.q, p, v.t) {
@@ -57,8 +90,8 @@ func TestMessagingScopePKCEAndCallback(t *testing.T) {
 		allow, ok bool
 		want      string
 	}{
-		{"", false, true, "mcp:read"}, {"mcp:read", false, true, "mcp:read"}, {"mcp:write mcp:read", true, true, "mcp:read mcp:write"},
-		{"mcp:read mcp:write", false, false, ""}, {"mcp:write", true, false, ""}, {"mcp:read crm", true, false, ""}, {"mcp:read mcp:read", true, false, ""},
+		{"", false, true, "mcp:read"}, {"mcp:read", false, true, "mcp:read"}, {"mcp:send mcp:read", true, true, "mcp:read mcp:send"},
+		{"mcp:read mcp:send", false, false, ""}, {"mcp:send", true, false, ""}, {"mcp:read mcp:write", true, false, ""}, {"mcp:read crm", true, false, ""}, {"mcp:read mcp:read", true, false, ""},
 	} {
 		v, ok := normalizedMessagingScope(c.s, c.allow)
 		if v != c.want || ok != c.ok {

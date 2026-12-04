@@ -30,7 +30,7 @@ const (
 	mcpPublicBaseURL       = "https://clarin.naperu.cloud"
 	mcpResourceURI         = mcpPublicBaseURL + "/mcp"
 	mcpOAuthScope          = "mcp:read"
-	mcpOAuthWriteScope     = "mcp:write"
+	mcpOAuthSendScope      = "mcp:send"
 	mcpOAuthCodeTTL        = 5 * time.Minute
 	mcpOAuthAccessTokenTTL = time.Hour
 	mcpOAuthRefreshTTL     = 30 * 24 * time.Hour
@@ -49,7 +49,7 @@ func (s *MCPServer) oauthProtectedResourceMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthWriteScope}, "bearer_methods_supported": []string{"header"}})
+		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}, "bearer_methods_supported": []string{"header"}})
 	}
 }
 func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
@@ -58,16 +58,16 @@ func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthWriteScope}})
+		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}})
 	}
 }
 
-func normalizedMessagingScope(raw string, allowWrite bool) (string, bool) {
+func normalizedMessagingScope(raw string, allowSend bool) (string, bool) {
 	ss := strings.Fields(raw)
 	if len(ss) == 0 {
 		return mcpOAuthScope, true
 	}
-	read, write := false, false
+	read, send := false, false
 	for _, scope := range ss {
 		switch scope {
 		case mcpOAuthScope:
@@ -75,11 +75,11 @@ func normalizedMessagingScope(raw string, allowWrite bool) (string, bool) {
 				return "", false
 			}
 			read = true
-		case mcpOAuthWriteScope:
-			if write || !allowWrite {
+		case mcpOAuthSendScope:
+			if send || !allowSend {
 				return "", false
 			}
-			write = true
+			send = true
 		default:
 			return "", false
 		}
@@ -87,8 +87,8 @@ func normalizedMessagingScope(raw string, allowWrite bool) (string, bool) {
 	if !read {
 		return "", false
 	}
-	if write {
-		return mcpOAuthScope + " " + mcpOAuthWriteScope, true
+	if send {
+		return mcpOAuthScope + " " + mcpOAuthSendScope, true
 	}
 	return mcpOAuthScope, true
 }
@@ -135,7 +135,36 @@ func validConsent(secret, browser string, q url.Values, proof string, now time.T
 	return subtle.ConstantTimeCompare([]byte(p[2]), []byte(consentMAC(secret, browser, q, p[0]+"."+p[1]))) == 1
 }
 
-var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><main><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><ul><li>Leer mensajes individuales y de grupos habilitados.</li>{{if .Write}}<li>Preparar envíos de texto. Cada envío requiere confirmación en Clarín.</li>{{end}}</ul><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar</button> <button type="submit" name="decision" value="deny">Cancelar</button></form></main></html>`))
+const mcpConsentCSS = `
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f7fb; color: #162236; font-family: system-ui, sans-serif; }
+main { width: min(100% - 32px, 560px); margin: 48px auto; }
+.brand { color: #334a72; font-size: 15px; font-weight: 750; letter-spacing: .03em; margin-bottom: 20px; }
+.card { background: white; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 12px 40px #172b4d10; padding: 32px; }
+h1 { font-size: clamp(24px, 5vw, 30px); line-height: 1.2; margin: 0 0 12px; }
+p { color: #526178; line-height: 1.55; margin: 0 0 20px; }
+strong { color: #162236; overflow-wrap: anywhere; }
+.details { background: #f6f8fc; border: 1px solid #e7edf5; border-radius: 12px; padding: 18px; margin: 24px 0; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+ul { color: #3f4e65; padding-left: 20px; line-height: 1.5; margin: 0; }
+li + li { margin-top: 8px; }
+form { display: flex; gap: 12px; flex-wrap: wrap; }
+button { border: 1px solid #d8e0eb; border-radius: 10px; background: white; color: #263b5d; cursor: pointer; font: inherit; font-weight: 650; padding: 12px 20px; }
+button[value="allow"] { background: #2659c4; border-color: #2659c4; color: white; }
+button:focus-visible { outline: 3px solid #98b9ff; outline-offset: 2px; }
+@media (max-width: 480px) { main { margin: 24px auto; } .card { padding: 24px; } form { flex-direction: column; } }
+`
+
+var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head><body><main><div class="brand">Clarín</div><section class="card"><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><div class="details"><h2>Permisos solicitados</h2><ul><li>Leer mensajes individuales y de grupos habilitados.</li>{{if .Send}}<li>Enviar mensajes de texto directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}</ul></div><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form></section></main></body></html>`))
+
+func mcpConsentCSP(callback string) string {
+	hash := sha256.Sum256([]byte(mcpConsentCSS))
+	policy := "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "'; form-action 'self'"
+	if callback != "" {
+		policy += " " + callback
+	}
+	return policy + "; frame-ancestors 'none'; base-uri 'none'"
+}
 
 func (s *MCPServer) oauthAuthorizeHandler() http.HandlerFunc {
 	return s.oauthConsentHandler(func(ctx context.Context, browser string) (*service.JWTClaims, error) {
@@ -149,8 +178,8 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 			http.Error(w, "Too many requests", 429)
 			return
 		}
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Referrer-Policy", "strict-origin")
+		w.Header().Set("Content-Security-Policy", mcpConsentCSP(""))
 		if r.Method != "GET" && r.Method != "POST" {
 			w.WriteHeader(405)
 			return
@@ -174,8 +203,8 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		}
 		// Some browsers apply form-action to the final 303 redirect. Allow the
 		// exact registered callback as well as the same-origin consent submission.
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self' "+c.OAuthRedirectURI+"; frame-ancestors 'none'; base-uri 'none'")
-		scope, ok := normalizedMessagingScope(q.Get("scope"), c.AllowWrite)
+		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
+		scope, ok := normalizedMessagingScope(q.Get("scope"), c.AllowSend)
 		if !ok || q.Get("response_type") != "code" || q.Get("resource") != mcpResourceURI || q.Get("code_challenge_method") != "S256" || !validPKCEChallenge(q.Get("code_challenge")) {
 			http.Error(w, "Solicitud OAuth, permisos o PKCE no válidos", 400)
 			return
@@ -207,18 +236,22 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 			http.Error(w, "Se requiere un administrador activo de esta cuenta.", 403)
 			return
 		}
+		browserProof := cookie.Value
+		if strings.Contains(scope, mcpOAuthSendScope) {
+			browserProof += fmt.Sprintf("/sender/%d", c.SenderRevision)
+		}
 		if r.Method == "GET" {
-			proof, err := issueConsent(s.jwtSecret, cookie.Value, q, time.Now())
+			proof, err := issueConsent(s.jwtSecret, browserProof, q, time.Now())
 			if err != nil {
 				http.Error(w, "No se pudo preparar el consentimiento", 500)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Write": strings.Contains(scope, mcpOAuthWriteScope)})
+			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Send": strings.Contains(scope, mcpOAuthSendScope), "Sender": c.SenderPhone})
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if r.Header.Get("Origin") != mcpPublicBaseURL || r.ParseForm() != nil || !validConsent(s.jwtSecret, cookie.Value, q, r.PostForm.Get("consent"), time.Now()) {
+		if r.Header.Get("Origin") != mcpPublicBaseURL || r.ParseForm() != nil || !validConsent(s.jwtSecret, browserProof, q, r.PostForm.Get("consent"), time.Now()) {
 			http.Error(w, "Confirmación de autorización no válida o vencida.", 403)
 			return
 		}
@@ -236,7 +269,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				http.Error(w, "No se pudo autorizar", 500)
 				return
 			}
-			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")))
+			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")), c.SenderRevision)
 			if err != nil {
 				http.Error(w, "La autorización ya no está disponible.", 409)
 				return

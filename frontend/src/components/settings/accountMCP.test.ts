@@ -1,43 +1,49 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { canApprove, canDecide, mcpRequest, newClientPayload, type Approval } from './accountMCP'
+import { connectionSender, mcpRequest, newClientPayload, senderPayload, type Connection } from './accountMCP'
 
 vi.mock('@/lib/authScope', () => ({ getAuthScope: () => 'session', isAuthIdentityChanging: () => false }))
 afterEach(() => vi.unstubAllGlobals())
 
 describe('account-scoped MCP', () => {
   const redirect = 'https://chatgpt.com/connector/oauth/qa'
-  it('preserves the exact callback, sends no selectable account and starts read-only', () => {
-    expect(newClientPayload(' QA ', redirect, false)).toEqual({name: 'QA', oauth_redirect_uri: redirect, allow_write: false})
-    expect(newClientPayload('QA', redirect, true)?.allow_write).toBe(true)
+  const first = { id:'device-1', epoch_id:'epoch-1', name:'Ventas', phone:'+12025550101' }
+  const second = { id:'device-2', epoch_id:'epoch-2', name:'Ventas', phone:'+12025550102' }
+  const senders = [first, second]
+  it('selects or clears a line for period reads without granting sends', () => {
+    expect(newClientPayload(' QA ', redirect, false, '', [])).toEqual({name:'QA', oauth_redirect_uri:redirect, allow_send:false})
+    expect(senderPayload(false, first.epoch_id, senders)).toEqual({allow_send:false,line_device_id:first.id,line_epoch_id:first.epoch_id})
+    expect(senderPayload(false, '', senders)).toEqual({allow_send:false})
+    expect(senderPayload(false, 'stale', senders)).toBeNull()
+    const connection: Connection = {id:'read', name:'QA', status:'active', oauth_redirect_uri:redirect, allow_send:false, line_device_id:first.id, line_epoch_id:first.epoch_id}
+    expect(connectionSender(connection, senders)).toEqual(first)
+    expect(connectionSender(connection, [{...first,epoch_id:'new'}])).toBeUndefined()
   })
-  it.each(['', 'https://other.example/connector/oauth/qa', redirect + '?q=1', redirect + '#fragment', redirect + '/nested', redirect + '%2F', redirect + '.', 'https://chatgpt.com/connector/oauth/', 'https://chatgpt.com:443/connector/oauth/qa', 'https://name@chatgpt.com/connector/oauth/qa'])('rejects an unregistered callback format: %s', value => {
-    expect(newClientPayload('QA', value, true)).toBeNull()
+  it('selects the exact connected device and epoch, including same-name lines', () => {
+    expect(newClientPayload('QA', redirect, true, second.epoch_id, senders)).toEqual({
+      name:'QA', oauth_redirect_uri:redirect, allow_send:true, sender_device_id:second.id, sender_epoch_id:second.epoch_id,
+    })
+    expect(senderPayload(true, '', senders)).toBeNull()
+    expect(senderPayload(true, first.epoch_id, [second])).toBeNull()
+    expect(senderPayload(true, first.epoch_id, [{...first,epoch_id:'relinked'}])).toBeNull()
+    const connection: Connection = {id:'client', name:'QA', status:'active', oauth_redirect_uri:redirect, allow_send:true, sender_device_id:first.id, sender_epoch_id:first.epoch_id}
+    expect(connectionSender(connection, senders)).toEqual(first)
+    expect(connectionSender(connection, [{...first,epoch_id:'relinked'}])).toBeUndefined()
+    expect(connectionSender(connection, [{...first,id:'other'}])).toBeUndefined()
   })
-  const pending = { state: 'pending', expires_at: '2031-01-01T00:00:00Z' } as Approval
-  it('requires pending state, a live deadline and a browser-only challenge', () => {
-    const before = Date.parse(pending.expires_at) - 1
-    expect(canDecide(pending, 'fixture', before)).toBe(true)
-    expect(canDecide(pending, 'fixture', before + 1)).toBe(false)
-    expect(canDecide(pending, '', before)).toBe(false)
-    for (const state of ['sent', 'sending','uncertain','cancelled','failed','expired','unknown']) expect(canDecide({...pending, state}, 'fixture', before)).toBe(false)
+  it.each(['', 'https://other.example/connector/oauth/qa', redirect + '?q=1', redirect + '#fragment', redirect + '/nested', redirect + '%2F', redirect + '.', 'https://chatgpt.com/connector/oauth/', 'https://chatgpt.com:443/connector/oauth/qa', 'https://name@chatgpt.com/connector/oauth/qa'])('rejects invalid callbacks: %s', value => {
+    expect(newClientPayload('QA', value, false, '', [])).toBeNull()
   })
-  it('prevents dispatch of an ambiguous destination or an unavailable quote, while retaining cancellation', () => {
-    const before = Date.parse(pending.expires_at) - 1
-    const exact = {...pending, account_id:'00000000-0000-4000-a000-000000000001', chat_id:'00000000-0000-4000-a000-000000000002', body:'  texto\n', kind:'direct'}
-    expect(canApprove(exact,'fixture',before)).toBe(true)
-    for (const patch of [{account_id:''},{chat_id:'ambiguous'},{kind:'unknown'},{body:' '},{reply_unavailable:true},{sender_unavailable:true}]) {
-      const candidate = {...exact, ...patch}
-      expect(canApprove(candidate,'fixture',before)).toBe(false)
-      expect(canDecide(candidate,'fixture',before)).toBe(true)
-    }
-  })
-  it('sends the immutable decision with a session cookie, CSRF header and no body override', async () => {
-    const fetcher = vi.fn(async (_path: string, _options?: RequestInit) => ({ ok: true, json: async () => ({success:true}) }))
+  it('submits through the current cookie session and refuses stale account scopes', async () => {
+    const fetcher = vi.fn(async (_path: string, _options?: RequestInit) => ({ ok:true, json:async () => ({success:true}) }))
     vi.stubGlobal('fetch', fetcher)
-    await mcpRequest('/api/mcp/chat-approvals/fixture/decision', 'session', new AbortController().signal, 'POST', {decision:'approve'}, 'test-challenge')
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(fetcher.mock.calls[0][1]).toMatchObject({method:'POST', cache:'no-store',credentials:'same-origin',body:'{"decision":"approve"}', headers:{'X-MCP-CSRF':'test-challenge','X-Requested-With':'Clarin-MCP'}})
+    const payload = senderPayload(true, second.epoch_id, senders)!
+    await mcpRequest('/api/settings/mcp/clients/client', 'session', new AbortController().signal, 'PATCH', payload)
+    expect(fetcher.mock.calls[0][1]).toMatchObject({method:'PATCH', cache:'no-store', credentials:'same-origin', body:JSON.stringify(payload), headers:{'X-Requested-With':'Clarin-MCP'}})
     await expect(mcpRequest('/api/settings/mcp/clients', 'old', new AbortController().signal)).rejects.toThrow('sesión')
     expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+  it('displays the server rejection when the selected sender changes before saving', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ok:false,status:409,json:async () => ({error:'La línea seleccionada cambió.'})})))
+    await expect(mcpRequest('/api/settings/mcp/clients/client', 'session', new AbortController().signal, 'PATCH', {})).rejects.toThrow('La línea seleccionada cambió.')
   })
 })

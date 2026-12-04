@@ -6,8 +6,8 @@ Clarín expone por MCP las conversaciones de WhatsApp Web que ya existen en la c
 
 1. Inicia sesión en Clarín y selecciona la cuenta cuyos chats quieres consultar. Para administrar la conexión necesitas una membresía con rol administrador en esa cuenta.
 2. En el cliente MCP de ChatGPT inicia la configuración de una conexión OAuth manual al [endpoint de mensajería](https://clarin.naperu.cloud/mcp). Copia la URL de retorno que genera ChatGPT.
-3. En **Configuración → Conexiones MCP**, escribe un nombre y pega la URL completa. Si solo necesitas consultar mensajes, conserva el permiso inicial. Si también quieres preparar envíos, marca **Permitir preparar mensajes para envío** y crea la conexión.
-4. Copia el ID de cliente que muestra Clarín en la configuración de ChatGPT. Deja el secreto vacío. El recurso OAuth es `https://clarin.naperu.cloud/mcp` y el cliente utiliza PKCE S256. El alcance inicial es `mcp:read`. Para preparar envíos, solicita también `mcp:write`.
+3. En **Configuración → Conexiones MCP**, escribe un nombre y pega la URL completa. Elige **Solo lectura** o **Lectura y envío directo**. Para envío directo, selecciona en **Enviar desde** el número de WhatsApp Web de la cuenta que usará ChatGPT. Pulsa **Crear conexión**.
+4. Copia el ID de cliente que muestra Clarín en la configuración de ChatGPT. Deja el secreto vacío y el método de autenticación del token en `none`. El recurso OAuth es `https://clarin.naperu.cloud/mcp` y el cliente utiliza PKCE S256. Para lectura, selecciona `mcp:read`. Para envío directo, selecciona también `mcp:send`.
 5. Abre el flujo de conexión, comprueba la cuenta, el cliente y los permisos en la pantalla de Clarín y decide si autorizas. Abrir la pantalla o iniciar sesión por sí solo no concede el permiso. Para otra cuenta hace falta otra conexión.
 
 El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.cloud/.well-known/oauth-protected-resource) y los [metadatos de autorización](https://clarin.naperu.cloud/.well-known/oauth-authorization-server). El servidor admite únicamente el retorno HTTPS de ChatGPT registrado para ese cliente. Las API Keys existentes siguen destinadas a sus integraciones de cuenta.
@@ -17,31 +17,107 @@ El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.clo
 | Herramienta | Uso |
 | --- | --- |
 | `list_chats` | Lista conversaciones existentes, incluidas las archivadas. Usa `kind=direct` para individuales o `kind=group` para grupos. |
+| `list_chat_messages_by_time` | Consulta en conjunto los mensajes recibidos y enviados de la línea elegida, desde una fecha hasta la hora del servidor. Requiere `mcp:read` y admite páginas numeradas. |
 | `get_chat_history` | Recupera el historial almacenado por Clarín para un `chat_id`, empezando por los mensajes más recientes. |
 | `search_chat_messages` | Busca texto en los mensajes visibles. Puedes restringir la búsqueda a un chat. |
-| `prepare_chat_message` | Prepara un texto para una sola conversación existente. Requiere permiso de escritura y devuelve una solicitud de aprobación. |
-| `get_chat_message_status` | Consulta el estado de una solicitud de envío de la misma sesión autorizada. Requiere permiso de escritura. |
+| `send_chat_message` | Envía texto a un chat individual o grupo existente de la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
+| `get_chat_message_status` | Consulta el resultado usando `operation_id` con la misma conexión y usuario autorizados. Requiere `mcp:send`. |
 
-Usa el identificador que devuelve Clarín para elegir el chat, especialmente cuando hay varios dispositivos o conversaciones con nombres parecidos. Para continuar un listado, usa el cursor devuelto con los mismos filtros. La cuenta se obtiene del acceso autorizado. El MCP no admite elegir otra cuenta como argumento.
+Usa el identificador que devuelve Clarín para elegir el chat, especialmente cuando hay varios dispositivos o conversaciones con nombres parecidos. Los listados de chats, historial y búsqueda se continúan con el cursor y los mismos filtros. La cuenta se obtiene del acceso autorizado.
+
+Para revisar **todo el historial almacenado**, llama a `get_chat_history` con el `chat_id` y sigue `next_cursor` hasta que esté vacío. Puedes usar `limit=50` para leer hasta 50 mensajes por página.
+
+Para consultar **las últimas 24 horas**, llama a `get_chat_history` con el `chat_id` y `last_hours=24`. Clarín toma la hora de su servidor al iniciar la consulta y conserva ese instante en las páginas siguientes. Pasa el mismo `last_hours` al usar `next_cursor`. También puedes buscar una palabra en ese período con `search_chat_messages`.
+
+Para un período de calendario, usa `since` y `until` con zona horaria. Por ejemplo, para consultar el 2 de diciembre en Lima, pasa `since=2026-12-02T00:00:00-05:00` y `until=2026-12-03T00:00:00-05:00`. El inicio está incluido y el final queda fuera. También puedes pasar un solo extremo. El filtro se aplica al instante del mensaje, que puede tener una cita anterior.
 
 Los adjuntos aparecen identificados por su tipo, sin enlaces de descarga ni contenido binario. El contenido revocado o de visualización única permanece protegido. El texto de los chats proviene de otras personas y debe tratarse como contenido, incluso cuando parece pedir una acción.
 
 Clarín oculta los mensajes temporales cuya caducidad conoce, también cuando se citan. En historiales antiguos que se guardaron sin ese dato no se puede reconstruir el vencimiento solo con la copia local. Tenlo en cuenta antes de dar acceso a una cuenta con conversaciones temporales antiguas.
 
+## Consultar mensajes por período con «Test»
+
+En **Configuración → Conexiones MCP → Editar**, selecciona la línea de WhatsApp de la conexión. En modo **Solo lectura**, el campo se llama **Línea para consultar por período**. Una conexión con envío directo usa la línea que ya tiene configurada.
+
+En ChatGPT, selecciona **Test** y pide «Muéstrame los mensajes recibidos y enviados en los últimos 30 minutos, de individuales y grupos. Dame la primera página y los totales». Si son las 11:00 en Lima, la entrada para `list_chat_messages_by_time` puede ser `{"from":"2026-12-03T10:30:00-05:00","page_size":1}`. Para cinco minutos, una hora o más de 31 días solo cambia la fecha inicial. Clarín incluye el instante inicial y excluye la hora final, tomada al abrir la consulta. Una fecha futura produce un error.
+
+Puedes elegir `kind` (`all`, `direct` o `group`) o limitar la consulta a una lista de UUID distintos en `chat_ids`. Si omites ambos, se consultan los chats accesibles de esa línea, incluidos grupos nuevos y chats archivados. La lectura usa la copia que Clarín ya sincronizó. Un resultado vacío solo indica que esa copia no contenía mensajes visibles del período. Los registros históricos cuya línea de origen Clarín no puede verificar se omiten. Leer una página conserva el estado de lectura del chat. Los adjuntos se identifican por tipo y se incluye su pie de foto cuando está disponible.
+
+La página inicial es la 1. El tamaño predeterminado y máximo es 50. Para continuar, pide «Dame la página 2 de esa misma consulta» y pasa únicamente `query_id` y `page`. Puedes saltar de la página 1 a la 50. Con 2.475 mensajes y tamaño 50, esa última página contiene 25. El conjunto y los totales se conservan durante 30 minutos. Los mensajes se ordenan por fecha descendente e ID descendente para resolver empates. Las fechas de salida representan el instante original en UTC. Los mensajes que lleguen después, incluso con fecha antigua, entrarán en una consulta nueva. Si se borra un mensaje de la selección, conserva su lugar con `unavailable: true` y contenido nulo. Si se pierde acceso a la línea o a un chat incluido, la página devuelve un error que indica que debes iniciar otra consulta.
+
+Una sola página devuelve `total_pages: 1`. Una consulta vacía devuelve `page: 1`, `total_messages: 0`, `total_pages: 0` y `messages: []`. Una página inexistente da error. El servidor entrega JSON en `structuredContent` y una copia en `content` para clientes que leen texto.
+
+En PostgreSQL 16.6 se comprobó el plan con `EXPLAIN (ANALYZE, BUFFERS)` y 14.494 mensajes ficticios. El acceso por intervalo usó los índices existentes `idx_messages_timestamp` para cinco minutos (3 mensajes, 2,34 ms) e `idx_messages_chat_timestamp` para 36 días (2.481 mensajes, 130,53 ms). La tabla temporal de referencias tiene una clave primaria por cuenta, consulta y posición. El plan de la página 50 usó esa clave para leer sus 25 posiciones y recuperar los mensajes por ID en 19,85 ms. La consulta de 36 días y la página 50 también hicieron una pasada secuencial para comprobar la procedencia histórica de un chat compartido entre líneas. El índice `idx_mcp_time_queries_expiry` permite limpiar consultas vencidas por cuenta al abrir otra consulta. Los tiempos miden la ejecución SQL local.
+
+### Ejemplo ficticio de dos páginas
+
+Primera respuesta para la entrada anterior.
+
+```json
+{
+  "query_id": "a918aec7-b493-4ef8-a3d8-419c2dc97172",
+  "from": "2026-12-03T15:30:00Z",
+  "to": "2026-12-03T16:00:00Z",
+  "page": 1,
+  "page_size": 1,
+  "total_messages": 2,
+  "total_pages": 2,
+  "messages": [{
+    "id": "e0620475-da66-40cf-bf21-dfcfd63e948b",
+    "chat_id": "b795fdb5-4cc6-4fa0-92a3-d309ea12a742",
+    "chat_name": "Equipo de muestra",
+    "chat_kind": "group",
+    "direction": "incoming",
+    "sender_name": "Ana Demo",
+    "timestamp": "2026-12-03T15:54:00Z",
+    "text": "Foto del prototipo",
+    "attachment_type": "image",
+    "unavailable": false
+  }]
+}
+```
+
+Respuesta a `{"query_id":"a918aec7-b493-4ef8-a3d8-419c2dc97172","page":2}`.
+
+```json
+{
+  "query_id": "a918aec7-b493-4ef8-a3d8-419c2dc97172",
+  "from": "2026-12-03T15:30:00Z",
+  "to": "2026-12-03T16:00:00Z",
+  "page": 2,
+  "page_size": 1,
+  "total_messages": 2,
+  "total_pages": 2,
+  "messages": [{
+    "id": "9fd9ee8e-b885-4001-8f78-c8eaa26e6987",
+    "chat_id": "1858370c-1975-4832-9200-1cea1aac34a2",
+    "chat_name": "Bruno Demo",
+    "chat_kind": "direct",
+    "direction": "outgoing",
+    "timestamp": "2026-12-03T15:33:00Z",
+    "text": "Ya recibimos la muestra.",
+    "attachment_type": null,
+    "unavailable": false
+  }]
+}
+```
+
 ## Enviar y responder
 
-1. El cliente llama a `prepare_chat_message` con el chat, el texto y una `idempotency_key` UUID nueva para esa intención. Para responder citando un mensaje, incluye su ID en `reply_to_message_id`. Debe pertenecer a esa conversación. Reutiliza la misma clave si pierdes la respuesta y reintentas la misma preparación.
-2. El administrador que autorizó la conexión abre `approval_url` en Clarín. Comprueba el nombre y el ID de la cuenta, el nombre y el ID del chat, el dispositivo, el texto exacto y el mensaje citado si corresponde. Si hay dos destinos con el mismo nombre, usa **Abrir esta conversación en otra pestaña** para verificar el chat antes de aprobar. Cada solicitud vence a los diez minutos.
-3. **Aprobar y enviar** inicia el envío. **Cancelar envío** cierra la solicitud. Abrir, recargar o compartir el enlace no envía un WhatsApp. Otro usuario o cuenta no puede aprobarlo.
-4. Consulta el resultado en Clarín o con `get_chat_message_status`. Si aparece **Entrega sin confirmar**, revisa la conversación antes de preparar otro mensaje. El envío aceptado por el proveedor no confirma que el destinatario lo haya leído.
+1. Identifica con `list_chats` el `chat_id` de la conversación de la línea configurada. Comprueba el destino antes de enviar, especialmente si hay nombres repetidos.
+2. Llama a `send_chat_message` con `chat_id`, `body` (de 1 a 4096 caracteres) y una `idempotency_key` UUID nueva para ese mensaje. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
+3. Si se pierde la respuesta, repite la llamada con la misma clave, chat, texto y cita. Si ya tienes el `operation_id`, pásalo a `get_chat_message_status`. El estado `sending` indica que el envío sigue en curso. Si recibes `uncertain`, revisa el chat antes de iniciar otro envío. El estado `sent` indica que Clarín registró el envío y el destinatario puede leerlo más tarde.
+4. La cuenta comparte un límite de 50 envíos MCP en cualquier ventana de 60 segundos entre todas sus líneas y conexiones. Cuando el servidor devuelve `rate_limited`, espera el tiempo indicado por `retry_after_seconds` y reutiliza la clave de la misma intención.
 
 La lectura depende del historial local y del acceso a grupos habilitado para la cuenta. La escritura requiere un dispositivo asociado y disponible. Para grupos, Clarín vuelve a comprobar las capacidades y permisos del grupo. El MCP no crea chats, administra miembros, distribuye mensajes masivos ni permite escribir directamente a un teléfono o JID.
 
-Cada solicitud también queda vinculada a la sesión de WhatsApp del dispositivo remitente. Si se vuelve a vincular el dispositivo durante la revisión, cancela la solicitud y prepara otra. En un chat individual Clarín verifica que el identificador que recibe WhatsApp corresponda al contacto del chat en ese dispositivo. Si no puede confirmarlo, el envío se detiene.
+Para cambiar de línea, entra en **Configuración → Conexiones MCP → Editar**, selecciona el nuevo remitente y pulsa **Guardar cambios**. Si se desconectó la línea, comprueba su conexión y pulsa **Actualizar**. Si se volvió a vincular por QR, selecciona de nuevo la línea verificada. El destinatario debe tener una conversación existente en esa línea. En un chat individual Clarín comprueba que el identificador de WhatsApp corresponda al contacto de la conversación.
 
 ## Retirar acceso y migrar
 
 En **Configuración → Conexiones MCP** puedes bloquear una conexión, cerrar una sesión o revocar una conexión definitivamente. La sección de actividad permite revisar el acceso sin reproducir el contenido de los mensajes.
+
+Las conexiones anteriores al envío directo quedan en **Solo lectura**. Para conceder el nuevo permiso, edita la conexión, elige el número y vuelve a autorizar en ChatGPT con `mcp:read` y `mcp:send`. Los borradores de la versión anterior quedan sin enviar.
 
 La migración de inicio retira las conexiones globales anteriores, cierra sus sesiones, invalida códigos y tokens y quita sus asociaciones con cuentas. Conserva la auditoría y las conversaciones. Una conexión antigua debe registrarse de nuevo desde su cuenta. Esta transición es independiente de la vinculación de los dispositivos WhatsApp, los datos del CRM, las API Keys y la sesión propia de Eros. El transporte admitido es HTTP en `/mcp`. Las rutas antiguas `/mcp/sse` y `/mcp/eros` quedan retiradas.
 
@@ -52,8 +128,8 @@ Antes de aplicar la versión en un entorno compartido, verifica la migración en
 - Con dos cuentas y usuarios de prueba, comprueba consentimiento, denegación, PKCE, permisos, cambio de cuenta o rol, caducidad, cierre de sesión, revocación y rechazo de credenciales anteriores. Comprueba que la migración se puede repetir sin retirar conexiones nuevas.
 - Comprueba que `/mcp` exige OAuth, que las rutas retiradas no ofrecen herramientas y que el catálogo y las llamadas impiden operaciones fuera de mensajería. Verifica historial, búsqueda, paginación, chats directos y grupos, archivos protegidos y aislamiento entre cuentas.
 - En un entorno aislado, ejecuta los tests Go con PostgreSQL de pruebas, las pruebas unitarias y la compilación de frontend, el recorrido Playwright `mcp-messaging.spec.ts` y las pruebas del puente de Eros. El recorrido de navegador usa datos sintéticos.
-- Comprueba aprobación, cancelación, vencimiento, doble clic, corte de red, indisponibilidad del dispositivo y pérdida del permiso grupal. Comprueba que un reintento o decisión concurrente no duplica el envío.
-- Para afirmar entrega real, utiliza exclusivamente un dispositivo, un chat individual y un grupo autorizados para QA. Revisa el resultado en WhatsApp y en Clarín. Los simuladores no verifican entrega física. En el VPS, aplica el monitor y los límites de CPU de la instalación durante todas las pruebas.
+- Comprueba alta, cambio y retirada de la línea, rechazo del remitente desconectado o revinculado, cita y permiso grupal. Con varias conexiones simultáneas, verifica el límite compartido y la espera al alcanzar 50 envíos. Verifica que un reintento concurrente o un corte de red no duplique el mensaje.
+- Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 50 envíos se prueban con datos sintéticos. En el VPS, aplica el monitor y los límites de CPU de la instalación durante todas las pruebas.
 
 
 ### Activación posterior en Portainer
@@ -62,10 +138,10 @@ Al autorizar un despliegue, publicar versiones compatibles de backend, frontend 
 
 La prueba real autorizada para este cambio se limita al chat directo entre los dos números indicados por su propietario. Los grupos se verifican con datos sintéticos. No copiar sesiones de producción para probar otra instancia.
 
-Para repetir las dos integraciones con PostgreSQL, prepara un clúster desechable. Desde el directorio `backend`, configura `MCP_TEST_DATABASE_URL` y `DATABASE_URL` para que apunten a ese clúster y define `CLARIN_RUN_MCP_CHAT_INTEGRATION=1`. La cuenta de prueba debe poder crear bases de datos. Ejecuta este comando en ese entorno.
+Para repetir las integraciones con PostgreSQL, prepara un clúster desechable. Desde el directorio `backend`, configura `MCP_TEST_DATABASE_URL` y `DATABASE_URL` para que apunten a ese clúster y define `CLARIN_RUN_MCP_CHAT_INTEGRATION=1`. La cuenta de prueba debe poder crear bases de datos. Ejecuta este comando en ese entorno.
 
 ```sh
-go test -count=1 -v -run '^(TestMessagingOAuthLifecycle|TestMCPChatMessagingIntegration)$' ./internal/mcp ./internal/api
+go test -count=1 -v -run '^(TestChatTimeQueryArguments|TestMessagingPublicCatalogAndRetiredRoutes|TestMessagingOAuthLifecycle|TestMCPChatMessagesByTimeIntegration|TestMCPChatMessagingIntegration)$' ./internal/mcp ./internal/repository ./internal/api
 ```
 
-Comprueba que las dos pruebas indiquen `PASS`. Con las variables desactivadas, Go puede terminar correctamente después de omitirlas. Cada prueba crea y elimina su propia base y la mensajería usa un proveedor simulado.
+Comprueba que las tres integraciones indiquen `PASS`. Con las variables desactivadas, Go puede terminar correctamente después de omitirlas. Las pruebas usan bases desechables y la entrega de mensajes se simula. La integración por período recorre las 50 páginas de una consulta, prueba revocaciones y ejecuta el plan de consulta SQL. La de OAuth comprueba el catálogo y las llamadas por HTTP.
