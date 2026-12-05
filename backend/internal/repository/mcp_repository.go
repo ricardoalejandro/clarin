@@ -277,7 +277,7 @@ type MCPTokenExchange struct {
 type MCPGrant struct {
 	AccountID, UserID, ClientID, SessionID uuid.UUID
 	Scope, ClientName                      string
-	EventsAuthorized                      bool
+	EventsAuthorized                       bool
 }
 
 // Exchange, refresh, suspension and permanent revocation serialize on the client
@@ -357,9 +357,9 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata) VALUES($1,$2,$3,ARRAY[$4::text],jsonb_build_object('actor_id',$5::uuid,'scope',$6::text))`, g.ClientID, g.SessionID, event, g.AccountID.String(), g.UserID, g.Scope); err != nil {
 		return nil, err
 	}
-	// Compose the optional event scope before committing. A failed lookup must
+	// Compose the durable event scope before committing. A failed lookup must
 	// roll back code/refresh consumption, never strand a client's base grant.
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_active_event_grants WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`, g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.EventsAuthorized); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_authorized_event_grants WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`, g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.EventsAuthorized); err != nil {
 		return nil, err
 	}
 	return g, tx.Commit(ctx)

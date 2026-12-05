@@ -544,6 +544,23 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 					t.Error(err)
 				}
 			}()
+			// OAuth reports durable consent during an outage. The renewed bearer
+			// still cannot list/subscribe/read or claim deliveries while offline.
+			offlineRefresh := refreshForm(pair)
+			offlineRefresh.Set("client_id", client.ID.String())
+			pair = token(offlineRefresh, http.StatusOK)
+			if pair["scope"] != "mcp:read mcp:send mcp:events" || actorFor(pair) != actor {
+				t.Fatal("offline token refresh lost durable event consent or changed its session")
+			}
+			if has, err := repo.HasMCPEventGrant(testCtx, actor); err != nil || has {
+				t.Fatal("offline token refresh enabled active event authority", err)
+			}
+			if deliveries, err := repo.ClaimMCPEventDeliveries(testCtx, 1); err != nil || len(deliveries) != 0 {
+				t.Fatal("offline refreshed bearer enabled event delivery", err)
+			}
+			if err := db.QueryRow(testCtx, `SELECT count(*) FROM mcp_event_outbox WHERE subscription_id=$1 AND status='pending'`, subscriptionID).Scan(&queued); err != nil || queued != 1 {
+				t.Fatal("offline refresh changed its retained pending event", err)
+			}
 			callEvent := func(method string, params any) (json.RawMessage, *mcpEventRPCError) {
 				t.Helper()
 				body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -714,7 +731,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 			// Failure injection is confined to the random database created above;
 			// never replace a view in the configured QA cluster's own database.
 			var currentDatabase, viewDefinition string
-			if err := db.QueryRow(ctx, `SELECT current_database(),pg_get_viewdef('mcp_active_event_grants'::regclass,true)`).Scan(&currentDatabase, &viewDefinition); err != nil {
+			if err := db.QueryRow(ctx, `SELECT current_database(),pg_get_viewdef('mcp_authorized_event_grants'::regclass,true)`).Scan(&currentDatabase, &viewDefinition); err != nil {
 				t.Fatal(err)
 			}
 			if currentDatabase != name || !strings.HasPrefix(currentDatabase, "clarin_mcp_oauth_qa_") {
@@ -730,7 +747,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 				if restored {
 					return nil
 				}
-				if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_active_event_grants AS `+viewDefinition); err != nil {
+				if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_authorized_event_grants AS `+viewDefinition); err != nil {
 					return err
 				}
 				if _, err := db.Exec(ctx, `DROP FUNCTION IF EXISTS mcp_qa_event_lookup_failure()`); err != nil {
@@ -744,7 +761,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 					t.Error("could not restore the disposable event view", err)
 				}
 			}()
-			if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_active_event_grants AS SELECT * FROM (`+viewDefinition+`) qa_event_grant WHERE mcp_qa_event_lookup_failure()`); err != nil {
+			if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_authorized_event_grants AS SELECT * FROM (`+viewDefinition+`) qa_event_grant WHERE mcp_qa_event_lookup_failure()`); err != nil {
 				t.Fatal(err)
 			}
 			form := refreshForm(fresh)
