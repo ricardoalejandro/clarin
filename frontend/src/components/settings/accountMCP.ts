@@ -7,6 +7,8 @@ export interface Connection {
   file_origins?: string[] | null
   sender_device_id?: string | null; sender_epoch_id?: string | null; sender_phone?: string
   line_device_id?: string | null; line_epoch_id?: string | null; line_phone?: string
+  events_enabled?: boolean; events_authorized_phone?: string; events_revision?: number
+  events_status?: 'disabled' | 'pending' | 'active' | 'error'; events_last_error?: string
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
 export interface Session { id: string; client_name?: string; status: string; last_seen_at: string }
@@ -44,6 +46,53 @@ export function senderPayload(access: Access, senders: Sender[]) {
   if (!sender) return null
   if (profile === 'read') return { allow_send: false, send_only: false, line_device_id: sender.id, line_epoch_id: sender.epoch_id }
   return { allow_send: true, send_only: profile === 'send_only', sender_device_id: sender.id, sender_epoch_id: sender.epoch_id }
+}
+
+export type EventSettingsDraft = { enabled: boolean; phone: string }
+
+export function connectionEventSettings(connection?: Connection): EventSettingsDraft {
+  return { enabled: connection?.events_enabled === true, phone: connection?.events_authorized_phone ?? '' }
+}
+
+export function normalizedEventPhone(value: string) {
+  const phone = value.trim().replace(/[\s()-]/g, '')
+  return /^\+[1-9][0-9]{6,14}$/.test(phone) ? phone : null
+}
+
+export function eventSettingsProblem(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
+  if (!settings.enabled) return null
+  if (access.profile === 'read') return 'Selecciona un permiso de envío para recibir tus mensajes en Dot.'
+  const sender = senders.find(s => s.epoch_id === access.epoch)
+  if (!sender) return 'Selecciona una línea conectada y verificada para recibir tus mensajes.'
+  const phone = normalizedEventPhone(settings.phone)
+  if (!phone) return 'Introduce un único número internacional con + y código de país.'
+  const senderPhone = normalizedEventPhone(sender.phone.startsWith('+') ? sender.phone : '+' + sender.phone)
+  if (phone === senderPhone) return 'El número autorizado debe ser distinto de la línea del asistente.'
+  return null
+}
+
+export function eventSettingsPayload(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
+  if (eventSettingsProblem(settings, access, senders)) return null
+  return { events_enabled: settings.enabled, events_authorized_phone: normalizedEventPhone(settings.phone) ?? '' }
+}
+
+export const eventStatusLabels = {
+  disabled: 'Desactivado', pending: 'Pendiente de vincular', active: 'Activo', error: 'Error',
+}
+
+export function connectionEventStatus(connection: Connection): keyof typeof eventStatusLabels {
+  if (!connection.events_enabled) return 'disabled'
+  if (connection.status !== 'active') return 'error'
+  return connection.events_status === 'active' || connection.events_status === 'error' ? connection.events_status : 'pending'
+}
+
+export function eventDeliveryErrorLabel(reason?: string) {
+  if (reason === 'timeout') return 'ChatGPT no respondió a tiempo. Pulsa Actualizar para consultar el estado.'
+  if (reason === 'challenge_failed') return 'No se pudo verificar la recepción en ChatGPT. Vuelve a vincular Dot.'
+  if (reason === 'tls_error' || reason === 'connection_refused' || reason === 'http_4xx' || reason === 'http_5xx') {
+    return 'No se pudo entregar el evento a ChatGPT. Pulsa Actualizar para consultar el estado.'
+  }
+  return 'La recepción no está disponible. Revisa la línea y la autorización de eventos en ChatGPT.'
 }
 
 export function validMCPRedirect(redirect: string) {
@@ -85,15 +134,16 @@ export function filePolicyPayload(policy: FilePolicyDraft) {
   return { file_download_mode: policy.mode, file_origins: origins }
 }
 
-export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft) {
+export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings()) {
   const uri = redirect.trim()
   const access = senderPayload(draft, senders)
   const files = filePolicyPayload(policy)
-  if (!access || !files || !name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
-  return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files }
+  const reception = eventSettingsPayload(events, draft, senders)
+  if (!access || !files || !reception || !name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
+  return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files, ...reception }
 }
 
-export function editedClientPayload(original: Connection, access: Access, senders: Sender[], policy: FilePolicyDraft) {
+export function editedClientPayload(original: Connection, access: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original)) {
   const before = connectionAccess(original)
   let change = {}
   if (before.profile !== access.profile || before.epoch !== access.epoch) {
@@ -106,6 +156,15 @@ export function editedClientPayload(original: Connection, access: Access, sender
   const stored = filePolicyPayload(connectionFilePolicy(original))
   if (files.file_download_mode !== stored?.file_download_mode) change = { ...change, file_download_mode: files.file_download_mode }
   if (JSON.stringify(files.file_origins) !== JSON.stringify(stored?.file_origins)) change = { ...change, file_origins: files.file_origins }
+  const beforeEvents = connectionEventSettings(original)
+  const phone = normalizedEventPhone(events.phone) ?? ''
+  const eventsChanged = beforeEvents.enabled !== events.enabled || (normalizedEventPhone(beforeEvents.phone) ?? '') !== phone
+  if (eventsChanged || (events.enabled && (before.profile !== access.profile || before.epoch !== access.epoch))) {
+    const reception = eventSettingsPayload(events, access, senders)
+    if (!reception) return null
+    if (beforeEvents.enabled !== reception.events_enabled) change = { ...change, events_enabled: reception.events_enabled }
+    if ((normalizedEventPhone(beforeEvents.phone) ?? '') !== reception.events_authorized_phone) change = { ...change, events_authorized_phone: reception.events_authorized_phone }
+  }
   return Object.keys(change).length ? change : null
 }
 

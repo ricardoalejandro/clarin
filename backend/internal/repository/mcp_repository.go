@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,13 +23,14 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 
 const mcpClientFields = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,''),sender_revision,
 	COALESCE(sender_device_id,read_device_id),COALESCE(sender_epoch_id,read_epoch_id),COALESCE(sender_phone,read_phone,''),
-	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins`
+	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins,
+	events_enabled,events_authorized_phone,events_revision,mcp_event_client_status(id)`
 
 func scanMCPClient(row pgx.Row) (*domain.MCPClient, error) {
 	var c domain.MCPClient
 	err := row.Scan(&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
 		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt,
-		&c.SendOnly, &c.Mode, &c.Origins)
+		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsAuthorizedPhone, &c.EventsRevision, &c.EventsStatus)
 	c.AllowSend = c.SenderDeviceID != nil
 	c.ClientKind = domain.MCPClientKindChatGPT
 	c.ScopeType = "account"
@@ -231,7 +233,7 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 	return tx.Commit(ctx)
 }
 
-func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MCPOAuthCode, consentHash string, senderRevision int64) error {
+func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MCPOAuthCode, consentHash string, senderRevision int64, eventRevision ...int64) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -253,6 +255,17 @@ func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MC
 	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'oauth_authorized',ARRAY[$2::text],jsonb_build_object('user_id',$3::uuid,'scope',$4::text))`, code.ClientID, account.String(), code.UserID, code.Scope); err != nil {
 		return err
 	}
+	if len(eventRevision) > 1 {
+		return ErrMCPClientSettings
+	}
+	if len(eventRevision) == 1 {
+		if !strings.Contains(code.Scope, "mcp:send") {
+			return ErrMCPClientSettings
+		}
+		if err = CreateMCPEventCodeGrantTx(ctx, tx, code.ID, MCPChatActor{Account: account, Client: code.ClientID, User: code.UserID}, eventRevision[0]); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -264,6 +277,7 @@ type MCPTokenExchange struct {
 type MCPGrant struct {
 	AccountID, UserID, ClientID, SessionID uuid.UUID
 	Scope, ClientName                      string
+	EventsAuthorized                       bool
 }
 
 // Exchange, refresh, suspension and permanent revocation serialize on the client
@@ -293,12 +307,13 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		return nil, err
 	}
 	if p.RefreshHash == "" {
+		var codeID uuid.UUID
 		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_codes oc SET consumed_at=NOW() FROM mcp_chat_account_admins a,mcp_clients c
 		WHERE oc.client_id=c.id AND c.id=$1 AND oc.code_hash=$2 AND oc.redirect_uri=$3 AND c.oauth_redirect_uri=oc.redirect_uri AND oc.resource=$4
 		AND oc.code_challenge=$5 AND oc.code_challenge_method='S256' AND oc.expires_at>NOW() AND oc.consumed_at IS NULL AND oc.consent_hash IS NOT NULL
 		AND a.account_id=c.account_id AND a.user_id=oc.user_id AND ((NOT c.send_only AND oc.scope='mcp:read') OR
 		 (c.sender_device_id IS NOT NULL AND (oc.scope='mcp:send' OR (NOT c.send_only AND oc.scope='mcp:read mcp:send'))))
-		RETURNING oc.user_id,oc.scope`, p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&g.UserID, &g.Scope)
+		RETURNING oc.id,oc.user_id,oc.scope`, p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&codeID, &g.UserID, &g.Scope)
 		if err != nil {
 			return nil, err
 		}
@@ -306,6 +321,9 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		_, err = tx.Exec(ctx, `INSERT INTO mcp_sessions(id,client_id,user_id,scope,expires_at,session_key_hash,ip_hash,user_agent_hash)
 		VALUES($1,$2,$3,$4,$5,$1::uuid::text,$6,$7)`, g.SessionID, p.ClientID, g.UserID, g.Scope, p.RefreshUntil, p.IPHash, p.AgentHash)
 		if err != nil {
+			return nil, err
+		}
+		if err = ExchangeMCPEventCodeGrantTx(ctx, tx, codeID, g.SessionID); err != nil {
 			return nil, err
 		}
 	} else {
@@ -337,6 +355,11 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		event = "oauth_token_refreshed"
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata) VALUES($1,$2,$3,ARRAY[$4::text],jsonb_build_object('actor_id',$5::uuid,'scope',$6::text))`, g.ClientID, g.SessionID, event, g.AccountID.String(), g.UserID, g.Scope); err != nil {
+		return nil, err
+	}
+	// Compose the durable event scope before committing. A failed lookup must
+	// roll back code/refresh consumption, never strand a client's base grant.
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_authorized_event_grants WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`, g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.EventsAuthorized); err != nil {
 		return nil, err
 	}
 	return g, tx.Commit(ctx)
