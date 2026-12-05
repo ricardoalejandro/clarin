@@ -1,5 +1,10 @@
 # Clarín con Portainer, Compose y Traefik
 
+La operación productiva vigente se describe en [OPERATIONS.md](OPERATIONS.md),
+con sus controles de CPU, fuentes, pruebas, publicación y recuperación.
+Las secciones siguientes conservan el registro de la instalación inicial y sus
+herramientas de preparación.
+
 Primera puesta en marcha en `vps_kvm2`, con base de datos vacía. El código y los
 cambios se mantienen en `C:\proyectos\009.New_clarin\code-clarin`; el VPS recibe
 una copia en `/root/deploy/clarin/source` y ejecuta las compilaciones y pruebas.

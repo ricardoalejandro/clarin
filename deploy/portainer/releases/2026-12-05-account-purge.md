@@ -38,6 +38,6 @@ swap registraron 0 % de CPU y el host promedió 21 %, con pico de 29,5 %.
 
 Los recibos privados y el estado anterior para reversión están en
 `/root/deploy/clarin/releases/account-purge-fix-1204`. El procedimiento habitual
-está en [la guía de Portainer](../README.md). La corrección y las fuentes de
+está en [la guía de operación productiva](../OPERATIONS.md). La corrección y las fuentes de
 operación se revisan en los PR [45](https://github.com/ricardoalejandro/clarin/pull/45)
 y [46](https://github.com/ricardoalejandro/clarin/pull/46).
