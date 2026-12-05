@@ -120,5 +120,5 @@
 - Run `GOCACHE=/tmp/go-build go test ./...` from `backend`.
 - Run `npm run test:unit`, `npx tsc --noEmit`, and `npm run build` from `frontend`.
 - Run `git diff --check` and inspect the complete diff for secrets or unrelated changes.
-- After `make deploy`, verify Clarin containers, backend `/health`, `/api/version`, backend/frontend logs, live task schema/indexes, saved views, and absence of duplicate active order positions.
+- After following [the current production procedure](../../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2`, verify the resolved service containers, backend `/health`, `/api/version`, relevant startup logs, live task schema/indexes, saved views, and absence of duplicate active order positions.
 - When retiring a stateful module, create and verify a restricted off-repository database/volume backup before the first migration-capable restart. After deployment, verify the removed routes, permission, tables, service, volume, image and dependency are absent while similarly named unrelated features remain.

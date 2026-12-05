@@ -52,5 +52,5 @@ GOCACHE=/tmp/go-build go test ./...
 
 - For risky migrations, inspect startup logs or run the migration path in a local database before claiming it is verified.
 - Prepare or execute fragile repository SQL against PostgreSQL when parameter typing, constraints, triggers, or transaction behavior are part of the change; Go compilation and mocks do not cover PostgreSQL inference.
-- If the user asks to deploy a database change, run `make deploy` from the repository root and verify the real PostgreSQL container with a focused `docker exec clarin-postgres psql -U clarin -d clarin -c ...` check.
+- If the user asks to deploy a database change, follow [the current production procedure](../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2`. Resolve PostgreSQL by its Compose service label and verify the focused SQL using its configured in-container credentials.
 - Do not claim a table, column, index, or constraint exists in production unless it was verified in the live database after deployment.

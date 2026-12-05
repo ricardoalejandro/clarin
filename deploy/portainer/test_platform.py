@@ -255,7 +255,8 @@ class PortainerAPITests(unittest.TestCase):
     def test_legacy_image_release_requires_exact_running_image(self):
         metadata = json.dumps({'id': 'selected', 'labels': None})
         for actual_id in ('unrelated', 'selected'):
-            replies = [metadata, 'running-reference', actual_id, '{"version":"legacy-release"}']
+            state = json.dumps({'running': True, 'started': '2026-11-30T00:00:00Z', 'path': '/app/clarin'})
+            replies = [metadata, 'running-reference', actual_id, state, '{"version":"legacy-release"}']
             with patch.object(api_module, 'docker_output', side_effect=replies) as docker:
                 if actual_id == 'unrelated':
                     with self.assertRaises(api_module.ReleaseMismatch):
@@ -263,6 +264,20 @@ class PortainerAPITests(unittest.TestCase):
                     self.assertEqual(docker.call_count, 3)
                 else:
                     self.assertEqual(api_module.image_version('backend', 'selected:tag'), 'legacy-release')
+
+    def test_stopped_backend_requires_an_unambiguous_banner_from_its_own_start(self):
+        state = json.dumps({'running': False, 'started': '2026-11-30T00:00:00Z', 'path': '/app/clarin'})
+        replies = [json.dumps({'id': 'same', 'labels': None}), 'same', 'same', state]
+        banner = '2026/11/30 00:00:00 🚀 Clarin CRM vtest-release (built 2026-11-29T12:00:00Z)\n'.encode()
+        for output, valid in [(banner, True), (b'unrelated message', False),
+                              (banner+banner.replace(b'test-release', b'other-release'), False)]:
+            with patch.object(api_module, 'docker_output', side_effect=replies), \
+                    patch.object(api_module.subprocess, 'run', return_value=result(output)):
+                if valid:
+                    self.assertEqual(api_module.image_version('backend', 'same:tag'), 'test-release')
+                else:
+                    with self.assertRaises(api_module.ReleaseMismatch):
+                        api_module.image_version('backend', 'same:tag')
 
     def bare_client(self):
         client = api_module.API.__new__(api_module.API)

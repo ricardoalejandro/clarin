@@ -85,7 +85,7 @@ Implement Clarin Work as one complete collaboration surface. Keep Entorno access
 - Run the layer checks required by the quality skill and the focused cases in the verification reference.
 - Validate migrations, Entorno backfill/composite constraints, access resolution and fragile order/filter SQL against PostgreSQL, not only Go compilation.
 - Inspect the final diff for account isolation, stale legacy task paths, inert controls, and missing cache/WebSocket reconciliation.
-- When deployment is requested, run `make deploy`, verify containers, backend health, frontend/backend logs, `/api/version`, and focused live PostgreSQL invariants.
+- When deployment is requested, follow [the current production procedure](../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2`, then verify the resolved service containers, backend health, relevant startup logs, `/api/version`, and focused live PostgreSQL invariants.
 - Never claim that ordering, migration, realtime behavior, or production health works without the corresponding check.
 
 ## Non-Negotiable Review Questions

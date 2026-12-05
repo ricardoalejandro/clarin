@@ -79,28 +79,12 @@ git diff --check
 
 ## Deployment When Requested
 
-- If the user asks to deploy, says "despliega", "aplícalo", "producción", "main", or clearly expects the running system to be updated, run the deploy flow. Tests/builds alone are not enough.
-- `make deploy` copies root `CHANGELOG.md` over `backend/CHANGELOG.md`. If the latter already contains unrelated dirty work, preserve its exact bytes before checkout/build and restore them after the build, including a failed deployment; verify the preserved hash. Do not commit that unrelated content as part of the release.
-- Deploy from the repository root with:
-
-```bash
-make deploy
-```
-
-- After deploy, verify the live containers and report only checks that actually ran:
-
-```bash
-docker ps --filter name=clarin
-docker exec clarin-backend wget -qO- http://127.0.0.1:8080/health
-docker logs --tail=80 clarin-backend
-docker logs --tail=60 clarin-frontend
-```
-
-- For database/MCP schema changes, verify the real database container after deploy:
-
-```bash
-docker exec clarin-postgres psql -U clarin -d clarin -c "<focused schema check>"
-```
-
-- For MCP changes, also verify unauthenticated `/mcp` returns `401 Unauthorized`.
-- Do not call work deployed, migrated, healthy, or protected until these runtime checks have passed or the exact blocker has been reported.
+- For the current host, use `ssh vps_kvm2` and follow [the production procedure](../../../deploy/portainer/OPERATIONS.md). The source mirror is `/root/deploy/clarin/source` and Portainer manages the `clarin` stack.
+- Reuse the user's existing authorization for the requested deployment. Capture the live stack, image identities, mounts and resource limits before selecting the candidate, and prepare a rollback to that exact state.
+- Materialize QA sources in an independent physical directory. Verify the manifest, hashes, resolved paths and single-link editable files before patching. Keep recovery sources intact.
+- Run the checks appropriate to the change and associate their results with the exact candidate sources. Repeat checks when sources, dependencies or relevant conditions change, or when a failure remains unresolved. Documentation-only changes need diff and reference checks.
+- For Go builds, preserve the builder's `GODEBUG=disablethp=1` setting and verify that the runtime stage uses its own environment. Attribute CPU spikes using host measurements, including kernel workers, before changing budgets. Keep the task controller and recovery rules in the production procedure.
+- Resolve live containers using `com.docker.compose.project=clarin` and service labels. Verify the backend's `/health`, the relevant startup logs, `/api/version` and interface build compatibility. Inspect logs privately and report aggregate results.
+- For database changes, inspect the real PostgreSQL service with focused SQL and configured in-container credentials. For MCP changes, verify OAuth discovery and that `/mcp` without authorization returns HTTP 401.
+- Confirm the selected image and executable hashes, the expected changed services and the preserved mounts and limits. Record only checks that actually ran.
+- Close the task by checking GitHub, the local checkout and the VPS source manifest against the published revision, removing the verified task temporaries, restoring temporary quotas and stopping the monitors.

@@ -27,7 +27,7 @@ BUILDER_LABEL = 'com.clarin.validation.builder'
 SLICE = 'clarinbuild.slice'
 DIRECTORIES = ('build-contexts', 'build-artifacts', 'qa-tools', 'buildkit-socket')
 ARCHIVE_NAME = re.compile(r'source-[a-f0-9]{16}\.tar')
-SERVICES = ('postgres', 'redis', 'minio', 'backend', 'frontend', 'task-preview-worker')
+SERVICES = ('postgres', 'redis', 'minio', 'backend', 'frontend', 'task-preview-worker', 'mcp-file-egress')
 
 
 def docker(*args, check=True):
@@ -95,8 +95,8 @@ def gates():
     names = ['clarin-validation-' + name for name in SERVICES]
     values = json.loads(docker('inspect', *names).stdout)
     actual_names = {value.get('Name', '').lstrip('/') for value in values}
-    if len(values) != 6 or actual_names != set(names):
-        raise ValueError('Expected exactly the six application containers')
+    if len(values) != len(names) or actual_names != set(names):
+        raise ValueError('Expected every application container')
     for value in values:
         state = value.get('State', {})
         if not state.get('Running') or state.get('Health', {}).get('Status', 'healthy') != 'healthy':

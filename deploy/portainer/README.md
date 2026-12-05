@@ -1,5 +1,10 @@
 # Clarín con Portainer, Compose y Traefik
 
+La operación productiva vigente se describe en [OPERATIONS.md](OPERATIONS.md),
+con sus controles de CPU, fuentes, pruebas, publicación y recuperación.
+Las secciones siguientes conservan el registro de la instalación inicial y sus
+herramientas de preparación.
+
 Primera puesta en marcha en `vps_kvm2`, con base de datos vacía. El código y los
 cambios se mantienen en `C:\proyectos\009.New_clarin\code-clarin`; el VPS recibe
 una copia en `/root/deploy/clarin/source` y ejecuta las compilaciones y pruebas.
@@ -78,15 +83,18 @@ generador falla si falta, si contiene una estructura inválida o si los destinos
 privados atraviesan enlaces simbólicos. Sus salidas contienen solo estado y rutas;
 las credenciales y archivos de sesión permanecen fuera de Git y de los logs.
 
-Esta instancia vacía y temporal conserva `ENV=production`, CORS y cookies
-seguras, pero fija explícitamente `LOGIN_TURNSTILE_REQUIRED=false` para permitir
-validar el acceso sin activar Cloudflare ni otra integración externa. Sin esa
-variable, el comportamiento existente se conserva: producción exige Turnstile.
-Un valor inválido exige la verificación de seguridad. Antes de restaurar datos
-reales o abrir el servicio productivo, retirar esta excepción y configurar las
-claves Turnstile para el dominio definitivo; comprobar después que la verificación
-se exige y que el acceso legítimo funciona. Backend y worker comparten la misma
-identidad de administrador inicial para evitar que el bootstrap diverja.
+El backend exige Turnstile en `clarin.naperu.cloud`. El generador obtiene
+`TURNSTILE_SITE_KEY` y `TURNSTILE_SECRET_KEY` del maestro privado, las entrega
+solo al backend y fija `LOGIN_TURNSTILE_REQUIRED=true`. Si falta alguna clave,
+la generación falla antes de reemplazar los archivos de servicio. El frontend
+consulta la configuración al abrir el formulario de acceso.
+
+Tras desplegar, comprobar que la configuración pública exige el widget, que un
+intento con datos sintéticos sin token devuelve HTTP 400 por verificación faltante
+y que una persona puede entrar desde el dominio canónico. En el modo gestionado
+Cloudflare decide si solicita un clic. Las pruebas históricas de login automático
+de la instancia vacía dejan de ser aplicables al activar Turnstile. Backend y
+worker comparten la misma identidad de administrador inicial.
 
 ## Orden de instalación
 

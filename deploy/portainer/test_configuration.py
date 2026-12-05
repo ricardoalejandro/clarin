@@ -32,6 +32,7 @@ def master_values():
             "POSTGRES_PASSWORD": "unit-postgres-credential", "REDIS_PASSWORD": "unit-redis-credential",
             "MINIO_ROOT_USER": "unit_minio", "MINIO_ROOT_PASSWORD": "unit-minio-credential",
             "JWT_SECRET": "unit-jwt-credential", "ADMIN_USER": "unit_admin",
+            "TURNSTILE_SITE_KEY": "synthetic-public-widget", "TURNSTILE_SECRET_KEY": "synthetic-private-widget",
             "ADMIN_PASSWORD": "unit-admin-credential", "ADMIN_EMAIL": "admin@example.invalid",
             "UTILITIES_VAULT_ACTIVE_KEY_ID": "unit-v1",
             "UTILITIES_VAULT_MASTER_KEYS": '{"unit-v1":"dGVzdC12YWx1ZQ=="}',
@@ -39,6 +40,12 @@ def master_values():
 
 
 class TemplateTests(unittest.TestCase):
+    def test_backend_builder_limits_huge_pages_without_changing_runtime(self):
+        dockerfile = (HERE.parent / "validation/Dockerfile.backend").read_text()
+        builder, runtime = dockerfile.rsplit("\nFROM ", 1)
+        self.assertIn("GODEBUG=disablethp=1", builder)
+        self.assertNotIn("GODEBUG", runtime)
+
     def test_resolution_preserves_json_and_applies_defaults(self):
         value = '{"id":"single\'double\\\"$\\\\"}'
         self.assertTrue(config.resolve_template("${VALUE:?required}", {"VALUE": value}) == value)
@@ -56,22 +63,50 @@ class TemplateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.resolve_template(value, {})
 
-    def test_app_is_six_services_with_shared_backend_image_and_private_env(self):
+    def test_application_uses_private_env_and_isolated_file_egress(self):
         app = json.loads((HERE / "compose.json").read_text())
-        self.assertEqual(set(app["services"]), config.SERVICES)
+        self.assertEqual(set(app["services"]), config.SERVICES | {"mcp-file-egress"})
         self.assertEqual(app["services"]["backend"]["image"], app["services"]["task-preview-worker"]["image"])
         for name, service in app["services"].items():
             self.assertNotIn("build", service)
             self.assertNotIn("ports", service)
-            self.assertNotIn("environment", service)
-            self.assertEqual(service["env_file"], [{"path": "/etc/clarin/validation/" + name + ".env", "format": "raw"}])
-            self.assertTrue(set(service.get("depends_on", {})).issubset(config.SERVICES))
+            if name == "backend":
+                self.assertEqual(service["environment"]["MCP_FILE_EGRESS_SOCKET"], "/run/clarin-mcp-fetch/worker.sock")
+                self.assertFalse(set(service["environment"]) - {"MCP_FILE_EGRESS_SOCKET", "MCP_OPENAI_FILE_ORIGINS"})
+            else:
+                self.assertNotIn("environment", service)
+            if name == "mcp-file-egress":
+                self.assertNotIn("env_file", service)
+            else:
+                self.assertEqual(service["env_file"], [{"path": "/etc/clarin/validation/" + name + ".env", "format": "raw"}])
+            self.assertTrue(set(service.get("depends_on", {})).issubset(app["services"]))
         self.assertTrue(all(volume["name"].startswith("clarin_validation_") for volume in app["volumes"].values()))
         labels = "\n".join(label for service in app["services"].values() for label in service.get("labels", []))
         self.assertIn("clarin-proxy", labels)
         self.assertNotIn("dokploy-network", labels)
         self.assertIn("2097152", labels)
         self.assertIn("16384", labels)
+
+    def test_file_egress_has_only_a_unix_socket_and_its_own_network(self):
+        for manifest in (HERE / "compose.json", HERE.parent / "validation" / "compose.json"):
+            with self.subTest(manifest=manifest):
+                app = json.loads(manifest.read_text())
+                backend, worker = (app["services"][name] for name in ("backend", "mcp-file-egress"))
+                self.assertEqual(worker["image"], backend["image"])
+                self.assertEqual(worker["command"], ["/app/clarin", "mcp-file-egress"])
+                self.assertEqual(worker["healthcheck"]["test"], ["CMD", "/app/clarin", "mcp-file-egress-health"])
+                self.assertEqual(worker["user"], "65532:65532")
+                self.assertTrue(worker["read_only"])
+                self.assertEqual(worker["cap_drop"], ["ALL"])
+                self.assertIn("no-new-privileges:true", worker["security_opt"])
+                self.assertEqual(worker["networks"], ["mcp-file-egress"])
+                self.assertFalse(app["networks"]["mcp-file-egress"].get("internal"))
+                self.assertEqual(worker["volumes"], ["mcp_file_socket:/run/clarin-mcp-fetch"])
+                self.assertIn("uid=65532", app["volumes"]["mcp_file_socket"]["driver_opts"]["o"])
+                self.assertIn("mcp_file_socket:/run/clarin-mcp-fetch:ro", backend["volumes"])
+                self.assertIn("mcp-file-egress", backend["depends_on"])
+                self.assertFalse(set(worker) & {"environment","env_file","ports","secrets","privileged","cap_add","network_mode"})
+                self.assertTrue(0 < worker["cpus"] <= 1 and 0 < worker["pids_limit"] <= 128 and worker["mem_limit"])
 
     def test_portainer_uses_own_volume_and_private_admin_entrypoint(self):
         infra = json.loads((HERE / "infra.compose.json").read_text())
@@ -145,7 +180,7 @@ class PrivateConfigurationTests(unittest.TestCase):
         self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files), "A private file is accessible to other users")
         self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in (self.master, self.services, self.portainer)), "A private directory is accessible to other users")
         output = first.stdout + first.stderr + second.stdout + second.stderr
-        secrets = [self.values[key] for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "MINIO_ROOT_PASSWORD", "JWT_SECRET", "ADMIN_PASSWORD")]
+        secrets = [self.values[key] for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "MINIO_ROOT_PASSWORD", "JWT_SECRET", "ADMIN_PASSWORD", "TURNSTILE_SECRET_KEY")]
         secrets.append((self.portainer / "admin-password").read_text())
         self.assertTrue(all(secret not in output for secret in secrets), "A credential was printed")
 
@@ -164,8 +199,11 @@ class PrivateConfigurationTests(unittest.TestCase):
         self.assertEqual(backend["CORS_ORIGINS"], backend["PUBLIC_URL"])
         self.assertEqual(values["frontend"]["NEXT_PUBLIC_API_URL"], backend["PUBLIC_URL"])
         self.assertTrue(all(backend[key] == self.values[key] for key in ("ADMIN_USER", "ADMIN_PASSWORD", "ADMIN_EMAIL")), "Bootstrap identity differs from master")
-        self.assertEqual(backend["LOGIN_TURNSTILE_REQUIRED"], "false")
-        self.assertTrue(not backend["TURNSTILE_SITE_KEY"] and not backend["TURNSTILE_SECRET_KEY"], "Validation activated an external login provider")
+        self.assertEqual(backend["LOGIN_TURNSTILE_REQUIRED"], "true")
+        for key in ("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"):
+            self.assertTrue(backend[key] == self.values[key], "Backend needs both login verification keys")
+            self.assertTrue(all(key not in values[name] for name in config.SERVICES if name != "backend"),
+                            "Login verification key crossed its service boundary")
         self.assertTrue(backend["UTILITIES_VAULT_MASTER_KEYS"] == self.values["UTILITIES_VAULT_MASTER_KEYS"], "Vault JSON changed")
         self.assertTrue(all(backend.get(key) == "false" for key in ("EROS_ENABLED", "WHATSAPP_STATUS_ENABLED", "WHATSAPP_STATUS_SYNC_ENABLED")), "A disabled feature is enabled")
         self.assertTrue(all(not value for key, value in backend.items() if key in ("GOOGLE_CLIENT_SECRET", "GEMINI_API_KEY", "GROQ_API_KEY", "KOMMO_ACCESS_TOKEN", "WHATSAPP_CLOUD_APP_SECRET")), "External provider configured")
@@ -173,6 +211,20 @@ class PrivateConfigurationTests(unittest.TestCase):
         self.assertTrue(all("ADMIN_PASSWORD" not in values[name] for name in ("postgres", "redis", "minio", "frontend")), "Admin credential crossed its service boundary")
         self.assertFalse((self.services / "offline-signer.env").exists())
         self.assertFalse((self.services / "codex-bridge.env").exists())
+
+    def test_incomplete_turnstile_leaves_running_configuration_intact(self):
+        self.assertEqual(self.invoke().returncode, 0)
+        before = {p.name: p.read_bytes() for p in self.services.glob("*.env")}
+        for key in ("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"):
+            for missing in (None, "", " "):
+                values = self.values.copy()
+                if missing is None:
+                    del values[key]
+                else:
+                    values[key] = missing
+                self.env.write_text("".join(k + "=" + v + "\n" for k, v in values.items()))
+                self.assertNotEqual(self.invoke().returncode, 0)
+                self.assertTrue(before == {p.name: p.read_bytes() for p in self.services.glob("*.env")})
 
     def test_symlink_destination_is_rejected_without_writing(self):
         target = self.root / "unrelated"
