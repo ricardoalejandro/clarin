@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import {
-  connectionAccess, connectionFilePolicy, connectionSender, editedClientPayload, filePolicyPayload,
+  connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionSender,
+  editedClientPayload, eventDeliveryErrorLabel, eventSettingsProblem, eventStatusLabels, filePolicyPayload,
   mcpRequest, newClientPayload, profileLabels, stateLabels, validMCPRedirect,
-  type Access, type AccessProfile, type Audit, type Connection, type FilePolicyDraft, type Sender, type Session,
+  type Access, type AccessProfile, type Audit, type Connection, type EventSettingsDraft, type FilePolicyDraft, type Sender, type Session,
 } from './accountMCP'
 
 const base = '/api/settings/mcp'
@@ -40,6 +41,34 @@ function AccessFields({ access, senders, senderListAvailable, onChange }: { acce
       {send && <p className="text-xs text-slate-600">La cuenta comparte un máximo de 50 envíos MCP cada 60 segundos.</p>}
     </div>
   </>
+}
+
+function EventSettingsFields({ settings, access, senders, onChange, locked }: {
+  settings: EventSettingsDraft; access: Access; senders: Sender[]; onChange: (value: EventSettingsDraft) => void; locked: boolean
+}) {
+  const helpId = useId(), phoneHelpId = useId()
+  const canEnable = access.profile !== 'read' && senders.some(s => s.epoch_id === access.epoch)
+  const problem = eventSettingsProblem(settings, access, senders)
+  return <fieldset className="min-w-0 space-y-2 border-t border-slate-200 pt-3" disabled={locked}>
+    <legend className="pr-2 text-sm font-semibold text-slate-900">Mensajes hacia Dot</legend>
+    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium text-slate-900">
+      <input type="checkbox" className="h-4 w-4 shrink-0 accent-emerald-700" checked={settings.enabled}
+        disabled={!canEnable && !settings.enabled} aria-describedby={helpId}
+        onChange={e => onChange({ ...settings, enabled: e.target.checked })} />
+      <span>Recibir mis mensajes en Dot</span>
+    </label>
+    <p id={helpId} className="text-xs text-slate-600">Clarín verifica el número antes de crear o enviar eventos. Los mensajes de otros números no llegan a Dot.</p>
+    {!canEnable && <p className="text-xs text-amber-800">Selecciona un permiso de envío y una línea conectada para activar la recepción.</p>}
+    {settings.enabled && <>
+      <label className="block text-sm">Número autorizado
+        <input className={field} type="tel" inputMode="tel" autoComplete="tel" placeholder="+51900000000" maxLength={64}
+          value={settings.phone} required aria-invalid={!!problem && canEnable} aria-describedby={phoneHelpId}
+          onChange={e => onChange({ ...settings, phone: e.target.value })} />
+      </label>
+      <p id={phoneHelpId} className={'text-xs ' + (problem ? 'text-amber-800' : 'text-slate-600')}>{problem ?? 'Solo este número podrá enviar mensajes a Dot a través de esta conexión.'}</p>
+      <p className="text-xs text-slate-600">Después de guardar, vuelve a autorizar esta conexión en ChatGPT y añade <code>mcp:events</code> a tus permisos de envío actuales. Luego pide a Dot que reciba tus mensajes. No necesitas otra conexión ni pegar una URL.</p>
+    </>}
+  </fieldset>
 }
 
 function FilePolicyFields({ policy, onChange, defaultOrigins, redirect }: {
@@ -83,16 +112,18 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
   const [name, setName] = useState(''), [redirect, setRedirect] = useState('')
   const [access, setAccess] = useState<Access>(readOnly)
   const [filePolicy, setFilePolicy] = useState<FilePolicyDraft>(() => connectionFilePolicy())
+  const [eventSettings, setEventSettings] = useState<EventSettingsDraft>(() => connectionEventSettings())
   const [editing, setEditing] = useState<Connection | null>(null)
   const [editAccess, setEditAccess] = useState<Access>(readOnly)
   const [editFilePolicy, setEditFilePolicy] = useState<FilePolicyDraft>(() => connectionFilePolicy())
+  const [editEventSettings, setEditEventSettings] = useState<EventSettingsDraft>(() => connectionEventSettings())
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState('')
   const [generation, refresh] = useState(0)
   const task = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState(true)
-  const payload = newClientPayload(name, redirect, access, data?.senders ?? [], filePolicy)
-  const editPayload = editing && editedClientPayload(editing, editAccess, data?.senders ?? [], editFilePolicy)
+  const payload = newClientPayload(name, redirect, access, data?.senders ?? [], filePolicy, eventSettings)
+  const editPayload = editing && editedClientPayload(editing, editAccess, data?.senders ?? [], editFilePolicy, editEventSettings)
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
@@ -123,7 +154,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     try {
       await mcpRequest(base + path, scope, controller.signal, method, body)
       if (controller.signal.aborted || scope !== getAuthScope()) return
-      if (create) { setName(''); setRedirect(''); setAccess(readOnly); setFilePolicy(connectionFilePolicy()) }
+      if (create) { setName(''); setRedirect(''); setAccess(readOnly); setFilePolicy(connectionFilePolicy()); setEventSettings(connectionEventSettings()) }
       setEditing(null)
       setNotice(message); setConfirm(''); setLoading(true); refresh(n => n + 1)
     } catch (e) {
@@ -146,7 +177,11 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
         <label className="block text-sm">Nombre de la conexión<input className={field} value={name} onChange={e => setName(e.target.value)} maxLength={100} required /></label>
         <label className="block text-sm">URL de retorno de ChatGPT<input className={field} type="url" value={redirect} onChange={e => setRedirect(e.target.value)} placeholder="https://chatgpt.com/connector/oauth/…" required /></label>
         {redirect.trim() && !validMCPRedirect(redirect) && <p className="text-xs text-amber-800">Copia la URL exacta que muestra ChatGPT, sin parámetros ni fragmentos.</p>}
-        <AccessFields access={access} onChange={setAccess} senders={data.senders} senderListAvailable={data.senderListAvailable} />
+        <AccessFields access={access} onChange={value => {
+          setAccess(value)
+          if (value.profile === 'read') setEventSettings(current => ({ ...current, enabled: false }))
+        }} senders={data.senders} senderListAvailable={data.senderListAvailable} />
+        <EventSettingsFields settings={eventSettings} access={access} senders={data.senders} onChange={setEventSettings} locked={locked} />
         <FilePolicyFields policy={filePolicy} onChange={setFilePolicy} defaultOrigins={data.defaultOrigins} redirect={redirect} />
         <button className={primary} type="submit" disabled={!payload || locked}>Crear conexión</button>
       </form>
@@ -156,6 +191,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
         {data.clients.map(c => {
           const sender = connectionSender(c, data.senders)
           const phone = c.line_phone ?? c.sender_phone
+          const receptionStatus = connectionEventStatus(c)
           return <article className="space-y-2 rounded-xl border border-slate-200 p-3 text-sm" key={c.id}>
           <div className="flex flex-wrap items-baseline gap-2"><strong className="break-all">{c.name}</strong><span>{stateLabels[c.status] || c.status}</span><span className="text-slate-600">{profileLabels[connectionAccess(c).profile]}</span>
             {c.file_download_mode === 'trusted' && <strong className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs text-amber-900">Descarga de confianza</strong>}
@@ -167,11 +203,24 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
           <div className="break-all text-xs text-slate-600">Retorno OAuth <code>{c.oauth_redirect_uri}</code></div>
           {c.file_download_mode !== 'trusted' && <p className="break-all text-xs text-slate-600">Dominios de adjuntos · {c.file_origins == null ? 'Configuración de Clarín' : c.file_origins.length ? c.file_origins.join(' · ') : 'Descargas bloqueadas'}</p>}
           {c.allow_send && <p className="text-xs text-slate-600">Para habilitar el envío en ChatGPT, selecciona {c.send_only ? <code>mcp:send</code> : <><code>mcp:read</code> y <code>mcp:send</code></>} en los alcances OAuth y autoriza la conexión.</p>}
+          <div className="space-y-1 border-t border-slate-100 pt-2" aria-label={'Recepción en Dot de ' + c.name}>
+            <p className="text-xs text-slate-600">Recepción en Dot · <strong className={receptionStatus === 'error' ? 'text-amber-800' : receptionStatus === 'active' ? 'text-emerald-800' : 'text-slate-800'}>{eventStatusLabels[receptionStatus]}</strong></p>
+            {c.events_enabled && <>
+              <p className="break-words text-xs text-slate-600">Único número autorizado · <strong>{c.events_authorized_phone}</strong></p>
+              {receptionStatus === 'pending' && <p className="text-xs text-slate-600">Añade <code>mcp:events</code> a los permisos de envío actuales de esta conexión en ChatGPT y pide a Dot que reciba tus mensajes. Se admite un único destino activo.</p>}
+              {receptionStatus === 'error' && <p className="text-xs text-amber-800">{eventDeliveryErrorLabel(c.events_last_error)}</p>}
+              <p className="text-xs text-slate-600">Clarín filtra el remitente antes de notificar a Dot. Desactivar la recepción conserva el envío.</p>
+            </>}
+          </div>
           {editing?.id === c.id && <form className="space-y-2 rounded-lg bg-slate-50 p-3" aria-label={'Editar ' + c.name} onSubmit={e => {
             e.preventDefault()
             if (editPayload) void save('/clients/' + c.id, 'PATCH', editPayload, 'Configuración de la conexión actualizada.')
           }}>
-            <AccessFields access={editAccess} onChange={setEditAccess} senders={data.senders} senderListAvailable={data.senderListAvailable} />
+            <AccessFields access={editAccess} onChange={value => {
+              setEditAccess(value)
+              if (value.profile === 'read') setEditEventSettings(current => ({ ...current, enabled: false }))
+            }} senders={data.senders} senderListAvailable={data.senderListAvailable} />
+            <EventSettingsFields settings={editEventSettings} access={editAccess} senders={data.senders} onChange={setEditEventSettings} locked={locked} />
             <FilePolicyFields policy={editFilePolicy} onChange={setEditFilePolicy} defaultOrigins={data.defaultOrigins} redirect={c.oauth_redirect_uri} />
             <div className="flex flex-wrap gap-2">
               <button className={primary} type="submit" disabled={locked || !editPayload}>Guardar cambios</button>
@@ -180,7 +229,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
           </form>}
           {['active','blocked'].includes(c.status) && <div className="flex flex-wrap gap-2">
             {editing?.id !== c.id && <button type="button" className={secondary} disabled={locked} onClick={() => {
-              setEditAccess(connectionAccess(c)); setEditFilePolicy(connectionFilePolicy(c))
+              setEditAccess(connectionAccess(c)); setEditFilePolicy(connectionFilePolicy(c)); setEditEventSettings(connectionEventSettings(c))
               setEditing(c); setConfirm('')
             }}>Editar</button>}
             <button type="button" className={secondary} disabled={locked} onClick={() => void save('/clients/' + c.id, 'PATCH', { status: c.status === 'active' ? 'blocked' : 'active' }, 'Estado de conexión actualizado.')}>{c.status === 'active' ? 'Bloquear' : 'Reactivar'}</button>

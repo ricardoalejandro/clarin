@@ -1,0 +1,450 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/naperu/clarin/internal/repository"
+)
+
+const mcpAssistantEventName = "whatsapp.assistant.message.received"
+const mcpEventDefaultTTL = 24 * time.Hour
+
+type mcpEventRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type mcpEventRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+func mcpEventForbidden() *mcpEventRPCError {
+	return &mcpEventRPCError{Code: -32024, Message: "La conexión no tiene una autorización vigente para recibir tus mensajes."}
+}
+
+func mcpEventInvalidParams() *mcpEventRPCError {
+	return &mcpEventRPCError{Code: -32602, Message: "Parámetros de eventos inválidos."}
+}
+
+func mcpEventRPCReply(w http.ResponseWriter, id json.RawMessage, result any, rpcErr *mcpEventRPCError) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	response := map[string]any{"jsonrpc": "2.0", "id": id}
+	if rpcErr != nil {
+		response["error"] = rpcErr
+	} else {
+		response["result"] = result
+	}
+	status := http.StatusOK
+	if _, modern := w.(*mcpEventModernResponseWriter); modern && rpcErr != nil {
+		status = mcpEventModernHTTPStatus(rpcErr.Code)
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+// Match mcp-go v1.7.0 server/streamable_http_modern.go exactly. In particular,
+// application/server error codes keep HTTP 200; the transport does not invent
+// a 403/500 policy for the optional event extension's own error codes.
+func mcpEventModernHTTPStatus(code int) int {
+	switch code {
+	case mcp.METHOD_NOT_FOUND:
+		return http.StatusNotFound
+	case mcp.HEADER_MISMATCH, mcp.MISSING_REQUIRED_CLIENT_CAPABILITY,
+		mcp.UNSUPPORTED_PROTOCOL_VERSION, mcp.INVALID_REQUEST, mcp.INVALID_PARAMS, mcp.PARSE_ERROR:
+		return http.StatusBadRequest
+	default:
+		return http.StatusOK
+	}
+}
+
+type mcpEventModernResponseWriter struct{ http.ResponseWriter }
+
+func (w *mcpEventModernResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func mcpEventResponseWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	if mcp.IsModernProtocol(r.Header.Get("MCP-Protocol-Version")) {
+		return &mcpEventModernResponseWriter{ResponseWriter: w}
+	}
+	return w
+}
+
+func mcpEventActor(p *MCPPrincipal) repository.MCPChatActor {
+	return repository.MCPChatActor{Account: p.AccountID, Client: p.ClientID, User: p.UserID, Session: p.SessionID}
+}
+
+func (s *MCPServer) eventAuthority(ctx context.Context) (*MCPPrincipal, error) {
+	p, err := s.getPrincipal(ctx)
+	if err != nil || s.repos == nil || s.repos.MCP == nil || !p.HasScope("mcp:send") {
+		return nil, repository.ErrMCPEventUnauthorized
+	}
+	if _, err := s.repos.MCP.GetMCPEventAuthority(ctx, mcpEventActor(p)); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// The existing SDK remains authoritative for tools and ordinary transport
+// behavior. This adapter supplies only the optional event extension and its
+// event-confined read tools, after the normal OAuth middleware has authorized
+// the HTTP request. The SDK version in use has no custom JSON-RPC method API.
+func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			mcpEventRPCReply(mcpEventResponseWriter(w, r), nil, nil, &mcpEventRPCError{Code: -32700, Message: "No se pudo leer la solicitud."})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var request mcpEventRPCRequest
+		if json.Unmarshal(body, &request) != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		isEventMethod := strings.HasPrefix(request.Method, "events/")
+		isEventTool, isEventResource := false, false
+		if request.Method == "tools/call" {
+			var call struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(request.Params, &call)
+			isEventTool = call.Name == "get_assistant_event_message" || call.Name == "get_assistant_event_attachment"
+		}
+		if request.Method == "resources/read" {
+			var read struct {
+				URI string `json:"uri"`
+			}
+			_ = json.Unmarshal(request.Params, &read)
+			isEventResource = strings.HasPrefix(read.URI, "clarin-event:")
+		}
+		if !isEventMethod && !isEventTool && !isEventResource && request.Method != "initialize" && request.Method != "server/discover" && request.Method != "tools/list" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isEventMethod || isEventTool || isEventResource {
+			w = mcpEventResponseWriter(w, r)
+			contentType, _, contentErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if contentErr != nil || contentType != "application/json" {
+				http.Error(w, "Content-Type must be application/json", http.StatusBadRequest)
+				return
+			}
+			if request.JSONRPC != "2.0" || !validMCPEventRequestID(request.ID) {
+				mcpEventRPCReply(w, nil, nil, &mcpEventRPCError{Code: -32600, Message: "Solicitud JSON-RPC inválida."})
+				return
+			}
+			if len(request.ID) == 0 { // Notifications never create subscriptions or read files.
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			if version := r.Header.Get("MCP-Protocol-Version"); version != "" && !mcp.IsValidProtocolVersion(version) {
+				mcpEventRPCReply(w, request.ID, nil, &mcpEventRPCError{Code: -32600, Message: "Versión MCP no admitida."})
+				return
+			}
+			p, err := s.eventAuthority(r.Context())
+			if err != nil {
+				mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
+				return
+			}
+			if isEventTool || isEventResource {
+				s.serveMCPEventRead(w, r, p, request)
+				return
+			}
+			result, rpcErr := s.handleMCPEventMethod(r.Context(), p, request.Method, request.Params)
+			mcpEventRPCReply(w, request.ID, result, rpcErr)
+			return
+		}
+
+		// Only metadata calls are buffered; normal tool calls retain the SDK's
+		// existing response/stream behavior without extra buffering.
+		capture := &mcpEventResponseCapture{header: make(http.Header)}
+		next.ServeHTTP(capture, r)
+		if capture.status >= 200 && capture.status < 300 {
+			if _, err := s.eventAuthority(r.Context()); err == nil {
+				updated, changed := rewriteMCPEventMetadata(capture.body.Bytes(), capture.header.Get("Content-Type"), func(result map[string]any) {
+					if request.Method == "initialize" || request.Method == "server/discover" {
+						capabilities, _ := result["capabilities"].(map[string]any)
+						if capabilities == nil {
+							capabilities = make(map[string]any)
+							result["capabilities"] = capabilities
+						}
+						capabilities["events"] = map[string]any{}
+						capabilities["resources"] = map[string]any{}
+					} else if request.Method == "tools/list" {
+						tools, _ := result["tools"].([]any)
+						result["tools"] = append(tools, mcpEventReadTools()...)
+					}
+				})
+				if changed {
+					capture.body.Reset()
+					capture.body.Write(updated)
+					capture.header.Del("Content-Length")
+				}
+			}
+		}
+		for key, values := range capture.header {
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
+		}
+		if capture.status == 0 {
+			capture.status = http.StatusOK
+		}
+		w.WriteHeader(capture.status)
+		_, _ = w.Write(capture.body.Bytes())
+	})
+}
+
+// Metadata normally uses the SDK's JSON response. Preserve its SSE framing as
+// well if a client/SDK hook negotiates streaming; never silently lose the
+// advertised capability because the same envelope was carried in an SSE frame.
+func rewriteMCPEventMetadata(body []byte, contentType string, mutate func(map[string]any)) ([]byte, bool) {
+	rewrite := func(raw []byte) ([]byte, bool) {
+		var envelope map[string]any
+		if json.Unmarshal(raw, &envelope) != nil {
+			return raw, false
+		}
+		result, ok := envelope["result"].(map[string]any)
+		if !ok {
+			return raw, false
+		}
+		mutate(result)
+		encoded, err := json.Marshal(envelope)
+		return encoded, err == nil
+	}
+	if !strings.HasPrefix(contentType, "text/event-stream") {
+		return rewrite(body)
+	}
+	lines := strings.SplitAfter(string(body), "\n")
+	changed := false
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if updated, ok := rewrite([]byte(data)); ok {
+			lines[i] = "data: " + string(updated)
+			if strings.HasSuffix(line, "\n") {
+				lines[i] += "\n"
+			}
+			changed = true
+		}
+	}
+	return []byte(strings.Join(lines, "")), changed
+}
+
+func validMCPEventRequestID(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return false
+	}
+	switch value := value.(type) {
+	case string:
+		return len(value) <= 256
+	case json.Number:
+		_, err := strconv.ParseInt(string(value), 10, 64)
+		return err == nil
+	default:
+		return false
+	}
+}
+
+type mcpEventResponseCapture struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *mcpEventResponseCapture) Header() http.Header { return w.header }
+func (w *mcpEventResponseCapture) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+func (w *mcpEventResponseCapture) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(body)
+}
+func (w *mcpEventResponseCapture) Flush() {}
+
+func mcpEventDefinition() map[string]any {
+	stringProperty := map[string]any{"type": "string"}
+	return map[string]any{
+		"name":        mcpAssistantEventName,
+		"description": "Un mensaje nuevo del único número autorizado para esta conexión. Clarín verifica y filtra el remitente antes de publicar; otros números, grupos, históricos y mensajes propios nunca generan este evento.",
+		"delivery":    []string{"webhook"},
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		"payloadSchema": map[string]any{
+			"type": "object", "required": []string{"chat_id", "message_id", "timestamp", "type", "text", "attachments", "text_truncated"},
+			"properties": map[string]any{
+				"chat_id": stringProperty, "message_id": stringProperty, "timestamp": stringProperty,
+				"type": stringProperty, "text": stringProperty, "text_truncated": map[string]any{"type": "boolean"},
+				"reply_to":           map[string]any{"type": "object"},
+				"reply_to_truncated": map[string]any{"type": "boolean"},
+				"attachments": map[string]any{"type": "array", "items": map[string]any{
+					"type": "object", "properties": map[string]any{"attachment_id": stringProperty, "kind": stringProperty,
+						"filename": stringProperty, "filename_truncated": map[string]any{"type": "boolean"}, "mime_type": stringProperty, "size_bytes": map[string]any{"type": "integer"}, "availability": stringProperty},
+					"required": []string{"attachment_id", "kind", "filename", "mime_type", "size_bytes", "availability"}, "additionalProperties": false,
+				}},
+			}, "additionalProperties": false,
+		},
+	}
+}
+
+type mcpEventSubscribeInput struct {
+	Name      string                     `json:"name"`
+	Arguments map[string]json.RawMessage `json:"arguments"`
+	Delivery  struct {
+		Mode   string `json:"mode"`
+		URL    string `json:"url"`
+		Secret string `json:"secret,omitempty"`
+	} `json:"delivery"`
+	Cursor json.RawMessage `json:"cursor,omitempty"`
+	TTL    *int64          `json:"ttlMs,omitempty"`
+	Meta   json.RawMessage `json:"_meta,omitempty"`
+}
+
+func parseMCPEventSubscription(raw json.RawMessage, subscribe bool) (mcpEventSubscribeInput, error) {
+	var input mcpEventSubscribeInput
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || input.Name != mcpAssistantEventName || len(input.Arguments) != 0 || (input.Delivery.Mode != "webhook" && (subscribe || input.Delivery.Mode != "")) {
+		return input, errors.New("invalid event subscription")
+	}
+	if len(input.Cursor) != 0 && string(input.Cursor) != "null" {
+		return input, errors.New("event replay is not supported")
+	}
+	if input.TTL != nil && *input.TTL <= 0 {
+		return input, errors.New("invalid subscription lifetime")
+	}
+	if _, err := mcpCallbackURL(input.Delivery.URL); err != nil {
+		return input, err
+	}
+	if subscribe {
+		if _, err := mcpSigningKey(input.Delivery.Secret); err != nil {
+			return input, err
+		}
+	} else if input.Delivery.Secret != "" || input.TTL != nil || len(input.Cursor) != 0 {
+		return input, errors.New("invalid unsubscribe parameters")
+	}
+	return input, nil
+}
+
+func mcpEventSubscriptionID(actor repository.MCPChatActor, callback string) string {
+	// Session refreshes preserve this identity; a new session still needs its
+	// own explicit grant before the repository can take ownership of it.
+	canonical, _ := json.Marshal([]string{actor.Account.String(), actor.Client.String(), actor.User.String(), callback, mcpAssistantEventName, "{}"})
+	digest := sha256.Sum256(canonical)
+	return "sub_" + hex.EncodeToString(digest[:])
+}
+
+var mcpEventVerifiedCallbacks = struct {
+	sync.Mutex
+	entries map[string]time.Time
+}{entries: make(map[string]time.Time)}
+
+func cachedMCPEventVerification(ctx context.Context, master string, actor repository.MCPChatActor, input mcpEventSubscribeInput, subscription string) error {
+	cacheKey := hashKey(master + "\x00" + actor.Session.String() + "\x00" + subscription + "\x00" + input.Delivery.Secret)
+	now := time.Now()
+	mcpEventVerifiedCallbacks.Lock()
+	expires, verified := mcpEventVerifiedCallbacks.entries[cacheKey]
+	for key, expiration := range mcpEventVerifiedCallbacks.entries {
+		if !expiration.After(now) {
+			delete(mcpEventVerifiedCallbacks.entries, key)
+		}
+	}
+	mcpEventVerifiedCallbacks.Unlock()
+	if verified && expires.After(now) {
+		return nil
+	}
+	if err := verifyMCPEventCallback(ctx, mcpEventHTTPClient(), input.Delivery.URL, subscription, input.Delivery.Secret); err != nil {
+		return err
+	}
+	mcpEventVerifiedCallbacks.Lock()
+	if len(mcpEventVerifiedCallbacks.entries) < 1024 {
+		mcpEventVerifiedCallbacks.entries[cacheKey] = time.Now().Add(5 * time.Minute)
+	}
+	mcpEventVerifiedCallbacks.Unlock()
+	return nil
+}
+
+func (s *MCPServer) handleMCPEventMethod(ctx context.Context, p *MCPPrincipal, method string, params json.RawMessage) (any, *mcpEventRPCError) {
+	if method == "events/list" {
+		var input struct {
+			Cursor string          `json:"cursor"`
+			Meta   json.RawMessage `json:"_meta,omitempty"`
+		}
+		if len(params) > 0 && string(params) != "null" {
+			decoder := json.NewDecoder(bytes.NewReader(params))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&input) != nil || input.Cursor != "" {
+				return nil, mcpEventInvalidParams()
+			}
+		}
+		return map[string]any{"events": []any{mcpEventDefinition()}}, nil
+	}
+	if method != "events/subscribe" && method != "events/unsubscribe" {
+		return nil, &mcpEventRPCError{Code: -32601, Message: "Método de eventos no admitido."}
+	}
+	input, err := parseMCPEventSubscription(params, method == "events/subscribe")
+	if err != nil {
+		return nil, mcpEventInvalidParams()
+	}
+	actor := mcpEventActor(p)
+	id := mcpEventSubscriptionID(actor, input.Delivery.URL)
+	if method == "events/unsubscribe" {
+		if err := s.repos.MCP.UnsubscribeMCPEventSubscription(ctx, actor, id); err != nil {
+			return nil, mcpEventForbidden()
+		}
+		_ = s.auditChatTool(ctx, p, method, "events_unsubscribed")
+		return map[string]any{}, nil
+	}
+	secret, err := sealMCPEventSecret(s.jwtSecret, id, input.Delivery.Secret)
+	if err != nil {
+		return nil, &mcpEventRPCError{Code: -32603, Message: "No está disponible la protección de la suscripción."}
+	}
+	if err := cachedMCPEventVerification(ctx, s.jwtSecret, actor, input, id); err != nil {
+		return nil, &mcpEventRPCError{Code: -32015, Message: "No se pudo verificar el destino de ChatGPT.", Data: map[string]string{"reason": mcpCallbackFailure(err)}}
+	}
+	ttl := mcpEventDefaultTTL
+	if input.TTL != nil && *input.TTL < ttl.Milliseconds() {
+		ttl = time.Duration(*input.TTL) * time.Millisecond
+	}
+	subscription, err := s.repos.MCP.UpsertMCPEventSubscription(ctx, actor, repository.MCPEventSubscription{
+		ID: id, CallbackURL: input.Delivery.URL, SecretCiphertext: secret, ExpiresAt: time.Now().UTC().Add(ttl),
+	})
+	if errors.Is(err, repository.ErrMCPEventConflict) {
+		return nil, &mcpEventRPCError{Code: -32024, Message: "Esta conexión ya tiene otro destino activo. Detén su suscripción antes de vincular otro Dot."}
+	}
+	if err != nil {
+		return nil, mcpEventForbidden()
+	}
+	_ = s.auditChatTool(ctx, p, method, "events_subscribed")
+	return map[string]any{"id": subscription.ID, "refreshBefore": subscription.ExpiresAt.Format(time.RFC3339Nano), "cursor": nil, "truncated": false}, nil
+}

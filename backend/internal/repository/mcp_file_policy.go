@@ -14,9 +14,11 @@ var ErrMCPClientSettings = errors.New("Revisa el modo de descarga y la línea co
 // Pointers distinguish unmodified settings on PATCH. With Origins, a pointer
 // to a nil slice also permits restoring the installation defaults.
 type MCPClientSettings struct {
-	SendOnly *bool
-	Mode     *string
-	Origins  *[]string
+	SendOnly              *bool
+	Mode                  *string
+	Origins               *[]string
+	EventsEnabled         *bool
+	EventsAuthorizedPhone *string
 }
 
 func setMCPClientSettings(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, wasSendOnly bool, s MCPClientSettings) error {
@@ -59,6 +61,9 @@ func setMCPClientSettings(ctx context.Context, tx pgx.Tx, account, client, user 
 				return err
 			}
 		}
+	}
+	if err = setMCPEventSettingsTx(ctx, tx, account, client, user, s.EventsEnabled, s.EventsAuthorizedPhone); err != nil {
+		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata)
 	 SELECT id,'client_policy_configured',ARRAY[account_id::text],jsonb_build_object('actor_id',$3::uuid,'send_only',send_only,'file_download_mode',file_download_mode,'file_origin_count',cardinality(file_origins))

@@ -425,6 +425,246 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 			t.Fatal("removed sender regained grant", e)
 		}
 	})
+	t.Run("event consent is independent from direct sending", func(t *testing.T) {
+		// Use an independent client so configuration revisions and refresh rotation
+		// cannot change the grants exercised by the surrounding lifecycle test.
+		client, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, line, repository.MCPClientSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		savedClient, savedScope, savedChallenge := q.Get("client_id"), q.Get("scope"), q.Get("code_challenge")
+		savedAccount, savedUser := activeAccount, activeUser
+		q.Set("client_id", client.ID.String())
+		q.Set("scope", "mcp:read mcp:send mcp:events")
+		activeAccount, activeUser = a, user
+		defer func() {
+			q.Set("client_id", savedClient)
+			q.Set("scope", savedScope)
+			q.Set("code_challenge", savedChallenge)
+			activeAccount, activeUser = savedAccount, savedUser
+		}()
+		if response := callConsent("GET", "", "", ""); response.Code != http.StatusBadRequest {
+			t.Fatalf("disabled events accepted an event scope: HTTP %d", response.Code)
+		}
+		setEvents := func(enabled bool, phone string) {
+			t.Helper()
+			if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", nil, repository.MCPClientSettings{EventsEnabled: &enabled, EventsAuthorizedPhone: &phone}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setEvents(true, "+12025550199")
+		// A consent page binds the exact recipient configuration, not merely
+		// whether the checkbox was enabled when the browser opened the page.
+		stale := proof()
+		setEvents(true, "+12025550198")
+		if response := callConsent("POST", mcpPublicBaseURL, stale, "allow"); response.Code != http.StatusForbidden {
+			t.Fatalf("changed event revision accepted stale consent: HTTP %d", response.Code)
+		}
+		setEvents(true, "+12025550199")
+		q.Set("code_challenge", "invalid")
+		if response := callConsent("GET", "", "", ""); response.Code != http.StatusBadRequest {
+			t.Fatalf("event consent accepted malformed PKCE: HTTP %d", response.Code)
+		}
+		q.Set("code_challenge", pkceChallenge(v))
+		// doGrant also rejects a wrong verifier and replays before accepting the
+		// real PKCE verifier, so event consent covers the same OAuth boundary.
+		pair := doGrant()
+		if pair["scope"] != "mcp:read mcp:send mcp:events" {
+			t.Fatal("event consent did not advertise the separate event permission")
+		}
+		actorFor := func(pair map[string]any) repository.MCPChatActor {
+			t.Helper()
+			g, err := grant(pair)
+			if err != nil || g.Scope != "mcp:read mcp:send" {
+				t.Fatal("event consent changed the persisted base grant", err)
+			}
+			return repository.MCPChatActor{Account: a, Client: client.ID, User: user, Session: g.SessionID}
+		}
+		actor := actorFor(pair)
+		var sessionScope, accessScope, refreshScope string
+		if err := db.QueryRow(ctx, `SELECT s.scope,t.scope,r.scope FROM mcp_sessions s
+			JOIN mcp_oauth_tokens t ON t.session_id=s.id AND t.token_hash=$2
+			JOIN mcp_oauth_refresh_tokens r ON r.session_id=s.id AND r.token_hash=$3
+			WHERE s.id=$1`, actor.Session, hashKey(pair["access_token"].(string)), hashKey(pair["refresh_token"].(string))).Scan(&sessionScope, &accessScope, &refreshScope); err != nil {
+			t.Fatal(err)
+		}
+		for _, scope := range []string{sessionScope, accessScope, refreshScope} {
+			if scope != "mcp:read mcp:send" {
+				t.Fatal("event permission leaked into a base OAuth scope column")
+			}
+		}
+		assertEventGrant := func(actor repository.MCPChatActor, want bool) {
+			t.Helper()
+			has, err := repo.HasMCPEventGrant(ctx, actor)
+			if err != nil || has != want {
+				t.Fatalf("event authority = %t, want %t: %v", has, want, err)
+			}
+		}
+		assertEventGrant(actor, true)
+		chat, err := repos.Chat.GetOrCreate(ctx, a, line.DeviceID, "12025550199@s.whatsapp.net", "Synthetic event recipient")
+		if err != nil {
+			t.Fatal(err)
+		}
+		originalSend := s.SendChat
+		defer func() { s.SendChat = originalSend }()
+		providerCalls := 0
+		var sendTargetError error
+		s.SendChat = func(ctx context.Context, actor repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+			// Only the provider's delivery is synthetic. The real repository still
+			// validates the base grant and currently selected sending line.
+			if _, err := repos.MCPResolveSendTarget(ctx, actor, chat, groups); err != nil {
+				sendTargetError = err
+				return nil, err
+			}
+			providerCalls++
+			return &repository.MCPSendResult{OperationID: key, ChatID: chat, State: "sent"}, nil
+		}
+		assertSend := func(pair map[string]any) {
+			t.Helper()
+			key, callsBefore := uuid.NewString(), providerCalls
+			sendTargetError = nil
+			body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+				"name": "send_chat_message", "arguments": map[string]any{"chat_id": chat.ID.String(), "body": "Synthetic event reply", "idempotency_key": key},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Authorization", "Bearer "+pair["access_token"].(string))
+			req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+			response := httptest.NewRecorder()
+			s.routes().ServeHTTP(response, req)
+			var out struct {
+				Error  json.RawMessage `json:"error"`
+				Result *struct {
+					IsError           bool                          `json:"isError"`
+					Content           []struct{ Type, Text string } `json:"content"`
+					StructuredContent json.RawMessage               `json:"structuredContent"`
+				} `json:"result"`
+			}
+			decoded := json.Unmarshal(response.Body.Bytes(), &out) == nil
+			var rpcError struct{ Code int }
+			_ = json.Unmarshal(out.Error, &rpcError)
+			var receipt struct {
+				State, OperationID, ChatID string
+			}
+			var contentTypes []string
+			validReceipt, isError, structuredMatches := false, false, true
+			if out.Result != nil {
+				isError = out.Result.IsError
+				for _, content := range out.Result.Content {
+					contentTypes = append(contentTypes, content.Type)
+				}
+				// The existing sending tool returns its receipt as JSON in one
+				// text block. structuredContent is optional, unlike time queries.
+				if len(out.Result.Content) == 1 && out.Result.Content[0].Type == "text" {
+					var payload repository.MCPSendResult
+					if json.Unmarshal([]byte(out.Result.Content[0].Text), &payload) == nil {
+						receipt.State, receipt.OperationID, receipt.ChatID = payload.State, payload.OperationID.String(), payload.ChatID.String()
+						validReceipt = receipt.State == "sent" && receipt.OperationID == key && receipt.ChatID == chat.ID.String()
+					}
+				}
+				if len(out.Result.StructuredContent) > 0 {
+					var structured repository.MCPSendResult
+					structuredMatches = json.Unmarshal(out.Result.StructuredContent, &structured) == nil && structured.State == receipt.State && structured.OperationID.String() == receipt.OperationID && structured.ChatID.String() == receipt.ChatID
+				}
+			}
+			if response.Code != http.StatusOK || !decoded || len(out.Error) != 0 || out.Result == nil || isError || !validReceipt || !structuredMatches || providerCalls != callsBefore+1 {
+				// Log protocol shape and error type only, never bearer tokens,
+				// raw content, request arguments or callback information.
+				t.Fatalf("base sending failed after changing event authorization: HTTP %d decoded=%t rpc_code=%d result=%t is_error=%t content_types=%v receipt_matches=%t structured_matches=%t provider_calls=%d send_target_error=%T",
+					response.Code, decoded, rpcError.Code, out.Result != nil, isError, contentTypes, validReceipt, structuredMatches, providerCalls-callsBefore, sendTargetError)
+			}
+		}
+		setEvents(false, "+12025550199")
+		assertEventGrant(actor, false)
+		actorFor(pair)
+		assertSend(pair)
+		if providerCalls != 1 {
+			t.Fatal("the original access token could not send after disabling events")
+		}
+		refreshEvents := func(pair map[string]any) map[string]any {
+			t.Helper()
+			form := refreshForm(pair)
+			form.Set("client_id", client.ID.String())
+			return token(form, http.StatusOK)
+		}
+		rotated := refreshEvents(pair)
+		if rotated["scope"] != "mcp:read mcp:send" {
+			t.Fatal("disabled events survived token refresh")
+		}
+		setEvents(true, "+12025550199")
+		assertEventGrant(actorFor(rotated), false)
+		rotated = refreshEvents(rotated)
+		if rotated["scope"] != "mcp:read mcp:send" {
+			t.Fatal("re-enabling events revived a revoked consent through refresh")
+		}
+		assertEventGrant(actorFor(rotated), false)
+		assertSend(rotated)
+		fresh := doGrant()
+		if fresh["scope"] != "mcp:read mcp:send mcp:events" {
+			t.Fatal("fresh event consent could not authorize events again")
+		}
+		assertEventGrant(actorFor(fresh), true)
+		t.Run("event lookup failure rolls back refresh consumption", func(t *testing.T) {
+			// Failure injection is confined to the random database created above;
+			// never replace a view in the configured QA cluster's own database.
+			var currentDatabase, viewDefinition string
+			if err := db.QueryRow(ctx, `SELECT current_database(),pg_get_viewdef('mcp_active_event_grants'::regclass,true)`).Scan(&currentDatabase, &viewDefinition); err != nil {
+				t.Fatal(err)
+			}
+			if currentDatabase != name || !strings.HasPrefix(currentDatabase, "clarin_mcp_oauth_qa_") {
+				t.Fatal("refusing failure injection outside the disposable OAuth database")
+			}
+			viewDefinition = strings.TrimSuffix(strings.TrimSpace(viewDefinition), ";")
+			if _, err := db.Exec(ctx, `CREATE FUNCTION mcp_qa_event_lookup_failure() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+			 BEGIN RAISE EXCEPTION 'synthetic event grant lookup failure'; END $$`); err != nil {
+				t.Fatal(err)
+			}
+			restored := false
+			restoreView := func() error {
+				if restored {
+					return nil
+				}
+				if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_active_event_grants AS `+viewDefinition); err != nil {
+					return err
+				}
+				if _, err := db.Exec(ctx, `DROP FUNCTION IF EXISTS mcp_qa_event_lookup_failure()`); err != nil {
+					return err
+				}
+				restored = true
+				return nil
+			}
+			defer func() {
+				if err := restoreView(); err != nil {
+					t.Error("could not restore the disposable event view", err)
+				}
+			}()
+			if _, err := db.Exec(ctx, `CREATE OR REPLACE VIEW mcp_active_event_grants AS SELECT * FROM (`+viewDefinition+`) qa_event_grant WHERE mcp_qa_event_lookup_failure()`); err != nil {
+				t.Fatal(err)
+			}
+			form := refreshForm(fresh)
+			form.Set("client_id", client.ID.String())
+			token(form, http.StatusInternalServerError)
+			var consumed bool
+			if err := db.QueryRow(ctx, `SELECT revoked_at IS NOT NULL FROM mcp_oauth_refresh_tokens WHERE client_id=$1 AND token_hash=$2`, client.ID, hashKey(fresh["refresh_token"].(string))).Scan(&consumed); err != nil || consumed {
+				t.Fatal("failed event lookup consumed the original refresh token", err)
+			}
+			if err := restoreView(); err != nil {
+				t.Fatal("could not restore the disposable event view", err)
+			}
+			// Retry the exact original refresh token, rather than obtaining a new
+			// consent. The failed transaction must leave this refresh usable once.
+			retried := token(form, http.StatusOK)
+			if retried["scope"] != "mcp:read mcp:send mcp:events" {
+				t.Fatal("retry after lookup recovery lost the active event scope")
+			}
+			assertEventGrant(actorFor(retried), true)
+			token(form, http.StatusBadRequest)
+		})
+	})
 	// A valid, unexpired grant cannot bypass the account suspension, even
 	// when the grantor is a global administrator. Trial and grace use the
 	// same eligibility rules as the ordinary Chats inbox.
