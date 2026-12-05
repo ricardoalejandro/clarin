@@ -75,7 +75,7 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,'mcp-qa','qa@example.invalid','unused')`, user, a)
 	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, user, a, b)
 	repos := repository.NewRepositories(db)
-	s := New(repos, service.NewServices(repos, nil, nil), "qa-only", "test")
+	s := New(repos, service.NewServices(repos, nil, nil), strings.Repeat("synthetic-qa-only-", 3), "test")
 	secondAdmin := uuid.New()
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash,is_super_admin) VALUES($1,$2,'second-qa','second@example.invalid','unused',TRUE)`, secondAdmin, a)
 	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin'),($1,$3,'agent')`, secondAdmin, a, b)
