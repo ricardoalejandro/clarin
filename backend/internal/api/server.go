@@ -16368,13 +16368,7 @@ func (s *Server) handleAdminPurgeAccount(c *fiber.Ctx) error {
 
 	authorityEffect, err := s.repos.Account.PurgeWithAuthorityImpact(c.Context(), id, req.Confirmation)
 	if err != nil {
-		if errors.Is(err, repository.ErrAccountPurgeConfirmation) {
-			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
-				"success": false, "code": "account_changed",
-				"error": "La cuenta cambió mientras se confirmaba la purga; revisa el nombre y vuelve a intentarlo",
-			})
-		}
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return writeAdminAccountPurgeError(c, err)
 	}
 	s.invalidateAndNotifyUserAuthority(authorityEffect)
 	s.reloadKommoManager(c.Context())

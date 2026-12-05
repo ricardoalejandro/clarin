@@ -33,7 +33,9 @@ func orderAccountPurgeTables(tables []string, dependencies []accountPurgeTableDe
 	tableSet := make(map[string]struct{}, len(tables))
 	for _, table := range tables {
 		table = strings.TrimSpace(table)
-		if table == "" {
+		// Media reference triggers read the epoch even on DELETE. The account's
+		// ON DELETE CASCADE removes it after the guarded rows are gone.
+		if table == "" || table == "storage_reference_epochs" {
 			continue
 		}
 		tableSet[table] = struct{}{}
