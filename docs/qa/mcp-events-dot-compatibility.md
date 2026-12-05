@@ -6,6 +6,17 @@ El recorrido utiliza una cuenta, línea, remitentes y base de datos ficticios.
 `send_chat_message` devuelve una respuesta simulada al panel QA; no escribe a
 ningún número real de WhatsApp.
 
+Esta validación utiliza una conexión **nueva y temporal**, llamada
+**Clarín QA Events**. Se retira al terminar las pruebas. La función definitiva
+se habilita en la conexión del asistente que ya existe; la conexión independiente
+de lectura permanece como está.
+
+El registro de esta prueba se hace exclusivamente en el panel privado QA
+`/qa/`. Ese panel solicita una URL de retorno y muestra un Client ID. Si aparecen
+campos de permiso de conexión, línea, modo de descarga o dominios de adjuntos,
+se está viendo la configuración normal de Clarín: abrir el origen QA indicado
+por el operador y conservar ese otro formulario sin guardar.
+
 ## Aislamiento y arranque
 
 El servidor vive exclusivamente en `events_compatibility_test.go`. Ninguna ruta
@@ -80,11 +91,15 @@ original es 32 MiB; los bloques nativos pequeños de imagen/audio admiten hasta
 ## Recorrido con Dot
 
 1. Abrir el origen QA en `/qa/` e iniciar sesión con la clave privada de la tarea.
-2. En ChatGPT, iniciar una conexión MCP al `/mcp` de ese origen. Pegar en el panel
-   QA la URL exacta de retorno que genere ChatGPT.
-3. Copiar el Client ID que muestra el panel. Configurar cliente público, sin
-   secreto, método `none` y permisos `mcp:send mcp:events`.
-4. Completar OAuth y aceptar el consentimiento de Clarín QA.
+2. En ChatGPT, añadir un servidor MCP personalizado llamado **Clarín QA Events**
+   con la URL `/mcp` del origen QA. Seleccionar **OAuth** y **Cliente OAuth
+   definido por el usuario**. Copiar el campo **URL de devolución de la llamada**.
+3. En el panel QA, pegar esa URL exacta en **Registrar conexión de prueba** y
+   pulsar **Registrar**. Copiar el **Client ID** que muestra el panel.
+4. Volver a ChatGPT y pegarlo en **ID de cliente de OAuth**. Dejar el secreto
+   vacío, usar autenticación del cliente `none` y ámbitos `mcp:send mcp:events`,
+   separados por un espacio. Aceptar la advertencia, crear el complemento y
+   aceptar el consentimiento de **Clarín QA**. Mantener abierta la pestaña QA.
 5. En tu Dot, seleccionar la conexión QA y pedir:
 
    > Suscríbete a whatsapp.assistant.message.received. Cuando llegue un mensaje,
