@@ -71,11 +71,17 @@ class TemplateResolutionTests(unittest.TestCase):
     def test_compose_references_private_raw_files_without_inline_credentials(self):
         compose = json.loads((FOLDER / "compose.json").read_text(encoding="utf-8"))
         template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
-        self.assertEqual(set(compose["services"]), set(template))
+        self.assertEqual(set(compose["services"]), set(template) | {"mcp-file-egress"})
         for name, service in compose["services"].items():
             with self.subTest(service=name):
-                self.assertFalse("environment" in service, "Compose contains inline runtime environment values")
+                if name == "backend":
+                    self.assertEqual(service["environment"], {"MCP_FILE_EGRESS_SOCKET": "/run/clarin-mcp-fetch/worker.sock"})
+                else:
+                    self.assertNotIn("environment", service)
                 self.assertFalse("ports" in service, "A validation service publishes a host port")
+                if name == "mcp-file-egress":
+                    self.assertNotIn("env_file", service)
+                    continue
                 self.assertEqual(service["env_file"], [{
                     "path": "/etc/dokploy/clarin-validation-config/" + name + ".env", "format": "raw",
                 }])

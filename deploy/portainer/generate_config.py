@@ -59,6 +59,9 @@ def read_master(path: Path) -> dict:
                 "ADMIN_USER", "ADMIN_PASSWORD", "UTILITIES_VAULT_ACTIVE_KEY_ID", "UTILITIES_VAULT_MASTER_KEYS")
     if any(not values.get(key) for key in required):
         raise ValueError("Existing master lacks required credentials; refusing to rotate them")
+    for key in ("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"):
+        if not values.get(key, "").strip():
+            raise ValueError("Missing login verification configuration: " + key)
     if values.get("PUBLIC_URL", MASTER_INSTANCE_URL).rstrip("/") != MASTER_INSTANCE_URL:
         raise ValueError("Master belongs to a different application instance")
     return values

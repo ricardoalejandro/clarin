@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Run interactively by the account owner over SSH. Device codes stay in their terminal.
+set -euo pipefail
+umask 077
+[[ "$(hostname -s)" == srv2210725 && "$(id -u)" == 0 ]] || exit 2
+[[ $# == 0 || ( $# == 1 && $1 == --estado ) ]] || exit 2
+if [[ $# == 0 && ( ! -t 0 || ! -t 1 ) ]]; then
+  echo 'Abre una terminal privada y conecta por SSH con la opción -t.' >&2
+  exit 2
+fi
+tag=clarin-migration/codex-bridge:origin
+volume=clarin_migration_codex_home
+[[ "$(docker image inspect --format '{{.Id}}' "$tag")" == sha256:97cc3cf05d4dc214e17d80fcad642203bb37d23e093f3803d2fb04a9ce8fcf89 ]]
+[[ "$(docker volume inspect --format '{{index .Labels "org.clarin.migration.codex-home"}}' "$volume")" == fresh ]]
+limits=(--cpus=0.10 --memory=384m)
+guard=/root/deploy/clarin/migrate-20261130/cpu_guard.py
+state=/run/clarin-validation-migrate-01
+if systemctl is-active --quiet clarinvalidation-monitor.service; then
+  python3 "$guard" --state-dir "$state" status >/dev/null || {
+    echo 'El control de CPU está en pausa. Reintenta tras la ventana de recuperación.' >&2
+    exit 75
+  }
+  limits+=(--cgroup-parent=clarinbuild.slice)
+fi
+if [[ $# == 1 ]]; then
+  output=$(docker run --rm --pull=never --network=none "${limits[@]}" \
+    --cap-drop=ALL --security-opt=no-new-privileges \
+    --mount "type=volume,source=$volume,target=/var/lib/codex,volume-nocopy,readonly" \
+    --entrypoint codex "$tag" login status 2>&1) && {
+    echo 'El CLI confirma que Eros tiene una sesión autorizada.'
+    exit 0
+  }
+  if [[ "$output" == *"Not logged in"* ]]; then
+    echo 'La autorización de Eros está pendiente.'
+    exit 1
+  fi
+  echo 'El CLI no pudo comprobar la autorización de Eros.' >&2
+  exit 2
+fi
+exec docker run --rm -it --pull=never --name clarin-migration-eros-login \
+  "${limits[@]}" --cap-drop=ALL --security-opt=no-new-privileges \
+  --mount "type=volume,source=$volume,target=/var/lib/codex,volume-nocopy" \
+  --entrypoint codex "$tag" login --device-auth

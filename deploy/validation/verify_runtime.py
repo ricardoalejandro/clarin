@@ -38,7 +38,7 @@ LEGACY_IP = "72.61.37.46"
 APP_URL = "https://" + APP_HOST
 MEDIA_URL = "https://" + MEDIA_HOST
 CONTAINERS = tuple("clarin-validation-" + name for name in (
-    "postgres", "redis", "minio", "backend", "task-preview-worker", "frontend"))
+    "postgres", "redis", "minio", "backend", "mcp-file-egress", "task-preview-worker", "frontend"))
 MAX_BODY = 4 * 1024 * 1024
 WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -549,8 +549,9 @@ def selftest() -> int:
                     verify_storage(mock.Mock(), {}, str(uuid.uuid4()), ledger)
                 self.assertEqual(ledger.read_text(), "previous-test-ledger")
 
-        def test_six_service_runtime_has_no_optional_auxiliary_containers(self):
-            self.assertEqual(len(CONTAINERS), 6)
+        def test_runtime_includes_egress_but_no_optional_auxiliary_containers(self):
+            self.assertEqual(len(CONTAINERS), 7)
+            self.assertIn("clarin-validation-mcp-file-egress", CONTAINERS)
             self.assertFalse(any("signer" in name or "codex" in name for name in CONTAINERS))
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ProtocolTests)

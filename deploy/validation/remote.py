@@ -24,22 +24,30 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 BASE = "/root/deploy/clarin"
 SOURCE = BASE + "/source"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=8"]
-OPS_PREFIXES = ("deploy/validation/", "deploy/portainer/")
+OPS_PREFIXES = ("deploy/validation/", "deploy/portainer/", "deploy/migration/")
 OPS_FILES = {"package.json", "package-lock.json", "docker-compose.yml"}  # QA tooling and upstream edge-test fixture
 PREFIXES = ("backend/", "frontend/", "codex-bridge/", "offline-signer/", *OPS_PREFIXES, ".codex/skills/")
 ROOT_FILES = {"CHANGELOG.md", "version.sh", "THIRD_PARTY_NOTICES.md", "AGENTS.md", "package.json", "package-lock.json", "docker-compose.yml"}
 DEPLOY_FILES = {"deploy/Dockerfile.backend", "deploy/Dockerfile.frontend", "deploy/Dockerfile.codex-bridge", "deploy/Dockerfile.offline-signer"}
 EXCLUDED_PARTS = {".git", "node_modules", ".next", ".runtime", "sessions", "wa_sessions", "backups", "test-results", "playwright-report", "coverage", "__pycache__", ".cache"}
 EXCLUDED_EXTENSIONS = {".env", ".db", ".sqlite", ".sqlite3", ".log", ".tar", ".gz", ".sql", ".csv", ".xlsx", ".pem", ".key", ".pfx", ".p12"}
+MIGRATION_QUERIES = {
+    "deploy/migration/postgres_inventory.sql",
+    "deploy/migration/postgres_continuity.sql",
+    "deploy/migration/postgres_backup_links.sql",
+    "deploy/migration/media_references.sql",
+}
 
 
 def allowed(name: str) -> bool:
     path = pathlib.PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts:
         return False
+    if name.startswith("deploy/migration/") and path.suffix.lower() not in {".py", ".sh", ".sql"}:
+        return False
     if any(part in EXCLUDED_PARTS or part == ".env" or part.startswith(".env.") for part in path.parts):
         return False
-    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"} or path.suffix.lower() in EXCLUDED_EXTENSIONS:
+    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"} or (path.suffix.lower() in EXCLUDED_EXTENSIONS and name not in MIGRATION_QUERIES):
         return False
     # Generated browser bundles are rebuilt on the VPS.
     if any(name.startswith(prefix) for prefix in ("frontend/public/offline-v3/", "frontend/public/offline-v4/", "frontend/public/offline-v5/")):
@@ -84,7 +92,7 @@ def canonical_source_bytes(name: str, content: bytes,
             return content.replace(b"\r\n", b"\n")
         return content
     file = pathlib.PurePosixPath(name)
-    if file.suffix in {".sh", ".py", ".toml"} or file.name.startswith("Dockerfile") or file.name == ".dockerignore":
+    if file.suffix in {".sh", ".py", ".toml", ".sql"} or file.name.startswith("Dockerfile") or file.name in {".dockerignore", "autorizar-eros"}:
         return content.replace(b"\r\n", b"\n")
     return content
 
@@ -115,7 +123,7 @@ def archive_source(target: pathlib.Path, ops_only: bool = False) -> tuple[str, i
                 continue
             entry = tarfile.TarInfo(name)
             entry.size = len(content)
-            entry.mode = 0o755 if path.suffix == ".sh" else 0o644
+            entry.mode = 0o755 if path.suffix == ".sh" or name == "deploy/portainer/autorizar-eros" else 0o644
             archive.addfile(entry, io.BytesIO(content))
             transferred += 1
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y.%m.%d-%H%M%S")
@@ -131,7 +139,7 @@ def archive_source(target: pathlib.Path, ops_only: bool = False) -> tuple[str, i
 EXTRACT_SCRIPT = """import hashlib,json,pathlib,sys,tarfile
 archive=pathlib.Path(sys.argv[1]); root=pathlib.Path(sys.argv[2]).resolve()
 if hashlib.sha256(archive.read_bytes()).hexdigest()!=sys.argv[3]: raise SystemExit('Archive checksum mismatch')
-ops_prefixes=('deploy/validation/','deploy/portainer/')
+ops_prefixes=('deploy/validation/','deploy/portainer/','deploy/migration/')
 ops_files={'package.json','package-lock.json','docker-compose.yml'}
 def operational(name): return name.startswith(ops_prefixes) or name in ops_files
 def release_inputs(manifest):
@@ -288,9 +296,13 @@ def selftest() -> int:
 
         def test_private_files_and_paths_are_excluded(self):
             for name in ("deploy/portainer/admin-password", "deploy/portainer/private.env", "deploy/validation/.env",
-                         "deploy/portainer/.env.production", "backend/sessions/private.db", "../outside.py"):
+                         "deploy/portainer/.env.production", "backend/sessions/private.db", "../outside.py",
+                         "deploy/migration/old-production.sql", "deploy/migration/clarin.dump",
+                         "deploy/migration/inventory.json", "deploy/migration/dump.rdb"):
                 self.assertFalse(allowed(name))
             self.assertTrue(allowed("deploy/portainer/browser-smoke.mjs"))
+            for name in MIGRATION_QUERIES:
+                self.assertTrue(allowed(name))
 
         def test_lf_index_restores_checkout_crlf_and_keeps_local_edits(self):
             metadata = {"frontend/evidence.json": ("i/lf", ())}

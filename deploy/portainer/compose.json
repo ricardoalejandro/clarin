@@ -124,6 +124,15 @@
         "traefik.http.routers.clarin-validation-minio.entrypoints=websecure",
         "traefik.http.routers.clarin-validation-minio.tls=true",
         "traefik.http.routers.clarin-validation-minio.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-media.rule=Host(`media.clarin.naperu.cloud`)",
+        "traefik.http.routers.clarin-media.entrypoints=websecure",
+        "traefik.http.routers.clarin-media.tls=true",
+        "traefik.http.routers.clarin-media.tls.certresolver=letsencrypt",
+        "traefik.http.routers.clarin-media.service=clarin-validation-minio",
+        "traefik.http.routers.clarin-media-http.rule=Host(`media.clarin.naperu.cloud`)",
+        "traefik.http.routers.clarin-media-http.entrypoints=web",
+        "traefik.http.routers.clarin-media-http.middlewares=clarin-validation-frontend-https",
+        "traefik.http.routers.clarin-media-http.service=clarin-validation-minio",
         "traefik.http.routers.clarin-validation-minio.service=clarin-validation-minio",
         "traefik.http.services.clarin-validation-minio.loadbalancer.server.port=9000",
         "traefik.docker.network=clarin-proxy",
@@ -152,9 +161,16 @@
         }
       },
       "container_name": "clarin-validation-backend",
+      "environment": {
+        "MCP_FILE_EGRESS_SOCKET": "/run/clarin-mcp-fetch/worker.sock",
+        "MCP_OPENAI_FILE_ORIGINS": "https://files.oaiusercontent.com,https://sdmntprbrazilsouth.oaiusercontent.com"
+      },
       "image": "clarin-validation/backend:${CLARIN_IMAGE_TAG:-4d280332}",
       "pull_policy": "never",
       "depends_on": {
+        "mcp-file-egress": {
+          "condition": "service_started"
+        },
         "postgres": {
           "condition": "service_healthy"
         },
@@ -166,6 +182,7 @@
         }
       },
       "volumes": [
+        "mcp_file_socket:/run/clarin-mcp-fetch:ro",
         "whatsapp_sessions:/app/sessions"
       ],
       "mem_limit": "1536m",
@@ -294,6 +311,55 @@
         }
       ]
     },
+    "mcp-file-egress": {
+      "container_name": "clarin-validation-mcp-file-egress",
+      "image": "clarin-validation/backend:${CLARIN_IMAGE_TAG:-4d280332}",
+      "pull_policy": "never",
+      "command": [
+        "/app/clarin",
+        "mcp-file-egress"
+      ],
+      "restart": "unless-stopped",
+      "user": "65532:65532",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "pids_limit": 64,
+      "mem_limit": "256m",
+      "cpus": 0.2,
+      "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
+      "volumes": [
+        "mcp_file_socket:/run/clarin-mcp-fetch"
+      ],
+      "networks": [
+        "mcp-file-egress"
+      ],
+      "labels": [
+        "traefik.enable=false"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/app/clarin",
+          "mcp-file-egress-health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 3,
+        "start_period": "5s"
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+    },
     "task-preview-worker": {
       "restart": "unless-stopped",
       "cgroup_parent": "${CLARIN_CGROUP_PARENT:-clarinvalidation.slice}",
@@ -405,6 +471,15 @@
     }
   },
   "volumes": {
+    "mcp_file_socket": {
+      "name": "clarin_validation_mcp_file_socket",
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "size=1m,uid=65532,gid=65532,mode=0750"
+      }
+    },
     "postgres_data": {
       "name": "clarin_validation_postgres_data"
     },
@@ -419,6 +494,12 @@
     }
   },
   "networks": {
+    "mcp-file-egress": {
+      "driver": "bridge",
+      "driver_opts": {
+        "com.docker.network.bridge.enable_icc": "false"
+      }
+    },
     "clarin-internal": {
       "driver": "bridge"
     },
