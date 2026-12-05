@@ -12,6 +12,46 @@ import (
 	"testing"
 )
 
+func TestDotCompatibilityLoginPreservesBrowserOriginAndRejectsCrossSite(t *testing.T) {
+	origin := "https://qa.example.invalid"
+	h := &dotCompatibilityHarness{origin: origin, setupKey: strings.Repeat("synthetic-", 4)}
+	page := httptest.NewRecorder()
+	h.setupHandler(page, httptest.NewRequest(http.MethodGet, origin+"/qa/", nil))
+	if page.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Fatal("browser form policy must preserve same-origin Origin for CSRF validation")
+	}
+	for _, test := range []struct {
+		name, requestOrigin, key string
+		status                   int
+	}{
+		{"same origin login", origin, h.setupKey, http.StatusSeeOther},
+		{"wrong key", origin, "incorrect", http.StatusForbidden},
+		{"cross site", "https://other.example.invalid", h.setupKey, http.StatusForbidden},
+		{"opaque origin", "null", h.setupKey, http.StatusForbidden},
+		{"missing origin", "", h.setupKey, http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			form := url.Values{"key": {test.key}}
+			req := httptest.NewRequest(http.MethodPost, origin+"/qa/login", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", test.requestOrigin)
+			rec := httptest.NewRecorder()
+			h.setupHandler(rec, req)
+			if rec.Code != test.status {
+				t.Fatalf("login status = %d, want %d", rec.Code, test.status)
+			}
+			cookies := rec.Result().Cookies()
+			if test.status == http.StatusSeeOther {
+				if len(cookies) != 1 || cookies[0].Value != h.cookie() || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode {
+					t.Fatal("successful QA login must create the protected session cookie")
+				}
+			} else if len(cookies) != 0 {
+				t.Fatal("rejected QA login created a session")
+			}
+		})
+	}
+}
+
 func TestDotCompatibilityListenerRequiresExplicitContainerIsolation(t *testing.T) {
 	for _, test := range []struct {
 		listen                                 string

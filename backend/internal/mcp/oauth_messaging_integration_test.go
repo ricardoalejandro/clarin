@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -505,6 +506,107 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Run("offline unsubscribe remains cancelled after reconnect", func(t *testing.T) {
+			testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			callback := "https://receiver.example/callback"
+			subscriptionID := mcpEventSubscriptionID(actor, callback)
+			secret, err := sealMCPEventSecret(s.jwtSecret, subscriptionID, eventTestSecret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := repo.UpsertMCPEventSubscription(testCtx, actor, repository.MCPEventSubscription{
+				ID: subscriptionID, CallbackURL: callback, SecretCiphertext: secret, ExpiresAt: time.Now().Add(time.Hour),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			createIncoming := func() {
+				t.Helper()
+				jid, body, kind, status := "12025550199@s.whatsapp.net", "Synthetic incoming event", "text", "received"
+				message := &domain.Message{AccountID: a, DeviceID: &line.DeviceID, ChatID: chat.ID,
+					MessageID: uuid.NewString(), FromJID: &jid, Body: &body, MessageType: &kind, Status: &status, Timestamp: time.Now()}
+				liveCtx := repository.WithMCPEventIncoming(repository.WithCompanionSession(testCtx, line.EpochID.String()))
+				if err := repos.Message.Create(liveCtx, message); err != nil {
+					t.Fatal(err)
+				}
+			}
+			createIncoming()
+			var queued int
+			if err := db.QueryRow(testCtx, `SELECT count(*) FROM mcp_event_outbox WHERE subscription_id=$1 AND status='pending'`, subscriptionID).Scan(&queued); err != nil || queued != 1 {
+				t.Fatalf("pending event fixture count=%d: %v", queued, err)
+			}
+			if _, err := db.Exec(testCtx, `UPDATE devices SET status='disconnected' WHERE id=$1`, line.DeviceID); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				// Restore the shared line even if an assertion fails in this case.
+				if _, err := db.Exec(ctx, `UPDATE devices SET status='connected' WHERE id=$1`, line.DeviceID); err != nil {
+					t.Error(err)
+				}
+			}()
+			callEvent := func(method string, params any) (json.RawMessage, *mcpEventRPCError) {
+				t.Helper()
+				body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body))).WithContext(testCtx)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				req.Header.Set("Authorization", "Bearer "+pair["access_token"].(string))
+				req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+				response := httptest.NewRecorder()
+				s.routes().ServeHTTP(response, req)
+				var out struct {
+					Result json.RawMessage   `json:"result"`
+					Error  *mcpEventRPCError `json:"error"`
+				}
+				if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &out) != nil {
+					t.Fatalf("event cancellation protocol failed: HTTP %d", response.Code)
+				}
+				return out.Result, out.Error
+			}
+			for _, request := range []struct {
+				method string
+				params any
+			}{
+				{method: "events/list", params: map[string]any{}},
+				{method: "events/subscribe", params: eventSubscriptionFixture()},
+				{method: "tools/call", params: map[string]any{"name": "get_assistant_event_message", "arguments": map[string]any{"event_id": "evt_synthetic"}}},
+				{method: "resources/read", params: map[string]any{"uri": "clarin-event:synthetic"}},
+			} {
+				if _, rpcErr := callEvent(request.method, request.params); rpcErr == nil || rpcErr.Code != mcpEventForbidden().Code {
+					t.Fatalf("disconnected line accepted %s", request.method)
+				}
+			}
+			unsubscribe := map[string]any{"name": mcpAssistantEventName, "arguments": map[string]any{}, "delivery": map[string]any{"url": callback}}
+			for i := 0; i < 2; i++ {
+				result, rpcErr := callEvent("events/unsubscribe", unsubscribe)
+				if rpcErr != nil || string(result) != "{}" {
+					t.Fatal("authenticated unsubscribe failed while the selected line was disconnected")
+				}
+			}
+			var subscriptionStatus, outboxStatus string
+			if err := db.QueryRow(testCtx, `SELECT s.status,o.status FROM mcp_event_subscriptions s JOIN mcp_event_outbox o ON o.subscription_id=s.id WHERE s.id=$1`, subscriptionID).Scan(&subscriptionStatus, &outboxStatus); err != nil {
+				t.Fatal(err)
+			}
+			if subscriptionStatus != "closed" || outboxStatus != "cancelled" {
+				t.Fatalf("offline cancellation left subscription=%s outbox=%s", subscriptionStatus, outboxStatus)
+			}
+			if _, err := db.Exec(testCtx, `UPDATE devices SET status='connected' WHERE id=$1`, line.DeviceID); err != nil {
+				t.Fatal(err)
+			}
+			if has, err := repo.HasMCPEventGrant(testCtx, actor); err != nil || !has {
+				t.Fatal("reconnection fixture did not restore the original event authority", err)
+			}
+			if deliveries, err := repo.ClaimMCPEventDeliveries(testCtx, 10); err != nil || len(deliveries) != 0 {
+				t.Fatal("reconnection delivered a cancelled event", err)
+			}
+			createIncoming()
+			if err := db.QueryRow(testCtx, `SELECT count(*) FROM mcp_event_outbox WHERE subscription_id=$1`, subscriptionID).Scan(&queued); err != nil || queued != 1 {
+				t.Fatalf("unsubscribed destination queued a new event after reconnect: count=%d error=%v", queued, err)
+			}
+		})
 		originalSend := s.SendChat
 		defer func() { s.SendChat = originalSend }()
 		providerCalls := 0

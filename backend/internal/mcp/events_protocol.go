@@ -93,10 +93,18 @@ func mcpEventActor(p *MCPPrincipal) repository.MCPChatActor {
 	return repository.MCPChatActor{Account: p.AccountID, Client: p.ClientID, User: p.UserID, Session: p.SessionID}
 }
 
-func (s *MCPServer) eventAuthority(ctx context.Context) (*MCPPrincipal, error) {
+func (s *MCPServer) eventPrincipal(ctx context.Context) (*MCPPrincipal, error) {
 	p, err := s.getPrincipal(ctx)
 	if err != nil || s.repos == nil || s.repos.MCP == nil || !p.HasScope("mcp:send") {
 		return nil, repository.ErrMCPEventUnauthorized
+	}
+	return p, nil
+}
+
+func (s *MCPServer) eventAuthority(ctx context.Context) (*MCPPrincipal, error) {
+	p, err := s.eventPrincipal(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := s.repos.MCP.GetMCPEventAuthority(ctx, mcpEventActor(p)); err != nil {
 		return nil, err
@@ -160,7 +168,15 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				mcpEventRPCReply(w, request.ID, nil, &mcpEventRPCError{Code: -32600, Message: "Versión MCP no admitida."})
 				return
 			}
-			p, err := s.eventAuthority(r.Context())
+			var p *MCPPrincipal
+			if request.Method == "events/unsubscribe" {
+				// Cancelling must also work while WhatsApp is disconnected or
+				// event consent is no longer active. The repository revalidates
+				// the base OAuth grant and ownership before changing any rows.
+				p, err = s.eventPrincipal(r.Context())
+			} else {
+				p, err = s.eventAuthority(r.Context())
+			}
 			if err != nil {
 				mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
 				return

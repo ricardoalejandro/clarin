@@ -278,7 +278,9 @@ var dotCompatibilityPage = template.Must(template.New("qa").Parse(`<!doctype htm
 
 func (h *dotCompatibilityHarness) setupHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	// Native form submissions need their same-origin Origin header for CSRF
+	// validation. no-referrer makes browsers send Origin:null on these posts.
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if r.Method == http.MethodPost && (r.Header.Get("Origin") != h.origin || r.ParseForm() != nil) {
