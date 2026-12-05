@@ -64,6 +64,7 @@ type dotCompatibilityHarness struct {
 	account, user      uuid.UUID
 	device, epoch      uuid.UUID
 	chat, outsiderChat uuid.UUID
+	clientID           uuid.UUID
 	client             *domain.MCPClient
 	origin, setupKey   string
 	statePath          string
@@ -79,6 +80,10 @@ func TestMCPEventsDotCompatibilityServer(t *testing.T) {
 	listen, origin, setupKey := os.Getenv("MCP_EVENTS_COMPAT_LISTEN"), os.Getenv("MCP_EVENTS_COMPAT_PUBLIC_ORIGIN"), os.Getenv("MCP_EVENTS_COMPAT_SETUP_KEY")
 	if listen == "" && origin == "" && setupKey == "" {
 		t.Skip("opt-in real Dot compatibility harness; not an automated interpretation claim")
+	}
+	clientID, err := parseDotCompatibilityClientID(os.Getenv("MCP_EVENTS_COMPAT_CLIENT_ID"))
+	if err != nil {
+		t.Fatal("compatibility client ID must be a nonzero UUID")
 	}
 	_, dockerEnvironmentError := os.Stat("/.dockerenv")
 	validListen := validDotCompatibilityListen(listen, os.Getenv("MCP_EVENTS_COMPAT_CONTAINER") == "1", dockerEnvironmentError == nil)
@@ -97,6 +102,7 @@ func TestMCPEventsDotCompatibilityServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 	h := newDotCompatibilityHarness(t, ctx, origin, setupKey)
+	h.clientID = clientID
 	h.finish = cancel
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -152,6 +158,48 @@ func validDotCompatibilityListen(address string, containerRequested, insideConta
 	// Exposure to the QA proxy network is explicit and available only inside
 	// an actual container. Host execution remains loopback-only by default.
 	return host == "0.0.0.0" && containerRequested && insideContainer
+}
+
+func parseDotCompatibilityClientID(raw string) (uuid.UUID, error) {
+	if raw == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || len(raw) != 36 || id == uuid.Nil {
+		return uuid.Nil, errors.New("invalid compatibility client ID")
+	}
+	return id, nil
+}
+
+func (h *dotCompatibilityHarness) registerClient(ctx context.Context, callback string) (*domain.MCPClient, error) {
+	if !domain.ValidMCPChatGPTRedirect(callback) {
+		return nil, errors.New("invalid compatibility callback")
+	}
+	on, phone := true, "+12025550101"
+	sender := &repository.MCPSenderSelection{DeviceID: h.device, EpochID: h.epoch}
+	settings := repository.MCPClientSettings{SendOnly: &on, EventsEnabled: &on, EventsAuthorizedPhone: &phone}
+	if h.clientID == uuid.Nil {
+		return h.server.repos.MCP.CreateMessagingClient(ctx, h.account, h.user, "Dot QA aislado", callback, sender, settings)
+	}
+	// Test-only recovery preserves the public client identifier after losing a
+	// disposable QA database. It restores neither OAuth tokens nor event grants.
+	if _, err := h.db.Exec(ctx, `INSERT INTO mcp_clients(id,name,account_id,oauth_redirect_uri,token_hash,scope_type,created_by_user_id,activated_at)
+	 SELECT $1::uuid,'Dot QA aislado',$2::uuid,$3::text,'oauth-only:'||$1::uuid::text,'account',$4::uuid,NOW()
+	 FROM mcp_chat_account_admins WHERE account_id=$2::uuid AND user_id=$4::uuid FOR SHARE
+	 ON CONFLICT(id) DO NOTHING`, h.clientID, h.account, callback, h.user); err != nil {
+		return nil, err
+	}
+	client, err := h.server.repos.MCP.GetMessagingClient(ctx, h.account, h.clientID)
+	if err != nil {
+		return nil, err
+	}
+	if client.OAuthRedirectURI != callback || client.ScopeType != "account" || client.Status != "active" {
+		return nil, errors.New("compatibility client identity conflicts with the registered owner or callback")
+	}
+	if err := h.server.repos.MCP.ChangeMessagingClient(ctx, h.account, h.user, h.clientID, "", "", sender, settings); err != nil {
+		return nil, err
+	}
+	return h.server.repos.MCP.GetMessagingClient(ctx, h.account, h.clientID)
 }
 
 func newDotCompatibilityHarness(t *testing.T, ctx context.Context, origin, setupKey string) *dotCompatibilityHarness {
@@ -329,8 +377,7 @@ func (h *dotCompatibilityHarness) setupHandler(w http.ResponseWriter, r *http.Re
 				http.Redirect(w, r, "/qa/", http.StatusSeeOther)
 				return
 			}
-			on, phone := true, "+12025550101"
-			client, err := h.server.repos.MCP.CreateMessagingClient(r.Context(), h.account, h.user, "Dot QA aislado", callback, &repository.MCPSenderSelection{DeviceID: h.device, EpochID: h.epoch}, repository.MCPClientSettings{SendOnly: &on, EventsEnabled: &on, EventsAuthorizedPhone: &phone})
+			client, err := h.registerClient(r.Context(), callback)
 			if err != nil {
 				http.Error(w, "No se pudo registrar el cliente QA", 409)
 				return
