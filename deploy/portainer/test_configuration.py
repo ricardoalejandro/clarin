@@ -40,6 +40,12 @@ def master_values():
 
 
 class TemplateTests(unittest.TestCase):
+    def test_backend_builder_limits_huge_pages_without_changing_runtime(self):
+        dockerfile = (HERE.parent / "validation/Dockerfile.backend").read_text()
+        builder, runtime = dockerfile.rsplit("\nFROM ", 1)
+        self.assertIn("GODEBUG=disablethp=1", builder)
+        self.assertNotIn("GODEBUG", runtime)
+
     def test_resolution_preserves_json_and_applies_defaults(self):
         value = '{"id":"single\'double\\\"$\\\\"}'
         self.assertTrue(config.resolve_template("${VALUE:?required}", {"VALUE": value}) == value)

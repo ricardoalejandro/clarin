@@ -81,6 +81,12 @@ el driver `docker-container` de Buildx ignora el padre de cgroup con systemd.
 
 ### Medición de CPU del anfitrión
 
+La etapa `builder` del backend establece `GODEBUG=disablethp=1` para que los
+compiladores de Go usen páginas normales y reducir la compactación de memoria
+observada en el kernel durante esta tarea. El ajuste queda en esa etapa del
+Dockerfile. La imagen de ejecución parte de otra base. El monitor del anfitrión
+sigue aplicando el presupuesto de CPU durante toda la compilación.
+
 El guardián lee los ocho primeros contadores de la fila agregada `cpu` de
 `/proc/stat` del anfitrión cada segundo de reloj monotónico. Acepta intervalos
 de 0,95 a 1,10 s. Para cada intervalo, `T` es la suma de sus ocho deltas y
