@@ -69,9 +69,9 @@ Run the applicable rows. Record what actually ran and report any provider-depend
 
 ## Deployment Evidence
 
-- Run `make deploy` when production application was requested.
+- Follow [the current production procedure](../../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2` when production application was requested.
 - Run `docker ps --filter name=clarin`.
-- Run `docker exec clarin-backend wget -qO- http://127.0.0.1:8080/health`.
+- Resolve the backend by its Compose service label and run `wget -qO- http://127.0.0.1:8080/health` inside that container.
 - Inspect fresh backend, frontend, PostgreSQL, and provider logs for the changed operation.
 - Verify `/api/version` when build/version wiring is relevant.
 - Verify focused database schema/data when migrations or persistence contracts changed.
