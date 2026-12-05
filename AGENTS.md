@@ -184,13 +184,13 @@ If a task touches multiple areas, read all matching skills before editing.
 
 - Measure CPU on the VPS itself over SSH for builds, transfers and verification. Take the first eight numeric counters from the aggregate `cpu` row in `/proc/stat` at both ends of a monotonic one-second interval. With `T = Δ(user + nice + system + idle + iowait + irq + softirq + steal)`, the Hostinger percentage is `100 × (T − Δidle − Δiowait) / T`. Apply the 55% pause and 60% stop thresholds to this value. Compare it with `100 − %idle − %iowait` on the `all` row of `LC_ALL=C mpstat -P ALL 1`. Record execution and steal separately, discard invalid intervals, and divide summed busy ticks by summed total ticks for a period average. Check the [one-second measurement and guard procedure](deploy/validation/README.md#medición-de-cpu-del-anfitrión).
 - If the user asks to deploy, says "despliega", "aplica en producción", "aplícalo", "main", or otherwise makes clear the change must reach the running system, do not stop at tests or builds.
-- Deploy from `/root/proyect/clarin` with the repository deployment flow: `make deploy`.
+- On `vps_kvm2`, connect with `ssh vps_kvm2` and follow the [current Portainer deployment procedure](deploy/portainer/README.md). The source mirror is `/root/deploy/clarin/source`. Resolve the live containers from the `com.docker.compose.project=clarin` and service labels before running checks.
 - A deployment is not complete until runtime verification has actually run:
   - `docker ps --filter name=clarin`
-  - `docker exec clarin-backend wget -qO- http://127.0.0.1:8080/health`
+  - `docker exec clarin-validation-backend wget -qO- http://127.0.0.1:8080/health` for the current backend container
   - backend/frontend logs with `docker logs --tail=...`
   - `/api/version` when version/startup wiring is relevant
-- For database or MCP schema changes, verify the real PostgreSQL container after deploy with `docker exec clarin-postgres psql -U clarin -d clarin -c ...`.
+- For database or MCP schema changes, verify the live PostgreSQL service after deploy. Its current container is `clarin-validation-postgres`. Use the service's configured database and user for focused SQL checks without printing credentials.
 - For MCP changes, also verify `/mcp` without a bearer token returns `401 Unauthorized`.
 - New runtime migrations must live in the main `Migrate()`/startup migration list in `backend/pkg/database/database.go`; never place required schema only in `SeedAdmin`, seed helpers, admin bootstrap, or one-off setup.
 - Never tell the user something is deployed, migrated, healthy, or protected unless those exact runtime checks were performed in this session.

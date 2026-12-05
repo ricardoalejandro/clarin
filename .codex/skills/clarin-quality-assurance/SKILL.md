@@ -79,6 +79,7 @@ git diff --check
 
 ## Deployment When Requested
 
+- The current production host is `vps_kvm2`, with sources under `/root/deploy/clarin/source` and a Portainer-managed stack. Follow [the current deployment procedure](../../../deploy/portainer/README.md) and resolve containers from their Compose service labels. The `make deploy` example and `clarin-backend`/`clarin-postgres` names below belong to the historical host. The current names are `clarin-validation-backend` and `clarin-validation-postgres`.
 - If the user asks to deploy, says "despliega", "aplícalo", "producción", "main", or clearly expects the running system to be updated, run the deploy flow. Tests/builds alone are not enough.
 - `make deploy` copies root `CHANGELOG.md` over `backend/CHANGELOG.md`. If the latter already contains unrelated dirty work, preserve its exact bytes before checkout/build and restore them after the build, including a failed deployment; verify the preserved hash. Do not commit that unrelated content as part of the release.
 - Deploy from the repository root with:
