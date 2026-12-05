@@ -52,7 +52,7 @@ Implement chat work as a complete CRM/WhatsApp vertical slice. Preserve product 
 - Run the layer commands required by the quality skill and the focused cases in the verification reference.
 - Validate fragile PostgreSQL queries against PostgreSQL, not only Go compilation.
 - Use a real compatible WhatsApp device for provider-dependent claims; otherwise keep the capability gated and report it as unverified.
-- If deployment was requested, run `make deploy`, then verify containers, backend health, frontend/backend logs, relevant database state, `/api/version`, and the changed operation where credentials/session access permit.
+- If deployment was requested, follow [the current production procedure](../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2`, then verify the resolved service containers, backend health, relevant startup logs and database state, `/api/version`, and the changed operation where credentials/session access permit.
 - Never claim the feature works in production solely because image build or container startup succeeded.
 
 ## Non-Negotiable Review Questions
