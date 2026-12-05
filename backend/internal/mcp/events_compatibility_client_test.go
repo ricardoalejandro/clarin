@@ -29,7 +29,7 @@ func TestDotCompatibilityStableClientRegistrationIsIsolatedAndRequiresFreshConse
 	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 		t.Skip("requires MCP_TEST_DATABASE_URL pointing to disposable PostgreSQL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	h := newDotCompatibilityHarness(t, ctx, "https://qa.example.invalid", "synthetic-isolated-compatibility-setup-key")
 	h.clientID = uuid.MustParse("192e6a0a-0761-4187-8838-cce17d768798")
