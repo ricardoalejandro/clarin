@@ -50,9 +50,11 @@ func mcpEventMigrations() []string {
 		 UNIQUE(subscription_id,message_id))`,
 		`CREATE INDEX IF NOT EXISTS idx_mcp_event_outbox_due ON mcp_event_outbox(next_attempt_at,created_at) WHERE status IN ('pending','retry','sending')`,
 		`CREATE INDEX IF NOT EXISTS idx_mcp_event_outbox_subscription ON mcp_event_outbox(subscription_id,status)`,
-		`CREATE OR REPLACE VIEW mcp_active_event_grants AS
+		// Consent and the selected WhatsApp identity survive a temporary
+		// disconnect. Only the active projection authorizes reads/delivery.
+		`CREATE OR REPLACE VIEW mcp_authorized_event_grants AS
 		 SELECT b.account_id,b.client_id,b.user_id,b.session_id,c.events_revision,c.events_authorized_phone,
-		 line.device_id,line.epoch_id,line.owner_id,line.session_fingerprint
+		 line.device_id,line.epoch_id,line.owner_id,line.session_fingerprint,line.device_status
 		 FROM mcp_active_chat_grants_v2 b
 		 JOIN mcp_clients c ON c.id=b.client_id AND c.account_id=b.account_id
 		 JOIN mcp_event_session_grants g ON g.session_id=b.session_id AND g.client_id=b.client_id AND g.account_id=b.account_id AND g.user_id=b.user_id
@@ -60,7 +62,11 @@ func mcpEventMigrations() []string {
 		 WHERE 'mcp:send'=ANY(string_to_array(b.scope,' ')) AND c.events_enabled
 		 AND c.events_authorized_phone ~ '^\+[1-9][0-9]{6,14}$'
 		 AND g.revoked_at IS NULL AND g.events_revision=c.events_revision
-		 AND g.device_id=line.device_id AND g.epoch_id=line.epoch_id AND line.device_status='connected'`,
+		 AND g.device_id=line.device_id AND g.epoch_id=line.epoch_id`,
+		`CREATE OR REPLACE VIEW mcp_active_event_grants AS
+		 SELECT account_id,client_id,user_id,session_id,events_revision,events_authorized_phone,
+		 device_id,epoch_id,owner_id,session_fingerprint
+		 FROM mcp_authorized_event_grants WHERE device_status='connected'`,
 		`CREATE OR REPLACE FUNCTION mcp_track_events_configuration() RETURNS trigger LANGUAGE plpgsql AS $$
 		 BEGIN
 		  IF TG_OP='UPDATE' THEN

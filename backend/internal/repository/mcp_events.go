@@ -16,8 +16,9 @@ import (
 const MCPAssistantMessageEvent = "whatsapp.assistant.message.received"
 
 var (
-	ErrMCPEventUnauthorized = errors.New("MCP event access unavailable")
-	ErrMCPEventConflict     = errors.New("a different MCP event destination is already active")
+	ErrMCPEventUnauthorized           = errors.New("MCP event access unavailable")
+	ErrMCPEventTemporarilyUnavailable = errors.New("MCP event line temporarily unavailable")
+	ErrMCPEventConflict               = errors.New("a different MCP event destination is already active")
 )
 
 type MCPEventAuthority struct {
@@ -225,12 +226,19 @@ func (r *MCPRepository) UnsubscribeMCPEventSubscription(ctx context.Context, act
 
 // The sender predicate is repeated for enqueue, delivery and attachment access.
 // PN is provider evidence; LID only resolves inside this device's live generation.
-const mcpEventMessageJoins = ` JOIN messages m ON m.id=o.message_id AND m.account_id=o.account_id
+const mcpEventMessageJoinPrefix = ` JOIN messages m ON m.id=o.message_id AND m.account_id=o.account_id
  JOIN chats ch ON ch.id=m.chat_id AND ch.account_id=m.account_id
- JOIN mcp_event_subscriptions s ON s.id=o.subscription_id AND s.account_id=o.account_id
- JOIN mcp_active_event_grants g ON g.account_id=s.account_id AND g.client_id=s.client_id AND g.user_id=s.user_id AND g.session_id=s.session_id AND g.events_revision=s.events_revision
+ JOIN mcp_event_subscriptions s ON s.id=o.subscription_id AND s.account_id=o.account_id `
+
+const mcpEventMessageGrantJoins = ` g ON g.account_id=s.account_id AND g.client_id=s.client_id AND g.user_id=s.user_id AND g.session_id=s.session_id AND g.events_revision=s.events_revision
  LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=g.account_id AND scope.device_id=g.device_id AND scope.session_fingerprint=g.session_fingerprint AND scope.session_generation>0
  LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=m.from_jid `
+
+const mcpEventMessageJoins = mcpEventMessageJoinPrefix + ` JOIN mcp_active_event_grants ` + mcpEventMessageGrantJoins
+
+// This projection is used only to retain or retire queued work. It never
+// supplies message contents, attachments or an outbound delivery payload.
+const mcpAuthorizedEventMessageJoins = mcpEventMessageJoinPrefix + ` JOIN mcp_authorized_event_grants ` + mcpEventMessageGrantJoins
 
 const mcpEventMessageEligible = ` s.status='active' AND s.expires_at>NOW()
  AND ch.canonical_chat_id IS NULL AND ch.device_id=g.device_id AND ch.whatsapp_owner_id=g.owner_id AND m.device_id=g.device_id
@@ -288,16 +296,18 @@ func (r *MCPRepository) ClaimMCPEventDeliveries(ctx context.Context, limit int) 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	// Expired/revoked work is cancelled before claiming; it never reaches HTTP.
-	if _, err = tx.Exec(ctx, `UPDATE mcp_event_outbox o SET status='cancelled',lease_until=NULL,last_error='authorization_revoked'
-	 WHERE o.status IN ('pending','retry','sending') AND NOT EXISTS(SELECT FROM mcp_event_subscriptions s JOIN mcp_active_event_grants g ON g.account_id=s.account_id AND g.client_id=s.client_id AND g.user_id=s.user_id AND g.session_id=s.session_id AND g.events_revision=s.events_revision WHERE s.id=o.subscription_id AND s.account_id=o.account_id AND s.status='active' AND s.expires_at>NOW() AND o.grant_session_id=g.session_id AND o.events_revision=g.events_revision)`); err != nil {
+	// Retire revoked/expired/private work even while offline, but retain valid
+	// consent for the same line epoch through temporary disconnects/restarts.
+	if _, err = tx.Exec(ctx, `UPDATE mcp_event_outbox target SET status='cancelled',lease_until=NULL,lease_id=NULL,last_error='authorization_revoked'
+	 WHERE target.status IN ('pending','retry','sending') AND NOT EXISTS(SELECT FROM mcp_event_outbox o `+mcpAuthorizedEventMessageJoins+` WHERE o.id=target.id AND `+mcpEventMessageEligible+`)`); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `WITH selected AS (
-	 SELECT o.id FROM mcp_event_outbox o
+	 SELECT o.id FROM mcp_event_outbox o `+mcpEventMessageJoins+`
 	 WHERE ((o.status IN ('pending','retry') AND o.next_attempt_at<=NOW()) OR (o.status='sending' AND o.lease_until<NOW()))
+	 AND `+mcpEventMessageEligible+`
 	 AND NOT EXISTS(SELECT FROM mcp_event_outbox earlier WHERE earlier.subscription_id=o.subscription_id AND earlier.status IN ('pending','retry','sending') AND (earlier.created_at,earlier.id)<(o.created_at,o.id))
-	 ORDER BY o.created_at,o.id FOR UPDATE SKIP LOCKED LIMIT $1
+	 ORDER BY o.created_at,o.id FOR UPDATE OF o SKIP LOCKED LIMIT $1
 	), claimed AS (UPDATE mcp_event_outbox o SET status='sending',attempts=attempts+1,lease_until=NOW()+INTERVAL '60 seconds',lease_id=gen_random_uuid() FROM selected WHERE o.id=selected.id RETURNING o.*)
 	 SELECT o.id,o.lease_id,o.event_id,o.account_id,s.client_id,s.user_id,s.session_id,o.attempts,
 	 s.id,s.callback_url,s.secret_ciphertext,s.previous_secret_ciphertext,s.secret_rotated_at,s.expires_at
@@ -341,6 +351,21 @@ func (r *MCPRepository) GetMCPEventPayload(ctx context.Context, id uuid.UUID, le
 	 FROM mcp_event_outbox o `+mcpEventMessageJoins+` WHERE o.id=$1 AND `+mcpEventMessageEligible+`
 	 AND ($2::uuid IS NULL OR (o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()))`, id, lease).Scan(&p.ChatID, &p.MessageID, &p.Timestamp, &p.Type, &p.Text, &attachment, &mime, &name, &size, &mediaDeleted, &p.ReplyTo)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Only a worker holding the current, unexpired lease can distinguish a
+		// transient read failure. The line may already have reconnected between
+		// snapshots; durable eligibility still means retry, without content.
+		// External reads without a worker lease retain their strict denial.
+		if lease != nil {
+			var authorized bool
+			if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_event_outbox o `+mcpAuthorizedEventMessageJoins+`
+			 WHERE o.id=$1 AND o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()
+			 AND `+mcpEventMessageEligible+`)`, id, *lease).Scan(&authorized); err != nil {
+				return nil, err
+			}
+			if authorized {
+				return nil, ErrMCPEventTemporarilyUnavailable
+			}
+		}
 		return nil, ErrMCPEventUnauthorized
 	}
 	if err != nil {
@@ -395,6 +420,21 @@ func (r *MCPRepository) GetMCPEventMessage(ctx context.Context, actor MCPChatAct
 		return nil, err
 	}
 	return r.GetMCPEventPayload(ctx, id)
+}
+
+// DeferMCPEventDelivery releases a worker's exact lease after an offline read,
+// without consuming a callback attempt. A concurrent revocation/private-message
+// change permanently cancels the row instead; cancelled or newer leases cannot
+// be revived. No subscription state or external reading permission is changed.
+func (r *MCPRepository) DeferMCPEventDelivery(ctx context.Context, id, leaseID uuid.UUID, nextAttempt time.Time) error {
+	_, err := r.db.Exec(ctx, `WITH validity AS (
+	 SELECT EXISTS(SELECT FROM mcp_event_outbox o `+mcpAuthorizedEventMessageJoins+` WHERE o.id=$1 AND `+mcpEventMessageEligible+`) AS authorized
+	) UPDATE mcp_event_outbox o SET status=CASE WHEN v.authorized THEN 'retry' ELSE 'cancelled' END,
+	 attempts=CASE WHEN v.authorized THEN GREATEST(o.attempts-1,0) ELSE o.attempts END,
+	 last_error=CASE WHEN v.authorized THEN 'line_unavailable' ELSE 'authorization_revoked' END,
+	 next_attempt_at=$3,lease_until=NULL,lease_id=NULL
+	 FROM validity v WHERE o.id=$1 AND o.lease_id=$2 AND o.status='sending'`, id, leaseID, nextAttempt)
+	return err
 }
 
 func (r *MCPRepository) FinishMCPEventDelivery(ctx context.Context, id, leaseID uuid.UUID, status, lastError string, nextAttempt time.Time) error {

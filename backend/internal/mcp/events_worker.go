@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/repository"
 )
 
 const mcpEventMaxAttempts = 12
+const mcpEventLineRetryDelay = 5 * time.Second
 
 // StartEventDeliveryWorker starts one bounded delivery loop for this backend.
 // Claims are leased in PostgreSQL, so restarts or multiple backend instances do
@@ -173,13 +175,35 @@ func mcpEventDeliverySecrets(master string, subscription repository.MCPEventSubs
 }
 
 func (s *MCPServer) finishMCPEventReadFailure(ctx context.Context, delivery repository.MCPEventDelivery, err error) {
+	settleMCPEventReadFailure(ctx, s.repos.MCP, delivery, err, time.Now())
+}
+
+type mcpEventReadFailureStore interface {
+	DeferMCPEventDelivery(context.Context, uuid.UUID, uuid.UUID, time.Time) error
+	FinishMCPEventDelivery(context.Context, uuid.UUID, uuid.UUID, string, string, time.Time) error
+}
+
+func settleMCPEventReadFailure(ctx context.Context, store mcpEventReadFailureStore, delivery repository.MCPEventDelivery, err error, now time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	finishContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if errors.Is(err, repository.ErrMCPEventTemporarilyUnavailable) {
+		// The repository established that authorization, privacy and the lease
+		// are still valid; only the provider line is temporarily offline. This
+		// is not a delivery attempt. Return the same leased queue entry to retry
+		// and refund its claim, without exhausting the HTTP retry allowance.
+		_ = store.DeferMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, now.Add(mcpEventLineRetryDelay))
+		return
+	}
 	if errors.Is(err, repository.ErrMCPEventUnauthorized) {
-		s.finishMCPEventDelivery(ctx, delivery, "cancelled", "authorization_revoked", time.Time{})
+		_ = store.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, "cancelled", "authorization_revoked", time.Time{})
 		return
 	}
 	status := "retry"
 	if delivery.Attempts >= mcpEventMaxAttempts {
 		status = "failed"
 	}
-	s.finishMCPEventDelivery(ctx, delivery, status, "connection_refused", time.Now().Add(mcpEventRetryDelay(delivery.Attempts)))
+	_ = store.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, status, "connection_refused", now.Add(mcpEventRetryDelay(delivery.Attempts)))
 }
