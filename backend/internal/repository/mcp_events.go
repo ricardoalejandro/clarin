@@ -170,7 +170,18 @@ func (r *MCPRepository) UpsertMCPEventSubscription(ctx context.Context, actor MC
 	if err = tx.QueryRow(ctx, `SELECT g.events_revision FROM mcp_clients c JOIN mcp_active_event_grants g ON g.client_id=c.id WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4 FOR UPDATE OF c`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&revision); err != nil {
 		return nil, ErrMCPEventUnauthorized
 	}
-	if _, err = tx.Exec(ctx, `UPDATE mcp_event_subscriptions SET status='closed',updated_at=NOW() WHERE client_id=$1 AND status='active' AND expires_at<=NOW()`, actor.Client); err != nil {
+	// Expiration can remove authority without changing session.status, so no
+	// retirement trigger has run. Release only durably invalid destinations;
+	// a temporary disconnect must preserve their exclusive subscription.
+	if _, err = tx.Exec(ctx, `WITH retired AS (
+	 UPDATE mcp_event_subscriptions s SET status='closed',updated_at=NOW()
+	 WHERE s.client_id=$1 AND s.account_id=$2 AND s.status='active'
+	 AND (s.expires_at<=NOW() OR NOT EXISTS(SELECT FROM mcp_authorized_event_grants g
+	  WHERE g.account_id=s.account_id AND g.client_id=s.client_id AND g.user_id=s.user_id
+	  AND g.session_id=s.session_id AND g.events_revision=s.events_revision))
+	 RETURNING s.id,s.account_id
+	) UPDATE mcp_event_outbox o SET status='cancelled',lease_until=NULL,lease_id=NULL,last_error='authorization_revoked'
+	 FROM retired s WHERE o.subscription_id=s.id AND o.account_id=s.account_id AND o.status IN ('pending','retry','sending')`, actor.Client, actor.Account); err != nil {
 		return nil, err
 	}
 	var existing string

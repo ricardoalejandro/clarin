@@ -316,3 +316,92 @@ func TestMCPEventsOfflineDeferralRevalidatesPrivacy(t *testing.T) {
 		t.Fatal("reconnect revived the revoked deferred message", err)
 	}
 }
+
+func TestMCPEventsExpiredSessionReleasesDestinationWithoutRevivingOldEvents(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	f.ctx = ctx
+	line := eventTestLine(t, f)
+	old := eventTestSubscribe(t, f, line, "sub-before-session-expiry")
+	message := eventTestMessage(t, f, line, "51900000001", true, nil)
+	before := eventRecoveryState(t, f, message.ID)
+	// Time-based expiry is not a status transition and fires no retirement
+	// trigger. Its still-active subscription must not block fresh consent.
+	f.exec(t, `UPDATE mcp_sessions SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1`, line.actor.Session)
+	var oldStatus string
+	if err := f.db.QueryRow(ctx, `SELECT status FROM mcp_event_subscriptions WHERE id=$1`, old.ID).Scan(&oldStatus); err != nil || oldStatus != "active" {
+		t.Fatal("expiry fixture did not retain the orphan active subscription", err)
+	}
+	renewed := line
+	renewed.actor.Session = uuid.New()
+	f.exec(t, `INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
+	 VALUES($1::uuid,$2::uuid,$3::uuid,$1::uuid::text,'mcp:send',NOW()+INTERVAL '1 hour')`, renewed.actor.Session, renewed.actor.Client, renewed.actor.User)
+	f.exec(t, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id)
+	 SELECT $1::uuid,account_id,id,$2::uuid,events_revision,sender_device_id,sender_epoch_id FROM mcp_clients WHERE id=$3::uuid`, renewed.actor.Session, renewed.actor.User, renewed.actor.Client)
+	if _, err := f.repos.MCP.UpsertMCPEventSubscription(ctx, renewed.actor, MCPEventSubscription{
+		ID: "sub-after-session-expiry", CallbackURL: "https://receiver.example.invalid/after-session-expiry",
+		SecretCiphertext: "encrypted-synthetic-secret", ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal("durably invalid destination blocked the new authorized destination", err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT status FROM mcp_event_subscriptions WHERE id=$1`, old.ID).Scan(&oldStatus); err != nil || oldStatus != "closed" {
+		t.Fatal("expired session's old destination was not retired", err)
+	}
+	if state := eventRecoveryState(t, f, message.ID); state.Status != "cancelled" || state.LeaseID != nil || state.EventID != before.EventID {
+		t.Fatal("destination replacement retained or recreated the old pending event")
+	}
+	var grantSession uuid.UUID
+	if err := f.db.QueryRow(ctx, `SELECT grant_session_id FROM mcp_event_outbox WHERE id=$1`, before.ID).Scan(&grantSession); err != nil || grantSession != line.actor.Session {
+		t.Fatal("destination replacement changed the old event's consent snapshot", err)
+	}
+	if payload, err := f.repos.MCP.GetMCPEventMessage(ctx, renewed.actor, before.EventID); payload != nil || !errors.Is(err, ErrMCPEventUnauthorized) {
+		t.Fatal("fresh destination reopened an event from the expired session")
+	}
+	if deliveries, err := f.repos.MCP.ClaimMCPEventDeliveries(ctx, 1); err != nil || len(deliveries) != 0 {
+		t.Fatal("fresh destination delivered an old pending event", err)
+	}
+	fresh := eventTestMessage(t, f, renewed, "51900000001", true, nil)
+	deliveries, err := f.repos.MCP.ClaimMCPEventDeliveries(ctx, 1)
+	if err != nil || len(deliveries) != 1 || deliveries[0].Subscription.ID != "sub-after-session-expiry" || deliveries[0].Actor.Session != renewed.actor.Session || deliveries[0].EventID == before.EventID {
+		t.Fatal("new destination did not receive only its fresh event", err)
+	}
+	if payload, err := f.repos.MCP.GetMCPEventPayload(ctx, deliveries[0].ID, deliveries[0].LeaseID); err != nil || payload == nil || payload.MessageID != fresh.ID {
+		t.Fatal("fresh consent could not retrieve its own new message", err)
+	}
+}
+
+func TestMCPEventsOfflineSubscriptionKeepsItsExclusiveDestination(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	f.ctx = ctx
+	line := eventTestLine(t, f)
+	first := eventTestSubscribe(t, f, line, "sub-exclusive-offline")
+	message := eventTestMessage(t, f, line, "51900000001", true, nil)
+	before := eventRecoveryState(t, f, message.ID)
+	second := MCPEventSubscription{ID: "sub-second-offline", CallbackURL: "https://receiver.example.invalid/second-offline",
+		SecretCiphertext: "encrypted-synthetic-secret", ExpiresAt: time.Now().Add(time.Hour)}
+	f.exec(t, `UPDATE devices SET status='disconnected' WHERE id=$1`, line.device)
+	if _, err := f.repos.MCP.UpsertMCPEventSubscription(ctx, line.actor, second); !errors.Is(err, ErrMCPEventUnauthorized) {
+		t.Fatal("offline connection registered a second destination", err)
+	}
+	var status string
+	if err := f.db.QueryRow(ctx, `SELECT status FROM mcp_event_subscriptions WHERE id=$1`, first.ID).Scan(&status); err != nil || status != "active" {
+		t.Fatal("offline subscribe attempt closed the original destination", err)
+	}
+	if state := eventRecoveryState(t, f, message.ID); state.Status != "pending" || state.EventID != before.EventID {
+		t.Fatal("offline subscribe attempt cancelled or replaced the original pending event")
+	}
+	f.exec(t, `UPDATE devices SET status='connected' WHERE id=$1`, line.device)
+	if _, err := f.repos.MCP.UpsertMCPEventSubscription(ctx, line.actor, second); !errors.Is(err, ErrMCPEventConflict) {
+		t.Fatal("reconnection allowed a second destination to replace the valid original", err)
+	}
+	if err := f.db.QueryRow(ctx, `SELECT status FROM mcp_event_subscriptions WHERE id=$1`, first.ID).Scan(&status); err != nil || status != "active" {
+		t.Fatal("conflicting subscribe attempt closed the original destination", err)
+	}
+	deliveries, err := f.repos.MCP.ClaimMCPEventDeliveries(ctx, 1)
+	if err != nil || len(deliveries) != 1 || deliveries[0].Subscription.ID != first.ID || deliveries[0].EventID != before.EventID {
+		t.Fatal("original destination lost its queued event after reconnection", err)
+	}
+}
