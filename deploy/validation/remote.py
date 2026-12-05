@@ -37,6 +37,9 @@ MIGRATION_QUERIES = {
     "deploy/migration/postgres_backup_links.sql",
     "deploy/migration/media_references.sql",
 }
+SOURCE_SQL_FILES = MIGRATION_QUERIES | {
+    "backend/pkg/database/private_line_history.sql",  # Required by go:embed.
+}
 
 
 def allowed(name: str) -> bool:
@@ -47,7 +50,7 @@ def allowed(name: str) -> bool:
         return False
     if any(part in EXCLUDED_PARTS or part == ".env" or part.startswith(".env.") for part in path.parts):
         return False
-    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"} or (path.suffix.lower() in EXCLUDED_EXTENSIONS and name not in MIGRATION_QUERIES):
+    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"} or (path.suffix.lower() in EXCLUDED_EXTENSIONS and name not in SOURCE_SQL_FILES):
         return False
     # Generated browser bundles are rebuilt on the VPS.
     if any(name.startswith(prefix) for prefix in ("frontend/public/offline-v3/", "frontend/public/offline-v4/", "frontend/public/offline-v5/")):
@@ -303,6 +306,19 @@ def selftest() -> int:
             self.assertTrue(allowed("deploy/portainer/browser-smoke.mjs"))
             for name in MIGRATION_QUERIES:
                 self.assertTrue(allowed(name))
+
+        def test_embedded_sql_survives_source_sync(self):
+            name = "backend/pkg/database/private_line_history.sql"
+            embedded = self.local / name
+            embedded.parent.mkdir(parents=True, exist_ok=True)
+            embedded.write_text("SELECT 'synthetic migration';\n")
+            self.tracked.append(name)
+            unrelated = "backend/pkg/database/private-backup.sql"
+            (self.local / unrelated).write_text("SELECT 'private backup';\n")
+            self.tracked.append(unrelated)
+            self.assertEqual(self.synchronize().returncode, 0)
+            self.assertEqual((self.remote / name).read_bytes(), embedded.read_bytes())
+            self.assertFalse((self.remote / unrelated).exists())
 
         def test_lf_index_restores_checkout_crlf_and_keeps_local_edits(self):
             metadata = {"frontend/evidence.json": ("i/lf", ())}
