@@ -244,13 +244,29 @@ func TestAccountAuthorityIsolationAndPurgeRelocation(t *testing.T) {
 	if _, err := db.Exec(ctx, `UPDATE users SET is_super_admin=FALSE,is_admin=TRUE,account_id=$2,role='admin' WHERE id=$1`, legacyAdmin, accountA); err != nil {
 		t.Fatal(err)
 	}
+	// Branding participates in the media reference guard even when neither
+	// template contains a file. Its DELETE must still see a live account epoch.
+	templateA, templateB := uuid.New(), uuid.New()
+	if _, err := db.Exec(ctx, `INSERT INTO survey_templates(id,account_id,name,branding) VALUES
+		($1,$2,'Template A','{"primary_color":"#224466"}'),
+		($3,$4,'Template B','{"primary_color":"#446622"}')`, templateA, accountA, templateB, accountB); err != nil {
+		t.Fatalf("insert guarded survey templates: %v", err)
+	}
+	var otherEpoch int64
+	if err := db.QueryRow(ctx, `SELECT version FROM storage_reference_epochs WHERE account_id=$1`, accountB).Scan(&otherEpoch); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := repos.Account.PurgeWithAuthorityImpact(ctx, accountA, "stale account name"); !errors.Is(err, repository.ErrAccountPurgeConfirmation) {
 		t.Fatalf("stale purge confirmation error=%v, want account_changed", err)
 	}
+	assertInt(t, db, `SELECT COUNT(*) FROM survey_templates t JOIN storage_reference_epochs e USING(account_id)
+		WHERE t.id=$1 AND t.account_id=$2`, 1, templateA, accountA)
 	effect, err := repos.Account.PurgeWithAuthorityImpact(ctx, accountA, "Authority A")
 	if err != nil {
 		t.Fatalf("purge account A: %v", err)
 	}
+	assertInt(t, db, `SELECT COUNT(*) FROM survey_templates t JOIN storage_reference_epochs e USING(account_id)
+		WHERE t.id=$1 AND t.account_id=$2 AND e.version=$3`, 1, templateB, accountB, otherEpoch)
 	if len(effect.UserIDs) != 3 || len(effect.AccountIDs) != 2 {
 		t.Fatalf("purge effect not exact: %#v", effect)
 	}

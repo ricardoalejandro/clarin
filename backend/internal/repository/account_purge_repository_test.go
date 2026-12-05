@@ -27,6 +27,19 @@ func TestOrderAccountPurgeTablesDeletesChildrenBeforeParents(t *testing.T) {
 	}
 }
 
+func TestOrderAccountPurgeTablesLeavesMediaBarrierForAccountCascade(t *testing.T) {
+	t.Parallel()
+	tables := []string{"survey_templates", "storage_reference_epochs", "media_assets"}
+	got, err := orderAccountPurgeTables(tables, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"media_assets", "survey_templates"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("explicit table deletions = %v, want %v", got, want)
+	}
+}
+
 func TestOrderAccountPurgeTablesRejectsCrossTableCycle(t *testing.T) {
 	t.Parallel()
 	_, err := orderAccountPurgeTables([]string{"left", "right"}, []accountPurgeTableDependency{
