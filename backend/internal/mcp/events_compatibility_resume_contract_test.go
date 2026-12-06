@@ -228,7 +228,7 @@ func TestDotCompatibilityResumePreservesExistingOAuthAndRejectsChangedActors(t *
 	if _, err := h.db.Exec(ctx, `DELETE FROM mcp_event_subscriptions WHERE id='resume-fixture-subscription' AND account_id=$1`, h.account); err != nil {
 		t.Fatal("could not remove the encrypted subscription fixture")
 	}
-	if _, err := h.db.Exec(ctx, `INSERT INTO messages(account_id,device_id,chat_id,message_id,body) VALUES($1,$2,$3,$4,'already emitted fixture')`, h.account, h.device, h.chat, uuid.NewString()); err != nil {
+	if _, err := h.db.Exec(ctx, `INSERT INTO messages(account_id,device_id,chat_id,message_id,body,timestamp) VALUES($1,$2,$3,$4,'already emitted fixture',NOW())`, h.account, h.device, h.chat, uuid.NewString()); err != nil {
 		t.Fatal("could not prepare a previously emitted fixture")
 	}
 	if _, err := loadDotCompatibilityResume(ctx, h.db, resume); !errors.Is(err, errDotCompatibilityResumeContent) {
