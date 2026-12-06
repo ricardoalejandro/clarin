@@ -1,131 +1,81 @@
-# Prueba aislada de MCP Events con Dot
+# Compatibilidad de MCP Events con Dot
 
-Esta prueba comprueba el host real de ChatGPT. Las pruebas automáticas del
-protocolo no demuestran que Dot interprete una imagen, un PDF o una nota de voz.
-El recorrido utiliza una cuenta, línea, remitentes y base de datos ficticios.
-`send_chat_message` devuelve una respuesta simulada al panel QA; no escribe a
-ningún número real de WhatsApp.
+## Resultado de la prueba con ChatGPT
 
-Esta validación utiliza una conexión **nueva y temporal**, llamada
-**Clarín QA Events**. Se retira al terminar las pruebas. La función definitiva
-se habilita en la conexión del asistente que ya existe; la conexión independiente
-de lectura permanece como está.
+La prueba aislada con un Dot real comprobó seis eventos aceptados por ChatGPT,
+cinco contenidos interpretados y un audio original recuperado que el modelo
+no pudo escuchar. Se utilizó una cuenta, línea, remitentes, archivos y base de
+datos ficticios. Las diez respuestas de `send_chat_message` fueron simuladas
+(seis iniciales y cuatro posteriores); no se enviaron a números reales de
+WhatsApp.
 
-El registro de esta prueba se hace exclusivamente en el panel privado QA
-`/qa/`. Ese panel solicita una URL de retorno y muestra un Client ID. Si aparecen
-campos de permiso de conexión, línea, modo de descarga o dominios de adjuntos,
-se está viendo la configuración normal de Clarín: abrir el origen QA indicado
-por el operador y conservar ese otro formulario sin guardar.
+| Escenario | Original | Comprobación en Dot | Resultado |
+| --- | --- | --- | --- |
+| Texto | Sin archivo | Respondió al contenido del mensaje. | Interpretado. |
+| Imagen PNG | 261 bytes | Reconoció la mitad izquierda roja y la derecha azul. | Interpretado. |
+| PDF | 621 bytes | Leyó `CLARIN-PDF-4729` dentro del documento. | Interpretado. |
+| DOCX | 934 bytes | Leyó `CLARIN-DOCX-8136` dentro del documento. | Interpretado. |
+| MP4 | 3.812 bytes | Identificó una escena azul uniforme de dos segundos. | Interpretación de escena simple; no se verificó lectura de texto dentro del video. |
+| OGG/Opus | 10.404 bytes | Recuperó el mismo original, verificó su SHA-256 y obtuvo una duración de 3,49 segundos. El modelo omitió la entrada de audio. | Original conservado; voz sin interpretar. |
 
-## Aislamiento y arranque
+El mensaje literal del modelo para el audio fue
+`audio content omitted because you do not support audio input`.
+Leer el archivo o conocer su duración no demuestra comprensión de voz.
+La decisión del propietario es **conservar el OGG original sin transcripción
+por ahora**. No se incorporaron conversiones, extracción de fotogramas,
+transcripción ni servicios de pago.
 
-El servidor vive exclusivamente en `events_compatibility_test.go`. Ninguna ruta
-`/qa/`, inicio de sesión de prueba ni proveedor sintético se incluye en el
-binario productivo. La prueba crea y elimina una base aleatoria en el clúster
-PostgreSQL desechable indicado explícitamente por el operador.
+ChatGPT aceptó las seis entregas con HTTP 2xx y no hubo entregas fallidas.
+El remitente ajeno produjo cero entradas en la cola, cero eventos y cero
+entregas a Dot. Estos resultados verifican recepción y filtro; se contabilizan
+por separado de la interpretación. Las respuestas simuladas no acreditan
+entrega real por WhatsApp.
 
-Aplicar primero los controles de CPU y el procedimiento de fuentes de
-`deploy/portainer/OPERATIONS.md`. Preparar un directorio privado de la tarea,
-con modo `0700`, y archivos de configuración/estado `0600`. No utilizar el
-PostgreSQL, las credenciales, las sesiones ni los volúmenes productivos.
+## Entrega de los originales
 
-Configurar en ese entorno privado:
+El evento `whatsapp.assistant.message.received` lleva texto, citas y referencias
+a adjuntos. Dot utiliza `get_assistant_event_message` para recuperar el mensaje
+y `get_assistant_event_attachment` para cada adjunto, con los identificadores
+del evento recibido y la misma conexión autorizada.
 
-| Variable | Valor |
-| --- | --- |
-| `MCP_TEST_DATABASE_URL` | Conexión al clúster PostgreSQL QA desechable. |
-| `MCP_EVENTS_COMPAT_LISTEN` | Listener loopback, por ejemplo `127.0.0.1:18091`; dentro del contenedor aislado admite `0.0.0.0:18091` con la condición siguiente. |
-| `MCP_EVENTS_COMPAT_CONTAINER` | Solo `1` permite el listener `0.0.0.0`, y únicamente si existe `/.dockerenv`. Fuera de un contenedor permanece bloqueado. |
-| `MCP_EVENTS_COMPAT_PUBLIC_ORIGIN` | Origen HTTPS QA, sin ruta ni barra final. |
-| `MCP_EVENTS_COMPAT_SETUP_KEY` | Clave aleatoria privada de al menos 32 caracteres. |
-| `MCP_EVENTS_COMPAT_STATE_PATH` | Ruta absoluta a un archivo privado para el estado agregado. |
-| `MCP_EVENTS_COMPAT_DURATION` | Opcional; `30m` por defecto, entre `1m` y `2h`. |
-| `MCP_EVENTS_COMPAT_FIXTURES_DIR` | Directorio privado con `fixture.ogg` y `fixture.mp4` sintéticos. |
+La herramienta de adjuntos devuelve un recurso MCP incrustado
+(`type: resource`, `resource: {uri, mimeType, blob}`), con el original codificado
+en base64. No requiere una segunda resolución de la URI mediante
+`resources/read`. Las imágenes y los audios admitidos de hasta 4 MiB incluyen
+además el bloque nativo del mismo original; la presencia de ese bloque no
+garantiza que el modelo admita la modalidad.
 
-Publicar temporalmente el origen HTTPS QA hacia el listener, conservando TLS y
-el `Host`. El código de prueba adapta metadata, recurso y origen OAuth dentro
-del entorno aislado; mantiene la comprobación de retorno exacto de ChatGPT,
-PKCE y consentimiento. No modifica la configuración de origen de producción.
+El servidor admite originales de hasta 32 MiB. Solo se comprobó la ingestión
+real de los archivos pequeños de la tabla. Ese techo del servidor no demuestra
+que ChatGPT acepte archivos de 32 MiB ni garantiza interpretación de cualquier
+documento, audio o video del mismo formato.
 
-Para exponer QA sin modificar la configuración compartida de Traefik, ejecutar
-el binario de pruebas en un contenedor propio, conectado a la red del proxy y a
-la red privada del PostgreSQL QA. Usar etiquetas Docker exclusivas del router
-QA para su host HTTPS y su puerto interno; no publicar puertos del contenedor
-en el anfitrión. No conectarlo a la red de PostgreSQL productivo. Las claves y
-credenciales pertenecen al archivo de entorno privado, nunca a las etiquetas.
-El listener `0.0.0.0` requiere tanto `MCP_EVENTS_COMPAT_CONTAINER=1` como la
-presencia real de `/.dockerenv`; el valor por defecto sigue siendo loopback.
-Al cerrar la tarea se retira ese contenedor y su router QA, sin alterar los
-servicios ni la configuración compartida del proxy.
+Las herramientas conservan el aislamiento por cuenta, conexión y evento, y
+las restricciones de contenido revocado, de visualización única o temporal
+vencido. No conceden lectura general del historial. En producción se utiliza
+la conexión del asistente que ya envía notificaciones, con recepción optativa
+desactivada por defecto y un único número autorizado filtrado por Clarín antes
+de la cola. La [guía de mensajería](../mcp-mensajeria.md#recibir-tus-mensajes-de-whatsapp-en-dot)
+incluye la configuración y las instrucciones para Dot.
 
-Desde `backend`, dentro del controlador de CPU de la tarea:
+## Repetición y criterio de aceptación
 
-```bash
-go test ./internal/mcp -run '^TestMCPEventsDotCompatibilityServer$' -count=1 -v -timeout 40m
-```
+Separar en cada escenario la recepción del evento, la recuperación íntegra del
+original y la interpretación de contenido conocido. Registrar tamaño y SHA-256
+de los archivos ficticios. Un acuse HTTP 2xx, un archivo disponible o una
+respuesta de «recibido» no sustituyen la comprobación de interpretación.
 
-La clave QA y los valores de conexión nunca se pasan por salida estándar ni se
-incluyen en el repositorio o el recibo de pruebas. El archivo de estado contiene
-solo fases, contadores, tamaños y SHA-256 de los archivos ficticios.
+El harness de `events_compatibility_test.go` exige los seis escenarios
+interpretados para **Terminar prueba completa**. Esta ejecución no cumple ese
+criterio para la voz. No marcar el audio como interpretado ni modificar el
+harness para obtener una aprobación artificial. El resultado aceptado por el
+propietario conserva explícitamente esa limitación y deja la transcripción
+fuera del alcance actual.
 
-## Archivos de prueba
-
-El harness genera estos originales:
-
-- PNG: mitad izquierda roja y mitad derecha azul.
-- PDF: contiene la clave `CLARIN-PDF-4729`.
-- DOCX: contiene la clave `CLARIN-DOCX-8136`.
-
-Preparar además una nota de voz OGG/Opus con una frase sintética conocida y un
-MP4 pequeño con escenas de prueba conocidas. Se pueden generar con herramientas
-locales, como eSpeak y FFmpeg, dentro del presupuesto de CPU. No se necesita un
-servicio de IA ni una API de pago. Anotar la frase y las escenas en el recibo
-privado para contrastarlas con la respuesta de Dot.
-
-Un tono de audio solo permite comprobar reconocimiento de tono o duración; no
-demuestra comprensión de voz. Si faltan `fixture.ogg` o `fixture.mp4`, aparecen
-como faltantes y la prueba completa no puede aprobarse. El límite por archivo
-original es 32 MiB; los bloques nativos pequeños de imagen/audio admiten hasta
-4 MiB. Los recursos originales se recuperan por el `/mcp` autenticado.
-
-## Recorrido con Dot
-
-1. Abrir el origen QA en `/qa/` e iniciar sesión con la clave privada de la tarea.
-2. En ChatGPT, añadir un servidor MCP personalizado llamado **Clarín QA Events**
-   con la URL `/mcp` del origen QA. Seleccionar **OAuth** y **Cliente OAuth
-   definido por el usuario**. Copiar el campo **URL de devolución de la llamada**.
-3. En el panel QA, pegar esa URL exacta en **Registrar conexión de prueba** y
-   pulsar **Registrar**. Copiar el **Client ID** que muestra el panel.
-4. Volver a ChatGPT y pegarlo en **ID de cliente de OAuth**. Dejar el secreto
-   vacío, usar autenticación del cliente `none` y ámbitos `mcp:send mcp:events`,
-   separados por un espacio. Aceptar la advertencia, crear el complemento y
-   aceptar el consentimiento de **Clarín QA**. Mantener abierta la pestaña QA.
-5. En tu Dot, seleccionar la conexión QA y pedir:
-
-   > Suscríbete a whatsapp.assistant.message.received. Cuando llegue un mensaje,
-   > recupera su contenido y adjuntos con las herramientas de esta conexión,
-   > responde a su pregunta y usa send_chat_message para devolver la respuesta
-   > al chat_id del evento. No basta con confirmar que existe un archivo: analiza
-   > lo solicitado. Esta conexión solo contiene fixtures.
-
-6. Cuando haya una suscripción activa, pulsar **Emitir fixtures autorizados y
-   uno ajeno**. El mensaje ajeno debe producir cero filas de eventos y cero
-   entregas a Dot. El filtro se ejecuta en Clarín antes de la cola.
-7. Comparar las respuestas simuladas de Dot con el texto, colores, claves, frase
-   de voz y escenas conocidos. Marcar únicamente las interpretaciones realmente
-   comprobadas. Recuperación o acuse HTTP 2xx por sí solos no equivalen a ello.
-8. Pulsar **Terminar prueba completa** únicamente cuando los seis escenarios se
-   hayan comprobado. Sin estas verificaciones, un vencimiento devuelve un fallo
-   explícito de compatibilidad pendiente, nunca una aprobación automática.
-
-## Cierre y criterio de despliegue
-
-Registrar los resultados por formato. Si alguno no se interpreta, detener la
-decisión de multimedia y acordar con el usuario la alternativa antes de añadir
-transcripción, conversiones o servicios con costo. No sustituir esa decisión
-por una entrega de metadatos presentada como interpretación.
-
-Al terminar, cerrar el listener, retirar la ruta HTTPS temporal, verificar que
-la base QA se eliminó y conservar solamente las evidencias sanitizadas y fuentes
-necesarias. El harness no sustituye la comprobación posterior con el número real
-autorizado ni las verificaciones productivas de OAuth, salud y versión.
+Si se amplía el alcance, repetir la comprobación con el host y el modelo reales
+antes de afirmar una capacidad nueva. Mantener proveedores y destinatarios
+sintéticos para los escenarios ajenos; las pruebas reales de WhatsApp requieren
+destinatarios expresamente autorizados. Aplicar el procedimiento de fuentes y
+CPU de [OPERATIONS.md](../../deploy/portainer/OPERATIONS.md), con PostgreSQL QA
+desechable, sin credenciales, sesiones ni volúmenes productivos. Al cerrar la
+prueba, retirar sus recursos temporales y conservar solo evidencias sanitizadas.

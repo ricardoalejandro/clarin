@@ -147,13 +147,23 @@ Los estados son **Desactivado**, **Pendiente de vincular**, **Activo** y **Error
 
 Desmarcar la función cancela suscripciones y entregas pendientes sin quitar el envío que ya utilizabas. Cambiar el número autorizado o volver a habilitar la recepción requiere un nuevo consentimiento de eventos y una nueva suscripción. Renovar un token anterior no recupera permisos de eventos revocados. Desactivar la recepción no retira mensajes que Dot ya haya recibido.
 
-### Adjuntos y comprobación de compatibilidad
+### Instrucciones para Dot
 
-El evento `whatsapp.assistant.message.received` contiene texto, citas y referencias a adjuntos. Los binarios se recuperan por separado mediante herramientas limitadas al evento autorizado; no se publica el almacenamiento ni se concede acceso al historial completo. Se mantienen las restricciones sobre contenido revocado, de visualización única y temporal vencido.
+Puedes añadir estas instrucciones a la solicitud de recepción en la conexión del asistente:
+
+> Suscríbete a `whatsapp.assistant.message.received` con esta conexión de Clarín. Cuando llegue un evento, usa `get_assistant_event_message` con su `event_id` para recuperar el texto y la cita. Si hay adjuntos, usa `get_assistant_event_attachment` con ese `event_id` y cada `attachment_id`. Analiza el contenido disponible y responde mediante `send_chat_message` al `chat_id` del evento, conservando la cita cuando corresponda. Clarín ya filtra el número autorizado; no necesitas volver a comprobar teléfonos. Si no puedes interpretar un archivo, indícalo con claridad. Conserva las notas de voz como archivos originales: por ahora no las transcribas ni las conviertas, ni utilices servicios de pago para procesarlas.
+
+Las herramientas del evento funcionan con `mcp:send` y `mcp:events`; no requieren conceder lectura general del historial. Usa la misma conexión para suscribirte, recuperar el contenido y responder.
+
+### Adjuntos y compatibilidad comprobada
+
+El evento `whatsapp.assistant.message.received` contiene texto, citas y referencias a adjuntos. `get_assistant_event_message` recupera el mensaje autorizado y `get_assistant_event_attachment` devuelve el archivo original como recurso MCP incrustado, con sus bytes y tipo MIME. No necesitas resolver la referencia mediante `resources/read`. Las imágenes y los audios admitidos de hasta 4 MiB incluyen además un bloque nativo del mismo original. Se mantienen las restricciones sobre contenido revocado, de visualización única y temporal vencido, sin publicar el almacenamiento ni conceder acceso al historial completo.
 
 MCP Events limita cada webhook a 256 KiB y recomienda ofrecer una herramienta de lectura para contenido grande. El soporte de un tipo binario en el estándar MCP no demuestra que Dot pueda interpretarlo. [Guía oficial de MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 
-Antes de declarar compatible un formato, comprobar con un Dot real: recepción del evento, recuperación del archivo e interpretación del contenido. La matriz debe incluir fotografía, PDF, documento, nota de voz y video, con archivos ficticios y tamaños registrados. Un aviso de «archivo recibido» no demuestra interpretación. La compatibilidad multimedia permanece pendiente de esa prueba; no se añade transcripción, conversión ni un servicio con costo sin acordarlo antes con el propietario.
+La prueba con un Dot real comprobó interpretación de texto, imagen PNG, PDF, DOCX y un MP4 pequeño de escena simple. El OGG original se recuperó y se conservó, pero el modelo de esa sesión indicó que no admitía entrada de audio: su voz no se interpretó. La decisión actual es conservar el audio original sin transcripción, conversión ni servicios de pago. Dot debe comunicar esa limitación en su respuesta y no atribuir palabras al archivo.
+
+El límite del servidor es 32 MiB por original. La prueba de ChatGPT utilizó archivos pequeños; ese límite no garantiza que el cliente admita o interprete cualquier archivo de 32 MiB, ni todo documento, audio o video del mismo formato. La aceptación de los seis eventos y la recuperación de sus archivos se registran por separado de las cinco interpretaciones comprobadas. Los tamaños y el alcance de la prueba figuran en el [registro de compatibilidad con Dot](qa/mcp-events-dot-compatibility.md).
 
 La prueba de seguridad debe demostrar que tu número genera la entrega y que otro número produce **cero entradas en la cola, cero eventos y cero entregas a Dot**. Usar proveedores sintéticos para el número ajeno; las comprobaciones reales de WhatsApp se limitan a los destinatarios expresamente autorizados.
 
