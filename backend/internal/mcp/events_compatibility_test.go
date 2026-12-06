@@ -85,6 +85,17 @@ func TestMCPEventsDotCompatibilityServer(t *testing.T) {
 	if err != nil {
 		t.Fatal("compatibility client ID must be a nonzero UUID")
 	}
+	callback := ""
+	if path := os.Getenv("MCP_EVENTS_COMPAT_RESUME_CALLBACK_PATH"); path != "" {
+		callback, err = readDotCompatibilityResumeCallback(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	resume, err := parseDotCompatibilityResume(os.Getenv("MCP_EVENTS_COMPAT_RESUME_DATABASE"), clientID, callback)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, dockerEnvironmentError := os.Stat("/.dockerenv")
 	validListen := validDotCompatibilityListen(listen, os.Getenv("MCP_EVENTS_COMPAT_CONTAINER") == "1", dockerEnvironmentError == nil)
 	public, publicErr := url.Parse(origin)
@@ -101,7 +112,15 @@ func TestMCPEventsDotCompatibilityServer(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	h := newDotCompatibilityHarness(t, ctx, origin, setupKey)
+	var h *dotCompatibilityHarness
+	if resume.database == "" {
+		h = newDotCompatibilityHarness(t, ctx, origin, setupKey)
+	} else {
+		h, err = resumeDotCompatibilityHarness(t, ctx, origin, setupKey, resume)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.clientID = clientID
 	h.finish = cancel
 	listener, err := net.Listen("tcp", listen)
@@ -251,7 +270,6 @@ func newDotCompatibilityHarness(t *testing.T, ctx context.Context, origin, setup
 	exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_pn) VALUES($1,$2,'12025550100@s.whatsapp.net')`, owner, h.account)
 	exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$1::uuid::text)`, h.epoch, h.account, h.device, owner)
 	repos := repository.NewRepositories(db)
-	h.server = New(repos, service.NewServices(repos, nil, nil), "dot-compat-"+uuid.NewString(), "dot-compat-fixtures")
 	companion := repository.WithCompanionSession(ctx, h.epoch.String())
 	for _, peer := range []struct {
 		phone string
@@ -263,6 +281,15 @@ func newDotCompatibilityHarness(t *testing.T, ctx context.Context, origin, setup
 		}
 		*peer.dest = chat.ID
 	}
+	return configureDotCompatibilityHarness(t, h)
+}
+
+func configureDotCompatibilityHarness(t *testing.T, h *dotCompatibilityHarness) *dotCompatibilityHarness {
+	t.Helper()
+	repos := repository.NewRepositories(h.db)
+	// OAuth bearer/refresh tokens are opaque and remain in PostgreSQL. A stable,
+	// purpose-bound QA secret also lets subsequent restarts retain webhook keys.
+	h.server = New(repos, service.NewServices(repos, nil, nil), hashKey("dot-compat-master:"+h.setupKey+":"+h.account.String()+":"+h.origin), "dot-compat-fixtures")
 	h.fixtures = dotCompatibilityFixtures(t)
 	for _, fixture := range h.fixtures {
 		h.state.FixtureSizes[fixture.Kind] = len(fixture.Data)
