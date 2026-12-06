@@ -92,6 +92,15 @@ func (s *MCPServer) serveMCPEventRead(w http.ResponseWriter, r *http.Request, p 
 		}
 		defer release()
 		ctx = context.WithValue(ctx, mcpEventReadSlotKey{}, mcpEventReadConnection(p))
+		// The same deadline covers storage, encoding and a slow HTTP writer.
+		// In-memory test writers can legitimately lack deadline support.
+		controller := http.NewResponseController(w)
+		deadline, _ := ctx.Deadline()
+		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			mcpEventRPCReply(w, request.ID, nil, mcpEventReadRPCError(context.DeadlineExceeded))
+			return
+		}
+		defer controller.SetWriteDeadline(time.Time{})
 	}
 	result, rpcErr := s.handleMCPEventRead(ctx, p, request)
 	if rpcErr == nil && s.auditChatTool(ctx, p, request.Method, "event_content_read") != nil {
@@ -115,7 +124,7 @@ func mcpEventReadTools() []any {
 		},
 		map[string]any{
 			"name":         "get_assistant_event_attachment",
-			"description":  "Recupera un adjunto original del evento indicado. Solo admite adjuntos del remitente que Clarín autorizó para esta conexión. Devuelve un recurso privado que se lee por resources/read; las imágenes y audios pequeños incluyen además un bloque MCP nativo. La interpretación depende de las capacidades de ChatGPT.",
+			"description":  "Recupera un adjunto original del evento indicado como recurso MCP embebido, conservando sus bytes y MIME. Solo admite adjuntos del remitente autorizado para esta conexión. Las imágenes y audios pequeños incluyen además un bloque nativo. La interpretación depende de las capacidades de ChatGPT.",
 			"inputSchema":  map[string]any{"type": "object", "properties": map[string]any{"event_id": stringField, "attachment_id": stringField}, "required": []string{"event_id", "attachment_id"}, "additionalProperties": false},
 			"outputSchema": map[string]any{"type": "object", "properties": map[string]any{"attachment_id": stringField, "kind": stringField, "filename": stringField, "filename_truncated": map[string]any{"type": "boolean"}, "mime_type": stringField, "size_bytes": map[string]any{"type": "integer"}, "availability": stringField}, "required": []string{"attachment_id", "kind", "filename", "mime_type", "size_bytes", "availability"}, "additionalProperties": false},
 			"annotations":  annotations, "securitySchemes": security,
@@ -314,37 +323,47 @@ func (s *MCPServer) handleMCPEventRead(ctx context.Context, p *MCPPrincipal, req
 	if input.Name != "get_assistant_event_attachment" || err != nil || id == uuid.Nil {
 		return nil, mcpEventInvalidParams()
 	}
-	attachment, err := s.repos.MCP.GetMCPEventAttachment(ctx, actor, input.Arguments.EventID, id)
-	if err != nil || attachment == nil || attachment.Availability != "available" || attachment.SizeBytes < 0 || attachment.SizeBytes > mcpEventMaxAttachmentBytes {
+	attachment, original, err := s.readMCPEventFile(ctx, p, input.Arguments.EventID, id)
+	if err != nil {
+		return nil, mcpEventReadRPCError(err)
+	}
+	return mcpEventOriginalAttachmentResult(input.Arguments.EventID, attachment, original)
+}
+
+// The server bounds originals to 32 MiB; actual host ingestion is independently
+// verified with small files. Embedding removes the host's custom-URI lookup but
+// does not convert a document/audio/video or promise model format support.
+func mcpEventOriginalAttachmentResult(eventID string, attachment *repository.MCPEventAttachment, original []byte) (any, *mcpEventRPCError) {
+	if attachment == nil || len(original) == 0 || int64(len(original)) > mcpEventMaxAttachmentBytes ||
+		attachment.SizeBytes < 0 || attachment.SizeBytes > mcpEventMaxAttachmentBytes ||
+		(attachment.SizeBytes > 0 && int64(len(original)) != attachment.SizeBytes) {
 		return nil, mcpEventForbidden()
 	}
+	// Share this immutable string between the resource and optional native block.
+	encoded := base64.StdEncoding.EncodeToString(original)
 	data := mcpEventAttachmentData(*attachment)
-	resource := map[string]any{"type": "resource_link", "uri": mcpEventAttachmentURI(input.Arguments.EventID, id), "name": safeMCPEventFilename(attachment.Filename), "mimeType": attachment.MIMEType, "size": attachment.SizeBytes}
+	resource := map[string]any{"type": "resource", "resource": map[string]any{
+		"uri": mcpEventAttachmentURI(eventID, attachment.ID), "mimeType": attachment.MIMEType, "blob": encoded,
+	}}
 	content := []any{resource}
 	mediaType, _, _ := mime.ParseMediaType(attachment.MIMEType)
 	image := mediaType == "image/jpeg" || mediaType == "image/png" || mediaType == "image/webp"
 	audio := mediaType == "audio/ogg" || mediaType == "audio/mpeg" || mediaType == "audio/wav" || mediaType == "audio/x-wav" || mediaType == "audio/mp4"
-	if (image || audio) && attachment.SizeBytes <= mcpEventMaxInlineBytes {
-		_, bytes, err := s.readMCPEventFile(ctx, p, input.Arguments.EventID, id)
-		if err != nil {
-			return nil, mcpEventReadRPCError(err)
-		}
-		if int64(len(bytes)) <= mcpEventMaxInlineBytes {
-			if !mcpEventInlineMediaMatches(mediaType, bytes) {
-				if image {
-					return nil, mcpEventForbidden()
-				}
-				// Do not label arbitrary bytes as native audio based on an
-				// editable filename or MIME metadata. Keep its original resource.
-				content = append(content, map[string]any{"type": "text", "text": "El archivo original está disponible, pero sus bytes no coinciden con el formato de audio indicado; no se incluyó audio nativo."})
-				return map[string]any{"structuredContent": data, "content": content}, nil
-			}
-			kind := "audio"
+	if (image || audio) && int64(len(original)) <= mcpEventMaxInlineBytes {
+		if !mcpEventInlineMediaMatches(mediaType, original) {
 			if image {
-				kind = "image"
+				return nil, mcpEventForbidden()
 			}
-			content = append(content, map[string]any{"type": kind, "mimeType": mediaType, "data": base64.StdEncoding.EncodeToString(bytes)})
+			// Do not label arbitrary bytes as native audio based on an
+			// editable filename or MIME metadata. Keep its original resource.
+			content = append(content, map[string]any{"type": "text", "text": "El archivo original está disponible, pero sus bytes no coinciden con el formato de audio indicado; no se incluyó audio nativo."})
+			return map[string]any{"structuredContent": data, "content": content}, nil
 		}
+		kind := "audio"
+		if image {
+			kind = "image"
+		}
+		content = append(content, map[string]any{"type": kind, "mimeType": mediaType, "data": encoded})
 	}
 	return map[string]any{"structuredContent": data, "content": content}, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -62,7 +63,13 @@ func TestMCPEventFileSlotsBoundConnectionsAndTotalMemory(t *testing.T) {
 
 type mcpEventInspectWrite struct {
 	*httptest.ResponseRecorder
-	onWrite func()
+	onWrite   func()
+	deadlines []time.Time
+}
+
+func (w *mcpEventInspectWrite) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
 }
 
 func (w *mcpEventInspectWrite) Write(body []byte) (int, error) {
@@ -88,6 +95,9 @@ func TestMCPEventFileSlotRemainsOwnedUntilResponseIsWritten(t *testing.T) {
 	s.serveMCPEventRead(writer, req, p, mcpEventRPCRequest{Method: "resources/read", ID: json.RawMessage("1"), Params: json.RawMessage(`{"uri":"invalid-resource"}`)})
 	if writes == 0 {
 		t.Fatal("response was not written")
+	}
+	if len(writer.deadlines) != 2 || writer.deadlines[0].IsZero() || !writer.deadlines[1].IsZero() || writer.deadlines[0].After(time.Now().Add(mcpEventFileReadTimeout)) {
+		t.Fatal("original attachment deadline did not span the HTTP response and reset after completion")
 	}
 	release, err := acquireMCPEventReadSlot(context.Background(), p)
 	if err != nil {
