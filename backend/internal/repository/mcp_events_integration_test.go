@@ -20,6 +20,7 @@ func TestMCPEventsConcurrentDuplicateAndClaim(t *testing.T) {
 	chat := f.chat(t, line, "51900000001@s.whatsapp.net", "QA concurrente")
 	providerID := uuid.NewString()
 	at := time.Now()
+	writeStarted := time.Now()
 	ctx, cancel := context.WithTimeout(f.ctx, 10*time.Second)
 	defer cancel()
 	ctx = WithMCPEventIncoming(WithCompanionSession(ctx, line.epoch.String()))
@@ -59,6 +60,8 @@ func TestMCPEventsConcurrentDuplicateAndClaim(t *testing.T) {
 		}
 	}
 	writers.Wait()
+	writeElapsed := time.Since(writeStarted)
+	t.Logf("concurrent duplicate writes completed in %s", writeElapsed)
 	if inserted != 1 || duplicates != concurrent-1 {
 		t.Fatalf("concurrent inserts=%d duplicates=%d", inserted, duplicates)
 	}
@@ -73,6 +76,7 @@ func TestMCPEventsConcurrentDuplicateAndClaim(t *testing.T) {
 	type claimResult struct {
 		deliveries []MCPEventDelivery
 		err        error
+		elapsed    time.Duration
 	}
 	claimStart := make(chan struct{})
 	claims := make(chan claimResult, concurrent)
@@ -82,16 +86,19 @@ func TestMCPEventsConcurrentDuplicateAndClaim(t *testing.T) {
 		go func() {
 			defer claimers.Done()
 			<-claimStart
+			started := time.Now()
 			deliveries, err := f.repos.MCP.ClaimMCPEventDeliveries(ctx, 1)
-			claims <- claimResult{deliveries: deliveries, err: err}
+			claims <- claimResult{deliveries: deliveries, err: err, elapsed: time.Since(started)}
 		}()
 	}
+	claimStarted := time.Now()
 	close(claimStart)
 	total := 0
 	seen := make(map[uuid.UUID]bool)
 	for i := 0; i < concurrent; i++ {
 		select {
 		case result := <-claims:
+			t.Logf("concurrent claim returned %d deliveries in %s", len(result.deliveries), result.elapsed)
 			if result.err != nil {
 				t.Fatalf("concurrent claim failed: %v", result.err)
 			}
@@ -103,7 +110,7 @@ func TestMCPEventsConcurrentDuplicateAndClaim(t *testing.T) {
 				seen[delivery.ID] = true
 			}
 		case <-ctx.Done():
-			t.Fatal("concurrent claims exceeded the 10-second deadline")
+			t.Fatalf("concurrent claims exceeded the shared 10-second deadline: writes=%s claims=%s completed=%d/%d", writeElapsed, time.Since(claimStarted), i, concurrent)
 		}
 	}
 	claimers.Wait()
