@@ -3959,6 +3959,7 @@ func Migrate(db *pgxpool.Pool) error {
 	migrations = append(migrations, whatsappPeerIdentityMigration)
 	migrations = append(migrations, MessageForwardingMigrations()...)
 	migrations = append(migrations, MessageSharingMigrations()...)
+	migrations = append(migrations, mcpEventMigrations()...)
 	migrations = append(migrations, IdentityRecoveryMigrations()...)
 	migrations = append(migrations, chatPreferencesMigrations()...)
 	migrations = append(migrations, messageLinkPreviewMigrations()...)

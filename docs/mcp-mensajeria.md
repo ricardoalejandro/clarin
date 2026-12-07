@@ -124,6 +124,49 @@ La migración de inicio retira las conexiones globales anteriores, cierra sus se
 
 Antes de aplicar la versión en un entorno compartido, verifica la migración en PostgreSQL aislado y prepara un respaldo con el procedimiento de la instalación. Una reversión de binarios no debe reactivar credenciales retiradas. Si hay que suspender la función, deshabilita el acceso al MCP mediante el procedimiento operativo autorizado.
 
+## Recibir tus mensajes de WhatsApp en Dot
+
+La recepción utiliza **la misma conexión MCP del asistente que ya envía tus notificaciones**. La conexión que utilizas para consultar otros chats conserva su función. No hace falta crear una tercera conexión.
+
+El recorrido es **tu número → WhatsApp del asistente → filtro en Clarín → MCP Events → tu Dot**. Dot responde mediante las herramientas de envío existentes.
+
+**Clarín filtra el remitente antes de crear eventos o entradas en la cola.** Solo tu número configurado puede originar entregas a Dot. Los mensajes de otros números, los grupos, los mensajes propios del asistente y el historial sincronizado no se publican. Si Clarín no puede verificar la identidad de WhatsApp del remitente, tampoco publica el mensaje. Dot no tiene que revisar números ni decidir qué remitentes están autorizados.
+
+### Activar en la conexión del asistente
+
+1. En **Configuración → Conexiones MCP → Editar**, conserva el perfil de envío y la línea WhatsApp Web del asistente.
+2. Marca **Recibir mis mensajes en Dot**, desactivado inicialmente. Introduce un único **Número autorizado** con `+` y código de país. Debe ser tu número personal, distinto de la línea del asistente. Clarín normaliza espacios, guiones y paréntesis al guardar.
+3. Pulsa **Guardar cambios**. La recepción quedará **Pendiente de vincular** hasta que Dot tenga una suscripción válida.
+4. Abre **la conexión existente del asistente** en [Complementos de ChatGPT](https://chatgpt.com/plugins) y pulsa **Refresh / Actualizar** para que detecte los eventos. Al pedir la suscripción, Clarín solicita el permiso adicional `mcp:events` conservando los permisos de lectura y envío que esa conexión ya tenía. Acepta esa ampliación en la pantalla de autorización; actualizar o renovar un token no concede el permiso por sí solo. No crees otro complemento ni cambies la URL de retorno. El permiso de eventos permite recibir tus novedades sin conceder acceso general al historial.
+5. Pide a tu Dot: «Recibe los mensajes nuevos que te escriba por el WhatsApp de mi asistente usando esta conexión de Clarín y respóndeme allí con las herramientas de envío existentes».
+6. ChatGPT crea la suscripción y proporciona su URL de recepción y secreto de firma automáticamente. No copies esos valores ni los pegues en Clarín. Pulsa **Actualizar** para consultar el estado.
+
+Puedes escribir directamente o responder citando una notificación; no necesitas citar para iniciar una interacción. Solo se admite un destino activo por conexión para evitar respuestas duplicadas. Para utilizar otro Dot o chat de destino, detén primero la suscripción anterior desde ChatGPT.
+
+Los estados son **Desactivado**, **Pendiente de vincular**, **Activo** y **Error**. Un evento aceptado por ChatGPT confirma la recepción del webhook; no confirma que Dot ya haya terminado una tarea o respondido por WhatsApp. ChatGPT procesa los eventos de forma asíncrona.
+
+Desmarcar la función cancela suscripciones y entregas pendientes sin quitar el envío que ya utilizabas. Cambiar el número autorizado o volver a habilitar la recepción requiere un nuevo consentimiento de eventos y una nueva suscripción. Renovar un token anterior no recupera permisos de eventos revocados. Desactivar la recepción no retira mensajes que Dot ya haya recibido.
+
+### Instrucciones para Dot
+
+Puedes añadir estas instrucciones a la solicitud de recepción en la conexión del asistente:
+
+> Suscríbete a `whatsapp.assistant.message.received` con esta conexión de Clarín. Cuando llegue un evento, usa `get_assistant_event_message` con su `event_id` para recuperar el texto y la cita. Si hay adjuntos, usa `get_assistant_event_attachment` con ese `event_id` y cada `attachment_id`. Analiza el contenido disponible y responde mediante `send_chat_message` al `chat_id` del evento, conservando la cita cuando corresponda. Clarín ya filtra el número autorizado; no necesitas volver a comprobar teléfonos. Si no puedes interpretar un archivo, indícalo con claridad. Conserva las notas de voz como archivos originales: por ahora no las transcribas ni las conviertas, ni utilices servicios de pago para procesarlas.
+
+Las herramientas del evento funcionan con `mcp:send` y `mcp:events`; no requieren conceder lectura general del historial. Usa la misma conexión para suscribirte, recuperar el contenido y responder.
+
+### Adjuntos y compatibilidad comprobada
+
+El evento `whatsapp.assistant.message.received` contiene texto, citas y referencias a adjuntos. `get_assistant_event_message` recupera el mensaje autorizado y `get_assistant_event_attachment` devuelve el archivo original como recurso MCP incrustado, con sus bytes y tipo MIME. No necesitas resolver la referencia mediante `resources/read`. Las imágenes y los audios admitidos de hasta 4 MiB incluyen además un bloque nativo del mismo original. Se mantienen las restricciones sobre contenido revocado, de visualización única y temporal vencido, sin publicar el almacenamiento ni conceder acceso al historial completo.
+
+MCP Events limita cada webhook a 256 KiB y recomienda ofrecer una herramienta de lectura para contenido grande. El soporte de un tipo binario en el estándar MCP no demuestra que Dot pueda interpretarlo. [Guía oficial de MCP Events](https://developers.openai.com/plugins/build/mcp-events)
+
+La prueba con un Dot real comprobó interpretación de texto, imagen PNG, PDF, DOCX y un MP4 pequeño de escena simple. El OGG original se recuperó y se conservó, pero el modelo de esa sesión indicó que no admitía entrada de audio: su voz no se interpretó. La decisión actual es conservar el audio original sin transcripción, conversión ni servicios de pago. Dot debe comunicar esa limitación en su respuesta y no atribuir palabras al archivo.
+
+El límite del servidor es 32 MiB por original. La prueba de ChatGPT utilizó archivos pequeños; ese límite no garantiza que el cliente admita o interprete cualquier archivo de 32 MiB, ni todo documento, audio o video del mismo formato. La aceptación de los seis eventos y la recuperación de sus archivos se registran por separado de las cinco interpretaciones comprobadas. Los tamaños y el alcance de la prueba figuran en el [registro de compatibilidad con Dot](qa/mcp-events-dot-compatibility.md).
+
+La prueba de seguridad debe demostrar que tu número genera la entrega y que otro número produce **cero entradas en la cola, cero eventos y cero entregas a Dot**. Usar proveedores sintéticos para el número ajeno; las comprobaciones reales de WhatsApp se limitan a los destinatarios expresamente autorizados.
+
 ## Verificación antes de publicar
 
 - Con dos cuentas y usuarios de prueba, comprueba consentimiento, denegación, PKCE, permisos, cambio de cuenta o rol, caducidad, cierre de sesión, revocación y rechazo de credenciales anteriores. Comprueba que la migración se puede repetir sin retirar conexiones nuevas.

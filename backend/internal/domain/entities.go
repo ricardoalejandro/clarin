@@ -2774,34 +2774,39 @@ type APIKey struct {
 // MCPClient represents a named, global MCP connection.
 type MCPClient struct {
 	MCPFilePolicy
-	SendOnly          bool               `json:"send_only"`
-	AccountID         uuid.UUID          `json:"account_id"`
-	AllowSend         bool               `json:"allow_send"`
-	SenderDeviceID    *uuid.UUID         `json:"sender_device_id,omitempty"`
-	SenderEpochID     *uuid.UUID         `json:"sender_epoch_id,omitempty"`
-	SenderPhone       string             `json:"sender_phone,omitempty"`
-	SenderRevision    int64              `json:"-"`
-	LineDeviceID      *uuid.UUID         `json:"line_device_id,omitempty"`
-	LineEpochID       *uuid.UUID         `json:"line_epoch_id,omitempty"`
-	LinePhone         string             `json:"line_phone,omitempty"`
-	ID                uuid.UUID          `json:"id"`
-	Name              string             `json:"name"`
-	ClientKind        string             `json:"client_kind"`
-	ScopeType         string             `json:"scope_type"`
-	Status            string             `json:"status"`
-	TokenHash         string             `json:"-"`
-	TokenPrefix       string             `json:"token_prefix"`
-	OAuthRedirectURI  string             `json:"oauth_redirect_uri,omitempty"`
-	OAuthClientID     string             `json:"oauth_client_id,omitempty"`
-	CreatedByUserID   *uuid.UUID         `json:"created_by_user_id,omitempty"`
-	CreatedAt         time.Time          `json:"created_at"`
-	ActivatedAt       *time.Time         `json:"activated_at,omitempty"`
-	LastSeenAt        *time.Time         `json:"last_seen_at,omitempty"`
-	BlockedAt         *time.Time         `json:"blocked_at,omitempty"`
-	BlockedReason     string             `json:"blocked_reason,omitempty"`
-	ActiveSessions    int                `json:"active_sessions,omitempty"`
-	AllowedAccounts   []MCPClientAccount `json:"allowed_accounts,omitempty"`
-	AllowedAccountIDs []uuid.UUID        `json:"-"`
+	EventsEnabled         bool               `json:"events_enabled"`
+	EventsAuthorizedPhone string             `json:"events_authorized_phone"`
+	EventsRevision        int64              `json:"events_revision"`
+	EventsStatus          string             `json:"events_status"`
+	EventsLastError       string             `json:"events_last_error,omitempty"`
+	SendOnly              bool               `json:"send_only"`
+	AccountID             uuid.UUID          `json:"account_id"`
+	AllowSend             bool               `json:"allow_send"`
+	SenderDeviceID        *uuid.UUID         `json:"sender_device_id,omitempty"`
+	SenderEpochID         *uuid.UUID         `json:"sender_epoch_id,omitempty"`
+	SenderPhone           string             `json:"sender_phone,omitempty"`
+	SenderRevision        int64              `json:"-"`
+	LineDeviceID          *uuid.UUID         `json:"line_device_id,omitempty"`
+	LineEpochID           *uuid.UUID         `json:"line_epoch_id,omitempty"`
+	LinePhone             string             `json:"line_phone,omitempty"`
+	ID                    uuid.UUID          `json:"id"`
+	Name                  string             `json:"name"`
+	ClientKind            string             `json:"client_kind"`
+	ScopeType             string             `json:"scope_type"`
+	Status                string             `json:"status"`
+	TokenHash             string             `json:"-"`
+	TokenPrefix           string             `json:"token_prefix"`
+	OAuthRedirectURI      string             `json:"oauth_redirect_uri,omitempty"`
+	OAuthClientID         string             `json:"oauth_client_id,omitempty"`
+	CreatedByUserID       *uuid.UUID         `json:"created_by_user_id,omitempty"`
+	CreatedAt             time.Time          `json:"created_at"`
+	ActivatedAt           *time.Time         `json:"activated_at,omitempty"`
+	LastSeenAt            *time.Time         `json:"last_seen_at,omitempty"`
+	BlockedAt             *time.Time         `json:"blocked_at,omitempty"`
+	BlockedReason         string             `json:"blocked_reason,omitempty"`
+	ActiveSessions        int                `json:"active_sessions,omitempty"`
+	AllowedAccounts       []MCPClientAccount `json:"allowed_accounts,omitempty"`
+	AllowedAccountIDs     []uuid.UUID        `json:"-"`
 }
 
 // MCPOAuthCode is a short-lived authorization code for MCP OAuth.

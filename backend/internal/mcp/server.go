@@ -27,6 +27,7 @@ type MCPServer struct {
 	GroupsEnabledForAccount func(uuid.UUID) bool
 	ResolveSendPhone        func(context.Context, repository.MCPChatActor, string, uuid.UUID) (uuid.UUID, error)
 	SendChat                func(context.Context, repository.MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*repository.MCPSendResult, error)
+	ReadEventFile           func(context.Context, string, int64) ([]byte, error)
 	mcpServer               *server.MCPServer
 	repos                   *repository.Repositories
 	services                *service.Services
@@ -98,7 +99,7 @@ func (s *MCPServer) streamableHTTPHandler() http.Handler {
 			return ctx
 		}),
 	)
-	return s.authenticatedMCPHandler(httpServer, "streamable_http")
+	return s.authenticatedMCPHandler(s.eventsHTTPHandler(httpServer), "streamable_http")
 }
 
 func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Handler {
@@ -142,7 +143,7 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 			http.Error(w, "Account access unavailable", http.StatusForbidden)
 			return
 		}
-		// No asynchronous notifications or resumable event streams are advertised.
+		// Events are delivered to verified callbacks; transport remains stateless POST.
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST, OPTIONS")
 			w.WriteHeader(http.StatusMethodNotAllowed)

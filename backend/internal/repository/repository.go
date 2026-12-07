@@ -2272,6 +2272,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 		return err
 	}
 	privacyChanged := false
+	created := false
 	if err := insert(tx); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if msg.MCPHideAfter != nil {
@@ -2322,6 +2323,13 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 			if err = acknowledgeAttentionTx(ctx, tx, msg.AccountID, msg.ChatID, msg.AttentionThroughAt, msg.AttentionThroughID); err != nil {
 				return err
 			}
+		}
+	} else {
+		created = true
+	}
+	if created {
+		if err := enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
+			return err
 		}
 	}
 	if err := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); err != nil {

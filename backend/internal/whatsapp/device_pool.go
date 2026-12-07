@@ -1415,6 +1415,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		msg.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
 	}
 	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
+	// Only a newly delivered provider event can enter the Dot bridge. History
+	// synchronization and unavailable-message repairs use the ordinary store path.
+	if !evt.Info.IsFromMe && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
+		ctx = repository.WithMCPEventIncoming(ctx)
+	}
 	if err := p.repos.Message.Create(ctx, msg); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			p.broadcastForwardingHydration(ctx, instance, msg)
@@ -1482,7 +1487,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		"is_from_me":  isFromMe,
 	})
 
-	log.Printf("[Message] %s -> %s: %s", senderName, chatJID, truncate(body, 50))
+	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t", instance.AccountID, instance.ID, msg.ID, msg.IsFromMe)
 }
 
 func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance, evt *events.Message) {

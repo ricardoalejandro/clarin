@@ -31,6 +31,7 @@ const (
 	mcpResourceURI         = mcpPublicBaseURL + "/mcp"
 	mcpOAuthScope          = "mcp:read"
 	mcpOAuthSendScope      = "mcp:send"
+	mcpOAuthEventsScope    = "mcp:events"
 	mcpOAuthCodeTTL        = 5 * time.Minute
 	mcpOAuthAccessTokenTTL = time.Hour
 	mcpOAuthRefreshTTL     = 30 * 24 * time.Hour
@@ -49,7 +50,7 @@ func (s *MCPServer) oauthProtectedResourceMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}, "bearer_methods_supported": []string{"header"}})
+		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope}, "bearer_methods_supported": []string{"header"}})
 	}
 }
 func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
@@ -58,7 +59,7 @@ func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope}})
+		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope}})
 	}
 }
 
@@ -103,6 +104,42 @@ func normalizedMessagingScope(raw string, allowSend, sendOnly bool) (string, boo
 }
 
 var pkceVerifier = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`)
+
+// Events are a separate, explicit grant. Persist only the existing base scope
+// so disabling events (or rolling back the binary) cannot break direct sends.
+func normalizedMessagingEventScope(raw string, allowSend, sendOnly, eventsEnabled bool) (string, bool, bool) {
+	base := make([]string, 0, 2)
+	events := false
+	for _, scope := range strings.Fields(raw) {
+		if scope == mcpOAuthEventsScope {
+			if events || !eventsEnabled {
+				return "", false, false
+			}
+			events = true
+		} else {
+			base = append(base, scope)
+		}
+	}
+	scope, ok := normalizedMessagingScope(strings.Join(base, " "), allowSend, sendOnly)
+	if !ok {
+		return "", false, false
+	}
+	if events && !strings.Contains(scope, mcpOAuthSendScope) {
+		return "", false, false
+	}
+	return scope, events, ok
+}
+
+func messagingConsentBinding(browser, scope string, senderRevision int64, events bool, eventsRevision int64) string {
+	proof := browser + "/scope/" + scope
+	if strings.Contains(scope, mcpOAuthSendScope) {
+		proof += fmt.Sprintf("/sender/%d", senderRevision)
+	}
+	if events {
+		proof += fmt.Sprintf("/events/%d", eventsRevision)
+	}
+	return proof
+}
 
 func pkceChallenge(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
@@ -164,7 +201,7 @@ button:focus-visible { outline: 3px solid #98b9ff; outline-offset: 2px; }
 @media (max-width: 480px) { main { margin: 24px auto; } .card { padding: 24px; } form { flex-direction: column; } }
 `
 
-var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head><body><main><div class="brand">Clarín</div><section class="card"><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><div class="details"><h2>Permisos solicitados</h2><ul>{{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}{{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}</ul></div><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form></section></main></body></html>`))
+var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head><body><main><div class="brand">Clarín</div><section class="card"><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><div class="details"><h2>Permisos solicitados</h2><ul>{{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}{{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}{{if .Events}}<li>Recibir en Dot tus mensajes nuevos de <strong>{{.EventsPhone}}</strong>, incluidos los adjuntos disponibles. Clarín filtra el remitente antes de crear eventos: ningún otro número se entrega a Dot. Este permiso no concede acceso al historial general.</li>{{end}}</ul></div><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form></section></main></body></html>`))
 
 func mcpConsentCSP(callback string) string {
 	hash := sha256.Sum256([]byte(mcpConsentCSS))
@@ -213,7 +250,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// Some browsers apply form-action to the final 303 redirect. Allow the
 		// exact registered callback as well as the same-origin consent submission.
 		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
-		scope, ok := normalizedMessagingScope(q.Get("scope"), c.AllowSend, c.SendOnly)
+		scope, events, ok := normalizedMessagingEventScope(q.Get("scope"), c.AllowSend, c.SendOnly, c.EventsEnabled)
 		if !ok || q.Get("response_type") != "code" || q.Get("resource") != mcpResourceURI || q.Get("code_challenge_method") != "S256" || !validPKCEChallenge(q.Get("code_challenge")) {
 			http.Error(w, "Solicitud OAuth, permisos o PKCE no válidos", 400)
 			return
@@ -247,10 +284,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		}
 		// The same requested scopes can resolve to a smaller profile. Bind the
 		// consent to what was displayed if an admin changes that profile mid-flow.
-		browserProof := cookie.Value + "/scope/" + scope
-		if strings.Contains(scope, mcpOAuthSendScope) {
-			browserProof += fmt.Sprintf("/sender/%d", c.SenderRevision)
-		}
+		browserProof := messagingConsentBinding(cookie.Value, scope, c.SenderRevision, events, c.EventsRevision)
 		if r.Method == "GET" {
 			proof, err := issueConsent(s.jwtSecret, browserProof, q, time.Now())
 			if err != nil {
@@ -258,7 +292,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope), "Sender": c.SenderPhone})
+			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope), "Sender": c.SenderPhone, "Events": events, "EventsPhone": c.EventsAuthorizedPhone})
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -280,7 +314,11 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				http.Error(w, "No se pudo autorizar", 500)
 				return
 			}
-			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")), c.SenderRevision)
+			var eventRevision []int64
+			if events {
+				eventRevision = []int64{c.EventsRevision}
+			}
+			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")), c.SenderRevision, eventRevision...)
 			if err != nil {
 				http.Error(w, "La autorización ya no está disponible.", 409)
 				return
@@ -380,7 +418,11 @@ func (s *MCPServer) oauthTokenHandler() http.HandlerFunc {
 			}
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(mcpOAuthAccessTokenTTL.Seconds()), "refresh_token": refresh, "resource": resource, "scope": g.Scope})
+		externalScope := g.Scope
+		if g.EventsAuthorized {
+			externalScope += " " + mcpOAuthEventsScope
+		}
+		writeOAuthJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(mcpOAuthAccessTokenTTL.Seconds()), "refresh_token": refresh, "resource": resource, "scope": externalScope})
 	}
 }
 func writeOAuthError(w http.ResponseWriter, status int, code, description string) {

@@ -24,6 +24,9 @@ func mcpDBFailure(c *fiber.Ctx, err error) error {
 	if errors.Is(err, repository.ErrMCPClientSettings) {
 		return mcpFail(c, 400, err.Error())
 	}
+	if errors.Is(err, domain.ErrMCPEventPhone) {
+		return mcpFail(c, 400, err.Error())
+	}
 	if errors.Is(err, repository.ErrMCPSenderUnavailable) {
 		return mcpFail(c, 409, "La línea seleccionada ya no está disponible. Actualiza las líneas de WhatsApp.")
 	}
@@ -64,18 +67,30 @@ func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
 func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
 
 type messagingSenderConfig struct {
-	SendOnly         *bool           `json:"send_only"`
-	FileDownloadMode *string         `json:"file_download_mode"`
-	FileOrigins      json.RawMessage `json:"file_origins"`
-	AllowSend        *bool           `json:"allow_send"`
-	SenderDeviceID   *uuid.UUID      `json:"sender_device_id"`
-	SenderEpochID    *uuid.UUID      `json:"sender_epoch_id"`
-	LineDeviceID     *uuid.UUID      `json:"line_device_id"`
-	LineEpochID      *uuid.UUID      `json:"line_epoch_id"`
+	EventsEnabled         *bool           `json:"events_enabled"`
+	EventsAuthorizedPhone *string         `json:"events_authorized_phone"`
+	SendOnly              *bool           `json:"send_only"`
+	FileDownloadMode      *string         `json:"file_download_mode"`
+	FileOrigins           json.RawMessage `json:"file_origins"`
+	AllowSend             *bool           `json:"allow_send"`
+	SenderDeviceID        *uuid.UUID      `json:"sender_device_id"`
+	SenderEpochID         *uuid.UUID      `json:"sender_epoch_id"`
+	LineDeviceID          *uuid.UUID      `json:"line_device_id"`
+	LineEpochID           *uuid.UUID      `json:"line_epoch_id"`
 }
 
 func (cfg messagingSenderConfig) settings() (repository.MCPClientSettings, error) {
-	settings := repository.MCPClientSettings{SendOnly: cfg.SendOnly, Mode: cfg.FileDownloadMode}
+	settings := repository.MCPClientSettings{SendOnly: cfg.SendOnly, Mode: cfg.FileDownloadMode, EventsEnabled: cfg.EventsEnabled, EventsAuthorizedPhone: cfg.EventsAuthorizedPhone}
+	if cfg.EventsAuthorizedPhone != nil {
+		phone, err := domain.NormalizeMCPEventPhone(*cfg.EventsAuthorizedPhone)
+		if err != nil {
+			return settings, err
+		}
+		settings.EventsAuthorizedPhone = &phone
+	}
+	if cfg.EventsEnabled != nil && *cfg.EventsEnabled && cfg.EventsAuthorizedPhone != nil && *settings.EventsAuthorizedPhone == "" {
+		return settings, domain.ErrMCPEventPhone
+	}
 	if cfg.FileDownloadMode != nil && *cfg.FileDownloadMode != domain.MCPFileModeRestricted && *cfg.FileDownloadMode != domain.MCPFileModeTrusted {
 		return settings, repository.ErrMCPClientSettings
 	}
@@ -196,7 +211,7 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 		Name   *string `json:"name"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil) {
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil && req.EventsEnabled == nil && req.EventsAuthorizedPhone == nil) {
 		return mcpFail(c, 400, "Cambio de conexión no válido.")
 	}
 	name := ""

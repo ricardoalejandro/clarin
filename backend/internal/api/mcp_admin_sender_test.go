@@ -61,3 +61,27 @@ func TestMessagingFileSettingsPatch(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagingEventsSettingsPatch(t *testing.T) {
+	for _, tc := range []struct {
+		input, phone string
+		enabled, bad bool
+	}{
+		{`{"events_enabled":true,"events_authorized_phone":"+1 (202) 555-0100"}`, "+12025550100", true, false},
+		{`{"events_enabled":false,"events_authorized_phone":""}`, "", false, false},
+		{`{"events_enabled":true,"events_authorized_phone":""}`, "", true, true},
+		{`{"events_enabled":true,"events_authorized_phone":"12345@lid"}`, "", true, true},
+	} {
+		var cfg messagingSenderConfig
+		if err := json.Unmarshal([]byte(tc.input), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		s, err := cfg.settings()
+		if (err != nil) != tc.bad {
+			t.Fatalf("settings error=%v", err)
+		}
+		if !tc.bad && (s.EventsEnabled == nil || *s.EventsEnabled != tc.enabled || s.EventsAuthorizedPhone == nil || *s.EventsAuthorizedPhone != tc.phone) {
+			t.Fatal("incorrect event settings")
+		}
+	}
+}
