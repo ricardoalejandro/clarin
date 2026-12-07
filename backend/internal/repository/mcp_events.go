@@ -307,6 +307,15 @@ func (r *MCPRepository) ClaimMCPEventDeliveries(ctx context.Context, limit int) 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Avoid grant planning when there is no work to retire or claim. Include
+	// future retries and active leases so offline revocation still runs.
+	var queued bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_event_outbox WHERE status IN ('pending','retry','sending'))`).Scan(&queued); err != nil {
+		return nil, err
+	}
+	if !queued {
+		return []MCPEventDelivery{}, tx.Commit(ctx)
+	}
 	// Retire revoked/expired/private work even while offline, but retain valid
 	// consent for the same line epoch through temporary disconnects/restarts.
 	if _, err = tx.Exec(ctx, `UPDATE mcp_event_outbox target SET status='cancelled',lease_until=NULL,lease_id=NULL,last_error='authorization_revoked'
