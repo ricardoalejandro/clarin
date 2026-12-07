@@ -101,15 +101,41 @@ func (s *MCPServer) eventPrincipal(ctx context.Context) (*MCPPrincipal, error) {
 	return p, nil
 }
 
-func (s *MCPServer) eventAuthority(ctx context.Context) (*MCPPrincipal, error) {
+func (s *MCPServer) eventDiscovery(ctx context.Context) (*MCPPrincipal, *repository.MCPEventConsentState, error) {
 	p, err := s.eventPrincipal(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := s.repos.MCP.GetMCPEventAuthority(ctx, mcpEventActor(p)); err != nil {
-		return nil, err
+	state, err := s.repos.MCP.GetMCPEventConsentState(ctx, mcpEventActor(p))
+	if err != nil {
+		return nil, nil, err
 	}
-	return p, nil
+	if !state.Connected {
+		return nil, nil, repository.ErrMCPEventTemporarilyUnavailable
+	}
+	return p, state, nil
+}
+
+func mcpEventConsentChallenge(baseScope string) string {
+	return `Bearer resource_metadata="` + mcpPublicBaseURL + `/.well-known/oauth-protected-resource", error="insufficient_scope", error_description="Additional event consent is required for this existing connection.", scope="` + baseScope + ` ` + mcpOAuthEventsScope + `"`
+}
+
+func mcpEventRequestConsent(w http.ResponseWriter, request mcpEventRPCRequest, baseScope string, tool bool) {
+	challenge := mcpEventConsentChallenge(baseScope)
+	if tool {
+		// ChatGPT's tool-level linking UI consumes a tool error result, not a
+		// JSON-RPC error. Nothing is read or granted by returning this challenge.
+		mcpEventRPCReply(w, request.ID, map[string]any{
+			"isError": true, "content": []any{map[string]any{"type": "text", "text": "Autoriza el permiso de eventos para recibir tus mensajes con esta conexión."}},
+			"_meta": map[string]any{"mcp/www_authenticate": []string{challenge}},
+		}, nil)
+		return
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "error": mcpEventForbidden()})
 }
 
 // The existing SDK remains authoritative for tools and ordinary transport
@@ -169,16 +195,25 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				return
 			}
 			var p *MCPPrincipal
+			var discovery *repository.MCPEventConsentState
 			if request.Method == "events/unsubscribe" {
 				// Cancelling must also work while WhatsApp is disconnected or
 				// event consent is no longer active. The repository revalidates
 				// the base OAuth grant and ownership before changing any rows.
 				p, err = s.eventPrincipal(r.Context())
 			} else {
-				p, err = s.eventAuthority(r.Context())
+				p, discovery, err = s.eventDiscovery(r.Context())
 			}
 			if err != nil {
 				mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
+				return
+			}
+			if discovery != nil && !discovery.Consented && request.Method != "events/list" {
+				if request.Method == "events/subscribe" || isEventTool {
+					mcpEventRequestConsent(w, request, discovery.BaseScope, isEventTool)
+				} else {
+					mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
+				}
 				return
 			}
 			if isEventTool || isEventResource {
@@ -195,7 +230,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		capture := &mcpEventResponseCapture{header: make(http.Header)}
 		next.ServeHTTP(capture, r)
 		if capture.status >= 200 && capture.status < 300 {
-			if _, err := s.eventAuthority(r.Context()); err == nil {
+			if _, discovery, err := s.eventDiscovery(r.Context()); err == nil {
 				updated, changed := rewriteMCPEventMetadata(capture.body.Bytes(), capture.header.Get("Content-Type"), func(result map[string]any) {
 					if request.Method == "initialize" || request.Method == "server/discover" {
 						capabilities, _ := result["capabilities"].(map[string]any)
@@ -207,7 +242,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 						capabilities["resources"] = map[string]any{}
 					} else if request.Method == "tools/list" {
 						tools, _ := result["tools"].([]any)
-						result["tools"] = append(tools, mcpEventReadTools()...)
+						result["tools"] = append(tools, mcpEventReadTools(strings.Fields(discovery.BaseScope)...)...)
 					}
 				})
 				if changed {
