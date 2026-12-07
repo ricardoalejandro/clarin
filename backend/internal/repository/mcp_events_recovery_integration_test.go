@@ -167,12 +167,12 @@ func TestMCPEventsOfflineLeaseDefersWithoutConsumingAttemptsOrReading(t *testing
 	}
 	for _, lease := range []uuid.UUID{uuid.New(), uuid.Nil} {
 		if payload, err := f.repos.MCP.GetMCPEventPayload(ctx, first.ID, lease); payload != nil || !errors.Is(err, ErrMCPEventUnauthorized) {
-			t.Fatal("wrong lease learned transient authority or content")
+			t.Fatalf("wrong lease classification failed: payload_present=%t err=%v context_err=%v", payload != nil, err, ctx.Err())
 		}
 	}
 	f.exec(t, `UPDATE mcp_event_outbox SET lease_until=NOW()-INTERVAL '1 second' WHERE id=$1`, first.ID)
 	if payload, err := f.repos.MCP.GetMCPEventPayload(ctx, first.ID, first.LeaseID); payload != nil || !errors.Is(err, ErrMCPEventUnauthorized) {
-		t.Fatal("expired lease learned transient authority or content")
+		t.Fatalf("expired lease classification failed: payload_present=%t err=%v context_err=%v", payload != nil, err, ctx.Err())
 	}
 	f.exec(t, `UPDATE mcp_event_outbox SET lease_until=NOW()+INTERVAL '60 seconds' WHERE id=$1`, first.ID)
 	if payload, err := f.repos.MCP.GetMCPEventPayload(ctx, first.ID); payload != nil || !errors.Is(err, ErrMCPEventUnauthorized) {
