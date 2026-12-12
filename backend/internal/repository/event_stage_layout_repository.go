@@ -273,6 +273,9 @@ func (r *EventPipelineRepository) SaveEventStageLayout(ctx context.Context, acco
 	if _, err = tx.Exec(ctx, `UPDATE events SET pipeline_id=$1,stage_revision=stage_revision+1,updated_at=NOW() WHERE id=$2 AND account_id=$3`, *pipelineID, eventID, accountID); err != nil {
 		return nil, err
 	}
+	if err = remapEventBotStagesTx(ctx, tx, accountID, eventID, mapping, input.ActorID); err != nil {
+		return nil, err
+	}
 	remappedLogbooks, err := remapEventLogbookStageFiltersTx(ctx, tx, accountID, eventID, mapping, input.ActorID)
 	if err != nil {
 		return nil, err

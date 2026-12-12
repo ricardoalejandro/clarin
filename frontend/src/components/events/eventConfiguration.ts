@@ -1,6 +1,6 @@
 import { eventDetailPayload, eventLocalDateTime } from '@/app/dashboard/events/eventForm'
 
-export type EventConfigurationSection = 'data' | 'stages' | 'rules'
+export type EventConfigurationSection = 'data' | 'stages' | 'rules' | 'bot' | 'interests'
 export type EventConfigurationRecord = {
   id: string; updated_at?: string; name: string; description?: string | null; event_date?: string | null; event_end?: string | null
   location?: string | null; color: string; status: string; pipeline_id?: string | null

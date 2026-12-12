@@ -3973,6 +3973,12 @@ func Migrate(db *pgxpool.Pool) error {
 	migrations = append(migrations, automationRuntimeMigration)
 	migrations = append(migrations, eventParticipantSelectionMigrations()...)
 	migrations = append(migrations, PrivateChatChannelFunctionSQL, PrivateChatBindingTriggerSQL, privateLineHistorySQL)
+	migrations = append(migrations, botAIConfigMigrations()...)
+	migrations = append(migrations, botAILibraryMigrations()...)
+	migrations = append(migrations, BotAIProviderMigrations()...)
+	migrations = append(migrations, EventBotMigrations()...)
+	migrations = append(migrations, BotAIRuntimeMigrations()...)
+	migrations = append(migrations, botAIDeliveryMigrations()...)
 
 	var dataTx pgx.Tx
 	var dataMigrationKey string

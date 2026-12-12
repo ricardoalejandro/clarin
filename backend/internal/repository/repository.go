@@ -2302,7 +2302,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 				return tx.Commit(ctx)
 			}
 		}
-		if !errors.Is(err, pgx.ErrNoRows) || msg.Sender == nil || msg.Sender.UserID == nil {
+		if !errors.Is(err, pgx.ErrNoRows) || msg.Sender == nil || (msg.Sender.UserID == nil && !botAIOutgoing(msg)) {
 			if errors.Is(err, pgx.ErrNoRows) && (msg.ForwardingHydrated || privacyChanged) {
 				if reconcileErr := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); reconcileErr != nil {
 					return reconcileErr
@@ -2315,7 +2315,7 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 		}
 		// The provider echo can win the INSERT race. Attach verified attribution to that same message.
 		err = tx.QueryRow(ctx, `UPDATE messages SET sender=$4,send_operation_id=$5 WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
-		 AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
+		 AND is_from_me AND COALESCE(sender->>'origin','')<>'bot_ai' AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
 		if err != nil {
 			return err
 		}
@@ -2327,7 +2327,15 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 	} else {
 		created = true
 	}
+	if botAIOutgoing(msg) {
+		if err := confirmBotAIDeliveryTx(ctx, tx, msg); err != nil {
+			return err
+		}
+	}
 	if created {
+		if err := enqueueBotAIMessageTx(ctx, tx, msg); err != nil {
+			return err
+		}
 		if err := enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
 			return err
 		}

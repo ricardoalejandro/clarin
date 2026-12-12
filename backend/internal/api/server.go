@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,6 +58,7 @@ func strPtr(s string) *string {
 }
 
 type Server struct {
+	botAIHTTPClient        *http.Client
 	forwardTransport       forwardBatchTransport
 	forwardDeviceCheck     func(context.Context, uuid.UUID, uuid.UUID) (*domain.Device, error)
 	forwardCapabilityCheck func(uuid.UUID) bool
@@ -841,6 +843,10 @@ func (s *Server) setupRoutes() {
 	events.Post("/", s.handleCreateEvent)
 	events.Post("/from-leads", s.handleCreateEventFromLeads)
 	events.Get("/upcoming-actions", s.handleGetUpcomingActions)
+	events.Get("/:id/bot-profile", s.handleGetEventBotProfile)
+	events.Put("/:id/bot-profile", s.requirePermission(domain.PermBots), s.handlePutEventBotProfile)
+	events.Get("/:id/bot-interests", s.handleGetEventBotInterests)
+	events.Patch("/:id/bot-interests/:contactId", s.handlePatchEventBotInterest)
 	// Pipeline routes
 	events.Get("/pipelines", s.handleGetEventPipelines)
 	events.Post("/pipelines", s.handleCreateEventPipeline)
@@ -1207,10 +1213,26 @@ func (s *Server) setupRoutes() {
 	whatsappAPI.Get("/webhook-events", s.handleListWhatsAppWebhookEvents)
 	whatsappAPI.Get("/windows", s.handleListWhatsAppWindows)
 
-	// Chat bots v1 — administrable and simulable, no automatic paid sends in this phase
+	// Legacy flows and opt-in WhatsApp Web assistants.
 	bots := protected.Group("/bots", s.requirePermission(domain.PermBots))
 	bots.Get("/", s.handleListBots)
 	bots.Post("/", s.handleCreateBot)
+	bots.Get("/ai-provider", s.handleGetBotAIProvider)
+	bots.Put("/ai-provider", s.handleUpdateBotAIProvider)
+	bots.Post("/ai-provider/test", s.handleTestBotAIProvider)
+	aiBots := bots.Group("/ai", s.requirePermission(domain.PermEvents), s.requirePermission(domain.PermChats))
+	aiBots.Get("/", s.handleListAIBots)
+	aiBots.Post("/", s.handleSaveAIBot)
+	aiBots.Get("/events", s.handleAIEventPicker)
+	aiBots.Get("/library", s.handleBotAILibrary)
+	aiBots.Post("/library", s.handleBotAIArticle)
+	aiBots.Put("/library/:id", s.handleBotAIArticle)
+	aiBots.Delete("/library/:id", s.handleBotAIArticle)
+	aiBots.Put("/:id", s.handleSaveAIBot)
+	aiBots.Post("/:id/state", s.handleAIBotState)
+	aiBots.Post("/:id/simulate", s.handleSimulateBotAI)
+	aiBots.Get("/:id/reviews", s.handleListBotAIReviews)
+	aiBots.Post("/:id/reviews/:session/resume", s.handleResumeBotAIReview)
 	bots.Get("/:id", s.handleGetBot)
 	bots.Put("/:id", s.handleUpdateBot)
 	bots.Delete("/:id", s.handleDeleteBot)

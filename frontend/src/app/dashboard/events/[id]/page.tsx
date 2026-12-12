@@ -6,7 +6,7 @@ import { useEffect, useState, useCallback, useMemo, useRef, memo } from 'react'
 import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import {
-  ArrowLeft, Users, UserPlus, Search, Phone, MessageSquare, Mail,
+  ArrowLeft, Bot, Users, UserPlus, Search, Phone, MessageSquare, Mail,
   CheckCircle2, Clock, GripVertical, List, LayoutGrid, X, Plus, Trash2,
   Filter, Send, Maximize2, CalendarDays, Download,
   FileSpreadsheet, FileText, FileDown, Loader2, StickyNote,
@@ -21,6 +21,11 @@ import CreateCampaignModal, { CampaignFormResult } from '@/components/CreateCamp
 import type { SelectedPerson } from '@/components/ContactSelector'
 import { eventResourceFailure, isEventResourceAbort, loadEventResource, type EventResourceError } from '@/components/events/eventResource'
 import { reconcileEventStageFilters, reconcileEventStageIdentity } from '@/components/events/eventStageReconciliation'
+import type { EventConfigurationSection } from '@/components/events/eventConfiguration'
+import type { EventBotInterest } from '@/components/events/eventBotProfile'
+import { interestCardId, interestLanes, laneColors, laneName, useEventInterestBoard, virtualLaneId, type EventInterestBoard } from '@/components/events/useEventInterestBoard'
+import EventInterestCard, { InterestLink } from '@/components/events/EventInterestCard'
+import EventInterestDetail from '@/components/events/EventInterestDetail'
 import EventConfigurationWindow from '@/components/events/EventConfigurationWindow'
 import EventContactPicker from '@/components/events/EventContactPicker'
 import EventLogbooksWorkspace from '@/components/events/EventLogbooksWorkspace'
@@ -225,6 +230,8 @@ function mergeContactProfileIntoParticipant(participant: Participant, contact: C
 // ─── Memoized ParticipantCard ────────────────────────────────────────────────
 interface ParticipantCardProps {
   participant: Participant
+  interest?: EventBotInterest
+  openInterest: (row: EventBotInterest) => void
   isSelected: boolean
   isDetailActive: boolean
   isDragged: boolean
@@ -242,7 +249,7 @@ interface ParticipantCardProps {
 }
 
 const ParticipantCard = memo(function ParticipantCard({
-  participant: p, isSelected, isDetailActive, isDragged, selectionMode,
+  participant: p, interest, openInterest, isSelected, isDetailActive, isDragged, selectionMode,
   canDrag = true,
   canDelete = true,
   onToggleSelection, onOpenDetail, onDelete, onAccessibleDrop, selectedCount,
@@ -320,6 +327,7 @@ const ParticipantCard = memo(function ParticipantCard({
           {p.tags.length > 3 && <span className="px-1.5 py-0.5 text-slate-400 text-[10px]">+{p.tags.length - 3}</span>}
         </div>
       )}
+      {interest && !selectionMode && <InterestLink row={interest} open={openInterest} />}
       {p.next_action && (
         <div className="flex items-center gap-1 mt-2 text-[11px] text-amber-600">
           <Clock className="w-3 h-3" /><span className="truncate">{p.next_action}</span>
@@ -352,6 +360,10 @@ const ParticipantCard = memo(function ParticipantCard({
 
 // ─── Virtualized Kanban Column ───────────────────────────────────────────────
 interface VirtualColumnProps {
+  board: EventInterestBoard
+  openInterest: (row: EventBotInterest) => void
+  canManageInterest: boolean
+  acceptsInterestDrop?: boolean
   column: { id: string; name: string; color: string; participants: Participant[] }
   totalCount: number; hasMore: boolean; loadingMore: boolean
   onLoadMore: () => void
@@ -375,6 +387,7 @@ interface VirtualColumnProps {
 }
 
 const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
+  board, openInterest, canManageInterest, acceptsInterestDrop,
   column, totalCount, hasMore, loadingMore, onLoadMore,
   selectedIds, detailParticipantId, draggedId, dragOverColumn, selectionMode,
   onToggleSelection, onOpenDetail, onDelete, onAccessibleDrop,
@@ -383,17 +396,25 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
   stageOptions, onParticipantStageChange, compactLayout,
 }: VirtualColumnProps) {
   const parentRef = useRef<HTMLDivElement | null>(null)
-  const stageDrop = useCrmPipelineStageDrop(column.id, !canDragParticipants || stageEditMode)
+  const lane = board.columns.get(column.id)
+  const virtualLane = column.id.startsWith('interest:')
+  const acceptsDrop = virtualLane ? Boolean(acceptsInterestDrop) : canDragParticipants
+  const stageDrop = useCrmPipelineStageDrop(column.id, !acceptsDrop || stageEditMode)
+  const interestCount = lane?.total || 0
+  const interests = lane?.rows || []
+  const loadButton = interests.length < interestCount
+  const firstParticipant = interests.length + Number(loadButton)
   const [editingName, setEditingName] = useState(false)
   const [editName, setEditName] = useState(column.name)
   const editInputRef = useRef<HTMLInputElement>(null)
   const virtualizer = useVirtualizer({
-    count: column.participants.length,
+    count: firstParticipant + column.participants.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 140,
     overscan: 5,
     measureElement: (el) => el?.getBoundingClientRect().height || 140,
-    getItemKey: index => column.participants[index]?.id || `participant-index:${index}`,
+    getItemKey: index => index < interests.length ? interestCardId(interests[index])
+      : index < firstParticipant ? 'more-interests' : column.participants[index - firstParticipant].id,
   })
 
   useEffect(() => {
@@ -459,10 +480,10 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
             </div>
           )}
           <div className="flex items-center gap-1.5 shrink-0">
-            {column.participants.length < totalCount && (
-              <span className="text-[10px] text-slate-500 font-medium tabular-nums">{column.participants.length}/</span>
+            {column.participants.length + interests.length < totalCount + interestCount && (
+              <span className="text-[10px] text-slate-500 font-medium tabular-nums">{column.participants.length + interests.length}/</span>
             )}
-            <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white tabular-nums" style={{ backgroundColor: column.color }}>{totalCount}</span>
+            <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white tabular-nums" style={{ backgroundColor: column.color }}>{totalCount + interestCount}</span>
             {canManageStage && onDeleteStage && (
               <button
                 onClick={() => onDeleteStage(column.id, column.name, totalCount)}
@@ -474,6 +495,11 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
             )}
           </div>
         </div>
+        {(totalCount + interestCount) > 0 && board.columns.size > 0 && <p className="mt-1 text-[11px] font-medium text-slate-700">
+          {totalCount > 0 && totalCount + (totalCount === 1 ? ' participante' : ' participantes')}
+          {totalCount > 0 && interestCount > 0 && ' · '}
+          {interestCount > 0 && interestCount + (interestCount === 1 ? ' consulta sin reserva' : ' consultas sin reserva')}
+        </p>}
       </div>
       {stageEditMode && canManageStage && (
         <div className="px-3 py-2 bg-white border-x border-slate-100 flex items-center gap-1.5">
@@ -493,18 +519,31 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
         ref={node => { parentRef.current = node; stageDrop.setNodeRef(node) }}
         data-crm-pipeline-stage={column.id}
         className={`relative bg-slate-50/80 p-2 flex-1 overflow-y-auto kanban-col-scroll transition-colors ${
-          canDragParticipants && (stageDrop.isOver || dragOverColumn === column.id) ? 'ring-2 ring-inset' : ''
+          acceptsDrop && (stageDrop.isOver || dragOverColumn === column.id) ? 'ring-2 ring-inset' : ''
         }`}
         style={{ minHeight: 200, backgroundColor: stageDrop.isOver ? `${column.color}12` : undefined, '--tw-ring-color': `${column.color}99` } as React.CSSProperties}
       >
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
           {virtualizer.getVirtualItems().map((vi) => {
-            const p = column.participants[vi.index]
+            const itemStyle = { position: 'absolute' as const, top: 0, left: 0, width: '100%', transform: 'translateY(' + vi.start + 'px)' }
+            if (vi.index < firstParticipant) {
+              const row = interests[vi.index]
+              return <div key={vi.key} ref={virtualizer.measureElement} data-index={vi.index} className="pb-2" style={itemStyle}>
+                {row ? <EventInterestCard row={row} selected={detailParticipantId === interestCardId(row)} open={openInterest} stages={stageOptions}
+                  canDrag={canManageInterest && !board.changing} change={board.change} />
+                  : <button type="button" disabled={Boolean(board.more) || board.loading} className="min-h-11 w-full rounded-xl border border-slate-200 bg-white text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50" onClick={() => { void board.loadMore(column.id) }}>
+                    {board.more === column.id ? 'Cargando…' : 'Ver más consultas (' + (interestCount - interests.length) + ')'}
+                  </button>}
+              </div>
+            }
+            const p = column.participants[vi.index - firstParticipant]
             return (
-              <div key={p.id} ref={virtualizer.measureElement} data-index={vi.index} style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vi.start}px)` }}>
+              <div key={p.id} ref={virtualizer.measureElement} data-index={vi.index} style={itemStyle}>
                 <div className="pb-2">
                   <ParticipantCard
                     participant={p}
+                    interest={board.forParticipant(p)}
+                    openInterest={openInterest}
                     isSelected={selectedIds.has(p.id)}
                     isDetailActive={detailParticipantId === p.id}
                     isDragged={draggedId === p.id}
@@ -601,6 +640,7 @@ export default function EventDetailPage() {
     if (contactDetailRef.current && !contactDetailRef.current.canClose()) return false
     return !detachedDirtyRef.current || window.confirm('Hay cambios del contacto sin guardar. ¿Deseas cerrar y descartarlos?')
   }, [])
+  const [detailInterest, setDetailInterest] = useState<EventBotInterest | null>(null)
   const [detailParticipant, setDetailParticipant] = useState<Participant | null>(null)
   const [detailParticipantLoading, setDetailParticipantLoading] = useState(false)
   const [detailParticipantError, setDetailParticipantError] = useState('')
@@ -617,8 +657,8 @@ export default function EventDetailPage() {
   // WhatsApp inline chat
   const [devices, setDevices] = useState<Device[]>([])
   const whatsappChat = useWhatsAppChatLauncher({
-    sessionKey: detailParticipant?.id || null,
-    contactId: detailParticipant?.contact_id || null,
+    sessionKey: detailInterest ? interestCardId(detailInterest) : detailParticipant?.id || null,
+    contactId: detailInterest?.contact_id || detailParticipant?.contact_id || null,
   })
   const showInlineChat = whatsappChat.chatOpen
   const showDeviceSelector = whatsappChat.showDeviceSelector
@@ -658,10 +698,11 @@ export default function EventDetailPage() {
   const moreMenuRef = useRef<HTMLDivElement>(null)
 
   // Shared event configuration preserves each section's draft.
-  const [showEventConfiguration, setShowEventConfiguration] = useState(false)
+  const initialBotSection = searchParams.get('section')
+  const [showEventConfiguration, setShowEventConfiguration] = useState(initialBotSection === 'bot' || initialBotSection === 'interests')
   const configurationOpenRef = useRef(showEventConfiguration)
   configurationOpenRef.current = showEventConfiguration
-  const [configurationSection, setConfigurationSection] = useState<'data'|'stages'|'rules'>('data')
+  const [configurationSection, setConfigurationSection] = useState<EventConfigurationSection>(initialBotSection === 'bot' || initialBotSection === 'interests' ? initialBotSection : 'data')
   const beginStageEditMode = () => { setConfigurationSection('stages'); setShowEventConfiguration(true); setShowMoreMenu(false) }
   const [duplicatingEvent, setDuplicatingEvent] = useState(false)
 
@@ -1018,15 +1059,38 @@ export default function EventDetailPage() {
   const eventHasMembershipRules = event?.has_membership_rules ?? Boolean(event?.tag_formula?.trim())
   const eventIsReadOnly = isEventContextReadOnly(event?.status)
   const isCompactLayout = pageWidth > 0 && pageWidth < 768
-  const renderedStageData = stageData
-
-  const kanbanColumnCount = renderedStageData.length + (unassignedData.total_count > 0 ? 1 : 0)
 
   const allFilteredParticipants = useMemo(() => {
     if (viewMode === 'list') return listParticipants
     return allLoadedParticipants
   }, [viewMode, listParticipants, allLoadedParticipants])
 
+  const participantFilters = filterTagNames.size > 0 || excludeFilterTagNames.size > 0 || Boolean(appliedFormulaType === 'advanced' && appliedFormulaText) || Boolean(filterDatePreset) || filterHasPhone
+  const board = useEventInterestBoard({
+    eventId, enabled: event?.id === eventId && viewMode === 'kanban' && !participantFilters && !selectionMode,
+    search: debouncedSearch, stageFilter: filterStageIds, participants: allFilteredParticipants,
+    detailContact: showDetailPanel ? detailInterest?.contact_id || detailParticipant?.contact_id : undefined,
+    onParticipationChange: () => { void fetchParticipantsPaginated(); void fetchEvent(); if (viewMode === 'list') void fetchListParticipants(true) },
+  })
+  const activeInterest = detailInterest && (board.forContact(detailInterest.contact_id) || detailInterest)
+  const interestFocus = activeInterest && showDetailPanel ? interestCardId(activeInterest) : detailParticipant?.id || null
+  const draggedInterest = draggedId?.startsWith('contact:') ? Array.from(board.columns.values()).flatMap(lane => lane.rows).find(row => interestCardId(row) === draggedId) : undefined
+  const interestTotal = Array.from(board.columns.values()).reduce((sum, lane) => sum + lane.total, 0)
+  const automaticLanes = interestLanes.filter(lane => board.columns.get(virtualLaneId(lane))?.total).map(lane => ({
+    id: virtualLaneId(lane), name: laneName(lane), color: laneColors[lane],
+    total_count: 0, participants: [], has_more: false,
+  }))
+  const renderedStageData = [...automaticLanes, ...stageData]
+  const kanbanColumnCount = renderedStageData.length + (unassignedData.total_count > 0 ? 1 : 0)
+  const openInterest = (row: EventBotInterest) => {
+    if (showDetailPanel && !canLeaveDetail()) return
+    resetInlineChatState()
+    detailParticipantRequestRef.current++
+    board.clearActionError()
+    setDetailParticipant(null)
+    setDetailInterest(row)
+    setShowDetailPanel(true)
+  }
   const participantsWithPhone = useMemo(() => allFilteredParticipants.filter(p => p.phone), [allFilteredParticipants])
 
   // ─── Drag & Drop ────────────────────────────────────────────────────────────
@@ -1272,6 +1336,7 @@ export default function EventDetailPage() {
   const openDetailPanel = useCallback((p: Participant) => {
     if (showDetailPanel && detailParticipant?.id !== p.id && !canLeaveDetail()) return
     resetInlineChatState()
+    setDetailInterest(null)
     setDetailParticipant(p)
     setShowDetailPanel(true)
     setDetailParticipantLoading(true)
@@ -1906,10 +1971,11 @@ export default function EventDetailPage() {
         <div className={`${isCompactLayout ? 'flex-1 min-w-[10rem]' : 'min-w-0'} flex items-center gap-2 group/name`}>
           <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: event.color }} />
           <h1 className="min-w-0 truncate text-lg font-bold text-slate-900 max-sm:text-base" title={event.name}>{event.name}</h1>
-          <span className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full flex-shrink-0">{totalParticipantCount}</span>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600" title="Participantes"><Users aria-hidden className="h-3 w-3" />{totalParticipantCount}<span className="sr-only"> participantes</span></span>
+          {interestTotal > 0 && <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium tabular-nums text-sky-800" title="Consultas sin reserva"><MessageSquare aria-hidden className="h-3 w-3" />{interestTotal}<span className="sr-only"> consultas sin reserva</span></span>}
         </div>
 
-        <button onClick={()=>{setConfigurationSection('data');setShowEventConfiguration(true)}} disabled={eventIsReadOnly} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40"><Settings className="h-3.5 w-3.5"/>Configurar</button>
+        <button onClick={()=>{setConfigurationSection('data');setShowEventConfiguration(true)}} disabled={eventIsReadOnly || showEventConfiguration} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40"><Settings className="h-3.5 w-3.5"/>Configurar</button>
         {viewMode !== 'logbook' && <button onClick={()=>{setViewMode('logbook');setSelectionMode(false);setSelectedIds(new Set())}} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700"><BookOpen className="h-3.5 w-3.5"/>Bitácoras</button>}
 
 		<button onClick={openMembershipHistory} className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:border-emerald-300 hover:text-emerald-700 transition max-sm:min-h-11" title="Ver altas, salidas y reactivaciones">
@@ -1927,7 +1993,8 @@ export default function EventDetailPage() {
               <input
                 value={searchQuery}
                 onChange={e => updateParticipantSearch(e.target.value)}
-                placeholder="Buscar participante..."
+                placeholder={viewMode === 'kanban' ? 'Buscar contacto…' : 'Buscar participante…'}
+                aria-label={viewMode === 'kanban' ? 'Buscar contacto en el tablero' : 'Buscar participante'}
                 aria-busy={searchPending}
                 className={`w-full rounded-lg border bg-white py-1.5 pl-8 pr-24 text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500 ${isCompactLayout ? 'min-h-11 text-base' : 'text-sm'} ${activeFilterCount > 0 ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'}`}
               />
@@ -2398,10 +2465,18 @@ export default function EventDetailPage() {
                 </span>
               </button>
 
+              <button
+                type="button"
+                disabled={showEventConfiguration}
+                onClick={() => { setConfigurationSection('interests'); setShowEventConfiguration(true); setShowMoreMenu(false) }}
+                className="flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Bot className="h-4 w-4 text-slate-400" />Consultas del bot
+              </button>
               {/* 5. Editar etapas */}
               <button
                 onClick={beginStageEditMode}
-                disabled={eventIsReadOnly}
+                disabled={eventIsReadOnly || showEventConfiguration}
                 className="w-full min-h-11 flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-white"
               >
                 <PenLine className="w-4 h-4 text-slate-400" />
@@ -2460,9 +2535,15 @@ export default function EventDetailPage() {
         </div>
       )}
 
+      {viewMode === 'kanban' && (participantFilters || selectionMode) && <p className="mb-2 text-xs font-medium text-slate-600">La selección y los filtros de participantes ocultan las consultas sin inscripción.</p>}
+      {viewMode !== 'logbook' && (board.error || (board.actionError && (!activeInterest || !showDetailPanel))) && <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 px-3 text-sm text-amber-900">
+        <span className="min-w-0 flex-1">{board.actionError || board.error}</span>
+        <button type="button" className="min-h-11 font-semibold underline" onClick={() => { board.clearActionError(); board.reload() }}>Actualizar</button>
+      </div>}
+
       {/* ═══ Kanban View ═══ */}
       {viewMode === 'kanban' && (
-        <CrmPipelineDndContext stages={[...displayStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={eventIsReadOnly}>
+        <CrmPipelineDndContext stages={[...automaticLanes, ...displayStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={eventIsReadOnly}>
         <div className="flex-1 min-h-0 flex flex-col animate-view-enter">
           <div ref={topScrollRef} onScroll={handleTopScroll} className="overflow-x-auto kanban-scroll-top flex-shrink-0" style={{ height: 12 }}>
             <div style={{ width: `${kanbanColumnCount * 288}px`, height: 1 }} />
@@ -2472,13 +2553,17 @@ export default function EventDetailPage() {
               {renderedStageData.map((stageItem) => (
                 <VirtualKanbanColumn
                   key={stageItem.id}
+                  board={board}
+                  openInterest={openInterest}
+                  canManageInterest={event.status === 'active'}
+                  acceptsInterestDrop={Boolean(draggedInterest && !draggedInterest.stage_id && !draggedInterest.needs_review && (stageItem.id !== 'interest:review' || draggedInterest.can_manage))}
                   column={stageItem}
                   totalCount={stageItem.total_count}
                   hasMore={stageItem.has_more}
                   loadingMore={loadingMoreStages.has(stageItem.id)}
                   onLoadMore={() => loadMoreForStage(stageItem.id)}
                   selectedIds={selectedIds}
-                  detailParticipantId={detailParticipant?.id || null}
+                  detailParticipantId={interestFocus}
                   draggedId={draggedId}
                   dragOverColumn={dragOverColumn}
                   selectionMode={selectionMode}
@@ -2495,13 +2580,16 @@ export default function EventDetailPage() {
               {unassignedData.total_count > 0 && (
                 <VirtualKanbanColumn
                   key={CRM_PIPELINE_UNASSIGNED_STAGE_ID}
+                  board={board}
+                  openInterest={openInterest}
+                  canManageInterest={event.status === 'active'}
                   column={{ id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b', participants: unassignedData.participants }}
                   totalCount={unassignedData.total_count}
                   hasMore={unassignedData.has_more}
                   loadingMore={loadingMoreStages.has(CRM_PIPELINE_UNASSIGNED_STAGE_ID)}
                   onLoadMore={() => loadMoreForStage(CRM_PIPELINE_UNASSIGNED_STAGE_ID)}
                   selectedIds={selectedIds}
-                  detailParticipantId={detailParticipant?.id || null}
+                  detailParticipantId={interestFocus}
                   draggedId={draggedId}
                   dragOverColumn={dragOverColumn}
                   selectionMode={selectionMode}
@@ -2649,6 +2737,7 @@ export default function EventDetailPage() {
       {/* ═══ Logbook (Bitácora) View ═══ */}
       {viewMode === 'logbook' && <EventLogbooksWorkspace key={eventId} eventId={eventId} eventName={event.name} eventDate={event.event_date} eventEnd={event.event_end} readOnly={eventIsReadOnly} currentFilter={getSnapshotFilterBody()} onBack={()=>setViewMode('kanban')}/>}
       <EventConfigurationWindow open={showEventConfiguration} eventId={eventId} initialSection={configurationSection} onClose={()=>setShowEventConfiguration(false)} onSaved={async (_id, section, result) => {
+        if (section === 'bot') return
         if (section === 'stages') applyStageManagementResponse(result)
         else { await fetchEvent(); await fetchParticipantsPaginated(); if (viewMode === 'list') await fetchListParticipants(true) }
       }}/>
@@ -2670,14 +2759,14 @@ export default function EventDetailPage() {
       )}
 
       {/* ═══ Operational participant detail with an honest Event context ═══ */}
-      {detailParticipant && (
+      {(detailParticipant || activeInterest) && (
         <OperationalWindowShell
           open={showDetailPanel || showInlineChat}
           storageKey="clarin:crm-event-participant-window"
           storageScope={crmWindowStorageScope}
           title={event?.name || 'Evento'}
-          eyebrow="Participación en evento"
-          description={`${event?.name || 'Evento'} · ${detailParticipant.stage_name || 'Sin etapa'}`}
+          eyebrow={activeInterest ? 'Atención del evento' : 'Participación en evento'}
+          description={activeInterest ? activeInterest.name : (event.name + ' · ' + (detailParticipant?.stage_name || 'Sin etapa'))}
           icon={Users}
           defaultMode="docked"
           defaultWidth={1120}
@@ -2708,7 +2797,30 @@ export default function EventDetailPage() {
                 className="h-full"
               />
             ) : undefined}
-            detail={detailParticipant.contact_id ? (
+            detail={activeInterest ? (
+              <div className="h-full min-h-0 overflow-y-auto overscroll-contain" key={activeInterest.contact_id}>
+                <EventInterestDetail event={event} board={board} row={activeInterest} stages={displayStages} readOnly={event.status !== 'active'}
+                  onParticipant={id => openDetailPanel({ id, event_id: eventId, contact_id: activeInterest.contact_id, name: activeInterest.name, phone: activeInterest.phone, status: activeInterest.status })} />
+                <ContactDetailSurface
+                  ref={contactDetailRef}
+                  contactId={activeInterest.contact_id}
+                  context={{ type: 'contact', id: activeInterest.contact_id }}
+                  initialContact={{ id: activeInterest.contact_id, name: activeInterest.name, phone: activeInterest.phone, extra_phones: [], structured_tags: [], custom_field_values: [] }}
+                  hideHeader parentOwnsScroll
+                  onClose={() => { setShowDetailPanel(false); resetInlineChatState() }}
+                  onSendMessage={handleSendWhatsApp}
+                  sendingMessage={whatsappChat.pending}
+                  messageError={whatsappChat.error}
+                  messageNotice={whatsappChat.notice}
+                  messageDisabled={whatsappChat.messageDisabled}
+                  checkingMessage={whatsappChat.checkingAvailability}
+                  messageLabel={whatsappChat.messageLabel}
+                  onPrepareMessage={whatsappChat.prepare}
+                  onRetryMessage={whatsappChat.canRetry ? whatsappChat.retry : undefined}
+                  onContactChange={() => board.reload()}
+                />
+              </div>
+            ) : !detailParticipant ? null : detailParticipant.contact_id ? (
               <ContactDetailSurface
                 ref={contactDetailRef}
                 contactId={detailParticipant.contact_id}
@@ -2731,6 +2843,7 @@ export default function EventDetailPage() {
                   extra_phones: [],
                   custom_field_values: [],
                 }}
+                quickActions={board.forParticipant(detailParticipant) && <button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100" onClick={() => openInterest(board.forParticipant(detailParticipant)!)}><Bot className="h-4 w-4" />Ver atención del bot<ChevronRight className="h-4 w-4" /></button>}
                 title="Detalles"
                 subtitle="Contacto y participación en el evento"
                 contextActionsDisabled={eventIsReadOnly || detailParticipant.membership_state === 'inactive'}

@@ -39,6 +39,6 @@ export function nextPendingChat(chats: Chat[], currentId: string | null, anchor?
 }
 export function messageAuthor(message: Message): { name: string; origin: string } {
   const sender = message.sender
-  const origins: Record<string, string> = { manual: 'Enviado desde Clarin', quick_reply: 'Respuesta rápida', automation: 'Envío automático o integración', campaign: 'Campaña', whatsapp_external: 'Enviado desde WhatsApp', history: 'Historial importado' }
+  const origins: Record<string, string> = { bot_ai: 'Bot de IA', manual: 'Enviado desde Clarin', quick_reply: 'Respuesta rápida', automation: 'Envío automático o integración', campaign: 'Campaña', whatsapp_external: 'Enviado desde WhatsApp', history: 'Historial importado' }
   return { name: sender?.name || (sender?.origin === 'whatsapp_external' ? 'Usuario de WhatsApp no identificado' : sender?.origin === 'automation' ? 'Sistema' : sender?.origin === 'campaign' ? 'Campaña' : 'Autor no registrado'), origin: sender ? origins[sender.origin] || 'Origen no registrado' : 'Este mensaje no conserva información del usuario que lo envió.' }
 }
