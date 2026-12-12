@@ -26,6 +26,69 @@ describe('device administration canonical state', () => {
     await act(async () => { reads[0](json({ success: true, devices: [device] })) })
     expect(view.result.current.devices[0]?.name).toBe('Canonical new name')
   })
+  it('never starts a QR connection for a missing, deleted or official channel', async () => {
+    const rows: Device[] = [{ ...device, provider: 'whatsapp_cloud_api' }, { ...device, id: 'removing', status: 'deleting' }]
+    const request = vi.fn(async () => json({ success: true, devices: rows }))
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await waitFor(() => expect(view.result.current.total).toBe(2))
+    for (const id of ['missing', 'removing', device.id]) {
+      expect(await view.result.current.connectDevice(id)).toBeUndefined()
+    }
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('guards the 201 snapshot against earlier reads, prevents duplicate connects and cancels the old account', async () => {
+    let stale!: (response: Response) => void
+    let late!: (response: Response) => void
+    let signal!: AbortSignal
+    const created = { ...device, status: 'disconnected' }
+    const fetchMock = vi.fn((_input: RequestInfo | URL, options?: RequestInit) => new Promise<Response>(resolve => {
+      if (options?.method === 'POST') { signal = options.signal!; late = resolve }
+      else stale = resolve
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    let connection!: ReturnType<typeof view.result.current.connectDevice>
+    act(() => { connection = view.result.current.connectDevice(created.id, created) })
+    await act(async () => {
+      await view.result.current.connectDevice(created.id)
+      stale(json({ success: true, devices: [] }))
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(view.result.current.devices).toEqual([created])
+    expect(view.result.current.connectingIds.has(created.id)).toBe(true)
+    act(() => { beginAuthIdentityChange() })
+    expect(signal.aborted).toBe(true)
+    await act(async () => {
+      late(json({ success: true }))
+      expect(await connection).toBeUndefined()
+    })
+    expect(view.result.current.devices).toEqual([])
+    expect(view.result.current.connectingIds.size).toBe(0)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    act(() => { completeAuthIdentityChange() })
+  })
+
+  it('ends a stalled connection and reconciles the same device after timeout', async () => {
+    vi.useFakeTimers()
+    const offline = { ...device, status: 'disconnected' }
+    const fetchMock = vi.fn((_input: RequestInfo | URL, options?: RequestInit) => {
+      if (options?.method !== 'POST') return Promise.resolve(json({ success: true, devices: [offline] }))
+      return new Promise<Response>((_, reject) => options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await act(async () => {})
+    let connection!: ReturnType<typeof view.result.current.connectDevice>
+    act(() => { connection = view.result.current.connectDevice(device.id) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+    expect((await connection)?.failure).toContain('confirmar la conexión')
+    expect(view.result.current.connectingIds.size).toBe(0)
+    expect(view.result.current.devices).toEqual([offline])
+    expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  })
+
   it('allows a six-second initial response to finish without polling cancellation', async () => {
     vi.useFakeTimers()
     let aborts = 0

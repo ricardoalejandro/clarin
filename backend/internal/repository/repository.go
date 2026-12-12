@@ -1119,12 +1119,13 @@ func (r *DeviceRepository) GetAll(ctx context.Context) ([]*domain.Device, error)
 	return devices, nil
 }
 
-func (r *DeviceRepository) UpdateStatus(ctx context.Context, id uuid.UUID, status string) error {
-	query := `UPDATE devices SET status = $1, qr_code = NULL, updated_at = NOW() WHERE id = $2 AND delete_operation_id IS NULL`
-	if status == domain.DeviceStatusConnecting {
-		query = `UPDATE devices SET status = $1, updated_at = NOW() WHERE id = $2 AND delete_operation_id IS NULL`
+func (r *DeviceRepository) UpdateStatus(ctx context.Context, accountID, id uuid.UUID, status string) error {
+	// Even a new "connecting" attempt invalidates the previous challenge.
+	ct, err := r.db.Exec(ctx, `UPDATE devices SET status=$3, qr_code=NULL, updated_at=NOW()
+		WHERE account_id=$1 AND id=$2 AND delete_operation_id IS NULL`, accountID, id, status)
+	if err == nil && ct.RowsAffected() == 0 {
+		return r.Active(ctx, accountID, id)
 	}
-	_, err := r.db.Exec(ctx, query, status, id)
 	return err
 }
 
@@ -1169,10 +1170,12 @@ func (r *DeviceRepository) UpdateCloudAPIConfig(ctx context.Context, id uuid.UUI
 	return err
 }
 
-func (r *DeviceRepository) UpdateQRCode(ctx context.Context, id uuid.UUID, qrCode string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE devices SET qr_code = $1, status = $2, updated_at = NOW() WHERE id = $3 AND delete_operation_id IS NULL
-	`, qrCode, domain.DeviceStatusConnecting, id)
+func (r *DeviceRepository) UpdateQRCode(ctx context.Context, accountID, id uuid.UUID, qrCode string) error {
+	ct, err := r.db.Exec(ctx, `UPDATE devices SET qr_code=$3, updated_at=NOW()
+		WHERE account_id=$1 AND id=$2 AND delete_operation_id IS NULL AND status='connecting'`, accountID, id, qrCode)
+	if err == nil && ct.RowsAffected() == 0 {
+		return ErrDeviceSessionConflict
+	}
 	return err
 }
 

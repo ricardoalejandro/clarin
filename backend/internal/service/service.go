@@ -1005,12 +1005,8 @@ func (s *DeviceService) GetByAccountID(ctx context.Context, accountID uuid.UUID)
 			device.RuntimeCapabilities = &domain.DeviceRuntimeCapabilities{}
 			continue
 		}
-		status := s.pool.GetDeviceStatus(device.ID)
-		device.Status = &status
-		qr := s.pool.GetQRCode(device.ID)
-		if qr != "" {
-			device.QRCode = &qr
-		}
+		status, qr := s.pool.DeviceConnectionState(device.AccountID, device.ID)
+		device.Status, device.QRCode = &status, qr
 		connected := status == domain.DeviceStatusConnected
 		device.RuntimeCapabilities = &domain.DeviceRuntimeCapabilities{
 			CanStartChat:           connected,
@@ -1043,12 +1039,8 @@ func (s *DeviceService) GetByID(ctx context.Context, deviceID uuid.UUID) (*domai
 		return device, nil
 	}
 
-	status := s.pool.GetDeviceStatus(device.ID)
-	device.Status = &status
-	qr := s.pool.GetQRCode(device.ID)
-	if qr != "" {
-		device.QRCode = &qr
-	}
+	status, qr := s.pool.DeviceConnectionState(device.AccountID, device.ID)
+	device.Status, device.QRCode = &status, qr
 	connected := status == domain.DeviceStatusConnected
 	device.RuntimeCapabilities = &domain.DeviceRuntimeCapabilities{
 		CanStartChat:           connected,

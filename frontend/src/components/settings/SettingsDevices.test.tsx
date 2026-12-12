@@ -31,7 +31,7 @@ function fixture(devices: unknown[], mutation: (input: string, options: RequestI
   const request = vi.fn((input: RequestInfo | URL, options: RequestInit = {}) => {
     const url = String(input)
     if (options.method === 'DELETE' || options.method === 'PUT' || options.method === 'POST') return mutation(url, options)
-    if (url === '/api/devices') return Promise.resolve(json({ success: true, devices }))
+    if (url === '/api/devices') return Promise.resolve(json({ success: true, devices: [...devices] }))
     if (url === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'actor', username: 'QA', email: '', account_id: 'synthetic-account', account_name: 'Synthetic Account', role: 'admin', is_admin: true } }))
     return Promise.resolve(json({ success: false }))
   })
@@ -187,5 +187,149 @@ describe('device administration controls', () => {
     const write = request.mock.calls.find(([, options]) => options?.method === 'PUT')!
     expect(JSON.parse(String(write[1]?.body))).toEqual({ name: 'Nombre nuevo' })
     await waitFor(() => expect(within(editor).getByRole('button', { name: 'Guardar' })).toBeEnabled())
+  })
+})
+
+describe('WhatsApp pairing', () => {
+  const firstCode = 'data:image/png;base64,b25l'
+  const secondCode = 'data:image/png;base64,dHdv'
+  const offline = { ...device, status: 'disconnected' }
+  const scanning = { ...device, status: 'connecting', qr_code: firstCode }
+  const emit = async (event: string) => act(async () => {
+    mocks.listeners.forEach(listener => listener({ event, data: { device_id: device.id } }))
+  })
+  beforeEach(() => {
+    // Native modal focus management is exercised by the browser suite.
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false },
+    })
+  })
+
+  it('keeps a 201 when WhatsApp is unavailable, retries only /connect, rotates the QR and closes on connection', async () => {
+    const rows: typeof device[] = []
+    let attempts = 0
+    const request = fixture(rows, async url => {
+      if (url === '/api/devices') {
+        rows.push(offline)
+        return json({ success: true, device: offline }, 201)
+      }
+      if (url !== '/api/devices/device-1/connect') throw new Error('Unexpected mutation')
+      if (++attempts === 1) return json({ success: false, error: 'internal provider failure' }, 503)
+      rows[0] = scanning
+      return json({ success: true })
+    })
+    render(<SettingsPage />)
+    await screen.findByText('No hay dispositivos')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar' }))
+    fireEvent.change(screen.getByPlaceholderText('Nombre del canal'), { target: { value: device.name } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y Conectar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'No se pudo conectar' })
+    expect(dialog).toHaveTextContent('Dispositivo creado')
+    expect(dialog).toHaveTextContent('No se pudo conectar con WhatsApp')
+    expect(dialog).not.toHaveTextContent('internal provider failure')
+    expect(screen.getByText('Desconectado')).toBeVisible()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar conexión' }))
+    expect(await within(dialog).findByRole('img')).toHaveAttribute('src', firstCode)
+    expect(screen.getByText('Pendiente de escaneo')).toBeVisible()
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST').map(([url]) => url)).toEqual([
+      '/api/devices', '/api/devices/device-1/connect', '/api/devices/device-1/connect',
+    ])
+    rows[0] = { ...scanning, qr_code: secondCode }
+    await emit('qr_code')
+    expect(within(dialog).getByRole('img')).toHaveAttribute('src', secondCode)
+    rows[0] = { ...scanning, qr_code: '' }
+    await emit('device_status')
+    expect(within(dialog).queryByRole('img')).toBeNull()
+    expect(dialog).toHaveTextContent('Verificando la vinculación')
+    rows[0] = { ...device, qr_code: secondCode }
+    await emit('device_status')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('Dispositivo conectado a WhatsApp.')).toBeVisible()
+  })
+
+  it('opens immediately during a slow initial connection and renders the code even before POST resolves', async () => {
+    const rows: typeof device[] = []
+    let finish!: (response: Response) => void
+    fixture(rows, async url => {
+      if (url === '/api/devices') {
+        rows.push(offline)
+        return json({ success: true, device: offline }, 201)
+      }
+      return new Promise(resolve => { finish = resolve })
+    })
+    render(<SettingsPage />)
+    await screen.findByText('No hay dispositivos')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar' }))
+    fireEvent.change(screen.getByPlaceholderText('Nombre del canal'), { target: { value: device.name } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear y Conectar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Preparando el código QR' })
+    expect(within(dialog).queryByRole('img')).toBeNull()
+    rows[0] = scanning
+    await emit('qr_code')
+    expect(within(dialog).getByRole('img')).toHaveAttribute('src', firstCode)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }))
+    await act(async () => finish(json({ success: true })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ver QR' })).toBeVisible()
+  })
+
+  it('stops showing an expired code on a state-only change and retries on the same device', async () => {
+    const rows = [scanning]
+    const request = fixture(rows, async () => {
+      rows[0] = { ...scanning, qr_code: secondCode }
+      return json({ success: true })
+    })
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Ver QR' }))
+    const dialog = screen.getByRole('dialog', { name: 'Escanea el código QR' })
+    rows[0] = { ...scanning, status: 'disconnected' }
+    await emit('device_status')
+    expect(within(dialog).queryByRole('img')).toBeNull()
+    expect(dialog).toHaveTextContent('El código caducó')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar conexión' }))
+    expect(await within(dialog).findByRole('img')).toHaveAttribute('src', secondCode)
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('requires explicit confirmation before resetting a lost session and can retry a failed reset', async () => {
+    const rows = [{ ...offline, jid: 'saved-session' }]
+    const writes: string[] = []
+    let resetAttempts = 0
+    fixture(rows, async url => {
+      writes.push(url)
+      if (url.endsWith('/reset')) {
+        if (++resetAttempts === 1) return json({ success: false }, 503)
+        rows[0] = offline
+        return json({ success: true })
+      }
+      if (rows[0].jid) return json({ success: false, code: 'whatsapp_relink_required' }, 409)
+      rows[0] = scanning
+      return json({ success: true })
+    })
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Conectar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Vuelve a vincular el teléfono' })
+    expect(within(dialog).queryByRole('button', { name: 'Reintentar conexión' })).toBeNull()
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Re-vincular' }))
+    expect(writes).toEqual(['/api/devices/device-1/connect'])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Re-vincular' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('No se pudo confirmar el cierre')
+    expect(writes).toEqual(['/api/devices/device-1/connect', '/api/devices/device-1/reset'])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Re-vincular' }))
+    expect(await within(dialog).findByRole('img')).toHaveAttribute('src', firstCode)
+    expect(writes).toEqual(['/api/devices/device-1/connect', '/api/devices/device-1/reset', '/api/devices/device-1/reset', '/api/devices/device-1/connect'])
+  })
+
+  it('keeps QR images and new pairing requests off phones and explains where to complete the scan', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: true, media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const request = fixture([scanning], async () => json({ success: false }))
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Acciones de Synthetic channel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Completar vinculación en computadora' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('desde una computadora')
+    expect(screen.queryByAltText('Código QR de WhatsApp')).toBeNull()
+    expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
   })
 })

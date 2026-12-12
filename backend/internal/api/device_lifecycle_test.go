@@ -10,6 +10,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/whatsapp"
 )
 
 func TestDeviceActionsExposeLifecycleConflictsWithoutProviderMaterial(t *testing.T) {
@@ -22,6 +23,8 @@ func TestDeviceActionsExposeLifecycleConflictsWithoutProviderMaterial(t *testing
 		{"pending", fmt.Errorf("wrapped: %w", repository.ErrDeviceDeleting), 409, "device_deleting"},
 		{"foreign_or_missing", repository.ErrDeviceNotFound, 404, "device_not_found"},
 		{"identity_changed", repository.ErrDeviceSessionConflict, 409, "device_session_identity_conflict"},
+		{"connection_failed", fmt.Errorf("private-material: %w", whatsapp.ErrDeviceConnectionFailed), 503, "whatsapp_connection_failed"},
+		{"relink_required", fmt.Errorf("private-material: %w", whatsapp.ErrDeviceRelinkRequired), 409, "whatsapp_relink_required"},
 		{"provider_failure", errors.New("provider session private-material"), 500, "device_action_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
