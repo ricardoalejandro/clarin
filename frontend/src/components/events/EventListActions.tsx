@@ -1,10 +1,10 @@
 'use client'
 import { useState } from 'react'
-import { MoreHorizontal, Settings2, Copy, Ban, FolderInput, ListOrdered, BookOpen } from 'lucide-react'
+import { MoreHorizontal, Settings2, Copy, Ban, FolderInput, ListOrdered, BookOpen, Bot } from 'lucide-react'
 import WorkspaceActionsMenu from '@/components/operational-overlay/WorkspaceActionsMenu'
 
-export function EventListActions({ name, readOnly, busy, configurationOpen = false, onConfigure, onStages, onLogbooks, onDuplicate, onCancel, folders, folderID, onMove }: {
- name:string; readOnly:boolean; busy:boolean; configurationOpen?:boolean; onConfigure:()=>void;onStages:()=>void;onLogbooks:()=>void;onDuplicate:()=>void;onCancel:()=>void;
+export function EventListActions({ name, readOnly, busy, configurationOpen = false, onConfigure, onStages, onBot, onLogbooks, onDuplicate, onCancel, folders, folderID, onMove }: {
+ name:string; readOnly:boolean; busy:boolean; configurationOpen?:boolean; onConfigure:()=>void;onStages:()=>void;onBot?:()=>void;onLogbooks:()=>void;onDuplicate:()=>void;onCancel:()=>void;
  folders:{id:string;name:string}[];folderID?:string|null;onMove:(id:string|null)=>void
 }) {
  const [anchor,setAnchor]=useState<HTMLElement|null>(null)
@@ -23,6 +23,7 @@ export function EventListActions({ name, readOnly, busy, configurationOpen = fal
    </> : <>
     <button role="menuitem" className={style} disabled={readOnly || configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta para editar otro evento' : undefined} onClick={action(onConfigure)}><Settings2 className="h-4 w-4"/>Configurar evento</button>
     <button role="menuitem" className={style} disabled={readOnly || configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta para editar otro evento' : undefined} onClick={action(onStages)}><ListOrdered className="h-4 w-4"/>Organizar etapas</button>
+    {onBot && <button role="menuitem" className={style} disabled={configurationOpen} onClick={action(onBot)}><Bot className="h-4 w-4"/>{readOnly ? 'Consultas del bot' : 'Ficha del bot'}</button>}
     <button role="menuitem" className={style} disabled={configurationOpen} title={configurationOpen ? "Cierra la configuración abierta antes de navegar" : undefined} onClick={action(onLogbooks)}><BookOpen className="h-4 w-4"/>Bitácoras</button>
     <div className="my-1 border-t border-slate-100"/>
     <button role="menuitem" className={style} onClick={()=>setMoving(true)}><FolderInput className="h-4 w-4"/>Mover a carpeta</button>

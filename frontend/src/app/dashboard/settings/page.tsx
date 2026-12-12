@@ -3,8 +3,10 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { User, Building, Bell, Shield, LogOut, Save, Loader2, Volume2, VolumeX, BellRing, BellOff, Eye, EyeOff, Play, Zap, Plus, Pencil, Trash2, X, Link2, RefreshCw, CheckCircle2, XCircle, Power, Activity, Inbox, ChevronDown, ChevronRight, GripVertical, Smartphone, Wifi, WifiOff, Signal, QrCode, Edit, Key, Copy, ExternalLink, Settings, ArrowLeft, Users, Globe, Hash, Calendar, ToggleLeft, Mail, Phone, Link, DollarSign, Type, Tag, List, AlertCircle, HardDrive } from 'lucide-react'
+import { User, Building, Bell, Shield, LogOut, Save, Loader2, Volume2, VolumeX, BellRing, BellOff, Eye, EyeOff, Play, Zap, Plus, Pencil, Trash2, X, Link2, RefreshCw, CheckCircle2, XCircle, Power, Activity, Inbox, ChevronDown, ChevronRight, GripVertical, Smartphone, Wifi, WifiOff, Signal, QrCode, Edit, Key, Copy, ExternalLink, Settings, ArrowLeft, Users, Globe, Hash, Calendar, ToggleLeft, Mail, Phone, Link, DollarSign, Type, Tag, List, AlertCircle, HardDrive, Bot } from 'lucide-react'
 import { logoutFromBrowser, subscribeWebSocket } from '@/lib/api'
+import BotAIConnection from '@/components/bots/BotAIConnection'
+import EditorConfirmDialog from '@/components/documents/EditorConfirmDialog'
 import WhatsAppAPISettingsPanel from '@/components/WhatsAppAPISettingsPanel'
 import PasswordStrengthChecklist, { getPasswordIssues } from '@/components/PasswordStrengthChecklist'
 import { CustomFieldDefinition, CustomFieldType, CustomFieldOption, CustomFieldConfig } from '@/types/custom-field'
@@ -974,6 +976,14 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState('profile')
+  const botTab = useRef<HTMLButtonElement>(null)
+  const [connectionDirty, setConnectionDirty] = useState(false)
+  const [pendingTab, setPendingTab] = useState('')
+  const canSeeBotConnection = !!user && (user.is_super_admin || user.role === 'admin' || user.role === 'super_admin' ||
+    user.permissions?.includes('bots') || user.permissions?.includes('*'))
+  useEffect(() => {
+    if (activeTab === 'bot-ai' && !loading) botTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeTab, loading, canSeeBotConnection])
   const [formData, setFormData] = useState({
     userName: '',
     userEmail: '',
@@ -1732,6 +1742,7 @@ export default function SettingsPage() {
     { id: 'profile', label: 'Perfil', icon: User },
     { id: 'account', label: 'Cuenta', icon: Building },
     ...((user?.is_super_admin || user?.is_admin || user?.permissions?.includes('integrations') || user?.permissions?.includes('*')) ? [{ id: 'integrations', label: 'Integraciones', icon: Link2 }] : []),
+    ...(canSeeBotConnection ? [{ id: 'bot-ai', label: 'IA de Bots', icon: Bot }] : []),
     ...((user?.is_super_admin || user?.is_admin || user?.permissions?.includes('devices') || user?.permissions?.includes('*')) ? [{ id: 'devices', label: 'Dispositivos', icon: Smartphone }] : []),
     ...((user?.is_super_admin || user?.is_admin || user?.permissions?.includes('integrations') || user?.permissions?.includes('*')) ? [{ id: 'whatsapp-api', label: 'WhatsApp API', icon: Globe }] : []),
     ...(canManageQuickReplies ? [{ id: 'quick-replies', label: 'Resp. Rápidas', icon: Zap }] : []),
@@ -1773,7 +1784,11 @@ export default function SettingsPage() {
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                ref={tab.id === 'bot-ai' ? botTab : undefined}
+                onClick={() => {
+                  if (activeTab === 'bot-ai' && tab.id !== activeTab && connectionDirty) setPendingTab(tab.id)
+                  else setActiveTab(tab.id)
+                }}
                 className={`flex min-h-11 items-center gap-1.5 px-3 py-2.5 sm:px-5 sm:py-3 font-medium transition whitespace-nowrap text-xs sm:text-sm ${
                   activeTab === tab.id
                     ? 'text-emerald-600 border-b-2 border-emerald-600 bg-emerald-50/50'
@@ -2826,6 +2841,22 @@ export default function SettingsPage() {
             </div>
           )}
 
+          {activeTab === 'bot-ai' && (canSeeBotConnection
+            ? <BotAIConnection key={user?.id + ':' + user?.account_id} onDirtyChange={setConnectionDirty} />
+            : <p role="alert" className="text-sm text-slate-600">Necesitas acceso a Bots para ver la conexión de IA de esta cuenta.</p>)}
+          {activeTab === 'bot-ai' && pendingTab && (
+            <EditorConfirmDialog title="¿Salir de la conexión de IA?" onCancel={() => setPendingTab('')}
+              actions={<>
+                <button type="button" className="min-h-11 rounded-xl border border-slate-200 px-3 text-sm font-medium" onClick={() => setPendingTab('')}>Seguir editando</button>
+                <button type="button" className="min-h-11 rounded-xl bg-rose-700 px-3 text-sm font-semibold text-white" onClick={() => {
+                  setConnectionDirty(false)
+                  setActiveTab(pendingTab)
+                  setPendingTab('')
+                }}>Descartar cambios</button>
+              </>}>
+              <p>Se descartarán los cambios que no hayas guardado, incluida cualquier clave que hayas escrito.</p>
+            </EditorConfirmDialog>
+          )}
           {activeTab === 'mcp' && user && (user.mcp_admin && user.account_id
             ? <AccountMCPPanel key={user.id + ':' + user.account_id} accountId={user.account_id} accountName={account?.id === user.account_id ? account.name : ''} />
             : <p role="alert" className="text-sm text-slate-600">Necesitas administrar esta cuenta para gestionar sus conexiones MCP.</p>)}

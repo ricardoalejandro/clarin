@@ -12,6 +12,7 @@ import {
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { cancelEventResource } from '@/components/events/eventCancellation'
+import type { EventConfigurationSection } from '@/components/events/eventConfiguration'
 import EventConfigurationWindow from '@/components/events/EventConfigurationWindow'
 import { EventStageSummary, type EventStageSummaryItem } from '@/components/events/EventStageSummary'
 import { EventListActions } from '@/components/events/EventListActions'
@@ -189,7 +190,7 @@ export default function EventsPage() {
   // Event modal
   const [showCreate, setShowCreate] = useState(false)
   const [editEvent, setEditEvent] = useState<Event | null>(null)
-  const [configurationSection, setConfigurationSection] = useState<'data'|'stages'|'rules'>('data')
+  const [configurationSection, setConfigurationSection] = useState<EventConfigurationSection>('data')
   // Folder modal
   const [showFolderModal, setShowFolderModal] = useState(false)
   const [editFolder, setEditFolder] = useState<EventFolder | null>(null)
@@ -486,6 +487,7 @@ export default function EventsPage() {
   }
   const resetEventForm = () => { if (configurationOpen) return; setEditEvent(null); setConfigurationSection('data') }
   const openEditEvent = (ev: Event) => { if (configurationOpen) return; setConfigurationSection('data'); setEditEvent(ev) }
+  const openBotConfiguration = (ev: Event) => { if (configurationOpen) return; setConfigurationSection(isEventContextReadOnly(ev.status) ? 'interests' : 'bot'); setEditEvent(ev) }
   const openStageConfiguration = (ev: Event) => { if (configurationOpen) return; setConfigurationSection('stages'); setEditEvent(ev) }
 
   const handleCancelEvent = async (ev: Event) => {
@@ -899,7 +901,7 @@ export default function EventsPage() {
                       </button>
                       <div className="flex items-center justify-end border-t border-slate-100 px-2 py-1">
                         <EventListActions configurationOpen={configurationOpen} name={ev.name} readOnly={isEventContextReadOnly(ev.status)} busy={duplicatingEventID===ev.id || cancellingEventID===ev.id} folders={folders} folderID={ev.folder_id}
-                          onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
+                          onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onBot={()=>openBotConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
                           onDuplicate={()=>{void handleDuplicateEvent(ev.id)}} onCancel={()=>{void handleCancelEvent(ev)}} onMove={id=>{void moveEventToFolder(ev.id,id)}}/>
                       </div>
                     </article>
@@ -927,7 +929,7 @@ export default function EventsPage() {
                       <td className="px-4 py-4 font-semibold tabular-nums text-slate-700">{ev.total_participants.toLocaleString('es-PE')}</td>
                       <td className="w-[42%] px-4 py-4"><EventStageSummary stages={ev.stage_summary} total={ev.total_participants}/></td>
                       <td className="px-2"><EventListActions configurationOpen={configurationOpen} name={ev.name} readOnly={isEventContextReadOnly(ev.status)} busy={duplicatingEventID===ev.id || cancellingEventID===ev.id} folders={folders} folderID={ev.folder_id}
-                        onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
+                        onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onBot={()=>openBotConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
                         onDuplicate={()=>{void handleDuplicateEvent(ev.id)}} onCancel={()=>{void handleCancelEvent(ev)}} onMove={id=>{void moveEventToFolder(ev.id,id)}}/></td>
                     </tr>
                   })}
@@ -945,7 +947,7 @@ export default function EventsPage() {
               <div className="flex items-start justify-between gap-2 px-4 pt-3">
                 <button disabled={configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta antes de navegar' : undefined} onClick={()=>openEventRoute(ev)} className="min-w-0 flex-1 py-1 text-left text-sm font-semibold leading-6 text-slate-900 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">{ev.name}</button>
                 <EventListActions configurationOpen={configurationOpen} name={ev.name} readOnly={isEventContextReadOnly(ev.status)} busy={duplicatingEventID===ev.id || cancellingEventID===ev.id} folders={folders} folderID={ev.folder_id}
-                  onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
+                  onConfigure={()=>openEditEvent(ev)} onStages={()=>openStageConfiguration(ev)} onBot={()=>openBotConfiguration(ev)} onLogbooks={()=>openEventRoute(ev,true)}
                   onDuplicate={()=>{void handleDuplicateEvent(ev.id)}} onCancel={()=>{void handleCancelEvent(ev)}} onMove={id=>{void moveEventToFolder(ev.id,id)}}/>
               </div>
               <div className="flex flex-1 flex-col gap-3 px-4 pb-4">

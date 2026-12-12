@@ -230,6 +230,7 @@ func main() {
 	eventSyncCtx, eventSyncCancel := context.WithCancel(context.Background())
 	mcpServer.StartEventDeliveryWorker(eventSyncCtx)
 	server.StartEventTagSyncWorker(eventSyncCtx)
+	go server.RunBotAIDelivery(eventSyncCtx)
 	server.StartLeadTrashPurgeWorker(eventSyncCtx)
 	server.StartErosRunWorker(eventSyncCtx)
 	server.StartStorageInventoryWorker(eventSyncCtx)

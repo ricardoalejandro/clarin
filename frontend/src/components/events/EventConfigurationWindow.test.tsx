@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import EventConfigurationWindow from './EventConfigurationWindow'
@@ -185,4 +185,116 @@ it('dismisses a pending lifecycle mutation when the event closes remotely', asyn
   await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Cerrar el evento' })).not.toBeInTheDocument())
   expect(screen.getByLabelText('Nombre del evento')).toBeDisabled()
   expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0)
+})
+
+describe('public bot profile in an event', () => {
+  const profile = {
+    revision: 4, enabled: false, registration_open: false, description: '', location: '', price: '', image_url: '', requirements: '', faq: '',
+    timezone: 'America/Lima', schedule_mode: 'legacy', sessions: [], stage_map: {},
+  }
+  const install = (canEdit = true) => {
+    let saved = profile
+    mockApi.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url.endsWith('/stages/layout')) return { success: true, data: layout }
+      if (url.endsWith('/bot-profile')) {
+        if (options?.method === 'PUT') saved = { ...JSON.parse(String(options.body)), revision: 5 }
+        return { success: true, data: { success: true, can_edit: canEdit, profile: saved } }
+      }
+      if (url.includes('/bot-interests?')) return { success: true, data: { success: true, total: 1, interests: [
+        { name: 'Contacto de prueba', contact_id: 'one', status: 'evaluating', session_ids: [], updated_at: '2027-02-20T10:00:00Z' },
+      ] } }
+      return { success: true, data: { success: true, event: { ...event, description: 'Información privada', location: 'Privado' } } }
+    })
+  }
+  it('does not expose internal data, preserves bot drafts across visits and requires confirmation on first publication', async () => {
+    install()
+    const saved = vi.fn()
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="bot" onClose={vi.fn()} onSaved={saved} />)
+    const description = await screen.findByLabelText('Descripción pública')
+    expect(description).toHaveValue('')
+    expect(screen.getByLabelText('Lugar o enlace público')).toHaveValue('')
+    expect(screen.getByRole('radio', { name: 'Solo el equipo' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: 'Informar' }))
+    fireEvent.change(description, { target: { value: 'Encuentro abierto' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Consultas' }))
+    expect(await screen.findByText('Contacto de prueba')).toBeVisible()
+    expect(screen.getByText('Evaluando')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Guardar ficha' })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /Ficha del bot/ }))
+    expect(screen.getByLabelText('Descripción pública')).toHaveValue('Encuentro abierto')
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar ficha' }))
+    expect(screen.getByRole('alertdialog', { name: 'Compartir la ficha' })).toBeVisible()
+    expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar y guardar' }))
+    await waitFor(() => expect(saved).toHaveBeenCalledWith('event-a', 'bot', expect.anything()))
+    const writes = mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toBe('/api/events/event-a/bot-profile')
+    expect(JSON.parse(writes[0][1].body)).toEqual({ ...profile, description: 'Encuentro abierto', enabled: true })
+    expect(screen.getByRole('button', { name: 'Guardar ficha' })).toBeDisabled()
+  })
+  it('keeps incomplete date edits and submits independent shifts without changing internal dates', async () => {
+    install()
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="bot" onClose={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('Modalidad de inscripción'), { target: { value: 'choice' } })
+    fireEvent.change(screen.getByLabelText('Inicio de fecha 1'), { target: { value: '20/02/' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Datos' }))
+    expect(screen.getByLabelText('Inicio de fecha 1')).toHaveValue('20/02/')
+    for (const n of [1, 2]) {
+      fireEvent.change(screen.getByLabelText('Inicio de fecha ' + n), { target: { value: '20/02/2027' } })
+      fireEvent.change(screen.getByLabelText('Inicio de fecha ' + n + ': hora'), { target: { value: n === 1 ? '10:00' : '16:00' } })
+    }
+    fireEvent.change(screen.getByLabelText('Cupos de fecha 1'), { target: { value: '25' } })
+    fireEvent.change(screen.getByLabelText('Descripción pública'), { target: { value: 'Música' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Informar e inscribir' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar ficha' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar y guardar' }))
+    await waitFor(() => expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1))
+    const write = mockApi.mock.calls.find(([, options]) => options?.method === 'PUT')!
+    expect(JSON.parse(write[1].body)).toMatchObject({
+      enabled: true, registration_open: true, schedule_mode: 'choice',
+      sessions: [{ starts_at: new Date('2027-02-20T10:00').toISOString(), capacity: 25 }, { starts_at: new Date('2027-02-20T16:00').toISOString(), capacity: 0 }],
+    })
+  })
+  it('freezes the draft on conflict and reloads only with consent', async () => {
+    install()
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="bot" onClose={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('Descripción pública'), { target: { value: 'Borrador local' } })
+    mockApi.mockResolvedValueOnce({ success: false, status: 409, error: 'Ficha modificada' })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar ficha' }))
+    expect(await screen.findByText('Ficha modificada')).toBeVisible()
+    expect(screen.getByLabelText('Descripción pública')).toHaveValue('Borrador local')
+    expect(screen.getByRole('button', { name: 'Guardar ficha' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Recargar esta sección' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reemplazar mi borrador' }))
+    expect(await screen.findByLabelText('Descripción pública')).toHaveValue('')
+  })
+  it('previews only public content and does not fetch an external image before being asked', async () => {
+    install()
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="bot" onClose={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('Descripción pública'), { target: { value: 'Taller para jóvenes' } })
+    fireEvent.change(screen.getByLabelText('Enlace público de la imagen'), { target: { value: 'https://example.org/poster.jpg' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Vista previa' }))
+    const preview = within(screen.getByRole('region', { name: 'Vista previa de la ficha' }))
+    expect(preview.getByText('Taller para jóvenes')).toBeVisible()
+    expect(preview.queryByText('Información privada')).toBeNull()
+    expect(preview.queryByText('Privado')).toBeNull()
+    expect(preview.queryByRole('img')).toBeNull()
+    fireEvent.click(preview.getByRole('button', { name: 'Mostrar imagen externa' }))
+    const poster = preview.getByRole('img')
+    expect(poster).toHaveAttribute('src', 'https://example.org/poster.jpg')
+    expect(poster).toHaveAttribute('referrerpolicy', 'no-referrer')
+    fireEvent.error(poster)
+    expect(preview.getByRole('alert')).toHaveTextContent('No se pudo mostrar')
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a la ficha' }))
+    expect(screen.getByLabelText('Descripción pública')).toHaveValue('Taller para jóvenes')
+    expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0)
+  })
+  it('keeps editor controls read-only without bot permissions', async () => {
+    install(false)
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="bot" onClose={vi.fn()} />)
+    expect(await screen.findByLabelText('Descripción pública')).toBeDisabled()
+    expect(screen.getByRole('radio', { name: 'Informar e inscribir' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Guardar ficha' })).toBeNull()
+  })
 })

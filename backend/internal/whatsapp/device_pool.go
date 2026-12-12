@@ -1417,8 +1417,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
 	// Only a newly delivered provider event can enter the Dot bridge. History
 	// synchronization and unavailable-message repairs use the ordinary store path.
-	if !evt.Info.IsFromMe && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
-		ctx = repository.WithMCPEventIncoming(ctx)
+	if evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
+		ctx = repository.WithBotAILiveMessage(ctx)
+		if !evt.Info.IsFromMe {
+			ctx = repository.WithMCPEventIncoming(ctx)
+		}
 	}
 	if err := p.repos.Message.Create(ctx, msg); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
