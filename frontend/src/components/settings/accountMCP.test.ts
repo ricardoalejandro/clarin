@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionSender,
+  connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionScopes, goalAccess, connectionSender,
   editedClientPayload, eventDeliveryErrorLabel, eventSettingsPayload, eventSettingsProblem, filePolicyPayload,
   mcpRequest, newClientPayload, normalizedEventPhone, senderPayload, type Access, type Connection,
 } from './accountMCP'
@@ -125,4 +125,16 @@ describe('account-scoped MCP', () => {
   it.each(['','https://*.example.com','https://cdn.example.com:443','https://user@cdn.example.com','https://cdn.example.com/?signed=abc','https://cdn.example.com/file','http://cdn.example.com','localhost','https://127.0.0.1','-wrong.example.com','https://cdn.example.com#fragment', Array.from({length:33},(_,i) => 'host' + i + '.example.com').join('\n')])('rejects invalid custom file origins', domains => {
     expect(filePolicyPayload({...policy,source:'custom',domains})).toBeNull()
   })
+})
+
+it('requests only the scopes that match the saved profile and optional reception', () => {
+  const c = { id:'a', name:'Test', status:'active', oauth_redirect_uri:'', allow_send:false }
+  expect(goalAccess('read',true)).toBe('read')
+  expect(goalAccess('dot',false)).toBe('send_only')
+  expect(goalAccess('send',false)).toBe('send_only')
+  expect(goalAccess('send',true)).toBe('read_send')
+  expect(connectionScopes({...c,events_enabled:true})).toBe('mcp:read')
+  expect(connectionScopes({...c,allow_send:true,send_only:true})).toBe('mcp:send')
+  expect(connectionScopes({...c,allow_send:true,send_only:true,events_enabled:true})).toBe('mcp:send mcp:events')
+  expect(connectionScopes({...c,allow_send:true,events_enabled:true})).toBe('mcp:read mcp:send mcp:events')
 })
