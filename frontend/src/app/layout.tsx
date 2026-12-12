@@ -10,7 +10,6 @@ export const metadata: Metadata = {
   title: 'Clarin CRM - WhatsApp Business',
   description: 'Sistema de gestión de comunicaciones por WhatsApp',
   applicationName: 'Clarin',
-  manifest: '/manifest.webmanifest',
   metadataBase: new URL(APP_URL),
   icons: {
     icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
@@ -40,6 +39,8 @@ export default function RootLayout({
     <html lang="es" className="h-full">
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        {/* Next's automatic manifest link omits cookies on protected, non-Vercel previews. */}
+        <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         <link rel="canonical" href={APP_URL} />
         <script dangerouslySetInnerHTML={{ __html: buildNavigationHistoryScript() }} />
         <script dangerouslySetInnerHTML={{ __html: buildChunkRecoveryScript(process.env.NEXT_PUBLIC_BUILD_VERSION || 'dev') }} />
