@@ -1372,6 +1372,64 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
   })
 
+  test('Dispositivos muestra el QR tras reintentar sin duplicar el alta y devuelve el foco al cerrar', async ({ page }) => {
+    test.skip(!useMockSession, 'Este caso simula un fallo de WhatsApp y nunca vincula un teléfono real')
+    test.setTimeout(60_000)
+    await page.setViewportSize({ width: 1024, height: 768 })
+    await authenticate(page)
+    const device = { id: 'pairing-test', provider: 'whatsapp_web', name: 'Línea de prueba', status: 'disconnected', qr_code: '' }
+    let creates = 0
+    let connects = 0
+    await page.route('**/api/devices', route => {
+      if (route.request().method() === 'POST') {
+        creates++
+        return route.fulfill({ status: 201, json: { success: true, device } })
+      }
+      return route.fulfill({ json: { success: true, devices: creates ? [device] : [] } })
+    })
+    await page.route('**/api/devices/pairing-test/connect', route => {
+      if (++connects === 1) return route.fulfill({ status: 503, json: { success: false, code: 'whatsapp_connection_failed' } })
+      device.status = 'connecting'
+      // Synthetic placeholder, never a WhatsApp pairing credential.
+      device.qr_code = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      return route.fulfill({ json: { success: true } })
+    })
+    await page.goto(`${baseURL}/dashboard/devices`, { waitUntil: 'domcontentloaded' })
+    const add = page.getByRole('button', { name: 'Agregar', exact: true })
+    await add.click()
+    await page.getByPlaceholder('Nombre del canal').fill(device.name)
+    await page.getByRole('button', { name: 'Crear y Conectar' }).click()
+    await page.getByRole('button', { name: 'Reintentar conexión' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Escanea el código QR' })
+    await expect(dialog.getByRole('img', { name: 'Código QR de WhatsApp' })).toBeVisible()
+    expect([creates, connects]).toEqual([1, 2])
+    for (const width of [768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: width === 768 ? 520 : 768 })
+      await expect(dialog).toBeInViewport({ ratio: 0.99 })
+      await expect.poll(() => dialog.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    }
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(add).toBeFocused()
+    await expect(page.getByText('Pendiente de escaneo')).toBeVisible()
+    await page.getByRole('button', { name: 'Ver QR' }).click()
+    await expect(dialog.getByRole('img', { name: 'Código QR de WhatsApp' })).toBeVisible()
+    await page.setViewportSize({ width: 375, height: 667 })
+    const phone = await page.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches)
+    if (phone) {
+      await expect(dialog).toHaveCount(0)
+      await expect(page.getByRole('alertdialog', { name: 'Vincula este dispositivo desde una computadora' })).toBeVisible()
+      await page.getByRole('button', { name: 'Entendido' }).click()
+    } else {
+      await expect(dialog).toBeInViewport({ ratio: 0.99 })
+      await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click()
+    }
+    await page.setViewportSize({ width: 320, height: 568 })
+    await expect(page.getByRole('button', { name: 'Acciones de Línea de prueba' })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+    expect(connects).toBe(2)
+  })
+
   test('Dispositivos conserva la vinculación por QR en una laptop táctil amplia', async ({ page }) => {
     test.setTimeout(60_000)
     await page.setViewportSize({ width: 1024, height: 768 })

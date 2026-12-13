@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams, useRouter } from 'next/navigation'
-import { User, Building, Bell, Shield, LogOut, Save, Loader2, Volume2, VolumeX, BellRing, BellOff, Eye, EyeOff, Play, Zap, Plus, Pencil, Trash2, X, Link2, RefreshCw, CheckCircle2, XCircle, Power, Activity, Inbox, ChevronDown, ChevronRight, GripVertical, Smartphone, Wifi, WifiOff, Signal, QrCode, Edit, Key, Copy, ExternalLink, Settings, ArrowLeft, Users, Globe, Hash, Calendar, ToggleLeft, Mail, Phone, Link, DollarSign, Type, Tag, List, AlertCircle, HardDrive } from 'lucide-react'
+import { User, Building, Bell, Shield, LogOut, Save, Loader2, Volume2, VolumeX, BellRing, BellOff, Eye, EyeOff, Play, Zap, Plus, Pencil, Trash2, X, Link2, RefreshCw, CheckCircle2, XCircle, Power, Activity, Inbox, ChevronDown, ChevronRight, GripVertical, Smartphone, Wifi, WifiOff, QrCode, Edit, Key, Copy, ExternalLink, Settings, ArrowLeft, Users, Globe, Hash, Calendar, ToggleLeft, Mail, Phone, Link, DollarSign, Type, Tag, List, AlertCircle, HardDrive } from 'lucide-react'
 import { logoutFromBrowser, subscribeWebSocket } from '@/lib/api'
 import WhatsAppAPISettingsPanel from '@/components/WhatsAppAPISettingsPanel'
 import PasswordStrengthChecklist, { getPasswordIssues } from '@/components/PasswordStrengthChecklist'
@@ -33,7 +33,8 @@ import type { Device } from '@/types/chat'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDeviceAdministration } from '@/components/settings/useDeviceAdministration'
 import { deviceDeletionMessage, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
-import { cloudDeviceBadges, CLOUD_DELETION_UNAVAILABLE, DEVICE_DELETION_CONFIRMATION, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
+import DevicePairingDialog from '@/components/settings/DevicePairingDialog'
+import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_DELETION_CONFIRMATION, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
 
 interface Account {
   id: string
@@ -999,10 +1000,10 @@ export default function SettingsPage() {
   // Devices state
   type DeviceProvider = 'whatsapp_web' | 'whatsapp_cloud_api'
   interface DeviceItem extends Device {
-    id: string; name: string; phone: string; jid: string; status: string; qr_code: string; last_seen_at: string; receive_messages: boolean
+    id: string; name: string; phone: string; jid: string; status: string; qr_code?: string | null; last_seen_at: string; receive_messages: boolean
     provider?: DeviceProvider; waba_id?: string; phone_number_id?: string; api_display_phone?: string; api_webhook_status?: string; api_billing_status?: string; api_sending_enabled?: boolean; api_templates_enabled?: boolean; capabilities?: string[]
   }
-  const { devices: devDevices, setDevices: setDevDevices, loading: devLoading, setLoading: setDevLoading, error: devError, refreshDevices: fetchDevicesForSettings, deleteDevice, pendingIds: devDeletingIds, total: devTotal, available: devAvailable, scope: devAuthScope, lastDeletion: devLastDeletion } = useDeviceAdministration<DeviceItem>(activeTab === 'devices')
+  const { devices: devDevices, setDevices: setDevDevices, loading: devLoading, setLoading: setDevLoading, error: devError, stale: devStale, refreshDevices: fetchDevicesForSettings, connectDevice, connectingIds: devConnectingIds, deleteDevice, pendingIds: devDeletingIds, total: devTotal, available: devAvailable, scope: devAuthScope, lastDeletion: devLastDeletion } = useDeviceAdministration<DeviceItem>(activeTab === 'devices')
   const devFormScopeRef = useRef(devAuthScope)
   const devFormsCurrent = devFormScopeRef.current === devAuthScope && !isAuthIdentityChanging(devAuthScope)
   const devDevicesRef = useRef(devDevices)
@@ -1012,7 +1013,13 @@ export default function SettingsPage() {
   const [devNewName, setDevNewName] = useState('')
   const [devCreating, setDevCreating] = useState(false)
   const devCreatingRef = useRef(false)
-  const [devSelected, setDevSelected] = useState<DeviceItem | null>(null)
+  const devCreateController = useRef<AbortController | null>(null)
+  const devResetController = useRef<AbortController | null>(null)
+  const [devResetting, setDevResetting] = useState<string | null>(null)
+  const [devCreateError, setDevCreateError] = useState('')
+  const [devPairing, setDevPairing] = useState<{ id: string; created: boolean; failure: string; relinkRequired?: boolean } | null>(null)
+  const devSelected = devPairing && devDevices.find(d => d.id === devPairing.id)
+  const devAddButton = useRef<HTMLButtonElement>(null)
   const [devEditing, setDevEditing] = useState<DeviceItem | null>(null)
   const [devEditName, setDevEditName] = useState('')
   const [devEditReceiveMessages, setDevEditReceiveMessages] = useState(true)
@@ -1023,7 +1030,8 @@ export default function SettingsPage() {
   const devSavingRef = useRef(false)
   const devReceiveControllers = useRef(new Map<string, AbortController>())
   const [devReceivePendingIds, setDevReceivePendingIds] = useState<Set<string>>(new Set())
-  const [devActionDevice, setDevActionDevice] = useState<DeviceItem | null>(null)
+  const [devActionId, setDevActionId] = useState<string | null>(null)
+  const devActionDevice = devActionId && devDevices.find(d => d.id === devActionId)
   const [devShowMobileLinkNotice, setDevShowMobileLinkNotice] = useState(false)
   // Keep layout density width-based and separate from the capability decision,
   // so a wide touch laptop keeps the desktop QR workflow.
@@ -1475,28 +1483,28 @@ export default function SettingsPage() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!isPhoneDeviceView) {
-      setDevShowMobileLinkNotice(false)
-      return
-    }
-    if (devSelected) {
-      setDevSelected(null)
-      setDevShowMobileLinkNotice(true)
-    }
-  }, [isPhoneDeviceView, devSelected])
+  const closeDevPairing = useCallback(() => {
+    setDevPairing(null)
+    if (devPairing?.created) requestAnimationFrame(() => devAddButton.current?.focus())
+  }, [devPairing])
 
   useEffect(() => {
-    if (devSelected) {
-      const upd = devDevices.find(d => d.id === devSelected.id)
-      if (!upd || isDeviceDeleting(upd) || upd.status === 'connected') setDevSelected(null)
-      else if (upd && upd.qr_code !== devSelected.qr_code) setDevSelected(upd)
+    if (!isPhoneDeviceView) setDevShowMobileLinkNotice(false)
+    if (!devPairing) return
+    if (!devSelected || isDeviceDeleting(devSelected) || devSelected.provider === 'whatsapp_cloud_api') {
+      setDevPairing(null)
+    } else if (devSelected.status === 'connected' && !devStale && !devConnectingIds.has(devSelected.id)) {
+      closeDevPairing()
+      showMessage('success', 'Dispositivo conectado a WhatsApp.')
+    } else if (isPhoneDeviceView) {
+      setDevPairing(null)
+      setDevShowMobileLinkNotice(true)
     }
-  }, [devDevices, devSelected])
+  }, [devPairing, devSelected, devConnectingIds, devStale, isPhoneDeviceView, closeDevPairing])
 
   useEffect(() => {
     if (devEditing && !canMutateDevice(devEditing.id)) setDevEditing(null)
-    if (devActionDevice && !canMutateDevice(devActionDevice.id)) setDevActionDevice(null)
+    if (devActionDevice && !canMutateDevice(devActionDevice.id)) setDevActionId(null)
   }, [devDevices, devDeletingIds, devEditing, devActionDevice])
 
   const getDeviceProvider = (device?: DeviceItem | null): DeviceProvider => device?.provider || 'whatsapp_web'
@@ -1504,15 +1512,18 @@ export default function SettingsPage() {
 
   const resetDevCreateForm = useCallback(() => {
     setDevNewName('')
+    setDevCreateError('')
   }, [])
 
   useEffect(() => {
     devFormScopeRef.current = devAuthScope
     setDevShowCreate(false)
     resetDevCreateForm()
-    setDevSelected(null)
+    setDevPairing(null)
+    setDevResetting(null)
+    setDevShowMobileLinkNotice(false)
     setDevEditing(null)
-    setDevActionDevice(null)
+    setDevActionId(null)
     setDevCreating(false)
     setDevSaving(false)
     devCreatingRef.current = false
@@ -1520,25 +1531,31 @@ export default function SettingsPage() {
     devReceiveControllers.current.forEach(controller => controller.abort())
     devReceiveControllers.current.clear()
     setDevReceivePendingIds(new Set())
-    return () => { devReceiveControllers.current.forEach(controller => controller.abort()); devReceiveControllers.current.clear() }
-  }, [devAuthScope, resetDevCreateForm])
+    return () => {
+      devResetController.current?.abort()
+      devResetController.current = null
+      devCreateController.current?.abort()
+      devCreateController.current = null
+      devReceiveControllers.current.forEach(controller => controller.abort())
+      devReceiveControllers.current.clear()
+    }
+  }, [devAuthScope, activeTab, resetDevCreateForm])
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (devShowMobileLinkNotice) { setDevShowMobileLinkNotice(false); return }
-      if (devActionDevice) { setDevActionDevice(null); return }
+      if (devActionDevice) { setDevActionId(null); return }
       if (devEditing) { if (!devSavingRef.current) setDevEditing(null); return }
-      if (devSelected) { setDevSelected(null); return }
       if (devShowCreate && !devCreatingRef.current) { setDevShowCreate(false); resetDevCreateForm() }
     }
     document.addEventListener('keydown', handleEscape)
     return () => document.removeEventListener('keydown', handleEscape)
-  }, [devActionDevice, devEditing, devSelected, devShowCreate, devShowMobileLinkNotice, resetDevCreateForm])
+  }, [devActionDevice, devEditing, devShowCreate, devShowMobileLinkNotice, resetDevCreateForm])
 
   const openDevEdit = (device: DeviceItem) => {
     if (!canMutateDevice(device.id)) return
-    setDevEditing(device)
+    setDevEditing({ ...device, qr_code: undefined })
     setDevEditName(device.name || '')
     setDevEditReceiveMessages(device.receive_messages)
     setDevEditApiDisplayPhone(device.api_display_phone || device.phone || '')
@@ -1546,54 +1563,59 @@ export default function SettingsPage() {
     setDevEditApiWabaID(device.waba_id || '')
   }
 
-  const handleDevCreate = async () => {
-    if (!devFormsCurrent || devCreatingRef.current) return
-    const validationError = deviceNameError(devNewName)
-    if (validationError) { showMessage('error', validationError); return }
+  const handleDevConnect = async (id: string, created?: DeviceItem) => {
+    if (!canMutateDevice(id) || devConnectingIds.has(id)) return
     const scope = getAuthScope()
+    if (!isPhoneDeviceView) setDevPairing(previous => ({ id, created: Boolean(created || (previous?.id === id && previous.created)), failure: '' }))
+    const result = await connectDevice(id, created)
+    if (!result || scope !== getAuthScope()) return
+    if (isPhoneDeviceView) {
+      if (result.relinkRequired) setDevShowMobileLinkNotice(true)
+      else if (result.failure) showMessage('error', result.failure)
+      else showMessage('success', 'Reconexión solicitada. Si aparece un QR, completa la vinculación desde una computadora.')
+    } else if (result.failure) {
+      setDevPairing(previous => previous?.id === id ? { ...previous, failure: result.failure, relinkRequired: result.relinkRequired } : previous)
+    }
+  }
+
+  const handleDevCreate = async () => {
+    if (!devFormsCurrent || devCreatingRef.current || isPhoneDeviceView) return
+    const validationError = deviceNameError(devNewName)
+    if (validationError) { setDevCreateError(validationError); return }
+    const scope = getAuthScope()
+    const controller = new AbortController()
+    devCreateController.current = controller
+    const current = () => scope === getAuthScope() && devCreateController.current === controller
+    const timeout = window.setTimeout(() => controller.abort(), 20000)
     devCreatingRef.current = true
     setDevCreating(true)
+    setDevCreateError('')
     const token = localStorage.getItem('token')
     try {
       const payload = { name: devNewName.trim(), provider: 'whatsapp_web' }
-      const res = await fetch('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) })
+      const res = await fetch('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(payload), signal: controller.signal })
       const data = await res.json()
-      if (scope !== getAuthScope()) return
-      if (res.ok && data.success) {
-        resetDevCreateForm()
-        setDevShowCreate(false)
-        fetchDevicesForSettings(true)
-        const started = await handleDevConnect(data.device.id)
-        if (started && scope === getAuthScope()) {
-          const current = devDevicesRef.current.find(device => device.id === data.device.id)
-          if (current) setDevSelected(current)
-        }
-      } else {
-        showMessage('error', data.error || 'Error al crear dispositivo')
-      }
-    } catch {
-      if (scope === getAuthScope()) showMessage('error', 'No se pudo crear el dispositivo. Comprueba la conexión e inténtalo de nuevo.')
-    }
-    finally { if (scope === getAuthScope()) { devCreatingRef.current = false; setDevCreating(false) } }
-  }
-
-  const handleDevConnect = async (deviceId: string) => {
-    if (!canMutateDevice(deviceId)) return false
-    const scope = getAuthScope()
-    const token = localStorage.getItem('token')
-    try {
-      const res = await fetch(`/api/devices/${deviceId}/connect`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
-      const data = await res.json().catch(() => ({}))
-      if (scope !== getAuthScope() || !canMutateDevice(deviceId)) return false
+      if (!current()) return
       if (!res.ok || !data.success) {
-        showMessage('error', data.error || 'No se pudo iniciar la reconexión')
-        return false
+        setDevCreateError(data.error || 'No se pudo crear el dispositivo. Inténtalo de nuevo.')
+        return
       }
-      await fetchDevicesForSettings(true)
-      return true
-    } catch (err) {
-      if (scope === getAuthScope()) showMessage('error', 'No se pudo iniciar la reconexión')
-      return false
+      if (!data.device?.id) throw new Error('Missing device')
+      resetDevCreateForm()
+      setDevShowCreate(false)
+      void handleDevConnect(data.device.id, data.device)
+    } catch {
+      if (!current()) return
+      setDevShowCreate(false)
+      void fetchDevicesForSettings(true)
+      showMessage('error', 'No pudimos confirmar el alta. Revisa la lista antes de volver a crear el dispositivo.')
+    } finally {
+      window.clearTimeout(timeout)
+      if (current()) {
+        devCreateController.current = null
+        devCreatingRef.current = false
+        setDevCreating(false)
+      }
     }
   }
 
@@ -1612,20 +1634,38 @@ export default function SettingsPage() {
   }
 
   const handleDevReset = async (deviceId: string) => {
-    if (!canMutateDevice(deviceId)) return
-    if (!confirm('¿Re-vincular este dispositivo? Se desconectará de WhatsApp y necesitarás escanear un nuevo código QR. Esto sincronizará todo el historial de mensajes.')) return
+    if (!canMutateDevice(deviceId) || devResetController.current || devConnectingIds.has(deviceId) || isPhoneDeviceView) return
+    if (!confirm('¿Re-vincular este dispositivo? Se cerrará la sesión anterior y tendrás que escanear un nuevo código QR con el teléfono.')) return
     const token = localStorage.getItem('token')
     const scope = getAuthScope()
+    const controller = new AbortController()
+    devResetController.current = controller
+    setDevResetting(deviceId)
+    setDevPairing(previous => previous?.id === deviceId ? { ...previous, failure: '' } : previous)
+    const current = () => scope === getAuthScope() && devResetController.current === controller && canMutateDevice(deviceId)
+    const timeout = window.setTimeout(() => controller.abort(), 30000)
     try {
-      const response = await fetch(`/api/devices/${deviceId}/reset`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })
+      const response = await fetch(`/api/devices/${deviceId}/reset`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       const data = await response.json().catch(() => ({}))
-      if (scope !== getAuthScope() || !canMutateDevice(deviceId)) return
-      if (!response.ok || !data.success) { showMessage('error', data.error || 'No se pudo re-vincular el dispositivo'); return }
-      const connected = await handleDevConnect(deviceId)
-      if (!connected || scope !== getAuthScope() || !canMutateDevice(deviceId)) return
-      const dev = devDevicesRef.current.find(device => device.id === deviceId)
-      if (dev) setDevSelected(dev)
-    } catch { if (scope === getAuthScope()) showMessage('error', 'No se pudo re-vincular el dispositivo. Inténtalo de nuevo.') }
+      if (!current()) return
+      if (!response.ok || !data.success) throw new Error('Reset not confirmed')
+      setDevDevices(previous => previous.map(device => device.id === deviceId
+        ? { ...device, status: 'disconnected', jid: '', phone: '', qr_code: null } : device))
+      void handleDevConnect(deviceId)
+    } catch {
+      if (!current()) return
+      const failure = 'No se pudo confirmar el cierre de la sesión anterior. Comprueba el estado antes de volver a intentarlo.'
+      if (devPairing?.id === deviceId) {
+        setDevPairing(previous => previous?.id === deviceId ? { ...previous, failure } : previous)
+      } else showMessage('error', failure)
+      void fetchDevicesForSettings(true)
+    } finally {
+      window.clearTimeout(timeout)
+      if (devResetController.current === controller) {
+        devResetController.current = null
+        setDevResetting(null)
+      }
+    }
   }
 
   const handleDevDelete = async (deviceId: string) => {
@@ -1635,7 +1675,7 @@ export default function SettingsPage() {
     const scope = getAuthScope()
     const accepted = await deleteDevice(deviceId)
     if (accepted && scope === getAuthScope()) {
-      if (devSelected?.id === deviceId) setDevSelected(null)
+      if (devSelected?.id === deviceId) setDevPairing(null)
       showMessage('success', 'Eliminación iniciada. Conservamos los contactos y chats; el servidor comprobará la sesión disponible para completar la baja.')
     }
   }
@@ -1689,11 +1729,15 @@ export default function SettingsPage() {
     }
   }
 
-  const getDevStatusBadge = (status: string) => {
-    switch (status) {
+  const getDevStatusBadge = (device: DeviceItem) => {
+    const phase = deviceConnectionPhase(device)
+    const pending = devConnectingIds.has(device.id)
+    switch (phase === 'disconnected' && pending ? (device.jid ? 'reconnecting' : 'preparing') : phase) {
       case 'deleting': return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-amber-50 text-amber-700"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Eliminando</span>
       case 'connected': return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-emerald-50 text-emerald-700"><Wifi className="w-3.5 h-3.5" /> Conectado</span>
-      case 'connecting': return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-amber-50 text-amber-700"><Signal className="w-3.5 h-3.5 animate-pulse" /> Conectando</span>
+      case 'scan': return <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800"><QrCode className="h-3.5 w-3.5" /> Pendiente de escaneo</span>
+      case 'preparing':
+      case 'reconnecting': return <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700"><Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />{device.jid ? 'Reconectando' : 'Preparando QR'}</span>
       default: return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-500"><WifiOff className="w-3.5 h-3.5" /> Desconectado</span>
     }
   }
@@ -2346,7 +2390,7 @@ export default function SettingsPage() {
                   <h3 className="text-sm font-medium text-slate-900">Dispositivos WhatsApp</h3>
                   <p className="text-xs text-slate-500 mt-0.5">{devAvailable} disponibles · {devTotal} en la cuenta. Las eliminaciones pendientes siguen ocupando su plaza.</p>
                 </div>
-                <button onClick={() => setDevShowCreate(true)} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-medium text-white shadow-sm transition hover:bg-emerald-700">
+                <button ref={devAddButton} onClick={() => setDevShowCreate(true)} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-medium text-white shadow-sm transition hover:bg-emerald-700">
                   <Plus className="w-3.5 h-3.5" /> Agregar
                 </button>
               </div>
@@ -2376,8 +2420,8 @@ export default function SettingsPage() {
               ) : devDevices.length > 0 ? (
                 <div className="grid gap-3 md:block md:divide-y md:divide-slate-100 md:rounded-xl md:border md:border-slate-200">
                   {devDevices.map((device) => (
-                    <article key={device.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition md:flex md:items-center md:justify-between md:rounded-none md:border-0 md:p-3.5 md:shadow-none md:hover:bg-slate-50/50">
-                      <div className="flex min-w-0 items-start gap-3 md:items-center">
+                    <article key={device.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition md:flex md:flex-wrap md:items-center md:justify-between md:gap-2 md:rounded-none md:border-0 md:p-3.5 md:shadow-none md:hover:bg-slate-50/50">
+                      <div className="flex min-w-0 items-start gap-3 md:flex-[1_1_12rem] md:items-center">
                         <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl md:h-9 md:w-9 md:rounded-lg ${isApiDevice(device) ? 'bg-sky-50' : 'bg-slate-100'}`}>
                           {isApiDevice(device) ? <Globe className="w-4.5 h-4.5 text-sky-600" /> : <Smartphone className="w-4.5 h-4.5 text-slate-500" />}
                         </div>
@@ -2389,11 +2433,11 @@ export default function SettingsPage() {
                           <p className="mt-1 break-all text-xs text-slate-500 md:mt-0 md:truncate">{device.api_display_phone || device.phone || device.phone_number_id || device.jid || 'Sin número'}</p>
                           {getApiGuardBadges(device)}{isApiDevice(device) && <p className="mt-2 max-w-lg text-xs text-slate-500">{CLOUD_DELETION_UNAVAILABLE}</p>}
                           {isDeviceDeleting(device) && <p className="mt-2 max-w-lg text-xs leading-relaxed text-amber-800" role="status">{deviceDeletionMessage(device)}</p>}
-                          {!isApiDevice(device) && isCompactDeviceView && <div className="mt-2">{getDevStatusBadge(device.status)}</div>}
+                          {!isApiDevice(device) && isCompactDeviceView && <div className="mt-2">{getDevStatusBadge(device)}</div>}
                         </div>
                       </div>
-                      {!isCompactDeviceView && <div className="flex items-center gap-2">
-                        {!isApiDevice(device) && getDevStatusBadge(device.status)}
+                      {!isCompactDeviceView && <div className="flex flex-wrap items-center gap-2">
+                        {!isApiDevice(device) && getDevStatusBadge(device)}
                         <div className="flex items-center gap-1.5">
                           <span className="text-[10px] text-slate-400 hidden sm:inline">{device.receive_messages ? 'Recibe' : 'No recibe'}</span>
                           <button
@@ -2409,13 +2453,17 @@ export default function SettingsPage() {
                         <button disabled={!canMutateDevice(device.id)} onClick={() => openDevEdit(device)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40" title="Editar"><Edit className="w-3.5 h-3.5" /></button>
                         {isApiDevice(device) || isDeviceDeleting(device) ? null : device.status === 'connected' ? (
                           <>
-                            <button disabled={!canMutateDevice(device.id)} onClick={() => handleDevReset(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-purple-50 hover:text-purple-600 disabled:opacity-40" title="Re-vincular (sincronizar historial completo)"><RefreshCw className="w-3.5 h-3.5" /></button>
+                            <button disabled={!canMutateDevice(device.id) || devResetting !== null} onClick={() => handleDevReset(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-purple-50 hover:text-purple-600 disabled:opacity-40" title="Re-vincular con un nuevo código QR"><RefreshCw className="w-3.5 h-3.5" /></button>
                             <button disabled={!canMutateDevice(device.id)} onClick={() => handleDevDisconnect(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-orange-50 hover:text-orange-600 disabled:opacity-40" title="Desconectar"><Power className="w-3.5 h-3.5" /></button>
                           </>
-                        ) : device.status === 'connecting' ? (
-                          <button disabled={!canMutateDevice(device.id)} onClick={() => setDevSelected(device)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-emerald-600 transition hover:bg-emerald-50 disabled:opacity-40" title="Ver QR"><QrCode className="w-3.5 h-3.5" /></button>
+                        ) : device.status === 'connecting' || devConnectingIds.has(device.id) ? (
+                          <button type="button" disabled={!canMutateDevice(device.id)} onClick={() => setDevPairing({ id: device.id, created: false, failure: '' })} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40">
+                            <QrCode className="h-4 w-4" />{deviceConnectionPhase(device) === 'scan' ? 'Ver QR' : 'Ver estado'}
+                          </button>
                         ) : (
-                          <button disabled={!canMutateDevice(device.id)} onClick={() => { void handleDevConnect(device.id).then(started => { if (started && canMutateDevice(device.id)) setDevSelected(device) }) }} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-600 disabled:opacity-40" title="Conectar"><Power className="w-3.5 h-3.5" /></button>
+                          <button type="button" disabled={!canMutateDevice(device.id)} onClick={() => void handleDevConnect(device.id)} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40" title="Conectar">
+                            <Power className="h-4 w-4" />Conectar
+                          </button>
                         )}
                         <button disabled={!canMutateDevice(device.id) || isApiDevice(device)} onClick={() => handleDevDelete(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40" title={isApiDevice(device) ? CLOUD_DELETION_UNAVAILABLE : isDeviceDeleting(device) ? 'Eliminación en curso' : 'Eliminar'}>{devDeletingIds.has(device.id) ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}</button>
                       </div>}
@@ -2433,7 +2481,7 @@ export default function SettingsPage() {
                           </button>
                           <span className="truncate text-xs text-slate-500">{device.receive_messages ? 'Recibe mensajes' : 'Recepción desactivada'}</span>
                         </div>
-                        <button type="button" disabled={!canMutateDevice(device.id)} onClick={() => setDevActionDevice(device)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 disabled:opacity-40" aria-label={`Acciones de ${device.name || 'dispositivo'}`}>
+                        <button type="button" disabled={!canMutateDevice(device.id)} onClick={() => setDevActionId(device.id)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 disabled:opacity-40" aria-label={`Acciones de ${device.name || 'dispositivo'}`}>
                           <Settings className="h-4 w-4" /> Acciones
                         </button>
                       </div>}
@@ -2443,21 +2491,22 @@ export default function SettingsPage() {
               ) : null}
 
               {typeof document !== 'undefined' && devFormsCurrent && devActionDevice && createPortal(
-                <div className="app-viewport fixed inset-0 z-[90] flex items-end bg-slate-950/40" onMouseDown={() => setDevActionDevice(null)}>
+                <div className="app-viewport fixed inset-0 z-[90] flex items-end bg-slate-950/40" onMouseDown={() => setDevActionId(null)}>
                   <div role="dialog" aria-modal="true" aria-label={`Acciones de ${devActionDevice.name || 'dispositivo'}`} className="w-full rounded-t-3xl bg-white px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
                     <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
                     <div className="px-2 pb-2">
                       <p className="truncate text-sm font-semibold text-slate-900">{devActionDevice.name || 'Dispositivo'}</p>
                       <p className="mt-0.5 truncate text-xs text-slate-500">{devActionDevice.api_display_phone || devActionDevice.phone || devActionDevice.jid || 'Sin número'}</p>
                     </div>
-                    <button type="button" onClick={() => { const device = devActionDevice; setDevActionDevice(null); openDevEdit(device) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"><Edit className="h-5 w-5 text-blue-500" />Editar canal</button>
+                    <button type="button" onClick={() => { const device = devActionDevice; setDevActionId(null); openDevEdit(device) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"><Edit className="h-5 w-5 text-blue-500" />Editar canal</button>
                     {!isApiDevice(devActionDevice) && devActionDevice.status === 'connected' && (
                       <>
                         <button
                           type="button"
+                          disabled={devResetting !== null}
                           onClick={() => {
                             const device = devActionDevice
-                            setDevActionDevice(null)
+                            setDevActionId(null)
                             if (isPhoneDeviceView) setDevShowMobileLinkNotice(true)
                             else void handleDevReset(device.id)
                           }}
@@ -2465,18 +2514,16 @@ export default function SettingsPage() {
                         >
                           <RefreshCw className="h-5 w-5 text-purple-500" />{isPhoneDeviceView ? 'Re-vincular desde una computadora' : 'Re-vincular y mostrar QR'}
                         </button>
-                        <button type="button" onClick={() => { const id = devActionDevice.id; setDevActionDevice(null); handleDevDisconnect(id) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"><Power className="h-5 w-5 text-orange-500" />Desconectar</button>
+                        <button type="button" onClick={() => { const id = devActionDevice.id; setDevActionId(null); handleDevDisconnect(id) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"><Power className="h-5 w-5 text-orange-500" />Desconectar</button>
                       </>
                     )}
-                    {!isApiDevice(devActionDevice) && isPhoneDeviceView && devActionDevice.status !== 'connected' && devActionDevice.status !== 'connecting' && (
+                    {!isApiDevice(devActionDevice) && isPhoneDeviceView && devActionDevice.jid && devActionDevice.status !== 'connected' && devActionDevice.status !== 'connecting' && !devConnectingIds.has(devActionDevice.id) && (
                       <button
                         type="button"
                         onClick={() => {
                           const id = devActionDevice.id
-                          setDevActionDevice(null)
-                          void handleDevConnect(id).then(started => {
-                            if (started) showMessage('success', 'Reconexión solicitada. Si la sesión expiró, completa la vinculación desde una computadora.')
-                          })
+                          setDevActionId(null)
+                          void handleDevConnect(id)
                         }}
                         className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"
                       >
@@ -2488,26 +2535,26 @@ export default function SettingsPage() {
                         type="button"
                         onClick={() => {
                           const device = devActionDevice
-                          setDevActionDevice(null)
+                          setDevActionId(null)
                           if (isPhoneDeviceView) {
                             setDevShowMobileLinkNotice(true)
                             return
                           }
-                          setDevSelected(device)
-                          if (device.status !== 'connecting') {
-                            void handleDevConnect(device.id)
-                          }
+                          if (device.status === 'connecting' || devConnectingIds.has(device.id)) {
+                            setDevPairing({ id: device.id, created: false, failure: '' })
+                          } else void handleDevConnect(device.id)
                         }}
                         className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50"
                       >
                         <QrCode className="h-5 w-5 text-amber-600" />
                         {isPhoneDeviceView
                           ? (devActionDevice.status === 'connecting' ? 'Completar vinculación en computadora' : 'Información de vinculación por QR')
-                          : (devActionDevice.status === 'connecting' ? 'Ver código QR' : 'Conectar y mostrar QR')}
+                          : (deviceConnectionPhase(devActionDevice) === 'scan' ? 'Ver código QR'
+                            : devActionDevice.status === 'connecting' || devConnectingIds.has(devActionDevice.id) ? 'Ver estado' : 'Conectar y mostrar QR')}
                       </button>
                     )}
-                    <button type="button" disabled={isApiDevice(devActionDevice)} title={isApiDevice(devActionDevice) ? CLOUD_DELETION_UNAVAILABLE : undefined} onClick={() => { const id = devActionDevice.id; setDevActionDevice(null); handleDevDelete(id) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-red-600 hover:bg-red-50 disabled:opacity-40"><Trash2 className="h-5 w-5" />Eliminar</button>
-                    <button type="button" onClick={() => setDevActionDevice(null)} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar</button>
+                    <button type="button" disabled={isApiDevice(devActionDevice)} title={isApiDevice(devActionDevice) ? CLOUD_DELETION_UNAVAILABLE : undefined} onClick={() => { const id = devActionDevice.id; setDevActionId(null); handleDevDelete(id) }} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm text-red-600 hover:bg-red-50 disabled:opacity-40"><Trash2 className="h-5 w-5" />Eliminar</button>
+                    <button type="button" onClick={() => setDevActionId(null)} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar</button>
                   </div>
                 </div>,
                 document.body,
@@ -2518,7 +2565,7 @@ export default function SettingsPage() {
                   <div role="alertdialog" aria-modal="true" aria-labelledby="mobile-device-link-title" className="w-full rounded-t-3xl bg-white px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-5 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
                     <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-600"><QrCode className="h-6 w-6" /></div>
                     <h2 id="mobile-device-link-title" className="text-center text-lg font-bold text-slate-900">Vincula este dispositivo desde una computadora</h2>
-                    <p className="mx-auto mt-2 max-w-sm text-center text-sm leading-relaxed text-slate-600">La vinculación de un dispositivo nuevo requiere abrir Clarin en una computadora. WhatsApp Web exige escanear con el teléfono un código QR mostrado en otra pantalla; desde el celular sí puedes administrar los dispositivos existentes.</p>
+                    <p className="mx-auto mt-2 max-w-sm text-center text-sm leading-relaxed text-slate-600">Abre Clarín en una computadora y busca el dispositivo en Configuración → Dispositivos. Pulsa Conectar o Ver QR. Si la sesión anterior caducó, elige Re-vincular y escanea el código con tu teléfono.</p>
                     <button type="button" onClick={() => setDevShowMobileLinkNotice(false)} className="mt-5 min-h-12 w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700">Entendido</button>
                   </div>
                 </div>,
@@ -2546,9 +2593,9 @@ export default function SettingsPage() {
                       ) : (
                         <div>
                           <label htmlFor="device-create-name" className="block text-xs font-medium text-slate-600 mb-1">Nombre</label>
-                          <input id="device-create-name" type="text" value={devNewName} disabled={devCreating} maxLength={DEVICE_NAME_MAX_LENGTH * 2} onChange={(e) => setDevNewName(e.target.value)} placeholder="Nombre del canal" className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm text-slate-900 placeholder:text-slate-400 disabled:opacity-50" autoFocus onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleDevCreate() } }} />
+                          <input id="device-create-name" type="text" value={devNewName} disabled={devCreating} maxLength={DEVICE_NAME_MAX_LENGTH * 2} onChange={(e) => { setDevNewName(e.target.value); setDevCreateError('') }} placeholder="Nombre del canal" className="w-full px-3 py-2.5 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-transparent text-sm text-slate-900 placeholder:text-slate-400 disabled:opacity-50" autoFocus onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleDevCreate() } }} />
                           <p className="mt-1 text-xs text-slate-500">Hasta {DEVICE_NAME_MAX_LENGTH} caracteres.</p>
-                          {devNewName && deviceNameError(devNewName) && <p role="alert" className="mt-1 text-xs text-red-700">{deviceNameError(devNewName)}</p>}
+                          {(devCreateError || (devNewName && deviceNameError(devNewName))) && <p role="alert" className="mt-1 text-xs text-red-700">{devCreateError || deviceNameError(devNewName)}</p>}
                         </div>
                       )}
                     </div>
@@ -2560,17 +2607,12 @@ export default function SettingsPage() {
                 </div>
               )}
 
-              {/* QR modal */}
-              {devFormsCurrent && !isPhoneDeviceView && devSelected && devSelected.status === 'connecting' && devSelected.qr_code && (
-                <div className="app-viewport fixed inset-0 z-[70] flex items-center justify-center bg-black/40 backdrop-blur-sm">
-                  <div className="bg-white rounded-2xl shadow-2xl p-6 w-full max-w-md mx-4 text-center border border-slate-100">
-                    <div className="flex items-center justify-center gap-2 mb-3"><QrCode className="w-5 h-5 text-emerald-600" /><h2 className="text-lg font-semibold text-slate-900">Escanea el código QR</h2></div>
-                    <p className="text-sm text-slate-500 mb-4">Abre WhatsApp en tu teléfono y escanea este código</p>
-                    <div className="bg-white p-4 rounded-xl border border-slate-100 inline-block mb-4"><img src={devSelected.qr_code} alt="QR Code" className="w-56 h-56" /></div>
-                    <div className="flex items-center justify-center gap-2 text-xs text-slate-500 mb-4"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Esperando escaneo...</div>
-                    <button onClick={() => setDevSelected(null)} className="px-4 py-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-sm text-slate-600">Cerrar</button>
-                  </div>
-                </div>
+              {devFormsCurrent && !isPhoneDeviceView && devPairing && devSelected && !isDeviceDeleting(devSelected) && !isApiDevice(devSelected) && (
+                <DevicePairingDialog key={devPairing.id} device={devSelected} created={devPairing.created}
+                  pending={devConnectingIds.has(devPairing.id) || devResetting === devPairing.id}
+                  failure={devPairing.failure} stale={devStale} relinkRequired={devPairing.relinkRequired}
+                  onClose={closeDevPairing} onRetry={() => devPairing.relinkRequired ? void handleDevReset(devPairing.id) : void handleDevConnect(devPairing.id)}
+                  onRefresh={() => fetchDevicesForSettings(true)} />
               )}
 
               {/* Edit device modal */}
@@ -2606,7 +2648,7 @@ export default function SettingsPage() {
                       ) : (
                         <>
                           <div><label className="block text-xs font-medium text-slate-600 mb-1">Teléfono</label><input type="text" value={devEditing.phone || 'Sin número'} disabled className="w-full px-3 py-2.5 border border-slate-100 rounded-xl bg-slate-50 text-sm text-slate-400" /><p className="text-[10px] text-slate-400 mt-1">Se asigna automáticamente al conectar</p></div>
-                          <div><label className="block text-xs font-medium text-slate-600 mb-1">Estado</label><div className="px-3 py-2">{getDevStatusBadge(devEditing.status)}</div></div>
+                          <div><label className="block text-xs font-medium text-slate-600 mb-1">Estado</label><div className="px-3 py-2">{getDevStatusBadge(devDevices.find(device => device.id === devEditing.id) ?? devEditing)}</div></div>
                         </>
                       )}
                       <div className="flex items-center justify-between gap-3">

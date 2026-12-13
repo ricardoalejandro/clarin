@@ -11,7 +11,7 @@ export interface Connection {
   events_status?: 'disabled' | 'pending' | 'active' | 'error'; events_last_error?: string
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
-export interface Session { id: string; client_name?: string; status: string; last_seen_at: string }
+export interface Session { id: string; client_id?: string; client_name?: string; status: string; last_seen_at: string }
 export interface Audit { id: string; event_type: string; tool_name?: string; client_name?: string; created_at: string }
 
 export const stateLabels: Record<string, string> = {
@@ -184,4 +184,18 @@ export async function mcpRequest<T>(path: string, scope: string, signal: AbortSi
   if ((response.status === 400 || response.status === 409) && typeof result?.error === 'string') throw new Error(result.error)
   if (!response.ok || !result?.success) throw new Error('No se pudo completar la solicitud. Actualiza el estado antes de reintentar.')
   return result as T
+}
+
+export type ConnectionGoal = 'read' | 'dot' | 'send'
+
+export function goalAccess(goal: ConnectionGoal, history: boolean): AccessProfile {
+  return goal === 'read' ? 'read' : history ? 'read_send' : 'send_only'
+}
+
+export function connectionScopes(connection: Connection) {
+  const profile = connectionAccess(connection).profile
+  if (profile === 'read') return 'mcp:read'
+  const scopes = profile === 'read_send' ? ['mcp:read', 'mcp:send'] : ['mcp:send']
+  if (connection.events_enabled) scopes.push('mcp:events')
+  return scopes.join(' ')
 }

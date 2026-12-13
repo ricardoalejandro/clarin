@@ -4,11 +4,14 @@ Clarín expone por MCP las conversaciones de WhatsApp Web que ya existen en la c
 
 ## Conectar una cuenta
 
-1. Inicia sesión en Clarín y selecciona la cuenta cuyos chats quieres consultar. Para administrar la conexión necesitas una membresía con rol administrador en esa cuenta.
-2. En el cliente MCP de ChatGPT inicia la configuración de una conexión OAuth manual al [endpoint de mensajería](https://clarin.naperu.cloud/mcp). Copia la URL de retorno que genera ChatGPT.
-3. En **Configuración → Conexiones MCP**, escribe un nombre y pega la URL completa. Elige **Solo lectura**, **Lectura y envío directo** o el perfil de envío con consultas mínimas. Este último permite identificar la línea, enviar y consultar el resultado de sus propios envíos. Para envío directo, selecciona en **Enviar desde** el número de WhatsApp Web de la cuenta que usará ChatGPT. Pulsa **Crear conexión**.
-4. Copia el ID de cliente que muestra Clarín en la configuración de ChatGPT. Deja el secreto vacío y el método de autenticación del token en `none`. El recurso OAuth es `https://clarin.naperu.cloud/mcp` y el cliente utiliza PKCE S256. Para lectura, selecciona `mcp:read`. Para lectura y envío, solicita ambos permisos. Para el perfil de envío con consultas mínimas, solicita solo `mcp:send`.
-5. Abre el flujo de conexión, comprueba la cuenta, el cliente y los permisos en la pantalla de Clarín y decide si autorizas. Abrir la pantalla o iniciar sesión por sí solo no concede el permiso. Para otra cuenta hace falta otra conexión.
+Abre **Configuración → Conexiones MCP** como administrador de la cuenta que vas a usar. Si ya tienes una conexión, elige **Nueva conexión** para crear otra. Si ya envías notificaciones desde tu asistente, puedes usar **Activar Dot** en esa misma conexión y seguir la [guía de recepción](#activar-en-la-conexión-del-asistente).
+
+1. En **Objetivo**, elige **Consultar mis chats** para buscar y resumir sin enviar. Elige **Hablar con Dot por WhatsApp** para recibir tus mensajes personales y responder, o **Enviar mensajes desde ChatGPT** para hacer envíos desde una línea. Los dos últimos permiten el envío directo. La lectura del historial se concede por separado.
+2. En **WhatsApp**, selecciona una línea conectada. Para solo lectura, es opcional y sirve para las consultas por período. Si necesitas vincular una línea, abre **Dispositivos** desde una computadora, escanea el QR con WhatsApp y pulsa **Actualizar** al volver. Con Dot debes indicar también tu número personal, distinto de la línea del asistente.
+3. En **ChatGPT**, abre [Complementos](https://chatgpt.com/plugins), inicia la configuración OAuth manual y pega la URL del [servidor de mensajería](https://clarin.naperu.cloud/mcp) que muestra Clarín. Copia la URL de retorno que genera ChatGPT, vuelve a Clarín y pégala junto al nombre de la conexión. Revisa los permisos y pulsa **Crear conexión**.
+4. En **Prueba**, copia el ID de cliente y los permisos del complemento. Deja el secreto vacío. Si se muestran las opciones avanzadas, usa autenticación del cliente `none`, recurso `https://clarin.naperu.cloud/mcp` y PKCE S256. Revisa la cuenta y los permisos en Clarín antes de autorizar. Luego selecciona el complemento en ChatGPT y utiliza el ejemplo que muestra la pantalla. Pulsa **Comprobar sesión**. Para Dot debes completar también la suscripción.
+
+En una vista de prueba privada, **Usar URL de ejemplo** permite recorrer el formulario y registrar una conexión local. La autorización de ChatGPT requiere el origen público configurado en el servidor. Mantén separados los identificadores de prueba y los de producción.
 
 El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.cloud/.well-known/oauth-protected-resource) y los [metadatos de autorización](https://clarin.naperu.cloud/.well-known/oauth-authorization-server). El servidor admite únicamente el retorno HTTPS de ChatGPT registrado para ese cliente. Las API Keys existentes siguen destinadas a sus integraciones de cuenta.
 
@@ -134,12 +137,12 @@ El recorrido es **tu número → WhatsApp del asistente → filtro en Clarín �
 
 ### Activar en la conexión del asistente
 
-1. En **Configuración → Conexiones MCP → Editar**, conserva el perfil de envío y la línea WhatsApp Web del asistente.
-2. Marca **Recibir mis mensajes en Dot**, desactivado inicialmente. Introduce un único **Número autorizado** con `+` y código de país. Debe ser tu número personal, distinto de la línea del asistente. Clarín normaliza espacios, guiones y paréntesis al guardar.
+1. En **Configuración → Conexiones MCP**, pulsa **Activar Dot** en la conexión del asistente o abre **Editar**. Conserva el perfil de envío y la línea WhatsApp Web del asistente.
+2. Comprueba que esté marcado **Recibir mis mensajes en Dot**. Introduce un único **Número autorizado** con `+` y código de país. Debe ser tu número personal, distinto de la línea del asistente. Clarín normaliza espacios, guiones y paréntesis al guardar.
 3. Pulsa **Guardar cambios**. La recepción quedará **Pendiente de vincular** hasta que Dot tenga una suscripción válida.
 4. Abre **la conexión existente del asistente** en [Complementos de ChatGPT](https://chatgpt.com/plugins) y pulsa **Refresh / Actualizar** para que detecte los eventos. Al pedir la suscripción, Clarín solicita el permiso adicional `mcp:events` conservando los permisos de lectura y envío que esa conexión ya tenía. Acepta esa ampliación en la pantalla de autorización; actualizar o renovar un token no concede el permiso por sí solo. No crees otro complemento ni cambies la URL de retorno. El permiso de eventos permite recibir tus novedades sin conceder acceso general al historial.
-5. Pide a tu Dot: «Recibe los mensajes nuevos que te escriba por el WhatsApp de mi asistente usando esta conexión de Clarín y respóndeme allí con las herramientas de envío existentes».
-6. ChatGPT crea la suscripción y proporciona su URL de recepción y secreto de firma automáticamente. No copies esos valores ni los pegues en Clarín. Pulsa **Actualizar** para consultar el estado.
+5. Selecciona esa conexión en tu Dot y pulsa **Copiar mensaje** en Clarín. Pega en Dot «Con la conexión de Clarín que seleccioné, suscríbete a los mensajes nuevos que envíe desde mi número autorizado al WhatsApp del asistente. Respóndeme solo en ese mismo chat. Si necesitas mi permiso, pídemelo».
+6. ChatGPT crea la suscripción y proporciona su URL de recepción y secreto de firma automáticamente. No copies esos valores ni los pegues en Clarín. Pulsa **Comprobar suscripción** para consultar el estado. Cuando aparezca **Activo**, escribe «Hola, Dot. ¿Me recibes?» al WhatsApp del asistente desde tu número autorizado.
 
 Puedes escribir directamente o responder citando una notificación; no necesitas citar para iniciar una interacción. Solo se admite un destino activo por conexión para evitar respuestas duplicadas. Para utilizar otro Dot o chat de destino, detén primero la suscripción anterior desde ChatGPT.
 

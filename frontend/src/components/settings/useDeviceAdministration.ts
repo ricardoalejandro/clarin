@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import type { Device, DeviceDeletionResult } from '@/types/chat'
+import { deviceConnectionFailure } from './deviceAdministration'
 import { applyDeviceDeletionResult, isDeviceDeleting } from './deviceLifecycle'
 
 export function useDeviceAdministration<T extends Device>(enabled: boolean) {
@@ -15,6 +16,8 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const [mutationError, setMutationError] = useState('')
   const [lastDeletion, setLastDeletion] = useState<DeviceDeletionResult | null>(null)
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set())
+  const [connectingIds, setConnectingIds] = useState<Set<string>>(new Set())
+  const connectControllers = useRef(new Map<string, AbortController>())
   const stateScope = useRef(scope)
   const generation = useRef(0)
   const fetchSequence = useRef(0)
@@ -69,6 +72,7 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     generation.current += 1
     setDevices([])
     setPendingIds(new Set())
+    setConnectingIds(new Set())
     setError('')
     setMutationError('')
     setLastDeletion(null)
@@ -77,6 +81,8 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     return () => {
       generation.current += 1
       fetchController.current?.abort()
+      connectControllers.current.forEach(controller => controller.abort())
+      connectControllers.current.clear()
       deleteControllers.current.forEach(controller => controller.abort())
       deleteControllers.current.clear()
     }
@@ -95,10 +101,58 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
         // GET also confirms unknown operations and contains retry/phase checkpoints.
         fetchController.current?.abort()
         void refreshDevices()
-      } else if (event.event === 'device_status' || event.event === 'qr_code') void refreshDevices()
+      } else if (event.event === 'device_status' || event.event === 'qr_code') {
+        // A read started before a scan/expiry may still contain the old QR.
+        void refreshDevices(true)
+      }
     })
     return () => { window.clearInterval(interval); unsubscribe() }
   }, [ready, scope, refreshDevices])
+
+  const connectDevice = async (id: string, created?: T) => {
+    if (!ready || scope !== getAuthScope() || connectControllers.current.has(id) || deleteControllers.current.has(id)) return
+    const device = created ?? devices.find(item => item.id === id)
+    if (!device || device.id !== id || device.provider === 'whatsapp_cloud_api' || isDeviceDeleting(device)) return
+    if (created) {
+      // A 201 is authoritative, even if /connect fails or the previous list
+      // read has yet to finish. Retry against the same row, never POST it again.
+      fetchController.current?.abort()
+      fetchSequence.current += 1
+      setDevices(previous => previous.some(d => d.id === id) ? previous : [...previous, created])
+      setLoading(false)
+    }
+    const session = generation.current
+    const controller = new AbortController()
+    connectControllers.current.set(id, controller)
+    setConnectingIds(new Set(connectControllers.current.keys()))
+    const current = () => session === generation.current && scope === getAuthScope() && connectControllers.current.get(id) === controller
+    const timeout = window.setTimeout(() => controller.abort(), 30000)
+    let failure = ''
+    let relinkRequired = false
+    try {
+      const response = await fetch(`/api/devices/${id}/connect`, {
+        method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }, signal: controller.signal,
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data.success) {
+        relinkRequired = response.status === 409 && data.code === 'whatsapp_relink_required'
+        failure = relinkRequired
+          ? 'La sesión anterior de WhatsApp ya no está disponible. Para continuar, vuelve a vincular el teléfono con un nuevo código QR.'
+          : deviceConnectionFailure(response.status)
+      }
+    } catch {
+      failure = 'No pudimos confirmar la conexión. Comprueba tu acceso a internet y vuelve a intentarlo.'
+    } finally {
+      window.clearTimeout(timeout)
+    }
+    if (!current()) return
+    // The server may have committed a transition even after a network failure.
+    await refreshDevices(true)
+    if (!current()) return
+    connectControllers.current.delete(id)
+    setConnectingIds(new Set(connectControllers.current.keys()))
+    return { failure, relinkRequired }
+  }
 
   const deleteDevice = async (id: string) => {
     if (!ready || scope !== getAuthScope() || deleteControllers.current.has(id)) return false
@@ -133,7 +187,8 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const visible = ready && stateScope.current === scope
   return {
     scope,
-    devices: visible ? devices : [], setDevices, loading: visible && loading, setLoading, error: visible ? mutationError || error : '',
+    devices: visible ? devices : [], setDevices, loading: visible && loading, setLoading, error: visible ? mutationError || error : '', stale: visible && Boolean(error),
+    connectingIds: visible ? connectingIds : new Set<string>(), connectDevice,
     pendingIds: visible ? pendingIds : new Set<string>(), refreshDevices, deleteDevice,
     lastDeletion: visible ? lastDeletion : null,
     total: visible ? devices.length : 0, available: visible ? devices.filter(device => !isDeviceDeleting(device)).length : 0,

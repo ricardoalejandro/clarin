@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -28,7 +27,6 @@ import (
 	"github.com/naperu/clarin/internal/ws"
 	"github.com/naperu/clarin/pkg/cache"
 	"github.com/naperu/clarin/pkg/config"
-	qrcode "github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -146,19 +144,22 @@ type DeviceHealthSummary struct {
 
 // DeviceInstance represents a single WhatsApp connection
 type DeviceInstance struct {
-	ID              uuid.UUID
-	AccountID       uuid.UUID
-	Client          *whatsmeow.Client
-	JID             string
-	Status          string
-	QRCode          string
-	ReceiveMessages bool // when false, incoming messages are silently dropped
-	InitialPairing  bool // consumes contact import only for the first QR pairing, never a resumed session
-	Metrics         DeviceHealthMetrics
-	mu              sync.RWMutex
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	Client           *whatsmeow.Client
+	JID              string
+	Status           string
+	QRCode           string
+	ReceiveMessages  bool // when false, incoming messages are silently dropped
+	InitialPairing   bool // consumes contact import only for the first QR pairing, never a resumed session
+	Metrics          DeviceHealthMetrics
+	mu               sync.RWMutex
+	connectionEvents sync.Mutex // Orders login, disconnection and logout callbacks.
 	// reconnect control
 	reconnecting  bool
 	stopReconnect chan struct{}
+	stopPairing   chan struct{}
+	retired       bool
 }
 
 // A stored companion session is a restart/reconnection, never a request to
@@ -302,6 +303,11 @@ func (p *DevicePool) LoadExistingDevices(ctx context.Context) error {
 					log.Printf("[DevicePool] Failed to reconnect device %s: %v", d.ID, err)
 				}
 			}(device)
+		} else if device.QRCode != nil || (device.Status != nil && *device.Status == domain.DeviceStatusConnecting) {
+			// An unpaired challenge belongs to the previous process's socket.
+			if err := p.repos.Device.UpdateStatus(ctx, device.AccountID, device.ID, domain.DeviceStatusDisconnected); err != nil {
+				log.Printf("[QR] Failed to clear expired pairing device=%s", device.ID)
+			}
 		}
 	}
 
@@ -324,60 +330,63 @@ func (p *DevicePool) CreateDevice(ctx context.Context, accountID uuid.UUID, name
 	return device, nil
 }
 
-// ConnectDevice initializes and connects a WhatsApp client for a device
+var configureDeviceProps = sync.OnceFunc(func() {
+	store.DeviceProps.Os = proto.String("Clarin CRM")
+	store.DeviceProps.RequireFullSync = proto.Bool(true)
+	store.DeviceProps.HistorySyncConfig.OnDemandReady = proto.Bool(true)
+	store.DeviceProps.HistorySyncConfig.CompleteOnDemandReady = proto.Bool(true)
+})
+
+// ConnectDevice initializes and connects a WhatsApp client for a device.
 func (p *DevicePool) ConnectDevice(ctx context.Context, deviceID uuid.UUID) error {
-	release, err := p.acquireDeviceOperation(ctx, uuid.Nil, deviceID)
-	if err != nil {
-		return err
-	}
-	defer release()
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	return p.connectDevice(ctx, deviceID, nil)
+}
 
-	// Check if already connected
-	if instance, exists := p.devices[deviceID]; exists {
-		if instance.Client != nil && instance.Client.IsConnected() {
-			return nil // Already connected
-		}
-	}
-
-	// Get device from database
+func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retry *DeviceInstance) error {
+	// Serialize dial, cancellation and provider callbacks for this device only.
+	// A slow network handshake must not block the entire pool.
+	lock := p.deviceLifecycleLock(deviceID)
+	lock.Lock()
+	defer lock.Unlock()
 	device, err := p.repos.Device.GetByID(ctx, deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to get device: %w", err)
 	}
 	if device == nil {
-		return fmt.Errorf("device not found: %s", deviceID)
+		return repository.ErrDeviceNotFound
+	}
+	if device.Deletion != nil {
+		return repository.ErrDeviceDeleting
 	}
 	if device.Provider != nil && *device.Provider == domain.DeviceProviderWhatsAppCloudAPI {
 		return repository.ErrDeviceDeletionUnsupported
 	}
-
-	// Update status to connecting
-	_ = p.repos.Device.UpdateStatus(ctx, deviceID, domain.DeviceStatusConnecting)
-	p.hub.BroadcastDeviceStatus(device.AccountID, deviceID, domain.DeviceStatusConnecting, "")
-
-	// Get or create whatsmeow device store
-	var waDevice *store.Device
-	if device.JID != nil && *device.JID != "" {
-		// Try to get existing device by JID
-		jid, _ := types.ParseJID(*device.JID)
-		waDevice, err = p.store.GetDevice(ctx, jid)
-		if err != nil {
-			waDevice = nil // Create new if not found
+	previous := p.GetDevice(deviceID)
+	if retry != nil {
+		retry.mu.RLock()
+		active := retry.reconnecting
+		retry.mu.RUnlock()
+		if retry != previous || !active {
+			return nil // A newer attempt or explicit disconnect superseded this supervisor.
 		}
 	}
-
-	if waDevice == nil {
-		waDevice = p.store.NewDevice()
+	if previous != nil && previous.Client.IsConnected() {
+		return nil // Includes the existing socket waiting for a QR scan.
 	}
 
-	// Configure device properties
-	store.DeviceProps.Os = proto.String("Clarin CRM")
-	store.DeviceProps.RequireFullSync = proto.Bool(true)
-	// Enable on-demand history sync support — required for BuildHistorySyncRequest/SendPeerMessage
-	store.DeviceProps.HistorySyncConfig.OnDemandReady = proto.Bool(true)
-	store.DeviceProps.HistorySyncConfig.CompleteOnDemandReady = proto.Bool(true)
+	waDevice, err := resolveCompanion(ctx, p.store, device.JID)
+	if err != nil {
+		if errors.Is(err, ErrDeviceRelinkRequired) {
+			if previous != nil {
+				_ = p.stopDeviceConnection(previous, p.repos.Device)
+			} else {
+				_ = p.repos.Device.UpdateStatus(ctx, device.AccountID, deviceID, domain.DeviceStatusDisconnected)
+			}
+		}
+		return fmt.Errorf("lookup companion session: %w", err)
+	}
+
+	configureDeviceProps()
 
 	// Create client
 	clientLog := waLog.Stdout("Client", "INFO", true)
@@ -386,6 +395,10 @@ func (p *DevicePool) ConnectDevice(ctx context.Context, deviceID uuid.UUID) erro
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 	client.EmitAppStateEventsOnFullSync = true
+	// The websocket dialer applies this timeout only to the HTTP upgrade.
+	dialClient := &http.Client{Timeout: 20 * time.Second}
+	client.SetPreLoginHTTPClient(dialClient)
+	client.SetWebsocketHTTPClient(dialClient)
 
 	// Configure media HTTP client with SOCKS5 proxy to bypass CDN throttling.
 	// WhatsApp CDN rate-limits/blocks large uploads (>100KB) from certain IPs.
@@ -427,11 +440,9 @@ func (p *DevicePool) ConnectDevice(ctx context.Context, deviceID uuid.UUID) erro
 		ReceiveMessages: device.ReceiveMessages,
 		InitialPairing:  deviceNeedsInitialContactSync(client.Store),
 	}
-	p.devices[deviceID] = instance
-
-	// Add event handler
+	// Never retain a recycled Fiber request in a long-lived provider callback.
 	client.AddEventHandler(func(evt interface{}) {
-		p.handleEvent(ctx, instance, evt)
+		p.handleEvent(context.Background(), instance, evt)
 	})
 
 	// Fence cached provider facts before this paired session can emit events.
@@ -450,125 +461,31 @@ func (p *DevicePool) ConnectDevice(ctx context.Context, deviceID uuid.UUID) erro
 			}
 		}
 	}
-	// Connect
-	if client.Store.ID == nil {
-		// New device, need QR code
-		qrChan, _ := client.GetQRChannel(ctx)
-		err = client.Connect()
-		if err != nil {
-			return fmt.Errorf("failed to connect: %w", err)
-		}
-
-		// Handle QR codes in goroutine
-		go p.handleQRChannel(ctx, instance, qrChan)
-	} else {
-		// Existing device, just connect
-		err = client.Connect()
-		if err != nil {
-			return fmt.Errorf("failed to connect: %w", err)
-		}
-	}
-
-	return nil
-}
-
-// handleQRChannel handles QR code events
-func (p *DevicePool) handleQRChannel(ctx context.Context, instance *DeviceInstance, qrChan <-chan whatsmeow.QRChannelItem) {
-	for evt := range qrChan {
-		if err := p.repos.Device.Active(ctx, instance.AccountID, instance.ID); err != nil {
-			return
-		}
-		switch evt.Event {
-		case whatsmeow.QRChannelEventCode:
-			// Generate QR code image as base64
-			qr, err := qrcode.Encode(evt.Code, qrcode.Medium, 256)
-			if err != nil {
-				log.Printf("[QR] Failed to generate QR code: %v", err)
-				continue
-			}
-			qrBase64 := "data:image/png;base64," + base64.StdEncoding.EncodeToString(qr)
-
-			instance.mu.Lock()
-			instance.QRCode = qrBase64
-			instance.Status = domain.DeviceStatusConnecting
-			instance.mu.Unlock()
-
-			// Update database
-			_ = p.repos.Device.UpdateQRCode(ctx, instance.ID, qrBase64)
-
-			// Broadcast to frontend
-			p.hub.BroadcastQRCode(instance.AccountID, instance.ID, qrBase64)
-			log.Printf("[QR] New QR code generated for device %s", instance.ID)
-
-		case "success":
-			log.Printf("[QR] Login successful for device %s", instance.ID)
-
-		case "timeout":
-			log.Printf("[QR] QR code timeout for device %s", instance.ID)
-			instance.mu.Lock()
-			instance.Status = domain.DeviceStatusDisconnected
-			instance.QRCode = ""
-			instance.mu.Unlock()
-			if err := p.repos.Device.UpdateStatus(ctx, instance.ID, domain.DeviceStatusDisconnected); err != nil {
-				log.Printf("[QR] Failed to persist timeout status for device %s: %v", instance.ID, err)
-			}
-			p.hub.BroadcastDeviceStatus(instance.AccountID, instance.ID, domain.DeviceStatusDisconnected, "")
-
-		case whatsmeow.QRChannelEventPasskeyRequest:
-			p.failUnsupportedPairing(ctx, instance, "WhatsApp requested passkey authentication")
-			return
-
-		case whatsmeow.QRChannelEventPasskeyResponse:
-			p.failUnsupportedPairing(ctx, instance, "WhatsApp requested passkey confirmation")
-			return
-
-		case whatsmeow.QRChannelEventError:
-			reason := "WhatsApp pairing failed"
-			if evt.Error != nil {
-				reason = evt.Error.Error()
-			}
-			p.failUnsupportedPairing(ctx, instance, reason)
-			return
-
-		case "err-client-outdated", "err-unexpected-state":
-			p.failUnsupportedPairing(ctx, instance, evt.Event)
-			return
-
-		case "err-scanned-without-multidevice":
-			log.Printf("[QR] Device %s scanned the code without multi-device enabled; waiting for a new scan", instance.ID)
-
-		default:
-			log.Printf("[QR] Ignoring unknown pairing event %q for device %s", evt.Event, instance.ID)
-		}
-	}
-}
-
-// failUnsupportedPairing makes new WhatsMeow pairing requirements fail visibly instead
-// of leaving the device forever in a misleading "connecting" state. Passkey/WebAuthn
-// handoff needs an explicit browser UX before it can be safely supported.
-func (p *DevicePool) failUnsupportedPairing(ctx context.Context, instance *DeviceInstance, reason string) {
-	log.Printf("[QR] Pairing stopped for device %s: %s", instance.ID, reason)
-	instance.mu.Lock()
-	instance.Status = domain.DeviceStatusDisconnected
-	instance.QRCode = ""
-	instance.mu.Unlock()
-	if err := p.repos.Device.UpdateStatus(ctx, instance.ID, domain.DeviceStatusDisconnected); err != nil {
-		log.Printf("[QR] Failed to persist pairing failure for device %s: %v", instance.ID, err)
-	}
-	p.hub.BroadcastDeviceStatus(instance.AccountID, instance.ID, domain.DeviceStatusDisconnected, "")
-	if instance.Client != nil {
-		instance.Client.Disconnect()
-	}
+	return p.startDeviceConnection(ctx, instance, p.repos.Device)
 }
 
 // handleEvent processes WhatsApp events
 func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, rawEvt interface{}) {
+	// Terminal events need the exclusive lifecycle lock, before taking a read lease.
+	if p.handleTerminalConnectionEvent(instance, p.repos.Device, rawEvt) {
+		return
+	}
+	switch rawEvt.(type) {
+	case *events.Connected, *events.Disconnected, *events.LoggedOut:
+		// Provider events may arrive on different goroutines. Serialize their
+		// database writes and broadcasts without blocking unrelated devices.
+		instance.connectionEvents.Lock()
+		defer instance.connectionEvents.Unlock()
+	}
 	ctx, release, err := p.retainDeviceOperation(ctx, instance.AccountID, instance.ID)
 	if err != nil {
 		recordPeerIdentityPersistence(instance, err)
 		return
 	}
 	defer release()
+	if p.GetDevice(instance.ID) != instance || instance.isRetired() {
+		return // A replaced client cannot mutate the new session.
+	}
 	switch rawEvt.(type) {
 	case *events.Message, *events.Receipt, *events.HistorySync:
 		if instance.Client == nil || instance.Client.Store == nil {
@@ -584,7 +501,7 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		p.handleLoggedOut(ctx, instance, evt)
 
 	case *events.Disconnected:
-		p.handleDisconnected(ctx, instance)
+		p.handleDisconnected(ctx, instance, p.repos.Device)
 
 	case *events.Message:
 		p.observePeerMessage(ctx, instance, evt)
@@ -650,7 +567,7 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 
 // handleConnected processes connection events
 func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstance) {
-	if instance.Client.Store.ID == nil {
+	if !instance.authenticated() || instance.Client.Store.ID == nil {
 		return
 	}
 
@@ -664,10 +581,36 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 	jid := instance.Client.Store.ID.String()
 	phone := strings.Split(instance.Client.Store.ID.User, "@")[0]
 
+	// Update database
+	if err := p.repos.Device.UpdateJID(ctx, instance.ID, jid, phone); err != nil {
+		p.mu.RUnlock()
+		_ = p.stopDeviceConnection(instance, p.repos.Device)
+		return
+	}
+
+	if _, err := p.repos.Chat.EnsureWhatsAppIdentitySession(ctx, instance.AccountID, instance.ID, deviceSessionFingerprint(instance.Client.Store)); err != nil {
+		p.mu.RUnlock()
+		_ = p.stopDeviceConnection(instance, p.repos.Device)
+		log.Printf("[PeerIdentity] session initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
+		return
+	}
+	if _, err := p.repos.Chat.BindWhatsAppOwner(ctx, instance.AccountID, instance.ID, instance.Client.Store.ID.ToNonAD().String(), instance.Client.Store.LID.ToNonAD().String(), deviceSessionFingerprint(instance.Client.Store)); err != nil {
+		p.mu.RUnlock()
+		_ = p.stopDeviceConnection(instance, p.repos.Device)
+		log.Printf("[ChatContinuity] owner initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
+		return
+	}
+	// A socket can close while the identity writes above are in progress.
+	// Reconcile the durable status before exposing a connected line.
+	if !instance.authenticated() {
+		p.mu.RUnlock()
+		p.handleDisconnected(ctx, instance, p.repos.Device)
+		return
+	}
 	instance.mu.Lock()
 	instance.JID = jid
 	instance.Status = domain.DeviceStatusConnected
-	instance.QRCode = ""
+	instance.clearPairingLocked()
 	instance.Metrics.LastConnected = time.Now()
 	instance.Metrics.UptimeStart = time.Now()
 	// Stop any active reconnect supervisor since we're connected now
@@ -680,24 +623,6 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 	}
 	instance.mu.Unlock()
 
-	// Update database
-	if err := p.repos.Device.UpdateJID(ctx, instance.ID, jid, phone); err != nil {
-		p.mu.RUnlock()
-		instance.Client.EnableAutoReconnect = false
-		instance.Client.Disconnect()
-		return
-	}
-
-	if _, err := p.repos.Chat.EnsureWhatsAppIdentitySession(ctx, instance.AccountID, instance.ID, deviceSessionFingerprint(instance.Client.Store)); err != nil {
-		p.mu.RUnlock()
-		log.Printf("[PeerIdentity] session initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
-		return
-	}
-	if _, err := p.repos.Chat.BindWhatsAppOwner(ctx, instance.AccountID, instance.ID, instance.Client.Store.ID.ToNonAD().String(), instance.Client.Store.LID.ToNonAD().String(), deviceSessionFingerprint(instance.Client.Store)); err != nil {
-		p.mu.RUnlock()
-		log.Printf("[ChatContinuity] owner initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
-		return
-	}
 	syncInitialContacts := instance.consumeInitialPairingContactSync()
 	p.mu.RUnlock()
 	if p.GroupsEnabledForAccount(instance.AccountID) {
@@ -729,6 +654,7 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 func (p *DevicePool) handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.LoggedOut) {
 	instance.mu.Lock()
 	instance.Status = domain.DeviceStatusLoggedOut
+	instance.clearPairingLocked()
 	instance.JID = ""
 	// Stop reconnect supervisor — explicit logout means don't retry
 	if instance.reconnecting {
@@ -740,22 +666,34 @@ func (p *DevicePool) handleLoggedOut(ctx context.Context, instance *DeviceInstan
 	}
 	instance.mu.Unlock()
 
-	_ = p.repos.Device.UpdateStatus(ctx, instance.ID, domain.DeviceStatusLoggedOut)
+	_ = p.repos.Device.UpdateStatus(ctx, instance.AccountID, instance.ID, domain.DeviceStatusLoggedOut)
 	p.hub.BroadcastDeviceStatus(instance.AccountID, instance.ID, domain.DeviceStatusLoggedOut, "")
 
 	log.Printf("[Device %s] Logged out: %s", instance.ID, evt.Reason)
 }
 
 // handleDisconnected processes disconnection events
-func (p *DevicePool) handleDisconnected(ctx context.Context, instance *DeviceInstance) {
+func (p *DevicePool) handleDisconnected(ctx context.Context, instance *DeviceInstance, repo deviceConnectionStore) {
 	instance.mu.Lock()
+	if instance.retired || instance.Status == domain.DeviceStatusLoggedOut {
+		instance.mu.Unlock()
+		return
+	}
+	if instance.stopPairing != nil {
+		// A cut can race the QR terminal event or follow PairSuccess, when
+		// the channel is already closed. End this attempt exactly once.
+		instance.mu.Unlock()
+		_ = p.stopDeviceConnection(instance, repo)
+		return
+	}
+	instance.clearPairingLocked()
 	instance.Status = domain.DeviceStatusDisconnected
 	instance.Metrics.DisconnectCount++
 	instance.Metrics.LastDisconnected = time.Now()
 	alreadyReconnecting := instance.reconnecting
 	instance.mu.Unlock()
 
-	_ = p.repos.Device.UpdateStatus(ctx, instance.ID, domain.DeviceStatusDisconnected)
+	_ = repo.UpdateStatus(ctx, instance.AccountID, instance.ID, domain.DeviceStatusDisconnected)
 	p.hub.BroadcastDeviceStatus(instance.AccountID, instance.ID, domain.DeviceStatusDisconnected, "")
 
 	log.Printf("[Device %s] Disconnected (total disconnects: %d)", instance.ID, instance.Metrics.DisconnectCount)
@@ -773,7 +711,7 @@ func (p *DevicePool) handleDisconnected(ctx context.Context, instance *DeviceIns
 func (p *DevicePool) reconnectSupervisor(instance *DeviceInstance) {
 	instance.mu.Lock()
 	// Guard: if already reconnecting or logged out, don't start
-	if instance.reconnecting || instance.Status == domain.DeviceStatusLoggedOut {
+	if instance.retired || instance.reconnecting || instance.Status == domain.DeviceStatusLoggedOut {
 		instance.mu.Unlock()
 		return
 	}
@@ -816,9 +754,9 @@ func (p *DevicePool) reconnectSupervisor(instance *DeviceInstance) {
 
 		// Check if device was deleted from the pool
 		p.mu.RLock()
-		_, exists := p.devices[instance.ID]
+		current := p.devices[instance.ID]
 		p.mu.RUnlock()
-		if !exists {
+		if current != instance {
 			log.Printf("[Reconnect %s] Device removed from pool, supervisor exiting", instance.ID)
 			return
 		}
@@ -829,12 +767,15 @@ func (p *DevicePool) reconnectSupervisor(instance *DeviceInstance) {
 		instance.Metrics.ReconnectCount++
 		instance.mu.Unlock()
 
-		err := p.ConnectDevice(context.Background(), instance.ID)
+		err := p.connectDevice(context.Background(), instance.ID, instance)
 		if err == nil {
 			log.Printf("[Reconnect %s] ✅ Reconnected successfully on attempt %d", instance.ID, attempt)
 			return
 		}
 
+		if errors.Is(err, ErrDeviceRelinkRequired) {
+			return // The user must explicitly re-link this device.
+		}
 		log.Printf("[Reconnect %s] Attempt %d failed: %v", instance.ID, attempt, err)
 
 		// Exponential backoff: 5s, 10s, 20s, 40s, 80s, 160s, 300s (capped)
@@ -4401,62 +4342,37 @@ func (p *DevicePool) GetDevice(deviceID uuid.UUID) *DeviceInstance {
 	return p.devices[deviceID]
 }
 
-// GetDeviceStatus returns the status of a device
-func (p *DevicePool) GetDeviceStatus(deviceID uuid.UUID) string {
+// DeviceConnectionState returns one atomic snapshot. A persisted QR is never
+// a fallback: only the current live pairing can provide a usable code.
+func (p *DevicePool) DeviceConnectionState(accountID, deviceID uuid.UUID) (string, *string) {
 	p.mu.RLock()
-	instance, exists := p.devices[deviceID]
-	p.mu.RUnlock()
-
-	if !exists {
-		return domain.DeviceStatusDisconnected
+	defer p.mu.RUnlock()
+	instance := p.devices[deviceID]
+	if instance == nil || instance.AccountID != accountID {
+		return domain.DeviceStatusDisconnected, nil
 	}
-
 	instance.mu.RLock()
 	defer instance.mu.RUnlock()
-	return instance.Status
-}
-
-// GetQRCode returns the current QR code for a device
-func (p *DevicePool) GetQRCode(deviceID uuid.UUID) string {
-	p.mu.RLock()
-	instance, exists := p.devices[deviceID]
-	p.mu.RUnlock()
-
-	if !exists {
-		return ""
+	if instance.Status == domain.DeviceStatusConnecting && instance.stopPairing != nil && instance.QRCode != "" {
+		code := instance.QRCode
+		return instance.Status, &code
 	}
-
-	instance.mu.RLock()
-	defer instance.mu.RUnlock()
-	return instance.QRCode
+	return instance.Status, nil
 }
 
 // DisconnectDevice disconnects a device
 func (p *DevicePool) DisconnectDevice(ctx context.Context, deviceID uuid.UUID) error {
-	release, err := p.acquireDeviceOperation(ctx, uuid.Nil, deviceID)
-	if err != nil {
+	lock := p.deviceLifecycleLock(deviceID)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := p.repos.Device.Active(ctx, uuid.Nil, deviceID); err != nil {
 		return err
 	}
-	defer release()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	instance, exists := p.devices[deviceID]
-	if !exists {
+	instance := p.GetDevice(deviceID)
+	if instance == nil {
 		return nil
 	}
-
-	if instance.Client != nil {
-		instance.Client.Disconnect()
-	}
-
-	instance.mu.Lock()
-	instance.Status = domain.DeviceStatusDisconnected
-	instance.mu.Unlock()
-
-	_ = p.repos.Device.UpdateStatus(ctx, deviceID, domain.DeviceStatusDisconnected)
-
-	return nil
+	return p.stopDeviceConnection(instance, p.repos.Device)
 }
 
 // ResetDevice forces a device re-pair by logging out from WhatsApp and clearing the session.
@@ -4483,6 +4399,9 @@ func (p *DevicePool) ResetDevice(ctx context.Context, deviceID uuid.UUID) error 
 		p.mu.Lock()
 		delete(p.devices, deviceID)
 		p.mu.Unlock()
+		instance.mu.Lock()
+		instance.clearPairingLocked()
+		instance.mu.Unlock()
 	}
 
 	// Clear JID in database so next connect generates QR
@@ -4494,7 +4413,7 @@ func (p *DevicePool) ResetDevice(ctx context.Context, deviceID uuid.UUID) error 
 		return err
 	}
 	_ = p.repos.Device.UpdateJID(ctx, deviceID, "", "")
-	_ = p.repos.Device.UpdateStatus(ctx, deviceID, domain.DeviceStatusDisconnected)
+	_ = p.repos.Device.UpdateStatus(ctx, device.AccountID, deviceID, domain.DeviceStatusDisconnected)
 
 	log.Printf("[DevicePool] Device %s reset — needs re-pairing via QR code", deviceID)
 	return nil
@@ -4532,6 +4451,7 @@ func (p *DevicePool) Shutdown() {
 	for id, instance := range p.devices {
 		// Stop reconnect supervisor
 		instance.mu.Lock()
+		instance.clearPairingLocked()
 		if instance.reconnecting && instance.stopReconnect != nil {
 			close(instance.stopReconnect)
 			instance.stopReconnect = nil
@@ -4553,7 +4473,7 @@ func (p *DevicePool) GetConnectedCount() int {
 
 	count := 0
 	for _, instance := range p.devices {
-		if instance.Client != nil && instance.Client.IsConnected() {
+		if instance.authenticated() {
 			count++
 		}
 	}
@@ -4566,7 +4486,7 @@ func (p *DevicePool) IsDeviceConnected(deviceID uuid.UUID) bool {
 	defer p.mu.RUnlock()
 
 	instance, exists := p.devices[deviceID]
-	return exists && instance.Client != nil && instance.Client.IsConnected()
+	return exists && instance.authenticated()
 }
 
 // GetFirstConnectedDeviceForAccount returns the ID of the first connected device for a given account
@@ -4575,7 +4495,7 @@ func (p *DevicePool) GetFirstConnectedDeviceForAccount(accountID uuid.UUID) (uui
 	defer p.mu.RUnlock()
 
 	for _, instance := range p.devices {
-		if instance.AccountID == accountID && instance.Client != nil && instance.Client.IsConnected() {
+		if instance.AccountID == accountID && instance.authenticated() {
 			return instance.ID, nil
 		}
 	}
@@ -4602,7 +4522,7 @@ func (p *DevicePool) GetHealthSummary() []DeviceHealthSummary {
 	summaries := make([]DeviceHealthSummary, 0, len(p.devices))
 	for _, instance := range p.devices {
 		instance.mu.RLock()
-		connected := instance.Client != nil && instance.Client.IsConnected()
+		connected := instance.authenticated()
 		s := DeviceHealthSummary{
 			ID:        instance.ID,
 			JID:       instance.JID,

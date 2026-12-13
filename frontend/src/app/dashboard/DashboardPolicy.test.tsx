@@ -50,3 +50,12 @@ describe('Dashboard account Lead policy', () => {
     expect(screen.queryByRole('link', { name: 'Abrir leads' })).not.toBeInTheDocument()
   })
 })
+
+it('labels an unfinished device connection without assuming that the QR has been scanned', async () => {
+  mocks.api.mockResolvedValue({ success: true, data: { success: true, dashboard: {
+    ...dashboard, sections: { ...dashboard.sections, leads: false, chats: false, tasks: false, devices: true },
+    devices: { total: 1, connected: 0, connecting: 1, disconnected: 0, issues: [{ id: 'pending', status: 'connecting', name: 'Canal pendiente' }] },
+  } } })
+  render(view(false))
+  expect(await screen.findByRole('link', { name: /Canal pendiente.*Conexión pendiente/ })).toHaveAttribute('href', '/dashboard/devices')
+})

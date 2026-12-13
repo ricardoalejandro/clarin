@@ -193,6 +193,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
 	if instance != nil {
 		instance.mu.Lock()
 		instance.Status = domain.DeviceStatusDeleting
+		instance.clearPairingLocked()
 		instance.ReceiveMessages = false
 		if instance.stopReconnect != nil {
 			close(instance.stopReconnect)

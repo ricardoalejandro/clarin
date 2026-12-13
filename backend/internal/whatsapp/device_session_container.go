@@ -42,6 +42,11 @@ func (c *activeDeviceContainer) PutDevice(ctx context.Context, device *store.Dev
 		return err
 	}
 	defer release()
+	// A delayed scan from a canceled challenge must not bind the next attempt.
+	current := c.pool.GetDevice(c.deviceID)
+	if current == nil || current.AccountID != c.accountID || current.isRetired() || current.Client == nil || current.Client.Store != device {
+		return repository.ErrDeviceSessionConflict
+	}
 	return savePairedDevice(ctx, c.pool.repos.Device, c.DeviceContainer, c.accountID, c.deviceID, device)
 }
 
@@ -59,7 +64,7 @@ func (c *activeDeviceContainer) DeleteDevice(ctx context.Context, device *store.
 	return c.pool.repos.Device.WithSessionReservation(ctx, c.accountID, c.deviceID, device.ID.String(), func(ctx context.Context) error {
 		// Library Delete is reached only after a logout ACK or confirmed remote
 		// revocation. No caller force-deletes after a failed Logout.
-		if err := c.pool.repos.Device.UpdateStatus(ctx, c.deviceID, domain.DeviceStatusLoggedOut); err != nil {
+		if err := c.pool.repos.Device.UpdateStatus(ctx, c.accountID, c.deviceID, domain.DeviceStatusLoggedOut); err != nil {
 			return err
 		}
 		return c.DeviceContainer.DeleteDevice(ctx, device)

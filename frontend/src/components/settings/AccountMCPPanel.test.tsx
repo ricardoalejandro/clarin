@@ -42,6 +42,7 @@ it('warns before enabling trust, reconciles the badge and restores the saved res
   expect(card.getByText('Envío sin acceso al historial')).toBeInTheDocument()
   fireEvent.click(card.getByRole('button', {name:'Editar'}))
   const editing = within(card.getByRole('form'))
+  fireEvent.click(editing.getByText(/Opciones avanzadas de adjuntos/))
   expect(editing.getByRole('textbox')).toHaveValue('https://files.example.com')
   fireEvent.change(editing.getByLabelText('Modo de descarga'), {target:{value:'trusted'}})
   expect(editing.getByRole('note')).toHaveTextContent('cualquier dominio HTTPS público')
@@ -134,19 +135,37 @@ it('keeps a new read-only connection opted out and requires a verified line befo
     return {ok:true,status:200,json:async () => ({success:true,...response})}
   }))
   render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
-  const checkbox = await screen.findByRole('checkbox',{name:'Recibir mis mensajes en Dot'})
-  expect(checkbox).not.toBeChecked()
-  expect(checkbox).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('Permiso de la conexión'),{target:{value:'send_only'}})
-  expect(checkbox).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('Enviar desde'),{target:{value:sender.epoch_id}})
-  expect(checkbox).toBeEnabled()
-  fireEvent.click(checkbox)
-  fireEvent.change(screen.getByLabelText('Número autorizado'),{target:{value:'+12025550199'}})
-  fireEvent.change(screen.getByLabelText('Permiso de la conexión'),{target:{value:'read'}})
-  expect(checkbox).not.toBeChecked()
-  expect(checkbox).toBeDisabled()
-  expect(screen.queryByLabelText('Número autorizado')).toBeNull()
+  expect(await screen.findByRole('radio',{name:'Consultar mis chats'})).toBeChecked()
+  const next = () => fireEvent.click(screen.getByRole('button',{name:'Continuar'}))
+  const back = () => fireEvent.click(screen.getByRole('button',{name:'Atrás'}))
+  next()
+  expect(screen.queryByLabelText('Tu número con código de país')).toBeNull()
+  expect(screen.getByLabelText('Línea para consultar por período')).toHaveValue('')
+  back()
+  fireEvent.click(screen.getByRole('radio',{name:'Hablar con Dot por WhatsApp'}))
+  fireEvent.click(screen.getByText('¿Qué le escribo a Dot?'))
+  expect(screen.getByRole('button',{name:'Copiar mensaje'})).toBeVisible()
+  next()
+  expect(screen.getByRole('button',{name:'Continuar'})).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('WhatsApp del asistente'),{target:{value:sender.epoch_id}})
+  const phone = screen.getByLabelText('Tu número con código de país')
+  fireEvent.change(phone,{target:{value:sender.phone}})
+  expect(screen.getByRole('button',{name:'Continuar'})).toBeDisabled()
+  fireEvent.change(phone,{target:{value:'+12025550199'}})
+  expect(screen.getByRole('button',{name:'Continuar'})).toBeEnabled()
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+  next()
+  expect(screen.getByText('Envío sin acceso al historial')).toBeVisible()
+  back()
+  expect(screen.getByLabelText('Tu número con código de país')).toHaveValue('+12025550199')
+  back()
+  fireEvent.click(screen.getByRole('radio',{name:'Consultar mis chats'}))
+  next()
+  expect(screen.queryByLabelText('Tu número con código de país')).toBeNull()
+  expect(screen.getByLabelText('Línea para consultar por período')).toHaveValue('')
+  next()
+  expect(screen.getByText('Solo lectura')).toBeVisible()
+  expect(screen.queryByText(/12025550199/)).toBeNull()
 })
 
 it('shows event delivery errors without rendering private callback details', async () => {
@@ -171,4 +190,63 @@ it('shows event delivery errors without rendering private callback details', asy
   expect(checkbox).toBeEnabled()
   fireEvent.click(checkbox)
   expect(card.getByRole('button',{name:'Guardar cambios'})).toBeEnabled()
+})
+
+it('keeps the creation draft through failures, posts only once per attempt and checks the correct session', async () => {
+  const writes: unknown[] = []
+  let client: object | undefined
+  let linked = false
+  const clipboard = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: {writeText: clipboard} })
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      writes.push(body)
+      if (writes.length === 1) return {ok:false,status:409,json:async () => ({error:'Intenta con otro nombre.'})}
+      client = {...body, id:'created',oauth_client_id:'oauth-id',status:'active'}
+      return {ok:true,status:201,json:async () => ({success:true,client})}
+    }
+    const sessions = [{id:'x',client_id:linked ? 'created' : 'other',status:'active',client_name:'Test',last_seen_at:'2026-01-01'}]
+    const response = path.endsWith('/clients') ? {clients:client ? [client] : []} : path.endsWith('/senders') ? {senders:[]} : path.endsWith('/sessions') ? {sessions} : {events:[]}
+    return {ok:true,status:200,json:async () => ({success:true,...response})}
+  }))
+  render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
+  fireEvent.click(await screen.findByRole('button',{name:'Continuar'}))
+  fireEvent.click(screen.getByRole('button',{name:'Continuar'}))
+  expect(screen.getByText(/Entorno de prueba/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Nombre de la conexión'), {target:{value:'Test'}})
+  fireEvent.change(screen.getByLabelText('URL de retorno de ChatGPT'), {target:{value:'https://example.com'}})
+  const create = screen.getByRole('button',{name:'Crear conexión'})
+  expect(create).toBeDisabled()
+  fireEvent.click(screen.getByRole('button',{name:'Usar URL de ejemplo'}))
+  fireEvent.click(create)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Intenta con otro nombre.')
+  expect(screen.getByLabelText('Nombre de la conexión')).toHaveValue('Test')
+  fireEvent.click(create)
+  fireEvent.click(create)
+  expect(await screen.findByText('Sin sesión activa')).toBeVisible()
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toMatchObject({allow_send:false,events_enabled:false,events_authorized_phone:'',file_download_mode:'restricted'})
+  fireEvent.click(screen.getByRole('button',{name:'Copiar ID de cliente'}))
+  expect(await screen.findByText('Copiado')).toBeVisible()
+  expect(clipboard).toHaveBeenCalledWith('oauth-id')
+  linked = true
+  fireEvent.click(screen.getByRole('button',{name:'Comprobar sesión'}))
+  expect(await screen.findByText('Con sesión activa')).toBeVisible()
+})
+
+it('lets an administrator use the current assistant without creating another client', async () => {
+  const sender = {id:'device',epoch_id:'epoch',name:'Asistente',phone:'+12025550101'}
+  const client = {id:'a',name:'Dot QA',oauth_redirect_uri:'https://chatgpt.com/connector/oauth/test',status:'active',allow_send:true,send_only:true,sender_device_id:'device',sender_epoch_id:'epoch'}
+  const fetcher = vi.fn(async (path: string, init: RequestInit) => {
+    const response = path.endsWith('/clients') ? {clients:[client]} : path.endsWith('/senders') ? {senders:[sender]} : path.endsWith('/sessions') ? {sessions:[]} : {events:[]}
+    return {ok:true,status:200,json:async () => ({success:true,...response})}
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
+  fireEvent.click(await screen.findByRole('button',{name:'Activar Dot'}))
+  expect(screen.getByLabelText('Enviar desde')).toHaveValue('epoch')
+  expect(screen.getByRole('checkbox',{name:'Recibir mis mensajes en Dot'})).toBeChecked()
+  expect(screen.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
+  expect(fetcher.mock.calls.every(([,init]) => init.method === 'GET')).toBe(true)
 })

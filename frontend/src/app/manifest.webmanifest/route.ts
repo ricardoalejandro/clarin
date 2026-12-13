@@ -1,7 +1,10 @@
 import type { MetadataRoute } from 'next'
 
-export default function manifest(): MetadataRoute.Manifest {
-  return {
+// Keep the static artifact used by Offline V5 without injecting a second link via app/manifest.ts.
+export const dynamic = 'force-static'
+
+export function GET() {
+  const manifest: MetadataRoute.Manifest = {
     id: '/',
     name: 'Clarin',
     short_name: 'Clarin',
@@ -35,4 +38,10 @@ export default function manifest(): MetadataRoute.Manifest {
       },
     ],
   }
+  return Response.json(manifest, {
+    headers: {
+      'Content-Type': 'application/manifest+json',
+      'Cache-Control': 'public, max-age=0, must-revalidate',
+    },
+  })
 }
