@@ -544,8 +544,8 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			// OAuth reports durable consent during an outage. The renewed bearer
-			// still cannot list/subscribe/read or claim deliveries while offline.
+			// OAuth reports durable consent during an outage. Only renewal of
+			// the exact live subscription is possible, never a new destination.
 			offlineRefresh := refreshForm(pair)
 			offlineRefresh.Set("client_id", client.ID.String())
 			pair = token(offlineRefresh, http.StatusOK)
@@ -583,12 +583,14 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 				}
 				return out.Result, out.Error
 			}
+			differentDestination := eventSubscriptionFixture()
+			differentDestination["delivery"].(map[string]any)["url"] = callback + "/other"
 			for _, request := range []struct {
 				method string
 				params any
 			}{
 				{method: "events/list", params: map[string]any{}},
-				{method: "events/subscribe", params: eventSubscriptionFixture()},
+				{method: "events/subscribe", params: differentDestination},
 				{method: "tools/call", params: map[string]any{"name": "get_assistant_event_message", "arguments": map[string]any{"event_id": "evt_synthetic"}}},
 				{method: "resources/read", params: map[string]any{"uri": "clarin-event:synthetic"}},
 			} {
@@ -602,6 +604,9 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 				if rpcErr != nil || string(result) != "{}" {
 					t.Fatal("authenticated unsubscribe failed while the selected line was disconnected")
 				}
+			}
+			if _, rpcErr := callEvent("events/subscribe", eventSubscriptionFixture()); rpcErr == nil || rpcErr.Code != mcpEventForbidden().Code {
+				t.Fatal("offline renewal restored a cancelled subscription")
 			}
 			var subscriptionStatus, outboxStatus string
 			if err := db.QueryRow(testCtx, `SELECT s.status,o.status FROM mcp_event_subscriptions s JOIN mcp_event_outbox o ON o.subscription_id=s.id WHERE s.id=$1`, subscriptionID).Scan(&subscriptionStatus, &outboxStatus); err != nil {

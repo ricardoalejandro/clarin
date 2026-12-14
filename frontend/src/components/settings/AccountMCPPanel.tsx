@@ -88,6 +88,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     }
   }, [error, notice, createdId])
   const locked = busy || loading || stale
+  const lastExpiry = useRef(0)
   function reload(id = '') {
     if (busy || loading || task.current || getAuthScope() !== scope) return
     setNotice('')
@@ -95,6 +96,31 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     setLoading(true)
     refresh(n => n + 1)
   }
+  // Use the server's remaining lifetime, even if the browser clock is off.
+  // Re-read once per expiry. A renewed subscription will have a later deadline.
+  useEffect(() => {
+    if (locked || creating || !data || !checkedAt || (section && !['created', 'guide', 'setup'].includes(section.action))) return
+    let expiry = Infinity
+    let delay = 0
+    for (const client of data.clients) {
+      const check = client.events_check
+      if (client.status !== 'active' || !client.events_enabled || !check?.expires_at ||
+        (check.state !== 'active' && check.state !== 'offline')) continue
+      const end = Date.parse(check.expires_at)
+      const remaining = end - Date.parse(check.checked_at)
+      if (end > lastExpiry.current && end < expiry && remaining > 0 && remaining <= 86_401_000) {
+        expiry = end
+        delay = remaining
+      }
+    }
+    if (!Number.isFinite(expiry)) return
+    const due = Date.parse(checkedAt) + delay + 500
+    const timer = window.setTimeout(() => {
+      lastExpiry.current = expiry
+      reload(section?.id)
+    }, Math.max(0, due - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [locked, creating, data, checkedAt, scope, section])
   // Returning from ChatGPT should re-read the grant, never create a subscription.
   useEffect(() => {
     if (busy || loading || !section || !['created', 'guide', 'setup'].includes(section.action)) return

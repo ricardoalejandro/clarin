@@ -101,6 +101,9 @@ SELECT m.timestamp AS mensaje_utc, m.created_at AS registro_clarin_utc,
             WHEN e.alta>m.created_at THEN 'alta_posterior'
             ELSE 'indeterminada' END AS vigencia_al_ingreso,
        e.alta AS primera_alta_utc, auditoria.ultima_alta AS alta_o_renovacion_sesion_hasta_ingreso_utc,
+       rechazo.created_at AS ultimo_rechazo_sesion_hasta_ingreso_utc,
+       CASE WHEN e.alta <= m.created_at
+            THEN coalesce(rechazo.motivo,'sin_rechazo_conservado') END AS motivo_rechazo_sesion,
        e.permiso_desde AS permiso_desde_utc, e.permiso_revocado AS permiso_revocado_utc,
        e.sub_estado AS estado_suscripcion_hoy, e.expires_at AS vencimiento_registrado_utc,
        e.sub_estado='active' AND e.expires_at>now() AS suscripcion_en_plazo_hoy,
@@ -161,6 +164,21 @@ LEFT JOIN LATERAL (
       AND a.created_at BETWEEN e.alta AND m.created_at
     ORDER BY a.created_at DESC LIMIT 1
 ) auditoria ON true
+-- Un rechazo de events/subscribe pertenece a la sesión. No identifica el destino.
+LEFT JOIN LATERAL (
+    SELECT a.created_at,
+           CASE WHEN a.metadata->>'reason' IN (
+               'content_type','invalid_request','protocol_version','offline','unauthorized',
+               'consent_lookup','consent_required','invalid_params','renewal_lookup','offline_renewal_unavailable',
+               'offline_renewal_mismatch','secret_protection','callback_verification',
+               'destination_conflict','authority_changed','storage')
+             THEN a.metadata->>'reason' ELSE 'otra_categoria' END AS motivo
+    FROM mcp_audit_events a
+    WHERE a.client_id=e.client_id AND a.session_id=coalesce(e.grant_session_id,e.session_id)
+      AND a.account_ids=ARRAY[e.account_id::text] AND a.event_type='events_subscribe_denied'
+      AND a.tool_name='events/subscribe' AND a.created_at BETWEEN e.alta AND m.created_at
+    ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+) rechazo ON true
 LEFT JOIN mcp_direct_sends d ON d.account_id=e.account_id AND d.client_id=e.client_id AND d.user_id=e.user_id
     AND d.session_id=e.grant_session_id AND d.event_reply_id=e.event_id AND d.chat_id=m.chat_id
 ORDER BY e.encolado NULLS LAST, e.alta DESC, d.reserved_at;

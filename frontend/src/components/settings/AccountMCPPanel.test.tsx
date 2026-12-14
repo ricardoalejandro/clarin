@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import AccountMCPPanel from './AccountMCPPanel'
 import type { Connection } from './accountMCP'
@@ -9,7 +9,7 @@ vi.mock('@/lib/authScope', () => ({
   subscribeAuthScope: () => () => {},
 }))
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('warns before enabling trust, reconciles the badge and restores the saved restricted policy', async () => {
   const connection: Connection = {
@@ -444,6 +444,51 @@ it('rechecks Dot even when the status is unchanged and recovers from a failed re
   expect(await card.findByRole('status')).toHaveTextContent(/Comprobado el .*WhatsApp desconectado/)
   expect(card.getByText('Dot sigue vinculado')).toBeVisible()
   expect(card.queryByRole('button', {name:'Copiar mensaje'})).toBeNull()
+  expect(fixture.writes).toEqual([])
+})
+
+it('rereads Dot at the server deadline, follows a renewal and explains expiry without changing access', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2030-01-01T00:00:00Z'))
+  fixture.connection.chatgpt_connected = true
+  fixture.connection.events_check = {state:'active', checked_at:'2026-12-14T04:57:20Z', expires_at:'2026-12-14T04:57:23Z'}
+  await act(async () => { fireEvent.click(card.getByRole('button',{name:'Comprobar suscripción'})) })
+  const calls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/clients')).length
+  const baseline = calls()
+  fixture.connection.events_check = {state:'active', checked_at:'2026-12-14T04:57:24Z', expires_at:'2026-12-14T04:57:30Z'}
+  await act(() => vi.advanceTimersByTimeAsync(2900))
+  expect(calls()).toBe(baseline)
+  await act(() => vi.advanceTimersByTimeAsync(600))
+  expect(calls()).toBe(baseline + 1)
+  expect(card.getByText(/Suscripción activa/)).toBeVisible()
+  fixture.connection.events_check = {state:'expired', checked_at:'2026-12-14T04:57:31Z', expires_at:'2026-12-14T04:57:30Z'}
+  await act(() => vi.advanceTimersByTimeAsync(6500))
+  expect(card.getByText(/La tarea de ChatGPT puede seguir activa/)).toBeVisible()
+  expect(card.queryByText(/Complementos de ChatGPT/)).toBeNull()
+  expect(card.queryByText(/Hola, Dot/)).toBeNull()
+  await act(() => vi.advanceTimersByTimeAsync(60000))
+  expect(calls()).toBe(baseline + 2)
+  expect(fixture.writes).toEqual([])
+})
+
+it('defers automatic expiry checks until editing ends and stops after a failed read', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  vi.useFakeTimers()
+  fixture.connection.events_check = {state:'offline', checked_at:'2026-12-14T04:57:20Z', expires_at:'2026-12-14T04:57:23Z'}
+  await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Actualizar'})) })
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const count = vi.mocked(fetch).mock.calls.length
+  fixture.unavailable = true
+  await act(() => vi.advanceTimersByTimeAsync(6000))
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(count)
+  fireEvent.click(card.getByRole('button',{name:'Cancelar'}))
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  expect(screen.getByRole('alert')).toHaveTextContent(/última información disponible/)
+  const failed = vi.mocked(fetch).mock.calls.length
+  await act(() => vi.advanceTimersByTimeAsync(10000))
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(failed)
   expect(fixture.writes).toEqual([])
 })
 

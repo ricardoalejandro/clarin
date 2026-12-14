@@ -251,3 +251,21 @@ func TestMCPEventModernHTTPErrorsMatchSDKWithoutChangingLegacy(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPEventOfflineRenewalRequiresSameSigningKey(t *testing.T) {
+	ciphertext, err := sealMCPEventSecret(eventTestMaster, "sub_test", eventTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{eventTestSecret, strings.TrimSuffix(eventTestSecret, "=")} {
+		if !sameMCPEventSecret(eventTestMaster, "sub_test", ciphertext, secret) {
+			t.Fatal("could not match the existing key")
+		}
+	}
+	if sameMCPEventSecret(eventTestMaster, "sub_test", ciphertext, strings.Replace(eventTestSecret, "AAEC", "BAEC", 1)) ||
+		sameMCPEventSecret(eventTestMaster, "sub_other", ciphertext, eventTestSecret) ||
+		sameMCPEventSecret(eventTestMaster, "sub_test", "malformed", eventTestSecret) ||
+		sameMCPEventSecret(eventTestMaster, "sub_test", ciphertext, "") {
+		t.Fatal("matched a changed or malformed key or the wrong subscription")
+	}
+}

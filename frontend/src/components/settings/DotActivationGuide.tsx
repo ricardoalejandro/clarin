@@ -107,7 +107,7 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
       {needsSetup && <>
         {reason === 'permission' && session !== false && <p>Falta el permiso para recibir mensajes en Dot. Revisa los permisos en ChatGPT y autoriza la recepción.</p>}
         {reason === 'changed' && <p>La autorización anterior corresponde a otra configuración. Acepta los cambios en ChatGPT para recibir mensajes con los permisos actuales.</p>}
-        {reason === 'expired' && <p>La suscripción venció{expires && ' el ' + expires}. Pide a Dot que la renueve una sola vez.</p>}
+        {reason === 'expired' && <p>La suscripción venció{expires && ' el ' + expires}. La tarea de ChatGPT puede seguir activa. Pide a Dot que renueve la suscripción y prueba con un mensaje nuevo.</p>}
         {reason === 'error' && <p>La entrega se detuvo. Para volver a recibir mensajes nuevos, pide a Dot que renueve la suscripción.</p>}
         {reason === 'missing' && <p>Clarín aún no registra una suscripción vigente de Dot para esta conexión.</p>}
         {!evidence && <p>No se ha podido confirmar la suscripción de Dot. Comprueba el estado antes de solicitarla de nuevo.</p>}
