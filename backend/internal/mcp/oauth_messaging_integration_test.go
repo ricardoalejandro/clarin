@@ -456,8 +456,14 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 			}
 			pair := doGrant()
 			g, err := grant(pair)
-			if err != nil || pair["scope"] != want || g.Scope != want || g.EventsAuthorized {
-				t.Fatalf("discovery grant exceeded %s: %v", want, err)
+			if err != nil || pair["scope"] != want || g.Scope != want || g.AccountID != a {
+				t.Fatalf("invalid discovery grant for %s: %v", want, err)
+			}
+			var hasEvents bool
+			err = db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_event_session_grants
+				WHERE account_id=$1 AND client_id=$2 AND session_id=$3)`, a, g.ClientID, g.SessionID).Scan(&hasEvents)
+			if err != nil || hasEvents {
+				t.Fatalf("unexpected event grant for %s: %v", want, err)
 			}
 			return pair
 		}
