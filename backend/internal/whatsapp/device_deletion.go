@@ -183,7 +183,7 @@ func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.
 	if err != nil {
 		return nil, err
 	} // No provider or pool changes before durable commit.
-	p.suspendDeletedDevice(deviceID)
+	p.suspendDeletedDevice(deviceID, result.OperationID)
 	p.broadcastDeviceDeletion(accountID, result)
 	p.startDeletionWorkers()
 	return result, nil
@@ -219,7 +219,7 @@ func finishMissingDeviceSession(job *repository.DeviceDeletion, available bool, 
 	return finish()
 }
 
-func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
+func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 	p.mu.Lock()
 	instance := p.devices[deviceID]
 	delete(p.devices, deviceID)
@@ -228,6 +228,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
 	p.mu.Unlock()
 	if instance != nil {
 		instance.mu.Lock()
+		instance.retired = true
 		instance.Status = domain.DeviceStatusDeleting
 		instance.clearPairingLocked()
 		instance.ReceiveMessages = false
@@ -237,8 +238,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
 		}
 		instance.reconnecting = false
 		instance.mu.Unlock()
-		if instance.Client != nil {
-			instance.Client.EnableAutoReconnect = false
+		if instance.Client != nil && !p.holdForLogout(operationID, instance.Client) {
 			instance.Client.Disconnect()
 		}
 	}
@@ -298,7 +298,7 @@ func (p *DevicePool) deletionWorker(ctx context.Context) {
 		}
 		lock := p.deviceLifecycleLock(job.DeviceID)
 		lock.Lock()
-		p.suspendDeletedDevice(job.DeviceID)
+		p.suspendDeletedDevice(job.DeviceID, job.OperationID)
 		lock.Unlock()
 		started := time.Now()
 		attemptCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
@@ -492,6 +492,13 @@ func awaitDeletionLogout(ctx context.Context, ready, removed <-chan error, logou
 }
 
 func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.DeviceDeletion) (*domain.DeviceDeletionResult, error) {
+	live := p.takeLogoutClient(job.OperationID)
+	if live != nil {
+		defer live.Disconnect()
+		if job.JID == "" || job.Fingerprint == "" || deviceSessionFingerprint(live.Store) != job.Fingerprint {
+			return nil, repository.ErrDeviceSessionConflict
+		}
+	}
 	// Session-level reservation also fences a late worker whose lease expired.
 	conn, err := p.repos.DB().Acquire(ctx)
 	if err != nil {
@@ -529,7 +536,7 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 		return nil, err
 	}
 	if waDevice == nil {
-		return finishMissingDeviceSession(job, p.hasAvailableSession(job.JID), func() error {
+		return finishMissingDeviceSession(job, live != nil || p.hasAvailableSession(job.JID), func() error {
 			return p.repos.Device.CheckpointLocalDetachment(ctx, job, conn)
 		}, func() (*domain.DeviceDeletionResult, error) {
 			if job.Phase == "local_detached" {
@@ -552,6 +559,19 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 			return nil, err
 		}
 		return p.finishConfirmedDeletion(ctx, job, jid)
+	}
+	if live != nil {
+		if live.IsLoggedIn() && live.IsConnected() {
+			if err := p.repos.Device.VerifyDeletion(ctx, job); err != nil {
+				return nil, err
+			}
+			if err := p.logoutLiveDevice(ctx, job, live.Store, checkpoint, live.Logout); err != nil {
+				return nil, err
+			}
+			return p.finishConfirmedDeletion(ctx, job, jid)
+		}
+		// The socket closed while queued. Stop any reconnect before dialing.
+		live.Disconnect()
 	}
 	configureDeviceProps()
 	diagnostic := &deletionLoginDiagnostic{Logger: waLog.Noop}
