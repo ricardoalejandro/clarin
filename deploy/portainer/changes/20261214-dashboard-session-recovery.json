@@ -1,0 +1,14 @@
+{
+  "summary": "Clarín vuelve al inicio de sesión si se interrumpe un cambio de usuario. Si la comprobación inicial tarda demasiado, permite reintentar desde la misma pantalla.",
+  "services": ["frontend"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "En QA, abrir Configuración con una sesión vigente y comprobar que se muestran los dispositivos. Con una transición de cuenta interrumpida, verificar que se pide iniciar sesión sin consultar datos con la identidad anterior.",
+    "Simular una respuesta 503 y una solicitud de sesión sin respuesta. Verificar que hay opciones de recuperación en 15 segundos y que Reintentar conserva la ruta al restablecerse la conexión."
+  ],
+  "compatible": true,
+  "recovery": "El cambio de inicio de sesión solo afecta a la interfaz. Una reversión autorizada debe mantener la compatibilidad con el resto del pase. Conservar los datos y el almacenamiento local del navegador."
+}
