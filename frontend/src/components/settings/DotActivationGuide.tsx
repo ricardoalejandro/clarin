@@ -128,7 +128,7 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
     </>}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       {checked && <div role="status" className="basis-full rounded-xl border border-slate-200 bg-white p-3 text-[13px]">
-        <p className="font-semibold text-slate-900">Comprobado el {localTime(evidence?.checked_at) || localTime(checkResult)} · {dotLabel(connection, lineConnected)}</p>
+        <p className="font-semibold text-slate-900">Comprobado el {localTime(evidence?.checked_at) || localTime(checkResult)} · {!evidence && status === 'pending' ? 'Suscripción sin confirmar' : dotLabel(connection, lineConnected)}</p>
         {subscribed && expires && <p>Vigente hasta el {expires}.</p>}
         {delivered && <p>ChatGPT aceptó la última notificación registrada el {delivered}. Esto no confirma que Dot haya respondido.</p>}
         <p>Se consultó el registro de Clarín. La comprobación no envía mensajes ni ejecuta tu Dot.</p>

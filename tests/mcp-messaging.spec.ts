@@ -381,7 +381,8 @@ test('keeps one group-enabled sender in reply-only mode and explains real mentio
   fixture.linked = true
   await row.getByRole('button',{name:'Comprobar sesión'}).click()
   await expect(row.getByText('ChatGPT conectado')).toBeVisible()
-  await expect(row.getByText('Por comprobar')).toBeVisible()
+  await expect(row.getByText('Por comprobar',{exact:true})).toBeVisible()
+  await expect(row.getByRole('region',{name:'Guía de Dot'}).getByRole('status')).toContainText('Suscripción sin confirmar')
   fixture.client!.events_status = 'active'
   await row.getByRole('button',{name:'Comprobar suscripción'}).click()
   await expect(row.getByText('Activo',{exact:true})).toBeVisible()
@@ -423,7 +424,7 @@ test('edits a legacy assistant and asks before restricting or restoring direct s
   fixture.linked = false
   await save.click()
   await expect(row.getByText('2 de 20 números autorizados')).toBeVisible()
-  await expect(row.getByText('Por comprobar')).toBeVisible()
+  await expect(row.getByText('Por comprobar',{exact:true})).toBeVisible()
   await expect(row.getByText(/una vez para toda la lista/)).toBeVisible()
   expect(fixture.changes).toEqual([{method:'PATCH',body:{
     ...directPayload(first),send_only:true,events_authorized_phones:authorized.slice(0,2),events_revision:5,
