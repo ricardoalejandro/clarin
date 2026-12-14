@@ -16,6 +16,9 @@ export interface DeviceDeletionStatus {
   operation_id: string
   phase: 'pending' | 'remote_unlinked' | 'local_detached'
   attempts: number
+  state?: 'queued' | 'working' | 'retrying' | 'paused'
+  can_retry?: boolean
+  requested_at?: string | null
   next_retry_at?: string | null
   error_code?: string | null
 }

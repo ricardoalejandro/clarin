@@ -33,7 +33,7 @@ func (r *Repositories) MCPRecordedPhoneTarget(ctx context.Context, p MCPChatActo
 	var matches bool
 	err := r.DB().QueryRow(ctx, `SELECT a.chat_id,COALESCE(a.recipient_hash=sha256(convert_to($6,'UTF8')),
 	 EXISTS(SELECT 1 FROM chats c WHERE c.account_id=a.account_id AND c.id=a.chat_id AND c.jid=substr($6,2)||'@s.whatsapp.net'))
-	 FROM mcp_direct_sends a WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.idempotency_key=$5 AND `+mcpSenderGrant, p.Account, p.Client, p.User, p.Session, key, phone).Scan(&chat, &matches)
+	 FROM mcp_direct_sends a WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.idempotency_key=$5 AND a.event_reply_id IS NULL AND `+mcpSenderGrant, p.Account, p.Client, p.User, p.Session, key, phone).Scan(&chat, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil
 	}
@@ -54,7 +54,8 @@ func mcpPhoneLine(ctx context.Context, db mcpSendQueryer, p MCPChatActor, lock b
 	 JOIN (` + mcpConnectedSendersSQL + `) s ON s.account_id=c.account_id AND s.device_id=c.sender_device_id
 	 AND s.epoch_id=c.sender_epoch_id AND s.owner_id=c.sender_owner_id AND s.phone=c.sender_phone
 	 JOIN mcp_active_chat_grants_v2 g ON g.account_id=c.account_id AND g.client_id=c.id AND g.user_id=$3 AND g.session_id=$4
-	 WHERE c.account_id=$1 AND c.id=$2 AND 'mcp:send'=ANY(string_to_array(g.scope,' '))`
+	 WHERE c.account_id=$1 AND c.id=$2 AND 'mcp:send'=ANY(string_to_array(g.scope,' '))
+	 AND NOT (c.events_replies_only)`
 	if lock {
 		q += " FOR SHARE OF c,s,g"
 	}

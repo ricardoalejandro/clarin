@@ -1,0 +1,14 @@
+{
+  "summary": "Tras cinco fallos de comunicación con WhatsApp, un administrador de la cuenta puede confirmar que ya desvinculó la sesión en su teléfono y terminar la baja en Clarín. Se conservan los chats y contactos.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "En QA, simular cinco fallos de conexión para un dispositivo de prueba. Comprobar que solo un administrador de esa cuenta ve la confirmación en pausa. Cancelar debe conservar la plaza y la sesión.",
+    "Con la sesión de prueba ya desvinculada en el teléfono, confirmar el retiro. Verificar una sola baja local auditada, una plaza libre, chats y contactos intactos. Un cambio de sesión o intento debe bloquear la confirmación anterior."
+  ],
+  "compatible": true,
+  "recovery": "Antes de revertir las imágenes, revisar las bajas pendientes y la auditoría. Una reversión no recupera las claves eliminadas ni vuelve a vincular dispositivos. Para volver a usar una línea retirada se necesita una nueva vinculación."
+}

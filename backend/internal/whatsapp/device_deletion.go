@@ -6,8 +6,12 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"log"
 	"math/rand/v2"
+	"net"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,11 +21,16 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 var (
-	ErrDeviceDisconnected     = errors.New("dispositivo desconectado")
-	errDeletionSessionMissing = errors.New("deletion session missing")
+	ErrDeviceDisconnected    = errors.New("dispositivo desconectado")
+	errDeletionStoreRetained = errors.New("deletion session store still present")
+	errDeletionConnection    = errors.New("deletion connection failed")
+	errDeletionProvider      = errors.New("WhatsApp service error during login")
+	errDeletionUnavailable   = errors.New("deletion provider unavailable")
+	errDeletionLogout        = errors.New("deletion logout failed")
 )
 
 func (p *DevicePool) deviceLifecycleLock(id uuid.UUID) *sync.RWMutex {
@@ -86,6 +95,33 @@ func deletionRetryDelay(attempt int, jitter float64) time.Duration {
 	return time.Duration(float64(delays[attempt-1]) * (0.8 + 0.4*jitter))
 }
 
+func deletionFailureCode(err error) string {
+	var networkErr net.Error
+	switch {
+	case errors.Is(err, repository.ErrDeviceSessionConflict):
+		return "whatsapp_session_identity_conflict"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, whatsmeow.ErrIQTimedOut), errors.As(err, &networkErr) && networkErr.Timeout():
+		return "whatsapp_cleanup_timeout"
+	case errors.Is(err, errDeletionProvider):
+		return "whatsapp_cleanup_provider"
+	case errors.Is(err, errDeletionConnection):
+		return "whatsapp_cleanup_connection"
+	case errors.Is(err, errDeletionUnavailable):
+		return "whatsapp_cleanup_unavailable"
+	case errors.Is(err, errDeletionLogout):
+		return "whatsapp_cleanup_logout"
+	default:
+		return "whatsapp_cleanup_storage"
+	}
+}
+
+func nextDeletionRetry(attempts int, now time.Time, jitter float64) time.Time {
+	if attempts >= domain.MaxAutomaticDeletionAttempts {
+		return time.Time{} // Paused until a human requests another attempt.
+	}
+	return now.Add(deletionRetryDelay(attempts, jitter))
+}
+
 func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.UUID) (*domain.DeviceDeletionResult, error) {
 	// Repeated requests for an already committed operation do not wait for
 	// resource locks or restart any provider work during finalization.
@@ -147,7 +183,7 @@ func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.
 	if err != nil {
 		return nil, err
 	} // No provider or pool changes before durable commit.
-	p.suspendDeletedDevice(deviceID)
+	p.suspendDeletedDevice(deviceID, result.OperationID)
 	p.broadcastDeviceDeletion(accountID, result)
 	p.startDeletionWorkers()
 	return result, nil
@@ -171,7 +207,7 @@ func (p *DevicePool) hasAvailableSession(jid string) bool {
 }
 
 func finishMissingDeviceSession(job *repository.DeviceDeletion, available bool, checkpoint func() error, finish func() (*domain.DeviceDeletionResult, error)) (*domain.DeviceDeletionResult, error) {
-	if available {
+	if available || (job.Fingerprint != "" && job.Phase != "remote_unlinked") {
 		return nil, repository.ErrDeviceSessionConflict
 	}
 	if job.Phase != "remote_unlinked" {
@@ -183,7 +219,7 @@ func finishMissingDeviceSession(job *repository.DeviceDeletion, available bool, 
 	return finish()
 }
 
-func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
+func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 	p.mu.Lock()
 	instance := p.devices[deviceID]
 	delete(p.devices, deviceID)
@@ -192,6 +228,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
 	p.mu.Unlock()
 	if instance != nil {
 		instance.mu.Lock()
+		instance.retired = true
 		instance.Status = domain.DeviceStatusDeleting
 		instance.clearPairingLocked()
 		instance.ReceiveMessages = false
@@ -201,8 +238,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID uuid.UUID) {
 		}
 		instance.reconnecting = false
 		instance.mu.Unlock()
-		if instance.Client != nil {
-			instance.Client.EnableAutoReconnect = false
+		if instance.Client != nil && !p.holdForLogout(operationID, instance.Client) {
 			instance.Client.Disconnect()
 		}
 	}
@@ -240,11 +276,18 @@ func (p *DevicePool) startDeletionWorkers() {
 }
 
 func (p *DevicePool) deletionWorker(ctx context.Context) {
+	var claimFailureLogged bool
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		job, err := p.repos.Device.ClaimDeletion(ctx)
+		claimCtx, claimCancel := context.WithTimeout(ctx, 5*time.Second)
+		job, err := p.repos.Device.ClaimDeletion(claimCtx)
+		claimCancel()
+		if err != nil && !claimFailureLogged && ctx.Err() == nil {
+			log.Print("[DeviceDelete] cannot claim deletion, retrying")
+		}
+		claimFailureLogged = err != nil
 		if err != nil || job == nil {
 			select {
 			case <-ctx.Done():
@@ -255,8 +298,9 @@ func (p *DevicePool) deletionWorker(ctx context.Context) {
 		}
 		lock := p.deviceLifecycleLock(job.DeviceID)
 		lock.Lock()
-		p.suspendDeletedDevice(job.DeviceID)
+		p.suspendDeletedDevice(job.DeviceID, job.OperationID)
 		lock.Unlock()
+		started := time.Now()
 		attemptCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		result, cleanupErr := p.cleanupDeletedDevice(attemptCtx, job)
 		cancel()
@@ -264,16 +308,17 @@ func (p *DevicePool) deletionWorker(ctx context.Context) {
 			p.broadcastDeviceDeletion(job.AccountID, result)
 			continue
 		}
-		code := "whatsapp_cleanup_retry"
-		if errors.Is(cleanupErr, errDeletionSessionMissing) {
-			code = "whatsapp_session_missing"
-		}
-		if errors.Is(cleanupErr, repository.ErrDeviceSessionConflict) {
-			code = "whatsapp_session_identity_conflict"
+		code := deletionFailureCode(cleanupErr)
+		next := nextDeletionRetry(job.Attempts, time.Now(), rand.Float64())
+		if ctx.Err() != nil {
+			// A shutdown must not leave the operation waiting for user input.
+			next, code = time.Now(), ""
 		}
 		retryCtx, retryCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = p.repos.Device.RetryDeletion(retryCtx, job, time.Now().Add(deletionRetryDelay(job.Attempts, rand.Float64())), code)
+		err = p.repos.Device.RetryDeletion(retryCtx, job, next, code)
 		retryCancel()
+		// Never log the provider error, which may contain raw session material.
+		log.Printf("[DeviceDelete] operation=%s attempt=%d elapsed_ms=%d code=%s paused=%t recorded=%t", job.OperationID, job.Attempts, time.Since(started).Milliseconds(), code, next.IsZero(), err == nil)
 	}
 }
 
@@ -282,10 +327,12 @@ func (p *DevicePool) deletionWorker(ctx context.Context) {
 // distinguish an already removed store from an unverified missing session.
 type deletionCheckpointContainer struct {
 	store.DeviceContainer
-	repo deletionCheckpointRepository
-	job  *repository.DeviceDeletion
-	ctx  context.Context
-	mu   sync.Mutex
+	repo    deletionCheckpointRepository
+	job     *repository.DeviceDeletion
+	ctx     context.Context
+	mu      sync.Mutex
+	closed  bool
+	removed chan error
 }
 
 type deletionCheckpointRepository interface {
@@ -302,6 +349,9 @@ func (c *deletionCheckpointContainer) PutDevice(ctx context.Context, device *sto
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return repository.ErrDeviceDeletionLeaseLost
+	}
 	if deviceSessionFingerprint(device) != c.job.Fingerprint {
 		return repository.ErrDeviceSessionConflict
 	}
@@ -311,12 +361,19 @@ func (c *deletionCheckpointContainer) PutDevice(ctx context.Context, device *sto
 	return c.DeviceContainer.PutDevice(ctx, device)
 }
 
-func (c *deletionCheckpointContainer) DeleteDevice(ctx context.Context, device *store.Device) error {
+func (c *deletionCheckpointContainer) DeleteDevice(ctx context.Context, device *store.Device) (err error) {
 	if c.ctx != nil {
 		ctx = c.ctx
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return repository.ErrDeviceDeletionLeaseLost
+	}
+	c.closed = true
+	if c.removed != nil {
+		defer func() { c.removed <- err }()
+	}
 	if deviceSessionFingerprint(device) != c.job.Fingerprint {
 		return repository.ErrDeviceSessionConflict
 	}
@@ -329,7 +386,119 @@ func (c *deletionCheckpointContainer) DeleteDevice(ctx context.Context, device *
 	return c.DeviceContainer.DeleteDevice(ctx, device)
 }
 
+// Stop callbacks before releasing the session reservation. In particular a
+// late push-name save cannot recreate keys after confirmed removal.
+func (c *deletionCheckpointContainer) stop() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+}
+
+func publishDeletionReadiness(ready chan<- error, event any) {
+	var err error
+	switch event.(type) {
+	case *events.Connected:
+	case *events.LoggedOut:
+		// Whatsmeow dispatches LoggedOut concurrently with Store.Delete.
+		// Only the checkpoint container can confirm the deletion has finished.
+		return
+	case *events.StreamReplaced:
+		err = repository.ErrDeviceSessionConflict
+	case *events.StreamError, *events.Disconnected:
+		err = errDeletionConnection
+	case events.PermanentDisconnect:
+		err = errDeletionUnavailable
+	default:
+		return
+	}
+	select {
+	case ready <- err:
+	default:
+	}
+}
+
+// The pinned Whatsmeow client reports 500/503 login failures only through
+// Warnf followed by Disconnected. Capture a boolean for the user-facing
+// diagnosis. Never forward log arguments or use this hint to authorize a
+// deletion. If the library changes the template, keep the generic error.
+type deletionLoginDiagnostic struct {
+	waLog.Logger
+	providerError atomic.Bool
+}
+
+func (d *deletionLoginDiagnostic) Warnf(format string, args ...any) {
+	if format != "Got %d/%s connect failure, assuming automatic reconnect will handle it" || len(args) == 0 {
+		return
+	}
+	if code, ok := args[0].(int); ok && (code == int(events.ConnectFailureInternalServerError) || code == int(events.ConnectFailureServiceUnavailable)) {
+		d.providerError.Store(true)
+	}
+}
+
+func (d *deletionLoginDiagnostic) classify(err error) error {
+	if err == errDeletionConnection && d.providerError.Load() {
+		return errDeletionProvider
+	}
+	return err
+}
+
+// Limit the HTTP upgrade independently of the overall cleanup budget. Do
+// not use a short-lived ConnectContext child: it also owns the live socket.
+func connectDeletionClient(ctx context.Context, client *whatsmeow.Client, transport http.RoundTripper) error {
+	client.EnableAutoReconnect = false
+	client.SetWebsocketHTTPClient(&http.Client{Timeout: 20 * time.Second, Transport: transport})
+	if err := client.ConnectContext(ctx); err != nil {
+		return errors.Join(errDeletionConnection, err)
+	}
+	return nil
+}
+
+func awaitDeletionLogout(ctx context.Context, ready, removed <-chan error, logout func() error) error {
+	select {
+	case err := <-removed:
+		return err // External revocation confirmed through the guarded store.
+	case err := <-ready:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// If both callbacks arrived before the worker ran, prefer the completed
+	// store operation over a queued Connected event from the same socket.
+	select {
+	case err := <-removed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	if err := logout(); err != nil {
+		// Logout wraps errors from the store, including a concurrent external
+		// revocation. Preserve the checkpoint outcome when one is available.
+		select {
+		case storeErr := <-removed:
+			return storeErr
+		default:
+			return err
+		}
+	}
+	select {
+	case err := <-removed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.DeviceDeletion) (*domain.DeviceDeletionResult, error) {
+	live := p.takeLogoutClient(job.OperationID)
+	if live != nil {
+		defer live.Disconnect()
+		if job.JID == "" || job.Fingerprint == "" || deviceSessionFingerprint(live.Store) != job.Fingerprint {
+			return nil, repository.ErrDeviceSessionConflict
+		}
+	}
 	// Session-level reservation also fences a late worker whose lease expired.
 	conn, err := p.repos.DB().Acquire(ctx)
 	if err != nil {
@@ -367,7 +536,7 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 		return nil, err
 	}
 	if waDevice == nil {
-		return finishMissingDeviceSession(job, p.hasAvailableSession(job.JID), func() error {
+		return finishMissingDeviceSession(job, live != nil || p.hasAvailableSession(job.JID), func() error {
 			return p.repos.Device.CheckpointLocalDetachment(ctx, job, conn)
 		}, func() (*domain.DeviceDeletionResult, error) {
 			if job.Phase == "local_detached" {
@@ -382,50 +551,56 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 	if job.Fingerprint == "" || deviceSessionFingerprint(waDevice) != job.Fingerprint {
 		return nil, repository.ErrDeviceSessionConflict
 	}
-	waDevice.Container = &deletionCheckpointContainer{DeviceContainer: waDevice.Container, repo: p.repos.Device, job: job, ctx: ctx}
+	checkpoint := &deletionCheckpointContainer{DeviceContainer: waDevice.Container, repo: p.repos.Device, job: job, ctx: ctx, removed: make(chan error, 1)}
+	waDevice.Container = checkpoint
+	defer checkpoint.stop()
 	if job.Phase == "remote_unlinked" {
 		if err = waDevice.Delete(ctx); err != nil {
 			return nil, err
 		}
-		return p.repos.Device.FinishDeletion(ctx, job)
+		return p.finishConfirmedDeletion(ctx, job, jid)
 	}
-	client := whatsmeow.NewClient(waDevice, nil)
-	client.EnableAutoReconnect = false
-	defer client.Disconnect()
-	ready := make(chan bool, 1)
-	client.AddEventHandler(func(evt interface{}) {
-		switch evt.(type) {
-		case *events.Connected:
-			select {
-			case ready <- true:
-			default:
+	if live != nil {
+		if live.IsLoggedIn() && live.IsConnected() {
+			if err := p.repos.Device.VerifyDeletion(ctx, job); err != nil {
+				return nil, err
 			}
-		case *events.LoggedOut:
-			select {
-			case ready <- false:
-			default:
+			if err := p.logoutLiveDevice(ctx, job, live.Store, checkpoint, live.Logout); err != nil {
+				return nil, err
 			}
+			return p.finishConfirmedDeletion(ctx, job, jid)
 		}
-	})
-	if err = client.ConnectContext(ctx); err != nil {
+		// The socket closed while queued. Stop any reconnect before dialing.
+		live.Disconnect()
+	}
+	configureDeviceProps()
+	diagnostic := &deletionLoginDiagnostic{Logger: waLog.Noop}
+	client := whatsmeow.NewClient(waDevice, diagnostic)
+	defer client.Disconnect()
+	ready := make(chan error, 1)
+	client.AddEventHandler(func(evt interface{}) { publishDeletionReadiness(ready, evt) })
+	if err = connectDeletionClient(ctx, client, nil); err != nil {
 		return nil, err
 	}
-	select {
-	case connected := <-ready:
-		if connected {
-			if err = p.repos.Device.VerifyDeletion(ctx, job); err != nil {
-				return nil, err
-			}
-			if err = client.Logout(ctx); err != nil {
-				return nil, err
-			}
+	err = awaitDeletionLogout(ctx, ready, checkpoint.removed, func() error {
+		if verifyErr := p.repos.Device.VerifyDeletion(ctx, job); verifyErr != nil {
+			return verifyErr
 		}
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		if logoutErr := client.Logout(ctx); logoutErr != nil {
+			return errors.Join(errDeletionLogout, logoutErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, diagnostic.classify(err)
 	}
+	return p.finishConfirmedDeletion(ctx, job, jid)
+}
+
+func (p *DevicePool) finishConfirmedDeletion(ctx context.Context, job *repository.DeviceDeletion, jid types.JID) (*domain.DeviceDeletionResult, error) {
 	// Library-confirmed revocation also traverses the checkpoint wrapper. No
 	// session is erased on a transport/auth error merely to make progress.
-	if err = p.repos.Device.Unlinked(ctx, job); err != nil {
+	if err := p.repos.Device.Unlinked(ctx, job); err != nil {
 		return nil, err
 	}
 	remaining, err := p.store.GetDevice(ctx, jid)
@@ -433,7 +608,10 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 		return nil, err
 	}
 	if remaining != nil {
-		return nil, errDeletionSessionMissing
+		if deviceSessionFingerprint(remaining) != job.Fingerprint {
+			return nil, repository.ErrDeviceSessionConflict
+		}
+		return nil, errDeletionStoreRetained
 	}
 	return p.repos.Device.FinishDeletion(ctx, job)
 }

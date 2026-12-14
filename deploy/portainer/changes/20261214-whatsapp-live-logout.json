@@ -1,0 +1,14 @@
+{
+  "summary": "Al retirar una línea vinculada, Clarín intenta pedir el cierre a WhatsApp por la conexión que ya está autenticada. Solo finaliza el retiro después de registrar la confirmación de esa sesión.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "En QA, usar una línea de prueba recién vinculada y otra reconectada. Solicitar la baja con la sesión activa. Comprobar la retirada en el teléfono, la liberación de una plaza y la conservación de conversaciones y contactos.",
+    "Simular un fallo de la orden de cierre. Verificar que la operación sigue pendiente y que una respuesta tardía o una identidad diferente no elimina otra sesión. Revisar los reintentos y la pausa."
+  ],
+  "compatible": true,
+  "recovery": "Conservar las bajas en curso y revisar sus fases. Una reversión autorizada debe mantener la exigencia de confirmación de WhatsApp. La versión anterior puede volver a abrir una conexión antes del cierre."
+}

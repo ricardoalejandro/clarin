@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,65 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/whatsapp"
 )
+
+func TestDeviceDeletionRetryTargetsOnlyCurrentAccountOperation(t *testing.T) {
+	account, device, op := uuid.New(), uuid.New(), uuid.New()
+	valid := fmt.Sprintf(`{"operation_id":"%s","attempts":7,"account_id":"%s"}`, op, uuid.New())
+	for _, tc := range []struct {
+		name, body string
+		err        error
+		status     int
+	}{
+		{"queued", valid, nil, 202},
+		{"missing_operation", `{"attempts":7}`, nil, 400},
+		{"missing_attempt", fmt.Sprintf(`{"operation_id":"%s"}`, op), nil, 400},
+		{"obsolete", valid, repository.ErrDeviceDeletionChanged, 409},
+		{"foreign", valid, repository.ErrDeviceNotFound, 404},
+		{"storage", valid, errors.New("private material"), 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := fiber.New()
+			calls := 0
+			app.Post("/:id/deletion/retry", func(c *fiber.Ctx) error {
+				c.Locals("account_id", account)
+				return retryDeviceDeletion(c, func(ctx context.Context, a, d, o uuid.UUID, attempts int) error {
+					calls++
+					if a != account || d != device || o != op || attempts != 7 {
+						t.Error("incorrect operation")
+					}
+					if _, ok := ctx.Deadline(); !ok {
+						t.Error("unbounded retry")
+					}
+					return tc.err
+				})
+			})
+			req := httptest.NewRequest("POST", "/"+device.String()+"/deletion/retry", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			res, err := app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var body map[string]any
+			if err = json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tc.status || body["success"] != (tc.status == 202) || strings.Contains(fmt.Sprint(body), "private material") {
+				t.Fatalf("status=%d body=%v", res.StatusCode, body)
+			}
+			if tc.status == 202 && (body["device_id"] != device.String() || body["operation_id"] != op.String() || body["deletion_status"] != "pending") {
+				t.Fatalf("missing confirmation: %v", body)
+			}
+			if (tc.status == 400 && calls != 0) || (tc.status != 400 && calls != 1) {
+				t.Fatalf("writes=%d", calls)
+			}
+		})
+	}
+}
 
 func TestDeviceActionsExposeLifecycleConflictsWithoutProviderMaterial(t *testing.T) {
 	for _, tc := range []struct {

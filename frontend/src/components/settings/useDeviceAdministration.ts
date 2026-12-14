@@ -5,7 +5,9 @@ import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import type { Device, DeviceDeletionResult } from '@/types/chat'
 import { deviceConnectionFailure } from './deviceAdministration'
-import { applyDeviceDeletionResult, isDeviceDeleting } from './deviceLifecycle'
+import { applyDeviceDeletionResult, canRetryDeletion, isDeviceDeleting } from './deviceLifecycle'
+
+const DEVICE_REQUEST_TIMEOUT = 20_000
 
 export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
@@ -13,7 +15,7 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const [devices, setDevices] = useState<T[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [mutationError, setMutationError] = useState('')
+  const [mutationError, setMutationError] = useState<{ id: string; message: string; operation?: string; attempts?: number } | null>(null)
   const [lastDeletion, setLastDeletion] = useState<DeviceDeletionResult | null>(null)
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set())
   const [connectingIds, setConnectingIds] = useState<Set<string>>(new Set())
@@ -22,11 +24,11 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const generation = useRef(0)
   const fetchSequence = useRef(0)
   const fetchController = useRef<AbortController | null>(null)
-  const fetchPromise = useRef<Promise<void> | null>(null)
+  const fetchPromise = useRef<Promise<boolean> | null>(null)
   const deleteControllers = useRef(new Map<string, AbortController>())
 
   const refreshDevices = useCallback(async (fresh = false) => {
-    if (!ready || scope !== getAuthScope()) return
+    if (!ready || scope !== getAuthScope()) return false
     // Polling joins a running read. Cancelling it every five seconds would
     // prevent a valid slow response from ever finishing.
     if (fresh) fetchController.current?.abort()
@@ -42,19 +44,34 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
       timedOut = true
       controller.abort()
       if (sameSession()) {
-        setError('La carga de dispositivos tardó demasiado. Comprueba la conexión y pulsa Reintentar')
+        setError('La carga de dispositivos tardó demasiado. Comprueba la conexión y pulsa «Actualizar lista»')
         setLoading(false)
       }
-    }, 20000)
+    }, DEVICE_REQUEST_TIMEOUT)
     const operation = (async () => { try {
-      const response = await fetch('/api/devices', { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }, signal: controller.signal })
+      const response = await fetch('/api/devices', { cache: 'no-store', headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }, signal: controller.signal })
       const data = await response.json().catch(() => ({}))
-      if (!current()) return
-      if (!response.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar los dispositivos')
-      setDevices(Array.isArray(data.devices) ? data.devices : [])
+      if (!current()) return false
+      if (!response.ok || !data.success || (data.devices !== null && !Array.isArray(data.devices))) {
+        throw new Error('No se pudieron cargar los dispositivos')
+      }
+      const rows: T[] = data.devices ?? []
+      setDevices(rows)
+      // A lost response may already have been committed. Do not keep a
+      // conflicting error on screen after a polling or WebSocket update.
+      setMutationError(previous => {
+        if (!previous) return null
+        const row = rows.find(item => item.id === previous.id)
+        if (!row) return null
+        if (!previous.operation) return isDeviceDeleting(row) ? null : previous
+        return row.deletion?.operation_id === previous.operation && row.deletion.attempts === previous.attempts &&
+          canRetryDeletion(row.deletion) ? previous : null
+      })
       setError('')
+      return true
     } catch (reason) {
       if (current() && !timedOut) setError(reason instanceof Error ? reason.message : 'No se pudieron cargar los dispositivos')
+      return false
     } finally {
       window.clearTimeout(timeout)
       if (sameSession()) setLoading(false)
@@ -74,7 +91,7 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     setPendingIds(new Set())
     setConnectingIds(new Set())
     setError('')
-    setMutationError('')
+    setMutationError(null)
     setLastDeletion(null)
     setLoading(ready)
     if (ready) void refreshDevices()
@@ -154,42 +171,82 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     return { failure, relinkRequired }
   }
 
-  const deleteDevice = async (id: string) => {
+  const requestDeletion = async (id: string, retry: boolean) => {
     if (!ready || scope !== getAuthScope() || deleteControllers.current.has(id)) return false
+    const device = devices.find(row => row.id === id)
+    if (!device || device.provider === 'whatsapp_cloud_api') return false
+    const deletion = retry ? device.deletion : null
+    if (retry ? error || !canRetryDeletion(deletion) : isDeviceDeleting(device)) return false
     const controller = new AbortController()
     const session = generation.current
-    const current = () => !controller.signal.aborted && session === generation.current && scope === getAuthScope()
+    const current = () => session === generation.current && scope === getAuthScope() && deleteControllers.current.get(id) === controller
     deleteControllers.current.set(id, controller)
     // An already-started GET must not resurrect a row after a committed delete.
     fetchController.current?.abort()
     fetchSequence.current += 1
     setPendingIds(new Set(deleteControllers.current.keys()))
-    setMutationError('')
+    setMutationError(null)
+    const timeout = window.setTimeout(() => controller.abort(), DEVICE_REQUEST_TIMEOUT)
+    const failure = retry ? 'No se pudo confirmar el reintento. Comprueba el estado en unos instantes'
+      : 'No se pudo confirmar la eliminación. Comprueba el estado antes de volver a intentarlo'
+    let message = failure
     try {
-      const response = await fetch(`/api/devices/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }, signal: controller.signal })
+      const headers = { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
+      const response = deletion
+        ? await fetch(`/api/devices/${id}/deletion/retry`, {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, signal: controller.signal,
+            body: JSON.stringify({ operation_id: deletion.operation_id, attempts: deletion.attempts }),
+          })
+        : await fetch(`/api/devices/${id}`, { method: 'DELETE', headers, signal: controller.signal })
       const data = await response.json().catch(() => ({}))
       if (!current()) return false
-      if (!response.ok || !data.success) throw new Error(data.error || 'No se pudo eliminar el dispositivo')
+      if (controller.signal.aborted) throw new Error(failure)
+      if (!response.ok || !data.success) {
+        if (response.status === 401 || response.status === 403) message = 'Revisa tus permisos para eliminar dispositivos'
+        else if (retry && [404, 409].includes(response.status)) message = 'La eliminación cambió. Comprueba el estado actual'
+        else if (!retry && typeof data.error === 'string') message = data.error
+        throw new Error(message)
+      }
+      if (data.device_id !== id || !data.operation_id) throw new Error(failure)
+      if (deletion) {
+        // Requeue acknowledges this request, not the outcome. The subsequent
+        // GET or a completion event owns all visible state and counters.
+        if (response.status !== 202 || data.operation_id !== deletion.operation_id || data.deletion_status !== 'pending') {
+          throw new Error(failure)
+        }
+        return true
+      }
       const result = data as DeviceDeletionResult
-      if (result.device_id !== id || !result.operation_id || !['pending', 'completed'].includes(result.deletion_status)) throw new Error('No se pudo confirmar el estado de eliminación')
+      if (!['pending', 'completed'].includes(result.deletion_status)) throw new Error(failure)
       setDevices(previous => applyDeviceDeletionResult(previous, result, true))
       setLastDeletion(previous => previous?.operation_id === result.operation_id && previous.deletion_status === 'completed' ? previous : result)
-      void refreshDevices(true)
       return true
-    } catch (reason) {
-      if (current()) setMutationError(reason instanceof Error ? reason.message : 'No se pudo eliminar el dispositivo')
+    } catch {
+      if (current()) setMutationError({ id, message, operation: deletion?.operation_id, attempts: deletion?.attempts })
       return false
     } finally {
-      if (deleteControllers.current.get(id) === controller) deleteControllers.current.delete(id)
-      if (current()) setPendingIds(new Set(deleteControllers.current.keys()))
+      window.clearTimeout(timeout)
+      if (current()) {
+        // A 202, timeout or conflict can all precede a newer server state.
+        // Never start another retry based on the pre-request attempt count.
+        const refresh = refreshDevices(true)
+        if (retry) await refresh
+      }
+      if (current()) {
+        deleteControllers.current.delete(id)
+        setPendingIds(new Set(deleteControllers.current.keys()))
+      }
     }
   }
   const visible = ready && stateScope.current === scope
   return {
     scope,
-    devices: visible ? devices : [], setDevices, loading: visible && loading, setLoading, error: visible ? mutationError || error : '', stale: visible && Boolean(error),
+    devices: visible ? devices : [], setDevices, loading: visible && loading, setLoading, error: visible ? error || mutationError?.message || '' : '', stale: visible && Boolean(error),
     connectingIds: visible ? connectingIds : new Set<string>(), connectDevice,
-    pendingIds: visible ? pendingIds : new Set<string>(), refreshDevices, deleteDevice,
+    pendingIds: visible ? pendingIds : new Set<string>(), refreshDevices,
+    deleteDevice: (id: string) => requestDeletion(id, false),
+    retryDeletion: (id: string) => requestDeletion(id, true),
+    checkDevices: () => { setMutationError(null); return refreshDevices(true) },
     lastDeletion: visible ? lastDeletion : null,
     total: visible ? devices.length : 0, available: visible ? devices.filter(device => !isDeviceDeleting(device)).length : 0,
   }

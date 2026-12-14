@@ -53,7 +53,7 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	checkAccess := func(c context.Context) error {
+	checkAccess := func(c context.Context, groupDestination bool) error {
 		ok, err := s.services.ChatGrantAccessAllowed(c, p.Account)
 		if err != nil {
 			return err
@@ -61,9 +61,12 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 		if !ok {
 			return &repository.MCPSendUnavailable{Reason: "El acceso a la mensajería de esta cuenta está deshabilitado."}
 		}
+		if groupDestination && s.pool != nil && !s.pool.GroupsEnabledForAccount(p.Account) {
+			return &repository.MCPSendUnavailable{Reason: "El envío a grupos fue deshabilitado."}
+		}
 		return nil
 	}
-	if err := checkAccess(ctx); err != nil {
+	if err := checkAccess(ctx, false); err != nil {
 		return nil, err
 	}
 	prior, err := s.repos.MCPFindSend(ctx, p, chat, key, body, replies...)
@@ -107,13 +110,13 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 			return nil, err
 		}
 		// Uploading media contacts the provider before the final message hook.
-		// Recheck the grant and sender after downloading/staging the user's file.
+		// Recheck group access, grant and sender after staging the user's file.
 		prepared, ok := domain.MCPChatFileFromContext(ctx)
 		if !ok || prepared.AssetID == uuid.Nil {
 			return nil, &repository.MCPSendUnavailable{Reason: "El archivo no está disponible."}
 		}
 		prepared.BeforeUpload = func(c context.Context) error {
-			if err := checkAccess(c); err != nil {
+			if err := checkAccess(c, isGroup); err != nil {
 				return err
 			}
 			current, err := s.repos.MCPResolveSendTarget(c, p, chat, groups)
@@ -132,11 +135,8 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 	admitted := false
 	var admissionErr error
 	authorize := func(c context.Context) error {
-		if err := checkAccess(c); err != nil {
+		if err := checkAccess(c, isGroup); err != nil {
 			return err
-		}
-		if isGroup && s.pool != nil && !s.pool.GroupsEnabledForAccount(p.Account) {
-			return &repository.MCPSendUnavailable{Reason: "El envío a grupos fue deshabilitado."}
 		}
 		if quote != nil {
 			current, err := s.repos.MCPSendQuote(c, p.Account, chat, quote.ID)

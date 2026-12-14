@@ -24,13 +24,16 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 const mcpClientFields = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,''),sender_revision,
 	COALESCE(sender_device_id,read_device_id),COALESCE(sender_epoch_id,read_epoch_id),COALESCE(sender_phone,read_phone,''),
 	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins,
-	events_enabled,events_authorized_phone,events_revision,mcp_event_client_status(id)`
+	events_enabled,events_group_mentions,events_authorized_phones,events_revision,mcp_event_client_status(id)`
 
 func scanMCPClient(row pgx.Row) (*domain.MCPClient, error) {
 	var c domain.MCPClient
 	err := row.Scan(&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
 		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt,
-		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsAuthorizedPhone, &c.EventsRevision, &c.EventsStatus)
+		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsGroupMentions, &c.EventsAuthorizedPhones, &c.EventsRevision, &c.EventsStatus)
+	if len(c.EventsAuthorizedPhones) == 1 {
+		c.EventsAuthorizedPhone = c.EventsAuthorizedPhones[0]
+	}
 	c.AllowSend = c.SenderDeviceID != nil
 	c.ClientKind = domain.MCPClientKindChatGPT
 	c.ScopeType = "account"
@@ -98,12 +101,12 @@ func setMessagingSender(ctx context.Context, tx pgx.Tx, account, client uuid.UUI
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, `UPDATE mcp_clients SET sender_device_id=$3,sender_epoch_id=$4,sender_owner_id=$5,sender_phone=$6,
+	tag, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_replies_only=events_replies_only AND $3::uuid IS NOT NULL,sender_device_id=$3,sender_epoch_id=$4,sender_owner_id=$5,sender_phone=$6,
 		read_device_id=$7,read_epoch_id=$8,read_owner_id=$9,read_phone=$10,sender_revision=sender_revision+1,updated_at=NOW()
 		WHERE account_id=$1 AND id=$2 AND (sender_device_id,sender_epoch_id,sender_owner_id,sender_phone,read_device_id,read_epoch_id,read_owner_id,read_phone)
 		IS DISTINCT FROM ($3::uuid,$4::uuid,$5::uuid,$6::text,$7::uuid,$8::uuid,$9::uuid,$10::text)`,
 		account, client, sender.device, sender.epoch, sender.owner, sender.phone, reader.device, reader.epoch, reader.owner, reader.phone)
-	if err != nil || tag.RowsAffected() == 0 || sender.device != nil {
+	if err = mcpMapEventConstraint(err); err != nil || tag.RowsAffected() == 0 || sender.device != nil {
 		return err
 	}
 	// Removing the capability preserves read access. Turning it on again requires fresh consent.
@@ -187,10 +190,14 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 	}
 	defer tx.Rollback(ctx)
 	var current string
-	var wasSendOnly bool
-	err = tx.QueryRow(ctx, `SELECT c.status,c.send_only FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c FOR SHARE OF a`, account, id, user).Scan(&current, &wasSendOnly)
+	var wasSendOnly, wasRepliesOnly bool
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT c.status,c.send_only,c.events_revision,c.events_replies_only FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c FOR SHARE OF a`, account, id, user).Scan(&current, &wasSendOnly, &revision, &wasRepliesOnly)
 	if err != nil {
 		return err
+	}
+	if settings.EventsRevision != nil && *settings.EventsRevision != revision {
+		return ErrMCPEventSettingsConflict
 	}
 	if status == "" {
 		status = current
@@ -215,7 +222,15 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 	if err = setMCPClientSettings(ctx, tx, account, id, user, wasSendOnly, settings); err != nil {
 		return err
 	}
-	if status != "active" {
+	// A reply capability must never turn into an unrestricted one, even if
+	// both grant types have the same OAuth scope. Retire pending approvals
+	// and tokens atomically with the profile switch.
+	modeChange, err := tx.Exec(ctx, `UPDATE mcp_clients SET sender_revision=sender_revision+1
+        WHERE account_id=$1 AND id=$2 AND events_replies_only<>$3`, account, id, wasRepliesOnly)
+	if err != nil {
+		return err
+	}
+	if status != "active" || modeChange.RowsAffected() != 0 {
 		for _, q := range []string{
 			`UPDATE mcp_oauth_codes SET consumed_at=NOW() WHERE client_id=$1 AND consumed_at IS NULL`,
 			`UPDATE mcp_oauth_tokens SET revoked_at=NOW() WHERE client_id=$1 AND revoked_at IS NULL`,
@@ -278,6 +293,7 @@ type MCPGrant struct {
 	AccountID, UserID, ClientID, SessionID uuid.UUID
 	Scope, ClientName                      string
 	EventsAuthorized                       bool
+	EventRepliesOnly                       bool
 }
 
 // Exchange, refresh, suspension and permanent revocation serialize on the client
@@ -289,7 +305,7 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 	}
 	defer tx.Rollback(ctx)
 	g := &MCPGrant{ClientID: p.ClientID}
-	err = tx.QueryRow(ctx, `SELECT c.account_id,c.name FROM mcp_clients c JOIN accounts a ON a.id=c.account_id AND a.is_active WHERE c.id=$1 AND c.status='active' FOR UPDATE OF c`, p.ClientID).Scan(&g.AccountID, &g.ClientName)
+	err = tx.QueryRow(ctx, `SELECT c.account_id,c.name,c.events_replies_only FROM mcp_clients c JOIN accounts a ON a.id=c.account_id AND a.is_active WHERE c.id=$1 AND c.status='active' FOR UPDATE OF c`, p.ClientID).Scan(&g.AccountID, &g.ClientName, &g.EventRepliesOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -368,11 +384,11 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 func (r *MCPRepository) AuthenticateMessagingToken(ctx context.Context, hash, resource string) (*MCPGrant, error) {
 	g := &MCPGrant{}
 	err := r.db.QueryRow(ctx, `WITH auth_grant AS (
-		SELECT g.*,c.name FROM mcp_oauth_tokens t JOIN mcp_active_chat_grants_v2 g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
+		SELECT g.*,c.name,c.events_replies_only AS event_replies_only FROM mcp_oauth_tokens t JOIN mcp_active_chat_grants_v2 g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
 		JOIN mcp_clients c ON c.id=g.client_id WHERE t.token_hash=$1 AND t.resource=$2 AND t.revoked_at IS NULL AND t.expires_at>NOW()
 	), touch_session AS(UPDATE mcp_sessions s SET last_seen_at=NOW() FROM auth_grant g WHERE s.id=g.session_id AND s.last_seen_at<NOW()-INTERVAL '1 minute'),
 	touch_client AS(UPDATE mcp_clients c SET last_seen_at=NOW() FROM auth_grant g WHERE g.client_id=c.id AND (c.last_seen_at IS NULL OR c.last_seen_at<NOW()-INTERVAL '1 minute'))
-	SELECT account_id,user_id,client_id,session_id,scope,name FROM auth_grant`, hash, resource).Scan(&g.AccountID, &g.UserID, &g.ClientID, &g.SessionID, &g.Scope, &g.ClientName)
+	SELECT account_id,user_id,client_id,session_id,scope,name,event_replies_only FROM auth_grant`, hash, resource).Scan(&g.AccountID, &g.UserID, &g.ClientID, &g.SessionID, &g.Scope, &g.ClientName, &g.EventRepliesOnly)
 	return g, err
 }
 

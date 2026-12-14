@@ -8,6 +8,11 @@ const ws = vi.hoisted(() => ({ listeners: new Set<(event: unknown) => void>() })
 vi.mock('@/lib/api', () => ({ subscribeWebSocket: (listener: (event: unknown) => void) => { ws.listeners.add(listener); return () => ws.listeners.delete(listener) } }))
 const device: Device = { id: 'device-1', name: 'Synthetic channel', status: 'connected' }
 const pending: DeviceDeletionResult = { device_id: device.id, operation_id: 'operation-1', deletion_status: 'pending', devices_total: 1, devices_available: 0, contacts_detached: 2, chats_detached: 3 }
+const paused: Device = {
+  ...device, status: 'deleting', deletion: {
+    operation_id: pending.operation_id, phase: 'pending', attempts: 6, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_retry',
+  },
+}
 const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response
 beforeEach(() => { localStorage.clear(); localStorage.setItem('token', 'synthetic-device-token') })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); ws.listeners.clear() })
@@ -113,7 +118,7 @@ describe('device administration canonical state', () => {
     const view = renderHook(() => useDeviceAdministration<Device>(true))
     await act(async () => { await vi.advanceTimersByTimeAsync(20000) })
     expect(view.result.current.loading).toBe(false)
-    expect(view.result.current.error).toContain('Reintentar')
+    expect(view.result.current.error).toContain('Actualizar lista')
   })
   it('preserves a failed delete, single-flights a request, polls retries, and removes only on completion', async () => {
     let rows: Device[] = [device]
@@ -151,6 +156,126 @@ describe('device administration canonical state', () => {
     await act(async () => { ws.listeners.forEach(listener => listener({ event: 'device_deletion', data: { ...pending, deletion_status: 'completed', devices_total: 0, devices_available: 0 } })) })
     expect(view.result.current.total).toBe(0)
     expect(view.result.current.devices).toEqual([])
+  })
+
+  it('bounds a stalled DELETE, refreshes a committed operation and never resends it automatically', async () => {
+    vi.useFakeTimers()
+    let row = device
+    const request = vi.fn((_: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'DELETE') return Promise.resolve(json({ success: true, devices: [row] }))
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => {
+        row = paused
+        reject(new DOMException('Aborted', 'AbortError'))
+      }))
+    })
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await act(async () => {})
+    act(() => { void view.result.current.deleteDevice(device.id) })
+    expect(view.result.current.pendingIds.has(device.id)).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(view.result.current.pendingIds.size).toBe(0)
+    expect(view.result.current.devices).toEqual([paused])
+    expect(view.result.current.error).toBe('')
+    expect(await view.result.current.deleteDevice(device.id)).toBe(false)
+    expect(request.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1)
+  })
+
+  it('reconciles an obsolete retry with another attempt and an already removed row without sending a second DELETE', async () => {
+    let rows = [paused]
+    let complete!: (response: Response) => void
+    const request = vi.fn((_: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST'
+      ? new Promise<Response>(resolve => { complete = resolve })
+      : Promise.resolve(json({ success: true, devices: rows })))
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await waitFor(() => expect(view.result.current.devices).toEqual(rows))
+    let first!: Promise<boolean>
+    act(() => { first = view.result.current.retryDeletion(device.id) })
+    expect(await view.result.current.retryDeletion(device.id)).toBe(false)
+    expect(view.result.current.pendingIds.has(device.id)).toBe(true)
+    rows = [{ ...paused, deletion: { ...paused.deletion!, attempts: 7 } }]
+    await act(async () => { complete(json({ success: false }, 409)); expect(await first).toBe(false) })
+    expect(view.result.current.devices).toEqual(rows)
+    expect(view.result.current.pendingIds.size).toBe(0)
+    expect(view.result.current.error).toBe('')
+    await act(async () => {
+      const second = view.result.current.retryDeletion(device.id)
+      rows = []
+      complete(json({ success: false }, 404))
+      expect(await second).toBe(false)
+    })
+    expect(view.result.current.total).toBe(0)
+    expect(view.result.current.error).toBe('')
+    const writes = request.mock.calls.filter(([, init]) => init?.method)
+    expect(writes.map(([, init]) => init?.method)).toEqual(['POST', 'POST'])
+    expect(writes.map(([, init]) => JSON.parse(String(init?.body)).attempts)).toEqual([6, 7])
+  })
+
+  it('does not claim completion or allow a retry from a malformed list, and recovers on a fresh read', async () => {
+    let response: unknown = [paused]
+    const request = vi.fn(async (_: RequestInfo | URL, _init?: RequestInit) => json({ success: true, devices: response }))
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await waitFor(() => expect(view.result.current.devices).toEqual([paused]))
+    response = {}
+    await act(async () => { await view.result.current.refreshDevices(true) })
+    expect(view.result.current.stale).toBe(true)
+    expect(view.result.current.devices).toEqual([paused])
+    expect(await view.result.current.retryDeletion(device.id)).toBe(false)
+    response = null
+    await act(async () => { await view.result.current.checkDevices() })
+    expect(view.result.current.stale).toBe(false)
+    expect(view.result.current.total).toBe(0)
+    expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0)
+  })
+
+  it('aborts a retry across account changes and discards a late 202 with the same device ID', async () => {
+    let resolve!: (response: Response) => void
+    let signal!: AbortSignal
+    let rows = [paused]
+    const request = vi.fn((_: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return Promise.resolve(json({ success: true, devices: rows }))
+      signal = init.signal!
+      return new Promise<Response>(done => { resolve = done })
+    })
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await waitFor(() => expect(view.result.current.devices).toEqual([paused]))
+    act(() => { void view.result.current.retryDeletion(device.id) })
+    act(() => { beginAuthIdentityChange() })
+    expect(signal.aborted).toBe(true)
+    rows = [device]
+    act(() => { completeAuthIdentityChange() })
+    await waitFor(() => expect(view.result.current.devices).toEqual([device]))
+    await act(async () => { resolve(json({ success: true, ...pending }, 202)) })
+    expect(view.result.current.devices).toEqual([device])
+    expect(view.result.current.lastDeletion).toBeNull()
+    expect(view.result.current.pendingIds.size).toBe(0)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects a mismatched acknowledgement, keeps the paused device and hides private backend details', async () => {
+    let unavailable = false
+    const request = vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'POST') return json({ success: true, devices: [paused] })
+      if (unavailable) return json({ success: false, error: 'internal cleanup error' }, 503)
+      return json({ success: true, ...pending, operation_id: 'other-operation' }, 202)
+    })
+    vi.stubGlobal('fetch', request)
+    const view = renderHook(() => useDeviceAdministration<Device>(true))
+    await waitFor(() => expect(view.result.current.devices).toEqual([paused]))
+    await act(async () => { expect(await view.result.current.retryDeletion(device.id)).toBe(false) })
+    expect(view.result.current.error).toContain('No se pudo confirmar el reintento')
+    expect(view.result.current.lastDeletion).toBeNull()
+    unavailable = true
+    await act(async () => { expect(await view.result.current.retryDeletion(device.id)).toBe(false) })
+    expect(view.result.current.pendingIds.size).toBe(0)
+    expect(view.result.current.devices).toEqual([paused])
+    expect(view.result.current.error).not.toContain('internal')
+    await act(async () => { await view.result.current.checkDevices() })
+    expect(view.result.current.error).toBe('')
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(2)
   })
 
   it('rejects an old account completion even if fetch ignores cancellation', async () => {

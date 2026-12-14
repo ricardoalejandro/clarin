@@ -164,10 +164,79 @@ describe('device administration controls', () => {
     await screen.findByText('Eliminando')
     expect(screen.getByText(device.name)).toBeVisible()
     const card = screen.getByText(device.name).closest('article')!
-    within(card).getAllByRole('button').forEach(button => expect(button).toBeDisabled())
+    expect(within(card).getAllByRole('button')).toEqual([within(card).getByRole('button', { name: 'Comprobar estado' })])
     expect(screen.queryByTitle('Conectar')).toBeNull()
     expect(screen.queryByTitle('Ver QR')).toBeNull()
-    expect(screen.getByText(/0 disponibles · 1 en la cuenta/)).toBeVisible()
+    expect(screen.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    expect(screen.getByText(/libera una plaza al finalizar/)).toBeVisible()
+  })
+
+  it.each(['desktop', 'mobile'])('explains phone unlink and only offers checking or retrying the pending operation on %s', async mode => {
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: mode === 'mobile', media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const deletion = { operation_id: 'operation-1', phase: 'pending', attempts: 5, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_provider' }
+    const rows = [{ ...device, status: 'deleting', deletion }]
+    const request = fixture(rows, async () => {
+      rows[0].deletion = { ...deletion, state: 'working', can_retry: false, attempts: 6 }
+      return json({ success: true, device_id: device.id, operation_id: deletion.operation_id, deletion_status: 'pending' }, 202)
+    })
+    render(<SettingsPage />)
+    const row = (await screen.findByText(device.name)).closest('article')!
+    expect(row).toHaveTextContent('WhatsApp informó de un fallo del servicio')
+    expect(row).toHaveTextContent('WhatsApp → Dispositivos vinculados')
+    expect(row).toHaveTextContent('selecciona solo la de este dispositivo y toca «Cerrar sesión»')
+    expect(row).toHaveTextContent('«Reintentar eliminación» para que Clarín solicite la confirmación a WhatsApp')
+    expect(row).toHaveTextContent('La plaza sigue ocupada hasta que WhatsApp confirme la desvinculación')
+    expect(row).toHaveTextContent('«Comprobar estado» solo actualiza la información')
+    const check = within(row).getByRole('button', { name: 'Comprobar estado' })
+    const retry = within(row).getByRole('button', { name: 'Reintentar eliminación' })
+    expect(within(row).getAllByRole('button')).toEqual([check, retry])
+    expect(within(row).queryByRole('checkbox')).toBeNull()
+    fireEvent.click(check)
+    await screen.findByRole('button', { name: 'Estado actualizado' })
+    const writes = () => request.mock.calls.filter(([, options]) => options?.method === 'POST' || options?.method === 'DELETE')
+    expect(writes()).toHaveLength(0)
+    fireEvent.click(retry)
+    await screen.findByText('6 intentos')
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0][0]).toBe('/api/devices/device-1/deletion/retry')
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ operation_id: deletion.operation_id, attempts: 5 })
+    expect(screen.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    expect(screen.queryByText(LOCAL_DEVICE_DELETION_MESSAGE)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(row).not.toHaveTextContent('WhatsApp → Dispositivos vinculados')
+  })
+
+  it('shows a blocked mobile removal and rechecks before offering a retry on that same operation', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: true, media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const deletion = { operation_id: 'operation-1', phase: 'pending', attempts: 6, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_retry' }
+    const rows = [{ ...device, status: 'deleting', deletion }]
+    const request = fixture(rows, async () => {
+      rows[0].deletion = { ...deletion, state: 'working', can_retry: false, attempts: 7 }
+      return json({ success: true, device_id: device.id, operation_id: deletion.operation_id, deletion_status: 'pending' }, 202)
+    })
+    render(<SettingsPage />)
+    await screen.findByText('Eliminación en pausa')
+    expect(screen.getByText('6 intentos')).toBeVisible()
+    expect(screen.getByText(/Revisa «Dispositivos vinculados»/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Acciones de/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar estado' }))
+    expect(await screen.findByRole('button', { name: 'Estado actualizado' })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reintentar eliminación' })).toBeEnabled())
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar eliminación' }))
+    expect(await screen.findByText('7 intentos')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Reintentar eliminación' })).toBeNull()
+    expect(screen.queryByTitle('Eliminar')).toBeNull()
+    expect(request.mock.calls.filter(([, options]) => options?.method === 'DELETE')).toHaveLength(0)
+    const writes = request.mock.calls.filter(([, options]) => options?.method === 'POST')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][0]).toBe('/api/devices/device-1/deletion/retry')
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ operation_id: deletion.operation_id, attempts: 6 })
+    rows.splice(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar estado' }))
+    await screen.findByText('No hay dispositivos')
+    expect(screen.getByText('0 dispositivos en la cuenta')).toBeVisible()
+    expect(screen.queryByText(/libera una plaza/)).toBeNull()
   })
 
   it('renames Cloud channels with name only and retains the editor with a network error', async () => {

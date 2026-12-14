@@ -348,13 +348,13 @@ func mcpEventDefinition() map[string]any {
 	stringProperty := map[string]any{"type": "string"}
 	return map[string]any{
 		"name":        mcpAssistantEventName,
-		"description": "Un mensaje nuevo del único número autorizado para esta conexión. Clarín verifica y filtra el remitente antes de publicar; otros números, grupos, históricos y mensajes propios nunca generan este evento.",
+		"description": "Un mensaje nuevo de un número autorizado. En grupos habilitados se requiere una mención de WhatsApp a la línea del asistente. Responde solo al chat de origen. La respuesta en un grupo es visible para sus miembros.",
 		"delivery":    []string{"webhook"},
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		"payloadSchema": map[string]any{
 			"type": "object", "required": []string{"chat_id", "message_id", "timestamp", "type", "text", "attachments", "text_truncated"},
 			"properties": map[string]any{
-				"chat_id": stringProperty, "message_id": stringProperty, "timestamp": stringProperty,
+				"chat_id": stringProperty, "message_id": stringProperty, "sender_id": stringProperty, "sender_phone": stringProperty, "is_group": map[string]any{"type": "boolean"}, "timestamp": stringProperty,
 				"type": stringProperty, "text": stringProperty, "text_truncated": map[string]any{"type": "boolean"},
 				"reply_to":           map[string]any{"type": "object"},
 				"reply_to_truncated": map[string]any{"type": "boolean"},

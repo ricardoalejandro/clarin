@@ -3,12 +3,13 @@ package repository
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/storage"
 )
@@ -19,12 +20,15 @@ var (
 	ErrMCPEventUnauthorized           = errors.New("MCP event access unavailable")
 	ErrMCPEventTemporarilyUnavailable = errors.New("MCP event line temporarily unavailable")
 	ErrMCPEventConflict               = errors.New("a different MCP event destination is already active")
+	ErrMCPEventSender                 = errors.New("Elige la línea del asistente y autoriza números distintos de esa línea.")
+	ErrMCPEventSharedProfile          = errors.New("Para permitir varios números o menciones en grupos, desactiva el acceso al historial.")
+	ErrMCPEventSettingsConflict       = errors.New("La lista de Dot cambió. Actualiza la conexión y revisa los números antes de guardar.")
 )
 
 type MCPEventAuthority struct {
 	Revision          int64
 	DeviceID, EpochID uuid.UUID
-	AuthorizedPhone   string
+	AuthorizedPhones  []string
 }
 
 type MCPEventSubscription struct {
@@ -42,6 +46,7 @@ type MCPEventDelivery struct {
 }
 
 type MCPEventAttachment struct {
+	Group        bool      `json:"-"`
 	ID           uuid.UUID `json:"attachment_id"`
 	Kind         string    `json:"kind"`
 	Filename     string    `json:"filename"`
@@ -52,6 +57,8 @@ type MCPEventAttachment struct {
 }
 
 type MCPEventPayload struct {
+	SenderPhone string               `json:"-"`
+	Group       bool                 `json:"is_group,omitempty"`
 	ChatID      uuid.UUID            `json:"chat_id"`
 	MessageID   uuid.UUID            `json:"message_id"`
 	Timestamp   time.Time            `json:"timestamp"`
@@ -63,7 +70,7 @@ type MCPEventPayload struct {
 
 type mcpLiveIncomingKey struct{}
 
-// Only the provider's live, direct receive path may set this marker. History
+// Only the provider's live receive paths may set this marker. History
 // synchronization and generic Message.Create callers must never publish events.
 func WithMCPEventIncoming(ctx context.Context) context.Context {
 	return context.WithValue(ctx, mcpLiveIncomingKey{}, true)
@@ -77,44 +84,107 @@ func eligibleMCPEventIncoming(ctx context.Context, msg *domain.Message) bool {
 		(msg.MCPHideAfter == nil || msg.MCPHideAfter.After(time.Now()))
 }
 
-func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, enabled *bool, phone *string) error {
-	if enabled == nil && phone == nil {
+// The legacy trigger also rejects selecting an existing authorized number
+// as the new assistant line, before the rest of the settings are applied.
+func mcpMapEventConstraint(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23514" && (pg.ConstraintName == "mcp_event_phones_check" || pg.Message == "MCP event configuration is invalid") {
+		return ErrMCPEventSender
+	}
+	return err
+}
+
+func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, settings MCPClientSettings) error {
+	if settings.EventsEnabled == nil && settings.EventsGroupMentions == nil && settings.EventsAuthorizedPhone == nil && settings.EventsAuthorizedPhones == nil {
 		return nil
 	}
-	var on bool
-	var current, senderPhone string
+	var on, sendOnly, groups bool
+	var phones []string
+	var senderPhone string
 	var sender *uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT events_enabled,events_authorized_phone,COALESCE(sender_phone,''),sender_device_id FROM mcp_clients WHERE account_id=$1 AND id=$2 FOR UPDATE`, account, client).Scan(&on, &current, &senderPhone, &sender); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT events_enabled,events_authorized_phones,COALESCE(sender_phone,''),sender_device_id,send_only,events_group_mentions
+        FROM mcp_clients WHERE account_id=$1 AND id=$2 FOR UPDATE`, account, client).Scan(&on, &phones, &senderPhone, &sender, &sendOnly, &groups); err != nil {
 		return err
 	}
-	if enabled != nil {
-		on = *enabled
+	wasEnabled, previous, wasGroup := on, phones, groups
+	if settings.EventsEnabled != nil {
+		on = *settings.EventsEnabled
 	}
-	if phone != nil {
-		current = strings.TrimSpace(*phone)
-		if current != "" {
-			var err error
-			current, err = domain.NormalizeMCPEventPhone(current)
-			if err != nil {
-				return err
-			}
+	if settings.EventsGroupMentions != nil {
+		groups = *settings.EventsGroupMentions
+	}
+	if settings.SendOnly != nil {
+		sendOnly = *settings.SendOnly
+	}
+	if settings.EventsAuthorizedPhone != nil {
+		if settings.EventsAuthorizedPhones != nil {
+			return domain.ErrMCPEventPhoneList
+		}
+		if len(phones) > 1 || groups {
+			return ErrMCPEventSettingsConflict
+		}
+		phone, err := domain.NormalizeMCPEventPhone(*settings.EventsAuthorizedPhone)
+		if err != nil {
+			return err
+		}
+		phones = []string{}
+		if phone != "" {
+			phones = append(phones, phone)
 		}
 	}
-	if on && (current == "" || current == senderPhone || sender == nil) {
-		return fmt.Errorf("events require a distinct authorized phone and sender: %w", ErrMCPClientSettings)
+	if settings.EventsAuthorizedPhones != nil {
+		var err error
+		phones, err = domain.NormalizeMCPEventPhones(*settings.EventsAuthorizedPhones)
+		if err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_enabled=$3,events_authorized_phone=$4,updated_at=NOW() WHERE account_id=$1 AND id=$2`, account, client, on, current); err != nil {
-		return err
+	if on && len(phones) == 0 {
+		return domain.ErrMCPEventPhone
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'events_configuration_updated',ARRAY[$2::text],jsonb_build_object('actor_id',$3::uuid,'enabled',$4::boolean))`, client, account.String(), user, on)
+	if on && (sender == nil || senderPhone == "" || slices.Contains(phones, senderPhone)) {
+		return ErrMCPEventSender
+	}
+	if on && (groups || len(phones) > 1) && !sendOnly {
+		return ErrMCPEventSharedProfile
+	}
+	legacy := ""
+	if len(phones) > 0 {
+		legacy = phones[0]
+	}
+	// The existing events trigger watches the scalar and the enable flag.
+	// Retire the previous selection before replacing a policy if neither
+	// field would change. Both writes run under the same row lock and
+	// transaction. This also revokes in-flight deliveries for a removed peer.
+	if wasEnabled == on && len(previous) > 0 && previous[0] == legacy &&
+		(wasGroup != groups || !slices.Equal(previous, phones)) {
+		if _, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_enabled=false,events_authorized_phone='',
+            events_phone_list=NULL,events_group_mentions=false,events_replies_only=false
+            WHERE account_id=$1 AND id=$2`, account, client); err != nil {
+			return err
+		}
+	}
+	var list []string
+	if groups || len(phones) > 1 {
+		list = phones
+	}
+	if _, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_enabled=$3,events_authorized_phone=$4,
+        events_phone_list=$5::text[],send_only=$6,events_group_mentions=$7,
+        events_replies_only=$3 AND $5::text[] IS NOT NULL,updated_at=NOW() WHERE account_id=$1 AND id=$2`,
+		account, client, on, legacy, list, sendOnly, groups); err != nil {
+		return mcpMapEventConstraint(err)
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata)
+        VALUES($1,'events_configuration_updated',ARRAY[$2::text],jsonb_build_object('actor_id',$3::uuid,'enabled',$4::boolean,'phone_count',$5::int,'group_mentions',$6::boolean))`,
+		client, account.String(), user, on, len(phones), groups)
 	return err
 }
 
 // CreateMCPEventCodeGrantTx captures the consent revision inside code creation.
 // It never grants history and cannot be retrofitted to an existing session.
 func CreateMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID, actor MCPChatActor, revision int64) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id)
-	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id
+	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity)
+	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_group_mentions OR cardinality(c.events_authorized_phones)>1,true
 	 FROM mcp_oauth_codes oc JOIN mcp_clients c ON c.id=oc.client_id
 	 JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=oc.user_id
 	 JOIN mcp_verified_chat_lines line ON line.account_id=c.account_id AND line.device_id=c.sender_device_id AND line.epoch_id=c.sender_epoch_id AND line.owner_id=c.sender_owner_id AND line.phone=c.sender_phone
@@ -131,9 +201,11 @@ func CreateMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID,
 
 func ExchangeMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID, sessionID uuid.UUID) error {
 	// A revoked code grant is retained as a revoked session snapshot. It must
-	// never inherit a newer client configuration during refresh.
-	_, err := tx.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,revoked_at)
+	// never inherit a newer client configuration during refresh. Identity
+	// disclosure belongs to the actual approval, including pre-upgrade codes.
+	_, err := tx.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,include_sender_identity,revoked_at)
 	 SELECT s.id,g.account_id,g.client_id,g.user_id,g.events_revision,g.device_id,g.epoch_id,
+	 g.include_sender_identity AND g.revoked_at IS NULL AND c.events_enabled AND g.events_revision=c.events_revision,
 	 CASE WHEN g.revoked_at IS NULL AND c.events_enabled AND g.events_revision=c.events_revision THEN NULL ELSE COALESCE(g.revoked_at,NOW()) END
 	 FROM mcp_event_code_grants g JOIN mcp_clients c ON c.id=g.client_id AND c.account_id=g.account_id
 	 JOIN mcp_sessions s ON s.id=$2 AND s.client_id=g.client_id AND s.user_id=g.user_id WHERE g.code_id=$1`, codeID, sessionID)
@@ -142,7 +214,9 @@ func ExchangeMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID, session
 
 func (r *MCPRepository) GetMCPEventAuthority(ctx context.Context, actor MCPChatActor) (*MCPEventAuthority, error) {
 	a := &MCPEventAuthority{}
-	err := r.db.QueryRow(ctx, `SELECT events_revision,device_id,epoch_id,events_authorized_phone FROM mcp_active_event_grants WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&a.Revision, &a.DeviceID, &a.EpochID, &a.AuthorizedPhone)
+	err := r.db.QueryRow(ctx, `SELECT g.events_revision,g.device_id,g.epoch_id,c.events_authorized_phones FROM mcp_active_event_grants g
+        JOIN mcp_clients c ON c.id=g.client_id AND c.account_id=g.account_id
+        WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&a.Revision, &a.DeviceID, &a.EpochID, &a.AuthorizedPhones)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrMCPEventUnauthorized
 	}
@@ -242,14 +316,42 @@ const mcpEventMessageJoinPrefix = ` JOIN messages m ON m.id=o.message_id AND m.a
  JOIN mcp_event_subscriptions s ON s.id=o.subscription_id AND s.account_id=o.account_id `
 
 const mcpEventMessageGrantJoins = ` g ON g.account_id=s.account_id AND g.client_id=s.client_id AND g.user_id=s.user_id AND g.session_id=s.session_id AND g.events_revision=s.events_revision
+` + mcpEventIdentityJoins
+
+const mcpEventIdentityJoins = ` JOIN mcp_clients event_client ON event_client.id=g.client_id AND event_client.account_id=g.account_id
  LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=g.account_id AND scope.device_id=g.device_id AND scope.session_fingerprint=g.session_fingerprint AND scope.session_generation>0
- LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=m.from_jid `
+ LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=m.from_jid
+ LEFT JOIN whatsapp_peer_identity_aliases chat_pair ON chat_pair.account_id=scope.account_id AND chat_pair.device_id=scope.device_id AND chat_pair.session_generation=scope.session_generation AND chat_pair.lid_jid=ch.jid `
 
 const mcpEventMessageJoins = mcpEventMessageJoinPrefix + ` JOIN mcp_active_event_grants ` + mcpEventMessageGrantJoins
 
 // This projection is used only to retain or retire queued work. It never
 // supplies message contents, attachments or an outbound delivery payload.
 const mcpAuthorizedEventMessageJoins = mcpEventMessageJoinPrefix + ` JOIN mcp_authorized_event_grants ` + mcpEventMessageGrantJoins
+
+// An allowed sender in a different authorized chat is still invalid.
+// Resolve both sides independently using the live companion generation.
+const mcpEventSenderPN = `(CASE WHEN m.from_jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' THEN m.from_jid ELSE pair.pn_jid END)`
+
+// A group message has two independent identities. The author must be in the
+// account's allowlist and the actual mention metadata must name the verified
+// line (PN or LID). Never infer either from text, contact names or a quote.
+// EXISTS keeps a repeated mention from duplicating an event.
+const mcpEventSenderMatch = ` ('+'||split_part(` + mcpEventSenderPN + `,'@',1)=ANY(event_client.events_authorized_phones)
+ AND (
+   (ch.jid ~ '@(s[.]whatsapp[.]net|lid)$'
+    AND ` + mcpEventSenderPN + `=(CASE WHEN ch.jid LIKE '%@s.whatsapp.net' THEN ch.jid ELSE chat_pair.pn_jid END))
+   OR (
+    ch.jid LIKE '%@g.us' AND event_client.events_group_mentions AND event_client.send_only
+    AND ch.binding_state='verified_continuity' AND NOT COALESCE(m.is_edited,false)
+    AND NOT EXISTS(SELECT FROM chat_group_hidden h WHERE h.account_id=ch.account_id AND h.jid=ch.jid AND h.channel_key=ch.channel_key)
+    AND EXISTS(SELECT FROM chat_groups grp WHERE grp.account_id=ch.account_id AND grp.chat_id=ch.id
+        AND grp.membership_status='member' AND NOT grp.suspended AND (NOT grp.announce OR grp.is_admin))
+    AND EXISTS(SELECT FROM whatsapp_conversation_owners own WHERE own.account_id=g.account_id AND own.id=g.owner_id
+        AND ((NULLIF(own.own_pn,'') IS NOT NULL AND m.group_mentions @> jsonb_build_array(jsonb_build_object('jid',own.own_pn)))
+          OR (NULLIF(own.own_lid,'') IS NOT NULL AND m.group_mentions @> jsonb_build_array(jsonb_build_object('jid',own.own_lid)))))
+   )
+ )) `
 
 const mcpEventMessageEligible = ` s.status='active' AND s.expires_at>NOW()
  AND ch.canonical_chat_id IS NULL AND ch.device_id=g.device_id AND ch.whatsapp_owner_id=g.owner_id AND m.device_id=g.device_id
@@ -259,8 +361,7 @@ const mcpEventMessageEligible = ` s.status='active' AND s.expires_at>NOW()
  AND NOT EXISTS(SELECT FROM whatsapp_message_aliases ma WHERE ma.account_id=m.account_id AND ma.alias_message_id=m.id)
  AND o.source_fingerprint=g.session_fingerprint
  AND o.grant_session_id=g.session_id AND o.events_revision=g.events_revision
- AND ch.jid ~ '@(s[.]whatsapp[.]net|lid)$'
- AND '+'||split_part(CASE WHEN m.from_jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' THEN m.from_jid ELSE pair.pn_jid END,'@',1)=g.events_authorized_phone `
+ AND ` + mcpEventSenderMatch
 
 func enqueueMCPIncomingEventTx(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
 	if !eligibleMCPEventIncoming(ctx, msg) {
@@ -285,15 +386,13 @@ func enqueueMCPIncomingEventTx(ctx context.Context, tx pgx.Tx, msg *domain.Messa
 	 FROM messages m JOIN chats ch ON ch.id=m.chat_id AND ch.account_id=m.account_id
 	 JOIN mcp_active_event_grants g ON g.account_id=m.account_id AND g.device_id=m.device_id
 	 JOIN mcp_event_subscriptions s ON s.account_id=g.account_id AND s.client_id=g.client_id AND s.user_id=g.user_id AND s.session_id=g.session_id AND s.events_revision=g.events_revision
-	 LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=g.account_id AND scope.device_id=g.device_id AND scope.session_fingerprint=g.session_fingerprint AND scope.session_generation>0
-	 LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=m.from_jid
+	`+mcpEventIdentityJoins+`
 	 WHERE m.account_id=$1 AND m.id=$2 AND s.status='active' AND s.expires_at>NOW()
 	 AND ch.canonical_chat_id IS NULL AND ch.device_id=g.device_id AND ch.whatsapp_owner_id=g.owner_id AND ch.channel_key=clarin_device_chat_channel(g.account_id,g.device_id)
 	 AND g.session_fingerprint=$3 AND COALESCE(m.provider,'whatsapp_web')='whatsapp_web'
 	 AND NOT COALESCE(m.is_from_me,false) AND NOT mcp_chat_message_hidden(m.account_id,m.id,m.is_revoked,m.is_view_once,m.mcp_hide_after)
 	 AND NOT EXISTS(SELECT FROM whatsapp_message_aliases ma WHERE ma.account_id=m.account_id AND ma.alias_message_id=m.id)
-	 AND ch.jid ~ '@(s[.]whatsapp[.]net|lid)$'
-	 AND '+'||split_part(CASE WHEN m.from_jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' THEN m.from_jid ELSE pair.pn_jid END,'@',1)=g.events_authorized_phone
+	 AND `+mcpEventSenderMatch+`
 	 ON CONFLICT(subscription_id,message_id) DO NOTHING`, msg.AccountID, msg.ID, fingerprint)
 	return err
 }
@@ -362,14 +461,18 @@ func (r *MCPRepository) GetMCPEventPayload(ctx context.Context, id uuid.UUID, le
 	var mime, name, kind string
 	var size int64
 	var mediaDeleted bool
-	err := r.db.QueryRow(ctx, `SELECT ch.id,m.id,m.timestamp,COALESCE(m.message_type,'text'),COALESCE(m.body,''),m.media_asset_id,COALESCE(m.media_mimetype,''),COALESCE(m.media_filename,''),COALESCE(m.media_size,0),COALESCE(m.media_deleted,false),
+	err := r.db.QueryRow(ctx, `SELECT ch.id,m.id,ch.jid LIKE '%@g.us',
+     CASE WHEN EXISTS(SELECT FROM mcp_event_session_grants eg
+         WHERE eg.session_id=g.session_id AND eg.account_id=g.account_id AND eg.client_id=g.client_id
+           AND eg.user_id=g.user_id AND eg.events_revision=g.events_revision AND eg.revoked_at IS NULL AND eg.include_sender_identity)
+       THEN '+'||split_part(`+mcpEventSenderPN+`,'@',1) ELSE '' END,m.timestamp,COALESCE(m.message_type,'text'),COALESCE(m.body,''),m.media_asset_id,COALESCE(m.media_mimetype,''),COALESCE(m.media_filename,''),COALESCE(m.media_size,0),COALESCE(m.media_deleted,false),
 	 (SELECT jsonb_build_object('id',q.id,'author',CASE WHEN q.is_from_me THEN 'Clarín' ELSE 'Usuario autorizado' END,'body',COALESCE(q.body,''),'type',COALESCE(q.message_type,'text'))
-	  FROM messages q WHERE q.account_id=m.account_id AND q.chat_id=m.chat_id AND q.message_id=m.quoted_message_id
+	  FROM messages q WHERE ch.jid NOT LIKE '%@g.us' AND q.account_id=m.account_id AND q.chat_id=m.chat_id AND q.message_id=m.quoted_message_id
 	  AND NOT mcp_chat_message_hidden(q.account_id,q.id,q.is_revoked,q.is_view_once,q.mcp_hide_after)
 	  AND (m.quoted_is_from_me IS NULL OR m.quoted_is_from_me=q.is_from_me)
 	  AND (NULLIF(m.quoted_sender,'') IS NULL OR m.quoted_sender=q.from_jid) LIMIT 1)
 	 FROM mcp_event_outbox o `+mcpEventMessageJoins+` WHERE o.id=$1 AND `+mcpEventMessageEligible+`
-	 AND ($2::uuid IS NULL OR (o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()))`, id, lease).Scan(&p.ChatID, &p.MessageID, &p.Timestamp, &p.Type, &p.Text, &attachment, &mime, &name, &size, &mediaDeleted, &p.ReplyTo)
+	 AND ($2::uuid IS NULL OR (o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()))`, id, lease).Scan(&p.ChatID, &p.MessageID, &p.Group, &p.SenderPhone, &p.Timestamp, &p.Type, &p.Text, &attachment, &mime, &name, &size, &mediaDeleted, &p.ReplyTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Only a worker holding the current, unexpired lease can distinguish a
 		// transient read failure. The line may already have reconnected between
@@ -413,11 +516,11 @@ func (r *MCPRepository) GetMCPEventPayload(ctx context.Context, id uuid.UUID, le
 
 func (r *MCPRepository) GetMCPEventAttachment(ctx context.Context, actor MCPChatActor, eventID string, attachmentID uuid.UUID) (*MCPEventAttachment, error) {
 	a := &MCPEventAttachment{Availability: "available"}
-	err := r.db.QueryRow(ctx, `SELECT asset.id,COALESCE(m.message_type,''),COALESCE(asset.filename,''),asset.content_type,asset.size_bytes,asset.object_key
+	err := r.db.QueryRow(ctx, `SELECT asset.id,ch.jid LIKE '%@g.us',COALESCE(m.message_type,''),COALESCE(asset.filename,''),asset.content_type,asset.size_bytes,asset.object_key
 	 FROM mcp_event_outbox o `+mcpEventMessageJoins+`
 	 JOIN media_assets asset ON asset.account_id=m.account_id AND asset.id=m.media_asset_id AND asset.status='active' AND asset.deleted_at IS NULL
 	 WHERE o.event_id=$1 AND asset.id=$2 AND g.account_id=$3 AND g.client_id=$4 AND g.user_id=$5 AND g.session_id=$6
-	 AND o.status IN ('sending','delivered') AND NOT COALESCE(m.media_deleted,false) AND `+mcpEventMessageEligible, eventID, attachmentID, actor.Account, actor.Client, actor.User, actor.Session).Scan(&a.ID, &a.Kind, &a.Filename, &a.MIMEType, &a.SizeBytes, &a.ObjectKey)
+	 AND o.status IN ('sending','delivered') AND NOT COALESCE(m.media_deleted,false) AND `+mcpEventMessageEligible, eventID, attachmentID, actor.Account, actor.Client, actor.User, actor.Session).Scan(&a.ID, &a.Group, &a.Kind, &a.Filename, &a.MIMEType, &a.SizeBytes, &a.ObjectKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrMCPEventUnauthorized
 	}

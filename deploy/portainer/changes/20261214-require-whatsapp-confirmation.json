@@ -1,0 +1,14 @@
+{
+  "summary": "Sustituye la retirada manual de 20261214-confirm-device-unlink. Las bajas iniciadas con sesión guardada requieren confirmación de WhatsApp. Clarín explica cómo comprobar la vinculación y reintentar tras un fallo del servicio.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Estas pruebas sustituyen las del manifiesto de retirada manual. En QA, simular un fallo de conexión con una sesión vinculada. Verificar que la plaza sigue ocupada y que ni la interfaz ni la API permiten confirmar localmente.",
+    "Comprobar estado solo debe consultar. Reintentar debe conservar la operación. La pérdida de claves durante la baja no acredita el cierre. Con confirmación de WhatsApp, verificar que se libera una sola plaza y se conservan los chats y contactos."
+  ],
+  "compatible": true,
+  "recovery": "Conservar las operaciones pendientes y sus sesiones. Ante una reversión autorizada, evitar la revisión intermedia de retirada manual. Los dispositivos ya desvinculados requieren una nueva vinculación."
+}

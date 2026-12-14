@@ -29,6 +29,12 @@ func savePairedDevice(ctx context.Context, repo pairedSessionRepository, contain
 		if err := repo.RememberPairedSession(ctx, accountID, deviceID, device.ID.String()); err != nil {
 			return err
 		}
+		// During the first Save, SQLStore initializes the per-device stores
+		// and installs its own container. Restore the guarded wrapper before
+		// the reservation is released, even if the initial insert failed.
+		if active, ok := device.Container.(*activeDeviceContainer); ok && !device.Initialized {
+			defer func() { device.Container = active }()
+		}
 		return container.PutDevice(ctx, device)
 	})
 }
@@ -51,6 +57,12 @@ func (c *activeDeviceContainer) PutDevice(ctx context.Context, device *store.Dev
 }
 
 func (c *activeDeviceContainer) DeleteDevice(ctx context.Context, device *store.Device) error {
+	if live, ok := ctx.Value(liveLogoutKey{}).(*liveLogout); ok {
+		if live.container != c || live.device != device || device == nil || device.Container != c {
+			return repository.ErrDeviceSessionConflict
+		}
+		return live.checkpoint.DeleteDevice(ctx, device)
+	}
 	if held, _ := ctx.Value(deviceLifecycleContextKey{}).(uuid.UUID); held != c.deviceID {
 		release, err := c.pool.acquireDeviceOperation(ctx, c.accountID, c.deviceID)
 		if err != nil {

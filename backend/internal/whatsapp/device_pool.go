@@ -203,6 +203,7 @@ type DevicePool struct {
 	onDemandSyncTargets map[uuid.UUID]*onDemandSyncTarget // one active request per device
 	lifecycleLocks      sync.Map
 	groupSyncLocks      sync.Map
+	logoutClients       map[uuid.UUID]*whatsmeow.Client
 	deletionOnce        sync.Once
 	deletionCancel      context.CancelFunc
 	deletionWG          sync.WaitGroup
@@ -4440,7 +4441,12 @@ func (p *DevicePool) Shutdown() {
 	p.mu.Lock()
 	p.shuttingDown = true
 	cancelDeletion := p.deletionCancel
+	pendingLogouts := p.logoutClients
+	p.logoutClients = nil
 	p.mu.Unlock()
+	for _, client := range pendingLogouts {
+		client.Disconnect()
+	}
 	if cancelDeletion != nil {
 		cancelDeletion()
 	}

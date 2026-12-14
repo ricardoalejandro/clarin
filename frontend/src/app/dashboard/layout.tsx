@@ -33,7 +33,7 @@ import {
   DashboardFocusSidebar,
   useDashboardFocus,
 } from '@/components/dashboard-focus/DashboardFocus'
-import { completeAuthIdentityChange, getAuthScope } from '@/lib/authScope'
+import { completeAuthIdentityChange, getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { fetchAuthCookie } from '@/lib/authCookieLock'
 import { canUseUtilities, isUtilitiesPath, UTILITIES_HREF, UTILITIES_PERMISSION } from '@/components/utilities/catalog'
 import { effectiveUtilitiesNavigation, useUtilitiesWorkspacePreferences, UtilitiesWorkspacePreferencesProvider } from '@/lib/utilitiesWorkspacePreferences'
@@ -172,7 +172,8 @@ function DashboardLayoutContent({
   const [user, setUser] = useState<User | null>(null)
   const leadPolicy = useAccountLeadPolicy(user?.account_id, isOffline)
   const [accountCount, setAccountCount] = useState(1)
-  const [loading, setLoading] = useState(true)
+  const [startup, setStartup] = useState<'checking' | 'ready' | 'unavailable'>('checking')
+  const [sessionAttempt, setSessionAttempt] = useState(0)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const utilitiesWorkspace = useUtilitiesWorkspacePreferences(user?.id, user?.account_id)
@@ -343,137 +344,105 @@ function DashboardLayoutContent({
   }
 
   useEffect(() => {
-    let disposed = false
-    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const controller = new AbortController()
+    const { signal } = controller
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retries = 0
+    setStartup('checking')
 
-    const scheduleRetry = () => {
-      if (disposed || retryTimer) return
-      retryTimer = setTimeout(() => {
-        retryTimer = null
-        void checkAuth()
-      }, 2_000)
+    // Bound the whole verification, including a stalled response body. A network
+    // failure is not evidence of expiry and must not clear another tab's session.
+    const unavailable = () => {
+      if (signal.aborted) return
+      clearTimeout(retryTimer)
+      clearTimeout(deadline)
+      controller.abort()
+      setStartup('unavailable')
     }
-
-    const acceptSession = (data: any, requestedAt: number) => {
-      if (disposed || (!isOffline && !markAuthSessionDetected(data.session, requestedAt))) return false
-      setUser(data.user)
-      setAccountCount(Math.max(1, Number(data.account_count) || 1))
-      localStorage.setItem('kommo_enabled', String(data.user.kommo_enabled || false))
-      if (isOffline) clearIdleTimeout()
-      else initIdleTimeout()
-      return true
+    const deadline = setTimeout(unavailable, 15_000)
+    const scheduleRetry = () => {
+      if (signal.aborted) return
+      if (retries >= 2) return unavailable()
+      retries++
+      retryTimer = setTimeout(checkAuth, 2_000)
     }
 
     const checkAuth = async () => {
-      let keepLoadingForRetry = false
-      const retryUnavailable = () => {
-        keepLoadingForRetry = true
-        scheduleRetry()
-      }
+      if (signal.aborted) return
       try {
+        // A different tab may be committing a new login. If it never finishes,
+        // require a fresh sign-in without reviving or clearing the old identity.
+        if (!isOffline && isAuthIdentityChanging()) {
+          if (retries < 2) return scheduleRetry()
+          window.location.replace('/login')
+          return
+        }
         if (!isOffline && isAuthIdleExpired()) {
           await logoutFromBrowser('idle')
           return
         }
 
-        const token = localStorage.getItem('token')
-        if (!isOffline && !token) {
-          // Try refresh — maybe the JWT expired but refresh token cookie is valid
-          const refreshOutcome = await tryRefreshTokenOutcome()
-          if (refreshOutcome === 'unavailable') {
-            retryUnavailable()
-            return
+        const scope = getAuthScope()
+        const stale = () => signal.aborted || (!isOffline && getAuthScope() !== scope)
+        let refreshed = false
+        const refresh = async () => {
+          const outcome = await tryRefreshTokenOutcome()
+          if (signal.aborted) return false
+          if (outcome === 'expired') {
+            // A rejected refresh can already have invalidated its identity.
+            if (!stale()) clearAuthState()
+            router.replace('/login')
+            return false
           }
-          if (refreshOutcome === 'expired') {
+          if (stale() || outcome === 'unavailable') {
+            scheduleRetry()
+            return false
+          }
+          refreshed = true
+          return true
+        }
+        if (!isOffline && !localStorage.getItem('token') && !(await refresh())) return
+
+        while (!signal.aborted) {
+          if (stale()) return scheduleRetry()
+          const requestedAt = Date.now()
+          const res = await fetch('/api/me', { credentials: 'include', signal })
+          if (stale()) return scheduleRetry()
+          if (!res.ok) {
+            if (isOffline || (res.status !== 401 && res.status !== 403)) return scheduleRetry()
+            if (!refreshed) {
+              if (!(await refresh())) return
+              continue
+            }
             clearAuthState()
-            router.push('/login')
+            router.replace('/login')
             return
           }
-        }
-
-        const requestedAt = Date.now()
-        const requestedScope = getAuthScope()
-        const res = await fetch('/api/me', {
-          credentials: 'include',
-        })
-        if (disposed) return
-        if (!isOffline && getAuthScope() !== requestedScope) {
-          retryUnavailable()
+          const data = await res.json()
+          if (stale() || !data?.success || !data.user) return scheduleRetry()
+          if (!isOffline && !markAuthSessionDetected(data.session, requestedAt)) return scheduleRetry()
+          localStorage.setItem('kommo_enabled', String(data.user.kommo_enabled || false))
+          if (isOffline) clearIdleTimeout()
+          else initIdleTimeout()
+          setUser(data.user)
+          setAccountCount(Math.max(1, Number(data.account_count) || 1))
+          clearTimeout(deadline)
+          setStartup('ready')
           return
-        }
-
-        if (!res.ok) {
-          if (isOffline) {
-            retryUnavailable()
-            return
-          }
-          if (res.status >= 500 || res.status === 408 || res.status === 429) {
-            retryUnavailable()
-            return
-          }
-          // Try refreshing the token
-          const refreshOutcome = await tryRefreshTokenOutcome()
-          if (refreshOutcome === 'unavailable') {
-            retryUnavailable()
-            return
-          }
-          if (refreshOutcome === 'refreshed') {
-            const retryRequestedAt = Date.now()
-            const retryScope = getAuthScope()
-            const retryRes = await fetch('/api/me', {
-              credentials: 'include',
-            })
-            if (disposed) return
-            if (retryRes.status >= 500 || retryRes.status === 408 || retryRes.status === 429) {
-              retryUnavailable()
-              return
-            }
-            if (retryRes.ok) {
-              const retryData = await retryRes.json()
-              if (getAuthScope() !== retryScope) {
-                retryUnavailable()
-                return
-              }
-              if (retryData.success) {
-                if (!acceptSession(retryData, retryRequestedAt)) retryUnavailable()
-                return
-              }
-            }
-          }
-          clearAuthState()
-          router.push('/login')
-          return
-        }
-
-        const data = await res.json()
-        if (!isOffline && getAuthScope() !== requestedScope) {
-          retryUnavailable()
-          return
-        }
-        if (data.success) {
-          if (!acceptSession(data, requestedAt)) retryUnavailable()
-        } else {
-          if (isOffline) {
-            retryUnavailable()
-            return
-          }
-          clearAuthState()
-          router.push('/login')
         }
       } catch {
-        retryUnavailable()
-      } finally {
-        if (!keepLoadingForRetry && !disposed) setLoading(false)
+        scheduleRetry()
       }
     }
 
     void checkAuth()
     return () => {
-      disposed = true
-      if (retryTimer) clearTimeout(retryTimer)
+      clearTimeout(deadline)
+      clearTimeout(retryTimer)
+      controller.abort()
       clearIdleTimeout()
     }
-  }, [isOffline, router])
+  }, [isOffline, router, sessionAttempt])
 
   // Version detection — WebSocket + header interception + polling fallback
   const checkForUpdate = useCallback((newVersion: string) => {
@@ -680,12 +649,32 @@ function DashboardLayoutContent({
   const isCollapsed = effectiveSidebarCollapsed && !sidebarOpen
   const sidebarHeader = dashboardSidebarHeaderState(effectiveSidebarCollapsed, sidebarOpen)
 
-  if (loading || !pwaReady || (mobileAppMode && pathname === '/dashboard' && Boolean(mobileDefaultHref))) {
+  if (startup === 'unavailable') {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-slate-50 p-5">
+        <section aria-labelledby="session-recovery" className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+          <ClarinBrandMark label="Clarín" className="mx-auto h-10 w-10 rounded-xl" />
+          <h1 id="session-recovery" className="mt-4 text-lg font-semibold text-slate-900">No pudimos verificar tu sesión</h1>
+          <p role="alert" className="mt-2 text-sm leading-6 text-slate-600">
+            {isOffline ? 'Vuelve a intentar abrir tu copia local.' : 'Revisa tu conexión y vuelve a intentarlo. También puedes iniciar sesión de nuevo.'}
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={() => setSessionAttempt(value => value + 1)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">
+              <RefreshCw aria-hidden="true" className="h-4 w-4" /> Reintentar
+            </button>
+            {!isOffline && <a href="/login" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">Iniciar sesión</a>}
+          </div>
+        </section>
+      </main>
+    )
+  }
+
+  if (startup === 'checking' || !pwaReady || (mobileAppMode && pathname === '/dashboard' && Boolean(mobileDefaultHref))) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-50">
         <div className="flex flex-col items-center gap-3">
           <ClarinBrandMark label="Clarín" className="h-10 w-10 rounded-xl" />
-          <div className="animate-spin rounded-full h-6 w-6 border-2 border-emerald-200 border-t-emerald-600" />
+          <div role="status" aria-label="Abriendo Clarín" className="motion-safe:animate-spin rounded-full h-6 w-6 border-2 border-emerald-200 border-t-emerald-600" />
         </div>
       </div>
     )

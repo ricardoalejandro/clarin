@@ -26,7 +26,7 @@ func (r *MCPRepository) GetMCPEventConsentState(ctx context.Context, actor MCPCh
 	 AND line.epoch_id=c.sender_epoch_id AND line.owner_id=c.sender_owner_id AND line.phone=c.sender_phone
 	 WHERE b.account_id=$1 AND b.client_id=$2 AND b.user_id=$3 AND b.session_id=$4
 	 AND c.events_enabled AND 'mcp:send'=ANY(string_to_array(b.scope,' '))
-	 AND c.events_authorized_phone ~ '^\+[1-9][0-9]{6,14}$' AND c.events_authorized_phone<>line.phone`,
+	 AND cardinality(c.events_authorized_phones) BETWEEN 1 AND 20 AND line.phone<>ALL(c.events_authorized_phones)`,
 		actor.Account, actor.Client, actor.User, actor.Session).Scan(&state.BaseScope, &state.Connected, &state.Consented)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrMCPEventUnauthorized

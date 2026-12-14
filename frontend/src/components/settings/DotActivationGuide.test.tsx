@@ -90,3 +90,42 @@ it('does not offer activation when events are disabled or the connection is inac
     expect(screen.queryByText(/Suscripción activa/)).toBeNull()
   }
 })
+
+it('copies one subscription for the entire list and directs replies only to each originating event', async () => {
+  const write = vi.fn().mockResolvedValue(undefined)
+  mockCopy(write)
+  const connection: Connection = {
+    ...assistant, events_authorized_phones: ['+12025550121', '+12025550122'],
+    name: 'No incluir en el mensaje',
+  }
+  const { rerender } = render(<DotActivationGuide connection={connection} />)
+  expect(screen.getByText(/una vez para toda la lista/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
+  await screen.findByText('Mensaje copiado')
+  const text = write.mock.calls[0][0]
+  expect(text).toMatch(/números autorizados.*por separado.*send_chat_message.*eventId.*event_id.*único destino.*sin chat_id ni recipient_phone/)
+  expect(text).not.toMatch(/1202555|private-|No incluir|https:/)
+  rerender(<DotActivationGuide connection={{ ...connection, events_status: 'active' }} session={false} />)
+  expect(screen.getByText(/No hay una sesión activa de ChatGPT/)).toBeVisible()
+  expect(screen.getByText(/Hola, Dot/).parentElement).toHaveTextContent(/2 números autorizados.*··· 101/)
+  expect(screen.queryByText(/1202555|··· 121|··· 122|··· 199/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Copiar mensaje' })).toBeNull()
+  expect(write).toHaveBeenCalledTimes(1)
+})
+
+it('protects group replies with one authorized phone and explains how to make a real mention', async () => {
+  const write = vi.fn().mockResolvedValue(undefined)
+  mockCopy(write)
+  const connection: Connection = {...assistant, events_group_mentions:true}
+  const {rerender} = render(<DotActivationGuide connection={connection}/>)
+  fireEvent.click(screen.getByRole('button',{name:'Copiar mensaje'}))
+  await screen.findByText('Mensaje copiado')
+  const text = write.mock.calls[0][0]
+  expect(text).toMatch(/menciones al asistente de un número autorizado.*mismo grupo citando.*event_id/)
+  expect(text).not.toMatch(/1202555|private-|Mi asistente|https:/)
+  rerender(<DotActivationGuide connection={{...connection,events_status:'active'}}/>)
+  expect(screen.getByText(/Escribe @, selecciona/)).toHaveTextContent(/mismo grupo.*Todos los miembros podrán verla/)
+  fireEvent.click(screen.getByText('¿No recibes la respuesta?'))
+  expect(screen.getByText(/Escribir el nombre como texto no basta/)).toBeVisible()
+  expect(screen.queryByText(/Los grupos y el historial quedan fuera/)).toBeNull()
+})

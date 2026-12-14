@@ -6,8 +6,8 @@ Clarín expone por MCP las conversaciones de WhatsApp Web que ya existen en la c
 
 Abre **Configuración → Conexiones MCP** como administrador de la cuenta que vas a usar. Si ya tienes una conexión, elige **Nueva conexión** para crear otra. Si ya envías notificaciones desde tu asistente, puedes usar **Activar Dot** en esa misma conexión y seguir la [guía de recepción](#activar-en-la-conexión-del-asistente).
 
-1. En **Objetivo**, elige **Consultar mis chats** para buscar y resumir sin enviar. Elige **Hablar con Dot por WhatsApp** para recibir tus mensajes personales y responder, o **Enviar mensajes desde ChatGPT** para hacer envíos desde una línea. Los dos últimos permiten el envío directo. La lectura del historial se concede por separado.
-2. En **WhatsApp**, selecciona una línea conectada. Para solo lectura, es opcional y sirve para las consultas por período. Si necesitas vincular una línea, abre **Dispositivos** desde una computadora, escanea el QR con WhatsApp y pulsa **Actualizar** al volver. Con Dot debes indicar también tu número personal, distinto de la línea del asistente.
+1. En **Objetivo**, elige dónde quieres iniciar la conversación. **Gestionar WhatsApp desde ChatGPT** sirve para consultar chats, enviar mensajes o ambas cosas. Elige esos permisos en el paso siguiente. **Hablar con Dot por WhatsApp** permite escribir al asistente desde los teléfonos autorizados.
+2. En **WhatsApp**, selecciona una línea conectada. Para solo lectura es opcional y sirve para consultas por período. Si necesitas vincular una línea, abre **Dispositivos** desde una computadora, escanea el QR con WhatsApp y pulsa **Actualizar** al volver. Para Dot, indica entre 1 y 20 números distintos de la línea del asistente.
 3. En **ChatGPT**, abre [Complementos](https://chatgpt.com/plugins), inicia la configuración OAuth manual y pega la URL del [servidor de mensajería](https://clarin.naperu.cloud/mcp) que muestra Clarín. Copia la URL de retorno que genera ChatGPT, vuelve a Clarín y pégala junto al nombre de la conexión. Revisa los permisos y pulsa **Crear conexión**.
 4. En **Prueba**, copia el ID de cliente y los permisos del complemento. Deja el secreto vacío. Si se muestran las opciones avanzadas, usa autenticación del cliente `none`, recurso `https://clarin.naperu.cloud/mcp` y PKCE S256. Revisa la cuenta y los permisos en Clarín antes de autorizar. Luego selecciona el complemento en ChatGPT y utiliza el ejemplo que muestra la pantalla. Pulsa **Comprobar sesión**. Para Dot debes completar también la suscripción.
 
@@ -24,7 +24,7 @@ El cliente puede consultar los [metadatos del recurso](https://clarin.naperu.clo
 | `list_chat_messages_by_time` | Consulta en conjunto los mensajes recibidos y enviados de la línea elegida, desde una fecha hasta la hora del servidor. Requiere `mcp:read` y admite páginas numeradas. |
 | `get_chat_history` | Recupera el historial almacenado por Clarín para un `chat_id`, empezando por los mensajes más recientes. |
 | `search_chat_messages` | Busca texto en los mensajes visibles. Puedes restringir la búsqueda a un chat. |
-| `send_chat_message` | Envía texto, imágenes, GIF o documentos admitidos a un chat por `chat_id` o a un número internacional por `recipient_phone` desde la línea configurada. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
+| `send_chat_message` | Envía texto, imágenes, GIF o documentos admitidos a un chat por `chat_id` o a un número internacional por `recipient_phone` desde la línea configurada. En el modo de solo respuestas, el único destino admitido es `event_id`. Admite una cita y devuelve `operation_id`. Requiere `mcp:send`. |
 | `get_chat_message_status` | Consulta el resultado usando `operation_id` con la misma conexión y usuario autorizados. Requiere `mcp:send`. |
 
 Usa el identificador que devuelve Clarín para elegir el chat, especialmente cuando hay varios dispositivos o conversaciones con nombres parecidos. Los listados de chats, historial y búsqueda se continúan con el cursor y los mismos filtros. La cuenta se obtiene del acceso autorizado.
@@ -108,6 +108,8 @@ Respuesta a `{"query_id":"a918aec7-b493-4ef8-a3d8-419c2dc97172","page":2}`.
 
 ## Enviar y responder
 
+Estas indicaciones se aplican al envío directo. Si tu conexión dice **Solo respuestas en el chat de origen**, sigue las [instrucciones para Dot](#instrucciones-para-dot).
+
 1. Consulta `get_connected_line` para conocer el remitente. El chat consigo misma de esa línea es su autochat. Si el usuario desea recibir algo en su número personal desde la línea de su asistente, el destino es el número personal que el usuario ha identificado. Un mismo nombre puede aparecer en varias líneas. `is_self_chat` describe el chat respecto de la línea que figura en esa fila del listado.
 2. Llama a `send_chat_message` con exactamente un destino, el `chat_id` de `list_chats` o un `recipient_phone` en formato E.164 con signo + y código de país. Para texto, añade `body` de 1 a 4096 caracteres. Para un adjunto, añade `file`. Las imágenes, los GIF y los documentos admiten un pie opcional en `body` de hasta 1024 caracteres. Usa una `idempotency_key` UUID nueva por operación. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
 3. Si se pierde la respuesta, repite la llamada con la misma clave, chat, texto y cita. Si ya tienes el `operation_id`, pásalo a `get_chat_message_status`. El estado `sending` indica que el envío sigue en curso. Si recibes `uncertain`, revisa el chat antes de iniciar otro envío. El estado `sent` indica que Clarín registró el envío y el destinatario puede leerlo más tarde.
@@ -127,36 +129,34 @@ La migración de inicio retira las conexiones globales anteriores, cierra sus se
 
 Antes de aplicar la versión en un entorno compartido, verifica la migración en PostgreSQL aislado y prepara un respaldo con el procedimiento de la instalación. Una reversión de binarios no debe reactivar credenciales retiradas. Si hay que suspender la función, deshabilita el acceso al MCP mediante el procedimiento operativo autorizado.
 
-## Recibir tus mensajes de WhatsApp en Dot
+## Hablar con Dot desde WhatsApp
 
-La recepción utiliza **la misma conexión MCP del asistente que ya envía tus notificaciones**. La conexión que utilizas para consultar otros chats conserva su función. No hace falta crear una tercera conexión.
-
-El recorrido es **tu número → WhatsApp del asistente → filtro en Clarín → MCP Events → tu Dot**. Dot responde mediante las herramientas de envío existentes.
-
-**Clarín filtra el remitente antes de crear eventos o entradas en la cola.** Solo tu número configurado puede originar entregas a Dot. Los mensajes de otros números, los grupos, los mensajes propios del asistente y el historial sincronizado no se publican. Si Clarín no puede verificar la identidad de WhatsApp del remitente, tampoco publica el mensaje. Dot no tiene que revisar números ni decidir qué remitentes están autorizados.
+Elige la línea que debe recibir las preguntas. Desde un chat individual, cualquiera de los números autorizados puede escribir directamente a esa línea. Un mismo Dot atiende a todas esas personas. Si también necesitas enviar avisos por iniciativa propia desde ChatGPT o consultar el historial, conserva una conexión separada para esas tareas.
 
 ### Activar en la conexión del asistente
 
-1. En **Configuración → Conexiones MCP**, pulsa **Activar Dot** en la conexión del asistente o abre **Editar**. Conserva el perfil de envío y la línea WhatsApp Web del asistente.
-2. Comprueba que esté marcado **Recibir mis mensajes en Dot**. Introduce un único **Número autorizado** con `+` y código de país. Debe ser tu número personal, distinto de la línea del asistente. Clarín normaliza espacios, guiones y paréntesis al guardar.
-3. Pulsa **Guardar cambios**. La recepción quedará **Pendiente de vincular** hasta que Dot tenga una suscripción válida.
-4. Abre **la conexión existente del asistente** en [Complementos de ChatGPT](https://chatgpt.com/plugins) y pulsa **Refresh / Actualizar** para que detecte los eventos. Al pedir la suscripción, Clarín solicita el permiso adicional `mcp:events` conservando los permisos de lectura y envío que esa conexión ya tenía. Acepta esa ampliación en la pantalla de autorización; actualizar o renovar un token no concede el permiso por sí solo. No crees otro complemento ni cambies la URL de retorno. El permiso de eventos permite recibir tus novedades sin conceder acceso general al historial.
-5. Selecciona esa conexión en tu Dot y pulsa **Copiar mensaje** en Clarín. Pega en Dot «Con la conexión de Clarín que seleccioné, suscríbete a los mensajes nuevos que envíe desde mi número autorizado al WhatsApp del asistente. Respóndeme solo en ese mismo chat. Si necesitas mi permiso, pídemelo».
-6. ChatGPT crea la suscripción y proporciona su URL de recepción y secreto de firma automáticamente. No copies esos valores ni los pegues en Clarín. Pulsa **Comprobar suscripción** para consultar el estado. Cuando aparezca **Activo**, escribe «Hola, Dot. ¿Me recibes?» al WhatsApp del asistente desde tu número autorizado.
+1. En **Configuración → Conexiones MCP**, pulsa **Editar** y marca **Activar Dot en WhatsApp**. También puedes elegir **Hablar con Dot por WhatsApp** al crear la conexión.
+2. Escribe o pega de 1 a 20 números con `+` y código de país. Puedes separarlos con comas o saltos de línea. Clarín ignora espacios, guiones y paréntesis al comprobar duplicados. La línea del asistente queda excluida.
+3. Si quieres usar grupos, marca **Responder a menciones en grupos**. La cuenta debe tener habilitados los grupos y la línea debe poder participar y responder. La opción comienza desactivada.
+4. Revisa los permisos y guarda. Con varios números o con menciones en grupos se activa **Solo respuestas en el chat de origen**. Esta conexión pierde el acceso al historial general y el envío libre a otros destinos. Al entrar o salir de ese modo se cierran las sesiones anteriores. Para una sola persona sin grupos se conserva la opción de envío directo.
+5. En [Complementos de ChatGPT](https://chatgpt.com/plugins), actualiza la conexión y vuelve a vincularla si se cerró la sesión. Selecciónala en Dot, pulsa **Copiar mensaje** en Clarín y pega el texto en Dot. Autoriza la recepción cuando se solicite. ChatGPT proporciona automáticamente su dirección de entrega y el secreto de firma.
+6. Pulsa **Comprobar suscripción**. Cuando esté activa, envía «Hola, Dot. ¿Me recibes?» desde un número autorizado. En un grupo, escribe `@`, **selecciona la línea del asistente en la lista de WhatsApp** y añade tu pregunta. Dot responde en ese mismo grupo citando tu mensaje. **Todos los miembros pueden ver la respuesta.**
 
-Puedes escribir directamente o responder citando una notificación; no necesitas citar para iniciar una interacción. Solo se admite un destino activo por conexión para evitar respuestas duplicadas. Para utilizar otro Dot o chat de destino, detén primero la suscripción anterior desde ChatGPT.
+El nombre guardado en la agenda puede ser distinto en cada teléfono. Whatsmeow entrega las menciones mediante `ContextInfo.MentionedJID`. Clarín compara esos identificadores con los de la línea vinculada. Escribir el nombre, citar un mensaje o mencionar a otra persona no activa a Dot. El autor debe tener un teléfono autorizado comprobado por WhatsApp. Si solo se conoce su identificador alternativo (LID), hace falta una asociación verificada con el teléfono en la sesión actual. Sin esa prueba, se descarta la notificación.
 
-Los estados son **Desactivado**, **Pendiente de vincular**, **Activo** y **Error**. Un evento aceptado por ChatGPT confirma la recepción del webhook; no confirma que Dot ya haya terminado una tarea o respondido por WhatsApp. ChatGPT procesa los eventos de forma asíncrona.
+**Privacidad.** Con una nueva autorización, Dot recibe el teléfono internacional verificado del autor (`sender_phone`) y un identificador por cuenta, conexión y número (`sender_id`). Informa a las personas antes de añadirlas. Las autorizaciones previas conservan su comportamiento incluso al renovar el token. El identificador permite reconocer al mismo número en privado y en grupo dentro de la conexión y puede cambiar si se rota la clave del servidor. No es un identificador permanente de una persona. Clarín omite el directorio del grupo, la lista de autorizados y las citas de terceros en grupos. Un mensaje o archivo puede incluir datos que su autor haya escrito o adjuntado. Evita guardar datos privados en las instrucciones o la memoria de un Dot compartido. La administración de esa memoria depende de ChatGPT.
 
-Desmarcar la función cancela suscripciones y entregas pendientes sin quitar el envío que ya utilizabas. Cambiar el número autorizado o volver a habilitar la recepción requiere un nuevo consentimiento de eventos y una nueva suscripción. Renovar un token anterior no recupera permisos de eventos revocados. Desactivar la recepción no retira mensajes que Dot ya haya recibido.
+**Cambios y estado.** Modificar la lista, las menciones o la línea requiere revisar los permisos y volver a suscribir a Dot. Desactivar la recepción cancela las suscripciones y las entregas pendientes. Dot conserva lo que ya recibió. Solo se admite un destino de suscripción activo por conexión. Una suscripción activa confirma el vínculo. La aceptación de un evento por ChatGPT tampoco garantiza que haya terminado de procesarlo.
 
 ### Instrucciones para Dot
 
-Puedes añadir estas instrucciones a la solicitud de recepción en la conexión del asistente:
+Al usar varios números o grupos puedes pedirle lo siguiente.
 
-> Suscríbete a `whatsapp.assistant.message.received` con esta conexión de Clarín. Cuando llegue un evento, usa `get_assistant_event_message` con su `event_id` para recuperar el texto y la cita. Si hay adjuntos, usa `get_assistant_event_attachment` con ese `event_id` y cada `attachment_id`. Analiza el contenido disponible y responde mediante `send_chat_message` al `chat_id` del evento, conservando la cita cuando corresponda. Clarín ya filtra el número autorizado; no necesitas volver a comprobar teléfonos. Si no puedes interpretar un archivo, indícalo con claridad. Conserva las notas de voz como archivos originales: por ahora no las transcribas ni las conviertas, ni utilices servicios de pago para procesarlas.
+> Suscríbete a los mensajes nuevos de los números autorizados de esta conexión de Clarín. Mantén cada conversación separada. En los grupos responde a quien mencionó al asistente, en el mismo grupo. Evita compartir datos de otros chats. Para responder usa `send_chat_message` con el `eventId` recibido en el campo `event_id` como único destino. Si necesitas permiso, pídemelo.
 
-Las herramientas del evento funcionan con `mcp:send` y `mcp:events`; no requieren conceder lectura general del historial. Usa la misma conexión para suscribirte, recuperar el contenido y responder.
+En este modo, Clarín resuelve el chat y agrega automáticamente la cita en grupos. Rechaza un `chat_id`, un `recipient_phone` o una cita diferente como destino. La entrega de `whatsapp.assistant.message.received` señala los mensajes grupales con `is_group`. El teléfono y el ID del autor sirven para identificarlo. La autorización de cada respuesta depende del evento original, la cuenta, la sesión y el estado vigente de la línea.
+
+Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo se sigue respondiendo al `chat_id` de la conversación. Conserva las notas de voz originales sin transcribirlas ni enviarlas a servicios externos.
 
 ### Adjuntos y compatibilidad comprobada
 
@@ -168,7 +168,7 @@ La prueba con un Dot real comprobó interpretación de texto, imagen PNG, PDF, D
 
 El límite del servidor es 32 MiB por original. La prueba de ChatGPT utilizó archivos pequeños; ese límite no garantiza que el cliente admita o interprete cualquier archivo de 32 MiB, ni todo documento, audio o video del mismo formato. La aceptación de los seis eventos y la recuperación de sus archivos se registran por separado de las cinco interpretaciones comprobadas. Los tamaños y el alcance de la prueba figuran en el [registro de compatibilidad con Dot](qa/mcp-events-dot-compatibility.md).
 
-La prueba de seguridad debe demostrar que tu número genera la entrega y que otro número produce **cero entradas en la cola, cero eventos y cero entregas a Dot**. Usar proveedores sintéticos para el número ajeno; las comprobaciones reales de WhatsApp se limitan a los destinatarios expresamente autorizados.
+Prueba dos autores autorizados y verifica que cada respuesta cita el mensaje correcto. Un autor ajeno, una mención falsa o un grupo deshabilitado deben producir **cero entregas a Dot**. Usar proveedores sintéticos para el número ajeno; las comprobaciones reales de WhatsApp se limitan a los destinatarios expresamente autorizados.
 
 ## Verificación antes de publicar
 

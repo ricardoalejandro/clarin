@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionScopes, goalAccess, connectionSender,
+  connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionScopes, accessProfile, eventPhones, eventDraftPhones, usesSharedDot, connectionSender,
   editedClientPayload, eventDeliveryErrorLabel, eventSettingsPayload, eventSettingsProblem, filePolicyPayload,
   mcpRequest, newClientPayload, normalizedEventPhone, senderPayload, type Access, type Connection,
 } from './accountMCP'
@@ -17,7 +17,7 @@ describe('account-scoped MCP', () => {
   const send = (epoch = ''): Access => ({profile: 'read_send', epoch})
   const policy = connectionFilePolicy()
   const defaultFiles = {file_download_mode: 'restricted', file_origins: null}
-  const defaultEvents = {events_enabled:false,events_authorized_phone:''}
+  const defaultEvents = {events_enabled:false,events_authorized_phones:[]}
   it('selects or clears a line for period reads without granting sends', () => {
     expect(newClientPayload(' QA ', redirect, read(), [], policy)).toEqual({name:'QA', oauth_redirect_uri:redirect, allow_send:false, send_only:false, ...defaultFiles, ...defaultEvents})
     expect(senderPayload(read(first.epoch_id), senders)).toEqual({allow_send:false,send_only:false,line_device_id:first.id,line_epoch_id:first.epoch_id})
@@ -74,26 +74,26 @@ describe('account-scoped MCP', () => {
     expect(editedClientPayload(original,read(),[],{...draft,source:'inherit'})).toEqual({file_origins:null})
   })
   it('keeps reception disabled until an explicit opt-in and requires a connected send line', () => {
-    const events = {enabled:true,phone:'+12025550199'}
-    expect(connectionEventSettings()).toEqual({enabled:false,phone:''})
+    const events = {enabled:true,phones:['+12025550199']}
+    expect(connectionEventSettings()).toEqual({enabled:false,phones:[],groupMentions:false})
     expect(eventSettingsPayload(connectionEventSettings(), read(), [])).toEqual(defaultEvents)
     expect(eventSettingsPayload(events, read(first.epoch_id), senders)).toBeNull()
     expect(eventSettingsPayload(events, send('stale'), senders)).toBeNull()
     expect(eventSettingsPayload(events, send(first.epoch_id), [])).toBeNull()
     expect(eventSettingsProblem(events, send(first.epoch_id), [])).toContain('verificada')
     expect(newClientPayload('QA',redirect,{profile:'send_only',epoch:first.epoch_id},senders,policy,events)).toMatchObject({
-      allow_send:true,send_only:true,events_enabled:true,events_authorized_phone:'+12025550199',
+      allow_send:true,send_only:true,events_enabled:true,events_authorized_phones:['+12025550199'],
     })
   })
   it('normalizes only international numbers and rejects the assistant line as its own authorized sender', () => {
     expect(normalizedEventPhone(' +1 (202) 555-0199 ')).toBe('+12025550199')
-    expect(eventSettingsPayload({enabled:true,phone:' +1 (202) 555-0199 '},send(first.epoch_id),senders)).toEqual({events_enabled:true,events_authorized_phone:'+12025550199'})
-    expect(eventSettingsPayload({enabled:true,phone:first.phone},send(first.epoch_id),senders)).toBeNull()
-    expect(eventSettingsPayload({enabled:true,phone:first.phone},send(first.epoch_id),[{...first,phone:first.phone.slice(1)}])).toBeNull()
+    expect(eventSettingsPayload({enabled:true,phones:[' +1 (202) 555-0199 ']},send(first.epoch_id),senders)).toEqual({events_enabled:true,events_authorized_phones:['+12025550199']})
+    expect(eventSettingsPayload({enabled:true,phones:[first.phone]},send(first.epoch_id),senders)).toBeNull()
+    expect(eventSettingsPayload({enabled:true,phones:[first.phone]},send(first.epoch_id),[{...first,phone:first.phone.slice(1)}])).toBeNull()
   })
   it.each(['','12025550199','+02025550199','+123456','+1234567890123456','+12025550199, +12025550198','+12025550199x2','+12025550199@lid','https://example.com'])('rejects unauthorized sender input: %s', phone => {
     expect(normalizedEventPhone(phone)).toBeNull()
-    expect(eventSettingsPayload({enabled:true,phone},send(first.epoch_id),senders)).toBeNull()
+    expect(eventSettingsPayload({enabled:true,phones:[phone]},send(first.epoch_id),senders)).toBeNull()
   })
   it('edits event settings without changing sending or file access and can disable reception while disconnected', () => {
     const access: Access = {profile:'send_only',epoch:first.epoch_id}
@@ -101,15 +101,68 @@ describe('account-scoped MCP', () => {
       id:'client',name:'QA',status:'active',oauth_redirect_uri:redirect,allow_send:true,send_only:true,
       sender_device_id:first.id,sender_epoch_id:first.epoch_id,events_enabled:false,
     }
-    const enabled = {enabled:true,phone:'+1 (202) 555-0199'}
-    expect(editedClientPayload(original,access,senders,policy,enabled)).toEqual({events_enabled:true,events_authorized_phone:'+12025550199'})
+    const enabled = {enabled:true,phones:['+1 (202) 555-0199']}
+    expect(editedClientPayload(original,access,senders,policy,enabled)).toEqual({events_enabled:true,events_authorized_phones:['+12025550199']})
     const active: Connection = {...original,events_enabled:true,events_authorized_phone:'+12025550199'}
-    expect(editedClientPayload(active,access,[],policy,{enabled:false,phone:'+12025550199'})).toEqual({events_enabled:false})
+    expect(editedClientPayload(active,access,[],policy,{enabled:false,phones:['+12025550199']})).toEqual({events_enabled:false})
     expect(editedClientPayload(active,access,[],{...policy,mode:'trusted'})).toEqual({file_download_mode:'trusted'})
-    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phone:'+1 (202) 555-0199'})).toBeNull()
-    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phone:'+12025550198'})).toEqual({events_authorized_phone:'+12025550198'})
-    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phone:'invalid'})).toBeNull()
-    expect(editedClientPayload(active,read(first.epoch_id),senders,policy,{enabled:false,phone:'+12025550199'})).toEqual({allow_send:false,send_only:false,line_device_id:first.id,line_epoch_id:first.epoch_id,events_enabled:false})
+    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phones:['+1 (202) 555-0199']})).toBeNull()
+    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phones:['+12025550198']})).toEqual({events_authorized_phones:['+12025550198']})
+    expect(editedClientPayload(active,access,senders,policy,{enabled:true,phones:['invalid']})).toBeNull()
+    expect(editedClientPayload(active,read(first.epoch_id),senders,policy,{enabled:false,phones:['+12025550199']})).toEqual({allow_send:false,send_only:false,line_device_id:first.id,line_epoch_id:first.epoch_id,events_enabled:false})
+  })
+  it('handles up to twenty distinct numbers and rejects the whole batch on a bad entry', () => {
+    const phones = Array.from({ length: 20 }, (_, i) => '+120255501' + (10 + i))
+    const lists = { enabled: true, phones: phones.slice(0, 17), pending: '+1 (202) 555-0127, +12025550128\n+12025550129' }
+    const access = send(first.epoch_id)
+    expect(senderPayload({ profile: 'none', epoch: first.epoch_id }, senders)).toBeNull()
+    expect(eventDraftPhones(lists)).toEqual(phones)
+    expect(newClientPayload('QA', redirect, access, senders, policy, lists)).toMatchObject({
+      events_enabled: true, events_authorized_phones: phones, send_only: true, allow_send: true,
+    })
+    expect(eventSettingsProblem({ enabled: true, phones, pending: second.phone }, access, senders)).toContain('20')
+    for (const pending of ['+1 (202) 555-0110', 'invalid', first.phone]) {
+      expect(newClientPayload('QA', redirect, access, senders, policy, { ...lists, pending })).toBeNull()
+    }
+  })
+  it('preserves legacy settings, treats equal phone sets as no change and checks revision on update', () => {
+    const c: Connection = { id: 'c', name: 'QA', status: 'active', oauth_redirect_uri: redirect,
+      allow_send: true, send_only: true, sender_epoch_id: first.epoch_id,
+      events_authorized_phone: second.phone, events_enabled: true, events_revision: 6 }
+    const access = connectionAccess(c)
+    expect(eventPhones(c)).toEqual([second.phone])
+    expect(eventPhones({ ...c, events_authorized_phones: [] })).toEqual([])
+    const multi = { ...c, events_authorized_phones: [second.phone, '+12025550199'] }
+    const reorder = { enabled: true, phones: ['+1 (202) 555-0199', second.phone] }
+    expect(editedClientPayload(multi, access, senders, policy, reorder)).toBeNull()
+    expect(editedClientPayload(multi, access, senders, policy, connectionEventSettings(c))).toEqual({
+      events_revision: 6, events_authorized_phones: [second.phone],
+    })
+    expect(editedClientPayload(multi, access, senders, policy, { ...reorder, pending: second.phone })).toBeNull()
+    expect(editedClientPayload(c, access, senders, policy, reorder)).toEqual({
+      events_revision: 6, events_authorized_phones: multi.events_authorized_phones,
+    })
+  })
+  it('restricts replies with group mentions even if there is only one number, preserving disabled settings', () => {
+    const c: Connection = { id: 'c', name: 'QA', status: 'active', oauth_redirect_uri: redirect,
+      allow_send: true, send_only: false, sender_epoch_id: first.epoch_id, events_enabled: true,
+      events_authorized_phones: [second.phone], events_revision: 2 }
+    const draft = connectionEventSettings(c)
+    const mentions = { ...draft, groupMentions: true }
+    expect(usesSharedDot(draft)).toBe(false)
+    expect(usesSharedDot(mentions)).toBe(true)
+    expect(usesSharedDot({ ...mentions, enabled: false })).toBe(false)
+    expect(editedClientPayload(c, connectionAccess(c), senders, policy, mentions)).toEqual({
+      events_revision: 2, events_group_mentions: true, allow_send: true, send_only: true,
+      sender_device_id: first.id, sender_epoch_id: first.epoch_id,
+    })
+    const active = { ...c, send_only: true, events_group_mentions: true }
+    expect(editedClientPayload(active, connectionAccess(active), senders, policy, draft)).toEqual({
+      events_revision: 2, events_group_mentions: false,
+    })
+    expect(editedClientPayload(active, connectionAccess(active), [], policy, { ...mentions, enabled: false })).toEqual({
+      events_revision: 2, events_enabled: false,
+    })
   })
   it('projects reception states without exposing callback errors or changing a disabled connection', () => {
     const original: Connection = {id:'client',name:'QA',status:'active',oauth_redirect_uri:redirect,allow_send:true}
@@ -129,10 +182,10 @@ describe('account-scoped MCP', () => {
 
 it('requests only the scopes that match the saved profile and optional reception', () => {
   const c = { id:'a', name:'Test', status:'active', oauth_redirect_uri:'', allow_send:false }
-  expect(goalAccess('read',true)).toBe('read')
-  expect(goalAccess('dot',false)).toBe('send_only')
-  expect(goalAccess('send',false)).toBe('send_only')
-  expect(goalAccess('send',true)).toBe('read_send')
+  expect(accessProfile(true,false)).toBe('read')
+  expect(accessProfile(false,false)).toBe('none')
+  expect(accessProfile(false,true)).toBe('send_only')
+  expect(accessProfile(true,true)).toBe('read_send')
   expect(connectionScopes({...c,events_enabled:true})).toBe('mcp:read')
   expect(connectionScopes({...c,allow_send:true,send_only:true})).toBe('mcp:send')
   expect(connectionScopes({...c,allow_send:true,send_only:true,events_enabled:true})).toBe('mcp:send mcp:events')

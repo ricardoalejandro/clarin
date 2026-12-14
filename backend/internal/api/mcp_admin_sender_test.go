@@ -85,3 +85,40 @@ func TestMessagingEventsSettingsPatch(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagingMultipleEventSettingsPatch(t *testing.T) {
+	parse := func(input string) (repository.MCPClientSettings, error) {
+		t.Helper()
+		var cfg messagingSenderConfig
+		if err := json.Unmarshal([]byte(input), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg.settings()
+	}
+	for _, input := range []string{
+		`{"events_authorized_phones":["+12025550100"],"events_authorized_phone":"+12025550100"}`,
+		`{"events_authorized_phones":["+12025550100","+1 (202) 555-0100"]}`,
+		`{"events_authorized_phones":[null]}`,
+		`{"events_authorized_phones":null}`,
+		`{"events_authorized_phones":"+12025550100"}`,
+		`{"events_authorized_phones":[],"events_enabled":true}`,
+	} {
+		if _, err := parse(input); err == nil {
+			t.Error("ambiguous or invalid phone setting accepted")
+		}
+	}
+	configured, err := parse(`{"events_revision":7,"events_enabled":true,"events_group_mentions":true,"send_only":true,"events_authorized_phones":["+12025550101","+1 (202) 555-0100"]}`)
+	if err != nil || configured.EventsAuthorizedPhone != nil || configured.EventsAuthorizedPhones == nil || len(*configured.EventsAuthorizedPhones) != 2 ||
+		(*configured.EventsAuthorizedPhones)[0] != "+12025550100" || configured.EventsGroupMentions == nil || !*configured.EventsGroupMentions ||
+		configured.EventsRevision == nil || *configured.EventsRevision != 7 {
+		t.Fatal("missing canonical list, group flag or revision", err)
+	}
+	cleared, err := parse(`{"events_enabled":false,"events_authorized_phones":[]}`)
+	if err != nil || cleared.EventsAuthorizedPhones == nil || len(*cleared.EventsAuthorizedPhones) != 0 {
+		t.Fatal("cannot clear inactive list", err)
+	}
+	retained, err := parse(`{"events_enabled":false}`)
+	if err != nil || retained.EventsAuthorizedPhones != nil || retained.EventsGroupMentions != nil {
+		t.Fatal("omission should preserve settings", err)
+	}
+}

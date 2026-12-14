@@ -49,17 +49,17 @@ it('warns before enabling trust, reconciles the badge and restores the saved res
   expect(writes).toHaveLength(0)
   fireEvent.click(editing.getByRole('button', {name:'Guardar cambios'}))
   expect(await screen.findByRole('alert')).toHaveTextContent('Vuelve a intentarlo')
-  expect(card.queryByText('Descarga de confianza')).toBeNull()
+  expect(card.queryByText('Adjuntos de cualquier sitio HTTPS público')).toBeNull()
   fail = false
   fireEvent.click(editing.getByRole('button', {name:'Guardar cambios'}))
-  expect(await card.findByText('Descarga de confianza')).toBeInTheDocument()
+  expect(await card.findByText('Adjuntos de cualquier sitio HTTPS público')).toBeInTheDocument()
   expect(writes).toEqual([{file_download_mode:'trusted'}, {file_download_mode:'trusted'}])
   fireEvent.click(card.getByRole('button', {name:'Editar'}))
   const restore = within(card.getByRole('form'))
   fireEvent.change(restore.getByLabelText('Modo de descarga'), {target:{value:'restricted'}})
   expect(restore.getByRole('textbox')).toHaveValue('https://files.example.com')
   fireEvent.click(restore.getByRole('button', {name:'Guardar cambios'}))
-  await waitFor(() => expect(card.queryByText('Descarga de confianza')).toBeNull())
+  await waitFor(() => expect(card.queryByText('Adjuntos de cualquier sitio HTTPS público')).toBeNull())
   expect(writes.at(-1)).toEqual({file_download_mode:'restricted'})
 })
 
@@ -90,12 +90,13 @@ it('enables reception in the existing assistant connection only after saving a d
   expect(card.getByText('Desactivado')).toBeInTheDocument()
   fireEvent.click(card.getByRole('button',{name:'Editar'}))
   const editing = within(card.getByRole('form'))
-  const checkbox = editing.getByRole('checkbox',{name:'Recibir mis mensajes en Dot'})
+  const checkbox = editing.getByRole('checkbox',{name:'Activar Dot en WhatsApp'})
   expect(checkbox).not.toBeChecked()
-  expect(editing.queryByLabelText('Número autorizado')).toBeNull()
+  expect(editing.queryByLabelText('Número con código de país')).toBeNull()
   fireEvent.click(checkbox)
-  const phone = editing.getByLabelText('Número autorizado')
-  expect(editing.getByText(/Clarín verifica el número antes/)).toBeInTheDocument()
+  const phone = editing.getByLabelText('Número con código de país')
+  expect(editing.getByText(/Solo los números de esta lista/)).toBeInTheDocument()
+  expect(checkbox).toHaveAccessibleDescription(/Dot recibirá el número verificado y un identificador de quien lo envió/)
   expect(editing.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
   fireEvent.change(phone,{target:{value:sender.phone}})
   expect(phone).toHaveAttribute('aria-invalid','true')
@@ -111,16 +112,17 @@ it('enables reception in the existing assistant connection only after saving a d
   fail = false
   fireEvent.click(editing.getByRole('button',{name:'Guardar cambios'}))
   expect(await card.findByText('Pendiente de vincular')).toBeInTheDocument()
-  expect(card.getByText('+12025550199')).toBeInTheDocument()
+  expect(card.getByText('1 de 20 números autorizados')).toBeInTheDocument()
+  expect(card.queryByText('+12025550199')).toBeNull()
   expect(writes).toEqual([
-    {events_enabled:true,events_authorized_phone:'+12025550199'},
-    {events_enabled:true,events_authorized_phone:'+12025550199'},
+    {events_enabled:true,events_authorized_phones:['+12025550199']},
+    {events_enabled:true,events_authorized_phones:['+12025550199']},
   ])
   expect(card.getByText('Envío sin acceso al historial')).toBeInTheDocument()
   expect(card.getByText(/Clarín filtra el remitente antes de notificar a Dot/)).toBeInTheDocument()
   fireEvent.click(card.getByRole('button',{name:'Editar'}))
   const disable = within(card.getByRole('form'))
-  fireEvent.click(disable.getByRole('checkbox',{name:'Recibir mis mensajes en Dot'}))
+  fireEvent.click(disable.getByRole('checkbox',{name:'Activar Dot en WhatsApp'}))
   fireEvent.click(disable.getByRole('button',{name:'Guardar cambios'}))
   expect(await card.findByText('Desactivado')).toBeInTheDocument()
   expect(writes.at(-1)).toEqual({events_enabled:false})
@@ -135,11 +137,11 @@ it('keeps a new read-only connection opted out and requires a verified line befo
     return {ok:true,status:200,json:async () => ({success:true,...response})}
   }))
   render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
-  expect(await screen.findByRole('radio',{name:'Consultar mis chats'})).toBeChecked()
+  expect(await screen.findByRole('radio',{name:'Gestionar WhatsApp desde ChatGPT'})).toBeChecked()
   const next = () => fireEvent.click(screen.getByRole('button',{name:'Continuar'}))
   const back = () => fireEvent.click(screen.getByRole('button',{name:'Atrás'}))
   next()
-  expect(screen.queryByLabelText('Tu número con código de país')).toBeNull()
+  expect(screen.queryByLabelText('Número con código de país')).toBeNull()
   expect(screen.getByLabelText('Línea para consultar por período')).toHaveValue('')
   back()
   fireEvent.click(screen.getByRole('radio',{name:'Hablar con Dot por WhatsApp'}))
@@ -148,20 +150,21 @@ it('keeps a new read-only connection opted out and requires a verified line befo
   next()
   expect(screen.getByRole('button',{name:'Continuar'})).toBeDisabled()
   fireEvent.change(screen.getByLabelText('WhatsApp del asistente'),{target:{value:sender.epoch_id}})
-  const phone = screen.getByLabelText('Tu número con código de país')
+  const phone = screen.getByLabelText('Número con código de país')
   fireEvent.change(phone,{target:{value:sender.phone}})
   expect(screen.getByRole('button',{name:'Continuar'})).toBeDisabled()
   fireEvent.change(phone,{target:{value:'+12025550199'}})
   expect(screen.getByRole('button',{name:'Continuar'})).toBeEnabled()
-  expect(screen.getByRole('checkbox')).not.toBeChecked()
+  expect(screen.getByRole('checkbox',{name:/Permitir también la lectura/})).not.toBeChecked()
+  expect(screen.getByRole('checkbox',{name:'Responder a menciones en grupos'})).not.toBeChecked()
   next()
   expect(screen.getByText('Envío sin acceso al historial')).toBeVisible()
   back()
-  expect(screen.getByLabelText('Tu número con código de país')).toHaveValue('+12025550199')
+  expect(screen.getByLabelText('Número con código de país')).toHaveValue('+12025550199')
   back()
-  fireEvent.click(screen.getByRole('radio',{name:'Consultar mis chats'}))
+  fireEvent.click(screen.getByRole('radio',{name:'Gestionar WhatsApp desde ChatGPT'}))
   next()
-  expect(screen.queryByLabelText('Tu número con código de país')).toBeNull()
+  expect(screen.queryByLabelText('Número con código de país')).toBeNull()
   expect(screen.getByLabelText('Línea para consultar por período')).toHaveValue('')
   next()
   expect(screen.getByText('Solo lectura')).toBeVisible()
@@ -185,7 +188,7 @@ it('shows event delivery errors without rendering private callback details', asy
   expect(card.getByText(/La recepción no está disponible/)).toBeInTheDocument()
   expect(screen.queryByText(/private-callback/)).toBeNull()
   fireEvent.click(card.getByRole('button',{name:'Editar'}))
-  const checkbox = card.getByRole('checkbox',{name:'Recibir mis mensajes en Dot'})
+  const checkbox = card.getByRole('checkbox',{name:'Activar Dot en WhatsApp'})
   expect(checkbox).toBeChecked()
   expect(checkbox).toBeEnabled()
   fireEvent.click(checkbox)
@@ -224,15 +227,15 @@ it('keeps the creation draft through failures, posts only once per attempt and c
   expect(screen.getByLabelText('Nombre de la conexión')).toHaveValue('Test')
   fireEvent.click(create)
   fireEvent.click(create)
-  expect(await screen.findByText('Sin sesión activa')).toBeVisible()
+  expect(await screen.findByText('Sin sesión de ChatGPT')).toBeVisible()
   expect(writes).toHaveLength(2)
-  expect(writes[1]).toMatchObject({allow_send:false,events_enabled:false,events_authorized_phone:'',file_download_mode:'restricted'})
+  expect(writes[1]).toMatchObject({allow_send:false,events_enabled:false,events_authorized_phones:[],file_download_mode:'restricted'})
   fireEvent.click(screen.getByRole('button',{name:'Copiar ID de cliente'}))
   expect(await screen.findByText('Copiado')).toBeVisible()
   expect(clipboard).toHaveBeenCalledWith('oauth-id')
   linked = true
   fireEvent.click(screen.getByRole('button',{name:'Comprobar sesión'}))
-  expect(await screen.findByText('Con sesión activa')).toBeVisible()
+  expect(await screen.findByText('ChatGPT conectado')).toBeVisible()
 })
 
 it('lets an administrator use the current assistant without creating another client', async () => {
@@ -246,7 +249,173 @@ it('lets an administrator use the current assistant without creating another cli
   render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
   fireEvent.click(await screen.findByRole('button',{name:'Activar Dot'}))
   expect(screen.getByLabelText('Enviar desde')).toHaveValue('epoch')
-  expect(screen.getByRole('checkbox',{name:'Recibir mis mensajes en Dot'})).toBeChecked()
+  expect(screen.getByRole('checkbox',{name:'Activar Dot en WhatsApp'})).toBeChecked()
   expect(screen.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
   expect(fetcher.mock.calls.every(([,init]) => init.method === 'GET')).toBe(true)
+})
+
+async function existingAssistant(phones: string[], history = false) {
+  const sender = {id:'line', epoch_id:'e1', name:'Asistente QA', phone:'+12025550101'}
+  const connection: Connection = {
+    id:'example', name:'Dot demo', status:'active', oauth_redirect_uri:'https://chatgpt.com/connector/oauth/test',
+    sender_device_id:sender.id, sender_epoch_id:sender.epoch_id, sender_phone:sender.phone, allow_send:true, send_only:!history,
+    events_enabled:true, events_status:'active', events_revision:3, events_authorized_phones:phones,
+  }
+  const writes: object[] = []
+  const fixture = { connection, writes, unavailable: false }
+  vi.stubGlobal('fetch', vi.fn(async (path:string, init:RequestInit) => {
+    let response = {}
+    if (init.method === 'PATCH') {
+      const patch = JSON.parse(String(init.body))
+      writes.push(patch)
+      Object.assign(connection, patch, {events_status:patch.events_enabled === false ? 'disabled' : 'pending', events_revision:4})
+    } else if (path.endsWith('/clients')) {
+      if (fixture.unavailable) return {ok:false, status:503, json:async () => ({})}
+      response = {clients:[{...connection}]}
+    } else if (path.endsWith('/senders')) response = {senders:[sender]}
+    else if (path.endsWith('/sessions')) response = {sessions:[{id:'s1', client_id:'example', status:'active', last_seen_at:'2026-01-01'}]}
+    else response = {events:[]}
+    return {ok:true, status:200, json:async () => ({success:true,...response})}
+  }))
+  render(<AccountMCPPanel accountName="Prueba" accountId="test-account" />)
+  return {fixture, card:within(await screen.findByRole('article', {name:'Dot demo'}))}
+}
+
+it('summarizes the authorized list without exposing numbers and separates help and destructive actions', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  expect(card.getByText('ChatGPT conectado')).toBeVisible()
+  expect(card.getByText('Activo')).toBeVisible()
+  expect(card.getByText('2 de 20 números autorizados')).toBeVisible()
+  expect(card.getByText('Solo respuestas en el chat de origen')).toBeVisible()
+  expect(card.queryByText(/1202555011[12]/)).toBeNull()
+  expect(card.queryByRole('region',{name:'Guía de Dot'})).toBeNull()
+  expect(card.queryByRole('button',{name:'Revocar'})).toBeNull()
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  expect(card.getByRole('region',{name:'Guía de Dot'})).toBeVisible()
+  expect(card.getByText(/Hola, Dot/)).toBeVisible()
+  const options = card.getByRole('button',{name:'Más opciones'})
+  fireEvent.click(options)
+  expect(card.queryByRole('region',{name:'Guía de Dot'})).toBeNull()
+  fireEvent.click(card.getByRole('button',{name:'Revocar'}))
+  const revoke = card.getByRole('button',{name:'Confirmar revocación'})
+  fireEvent.keyDown(revoke,{key:'Escape'})
+  expect(options).toHaveFocus()
+  expect(revoke).not.toBeInTheDocument()
+  expect(fixture.writes).toHaveLength(0)
+})
+
+it('requires a confirmed change from existing history access to shared Dot and then shows one renewal guide', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111'], true)
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  expect(form.getByRole('checkbox',{name:'Consultar chats'})).toBeChecked()
+  const save = form.getByRole('button',{name:'Guardar cambios'})
+  const phone = form.getByLabelText('Número con código de país')
+  fireEvent.change(phone,{target:{value:'+1 202 555 0112'}})
+  expect(form.queryByRole('checkbox',{name:'Consultar chats'})).toBeNull()
+  expect(form.getByText(/Se cerrarán las sesiones actuales/)).toBeVisible()
+  expect(save).toBeDisabled()
+  fireEvent.click(form.getByRole('checkbox',{name:'Confirmo el cambio de permisos'}))
+  expect(save).toBeEnabled()
+  fireEvent.change(phone,{target:{value:'+1 202 555 0113'}})
+  expect(save).toBeDisabled()
+  fireEvent.click(form.getByRole('checkbox',{name:'Confirmo el cambio de permisos'}))
+  fireEvent.click(save)
+  fireEvent.click(save)
+  expect(await card.findByText('2 de 20 números autorizados')).toBeVisible()
+  expect(card.getByRole('button',{name:'Copiar mensaje'})).toBeEnabled()
+  expect(card.getByText(/una vez para toda la lista/)).toBeVisible()
+  expect(fixture.writes).toEqual([{
+    events_revision:3, events_authorized_phones:['+12025550111', '+12025550113'],
+    allow_send:true,send_only:true,sender_device_id:'line',sender_epoch_id:'e1',
+  }])
+})
+
+it.each(['remove', 'disable'])('requires consent before restoring direct sending for a shared connection (%s)', async choice => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  if (choice === 'remove') fireEvent.click(form.getByRole('button',{name:'Quitar +12025550112'}))
+  else fireEvent.click(form.getByRole('checkbox',{name:'Activar Dot en WhatsApp'}))
+  const save = form.getByRole('button',{name:'Guardar cambios'})
+  expect(save).toBeDisabled()
+  expect(form.getByText(/podrá iniciar envíos a otros destinatarios/)).toBeVisible()
+  fireEvent.click(form.getByRole('checkbox',{name:'Confirmo el cambio de permisos'}))
+  fireEvent.click(save)
+  expect(await card.findByText(choice === 'remove' ? '1 de 20 números autorizados' : 'Desactivado')).toBeVisible()
+  expect(fixture.writes).toEqual([choice === 'remove'
+    ? { events_revision:3, events_authorized_phones:['+12025550111'] }
+    : { events_revision:3, events_enabled:false }])
+})
+
+it('renews changes inside a shared list without expanding permissions and prevents edits until a failed refresh recovers', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  fireEvent.change(form.getByLabelText('Número con código de país'),{target:{value:'+12025550113'}})
+  expect(form.queryByRole('checkbox',{name:'Confirmo el cambio de permisos'})).toBeNull()
+  fixture.unavailable = true
+  fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
+  expect(await screen.findByRole('alert')).toHaveTextContent('última información disponible')
+  expect(card.getByRole('button',{name:'Editar'})).toBeDisabled()
+  fixture.unavailable = false
+  fireEvent.click(screen.getByRole('button',{name:'Actualizar'}))
+  expect(await card.findByText('3 de 20 números autorizados')).toBeVisible()
+  expect(card.getByRole('button',{name:'Editar'})).toBeEnabled()
+  expect(fixture.writes).toEqual([{events_revision:3,events_authorized_phones:['+12025550111','+12025550112','+12025550113']}])
+})
+
+it('protects edits against a newer server revision and requires detaching a dirty draft before leaving', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  const edit = card.getByRole('button',{name:'Editar'})
+  fireEvent.click(edit)
+  const form = within(card.getByRole('form'))
+  const phone = form.getByLabelText('Número con código de país')
+  fireEvent.change(phone,{target:{value:'+12025550113'}})
+  fireEvent.keyDown(phone,{key:'Escape'})
+  fireEvent.click(form.getByRole('button',{name:'Seguir editando'}))
+  expect(phone).toHaveValue('+12025550113')
+  fixture.connection.events_revision = 4
+  fireEvent.click(screen.getByRole('button',{name:'Actualizar'}))
+  expect(await form.findByRole('alert')).toHaveTextContent('Otra sesión cambió esta conexión')
+  expect(form.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
+  fireEvent.click(form.getByRole('button',{name:'Cancelar'}))
+  expect(card.getByRole('button',{name:'Editar'})).toHaveFocus()
+  expect(fixture.writes).toHaveLength(0)
+})
+
+it('enables group mentions with only one authorized number after confirming the reply restriction', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111'], true)
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  const toggle = form.getByRole('checkbox',{name:'Responder a menciones en grupos'})
+  expect(toggle).not.toBeChecked()
+  fireEvent.click(toggle)
+  expect(form.getByText(/Todos los miembros verán la respuesta/)).toBeVisible()
+  expect(form.queryByRole('checkbox',{name:'Consultar chats'})).toBeNull()
+  expect(form.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
+  fireEvent.click(form.getByRole('checkbox',{name:'Confirmo el cambio de permisos'}))
+  fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
+  expect(await card.findByText('Menciones en grupos')).toBeVisible()
+  expect(card.getByText('Solo respuestas en el chat de origen')).toBeVisible()
+  expect(card.getByText(/Responde en el mismo grupo citando el mensaje/)).toBeVisible()
+  expect(fixture.writes).toEqual([{
+    events_revision:3, events_group_mentions:true,
+    allow_send:true,send_only:true,sender_device_id:'line',sender_epoch_id:'e1',
+  }])
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  fireEvent.click(card.getByRole('checkbox',{name:'Responder a menciones en grupos'}))
+  expect(card.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
+  expect(card.getByText(/podrá iniciar envíos a otros destinatarios/)).toBeVisible()
+})
+
+it('asks to renew Dot once for group mentions without broadening permissions in an existing shared list', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  fireEvent.click(card.getByRole('checkbox',{name:'Responder a menciones en grupos'}))
+  expect(card.queryByRole('checkbox',{name:'Confirmo el cambio de permisos'})).toBeNull()
+  fireEvent.click(card.getByRole('button',{name:'Guardar cambios'}))
+  expect(await card.findByText('Menciones en grupos')).toBeVisible()
+  expect(card.getByText(/una vez para toda la lista/)).toBeVisible()
+  expect(fixture.writes).toEqual([{events_revision:3,events_group_mentions:true}])
 })

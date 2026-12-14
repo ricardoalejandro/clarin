@@ -92,6 +92,12 @@ func (s *MCPServer) finishMCPEventDelivery(ctx context.Context, delivery reposit
 	_ = s.repos.MCP.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, status, reason, retryAt)
 }
 
+// Recheck the current account policy before every external disclosure, even
+// when the event was queued or the attachment read under a previous policy.
+func (s *MCPServer) eventChatAllowed(account uuid.UUID, group bool) bool {
+	return !group || (s.GroupsEnabledForAccount != nil && s.GroupsEnabledForAccount(account))
+}
+
 func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.MCPEventDelivery) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
@@ -125,8 +131,12 @@ func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.
 		s.finishMCPEventReadFailure(parent, delivery, err)
 		return
 	}
+	if !s.eventChatAllowed(delivery.Actor.Account, payload.Group) {
+		s.finishMCPEventDelivery(parent, delivery, "cancelled", "authorization_revoked", time.Time{})
+		return
+	}
 	envelope := map[string]any{"eventId": delivery.EventID, "name": mcpAssistantEventName,
-		"timestamp": payload.Timestamp.UTC().Format(time.RFC3339Nano), "data": mcpEventPayloadData(payload, true), "cursor": nil}
+		"timestamp": payload.Timestamp.UTC().Format(time.RFC3339Nano), "data": s.eventPayloadData(delivery.Actor, payload, true), "cursor": nil}
 	body, err := json.Marshal(envelope)
 	if err != nil || len(body) > mcpEventMaxBytes {
 		s.finishMCPEventDelivery(parent, delivery, "failed", "payload_too_large", time.Time{})

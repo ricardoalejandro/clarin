@@ -278,6 +278,46 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612140001_mcp_event_phones": `SELECT EXISTS (
+        SELECT FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE a.attrelid='mcp_clients'::regclass AND a.attname='events_authorized_phones'
+          AND a.atttypid='text[]'::regtype AND a.attnotnull AND NOT a.attisdropped
+          AND a.attgenerated='s'
+    ) AND EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='mcp_clients'::regclass AND attname='events_phone_list'
+          AND atttypid='text[]'::regtype AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped
+    ) AND (
+        SELECT count(*)=2 FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE a.attrelid='mcp_clients'::regclass AND a.attname IN ('events_group_mentions','events_replies_only')
+          AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped
+          AND pg_get_expr(d.adbin,d.adrelid)='false'
+    ) AND EXISTS (
+        SELECT FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE a.attrelid='mcp_event_code_grants'::regclass AND a.attname='event_replies_only'
+          AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped
+          AND pg_get_expr(d.adbin,d.adrelid)='false'
+    ) AND (
+        SELECT count(*)=2 FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE a.attrelid IN ('mcp_event_code_grants'::regclass,'mcp_event_session_grants'::regclass)
+          AND a.attname='include_sender_identity' AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped
+          AND pg_get_expr(d.adbin,d.adrelid)='false'
+    ) AND EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='mcp_direct_sends'::regclass AND attname='event_reply_id'
+          AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped
+    ) AND EXISTS (
+        SELECT FROM pg_constraint WHERE conrelid='mcp_clients'::regclass AND conname='mcp_event_phones_check'
+          AND contype='c' AND convalidated
+    ) AND (SELECT count(*)=2 FROM pg_trigger WHERE tgenabled='O' AND (
+        (tgrelid='mcp_event_code_grants'::regclass AND tgname='mcp_require_event_profile' AND tgfoid='mcp_require_event_profile()'::regprocedure) OR
+        (tgrelid='mcp_direct_sends'::regclass AND tgname='mcp_require_event_reply' AND tgfoid='mcp_require_event_reply()'::regprocedure)
+    )) AND NOT EXISTS (
+        SELECT FROM mcp_clients WHERE NOT mcp_event_phones_valid(events_authorized_phones)
+          OR events_authorized_phone<>COALESCE(events_authorized_phones[1],'')
+          OR (events_phone_list IS NOT NULL)<>(events_group_mentions OR cardinality(events_authorized_phones)>1)
+          OR events_replies_only<>(events_enabled AND events_phone_list IS NOT NULL)
+          OR (events_enabled AND (sender_phone IS NULL OR cardinality(events_authorized_phones)=0
+            OR sender_phone=ANY(events_authorized_phones) OR ((events_group_mentions OR cardinality(events_authorized_phones)>1) AND NOT send_only)))
+    )`,
 	"202612130001_api_keys": `WITH required(col, dtype, required, default_expr) AS (VALUES
 			('id','uuid',true,'gen_random_uuid()'),
 			('account_id','uuid',true,NULL),
