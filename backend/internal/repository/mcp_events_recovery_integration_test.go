@@ -272,6 +272,9 @@ func TestMCPEventsOfflineInvalidationStillCancelsPermanently(t *testing.T) {
 			if deliveries, err := f.repos.MCP.ClaimMCPEventDeliveries(ctx, 1); err != nil || len(deliveries) != 0 {
 				t.Fatal("invalid offline event was claimed", err)
 			}
+			if _, err := f.repos.MCP.RetireInvalidMCPEvents(ctx); err != nil {
+				t.Fatal(err)
+			}
 			if state := eventRecoveryState(t, f, message.ID); state.Status != "cancelled" || state.EventID != before.EventID {
 				t.Fatal("offline authorization/privacy invalidation was not permanent")
 			}

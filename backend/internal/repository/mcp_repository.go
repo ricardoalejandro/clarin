@@ -13,7 +13,12 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 )
 
-type MCPRepository struct{ db *pgxpool.Pool }
+type MCPRepository struct {
+	db          *pgxpool.Pool
+	eventsReady <-chan struct{}
+}
+
+func (r *MCPRepository) EventDeliveriesReady() <-chan struct{} { return r.eventsReady }
 
 func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid.UUID) (bool, error) {
 	var ok bool

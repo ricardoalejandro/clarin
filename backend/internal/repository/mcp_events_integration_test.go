@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,10 +186,25 @@ func TestMCPEventsFiltersBeforeOutboxAndDeduplicates(t *testing.T) {
 	if n := eventTestCount(t, f); n != 0 {
 		t.Fatalf("outsider/history/echo/private generated %d events", n)
 	}
+	select {
+	case <-f.repos.MCP.EventDeliveriesReady():
+		t.Fatal("filtered message woke delivery")
+	default:
+	}
 	m := eventTestMessage(t, f, line, "51900000001", true, nil)
+	select {
+	case <-f.repos.MCP.EventDeliveriesReady():
+	default:
+		t.Fatal("missing wake after inserting an event")
+	}
 	ctx := WithMCPEventIncoming(WithCompanionSession(f.ctx, line.epoch.String()))
 	if err := f.repos.Message.Create(ctx, m); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("duplicate: %v", err)
+	}
+	select {
+	case <-f.repos.MCP.EventDeliveriesReady():
+		t.Fatal("duplicate woke delivery")
+	default:
 	}
 	if n := eventTestCount(t, f); n != 1 {
 		t.Fatalf("expected single authorized event, got %d", n)
@@ -386,5 +402,52 @@ func TestMCPEventsNewConsentCannotReopenPreviousEvent(t *testing.T) {
 	eventTestSubscribe(t, f, line, "sub-renew")
 	if _, err = f.repos.MCP.GetMCPEventMessage(f.ctx, line.actor, old.EventID); !errors.Is(err, ErrMCPEventUnauthorized) {
 		t.Fatal("old event reopened under new consent")
+	}
+}
+
+// A deferred error occurs after the outbox INSERT. Neither an orphaned hint
+// nor an event should survive the rolled-back message.
+func TestMCPEventsCommitFailureDoesNotWake(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	line := eventTestLine(t, f)
+	eventTestSubscribe(t, f, line, "sub-rollback")
+	f.exec(t, `CREATE FUNCTION reject_event_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test rollback'; END $$`)
+	f.exec(t, `CREATE CONSTRAINT TRIGGER rollback_event AFTER INSERT ON mcp_event_outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_event_commit()`)
+	jid, body, kind, state := "51900000001@s.whatsapp.net", "test", "text", "received"
+	msg := &domain.Message{AccountID: line.actor.Account, DeviceID: &line.device, ChatID: f.chat(t, line, jid, "QA"), MessageID: uuid.NewString(), FromJID: &jid, Body: &body, MessageType: &kind, Status: &state, Timestamp: time.Now()}
+	ctx := WithMCPEventIncoming(WithCompanionSession(f.ctx, line.epoch.String()))
+	if err := f.repos.Message.Create(ctx, msg); err == nil || !strings.Contains(err.Error(), "test rollback") {
+		t.Fatal("deferred rollback did not run", err)
+	}
+	if eventTestCount(t, f) != 0 {
+		t.Fatal("outbox survived rollback")
+	}
+	select {
+	case <-f.repos.MCP.EventDeliveriesReady():
+		t.Fatal("worker woke before commit")
+	default:
+	}
+}
+
+func TestMCPEventsReadFailureDoesNotCancelQueue(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	line := eventTestLine(t, f)
+	eventTestSubscribe(t, f, line, "sub-read-failure")
+	first := eventTestMessage(t, f, line, "51900000001", true, nil)
+	second := eventTestMessage(t, f, line, "51900000001", true, nil)
+	repo := f.repos.MCP
+	items, err := repo.ClaimMCPEventDeliveries(f.ctx, 1)
+	if err != nil || len(items) != 1 || items[0].ID != eventRecoveryState(t, f, first.ID).ID {
+		t.Fatal("claim failed", err)
+	}
+	if err = repo.FinishMCPEventDelivery(f.ctx, items[0].ID, items[0].LeaseID, "failed", "database_timeout", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.RetireInvalidMCPEvents(f.ctx); err != nil || n != 0 {
+		t.Fatal("lost remaining queue after local timeout", err)
+	}
+	items, err = repo.ClaimMCPEventDeliveries(f.ctx, 1)
+	if err != nil || len(items) != 1 || items[0].ID != eventRecoveryState(t, f, second.ID).ID {
+		t.Fatal("following event blocked", err)
 	}
 }

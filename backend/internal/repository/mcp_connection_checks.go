@@ -17,7 +17,7 @@ WITH permissions AS (
 	SELECT DISTINCT ON (s.client_id) s.id, s.account_id, s.client_id, s.session_id,
 	       s.events_revision, s.status, s.expires_at, s.last_delivered_at,
 	       g.session_id IS NOT NULL AS authorized, COALESCE(g.device_status='connected',false) AS online,
-	       CASE WHEN s.last_error IN ('timeout','connection_refused','tls_error','http_4xx','http_5xx',
+	       CASE WHEN s.last_error IN ('timeout','connection_refused','database_error','database_timeout','database_cancelled','tls_error','http_4xx','http_5xx',
 	           'challenge_failed','gone','payload_too_large') THEN s.last_error ELSE '' END AS delivery_error
 	FROM mcp_event_subscriptions s
 	LEFT JOIN permissions g USING (account_id,client_id,user_id,session_id,events_revision)

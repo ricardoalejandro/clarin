@@ -1,0 +1,15 @@
+{
+  "summary": "Inicia la entrega a Dot al confirmar el mensaje, preserva el orden por suscripción y comprueba los permisos antes de enviar. Separa la limpieza de la cola y registra tiempos y errores de forma segura.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar las imágenes de backend y mcp-file-egress, salud, PostgreSQL, Redis, descubrimiento OAuth y HTTP 401 de /mcp sin credenciales. Se mantiene la interfaz actual.",
+    "En QA comprobar orden, deduplicación, revocaciones, baja de la línea, recuperación de reservas y que el fallo local de un evento no desactiva la suscripción.",
+    "Con un envío de prueba autorizado, seguir docs/diagnostico-mcp-eventos.md. Medir desde received_at hasta dispatch_at del primer intento y contrastar el objetivo de 500 ms. Confirmar aparte el acuse y la ejecución en Dot."
+  ],
+  "compatible": true,
+  "recovery": "La versión anterior usa las mismas tablas y reservas. Ante un fallo, conciliar los estados antes de actuar. Una reversión autorizada recupera juntas las imágenes anteriores de backend y mcp-file-egress. Conservar la cola y las sesiones. No repetir envíos manualmente ni ejecutar Down."
+}

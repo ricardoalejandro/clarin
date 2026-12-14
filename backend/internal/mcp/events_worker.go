@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -22,26 +23,106 @@ func (s *MCPServer) StartEventDeliveryWorker(ctx context.Context) {
 	if s.repos == nil || s.repos.MCP == nil || s.services == nil {
 		return
 	}
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
+	go s.runEventDeliveryWorker(ctx, 2*time.Second, mcpEventHTTPClient())
+}
+
+// Local commits coalesce into a single hint. Always drain eligible work on
+// startup, on a hint and after a delivery. PostgreSQL leases serialize each
+// subscription even when other subscriptions have a slow HTTP request.
+func (s *MCPServer) runEventDeliveryWorker(ctx context.Context, poll time.Duration, client *http.Client) {
+	const parallel = 4
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	repo := s.repos.MCP
+	completed := make(chan struct{}, parallel)
+	retired := make(chan struct{}, 1)
+	go s.maintainMCPEvents(ctx, poll, retired)
+	active := 0
+	defer func() {
+		for active > 0 {
+			<-completed
+			active--
+		}
+	}()
+	drain := true
+	for ctx.Err() == nil {
+		if active == parallel {
 			select {
 			case <-ctx.Done():
 				return
+			case <-completed:
+				active--
+				drain = true
+			}
+		}
+		if !drain {
+			select {
+			case <-ctx.Done():
+				return
+			case <-repo.EventDeliveriesReady():
 			case <-ticker.C:
-				claimContext, cancel := context.WithTimeout(ctx, 5*time.Second)
-				deliveries, err := s.repos.MCP.ClaimMCPEventDeliveries(claimContext, 1)
-				cancel()
-				if err != nil {
-					continue
-				}
-				for _, delivery := range deliveries {
-					s.deliverMCPEvent(ctx, delivery)
+			case <-retired:
+			case <-completed:
+				active--
+			}
+		}
+		claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		items, err := repo.ClaimMCPEventDeliveries(claimCtx, 1)
+		cancel()
+		drain = false
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[MCP Events] claim failed category=%s", mcpDatabaseFailure(err))
+			}
+			continue
+		}
+		if len(items) == 0 {
+			continue
+		}
+		active++
+		drain = true
+		go func(d repository.MCPEventDelivery) {
+			defer func() { completed <- struct{}{} }()
+			s.deliverMCPEvent(ctx, d, client)
+		}(items[0])
+	}
+}
+
+func (s *MCPServer) maintainMCPEvents(ctx context.Context, poll time.Duration, retired chan<- struct{}) {
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			cleanup, cancel := context.WithTimeout(ctx, 5*time.Second)
+			n, err := s.repos.MCP.RetireInvalidMCPEvents(cleanup)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("[MCP Events] maintenance failed category=%s", mcpDatabaseFailure(err))
+			}
+			if n > 0 {
+				log.Printf("[MCP Events] retired=%d category=authorization_revoked", n)
+				select {
+				case retired <- struct{}{}:
+				default:
 				}
 			}
 		}
-	}()
+	}
+}
+
+func mcpDatabaseFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "database_timeout"
+	}
+	// PostgreSQL can report query_canceled before pgx wraps a context error.
+	var pg interface{ SQLState() string }
+	if errors.Is(err, context.Canceled) || (errors.As(err, &pg) && pg.SQLState() == "57014") {
+		return "database_cancelled"
+	}
+	return "database_error"
 }
 
 func mcpEventRetryDelay(attempt int) time.Duration {
@@ -87,9 +168,39 @@ func (s *MCPServer) finishMCPEventDelivery(ctx context.Context, delivery reposit
 	if ctx.Err() != nil {
 		return
 	}
-	finishContext, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_ = s.repos.MCP.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, status, reason, retryAt)
+	settleMCPEvent(ctx, s.repos.MCP, delivery, status, reason, retryAt)
+}
+
+// Only retry the conditional write, never the HTTP request. A lost database
+// acknowledgement is safe to repeat because the first update clears lease_id.
+func settleMCPEvent(ctx context.Context, store mcpEventReadFailureStore, d repository.MCPEventDelivery, status, reason string, next time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	if status != "delivered" {
+		log.Printf("[MCP Events] outbox=%s attempt=%d status=%s category=%s", d.ID, d.Attempts, status, reason)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		write, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var err error
+		if status == "defer" {
+			err = store.DeferMCPEventDelivery(write, d.ID, d.LeaseID, next)
+		} else {
+			err = store.FinishMCPEventDelivery(write, d.ID, d.LeaseID, status, reason, next)
+		}
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		log.Printf("[MCP Events] outbox=%s settlement=%s write=%d category=%s", d.ID, status, attempt, mcpDatabaseFailure(err))
+		if attempt == 1 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
 }
 
 // Recheck the current account policy before every external disclosure, even
@@ -98,21 +209,16 @@ func (s *MCPServer) eventChatAllowed(account uuid.UUID, group bool) bool {
 	return !group || (s.GroupsEnabledForAccount != nil && s.GroupsEnabledForAccount(account))
 }
 
-func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.MCPEventDelivery) {
+func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.MCPEventDelivery, client *http.Client) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	payload, err := s.repos.MCP.GetMCPEventPayload(ctx, delivery.ID, delivery.LeaseID)
-	if err != nil {
-		s.finishMCPEventReadFailure(parent, delivery, err)
-		return
-	}
 	allowed, err := s.services.ChatGrantAccessAllowed(ctx, delivery.Actor.Account)
 	if err != nil {
 		status := "retry"
 		if delivery.Attempts >= mcpEventMaxAttempts {
 			status = "failed"
 		}
-		s.finishMCPEventDelivery(parent, delivery, status, "connection_refused", time.Now().Add(mcpEventRetryDelay(delivery.Attempts)))
+		s.finishMCPEventDelivery(parent, delivery, status, mcpDatabaseFailure(err), time.Now().Add(mcpEventRetryDelay(delivery.Attempts)))
 		return
 	}
 	if !allowed {
@@ -126,7 +232,7 @@ func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.
 	}
 	// Final revalidation happens after preparation and immediately before the
 	// outbound request. Configuration changes also cancel queued deliveries.
-	payload, err = s.repos.MCP.GetMCPEventPayload(ctx, delivery.ID, delivery.LeaseID)
+	payload, err := s.repos.MCP.GetMCPEventPayload(ctx, delivery.ID, delivery.LeaseID)
 	if err != nil {
 		s.finishMCPEventReadFailure(parent, delivery, err)
 		return
@@ -147,7 +253,8 @@ func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.
 		s.finishMCPEventDelivery(parent, delivery, "failed", "challenge_failed", time.Time{})
 		return
 	}
-	response, err := mcpEventHTTPClient().Do(req)
+	started := time.Now()
+	response, err := client.Do(req)
 	statusCode, reason := 0, ""
 	if err != nil {
 		reason = mcpCallbackFailure(err)
@@ -158,6 +265,7 @@ func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		_ = response.Body.Close()
 	}
+	log.Printf("[MCP Events] outbox=%s attempt=%d dispatch_at=%s http_status=%d http_ms=%d", delivery.ID, delivery.Attempts, started.UTC().Format(time.RFC3339Nano), statusCode, time.Since(started).Milliseconds())
 	status, category := mcpEventDeliveryDisposition(statusCode, delivery.Attempts)
 	if reason != "" {
 		category = reason
@@ -197,23 +305,21 @@ func settleMCPEventReadFailure(ctx context.Context, store mcpEventReadFailureSto
 	if ctx.Err() != nil {
 		return
 	}
-	finishContext, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	if errors.Is(err, repository.ErrMCPEventTemporarilyUnavailable) {
 		// The repository established that authorization, privacy and the lease
 		// are still valid; only the provider line is temporarily offline. This
 		// is not a delivery attempt. Return the same leased queue entry to retry
 		// and refund its claim, without exhausting the HTTP retry allowance.
-		_ = store.DeferMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, now.Add(mcpEventLineRetryDelay))
+		settleMCPEvent(ctx, store, delivery, "defer", "line_unavailable", now.Add(mcpEventLineRetryDelay))
 		return
 	}
 	if errors.Is(err, repository.ErrMCPEventUnauthorized) {
-		_ = store.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, "cancelled", "authorization_revoked", time.Time{})
+		settleMCPEvent(ctx, store, delivery, "cancelled", "authorization_revoked", time.Time{})
 		return
 	}
 	status := "retry"
 	if delivery.Attempts >= mcpEventMaxAttempts {
 		status = "failed"
 	}
-	_ = store.FinishMCPEventDelivery(finishContext, delivery.ID, delivery.LeaseID, status, "connection_refused", now.Add(mcpEventRetryDelay(delivery.Attempts)))
+	settleMCPEvent(ctx, store, delivery, status, mcpDatabaseFailure(err), now.Add(mcpEventRetryDelay(delivery.Attempts)))
 }

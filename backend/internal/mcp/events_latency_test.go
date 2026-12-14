@@ -1,0 +1,147 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
+)
+
+// Real PostgreSQL, message admission, worker and signing. Stop the clock at the
+// HTTP transport boundary, before DNS, the remote response or any Dot execution.
+func TestMCPEventCommitToWebhook(t *testing.T) {
+	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+		t.Skip("requires disposable PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	h := newDotCompatibilityHarness(t, ctx, "https://qa.example.invalid", "synthetic-delivery-latency")
+	client, err := h.registerClient(ctx, "https://chatgpt.com/connector/oauth/latency-"+uuid.NewString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := repository.MCPChatActor{Account: h.account, Client: client.ID, User: h.user, Session: uuid.New()}
+	if _, err = h.db.Exec(ctx, `INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
+		VALUES($1::uuid,$2,$3,$1::uuid::text,'mcp:send',NOW()+INTERVAL '1 hour')`, actor.Session, actor.Client, actor.User); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.db.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id)
+		SELECT $1,account_id,id,$2,events_revision,sender_device_id,sender_epoch_id FROM mcp_clients WHERE id=$3 AND account_id=$4`,
+		actor.Session, actor.User, actor.Client, actor.Account); err != nil {
+		t.Fatal(err)
+	}
+	const callback = "https://receiver.example.invalid/dot"
+	id := mcpEventSubscriptionID(actor, callback)
+	secret, err := sealMCPEventSecret(h.server.jwtSecret, id, eventTestSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.server.repos.MCP.UpsertMCPEventSubscription(ctx, actor, repository.MCPEventSubscription{
+		ID: id, CallbackURL: callback, SecretCiphertext: secret, ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	type dispatch struct {
+		at   time.Time
+		Data struct {
+			MessageID uuid.UUID `json:"message_id"`
+		} `json:"data"`
+	}
+	const samples = 20
+	observed := make(chan dispatch, samples+4)
+	transport := mcpEventTestTransport(func(req *http.Request) (*http.Response, error) {
+		d := dispatch{at: time.Now()}
+		defer req.Body.Close()
+		if req.Method != http.MethodPost || req.URL.String() != callback || req.Header.Get("webhook-signature") == "" ||
+			req.Header.Get("X-MCP-Subscription-Id") != id || json.NewDecoder(req.Body).Decode(&d) != nil {
+			t.Error("invalid signed webhook")
+		}
+		select {
+		case observed <- d:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.server.runEventDeliveryWorker(ctx, time.Minute, &http.Client{Transport: transport})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	live := repository.WithMCPEventIncoming(repository.WithCompanionSession(ctx, h.epoch.String()))
+	send := func() (uuid.UUID, time.Time) {
+		t.Helper()
+		author, body, kind, state := "12025550101@s.whatsapp.net", "synthetic", "text", "received"
+		msg := &domain.Message{AccountID: h.account, DeviceID: &h.device, ChatID: h.chat, MessageID: uuid.NewString(),
+			FromJID: &author, Body: &body, MessageType: &kind, Status: &state, Timestamp: time.Now()}
+		start := time.Now()
+		if err := h.server.repos.Message.Create(repository.WithMCPEventReceiptTime(live), msg); err != nil {
+			t.Fatal(err)
+		}
+		return msg.ID, start
+	}
+	receive := func(want uuid.UUID) time.Time {
+		t.Helper()
+		select {
+		case d := <-observed:
+			if d.Data.MessageID != want {
+				t.Fatal("unexpected, duplicate or out-of-order delivery")
+			}
+			return d.at
+		case <-time.After(5 * time.Second):
+			t.Fatal("no dispatch before fallback poll")
+			return time.Time{}
+		}
+	}
+	awaitAcknowledged := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var count int
+			if err := h.db.QueryRow(ctx, `SELECT count(*) FROM mcp_event_outbox WHERE account_id=$1 AND subscription_id=$2
+			AND status='delivered' AND delivered_at IS NOT NULL AND attempts=1`, actor.Account, id).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count == want {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("only %d events acknowledged on first attempt", count)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	durations := make([]time.Duration, samples)
+	for i := range durations {
+		messageID, start := send()
+		durations[i] = receive(messageID).Sub(start)
+		awaitAcknowledged(i + 1)
+	}
+	slices.Sort(durations)
+	t.Logf("Message.Create to HTTP start, n=%d p50=%s p95=%s max=%s", samples, durations[9], durations[18], durations[19])
+	if durations[18] >= 500*time.Millisecond {
+		t.Errorf("p95 missed the 500ms target")
+	}
+
+	// A burst must drain in order, even when several wakeups are coalesced.
+	var burst [4]uuid.UUID
+	for i := range burst {
+		burst[i], _ = send()
+	}
+	for _, messageID := range burst {
+		receive(messageID)
+	}
+	awaitAcknowledged(samples + len(burst))
+}
