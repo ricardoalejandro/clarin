@@ -63,10 +63,12 @@ python -B deploy/portainer/clarin_release.py preparar <PR> --sha <SHA> --qa <REF
 
 `prepared` significa que las imágenes están disponibles y verificadas, y que se comprobó el plan y el estado de migraciones. La preparación conserva el stack y los datos productivos. Reutiliza el mismo SHA al publicar. Las imágenes se vuelven a comprobar por ID, revisión, versión, huella de las fuentes y receta. Si las entradas cambian, revisa de nuevo el impacto y QA.
 
+Cuando ya exista un recibo `analyzed` o `prepared` de ese PR y SHA, añade `--reutilizar <ID_INTENTO>` para omitir otra transferencia de fuentes. Sirve para analizar, preparar o publicar. El operador vuelve a verificar cada archivo, el manifiesto, la base productiva y las recetas antes de usar la copia. Ante discrepancias, detente y revisa la causa. Un análisis previo solo ahorra la transferencia y una preparación completa permite reutilizar además las imágenes.
+
 **Activación manual.** Ejecuta este comando al recibir la solicitud de despliegue. Se puede publicar directamente si no se preparó la entrega, asumiendo el tiempo de compilación correspondiente. Evita repetir análisis y preparación por rutina.
 
 ```powershell
-python -B deploy/portainer/clarin_release.py publicar <PR> --sha <SHA> --qa <REF_QA> --cuota-compartida-autorizada
+python -B deploy/portainer/clarin_release.py publicar <PR> --sha <SHA> --qa <REF_QA> --reutilizar <ID_PREPARACION> --cuota-compartida-autorizada
 ```
 
 1. El operador en el VPS guarda el estado anterior en privado y resuelve servicios por las etiquetas `com.docker.compose.project=clarin` y `com.docker.compose.service`. Preserva las imágenes anteriores, los montajes y los volúmenes persistentes, incluidas las sesiones.

@@ -60,6 +60,14 @@ def pin(pr, sha):
 
 def write_package(stream, request):
     target = request["commit"]
+    if "reuse" in request:
+        check(RECEIPT.fullmatch(request["reuse"]), "invalid_receipt")
+        payload = json.dumps(dict(**request, hashes={}), sort_keys=True).encode()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            member = tarfile.TarInfo(".request.json")
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+        return
     files = []
     for record in git("ls-tree", "-rz", target).split(b"\0"):
         if not record:
@@ -98,7 +106,7 @@ def write_package(stream, request):
 def summary(value):
     """Keep technical IDs only. Snapshots, user text and environment never leave the VPS log."""
     fields = {
-        "id": RECEIPT, "reverses": RECEIPT, "base": SHA, "commit": SHA,
+        "id": RECEIPT, "reverses": RECEIPT, "reused": RECEIPT, "base": SHA, "commit": SHA,
         "source_sha256": r"[0-9a-f]{64}", "candidate": r"[0-9a-f]{64}",
         "version": r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}",
         "action": "analizar|preparar|publicar|revertir",
@@ -175,6 +183,7 @@ def main():
         p = actions.add_parser(command)
         p.add_argument("pr", type=int)
         p.add_argument("--sha", required=True)
+        p.add_argument("--reutilizar", help="ID of the verified analysis or preparation for this exact PR and SHA")
         if command != "analizar":
             p.add_argument("--cuota-compartida-autorizada", action="store_true", required=True)
             p.add_argument("--qa", required=True, help="Reference of the reviewed QA for this SHA")
@@ -206,6 +215,8 @@ def main():
         base = execute("estado")["commit"]
         check(SHA.fullmatch(base), "invalid_mirror_revision")
         request = dict(pr=args.pr, **changes(base, args.sha))
+        if args.reutilizar:
+            request["reuse"] = args.reutilizar
         flags = []
         if getattr(args, "cuota_compartida_autorizada", False):
             flags.append("--cuota-compartida-autorizada")

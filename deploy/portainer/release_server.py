@@ -86,7 +86,8 @@ def unpack(package, source):
                 f.write(content)
             target.chmod(0o700 if member.mode & 0o100 else 0o600)
             hashes[name] = hashlib.sha256(content).hexdigest()
-    check(metadata and metadata.pop("hashes") == hashes and hashes, "incomplete_archive")
+    check(metadata and metadata.pop("hashes") == hashes and bool(hashes) != ("reuse" in metadata),
+          "incomplete_archive")
     return metadata, hashes
 
 
@@ -97,6 +98,20 @@ def materialize(job, old):
           and type(meta["pr"]) is int and meta["pr"] > 0, "wrong_production_base")
     delta = set(meta["paths"])
     added = set(meta["added"])
+    cached = None
+    if "reuse" in meta:
+        cached = read(job_path(meta["reuse"]) / "receipt.json")
+        check(cached.get("finished") and (cached["action"], cached["status"]) in
+              {("analizar", "analyzed"), ("preparar", "prepared")}
+              and cached["id"] == meta["reuse"] and HEX.fullmatch(cached["candidate"])
+              and all(cached[k] == meta[k] for k in ("base", "pr", "commit"))
+              and cached["files"] == sorted(delta) and not cached["impact"]["blockers"],
+              "unrelated_or_incomplete_receipt")
+        working.rmdir()  # Metadata-only request. Never remove the cached source.
+        working = ROOT / cached["candidate"] / "source"
+        verified = remote.verify_release_source(working)
+        hashes = verified["file_sha256"]
+        checkpoint(job, reused=meta["reuse"])
     check(added <= delta and all(n in hashes and n not in old["file_sha256"]
           for n in added if n.startswith((rules.CHANGES, rules.MIGRATIONS))), "invalid_addition_inventory")
     notes = [read(working / n) for n in sorted(added) if rules.note(n)]
@@ -111,30 +126,40 @@ def materialize(job, old):
                          if p.startswith(("backend/", "frontend/", "codex-bridge/", "offline-signer/", rules.CHANGES)))
     if unexplained:
         selected["blockers"].append("runtime_diff_outside_git_delta")
-    digest = hashlib.sha256()
-    for name in sorted(hashes):
-        digest.update(name.encode() + b"\0")
-        digest.update((working / name).read_bytes())
+    if cached:
+        source_sha = verified["source_sha256"]
+    else:
+        digest = hashlib.sha256()
+        for name in sorted(hashes):
+            digest.update(name.encode() + b"\0")
+            digest.update((working / name).read_bytes())
+        source_sha = digest.hexdigest()
     commit = meta["commit"]
     version = "pr%d-%s" % (meta["pr"], commit[:12]) if "frontend" in selected["services"] else old["build_version"]
     manifest = dict(commit=commit, application_commit=commit, base_commit=meta["base"],
-                    files=sorted(hashes), file_sha256=hashes, source_sha256=digest.hexdigest(),
+                    files=sorted(hashes), file_sha256=hashes, source_sha256=source_sha,
                     build_version=version)
-    save(working / mirror.MANIFEST, manifest)
-    remote.verify_release_source(working)
+    if not cached:
+        save(working / mirror.MANIFEST, manifest)
+        remote.verify_release_source(working)
     recipe = hashlib.sha256()
     for name in ("build.sh", "Dockerfile.backend", "Dockerfile.frontend", "buildkitd.toml", "remote.py"):
         recipe.update((HOME / name).read_bytes())
-    key = hashlib.sha256((commit + meta["base"] + digest.hexdigest() + version + recipe.hexdigest()).encode()).hexdigest()
+    key = hashlib.sha256((commit + meta["base"] + source_sha + version + recipe.hexdigest()).encode()).hexdigest()
+    if cached:
+        check(key == cached["candidate"] and source_sha == cached["source_sha256"] and verified == manifest
+              and selected == cached["impact"], "cached_inputs_changed")
     root = private(private(ROOT) / key)
-    if (root / "source").exists():
+    if cached:
+        check(working == root / "source", "unexpected_candidate_location")
+    elif (root / "source").exists():
         check(remote.verify_release_source(root / "source") == manifest, "prepared_tree_changed")
         shutil.rmtree(working)
     else:
         working.rename(root / "source")
     (job / "source.tgz").unlink()
     checkpoint(job, pr=meta["pr"], commit=commit, base=meta["base"], version=version,
-               impact=selected, source_sha256=digest.hexdigest(), candidate=key,
+               impact=selected, source_sha256=source_sha, candidate=key,
                files=sorted(delta), unexplained=unexplained)
     return root, selected, manifest
 

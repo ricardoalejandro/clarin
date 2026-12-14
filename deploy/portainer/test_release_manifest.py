@@ -209,6 +209,38 @@ class Package(unittest.TestCase):
         with self.assertRaises((ValueError, Blocked)):
             server.materialize(self.package("repeat"), self.old)
 
+    def test_reuse_sends_metadata_only_and_rechecks_every_input(self):
+        key = "20261214T001100Z-123456abcdef"
+        self.enterContext(patch.object(server, "HISTORY", self.base))
+        previous = self.package(key)
+        original = server.materialize(previous, self.old)
+        server.checkpoint(previous, id=key, finished="done", action="analizar", status="analyzed")
+
+        def retry(folder, **edits):
+            job = self.base / folder
+            job.mkdir()
+            with (job / "source.tgz").open("xb") as stream, patch.object(
+                    client, "git", side_effect=AssertionError("no blob transfer")):
+                client.write_package(stream, {**self.request, "reuse": key, **edits})
+            return server.materialize(job, self.old)
+
+        self.assertEqual(retry("same"), original)
+        with self.assertRaises(Blocked):
+            retry("other", pr=100)
+        with self.assertRaises(Blocked):
+            retry("moved", commit="c" * 40)
+        server.checkpoint(previous, action="preparar", status="failed")
+        with self.assertRaises(Blocked):
+            retry("failed")
+        server.checkpoint(previous, status="prepared")
+        self.assertEqual(retry("prepared"), original)
+        (self.recipes / "build.sh").write_bytes(b"new recipe")
+        with self.assertRaisesRegex(Blocked, "cached_inputs_changed"):
+            retry("changed")
+        (original[0] / "source" / SQL_PATH).write_bytes(b"changed SQL")
+        with self.assertRaises(ValueError):
+            retry("tampered")
+
     def test_unreported_runtime_change_blocks_even_with_correct_tar_checksums(self):
         self.blobs["backend/main.go"] = b"other content"
         job = self.package("hidden")
