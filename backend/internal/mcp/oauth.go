@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -112,12 +113,24 @@ func normalizedMessagingEventScope(raw string, allowSend, sendOnly, eventsEnable
 	events := false
 	for _, scope := range strings.Fields(raw) {
 		if scope == mcpOAuthEventsScope {
-			if events || !eventsEnabled {
+			if events {
 				return "", false, false
 			}
 			events = true
 		} else {
 			base = append(base, scope)
+		}
+	}
+	// MCP clients can request the entire advertised scope set at discovery.
+	// With Dot off, offer only the configured subset for that exact set.
+	// Targeted event requests, duplicates and unknown scopes still fail.
+	if events && !eventsEnabled {
+		if len(base) != 2 || !slices.Contains(base, mcpOAuthScope) || !slices.Contains(base, mcpOAuthSendScope) {
+			return "", false, false
+		}
+		events = false
+		if !allowSend {
+			base = []string{mcpOAuthScope}
 		}
 	}
 	scope, ok := normalizedMessagingScope(strings.Join(base, " "), allowSend, sendOnly)

@@ -444,9 +444,34 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 			q.Set("code_challenge", savedChallenge)
 			activeAccount, activeUser = savedAccount, savedUser
 		}()
-		if response := callConsent("GET", "", "", ""); response.Code != http.StatusBadRequest {
-			t.Fatalf("disabled events accepted an event scope: HTTP %d", response.Code)
+		// ChatGPT can request every scope from resource discovery, including
+		// events on a connection where the administrator has not enabled Dot.
+		checkBase := func(want string, send bool) map[string]any {
+			t.Helper()
+			page := callConsent("GET", "", "", "")
+			body := page.Body.String()
+			if page.Code != http.StatusOK || !strings.Contains(body, "Leer mensajes individuales") ||
+				strings.Contains(body, "Enviar mensajes y archivos") != send || strings.Contains(body, "Dot") {
+				t.Fatalf("unexpected consent for %s (HTTP %d)", want, page.Code)
+			}
+			pair := doGrant()
+			g, err := grant(pair)
+			if err != nil || pair["scope"] != want || g.Scope != want || g.EventsAuthorized {
+				t.Fatalf("discovery grant exceeded %s: %v", want, err)
+			}
+			return pair
 		}
+		reader := *line
+		reader.ReadOnly = true
+		readClient, err := repo.CreateMessagingClient(ctx, a, user, "<ChatGPT QA>", cb, &reader, repository.MCPClientSettings{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Set("client_id", readClient.ID.String())
+		checkBase("mcp:read", false)
+		q.Set("client_id", client.ID.String())
+		basePair := checkBase("mcp:read mcp:send", true)
+		baseProof := proof()
 		setEvents := func(enabled bool, phone string) {
 			t.Helper()
 			if err := repo.ChangeMessagingClient(ctx, a, user, client.ID, "", "", nil, repository.MCPClientSettings{EventsEnabled: &enabled, EventsAuthorizedPhone: &phone}); err != nil {
@@ -454,6 +479,14 @@ func TestMessagingOAuthLifecycle(t *testing.T) {
 			}
 		}
 		setEvents(true, "+12025550199")
+		if response := callConsent("POST", mcpPublicBaseURL, baseProof, "allow"); response.Code != http.StatusForbidden {
+			t.Fatalf("enabling events reused base consent: HTTP %d", response.Code)
+		}
+		baseRefresh := refreshForm(basePair)
+		baseRefresh.Set("client_id", client.ID.String())
+		if refreshed := token(baseRefresh, http.StatusOK); refreshed["scope"] != "mcp:read mcp:send" {
+			t.Fatal("enabling events expanded a discovery grant on refresh")
+		}
 		// A consent page binds the exact recipient configuration, not merely
 		// whether the checkbox was enabled when the browser opened the page.
 		stale := proof()
