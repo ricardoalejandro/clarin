@@ -1,4 +1,8 @@
-# Despliegue manual por SSH
+# Procedimiento histórico de despliegue por SSH
+
+> **Archivado.** Para cualquier pase actual sigue la [guía de publicación manual con Portainer](../deploy/portainer/OPERATIONS.md). El alias, las rutas, `git merge` y `make deploy` que se describen abajo corresponden al servidor antiguo. No ejecutes estos comandos en producción.
+
+## Contexto del servidor anterior
 
 Los despliegues se inician desde la máquina local mediante una conexión SSH
 directa al servidor. El servidor construye y publica Clarin con `make deploy`

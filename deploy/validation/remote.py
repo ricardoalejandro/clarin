@@ -14,6 +14,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -26,8 +27,9 @@ SOURCE = BASE + "/source"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=8"]
 OPS_PREFIXES = ("deploy/validation/", "deploy/portainer/", "deploy/migration/")
 OPS_FILES = {"package.json", "package-lock.json", "docker-compose.yml"}  # QA tooling and upstream edge-test fixture
-PREFIXES = ("backend/", "frontend/", "codex-bridge/", "offline-signer/", *OPS_PREFIXES, ".codex/skills/")
+PREFIXES = ("backend/", "frontend/", "codex-bridge/", "offline-signer/", "tests/", *OPS_PREFIXES, ".codex/skills/")
 ROOT_FILES = {"CHANGELOG.md", "version.sh", "THIRD_PARTY_NOTICES.md", "AGENTS.md", "package.json", "package-lock.json", "docker-compose.yml"}
+ROOT_FILES.update({"docs/mcp-mensajeria.md", "docs/qa/mcp-events-dot-compatibility.md"})
 DEPLOY_FILES = {"deploy/Dockerfile.backend", "deploy/Dockerfile.frontend", "deploy/Dockerfile.codex-bridge", "deploy/Dockerfile.offline-signer"}
 EXCLUDED_PARTS = {".git", "node_modules", ".next", ".runtime", "sessions", "wa_sessions", "backups", "test-results", "playwright-report", "coverage", "__pycache__", ".cache"}
 EXCLUDED_EXTENSIONS = {".env", ".db", ".sqlite", ".sqlite3", ".log", ".tar", ".gz", ".sql", ".csv", ".xlsx", ".pem", ".key", ".pfx", ".p12"}
@@ -40,26 +42,119 @@ MIGRATION_QUERIES = {
 SOURCE_SQL_FILES = MIGRATION_QUERIES | {
     "backend/pkg/database/private_line_history.sql",  # Required by go:embed.
 }
+BUNDLE_MANIFEST_SHA = "f95ea21652c653b7890db2ba04ede915c8726866bb1270a4f8ad4de844f713dc"
+WRAPPER_SHA = "ea89d74a177adc4b3cfc0852ba8b1e7d1d3d2d5a3db976e5491fc253bea9af91"
 
 
 def allowed(name: str) -> bool:
     path = pathlib.PurePosixPath(name)
-    if path.is_absolute() or ".." in path.parts:
+    if path.is_absolute() or ".." in path.parts or str(path) != name or "\\" in name:
         return False
     if name.startswith("deploy/migration/") and path.suffix.lower() not in {".py", ".sh", ".sql"}:
         return False
     if any(part in EXCLUDED_PARTS or part == ".env" or part.startswith(".env.") for part in path.parts):
         return False
-    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"} or (path.suffix.lower() in EXCLUDED_EXTENSIONS and name not in SOURCE_SQL_FILES):
+    if path.name in {"tsconfig.tsbuildinfo", "access.txt", "validation.env", "admin-password", "admin-password.txt", "portainer-access.txt"}:
+        return False
+    if (path.suffix.lower() in EXCLUDED_EXTENSIONS and name not in SOURCE_SQL_FILES
+            and not re.fullmatch(r"backend/pkg/database/migrations/[a-z0-9_]+\.sql", name)):
         return False
     # Generated browser bundles are rebuilt on the VPS.
     if any(name.startswith(prefix) for prefix in ("frontend/public/offline-v3/", "frontend/public/offline-v4/", "frontend/public/offline-v5/")):
         return False
-    return name.startswith(PREFIXES) or name in ROOT_FILES or name in DEPLOY_FILES
+    return (name.startswith(PREFIXES) or name in ROOT_FILES or name in DEPLOY_FILES
+            or bool(re.fullmatch(r"playwright(?:\.[a-z0-9-]+)?\.config\.ts", name)))
 
 
 def ssh(args: argparse.Namespace, command: list[str]) -> None:
     subprocess.run(["ssh", *SSH_OPTIONS, args.host, shlex.join(command)], check=True)
+
+
+def physical(path: pathlib.Path, directory: bool = False) -> pathlib.Path:
+    if not path.is_absolute() or path.resolve(strict=True) != path or path.is_symlink():
+        raise ValueError("Expected a physical path")
+    if directory:
+        if not path.is_dir():
+            raise ValueError("Directory required")
+    elif not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Regular single-link file required")
+    return path
+
+
+def file_sha(path: pathlib.Path) -> str:
+    with physical(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verified_inventory(root: pathlib.Path) -> set[str]:
+    physical(root, directory=True)
+    files = set()
+    for path in root.rglob("*"):
+        physical(path, path.is_dir())
+        if path.is_file():
+            files.add(path.relative_to(root).as_posix())
+    return files
+
+
+def verify_buildkit_bundle(root: pathlib.Path, wrapper: pathlib.Path) -> None:
+    """Use only the existing pinned BuildKit v0.35.1 bundle, never download it."""
+    manifest = root / "bundle-manifest.json"
+    if file_sha(manifest) != BUNDLE_MANIFEST_SHA or file_sha(wrapper) != WRAPPER_SHA:
+        raise ValueError("Unrecognized BuildKit bundle or launcher")
+    spec = json.loads(manifest.read_bytes())
+    if (spec["wrapper_sha256"] != WRAPPER_SHA or not os.access(wrapper, os.X_OK)
+            or verified_inventory(root) != set(spec["files"]) | {manifest.name, spec["archive"]}
+            or file_sha(root / spec["archive"]) != spec["archive_sha256"]):
+        raise ValueError("BuildKit archive or inventory mismatch")
+    for name, record in spec["files"].items():
+        binary = root / name
+        if (not os.access(binary, os.X_OK) or binary.stat().st_size != record["bytes"]
+                or file_sha(binary) != record["sha256"]):
+            raise ValueError("Invalid BuildKit binary")
+
+
+def verify_release_source(source: pathlib.Path) -> dict:
+    manifest = json.loads(physical(source / "deployment-manifest.json").read_bytes())
+    hashes = manifest["file_sha256"]
+    if (not re.fullmatch(r"[0-9a-f]{40}", manifest["commit"])
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", manifest["build_version"])
+            or manifest["build_version"] == "dev" or not hashes
+            or sorted(hashes) != sorted(manifest["files"])
+            or verified_inventory(source) != set(hashes) | {"deployment-manifest.json"}):
+        raise ValueError("Invalid release inventory or identity")
+    digest = hashlib.sha256()
+    for name in sorted(hashes):
+        if not allowed(name):
+            raise ValueError("Forbidden build input")
+        data = (source / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != hashes[name]:
+            raise ValueError("Changed build input")
+        digest.update(name.encode() + b"\0" + data)
+    if digest.hexdigest() != manifest["source_sha256"]:
+        raise ValueError("Source projection checksum mismatch")
+    return manifest
+
+
+def check_build_inputs(args: argparse.Namespace) -> None:
+    """Local Linux check invoked by the installed, trusted build.sh under the task guard."""
+    root, recipes = args.root, args.recipes
+    if (not re.fullmatch(re.escape(BASE) + r"/releases/manual/[A-Za-z0-9_.-]+", str(root))
+            or root.name in (".", "..") or physical(root, True).stat().st_mode & 0o077):
+        raise ValueError("Expected a private release directory")
+    for path in (root / "artifacts", root / "logs", root / "contexts"):
+        path.mkdir(mode=0o700, exist_ok=True)
+        if physical(path, True).stat().st_mode & 0o077:
+            raise ValueError("Expected a private build directory")
+    if physical(recipes, True).is_relative_to(root / "source"):
+        raise ValueError("Recipes must be installed independently of candidate code")
+    if physical(recipes / "buildkitd.toml").read_bytes() != (
+            b"[worker.oci]\n  max-parallelism = 1\n\n[worker.containerd]\n  enabled = false\n"):
+        raise ValueError("Unexpected builder parallelism")
+    if args.bundle:
+        verify_buildkit_bundle(args.bundle, args.wrapper)
+    manifest = verify_release_source(root / "source")
+    print(manifest["commit"], manifest["source_sha256"], manifest["build_version"],
+          file_sha(recipes / ("Dockerfile." + args.service)))
 
 
 def guard_command(args: argparse.Namespace, command: list[str]) -> list[str]:
@@ -365,6 +460,12 @@ def main() -> None:
     parser.add_argument("--guard-state-dir")
     parser.add_argument("--guard-script", default=BASE + "/ops/cpu_guard.py")
     commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check-build-inputs")
+    check.add_argument("root", type=pathlib.Path)
+    check.add_argument("recipes", type=pathlib.Path)
+    check.add_argument("service", choices=["backend", "frontend", "codex-bridge", "offline-signer"])
+    check.add_argument("--bundle", type=pathlib.Path)
+    check.add_argument("--wrapper", type=pathlib.Path)
     sync = commands.add_parser("sync")
     sync.add_argument("--ops-only", action="store_true",
                       help="Update deployment scripts only after verifying the existing application source")
@@ -373,6 +474,9 @@ def main() -> None:
     build = commands.add_parser("build")
     build.add_argument("--only", choices=["backend", "frontend", "codex-bridge", "offline-signer"])
     args = parser.parse_args()
+    if args.command == "check-build-inputs":
+        check_build_inputs(args)
+        return
     if args.command == "selftest":
         if os.name != "posix":
             parser.error("Run synchronization tests only on the Linux VPS")

@@ -79,6 +79,8 @@ git diff --check
 
 ## Deployment When Requested
 
+- Before handing off a deployable PR, validate its change manifest using the [manual release procedure](../../../deploy/portainer/OPERATIONS.md). Tie QA evidence to the exact SHA and input hashes. Exercise migrations in isolated PostgreSQL, including verification, retry, and compatibility with the previous version. Record skipped checks. A human initiates publication and separately decides any rollback. Retain private receipts outside Git.
+
 - For the current host, use `ssh vps_kvm2` and follow [the production procedure](../../../deploy/portainer/OPERATIONS.md). The source mirror is `/root/deploy/clarin/source` and Portainer manages the `clarin` stack.
 - Reuse the user's existing authorization for the requested deployment. Capture the live stack, image identities, mounts and resource limits before selecting the candidate, and prepare a rollback to that exact state.
 - Materialize QA sources in an independent physical directory. Verify the manifest, hashes, resolved paths and single-link editable files before patching. Keep recovery sources intact.

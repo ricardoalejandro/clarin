@@ -1,18 +1,18 @@
 FROM node:24.21.0-alpine@sha256:be80f76cf40ec8e42b9bec49f60a55e0660f30af58d3e5a25530785b30ea67e2 AS builder
 WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=3072 UV_THREADPOOL_SIZE=1 npm_config_jobs=1 RAYON_NUM_THREADS=1
+COPY package*.json ./
+COPY vendor/excalidraw-clarin ./vendor/excalidraw-clarin
+COPY vendor/sheetjs ./vendor/sheetjs
+RUN --mount=type=cache,id=clarin-npm,target=/root/.npm,sharing=locked npm ci --prefer-offline --no-audit --no-fund
+COPY . .
 ARG NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_WS_URL
 ARG NEXT_PUBLIC_APP_URL
 ARG NEXT_PUBLIC_MARKETING_URL
 ARG BUILD_VERSION=dev
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL NEXT_PUBLIC_MARKETING_URL=$NEXT_PUBLIC_MARKETING_URL NEXT_PUBLIC_BUILD_VERSION=$BUILD_VERSION
-ENV NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=2048 UV_THREADPOOL_SIZE=1 npm_config_jobs=1 RAYON_NUM_THREADS=1
-COPY package*.json ./
-COPY vendor/excalidraw-clarin ./vendor/excalidraw-clarin
-COPY vendor/sheetjs ./vendor/sheetjs
-RUN npm ci --no-audit --no-fund
-COPY . .
-RUN npx --no-install tsc --noEmit --incremental false
+# The production Next build checks TypeScript. Standalone typecheck stays in QA.
 RUN npm run build
 
 FROM node:24.21.0-alpine@sha256:be80f76cf40ec8e42b9bec49f60a55e0660f30af58d3e5a25530785b30ea67e2 AS runner

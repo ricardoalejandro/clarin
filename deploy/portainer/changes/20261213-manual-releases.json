@@ -1,0 +1,20 @@
+{
+  "summary": "Entrega por SSH con recibos privados, control de cambios y migraciones Goose para api_keys.",
+  "services": [
+    "backend",
+    "mcp-file-egress"
+  ],
+  "database": "expand",
+  "migrations": [
+    "202612130001_api_keys"
+  ],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Validar la lista de migraciones y el SHA-256 del SQL embebido.",
+    "Probar la actualización con dos cuentas sintéticas y un administrador existente en PostgreSQL 16.",
+    "Comprobar valores predeterminados, índices y claves de api_keys, salud y compatibilidad de versiones."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización, reponer el stack anterior y conservar api_keys y ambos registros de migración. La versión anterior admite la tabla que antes creaba al inicializar el administrador."
+}

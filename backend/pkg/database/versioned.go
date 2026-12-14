@@ -1,0 +1,332 @@
+package database
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	goosedb "github.com/pressly/goose/v3/database"
+	"github.com/pressly/goose/v3/lock"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+var migrationID = regexp.MustCompile(`^[0-9]{12}_[a-z][a-z0-9_]*$`)
+var migrationRevision = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+
+// MigrationInfo deliberately excludes SQL, configuration and application data.
+type MigrationInfo struct {
+	ID        string     `json:"id"`
+	Checksum  string     `json:"checksum"`
+	Status    string     `json:"status,omitempty"`
+	Revision  string     `json:"revision,omitempty"`
+	AppliedAt *time.Time `json:"applied_at,omitempty"`
+	version   int64
+}
+
+// MigrationCatalog reads only the immutable files embedded in the binary.
+func MigrationCatalog() ([]MigrationInfo, error) {
+	catalog, err := readCatalog(migrationFiles)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCoverage(catalog, migrationChecks); err != nil {
+		return nil, err
+	}
+	return catalog, nil
+}
+
+func checkCoverage(catalog []MigrationInfo, checks map[string]string) error {
+	if len(checks) != len(catalog) {
+		return fmt.Errorf("migration and postcondition counts differ")
+	}
+	for _, item := range catalog {
+		if strings.TrimSpace(checks[item.ID]) == "" {
+			return fmt.Errorf("missing verification for migration %s", item.ID)
+		}
+	}
+	return nil
+}
+
+func readCatalog(files fs.FS) ([]MigrationInfo, error) {
+	names, err := fs.Glob(files, "migrations/*.sql")
+	if err != nil || len(names) == 0 {
+		return nil, fmt.Errorf("missing migration catalog")
+	}
+	var catalog []MigrationInfo
+	var previous string
+	for _, path := range names {
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "migrations/"), ".sql")
+		if !migrationID.MatchString(id) || id[:12] <= previous {
+			return nil, fmt.Errorf("invalid or duplicate migration sequence: %s", id)
+		}
+		previous = id[:12]
+		data, err := fs.ReadFile(files, path)
+		if err != nil {
+			return nil, err
+		}
+		// Windows checkouts and Linux builds must produce the same digest.
+		sql := strings.ReplaceAll(string(data), "\r\n", "\n")
+		version, err := strconv.ParseInt(previous, 10, 64)
+		if err != nil || version <= 0 || !strings.HasPrefix(sql, "-- +goose Up\n") ||
+			strings.Contains(strings.ToUpper(sql), "NO TRANSACTION") ||
+			strings.Contains(strings.ToUpper(sql), "+GOOSE ENVSUB ON") {
+			return nil, fmt.Errorf("expected transactional Goose Up SQL: %s", id)
+		}
+		catalog = append(catalog, MigrationInfo{ID: id, Checksum: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), version: version})
+	}
+	return catalog, nil
+}
+
+// MigrationStatus uses read-only queries because Goose's Status bootstraps
+// goose_db_version on first use. A preflight must not modify the database.
+func MigrationStatus(ctx context.Context, db *pgxpool.Pool) ([]MigrationInfo, error) {
+	return migrationStatus(ctx, db, false)
+}
+
+func migrationStatus(ctx context.Context, db *pgxpool.Pool, allowNewer bool) ([]MigrationInfo, error) {
+	catalog, err := MigrationCatalog()
+	if err != nil {
+		return nil, err
+	}
+	conn := stdlib.OpenDBFromPool(db)
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := readHistory(ctx, tx, catalog, allowNewer); err != nil {
+		return nil, err
+	}
+	if err := verifyInstalled(ctx, tx, catalog); err != nil {
+		return nil, err
+	}
+	return catalog, tx.Commit()
+}
+
+// Applied rows must be an exact prefix. Only startup of a previous release
+// may see a newer suffix, so a compatible application rollback stays possible.
+func readHistory(ctx context.Context, tx *sql.Tx, catalog []MigrationInfo, allowNewer bool) error {
+	for i := range catalog {
+		catalog[i].Status = "pending"
+	}
+	var ledger, versions bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL,
+		to_regclass('goose_db_version') IS NOT NULL`).Scan(&ledger, &versions); err != nil {
+		return err
+	}
+	if ledger != versions {
+		return fmt.Errorf("incomplete Goose migration history")
+	}
+	if !ledger {
+		return nil
+	}
+	var initialized bool
+	if err := tx.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(is_applied)
+		FROM goose_db_version WHERE version_id=0`).Scan(&initialized); err != nil || !initialized {
+		return fmt.Errorf("missing or invalid Goose initialization record")
+	}
+	// A missing counterpart on either side of the join fails the scan.
+	rows, err := tx.QueryContext(ctx, `SELECT g.version_id, g.is_applied, s.id, s.checksum, s.revision, s.applied_at
+		FROM (SELECT version_id, is_applied FROM goose_db_version WHERE version_id<>0) g
+		FULL JOIN schema_migrations s ON g.version_id=left(s.id,12)::bigint
+		ORDER BY g.version_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	i := 0
+	var previous int64
+	for rows.Next() {
+		var id, checksum, revision string
+		var applied time.Time
+		var version int64
+		var active bool
+		if err := rows.Scan(&version, &active, &id, &checksum, &revision, &applied); err != nil ||
+			!active || version <= previous || !migrationID.MatchString(id) || !migrationRevision.MatchString(revision) {
+			return fmt.Errorf("inconsistent migration registries")
+		}
+		previous = version
+		if i >= len(catalog) && allowNewer {
+			continue
+		}
+		if i >= len(catalog) || catalog[i].ID != id || catalog[i].Checksum != checksum {
+			return fmt.Errorf("migration history or checksum mismatch at position %d", i+1)
+		}
+		catalog[i].Status, catalog[i].Revision, catalog[i].AppliedAt = "applied", revision, &applied
+		i++
+	}
+	return rows.Err()
+}
+
+// Extend Goose's PostgreSQL store to persist provenance and validate the
+// schema inside the same transaction as each migration and Goose version.
+type releaseStore struct {
+	goosedb.Store
+	catalog  []MigrationInfo
+	revision string
+}
+
+func (s releaseStore) TableExists(ctx context.Context, db goosedb.DBTxConn) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT to_regclass('goose_db_version') IS NOT NULL`).Scan(&exists)
+	return exists, err
+}
+
+func (s releaseStore) Insert(ctx context.Context, db goosedb.DBTxConn, req goosedb.InsertRequest) error {
+	if _, ok := db.(*sql.Tx); !ok {
+		return fmt.Errorf("migration requires a transaction")
+	}
+	if err := s.Store.Insert(ctx, db, req); err != nil {
+		return err
+	}
+	if req.Version == 0 {
+		_, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			id TEXT PRIMARY KEY,
+			checksum TEXT NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+			revision TEXT NOT NULL,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+		)`)
+		return err
+	}
+	for _, m := range s.catalog {
+		if m.version == req.Version {
+			m.Status = "applied"
+			if err := verifyInstalled(ctx, db, []MigrationInfo{m}); err != nil {
+				return err
+			}
+			_, err := db.ExecContext(ctx, `INSERT INTO schema_migrations (id,checksum,revision) VALUES ($1,$2,$3)`,
+				m.ID, m.Checksum, s.revision)
+			return err
+		}
+	}
+	return fmt.Errorf("migration absent from embedded catalog")
+}
+
+func (s releaseStore) Delete(context.Context, goosedb.DBTxConn, int64) error {
+	return fmt.Errorf("down migrations disabled")
+}
+
+func MigratePending(ctx context.Context, db *pgxpool.Pool, revision string) error {
+	return applyVersioned(ctx, db, revision, false)
+}
+
+func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allowNewer bool) error {
+	if !migrationRevision.MatchString(revision) {
+		return fmt.Errorf("invalid migration revision")
+	}
+	var initialized bool
+	if err := db.QueryRow(ctx, `SELECT to_regclass('accounts') IS NOT NULL`).Scan(&initialized); err != nil {
+		return err
+	}
+	if !initialized {
+		return fmt.Errorf("uninitialized database, run migrate first")
+	}
+	catalog, err := migrationStatus(ctx, db, allowNewer)
+	if err != nil || catalog[len(catalog)-1].Status == "applied" {
+		return err
+	}
+	files, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		return err
+	}
+	base, err := goosedb.NewStore(goosedb.DialectPostgres, goose.DefaultTablename)
+	if err != nil {
+		return err
+	}
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 5), lock.WithUnlockTimeout(1, 2))
+	if err != nil {
+		return err
+	}
+	// A dedicated physical connection avoids leaking a session lock into the
+	// application pool even if rollback or unlock fails on cancellation.
+	conn := stdlib.OpenDB(*db.Config().ConnConfig)
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	provider, err := goose.NewProvider("", conn, files, goose.WithSessionLocker(locker),
+		goose.WithStore(releaseStore{base, catalog, revision}), goose.WithDisableGlobalRegistry(true),
+		goose.WithLogger(goose.NopLogger()))
+	if err != nil {
+		return err
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		// Goose includes SQL in some errors. Keep raw statements out of logs.
+		return fmt.Errorf("Goose migration failed, check schema contract and locks")
+	}
+	after, err := migrationStatus(ctx, db, allowNewer)
+	if err != nil {
+		return err
+	}
+	if after[len(after)-1].Status != "applied" {
+		return fmt.Errorf("Goose migrations still pending")
+	}
+	return nil
+}
+
+// Each migration must supply a read-only query returning one boolean. It runs
+// before the transaction commits, and again on subsequent status checks.
+var migrationChecks = map[string]string{
+	"202612130001_api_keys": `WITH required(col, dtype, required, default_expr) AS (VALUES
+			('id','uuid',true,'gen_random_uuid()'),
+			('account_id','uuid',true,NULL),
+			('name','text',true,$d$''::text$d$),
+			('key_hash','text',true,NULL),
+			('key_prefix','text',true,$d$''::text$d$),
+			('permissions','text',true,$d$'read'::text$d$),
+			('is_active','boolean',true,'true'),
+			('last_used_at','timestamptz',false,NULL),
+			('created_at','timestamptz',true,'now()'),
+			('updated_at','timestamptz',true,'now()')
+		), cols AS (
+			SELECT a.attname, a.attnum, a.atttypid, a.attnotnull, pg_get_expr(d.adbin, d.adrelid) AS def
+			FROM pg_attribute a LEFT JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+			WHERE a.attrelid='api_keys'::regclass AND a.attnum>0 AND NOT a.attisdropped
+		)
+		SELECT NOT EXISTS (
+			SELECT 1 FROM required r LEFT JOIN cols c ON c.attname=r.col
+			WHERE c.attnum IS NULL OR c.atttypid<>r.dtype::regtype OR c.attnotnull<>r.required
+				OR c.def IS DISTINCT FROM r.default_expr
+		) AND EXISTS (
+			SELECT 1 FROM pg_constraint WHERE conrelid='api_keys'::regclass AND contype='p'
+				AND conkey=ARRAY[(SELECT attnum FROM cols WHERE attname='id')]
+		) AND EXISTS (
+			SELECT 1 FROM pg_constraint WHERE conrelid='api_keys'::regclass AND contype='f'
+				AND confrelid='accounts'::regclass AND convalidated AND confdeltype='c'
+				AND conkey=ARRAY[(SELECT attnum FROM cols WHERE attname='account_id')]
+				AND confkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='accounts'::regclass AND attname='id')]
+		) AND (
+			SELECT count(*)=2 FROM pg_index i JOIN cols c ON c.attnum=i.indkey[0]
+			WHERE i.indrelid='api_keys'::regclass AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts=1
+				AND c.attname IN ('account_id','key_hash')
+				AND i.indexrelid=to_regclass('idx_api_keys_' || c.attname)
+		)`,
+}
+
+// IF NOT EXISTS alone cannot prove that an older table has the required shape.
+func verifyInstalled(ctx context.Context, tx goosedb.DBTxConn, catalog []MigrationInfo) error {
+	for _, m := range catalog {
+		if m.Status != "applied" {
+			continue
+		}
+		var valid bool
+		if err := tx.QueryRowContext(ctx, migrationChecks[m.ID]).Scan(&valid); err != nil {
+			return fmt.Errorf("verify migration %s: %w", m.ID, err)
+		}
+		if !valid {
+			return fmt.Errorf("schema mismatch after migration %s", m.ID)
+		}
+	}
+	return nil
+}
