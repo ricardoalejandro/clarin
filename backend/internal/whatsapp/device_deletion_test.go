@@ -38,6 +38,9 @@ func TestDeletionStalledWebsocketLeavesSessionUntouched(t *testing.T) {
 		client := whatsmeow.NewClient(device, nil)
 		defer client.Disconnect()
 		err := connectDeletionClient(ctx, client, stalledDeletionTransport{})
+		if !client.ManualHistorySyncDownload || client.DisableManualHistorySyncReceipt {
+			t.Fatal("cleanup must suppress background history downloads and keep provider receipts")
+		}
 		if !errors.Is(err, errDeletionConnection) || deletionFailureCode(err) != "whatsapp_cleanup_timeout" || time.Since(start) != 20*time.Second || ctx.Err() != nil {
 			t.Fatalf("upgrade took %s, failure %v", time.Since(start), err)
 		}

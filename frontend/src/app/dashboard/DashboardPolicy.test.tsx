@@ -57,5 +57,5 @@ it('labels an unfinished device connection without assuming that the QR has been
     devices: { total: 1, connected: 0, connecting: 1, disconnected: 0, issues: [{ id: 'pending', status: 'connecting', name: 'Canal pendiente' }] },
   } } })
   render(view(false))
-  expect(await screen.findByRole('link', { name: /Canal pendiente.*Conexión pendiente/ })).toHaveAttribute('href', '/dashboard/devices')
+  expect(await screen.findByRole('link', { name: /Canal pendiente.*Desconectado/ })).toHaveAttribute('href', '/dashboard/devices')
 })

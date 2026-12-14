@@ -36,7 +36,8 @@ type ContactAvatarRecord struct {
 }
 
 type SaveContactAvatarOptions struct {
-	OnlyIfEmpty bool
+	OnlyIfEmpty       bool
+	AutomaticDeviceID uuid.UUID
 }
 
 type ContactAvatarRepository struct {
@@ -95,6 +96,26 @@ func (r *ContactAvatarRepository) MarkWhatsAppCheck(ctx context.Context, account
 		SET avatar_whatsapp_checked_at=NOW(), avatar_whatsapp_check_error=NULLIF($3,''), avatar_checked_at=NOW()
 		WHERE account_id=$1 AND id=$2
 	`, accountID, contactID, checkErr)
+	return err
+}
+
+// Check after object upload and before attaching the avatar. Deletion can
+// take the device row before updating Contacts, so never wait on that row
+// while holding the Contact. A conflict uses the existing safe GC path.
+func lockAutomaticAvatarSession(ctx context.Context, tx pgx.Tx, accountID, deviceID uuid.UUID) error {
+	fingerprint, _ := ctx.Value(companionSessionKey{}).(string)
+	if fingerprint == "" || deviceID == uuid.Nil {
+		return ErrWhatsAppIdentitySessionChanged
+	}
+	var active uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT d.id FROM devices d JOIN whatsapp_device_owner_epochs e
+		ON e.account_id=d.account_id AND e.device_id=d.id AND e.ended_at IS NULL
+		WHERE d.account_id=$1 AND d.id=$2 AND d.status='connected' AND d.delete_operation_id IS NULL
+		  AND e.session_fingerprint=$3::text FOR SHARE OF d,e NOWAIT`,
+		accountID, deviceID, fingerprint).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrWhatsAppIdentitySessionChanged
+	}
 	return err
 }
 
@@ -158,6 +179,12 @@ func (r *ContactAvatarRepository) Save(ctx context.Context, store *storage.Stora
 	}()
 	if err != nil {
 		return nil, err
+	}
+
+	if options.OnlyIfEmpty && source == "whatsapp" {
+		if err = lockAutomaticAvatarSession(ctx, tx, accountID, options.AutomaticDeviceID); err != nil {
+			return nil, err
+		}
 	}
 
 	// A previously broken attachment needs a new content URL even when its

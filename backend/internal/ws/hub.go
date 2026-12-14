@@ -372,6 +372,17 @@ func (h *Hub) Broadcast(msg *Message) {
 	h.broadcast <- msg
 }
 
+// TryBroadcast queues a hint backed by a canonical HTTP snapshot. A slow
+// socket hub must never keep a committed device operation waiting.
+func (h *Hub) TryBroadcast(message *Message) bool {
+	select {
+	case h.broadcast <- message:
+		return true
+	default:
+		return false
+	}
+}
+
 // BroadcastToAccount sends a message to all clients of a specific account
 func (h *Hub) BroadcastToAccount(accountID uuid.UUID, event string, data interface{}) {
 	h.broadcast <- &Message{

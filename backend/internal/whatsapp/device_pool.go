@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -144,17 +143,20 @@ type DeviceHealthSummary struct {
 
 // DeviceInstance represents a single WhatsApp connection
 type DeviceInstance struct {
-	ID               uuid.UUID
-	AccountID        uuid.UUID
-	Client           *whatsmeow.Client
-	JID              string
-	Status           string
-	QRCode           string
-	ReceiveMessages  bool // when false, incoming messages are silently dropped
-	InitialPairing   bool // consumes contact import only for the first QR pairing, never a resumed session
-	Metrics          DeviceHealthMetrics
-	mu               sync.RWMutex
-	connectionEvents sync.Mutex // Orders login, disconnection and logout callbacks.
+	work                  sessionWork
+	ID                    uuid.UUID
+	AccountID             uuid.UUID
+	Client                *whatsmeow.Client
+	JID                   string
+	Status                string
+	QRCode                string
+	ReceiveMessages       bool // when false, incoming messages are silently dropped
+	InitialPairing        bool // consumes contact import only for the first QR pairing, never a resumed session
+	Metrics               DeviceHealthMetrics
+	mu                    sync.RWMutex
+	connectionEvents      sync.Mutex // Orders login, disconnection and logout callbacks.
+	sessionContainer      *activeDeviceContainer
+	revocationOperationID uuid.UUID // Set only when this exact client is retired for deletion.
 	// reconnect control
 	reconnecting  bool
 	stopReconnect chan struct{}
@@ -178,17 +180,17 @@ func (instance *DeviceInstance) consumeInitialPairingContactSync() bool {
 // DevicePool manages multiple WhatsApp connections
 // onDemandSyncTarget tracks a pending on-demand history sync request
 type onDemandSyncTarget struct {
-	AccountID uuid.UUID
-	DeviceID  uuid.UUID
-	ChatID    uuid.UUID
-	ChatJID   string
-	RequestID uuid.UUID
-	StartedAt time.Time
-	Saved     int
-	Anchor    *types.MessageInfo
+	AccountID    uuid.UUID
+	DeviceID     uuid.UUID
+	ChatID       uuid.UUID
+	ChatJID      string
+	RequestID    uuid.UUID
+	StartedAt    time.Time
+	Saved        int
+	Anchor       *types.MessageInfo
+	generation   *workGeneration
+	stopWatching func() bool
 }
-
-type historySyncChainContextKey struct{}
 
 type DevicePool struct {
 	devices             map[uuid.UUID]*DeviceInstance
@@ -371,7 +373,7 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 			return nil // A newer attempt or explicit disconnect superseded this supervisor.
 		}
 	}
-	if previous != nil && previous.Client.IsConnected() {
+	if previous != nil && !previous.isRetired() && previous.Client.IsConnected() {
 		return nil // Includes the existing socket waiting for a QR scan.
 	}
 
@@ -391,8 +393,11 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 
 	// Create client
 	clientLog := waLog.Stdout("Client", "INFO", true)
-	waDevice.Container = &activeDeviceContainer{DeviceContainer: waDevice.Container, pool: p, accountID: device.AccountID, deviceID: deviceID}
+	sessionContainer := newActiveDeviceContainer(p, device.AccountID, deviceID, waDevice)
+	waDevice.Container = sessionContainer
+	guardHistoryContacts(waDevice)
 	client := whatsmeow.NewClient(waDevice, clientLog)
+	client.ManualHistorySyncDownload = true
 	client.EnableAutoReconnect = true
 	client.AutoTrustIdentity = true
 	client.EmitAppStateEventsOnFullSync = true
@@ -434,12 +439,14 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 
 	// Create device instance
 	instance := &DeviceInstance{
-		ID:              deviceID,
-		AccountID:       device.AccountID,
-		Client:          client,
-		Status:          domain.DeviceStatusConnecting,
-		ReceiveMessages: device.ReceiveMessages,
-		InitialPairing:  deviceNeedsInitialContactSync(client.Store),
+		ID:               deviceID,
+		AccountID:        device.AccountID,
+		Client:           client,
+		Status:           domain.DeviceStatusConnecting,
+		ReceiveMessages:  device.ReceiveMessages,
+		InitialPairing:   deviceNeedsInitialContactSync(client.Store),
+		sessionContainer: sessionContainer,
+		work:             sessionWork{awaitingBinding: true},
 	}
 	// Never retain a recycled Fiber request in a long-lived provider callback.
 	client.AddEventHandler(func(evt interface{}) {
@@ -467,16 +474,46 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 
 // handleEvent processes WhatsApp events
 func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, rawEvt interface{}) {
+	if msg, ok := rawEvt.(*events.Message); ok && p.queueHistoryNotification(instance, msg) {
+		return
+	}
+	if history, ok := rawEvt.(*events.HistorySync); ok {
+		// History has its own short leases, including the identity pre-pass.
+		p.runHistoryEvent(ctx, instance, history)
+		return
+	}
+	// A revoked client may already have left the pool for a pending deletion.
+	// Going through Active here would discard the provider's confirmation.
+	if evt, ok := rawEvt.(*events.LoggedOut); ok {
+		p.handleLoggedOut(ctx, instance, evt)
+		return
+	}
+	switch rawEvt.(type) {
+	case *events.PairSuccess, *events.Connected:
+		if instance.sessionContainer != nil {
+			instance.sessionContainer.paired.Store(true)
+		}
+	}
 	// Terminal events need the exclusive lifecycle lock, before taking a read lease.
 	if p.handleTerminalConnectionEvent(instance, p.repos.Device, rawEvt) {
 		return
 	}
 	switch rawEvt.(type) {
-	case *events.Connected, *events.Disconnected, *events.LoggedOut:
+	case *events.Connected, *events.Disconnected:
 		// Provider events may arrive on different goroutines. Serialize their
 		// database writes and broadcasts without blocking unrelated devices.
 		instance.connectionEvents.Lock()
 		defer instance.connectionEvents.Unlock()
+	}
+	// Group metadata can require provider I/O. Only its database writes
+	// belong under the device read lease.
+	switch evt := rawEvt.(type) {
+	case *events.JoinedGroup:
+		p.handleJoinedGroup(ctx, instance, evt)
+		return
+	case *events.GroupInfo:
+		p.handleGroupInfo(ctx, instance, evt)
+		return
 	}
 	ctx, release, err := p.retainDeviceOperation(ctx, instance.AccountID, instance.ID)
 	if err != nil {
@@ -488,7 +525,7 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		return // A replaced client cannot mutate the new session.
 	}
 	switch rawEvt.(type) {
-	case *events.Message, *events.Receipt, *events.HistorySync:
+	case *events.Message, *events.Receipt:
 		if instance.Client == nil || instance.Client.Store == nil {
 			return
 		}
@@ -497,9 +534,6 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 	switch evt := rawEvt.(type) {
 	case *events.Connected:
 		p.handleConnected(ctx, instance)
-
-	case *events.LoggedOut:
-		p.handleLoggedOut(ctx, instance, evt)
 
 	case *events.Disconnected:
 		p.handleDisconnected(ctx, instance, p.repos.Device)
@@ -534,28 +568,6 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 			p.handleContactEvent(ctx, instance, evt)
 		}
 
-	case *events.JoinedGroup:
-		if !p.GroupsEnabledForAccount(instance.AccountID) {
-			return
-		}
-		instance.mu.RLock()
-		receiveGroups := instance.ReceiveMessages
-		instance.mu.RUnlock()
-		if !receiveGroups {
-			return
-		}
-		if hidden, _ := p.repos.Chat.GroupHidden(ctx, instance.AccountID, instance.ID, evt.JID.String()); !hidden {
-			if chat, err := p.saveGroupInfo(ctx, instance, &evt.GroupInfo, true); err == nil {
-				p.broadcastGroup(chat)
-			}
-		}
-	case *events.GroupInfo:
-		p.handleGroupInfo(ctx, instance, evt)
-	case *events.HistorySync:
-		log.Printf("[HistorySync] EVENT RECEIVED: type=%v, conversations=%d, device=%s",
-			evt.Data.GetSyncType(), len(evt.Data.Conversations), instance.ID)
-		p.handleHistorySync(ctx, instance, evt)
-
 	case *events.NotifyAccountReachoutTimelock:
 		endsAt := "unknown"
 		if !evt.TimeEnforcementEnds.IsZero() {
@@ -572,11 +584,9 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 		return
 	}
 
-	// ConnectDevice replaces clients under the write lock. A late Connected
-	// callback must not restore an earlier pairing's database scope or JID.
-	p.mu.RLock()
-	if p.devices[instance.ID] != instance {
-		p.mu.RUnlock()
+	// handleEvent holds the device lease through these writes. Replacements
+	// need the same device's write lock, not a pool-wide lock during SQL.
+	if p.GetDevice(instance.ID) != instance {
 		return
 	}
 	jid := instance.Client.Store.ID.String()
@@ -584,19 +594,16 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 
 	// Update database
 	if err := p.repos.Device.UpdateJID(ctx, instance.ID, jid, phone); err != nil {
-		p.mu.RUnlock()
 		_ = p.stopDeviceConnection(instance, p.repos.Device)
 		return
 	}
 
 	if _, err := p.repos.Chat.EnsureWhatsAppIdentitySession(ctx, instance.AccountID, instance.ID, deviceSessionFingerprint(instance.Client.Store)); err != nil {
-		p.mu.RUnlock()
 		_ = p.stopDeviceConnection(instance, p.repos.Device)
 		log.Printf("[PeerIdentity] session initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
 		return
 	}
 	if _, err := p.repos.Chat.BindWhatsAppOwner(ctx, instance.AccountID, instance.ID, instance.Client.Store.ID.ToNonAD().String(), instance.Client.Store.LID.ToNonAD().String(), deviceSessionFingerprint(instance.Client.Store)); err != nil {
-		p.mu.RUnlock()
 		_ = p.stopDeviceConnection(instance, p.repos.Device)
 		log.Printf("[ChatContinuity] owner initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
 		return
@@ -604,11 +611,14 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 	// A socket can close while the identity writes above are in progress.
 	// Reconcile the durable status before exposing a connected line.
 	if !instance.authenticated() {
-		p.mu.RUnlock()
 		p.handleDisconnected(ctx, instance, p.repos.Device)
 		return
 	}
 	instance.mu.Lock()
+	if instance.retired || instance.Status == domain.DeviceStatusLoggedOut || !p.finishSessionBinding(instance) {
+		instance.mu.Unlock()
+		return
+	}
 	instance.JID = jid
 	instance.Status = domain.DeviceStatusConnected
 	instance.clearPairingLocked()
@@ -625,7 +635,6 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 	instance.mu.Unlock()
 
 	syncInitialContacts := instance.consumeInitialPairingContactSync()
-	p.mu.RUnlock()
 	if p.GroupsEnabledForAccount(instance.AccountID) {
 		if err := p.EnqueueIdentityRecovery(ctx, instance.AccountID, instance.ID, "connected"); err != nil {
 			log.Printf("[PeerIdentity] recovery enqueue unavailable account=%s device=%s", instance.AccountID, instance.ID)
@@ -636,41 +645,26 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 
 	log.Printf("[Device %s] Connected as %s", instance.ID, jid)
 
-	// Existing sessions resume without importing or merging CRM records.
+	// Bind every follow-up to this connection before scheduling it. Never
+	// resolve a replacement client by device ID in a delayed callback.
+	work, finish, err := p.startSessionWork(context.Background(), instance)
+	if err != nil {
+		return
+	}
 	go func() {
-		backgroundCtx := context.Background()
-		if err := p.reconcileDeviceChatContinuity(backgroundCtx, instance.AccountID, instance.ID); err != nil {
+		defer finish()
+		if err := p.reconcileDeviceChatContinuity(work, instance); err != nil && work.Err() == nil {
 			log.Printf("[ChatContinuity] historical proof reconciliation unavailable account=%s device=%s", instance.AccountID, instance.ID)
 		}
-		if syncInitialContacts {
-			p.syncContacts(backgroundCtx, instance)
+		if syncInitialContacts && work.Err() == nil {
+			p.syncContacts(work, instance)
 		}
-		if _, err := p.SyncGroups(backgroundCtx, instance.AccountID, instance.ID); err != nil {
-			log.Printf("[Groups] discovery unavailable device=%s: %v", instance.ID, err)
+		if work.Err() == nil && p.GroupsEnabledForAccount(instance.AccountID) {
+			if _, err := p.syncSessionGroups(work, instance); err != nil && work.Err() == nil {
+				log.Printf("[Groups] discovery unavailable device=%s", instance.ID)
+			}
 		}
 	}()
-}
-
-// handleLoggedOut processes logout events
-func (p *DevicePool) handleLoggedOut(ctx context.Context, instance *DeviceInstance, evt *events.LoggedOut) {
-	instance.mu.Lock()
-	instance.Status = domain.DeviceStatusLoggedOut
-	instance.clearPairingLocked()
-	instance.JID = ""
-	// Stop reconnect supervisor — explicit logout means don't retry
-	if instance.reconnecting {
-		instance.reconnecting = false
-		if instance.stopReconnect != nil {
-			close(instance.stopReconnect)
-			instance.stopReconnect = nil
-		}
-	}
-	instance.mu.Unlock()
-
-	_ = p.repos.Device.UpdateStatus(ctx, instance.AccountID, instance.ID, domain.DeviceStatusLoggedOut)
-	p.hub.BroadcastDeviceStatus(instance.AccountID, instance.ID, domain.DeviceStatusLoggedOut, "")
-
-	log.Printf("[Device %s] Logged out: %s", instance.ID, evt.Reason)
 }
 
 // handleDisconnected processes disconnection events
@@ -689,6 +683,7 @@ func (p *DevicePool) handleDisconnected(ctx context.Context, instance *DeviceIns
 	}
 	instance.clearPairingLocked()
 	instance.Status = domain.DeviceStatusDisconnected
+	instance.work.endSocket(true)
 	instance.Metrics.DisconnectCount++
 	instance.Metrics.LastDisconnected = time.Now()
 	alreadyReconnecting := instance.reconnecting
@@ -1398,7 +1393,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	// repository claim rejects existing contacts and duplicate incoming events;
 	// every later refresh must be explicitly requested by a user.
 	if contact != nil && chat.ContactCreated && !isFromMe {
-		go p.FetchInitialContactAvatar(instance, contact.ID, contactJID)
+		p.queueInitialContactAvatar(instance, contact.ID, contactJID)
 	}
 
 	// Automatic opportunity work is optional; never interrupt message persistence/broadcast.
@@ -1432,14 +1427,13 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t", instance.AccountID, instance.ID, msg.ID, msg.IsFromMe)
 }
 
-func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance, evt *events.Message) {
+func (p *DevicePool) handleOwnStatus(ctx context.Context, instance *DeviceInstance, evt *events.Message) bool {
 	if instance == nil || evt == nil || evt.Message == nil || p.repos == nil || p.repos.WhatsAppStatus == nil {
-		return
+		return false
 	}
-	// Event handlers may inherit the context used to connect the device. That
-	// request can finish long before a from-me status arrives, so status media
-	// and metadata use their own bounded lifecycle.
-	statusCtx, statusCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// The event callback is independent of the initial HTTP request. Keep
+	// history cancellation connected through both download and persistence.
+	statusCtx, statusCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer statusCancel()
 	messageID := string(evt.Info.ID)
 	sentAt := evt.Info.Timestamp
@@ -1457,6 +1451,7 @@ func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance
 		ExpiresAt:         sentAt.Add(24 * time.Hour),
 	}
 
+	mediaOK := true
 	switch {
 	case evt.Message.GetExtendedTextMessage() != nil:
 		textMessage := evt.Message.GetExtendedTextMessage()
@@ -1478,6 +1473,7 @@ func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance
 		status.MediaMimetype = &mimetype
 		if p.storage != nil {
 			stored, err := p.downloadAndStoreMediaWithSource(statusCtx, instance, imageMessage, types.StatusBroadcastJID.String(), messageID, mimetype, ".jpg", "whatsapp_status")
+			mediaOK = err == nil
 			if err == nil {
 				status.MediaURL = &stored.URL
 				status.MediaAssetID = stored.AssetID
@@ -1493,6 +1489,7 @@ func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance
 		status.MediaMimetype = &mimetype
 		if p.storage != nil {
 			stored, err := p.downloadAndStoreMediaWithSource(statusCtx, instance, videoMessage, types.StatusBroadcastJID.String(), messageID, mimetype, ".mp4", "whatsapp_status")
+			mediaOK = err == nil
 			if err == nil {
 				status.MediaURL = &stored.URL
 				status.MediaAssetID = stored.AssetID
@@ -1500,12 +1497,22 @@ func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance
 			}
 		}
 	default:
-		return
+		return true // Unsupported status types are intentionally ignored.
 	}
 
+	// A live event already owns a lease. Historical media is downloaded
+	// outside the gate and must revalidate the session before attachment.
+	if _, history := ctx.Value(workGenerationKey{}).(*workGeneration); history {
+		leased, release, err := p.retainSessionBatch(statusCtx, instance)
+		if err != nil {
+			return false
+		}
+		defer release()
+		statusCtx = leased
+	}
 	if err := p.repos.WhatsAppStatus.UpsertOwnDeviceStatus(statusCtx, status); err != nil {
 		log.Printf("[WhatsAppStatus] failed to persist own status for account %s: %v", instance.AccountID, err)
-		return
+		return false
 	}
 	if p.hub != nil {
 		presentedStatus := *status
@@ -1519,22 +1526,23 @@ func (p *DevicePool) handleOwnStatus(_ context.Context, instance *DeviceInstance
 			"status":    &presentedStatus,
 		})
 	}
+	return mediaOK
 }
 
-func (p *DevicePool) handleOwnStatusRevoke(_ context.Context, instance *DeviceInstance, messageID string) {
+func (p *DevicePool) handleOwnStatusRevoke(ctx context.Context, instance *DeviceInstance, messageID string) bool {
 	messageID = strings.TrimSpace(messageID)
 	if instance == nil || messageID == "" || p.repos == nil || p.repos.WhatsAppStatus == nil {
-		return
+		return false
 	}
-	statusCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	deleted, err := p.repos.WhatsAppStatus.DeleteByWhatsAppMessageID(statusCtx, instance.AccountID, instance.ID, messageID)
 	if err != nil {
 		log.Printf("[WhatsAppStatus] failed to reconcile remote status deletion account=%s device=%s: %v", instance.AccountID, instance.ID, err)
-		return
+		return false
 	}
 	if deleted == nil {
-		return
+		return true
 	}
 	if deleted.MediaAssetID != nil {
 		if _, err := p.repos.WhatsAppStatus.ScheduleMediaCleanup(statusCtx, deleted.AccountID, *deleted.MediaAssetID, time.Now()); err != nil {
@@ -1557,6 +1565,7 @@ func (p *DevicePool) handleOwnStatusRevoke(_ context.Context, instance *DeviceIn
 			},
 		})
 	}
+	return true
 }
 
 func (p *DevicePool) canonicalStatusViewerJID(ctx context.Context, instance *DeviceInstance, evt *events.Receipt) string {
@@ -1998,28 +2007,61 @@ func (p *DevicePool) handlePushName(ctx context.Context, instance *DeviceInstanc
 	}
 }
 
-// handleHistorySync processes history sync events
-func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInstance, evt *events.HistorySync) {
-	p.observePeerIdentities(ctx, instance, peerHistoryObservations(evt.Data))
-	p.updateHistoricalGroupParticipantNames(ctx, instance, evt.Data.GetPushnames())
+// handleHistorySync authorizes provider media cleanup only after the full
+// page is handled. Preserve successful rows on partial failure, but never
+// advance an on-demand cursor or discard the remote blob in that case.
+func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceInstance, evt *events.HistorySync) (completed bool) {
+	if evt == nil || evt.Data == nil {
+		return false
+	}
+	syncType := evt.Data.GetSyncType().String()
+	var target *onDemandSyncTarget
+	if syncType == "ON_DEMAND" {
+		target = p.historyTarget(work, instance)
+		// A queued response can become obsolete during download. Never
+		// apply it as generic history or complete a replacement request.
+		if target == nil {
+			return false
+		}
+	}
+	defer func() {
+		if !completed && target != nil {
+			p.interruptHistoryTarget(target, errHistoryInterrupted.Error())
+		}
+	}()
+	if err := p.observeHistoryIdentities(work, instance, evt.Data); err != nil {
+		return false
+	}
+	partial := !p.updateHistoricalGroupParticipantNames(work, instance, evt.Data.GetPushnames())
+	batch := p.newHistoryBatch(work, instance)
+	defer batch.close()
 	// StatusV3Messages may contain statuses from many contacts. Parse and
 	// persist only the device owner's active statuses; every other status is
 	// intentionally ignored and no CRM entity is created. This runs before the
 	// receive_messages gate because own statuses are not incoming CRM chats.
 	if p.cfg != nil && p.cfg.WhatsAppStatusEnabled && p.cfg.WhatsAppStatusSyncEnabled {
 		for _, webMessage := range evt.Data.GetStatusV3Messages() {
+			ctx, err := batch.next()
+			if err != nil {
+				return false
+			}
 			if webMessage == nil {
 				continue
 			}
 			parsedEvent, err := instance.Client.ParseWebMessage(types.StatusBroadcastJID, webMessage)
 			if err != nil || parsedEvent == nil || parsedEvent.Message == nil {
+				if webMessage.GetKey().GetFromMe() {
+					partial = true
+				}
 				continue
 			}
 			// Explicit revokes are authoritative even though an historical status
 			// list is not. Process the revoke, but never infer deletion merely from
 			// a status being absent from this batch.
 			if protocolMessage := parsedEvent.Message.GetProtocolMessage(); protocolMessage != nil && protocolMessage.GetType() == waE2E.ProtocolMessage_REVOKE {
-				p.handleOwnStatusRevoke(ctx, instance, protocolMessage.GetKey().GetID())
+				if !p.handleOwnStatusRevoke(ctx, instance, protocolMessage.GetKey().GetID()) {
+					partial = true
+				}
 				continue
 			}
 			if !parsedEvent.Info.IsFromMe {
@@ -2028,8 +2070,12 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 			if parsedEvent.Info.Timestamp.Before(time.Now().Add(-24 * time.Hour)) {
 				continue
 			}
-			p.handleOwnStatus(ctx, instance, parsedEvent)
+			batch.close()
+			if !p.handleOwnStatus(work, instance, parsedEvent) {
+				partial = true
+			}
 		}
+		batch.close()
 	}
 
 	// If receive_messages is disabled, skip importing historical conversations
@@ -2039,24 +2085,11 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 	instance.mu.RUnlock()
 	if !receiveMessages {
 		log.Printf("[HistorySync] Skipping history conversations for device %s (receive_messages disabled)", instance.ID)
-		p.mu.Lock()
-		target := p.onDemandSyncTargets[instance.ID]
-		if target != nil {
-			delete(p.onDemandSyncTargets, instance.ID)
-		}
-		p.mu.Unlock()
-		if target != nil {
-			p.hub.BroadcastToAccountWithPermission(target.AccountID, domain.PermChats, ws.EventHistorySyncComplete, map[string]interface{}{
-				"device_id": target.DeviceID.String(), "chat_id": target.ChatID.String(),
-				"request_id": target.RequestID.String(), "messages_saved": target.Saved,
-				"finished": true, "error": "Activa la recepción de mensajes del dispositivo para recuperar el historial.",
-			})
-		}
-		return
+		p.interruptHistoryTarget(target, "Activa la recepción de mensajes del dispositivo para recuperar el historial.")
+		return false
 	}
 
 	totalConversations := len(evt.Data.Conversations)
-	syncType := evt.Data.GetSyncType().String()
 	log.Printf("[HistorySync] Received %d conversations for device %s (type=%s)", totalConversations, instance.ID, syncType)
 
 	totalSaved := 0
@@ -2070,27 +2103,49 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 	totalParseErr := 0
 	batchAnchors := map[uuid.UUID]*types.MessageInfo{}
 
-	for convIdx, conv := range evt.Data.Conversations {
+	defer func() {
+		batch.close()
+		// Committed messages must remain visible even if the next batch is
+		// cancelled. Cache eviction carries no session write authority.
+		if p.cache != nil && (totalSaved > 0 || totalQuotesHydrated > 0 || totalContentHydrated > 0) {
+			cacheCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = p.cache.DelPattern(cacheCtx, "chats:"+instance.AccountID.String()+":*")
+			_ = p.cache.DelPattern(cacheCtx, "messages:"+instance.AccountID.String()+":*")
+		}
+	}()
+	for _, conv := range evt.Data.Conversations {
+		if work.Err() != nil {
+			return false
+		}
 		convJID := conv.GetID()
 		if convJID == "" {
+			partial = true
 			continue
 		}
 
-		// Parse the JID — skip groups, broadcasts, newsletters
+		// Private and group history only.
 		parsed, err := types.ParseJID(convJID)
 		if err != nil {
-			log.Printf("[HistorySync] Failed to parse JID %s: %v", convJID, err)
+			partial = true
 			continue
 		}
 		if parsed.Server != types.DefaultUserServer && parsed.Server != types.HiddenUserServer && parsed.Server != types.GroupServer {
 			totalGroups += len(conv.Messages)
-			continue // skip groups (g.us), broadcast, newsletter
+			continue // broadcast, newsletter
 		}
 
 		if parsed.Server == types.GroupServer && !p.GroupsEnabledForAccount(instance.AccountID) {
 			continue
 		}
 
+		if len(conv.Messages) == 0 {
+			continue
+		}
+		ctx, err := batch.next()
+		if err != nil {
+			return false
+		}
 		// Resolve LID when the durable provider map is available. Unresolved
 		// conversations are still imported into a visible pending chat.
 		chatJID := parsed.ToNonAD().String()
@@ -2102,20 +2157,23 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 			}
 		}
 
-		if len(conv.Messages) == 0 {
-			continue
-		}
-
 		// Hidden groups stay deleted until new activity, not a history/catalog replay.
 		if parsed.Server == types.GroupServer {
 			hidden, e := p.repos.Chat.GroupHidden(ctx, instance.AccountID, instance.ID, chatJID)
-			if e != nil || hidden {
+			if e != nil {
+				return false
+			}
+			if hidden {
 				continue
 			}
 		}
 		chat, err := p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, "")
 		if err != nil {
-			log.Printf("[HistorySync] Failed to get/create chat for %s: %v", chatJID, err)
+			if work.Err() != nil || target != nil {
+				return false
+			}
+			partial = true
+			log.Printf("[HistorySync] Could not open historical chat device=%s", instance.ID)
 			continue
 		}
 
@@ -2123,23 +2181,19 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 			p.queueInitialGroupAvatar(instance, chat)
 		}
 
-		// Log details for small batches (ON_DEMAND, debug)
-		if totalConversations <= 5 {
-			log.Printf("[HistorySync] Conv[%d] rawJID=%s resolvedJID=%s chatID=%s msgs=%d",
-				convIdx, convJID, chatJID, chat.ID, len(conv.Messages))
-		}
-
-		convSaved := 0
-		var oldestTimestamp time.Time
-
+		messages := conv.Messages
 		if parsed.Server == types.GroupServer {
-			sort.SliceStable(conv.Messages, func(i, j int) bool {
-				return conv.Messages[i].GetMessage().GetMessageTimestamp() < conv.Messages[j].GetMessage().GetMessageTimestamp()
-			})
+			batch.close()
+			messages = orderedGroupHistory(messages)
 		}
-		for _, histMsg := range conv.Messages {
+		for _, histMsg := range messages {
+			ctx, err := batch.next()
+			if err != nil {
+				return false
+			}
 			webMsg := histMsg.GetMessage()
 			if webMsg == nil {
+				partial = true
 				continue
 			}
 
@@ -2166,19 +2220,36 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 			if parsed.Server == types.GroupServer {
 				historyCtx := context.WithValue(ctx, groupHistoryContextKey{}, true)
 				if reaction := parsedEvt.Message.GetReactionMessage(); reaction != nil {
-					p.handleReaction(historyCtx, instance, parsedEvt, reaction)
+					if !p.handleReaction(historyCtx, instance, parsedEvt, reaction) {
+						partial = true
+					}
 					continue
 				}
 				if poll := groupPollCreation(parsedEvt.Message); poll != nil {
-					p.handlePollCreation(historyCtx, instance, parsedEvt, poll)
+					if err := p.handlePollCreation(historyCtx, instance, parsedEvt, poll); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						partial = true
+						if target != nil || work.Err() != nil {
+							return false
+						}
+					}
 					continue
 				}
 				if vote := parsedEvt.Message.GetPollUpdateMessage(); vote != nil {
-					p.handlePollUpdate(historyCtx, instance, parsedEvt, vote)
+					if !p.handlePollUpdate(historyCtx, instance, parsedEvt, vote) {
+						partial = true
+					}
 					continue
 				}
 				if protocol := groupEventProtocol(parsedEvt); protocol != nil {
-					p.applyGroupProtocol(historyCtx, instance, chat, protocol)
+					if protocol.GetType() == waE2E.ProtocolMessage_MESSAGE_EDIT {
+						// Edited previews may upload a thumbnail. Reacquire only
+						// for applying the edited projection after the upload.
+						batch.close()
+						historyCtx = context.WithValue(work, groupHistoryContextKey{}, true)
+					}
+					if !p.applyGroupProtocol(historyCtx, instance, chat, protocol) {
+						partial = true
+					}
 					continue
 				}
 			}
@@ -2264,24 +2335,37 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 			msg.IsRead = true
 			msg.Sender = &domain.MessageSender{Origin: "history"}
 			if historyLinkPreviewAllowed(parsedEvt) {
-				p.attachReceivedLinkPreview(ctx, msg, parsedEvt.Message, parsedEvt.IsViewOnce)
+				preview, thumbnail := receivedLinkPreview(parsedEvt.Message, msg.IsViewOnce)
+				msg.LinkPreview = preview
+				if preview != nil && len(thumbnail) > 0 && p.storage != nil {
+					batch.close()
+					p.attachReceivedLinkPreview(work, msg, parsedEvt.Message, parsedEvt.IsViewOnce)
+					ctx, err = batch.next()
+					if err != nil {
+						return false
+					}
+				}
 			}
 			if err := p.repos.Message.Create(ctx, msg); err != nil {
-				totalDuplicates++
-				if errors.Is(err, pgx.ErrNoRows) {
-					p.broadcastForwardingHydration(ctx, instance, msg)
-					p.enrichReceivedLinkPreview(ctx, instance, msg)
+				if work.Err() != nil {
+					return false
 				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					partial = true
+					log.Printf("[HistorySync] Message persistence failed device=%s", instance.ID)
+					if target != nil {
+						return false
+					}
+					continue
+				}
+				totalDuplicates++
+				p.broadcastForwardingHydration(ctx, instance, msg)
+				p.enrichReceivedLinkPreview(ctx, instance, msg)
 				if parsed.Server == types.GroupServer {
 					p.rememberGroupMedia(ctx, instance.AccountID, chat.ID, parsedEvt)
 				}
-				if errors.Is(err, pgx.ErrNoRows) && p.hydrateMessageQuote(ctx, instance.AccountID, chat.ID, msg.MessageID, quote) {
+				if p.hydrateMessageQuote(ctx, instance.AccountID, chat.ID, msg.MessageID, quote) {
 					totalQuotesHydrated++
-				}
-				// Debug: log details for small batches (ON_DEMAND, etc.)
-				if totalConversations <= 5 {
-					log.Printf("[HistorySync] SKIP msgID=%s ts=%s fromMe=%v type=%s err=%v",
-						parsedEvt.Info.ID, parsedEvt.Info.Timestamp.Format(time.RFC3339), isFromMe, content.MessageType, err)
 				}
 				continue
 			}
@@ -2295,187 +2379,67 @@ func (p *DevicePool) handleHistorySync(ctx context.Context, instance *DeviceInst
 				p.broadcastGroupMessageRepair(ctx, instance, msg)
 				continue
 			}
-			convSaved++
 			totalSaved++
-			if totalConversations <= 5 {
-				log.Printf("[HistorySync] SAVED msgID=%s ts=%s fromMe=%v type=%s",
-					parsedEvt.Info.ID, parsedEvt.Info.Timestamp.Format(time.RFC3339), isFromMe, content.MessageType)
-			}
-
-			if oldestTimestamp.IsZero() || parsedEvt.Info.Timestamp.Before(oldestTimestamp) {
-				oldestTimestamp = parsedEvt.Info.Timestamp
-			}
-		}
-
-		// Update chat last message with the newest history message if chat is empty
-		if convSaved > 0 {
-			log.Printf("[HistorySync] %s: saved %d messages", chatJID, convSaved)
 		}
 	}
-
-	log.Printf("[HistorySync] Complete: saved=%d duplicates=%d groups=%d lidFail=%d empty=%d protocol=%d parseErr=%d conversations=%d",
+	batch.close()
+	if p.validateSessionWork(work, instance) != nil {
+		return false
+	}
+	log.Printf("[HistorySync] Processed: saved=%d duplicates=%d groups=%d lidFail=%d empty=%d protocol=%d parseErr=%d conversations=%d",
 		totalSaved, totalDuplicates, totalGroups, totalLIDFail, totalEmpty, totalProtocol, totalParseErr, totalConversations)
 
-	if totalSaved > 0 || totalQuotesHydrated > 0 || totalContentHydrated > 0 {
-		if p.cache != nil {
-			_ = p.cache.DelPattern(context.Background(), "chats:"+instance.AccountID.String()+":*")
-		}
-		p.invalidateAccountMessageCaches(instance.AccountID)
+	if partial || totalParseErr > 0 {
+		return false
 	}
-
-	// Auto-chain: if this was an ON_DEMAND response with saved messages, fire another request
-	// Only process on the device that owns the sync target to avoid duplicates
-	if syncType == "ON_DEMAND" {
-		p.mu.RLock()
-		target := p.onDemandSyncTargets[instance.ID]
-		p.mu.RUnlock()
-
-		// Only act if this device is the target device (avoids duplicate event processing)
-		if target != nil && target.DeviceID == instance.ID {
-			p.mu.Lock()
-			if current := p.onDemandSyncTargets[instance.ID]; current != nil && current.RequestID == target.RequestID {
-				current.Saved += totalSaved
-				current.StartedAt = time.Now()
-				snapshot := *current
-				target = &snapshot
-			}
-			p.mu.Unlock()
-			candidate := batchAnchors[target.ChatID]
-			progressed := historyAnchorAdvances(target.Anchor, candidate)
-			if progressed {
-				p.mu.Lock()
-				if current := p.onDemandSyncTargets[instance.ID]; current != nil && current.RequestID == target.RequestID {
-					anchor := *candidate
-					current.Anchor = &anchor
-				}
-				p.mu.Unlock()
-			}
-			finished := !progressed
-			p.hub.BroadcastToAccountWithPermission(target.AccountID, domain.PermChats, ws.EventHistorySyncComplete, map[string]interface{}{
-				"account_id":        target.AccountID.String(),
-				"device_id":         target.DeviceID.String(),
-				"chat_id":           target.ChatID.String(),
-				"request_id":        target.RequestID.String(),
-				"messages_saved":    target.Saved,
-				"batch_saved":       totalSaved,
-				"duplicates":        totalDuplicates,
-				"quotes_hydrated":   totalQuotesHydrated,
-				"messages_repaired": totalContentHydrated,
-				"finished":          finished,
-			})
-			if progressed {
-				log.Printf("[HistorySync] Auto-chaining: requesting more messages for %s (saved %d in this batch)", target.ChatJID, totalSaved)
-				// Small delay to avoid hammering the phone
-				go func() {
-					time.Sleep(3 * time.Second)
-					chainCtx := context.WithValue(context.Background(), historySyncChainContextKey{}, true)
-					if err := p.RequestHistorySync(chainCtx, target.AccountID, target.DeviceID, target.ChatID, target.ChatJID); err != nil {
-						log.Printf("[HistorySync] Auto-chain failed: %v", err)
-						p.mu.Lock()
-						if current := p.onDemandSyncTargets[target.DeviceID]; current != nil && current.RequestID == target.RequestID {
-							delete(p.onDemandSyncTargets, target.DeviceID)
-						}
-						p.mu.Unlock()
-						p.hub.BroadcastToAccountWithPermission(target.AccountID, domain.PermChats, ws.EventHistorySyncComplete, map[string]interface{}{
-							"device_id": target.DeviceID.String(), "chat_id": target.ChatID.String(),
-							"request_id": target.RequestID.String(), "messages_saved": target.Saved,
-							"finished": true, "error": "WhatsApp no pudo continuar recuperando el historial.",
-						})
-					}
-				}()
-			} else {
-				// No more messages to fetch — clear the target
-				p.mu.Lock()
-				if current := p.onDemandSyncTargets[instance.ID]; current != nil && current.RequestID == target.RequestID {
-					delete(p.onDemandSyncTargets, instance.ID)
-				}
-				p.mu.Unlock()
-				log.Printf("[HistorySync] On-demand sync complete — no more older messages available")
-			}
-		} else if target != nil {
-			log.Printf("[HistorySync] Ignoring ON_DEMAND event from device %s (target device is %s)", instance.ID, target.DeviceID)
-		}
+	if target != nil {
+		p.completeHistoryPage(work, target, batchAnchors[target.ChatID], totalSaved, totalDuplicates, totalQuotesHydrated, totalContentHydrated)
 	}
+	return true
 }
 
 // RequestHistorySync sends an on-demand history sync request for a specific chat.
 // It finds the oldest message timestamp and requests messages before that point.
 // deviceID specifies which device to use (must be the device that owns the chat).
-func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID, deviceID uuid.UUID, chatID uuid.UUID, chatJID string) error {
+func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID, deviceID uuid.UUID, chatID uuid.UUID, chatJID string) (err error) {
 	if domain.IsGroupJID(chatJID) && !p.GroupsEnabledForAccount(accountID) {
 		return fmt.Errorf("los grupos todavía no están habilitados para esta cuenta")
 	}
-	release, lifecycleErr := p.acquireDeviceOperation(ctx, accountID, deviceID)
-	if lifecycleErr != nil {
-		return lifecycleErr
+	instance := p.GetDevice(deviceID)
+	if instance == nil || instance.AccountID != accountID || instance.Client == nil || !instance.Client.IsConnected() {
+		return ErrDeviceDisconnected
 	}
-	defer release()
-	// Find the specific device for this chat
-	p.mu.RLock()
-	var instance *DeviceInstance
-	for _, inst := range p.devices {
-		if inst.ID == deviceID && inst.Client != nil && inst.Client.IsConnected() {
-			instance = inst
-			break
+	ctx, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	target, err := p.reserveHistoryTarget(ctx, instance, chatID, chatJID)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			p.removeHistoryTarget(target)
 		}
-	}
-	p.mu.RUnlock()
-
-	if instance == nil {
-		return fmt.Errorf("device %s not connected", deviceID)
-	}
-	if instance.AccountID != accountID {
-		return fmt.Errorf("device does not belong to account")
-	}
-	instance.mu.RLock()
-	receiveMessages := instance.ReceiveMessages
-	instance.mu.RUnlock()
-	if !receiveMessages {
-		return ErrHistorySyncReceiveDisabled
-	}
-
-	isChain, _ := ctx.Value(historySyncChainContextKey{}).(bool)
-	p.mu.Lock()
-	target := p.onDemandSyncTargets[deviceID]
-	if target != nil && time.Since(target.StartedAt) > 5*time.Minute {
-		delete(p.onDemandSyncTargets, deviceID)
-		target = nil
-	}
-	if target != nil && (!isChain || target.AccountID != accountID || target.ChatID != chatID) {
-		p.mu.Unlock()
-		return ErrHistorySyncInProgress
-	}
-	if target == nil {
-		target = &onDemandSyncTarget{
-			AccountID: accountID, DeviceID: deviceID, ChatID: chatID, ChatJID: chatJID,
-			RequestID: uuid.New(), StartedAt: time.Now(),
-		}
-		p.onDemandSyncTargets[deviceID] = target
-	}
-	p.mu.Unlock()
-	cleanupReservation := func() {
-		p.mu.Lock()
-		if current := p.onDemandSyncTargets[deviceID]; current != nil && current.RequestID == target.RequestID {
-			delete(p.onDemandSyncTargets, deviceID)
-		}
-		p.mu.Unlock()
-	}
+	}()
 
 	// Parse chat JID
 	targetJID, err := types.ParseJID(chatJID)
 	if err != nil {
-		cleanupReservation()
 		return fmt.Errorf("invalid chat JID: %w", err)
 	}
 
 	// Find the oldest message in this chat to paginate before it
 	oldestMsg, err := p.repos.Message.GetOldestByChatID(ctx, chatID)
-	if targetJID.Server == types.GroupServer && !isChain {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return errHistoryInterrupted
+	}
+	if targetJID.Server == types.GroupServer {
 		// A known empty transport placeholder needs an authoritative page that
 		// includes it. Subsequent batches still advance through normal anchors.
 		recoveryAnchor, anchorErr := p.repos.Message.GetGroupHistoryRecoveryAnchor(ctx, accountID, deviceID, chatID)
 		if anchorErr != nil {
-			cleanupReservation()
 			return fmt.Errorf("resolve group history anchor: %w", anchorErr)
 		}
 		if recoveryAnchor != nil {
@@ -2495,7 +2459,12 @@ func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID
 			Timestamp: oldestMsg.Timestamp,
 		}
 		if oldestMsg.IsFromMe {
-			msgInfo.Sender = instance.Client.Store.ID.ToNonAD()
+			own, _ := instance.companionIdentity()
+			jid, parseErr := types.ParseJID(own)
+			if parseErr != nil || jid.IsEmpty() {
+				return ErrDeviceDisconnected
+			}
+			msgInfo.Sender = jid.ToNonAD()
 		} else {
 			msgInfo.Sender = targetJID
 			if targetJID.Server == types.GroupServer && oldestMsg.FromJID != nil {
@@ -2506,46 +2475,18 @@ func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID
 		}
 	}
 
-	if isChain && target.Anchor != nil {
-		anchor := *target.Anchor
-		msgInfo = &anchor
-	}
 	if msgInfo == nil {
 		msgInfo = &types.MessageInfo{MessageSource: types.MessageSource{Chat: targetJID, IsGroup: targetJID.Server == types.GroupServer}, Timestamp: time.Now()}
 	}
-	p.mu.Lock()
-	if current := p.onDemandSyncTargets[deviceID]; current != nil && current.RequestID == target.RequestID {
-		anchor := *msgInfo
-		current.Anchor = &anchor
-	}
-	p.mu.Unlock()
-
-	// Log exact details being sent
-	if msgInfo != nil {
-		log.Printf("[HistorySync] Building request: chat=%s, msgID=%s, isFromMe=%v, timestamp=%s, sender=%s",
-			msgInfo.Chat.String(), msgInfo.ID, msgInfo.IsFromMe, msgInfo.Timestamp.Format(time.RFC3339), msgInfo.Sender.String())
-	} else {
-		log.Printf("[HistorySync] Building request with nil msgInfo (fetch most recent)")
-	}
-
-	// Build and send the history sync request (50 messages)
-	histReq := instance.Client.BuildHistorySyncRequest(msgInfo, 50)
-	resp, err := instance.Client.SendPeerMessage(ctx, histReq)
-	if err != nil {
-		cleanupReservation()
-		return fmt.Errorf("failed to send history sync request: %w", err)
-	}
-
-	log.Printf("[HistorySync] Requested on-demand sync for chat %s (device=%s, before=%v, peerMsgID=%s, timestamp=%s)",
-		chatJID, instance.ID, msgInfo != nil, resp.ID, resp.Timestamp.Format(time.RFC3339))
-	return nil
+	target.Anchor = msgInfo
+	return p.sendHistoryPage(ctx, target)
 }
 
 // handleReaction processes incoming reaction messages
-func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstance, evt *events.Message, reactionMsg *waE2E.ReactionMessage) {
+func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstance, evt *events.Message, reactionMsg *waE2E.ReactionMessage) bool {
 	key := reactionMsg.GetKey()
 	if key == nil {
-		return
+		return false
 	}
 
 	targetMsgID := key.GetID()
@@ -2560,7 +2501,7 @@ func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstanc
 	chat, identity, err := p.getOrCreateMessageChat(ctx, instance, evt.Info.MessageSource, "")
 	if err != nil {
 		log.Printf("[Reaction] Failed to get chat: %v", err)
-		return
+		return false
 	}
 	if !isFromMe && !identity.JID.IsEmpty() {
 		senderJID = canonicalReactionSenderJID(identity.JID.ToNonAD().String())
@@ -2575,7 +2516,7 @@ func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstanc
 		changed, err = p.repos.Reaction.Delete(ctx, instance.AccountID, chat.ID, targetMsgID, senderJID, eventTimestamp)
 		if err != nil {
 			log.Printf("[Reaction] Failed to remove reaction: %v", err)
-			return
+			return false
 		}
 		if changed {
 			log.Printf("[Reaction] %s removed reaction from %s", senderJID, targetMsgID)
@@ -2595,14 +2536,14 @@ func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstanc
 		changed, err = p.repos.Reaction.Upsert(ctx, reaction)
 		if err != nil {
 			log.Printf("[Reaction] Failed to save reaction: %v", err)
-			return
+			return false
 		}
 		if changed {
 			log.Printf("[Reaction] %s reacted %s to %s", senderJID, emoji, targetMsgID)
 		}
 	}
 	if !changed {
-		return
+		return true
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -2613,10 +2554,11 @@ func (p *DevicePool) handleReaction(ctx context.Context, instance *DeviceInstanc
 		ws.EventMessageReaction,
 		reactionEventPayload(chat.ID, targetMsgID, senderJID, evt.Info.PushName, emoji, isFromMe, eventTimestamp, domain.DeviceProviderWhatsAppWeb, ""),
 	)
+	return true
 }
 
 // handlePollCreation processes incoming poll creation messages
-func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceInstance, evt *events.Message, pollMsg *waE2E.PollCreationMessage) {
+func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceInstance, evt *events.Message, pollMsg *waE2E.PollCreationMessage) error {
 	senderJID := evt.Info.Sender.ToNonAD().String()
 	isFromMe := evt.Info.IsFromMe
 
@@ -2626,8 +2568,8 @@ func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceIns
 	}
 	chat, identity, err := p.getOrCreateMessageChat(ctx, instance, evt.Info.MessageSource, chatName)
 	if err != nil {
-		log.Printf("[Poll] Failed to get/create chat: %v", err)
-		return
+		log.Printf("[Poll] Could not open chat device=%s", instance.ID)
+		return err
 	}
 	chatJID := identity.JID.ToNonAD().String()
 	if !isFromMe && !identity.JID.IsEmpty() {
@@ -2675,29 +2617,36 @@ func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceIns
 	}
 
 	markMCPDisappearing(msg, evt)
-	if history, _ := ctx.Value(groupHistoryContextKey{}).(bool); history {
+	history, _ := ctx.Value(groupHistoryContextKey{}).(bool)
+	if history {
 		msg.IsRead = true
 		msg.Sender = &domain.MessageSender{Origin: "history"}
+		err = p.repos.Message.CreateHistoricalPoll(ctx, msg, optionNames)
+	} else {
+		err = p.repos.Message.Create(ctx, msg)
 	}
-	if err := p.repos.Message.Create(ctx, msg); err != nil {
-		log.Printf("[Poll] Failed to save message: %v", err)
-		return
+	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, pgx.ErrNoRows) {
+			log.Printf("[Poll] Could not persist poll device=%s", instance.ID)
+		}
+		return err
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
-	// Create poll options
-	if err := p.repos.Poll.CreateOptions(ctx, msg.ID, optionNames); err != nil {
-		log.Printf("[Poll] Failed to save options: %v", err)
+	if !history {
+		if err := p.repos.Poll.CreateOptions(ctx, msg.ID, optionNames); err != nil {
+			log.Printf("[Poll] Failed to save options: %v", err)
+		}
 	}
 
 	// Load options for response
 	msg.PollOptions, _ = p.repos.Poll.GetOptions(ctx, msg.ID)
 	if msg.RepairedPlaceholder {
 		p.broadcastGroupMessageRepair(ctx, instance, msg)
-		return
+		return nil
 	}
 
-	_ = p.repos.Chat.UpdateLastMessage(ctx, instance.AccountID, chat.ID, "📊 "+question, evt.Info.Timestamp, !isFromMe)
+	_ = p.repos.Chat.UpdateLastMessage(ctx, instance.AccountID, chat.ID, "📊 "+question, evt.Info.Timestamp, !history && !isFromMe)
 
 	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventNewMessage, map[string]interface{}{
 		"chat_id":     chat.ID.String(),
@@ -2707,22 +2656,22 @@ func (p *DevicePool) handlePollCreation(ctx context.Context, instance *DeviceIns
 		"is_from_me":  isFromMe,
 	})
 
-	log.Printf("[Poll] %s created poll: %s (%d options)", senderJID, question, len(optionNames))
+	return nil
 }
 
 // handlePollUpdate processes incoming poll vote updates
-func (p *DevicePool) handlePollUpdate(ctx context.Context, instance *DeviceInstance, evt *events.Message, pollUpdate *waE2E.PollUpdateMessage) {
+func (p *DevicePool) handlePollUpdate(ctx context.Context, instance *DeviceInstance, evt *events.Message, pollUpdate *waE2E.PollUpdateMessage) bool {
 	chat, identity, err := p.getOrCreateMessageChat(ctx, instance, evt.Info.MessageSource, "")
 	if err != nil {
 		log.Printf("[PollVote] Failed to get chat: %v", err)
-		return
+		return false
 	}
 
 	// Get the poll message stanza ID from the vote's key
 	pollKey := pollUpdate.GetPollCreationMessageKey()
 	if pollKey == nil {
 		log.Printf("[PollVote] No poll key in update")
-		return
+		return false
 	}
 	pollStanzaID := pollKey.GetID()
 
@@ -2730,20 +2679,23 @@ func (p *DevicePool) handlePollUpdate(ctx context.Context, instance *DeviceInsta
 	decrypted, err := instance.Client.DecryptPollVote(ctx, evt)
 	if err != nil {
 		log.Printf("[PollVote] Failed to decrypt vote: %v", err)
-		return
+		return false
 	}
 
 	// Find the poll message in DB
 	pollMsg, err := p.repos.Message.GetByMessageID(ctx, chat.ID, pollStanzaID)
 	if err != nil || pollMsg == nil {
 		log.Printf("[PollVote] Poll message not found: %s", pollStanzaID)
-		return
+		return false
 	}
 
 	// Match selected option hashes to option names
 	// decrypted.GetSelectedOptions() returns SHA256 hashes of option names
 	var selectedNames []string
-	pollOptions, _ := p.repos.Poll.GetOptions(ctx, pollMsg.ID)
+	pollOptions, err := p.repos.Poll.GetOptions(ctx, pollMsg.ID)
+	if err != nil {
+		return false
+	}
 
 	for _, hashBytes := range decrypted.GetSelectedOptions() {
 		for _, opt := range pollOptions {
@@ -2770,11 +2722,11 @@ func (p *DevicePool) handlePollUpdate(ctx context.Context, instance *DeviceInsta
 	}
 	if err := p.repos.Poll.UpsertVote(ctx, vote); err != nil {
 		log.Printf("[PollVote] Failed to save vote: %v", err)
-		return
+		return false
 	}
 
 	// Recalculate vote counts
-	_ = p.repos.Poll.RecalculateVoteCounts(ctx, pollMsg.ID)
+	countsErr := p.repos.Poll.RecalculateVoteCounts(ctx, pollMsg.ID)
 
 	// Load updated data
 	updatedOptions, _ := p.repos.Poll.GetOptions(ctx, pollMsg.ID)
@@ -2790,11 +2742,12 @@ func (p *DevicePool) handlePollUpdate(ctx context.Context, instance *DeviceInsta
 	})
 
 	log.Printf("[PollVote] %s voted on poll %s: %v", voterJID, pollStanzaID, selectedNames)
+	return countsErr == nil
 }
 
 // syncContacts syncs all contacts from a WhatsApp device
 func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance) {
-	if err := p.repos.Device.Active(ctx, instance.AccountID, instance.ID); err != nil {
+	if err := p.validateSessionWork(ctx, instance); err != nil {
 		return
 	}
 	defer func() {
@@ -2803,20 +2756,28 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 		}
 	}()
 
-	if instance.Client == nil || instance.Client.Store == nil || instance.Client.Store.Contacts == nil {
-		log.Printf("[ContactSync] Device %s: no contact store available", instance.ID)
+	contacts, _, err := p.sessionContactStore(ctx, instance)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[ContactSync] Device %s: no contact store available", instance.ID)
+		}
 		return
 	}
 
-	allContacts, err := instance.Client.Store.Contacts.GetAllContacts(ctx)
+	allContacts, err := contacts.GetAllContacts(ctx)
 	if err != nil {
-		log.Printf("[ContactSync] Failed to get contacts for device %s: %v", instance.ID, err)
+		if ctx.Err() == nil {
+			log.Printf("[ContactSync] Failed to get contacts for device %s", instance.ID)
+		}
 		return
 	}
 
 	log.Printf("[ContactSync] Device %s: syncing %d contacts", instance.ID, len(allContacts))
 	identityJIDs := make([]string, 0, len(allContacts))
 	for jid := range allContacts {
+		if ctx.Err() != nil {
+			return
+		}
 		if jid.Server == types.HiddenUserServer {
 			identityJIDs = append(identityJIDs, jid.ToNonAD().String())
 		}
@@ -2845,6 +2806,9 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 	}
 	synced := 0
 	for jid, info := range allContacts {
+		if ctx.Err() != nil {
+			return
+		}
 		// Skip non-user contacts (groups, broadcasts, etc.)
 		if jid.Server != "s.whatsapp.net" && jid.Server != types.HiddenUserServer {
 			continue
@@ -2881,7 +2845,7 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 
 		blocked := false
 		func() {
-			release, err := p.acquireDeviceOperation(ctx, instance.AccountID, instance.ID)
+			ctx, release, err := p.retainSessionBatch(ctx, instance)
 			if err != nil {
 				blocked = true
 				return
@@ -2890,7 +2854,9 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 			// Get or create the contact
 			contact, err := p.repos.Contact.GetOrCreate(ctx, instance.AccountID, &instance.ID, normalizedJID, phone, name, pushName, false)
 			if err != nil {
-				log.Printf("[ContactSync] Failed to upsert contact %s: %v", normalizedJID, err)
+				if ctx.Err() == nil {
+					log.Printf("[ContactSync] Failed to upsert contact device=%s", instance.ID)
+				}
 				return
 			}
 			contact = p.reconcileMappedLIDContact(ctx, instance.AccountID, lidJID, contact)
@@ -2914,6 +2880,9 @@ func (p *DevicePool) syncContacts(ctx context.Context, instance *DeviceInstance)
 		}
 	}
 
+	if p.validateSessionWork(ctx, instance) != nil {
+		return
+	}
 	log.Printf("[ContactSync] Device %s: synced %d contacts", instance.ID, synced)
 
 	// Notify frontend that contacts were updated
@@ -2939,8 +2908,13 @@ func (p *DevicePool) SyncDeviceContacts(ctx context.Context, accountID, deviceID
 		return ErrDeviceDisconnected
 	}
 
+	work, finish, err := p.startSessionWork(context.Background(), instance)
+	if err != nil {
+		return err
+	}
 	go func() {
-		syncCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer finish()
+		syncCtx, cancel := context.WithTimeout(work, 5*time.Minute)
 		defer cancel()
 		p.syncContacts(syncCtx, instance)
 	}()
@@ -4363,17 +4337,28 @@ func (p *DevicePool) DeviceConnectionState(accountID, deviceID uuid.UUID) (strin
 
 // DisconnectDevice disconnects a device
 func (p *DevicePool) DisconnectDevice(ctx context.Context, deviceID uuid.UUID) error {
-	lock := p.deviceLifecycleLock(deviceID)
-	lock.Lock()
-	defer lock.Unlock()
-	if err := p.repos.Device.Active(ctx, uuid.Nil, deviceID); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, DeviceAdmissionTimeout)
+	defer cancel()
+	release, err := p.beginDeviceChange(ctx, uuid.Nil, deviceID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err = p.repos.Device.Active(ctx, uuid.Nil, deviceID); err != nil {
 		return err
 	}
 	instance := p.GetDevice(deviceID)
-	if instance == nil {
+	if instance == nil || instance.isRetired() {
 		return nil
 	}
-	return p.stopDeviceConnection(instance, p.repos.Device)
+	// Persist first. Disconnect is a local stop, never a remote logout.
+	if err = p.repos.Device.UpdateStatus(ctx, instance.AccountID, deviceID, domain.DeviceStatusDisconnected); err != nil {
+		return err
+	}
+	p.retireConnection(instance)
+	go instance.Client.Disconnect()
+	p.hub.TryBroadcast(&ws.Message{AccountID: instance.AccountID.String(), Event: ws.EventDeviceStatus, Data: map[string]any{"device_id": deviceID.String(), "status": domain.DeviceStatusDisconnected, "qr_code": ""}})
+	return nil
 }
 
 // ResetDevice forces a device re-pair by logging out from WhatsApp and clearing the session.
@@ -4381,11 +4366,16 @@ func (p *DevicePool) DisconnectDevice(ctx context.Context, deviceID uuid.UUID) e
 // This is needed when DeviceProps change (e.g. enabling OnDemandReady, RequireFullSync)
 // since those are only sent during the initial pairing handshake.
 func (p *DevicePool) ResetDevice(ctx context.Context, deviceID uuid.UUID) error {
-	release, err := p.acquireDeviceOperation(ctx, uuid.Nil, deviceID)
+	ctx, cancel := context.WithTimeout(ctx, DeviceAdmissionTimeout)
+	defer cancel()
+	release, err := p.beginDeviceChange(ctx, uuid.Nil, deviceID)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err = p.repos.Device.Active(ctx, uuid.Nil, deviceID); err != nil {
+		return err
+	}
 	ctx = context.WithValue(ctx, deviceLifecycleContextKey{}, deviceID)
 	p.mu.Lock()
 	instance, exists := p.devices[deviceID]
@@ -4397,6 +4387,7 @@ func (p *DevicePool) ResetDevice(ctx context.Context, deviceID uuid.UUID) error 
 		}
 
 		// Remove from pool
+		p.retireConnection(instance)
 		p.mu.Lock()
 		delete(p.devices, deviceID)
 		p.mu.Unlock()
@@ -4413,8 +4404,12 @@ func (p *DevicePool) ResetDevice(ctx context.Context, deviceID uuid.UUID) error 
 	if err = p.repos.Chat.EndWhatsAppOwnerEpoch(ctx, device.AccountID, deviceID); err != nil {
 		return err
 	}
-	_ = p.repos.Device.UpdateJID(ctx, deviceID, "", "")
-	_ = p.repos.Device.UpdateStatus(ctx, device.AccountID, deviceID, domain.DeviceStatusDisconnected)
+	if err = p.repos.Device.UpdateJID(ctx, deviceID, "", ""); err != nil {
+		return err
+	}
+	if err = p.repos.Device.UpdateStatus(ctx, device.AccountID, deviceID, domain.DeviceStatusDisconnected); err != nil {
+		return err
+	}
 
 	log.Printf("[DevicePool] Device %s reset — needs re-pairing via QR code", deviceID)
 	return nil
@@ -4428,7 +4423,7 @@ func (p *DevicePool) logoutAndDeleteClientStore(ctx context.Context, client *wha
 		client.Disconnect()
 		return nil
 	}
-	if err := client.Logout(ctx); err != nil {
+	if err := client.Logout(context.WithValue(ctx, resetLogoutKey{}, client.Store)); err != nil {
 		client.Disconnect()
 		return err
 	}
@@ -4455,6 +4450,7 @@ func (p *DevicePool) Shutdown() {
 	defer p.mu.Unlock()
 
 	for id, instance := range p.devices {
+		p.cancelSessionWork(instance)
 		// Stop reconnect supervisor
 		instance.mu.Lock()
 		instance.clearPairingLocked()

@@ -239,27 +239,46 @@ func peerAppStateObservations(evt *events.AppState) []domain.WhatsAppPeerObserva
 }
 
 func peerHistoryObservations(data *waHistorySync.HistorySync) []domain.WhatsAppPeerObservation {
+	var out []domain.WhatsAppPeerObservation
+	_ = walkPeerHistory(context.Background(), data, func(row domain.WhatsAppPeerObservation) error {
+		out = append(out, row)
+		return nil
+	})
+	return out
+}
+
+// Stream observations in provider order. A single conversation can have
+// thousands of messages, including ones without a usable push name.
+func walkPeerHistory(ctx context.Context, data *waHistorySync.HistorySync, emit func(domain.WhatsAppPeerObservation) error) error {
 	if data == nil {
 		return nil
 	}
-	out := []domain.WhatsAppPeerObservation{}
-	add := func(raw, alternate, source string, fields map[string]string) {
+
+	add := func(raw, alternate, source string, fields map[string]string) error {
 		jid, err := types.ParseJID(raw)
 		jid = normalizePeerWireJID(jid)
 		if err != nil || (jid.Server != types.DefaultUserServer && jid.Server != types.HiddenUserServer) {
-			return
+			return nil
 		}
 		alt, _ := types.ParseJID(alternate)
-		out = append(out, peerObservation(jid, alt, source, nil, fields))
+		return emit(peerObservation(jid, alt, source, nil, fields))
 	}
 	// These pairs were delivered to this device in this history event. Never
 	// import the upstream container-global cache as account-local evidence.
 	for _, entry := range data.GetPhoneNumberToLidMappings() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry != nil {
-			add(entry.GetLidJID(), entry.GetPnJID(), "history_contact", nil)
+			if err := add(entry.GetLidJID(), entry.GetPnJID(), "history_contact", nil); err != nil {
+				return err
+			}
 		}
 	}
 	for _, entry := range data.GetInlineContacts() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry == nil {
 			continue
 		}
@@ -277,9 +296,14 @@ func peerHistoryObservations(data *waHistorySync.HistorySync) []domain.WhatsAppP
 		if jid == "" {
 			jid, alt = alt, ""
 		}
-		add(jid, alt, "history_contact", fields)
+		if err := add(jid, alt, "history_contact", fields); err != nil {
+			return err
+		}
 	}
 	for _, entry := range data.GetAccounts() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry == nil {
 			continue
 		}
@@ -295,15 +319,25 @@ func peerHistoryObservations(data *waHistorySync.HistorySync) []domain.WhatsAppP
 		if raw != "" && !strings.Contains(raw, "@") {
 			raw += "@lid"
 		}
-		add(raw, "", source, fields)
+		if err := add(raw, "", source, fields); err != nil {
+			return err
+		}
 	}
 	for _, entry := range data.GetPushnames() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry == nil || entry.GetPushname() == "-" || entry.GetPushname() == "" {
 			continue
 		}
-		add(entry.GetID(), "", "history_push_name", map[string]string{"push_name": entry.GetPushname()})
+		if err := add(entry.GetID(), "", "history_push_name", map[string]string{"push_name": entry.GetPushname()}); err != nil {
+			return err
+		}
 	}
 	for _, conv := range data.GetConversations() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if conv == nil {
 			continue
 		}
@@ -319,9 +353,14 @@ func peerHistoryObservations(data *waHistorySync.HistorySync) []domain.WhatsAppP
 		// A delivered pair remains evidence even when this conversation has
 		// no username. An absent handle still is not an explicit deletion.
 		if alternate != "" || len(fields) > 0 {
-			add(conv.GetID(), alternate, "history_conversation", fields)
+			if err := add(conv.GetID(), alternate, "history_conversation", fields); err != nil {
+				return err
+			}
 		}
 		for _, entry := range conv.GetMessages() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if entry == nil || entry.GetMessage() == nil {
 				continue
 			}
@@ -343,10 +382,12 @@ func peerHistoryObservations(data *waHistorySync.HistorySync) []domain.WhatsAppP
 				value := time.Unix(int64(msg.GetMessageTimestamp()), 0).UTC()
 				at = &value
 			}
-			out = append(out, peerObservation(jid, types.EmptyJID, "history_message", at, map[string]string{"push_name": msg.GetPushName()}))
+			if err := emit(peerObservation(jid, types.EmptyJID, "history_message", at, map[string]string{"push_name": msg.GetPushName()})); err != nil {
+				return err
+			}
 		}
 	}
-	return out
+	return ctx.Err()
 }
 
 func peerIdentityJIDs(members []domain.GroupParticipant) []string {

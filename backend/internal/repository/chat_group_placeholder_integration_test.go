@@ -115,6 +115,51 @@ func TestChatGroupPlaceholderIntegration(t *testing.T) {
 	}
 	messageLifecycleSQL := `SELECT to_jsonb(m)-ARRAY['body','message_type','media_url','media_mimetype','media_filename','media_size','media_asset_id','quoted_message_id','quoted_body','quoted_sender','quoted_is_from_me','latitude','longitude','contact_name','contact_phone','contact_vcard','poll_question','poll_max_selections','group_mentions','media_unavailable_reason']::text[] FROM messages m WHERE id=$1`
 	chatLifecycleSQL := `SELECT to_jsonb(c)-ARRAY['last_message','state_version','updated_at']::text[] FROM chats c WHERE id=$1`
+	t.Run("historical poll commits atomically on import and repair", func(t *testing.T) {
+		for _, repair := range []bool{false, true} {
+			chat := newGroup()
+			old := &domain.Message{AccountID: a, DeviceID: &device, ChatID: chat.ID, MessageID: uuid.NewString(),
+				FromJID: placeholderTestPointer("51999000111@s.whatsapp.net"), Timestamp: baseTime, Status: placeholderTestPointer("received")}
+			wantBefore := 0
+			if repair {
+				old = newPlaceholder(chat)
+				wantBefore = 1
+			}
+			poll := func() *domain.Message {
+				msg := candidate(old)
+				msg.Sender = &domain.MessageSender{Origin: "history"}
+				msg.IsRead = true
+				msg.MessageType = placeholderTestPointer(domain.MessageTypePoll)
+				msg.PollQuestion = placeholderTestPointer("Synthetic question")
+				msg.PollMaxSelections = 1
+				return msg
+			}
+			// Force the second option to violate the real provider storage
+			// limit. Neither the first option nor the message may be committed.
+			if err := repos.Message.CreateHistoricalPoll(ctx, poll(), []string{"A", strings.Repeat("x", 256)}); err == nil {
+				t.Fatal("invalid poll was committed")
+			}
+			var rows, questions, options int
+			check := func(wantRows, wantQuestions, wantOptions int) {
+				t.Helper()
+				err := db.QueryRow(ctx, `SELECT COUNT(DISTINCT m.id), COUNT(DISTINCT m.id) FILTER (WHERE m.message_type='poll'), COUNT(o.id)
+					FROM messages m LEFT JOIN poll_options o ON o.message_id=m.id
+					WHERE m.account_id=$1 AND m.chat_id=$2 AND m.message_id=$3`, a, chat.ID, old.MessageID).Scan(&rows, &questions, &options)
+				if err != nil || rows != wantRows || questions != wantQuestions || options != wantOptions {
+					t.Fatalf("repair=%v message count=%d polls=%d options=%d: %v", repair, rows, questions, options, err)
+				}
+			}
+			check(wantBefore, 0, 0)
+			choices := []string{"A", "B"}
+			if err := repos.Message.CreateHistoricalPoll(ctx, poll(), choices); err != nil {
+				t.Fatal(err)
+			}
+			if err := repos.Message.CreateHistoricalPoll(ctx, poll(), choices); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("unexpected replay: %v", err)
+			}
+			check(1, 1, 2)
+		}
+	})
 	t.Run("same provider replay repairs content and preserves lifecycle", func(t *testing.T) {
 		chat := newGroup()
 		old := newPlaceholder(chat)

@@ -1,11 +1,12 @@
 'use client'
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Check, ChevronRight, Clock3, History, Link2, Plus, RefreshCw } from 'lucide-react'
+import { Check, ChevronRight, History, Link2, Plus, RefreshCw } from 'lucide-react'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
-import { mcpRequest, stateLabels, type Audit, type Connection, type Sender, type Session } from './accountMCP'
+import { mcpRequest, type Audit, type Connection, type Sender, type Session } from './accountMCP'
 import { isMCPPreview, primary, secondary } from './MCPSetup'
 import { MCPWizard } from './MCPWizard'
+import { MCPSessions } from './MCPSessions'
 import { MCPConnectionRow, type OpenSection } from './MCPConnectionRow'
 
 const base = '/api/settings/mcp'
@@ -23,6 +24,8 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
   const title = useRef<HTMLHeadingElement>(null)
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const [generation, refresh] = useState(0)
+  const [checkId, setCheckId] = useState('')
+  const [checkedAt, setCheckedAt] = useState('')
   const task = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -40,6 +43,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
       const senders = lines?.senders
       const senderListAvailable = Array.isArray(senders)
       setSection(previous => previous && clients.some(c => c.id === previous.id && (c.status === 'active' || c.status === 'blocked')) ? previous : undefined)
+      setCheckedAt(new Date().toISOString())
       setStale(false)
       setData({ clients, sessions, events, senders: senderListAvailable ? senders : [], senderListAvailable, defaultOrigins: default_file_origins })
       if (!senderListAvailable) setError('No se pudieron consultar las líneas. Pulsa Actualizar para volver a intentarlo.')
@@ -71,7 +75,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
         setCreatedId('')
         setSection(guideId ? { id: guideId, action: 'guide' } : undefined)
       }
-      setNotice(message); setLoading(true); refresh(n => n + 1)
+      setCheckId(''); setNotice(message); setLoading(true); refresh(n => n + 1)
     } catch (e) {
       if (!controller.signal.aborted && scope === getAuthScope()) setError(e instanceof Error ? e.message : 'No se pudo guardar el cambio.')
     } finally { if (!controller.signal.aborted) { task.current = null; setBusy(false) } }
@@ -84,7 +88,22 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     }
   }, [error, notice, createdId])
   const locked = busy || loading || stale
-  const reload = () => { if (!busy && !loading) { setNotice(''); refresh(n => n + 1) } }
+  function reload(id = '') {
+    if (busy || loading || task.current || getAuthScope() !== scope) return
+    setNotice('')
+    setCheckId(id)
+    setLoading(true)
+    refresh(n => n + 1)
+  }
+  // Returning from ChatGPT should re-read the grant, never create a subscription.
+  useEffect(() => {
+    if (busy || loading || !section || !['created', 'guide', 'setup'].includes(section.action)) return
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') reload(section.id)
+    }
+    document.addEventListener('visibilitychange', onReturn)
+    return () => document.removeEventListener('visibilitychange', onReturn)
+  }, [busy, loading, scope, section])
   function changeView(create: boolean) {
     setNotice(''); setCreatedId(''); setSection(undefined); setCreating(create)
     title.current?.focus({ preventScroll: true })
@@ -102,7 +121,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
           <p className="text-[13px] text-slate-600">{accountName || 'Esta cuenta'} · WhatsApp Web</p></div>
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={secondary} disabled={busy || loading} onClick={reload}>
+        <button type="button" className={secondary} disabled={busy || loading} onClick={() => reload()}>
           <RefreshCw size={15} aria-hidden className={loading ? 'motion-safe:animate-spin' : ''}/> Actualizar
         </button>
         {data && !wizard && !editing && <button type="button" className={primary} disabled={locked} onClick={() => changeView(true)}><Plus size={16}/> Nueva conexión</button>}
@@ -119,17 +138,19 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
           onCreate={body => void save('/clients', 'POST', body, isMCPPreview() ? 'Conexión de prueba creada en Clarín.' : 'Conexión creada en Clarín. Completa la autorización en ChatGPT.')} />
       </div> : <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white shadow-sm">
         {clients.map(c => <MCPConnectionRow key={c.id} connection={c}
-          session={c.status === 'active' && data.sessions.some(s => s.client_id === c.id && s.status === 'active')}
+          session={c.status === 'active' && (c.chatgpt_connected ?? data.sessions.some(s => s.client_id === c.id && s.status === 'active'))}
           senders={data.senders} senderListAvailable={data.senderListAvailable} defaultOrigins={data.defaultOrigins}
           locked={locked || (editing && section?.id !== c.id)}
           action={section?.id === c.id ? section.action : undefined}
           onOpen={action => {
             if (editing && section?.id !== c.id) return
+            setCheckId('')
             setSection(action ? { id: c.id, action } : undefined)
             setNotice('')
             if (!action && c.id === createdId) setCreatedId('')
           }}
-          onRefresh={reload}
+          onRefresh={() => reload(c.id)}
+          checkResult={stale && !loading ? 'failed' : checkId !== c.id ? undefined : loading ? 'checking' : checkedAt}
           onUpdate={(body, guide) => void save('/clients/' + c.id, 'PATCH', body, guide
             ? 'Cambios guardados. Autoriza la conexión en ChatGPT y vuelve a suscribir a Dot una vez para toda la lista.'
             : 'Configuración de la conexión actualizada.', guide ? c.id : undefined)}
@@ -137,11 +158,8 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
         />)}
       </div>}
       {(!wizard || data.sessions.length + data.events.length > 0) && <div className="divide-y divide-slate-100 text-[13px]">
-        <details className="group"><summary className="flex min-h-11 cursor-pointer items-center gap-2 py-2 font-medium text-slate-700"><Clock3 aria-hidden size={16}/> Sesiones ({data.sessions.length}) <ChevronRight aria-hidden size={16} className="ml-auto group-open:rotate-90"/></summary>
-          {!data.sessions.length && <p>Sin sesiones.</p>}
-          {data.sessions.map(s => <div key={s.id} className="flex flex-wrap items-center gap-2 border-t py-2"><span>{s.client_name || 'Conexión'} · {stateLabels[s.status] || s.status} · {date(s.last_seen_at)}</span>
-            {s.status === 'active' && <button type="button" className={secondary} disabled={locked || editing} onClick={() => void save('/sessions/' + s.id, 'PATCH', { status: 'closed' }, 'Sesión cerrada.')}>Cerrar sesión MCP</button>}</div>)}
-        </details>
+        <MCPSessions clients={data.clients} sessions={data.sessions} locked={locked || editing}
+          onClose={id => void save('/sessions/' + encodeURIComponent(id), 'PATCH', { status: 'closed' }, 'Sesión cerrada.')} />
         <details className="group"><summary className="flex min-h-11 cursor-pointer items-center gap-2 py-2 font-medium text-slate-700"><History aria-hidden size={16}/> Actividad reciente ({data.events.length}) <ChevronRight aria-hidden size={16} className="ml-auto group-open:rotate-90"/></summary>
           {!data.events.length && <p>Sin actividad.</p>}
           {data.events.map(a => <div key={a.id} className="border-t py-2">{date(a.created_at)} · {a.client_name || 'Conexión'} · {a.event_type}{a.tool_name && ' · ' + a.tool_name}</div>)}

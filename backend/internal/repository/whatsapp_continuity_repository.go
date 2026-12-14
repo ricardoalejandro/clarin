@@ -636,6 +636,14 @@ func (r *ChatRepository) WhatsAppDeviceOwner(ctx context.Context, accountID, dev
 }
 
 func lockCurrentWhatsAppOwner(ctx context.Context, tx pgx.Tx, accountID, deviceID, ownerID uuid.UUID) error {
+	fingerprint, scoped := ctx.Value(companionSessionKey{}).(string)
+	if scoped && fingerprint == "" {
+		return ErrWhatsAppIdentitySessionChanged
+	}
 	var active uuid.UUID
-	return tx.QueryRow(ctx, `SELECT d.id FROM devices d JOIN whatsapp_device_owner_epochs e ON e.account_id=d.account_id AND e.device_id=d.id AND e.ended_at IS NULL WHERE d.account_id=$1 AND d.id=$2 AND e.owner_id=$3 AND d.delete_operation_id IS NULL FOR SHARE OF d,e`, accountID, deviceID, ownerID).Scan(&active)
+	return tx.QueryRow(ctx, `SELECT d.id FROM devices d JOIN whatsapp_device_owner_epochs e
+		ON e.account_id=d.account_id AND e.device_id=d.id AND e.ended_at IS NULL
+		WHERE d.account_id=$1 AND d.id=$2 AND e.owner_id=$3 AND d.delete_operation_id IS NULL
+		  AND ($4::text='' OR e.session_fingerprint=$4::text) FOR SHARE OF d,e`,
+		accountID, deviceID, ownerID, fingerprint).Scan(&active)
 }

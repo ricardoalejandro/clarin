@@ -91,3 +91,21 @@ func TestGroupPlaceholderCandidate(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoricalPollRejectsInvalidSourceBeforeWriting(t *testing.T) {
+	var repo *MessageRepository
+	msg := placeholderTestCandidate()
+	msg.MessageType = placeholderTestPointer(domain.MessageTypePoll)
+	options := []string{"A", "B"}
+	if err := repo.CreateHistoricalPoll(context.Background(), msg, options); err == nil {
+		t.Fatal("live message accepted through historical import")
+	}
+	msg.Sender = &domain.MessageSender{Origin: "history"}
+	if err := repo.CreateHistoricalPoll(context.Background(), msg, nil); err == nil {
+		t.Fatal("partial poll accepted")
+	}
+	msg.MessageType = placeholderTestPointer(domain.MessageTypeText)
+	if err := repo.CreateHistoricalPoll(context.Background(), msg, options); err == nil {
+		t.Fatal("non-poll accepted")
+	}
+}

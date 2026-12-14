@@ -111,7 +111,7 @@ it('enables reception in the existing assistant connection only after saving a d
   expect(card.getByText('Desactivado')).toBeInTheDocument()
   fail = false
   fireEvent.click(editing.getByRole('button',{name:'Guardar cambios'}))
-  expect(await card.findByText('Pendiente de vincular')).toBeInTheDocument()
+  expect(await card.findByText('Por comprobar')).toBeInTheDocument()
   expect(card.getByText('1 de 20 números autorizados')).toBeInTheDocument()
   expect(card.queryByText('+12025550199')).toBeNull()
   expect(writes).toEqual([
@@ -356,7 +356,9 @@ it('renews changes inside a shared list without expanding permissions and preven
   expect(form.queryByRole('checkbox',{name:'Confirmo el cambio de permisos'})).toBeNull()
   fixture.unavailable = true
   fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
-  expect(await screen.findByRole('alert')).toHaveTextContent('última información disponible')
+  expect(await screen.findByText(/última información disponible/)).toHaveAttribute('role', 'alert')
+  expect(card.getByRole('button',{name:'Comprobar suscripción'})).toBeEnabled()
+  expect(card.queryByText(/Hola, Dot/)).toBeNull()
   expect(card.getByRole('button',{name:'Editar'})).toBeDisabled()
   fixture.unavailable = false
   fireEvent.click(screen.getByRole('button',{name:'Actualizar'}))
@@ -418,4 +420,55 @@ it('asks to renew Dot once for group mentions without broadening permissions in 
   expect(await card.findByText('Menciones en grupos')).toBeVisible()
   expect(card.getByText(/una vez para toda la lista/)).toBeVisible()
   expect(fixture.writes).toEqual([{events_revision:3,events_group_mentions:true}])
+})
+
+it('rechecks Dot even when the status is unchanged and recovers from a failed read without any writes', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  const check = () => fireEvent.click(card.getByRole('button',{name:'Comprobar suscripción'}))
+  fixture.connection.events_check = {
+    state:'active', checked_at:'2026-12-14T17:00:00Z', expires_at:'2026-12-15T11:00:00Z',
+    last_delivered_at:'2026-12-14T16:00:00Z',
+  }
+  check()
+  expect(await card.findByRole('status')).toHaveTextContent(/Comprobado el .*Activo.*Vigente hasta .*ChatGPT aceptó.*no confirma que Dot haya respondido/)
+  fixture.unavailable = true
+  check()
+  expect(await card.findByRole('alert')).toHaveTextContent(/No pudimos actualizar/)
+  expect(card.queryByRole('status')).toBeNull()
+  expect(card.queryByText(/Hola, Dot/)).toBeNull()
+  fixture.unavailable = false
+  fixture.connection.events_check = { state:'offline', checked_at:'2026-12-14T17:30:00Z' }
+  fixture.connection.events_status = 'pending'
+  check()
+  expect(await card.findByRole('status')).toHaveTextContent(/Comprobado el .*WhatsApp desconectado/)
+  expect(card.getByText('Dot sigue vinculado')).toBeVisible()
+  expect(card.queryByRole('button', {name:'Copiar mensaje'})).toBeNull()
+  expect(fixture.writes).toEqual([])
+})
+
+it('uses effective ChatGPT access over a stale session row and rechecks on return from ChatGPT', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  fixture.connection.chatgpt_connected = false
+  fixture.connection.events_check = {state:'permission', checked_at:'2026-12-14T17:30:00Z'}
+  fireEvent(document, new Event('visibilitychange'))
+  expect(await card.findByText('Sin sesión de ChatGPT')).toBeVisible()
+  expect(card.getByText(/No hay una sesión activa/)).toBeVisible()
+  expect(card.queryByText(/Hola, Dot/)).toBeNull()
+  expect(fixture.writes).toEqual([])
+})
+
+it('a failed general refresh leaves the open guide retryable without stale assurance', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  fixture.unavailable = true
+  fireEvent.click(screen.getByRole('button',{name:'Actualizar'}))
+  expect(await card.findByText('Sin verificar')).toBeVisible()
+  expect(card.queryByText(/Suscripción activa/)).toBeNull()
+  expect(card.queryByText('Comprobando…')).toBeNull()
+  fixture.unavailable = false
+  fireEvent.click(card.getByRole('button',{name:'Comprobar suscripción'}))
+  expect(await card.findByRole('status')).toHaveTextContent(/Comprobado el .*Activo/)
+  expect(fixture.writes).toEqual([])
 })

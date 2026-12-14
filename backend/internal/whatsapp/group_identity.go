@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/naperu/clarin/internal/repository"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -304,21 +305,36 @@ func (p *DevicePool) updateGroupParticipantNames(ctx context.Context, instance *
 }
 
 // History cache persistence is asynchronous upstream. Use the trusted names in
-// this event as an input to one projection update, never as Contact mutations.
-func (p *DevicePool) updateHistoricalGroupParticipantNames(ctx context.Context, instance *DeviceInstance, names []*waHistorySync.Pushname) {
-	if len(names) == 0 || !p.GroupsEnabledForAccount(instance.AccountID) || instance.Client == nil || instance.Client.Store == nil || instance.Client.Store.Contacts == nil {
-		return
+// this event as input to the group projection, never as Contact mutations.
+func (p *DevicePool) updateHistoricalGroupParticipantNames(ctx context.Context, instance *DeviceInstance, names []*waHistorySync.Pushname) bool {
+	if len(names) == 0 || !p.GroupsEnabledForAccount(instance.AccountID) {
+		return true
 	}
-	contacts, err := instance.Client.Store.Contacts.GetAllContacts(ctx)
+	_, release, err := p.retainSessionBatch(ctx, instance)
 	if err != nil {
-		return
+		return false
+	}
+	store := instance.Client.Store.Contacts
+	release()
+	if store == nil {
+		return false
+	}
+	contacts, err := store.GetAllContacts(ctx)
+	if err != nil {
+		return false
 	}
 	copyCache := make(map[types.JID]types.ContactInfo, len(contacts))
 	for jid, info := range contacts {
+		if ctx.Err() != nil {
+			return false
+		}
 		copyCache[jid] = info
 	}
 	seeds := []domain.GroupParticipant{}
 	for _, entry := range names {
+		if ctx.Err() != nil {
+			return false
+		}
 		if entry == nil || entry.GetPushname() == "-" {
 			continue
 		}
@@ -336,20 +352,38 @@ func (p *DevicePool) updateHistoricalGroupParticipantNames(ctx context.Context, 
 		}
 		seeds = append(seeds, seed)
 	}
+	for part := range slices.Chunk(seeds, 256) {
+		ids, err := p.projectHistoryNames(ctx, instance, part, copyCache)
+		if err != nil {
+			return false
+		}
+		if p.hub != nil {
+			for _, id := range ids {
+				if ctx.Err() != nil {
+					return false
+				}
+				p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, "chat_group_updated", map[string]interface{}{"chat_id": id, "device_id": instance.ID})
+			}
+		}
+	}
+	return true
+}
+
+func (p *DevicePool) projectHistoryNames(ctx context.Context, instance *DeviceInstance, seeds []domain.GroupParticipant, copyCache map[types.JID]types.ContactInfo) ([]uuid.UUID, error) {
+	ctx, release, err := p.retainSessionBatch(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	updates := make([]domain.GroupParticipant, 0, len(seeds))
 	for _, seed := range seeds {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		resolved := resolveCachedGroupParticipant(ctx, instance, seed, copyCache)
 		if resolved.NameSource != "phone" && resolved.NameSource != "unavailable" {
 			updates = append(updates, resolved)
 		}
 	}
-	ids, err := p.repos.Chat.UpdateGroupMemberNames(ctx, instance.AccountID, instance.ID, updates)
-	if err != nil {
-		return
-	}
-	if p.hub != nil {
-		for _, id := range ids {
-			p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, "chat_group_updated", map[string]interface{}{"chat_id": id, "device_id": instance.ID})
-		}
-	}
+	return p.repos.Chat.UpdateGroupMemberNames(ctx, instance.AccountID, instance.ID, updates)
 }

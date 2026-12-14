@@ -15,10 +15,10 @@ import (
 // The worker can still send Logout over its authenticated socket. Expire the
 // handoff if another process claims the job or the queue is backed up.
 func (p *DevicePool) holdForLogout(operationID uuid.UUID, client *whatsmeow.Client) bool {
-	if operationID == uuid.Nil || client == nil || client.Store == nil || !client.IsLoggedIn() || !client.IsConnected() {
+	if operationID == uuid.Nil || client == nil || client.Store == nil || !client.IsLoggedIn() {
 		return false
 	}
-	if _, ok := client.Store.Container.(*activeDeviceContainer); !ok {
+	if c, ok := client.Store.Container.(*activeDeviceContainer); !ok || c == nil || c.revocationRecorded() {
 		return false
 	}
 	return p.queueLogoutClient(operationID, client)

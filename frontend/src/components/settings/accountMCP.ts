@@ -1,6 +1,15 @@
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 
+export interface DotCheck {
+  state: 'active' | 'offline' | 'expired' | 'permission' | 'unavailable' | 'error' | 'missing' | 'changed'
+  checked_at: string
+  expires_at?: string
+  last_delivered_at?: string
+}
+
 export interface Connection {
+  chatgpt_connected?: boolean
+  events_check?: DotCheck
   id: string; name: string; status: string; allow_send: boolean; oauth_redirect_uri: string; oauth_client_id?: string
   send_only?: boolean
   file_download_mode?: 'restricted' | 'trusted'
@@ -12,7 +21,10 @@ export interface Connection {
   events_status?: 'disabled' | 'pending' | 'active' | 'error'; events_last_error?: string
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
-export interface Session { id: string; client_id?: string; client_name?: string; status: string; last_seen_at: string }
+export interface Session {
+  id: string; client_id?: string; client_name?: string; status: string; dot_subscription?: boolean
+  first_seen_at?: string; last_seen_at: string; disconnected_at?: string | null; expires_at?: string | null
+}
 export interface Audit { id: string; event_type: string; tool_name?: string; client_name?: string; created_at: string }
 
 export const stateLabels: Record<string, string> = {
@@ -117,20 +129,39 @@ export function eventAccess(access: Access, settings: EventSettingsDraft): Acces
 }
 
 export const eventStatusLabels = {
-  disabled: 'Desactivado', pending: 'Pendiente de vincular', active: 'Activo', error: 'Error',
+  disabled: 'Desactivado', pending: 'Por comprobar', active: 'Activo', error: 'Error',
 }
 
 export function connectionEventStatus(connection: Connection): keyof typeof eventStatusLabels {
   if (!connection.events_enabled) return 'disabled'
   if (connection.status !== 'active') return 'error'
+  const state = connection.events_check?.state
+  if (state) {
+    if (state === 'active' || state === 'offline') return 'active'
+    return state === 'error' ? 'error' : 'pending'
+  }
   return connection.events_status === 'active' || connection.events_status === 'error' ? connection.events_status : 'pending'
 }
 
+const dotLabels: Record<DotCheck['state'], string> = {
+  active: 'Activo', offline: 'Vinculado · WhatsApp desconectado', unavailable: 'Revisar línea',
+  expired: 'Suscripción vencida', permission: 'Revisar permiso', missing: 'Sin suscripción',
+  changed: 'Revisar cambios', error: 'Error',
+}
+
+export function dotLabel(connection: Connection, lineConnected?: boolean) {
+  const status = connectionEventStatus(connection)
+  if (status === 'disabled' || status === 'error') return eventStatusLabels[status]
+  if (status === 'active' && lineConnected === false) return dotLabels.offline
+  const state = connection.events_check?.state
+  return (state && dotLabels[state]) || eventStatusLabels[status]
+}
+
 export function eventDeliveryErrorLabel(reason?: string) {
-  if (reason === 'timeout') return 'ChatGPT no respondió a tiempo. Pulsa Actualizar para consultar el estado.'
-  if (reason === 'challenge_failed') return 'No se pudo verificar la recepción en ChatGPT. Vuelve a vincular Dot.'
+  if (reason === 'timeout') return 'ChatGPT no respondió a tiempo.'
+  if (reason === 'challenge_failed') return 'No se pudo verificar la recepción en ChatGPT.'
   if (reason === 'tls_error' || reason === 'connection_refused' || reason === 'http_4xx' || reason === 'http_5xx') {
-    return 'No se pudo entregar el evento a ChatGPT. Pulsa Actualizar para consultar el estado.'
+    return 'No se pudo entregar la notificación a ChatGPT.'
   }
   return 'La recepción no está disponible. Revisa la línea y la autorización de eventos en ChatGPT.'
 }

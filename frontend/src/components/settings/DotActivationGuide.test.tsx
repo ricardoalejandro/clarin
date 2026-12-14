@@ -29,7 +29,7 @@ it('guides activation without transmitting the connection, personal data or untr
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   const { rerender } = render(<DotActivationGuide connection={assistant} onRefresh={refresh} />)
-  expect(screen.getByText(/Falta que Dot se suscriba/)).toBeInTheDocument()
+  expect(screen.getByText(/No se ha podido confirmar la suscripción de Dot/)).toBeInTheDocument()
   expect(screen.getByText(assistant.name)).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /Complementos de ChatGPT/ })).toHaveAttribute('href', 'https://chatgpt.com/plugins')
   const message = screen.getByText(/suscríbete a los mensajes nuevos/).textContent
@@ -68,10 +68,11 @@ it('offers manual copying when clipboard access fails and ignores late results a
   expect(screen.queryByText('Mensaje copiado')).toBeNull()
 })
 
-it('keeps the message available during disconnection without exposing delivery details or claiming success', () => {
+it('preserves a valid subscription during disconnection without exposing delivery details or claiming success', () => {
   const { rerender } = render(<DotActivationGuide connection={{ ...assistant, events_status: 'active' }} lineConnected={false} />)
   expect(screen.getByText(/Vuelve a conectarla en Dispositivos/)).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Copiar mensaje' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Copiar mensaje' })).toBeNull()
+  expect(screen.getByText('Dot sigue vinculado')).toBeVisible()
   expect(screen.queryByText(/Suscripción activa/)).toBeNull()
   rerender(<DotActivationGuide connection={{ ...assistant, events_status: 'error', events_last_error: 'private-callback' }} />)
   expect(screen.getByText(/La recepción no está disponible/)).toBeInTheDocument()
@@ -106,7 +107,7 @@ it('copies one subscription for the entire list and directs replies only to each
   expect(text).toMatch(/números autorizados.*por separado.*send_chat_message.*eventId.*event_id.*único destino.*sin chat_id ni recipient_phone/)
   expect(text).not.toMatch(/1202555|private-|No incluir|https:/)
   rerender(<DotActivationGuide connection={{ ...connection, events_status: 'active' }} session={false} />)
-  expect(screen.getByText(/No hay una sesión activa de ChatGPT/)).toBeVisible()
+  expect(screen.queryByText(/No hay una sesión activa de ChatGPT/)).toBeNull()
   expect(screen.getByText(/Hola, Dot/).parentElement).toHaveTextContent(/2 números autorizados.*··· 101/)
   expect(screen.queryByText(/1202555|··· 121|··· 122|··· 199/)).toBeNull()
   expect(screen.queryByRole('button', { name: 'Copiar mensaje' })).toBeNull()
@@ -128,4 +129,19 @@ it('protects group replies with one authorized phone and explains how to make a 
   fireEvent.click(screen.getByText('¿No recibes la respuesta?'))
   expect(screen.getByText(/Escribir el nombre como texto no basta/)).toBeVisible()
   expect(screen.queryByText(/Los grupos y el historial quedan fuera/)).toBeNull()
+})
+
+it.each([
+  ['permission', /Falta el permiso/], ['expired', /La suscripción venció/],
+  ['missing', /aún no registra una suscripción/], ['changed', /otra configuración/],
+  ['unavailable', /línea elegida ya no está disponible/], ['error', /La entrega se detuvo/],
+] as const)('only offers the action matching verified %s evidence', (state, explanation) => {
+  render(<DotActivationGuide connection={{...assistant, events_status:'active',
+    events_check:{state,checked_at:'2026-12-14T17:00:00Z'}}} session />)
+  expect(screen.getByText(explanation)).toBeVisible()
+  expect(screen.queryByText(/Hola, Dot/)).toBeNull()
+  expect(screen.queryByText(/No hay una sesión/)).toBeNull()
+  const copy = screen.queryByRole('button',{name:'Copiar mensaje'})
+  if (state === 'unavailable') expect(copy).toBeNull()
+  else expect(copy).toBeEnabled()
 })

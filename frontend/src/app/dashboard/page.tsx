@@ -659,7 +659,7 @@ export default function DashboardPage() {
           {!hasAgenda && !sections.chats && sections.devices && devices && devices.issues.length > 0 && (
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm shadow-slate-200/30">
               <div className="border-b border-slate-100 px-4 py-3"><h2 className="text-sm font-black text-slate-800">Canales con incidencia</h2></div>
-              <div className="divide-y divide-slate-100">{devices.issues.map(device => <Link key={device.id} href="/dashboard/devices" className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50"><Smartphone className="h-4 w-4 text-slate-400" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-slate-700">{device.name}</p><p className="text-[11px] text-slate-400">{device.phone || 'Sin número'}</p></div><span className="text-[10px] font-bold text-rose-600">{device.status === 'connecting' ? 'Conexión pendiente' : 'Desconectado'}</span></Link>)}</div>
+              <div className="divide-y divide-slate-100">{devices.issues.map(device => <Link key={device.id} href="/dashboard/devices" className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50"><Smartphone className="h-4 w-4 text-slate-400" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-slate-700">{device.name}</p><p className="text-[11px] text-slate-400">{device.phone || 'Sin número'}</p></div><span className="text-[10px] font-bold text-rose-600">Desconectado</span></Link>)}</div>
             </section>
           )}
         </div>

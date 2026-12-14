@@ -167,9 +167,24 @@ func (s *Server) handleMessagingSenders(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true, "senders": available})
 }
 func (s *Server) handleMessagingClients(c *fiber.Ctx) error {
-	x, err := s.repos.MCP.ListMessagingClients(c.Context(), messagingAccount(c))
+	account := messagingAccount(c)
+	x, err := s.repos.MCP.ListMessagingClients(c.Context(), account)
 	if err != nil {
 		return mcpDBFailure(c, err)
+	}
+	// The pool may already have lost a transport still marked connected in
+	// storage. A local check can downgrade readiness but cannot grant access.
+	for _, client := range x {
+		if client.EventsCheck == nil || client.EventsCheck.State != "active" {
+			continue
+		}
+		device := client.SenderDeviceID
+		if device != nil && s.liveMessagingSender(*device) {
+			if status, _ := s.pool.DeviceConnectionState(account, *device); status == domain.DeviceStatusConnected {
+				continue
+			}
+		}
+		client.EventsCheck.State, client.EventsStatus = "offline", "pending"
 	}
 	defaults := []string{}
 	if s.cfg != nil {

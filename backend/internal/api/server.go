@@ -2332,7 +2332,15 @@ func (s *Server) handleDisconnectDevice(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid device ID"})
 	}
-	dev, _ := s.services.Device.GetByID(c.Context(), deviceID)
+	ctx, cancel := context.WithTimeout(c.Context(), whatsapp.DeviceAdmissionTimeout)
+	defer cancel()
+	dev, readErr := s.services.Device.GetByID(ctx, deviceID)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return deviceActionFailure(c, whatsapp.ErrDeviceLifecycleBusy)
+		}
+		return deviceActionFailure(c, readErr)
+	}
 	if dev == nil || dev.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
 	}
@@ -2343,7 +2351,7 @@ func (s *Server) handleDisconnectDevice(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Este canal usa WhatsApp API Oficial y no usa desconexión QR"})
 	}
 
-	if err := s.services.Device.Disconnect(c.Context(), deviceID); err != nil {
+	if err := s.services.Device.Disconnect(ctx, deviceID); err != nil {
 		return deviceActionFailure(c, err)
 	}
 
@@ -2356,7 +2364,15 @@ func (s *Server) handleResetDevice(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid device ID"})
 	}
-	dev, _ := s.services.Device.GetByID(c.Context(), deviceID)
+	ctx, cancel := context.WithTimeout(c.Context(), whatsapp.DeviceAdmissionTimeout)
+	defer cancel()
+	dev, readErr := s.services.Device.GetByID(ctx, deviceID)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return deviceActionFailure(c, whatsapp.ErrDeviceLifecycleBusy)
+		}
+		return deviceActionFailure(c, readErr)
+	}
 	if dev == nil || dev.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
 	}
@@ -2367,7 +2383,7 @@ func (s *Server) handleResetDevice(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Este canal usa WhatsApp API Oficial y no se re-vincula por QR"})
 	}
 
-	if err := s.services.Device.Reset(c.Context(), deviceID); err != nil {
+	if err := s.services.Device.Reset(ctx, deviceID); err != nil {
 		return deviceActionFailure(c, err)
 	}
 
@@ -2380,7 +2396,15 @@ func (s *Server) handleDeleteDevice(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid device ID"})
 	}
-	dev, _ := s.services.Device.GetByID(c.Context(), deviceID)
+	ctx, cancel := context.WithTimeout(c.Context(), whatsapp.DeviceAdmissionTimeout)
+	defer cancel()
+	dev, readErr := s.services.Device.GetByID(ctx, deviceID)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return deviceActionFailure(c, whatsapp.ErrDeviceLifecycleBusy)
+		}
+		return deviceActionFailure(c, readErr)
+	}
 	if dev == nil || dev.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
 	}
@@ -2392,8 +2416,11 @@ func (s *Server) handleDeleteDevice(c *fiber.Ctx) error {
 		})
 	}
 
-	result, err := s.services.Device.Delete(c.Context(), accountID, deviceID)
+	result, err := s.services.Device.Delete(ctx, accountID, deviceID)
 	if err != nil {
+		if errors.Is(err, whatsapp.ErrDeviceLifecycleBusy) {
+			return deviceActionFailure(c, err)
+		}
 		if errors.Is(err, repository.ErrDeviceNotFound) {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Dispositivo no encontrado"})
 		}

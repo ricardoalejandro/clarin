@@ -45,7 +45,9 @@ func retryDeviceDeletion(c *fiber.Ctx, enqueue func(context.Context, uuid.UUID, 
 
 func deviceActionFailure(c *fiber.Ctx, err error) error {
 	status, code, message := fiber.StatusInternalServerError, "device_action_failed", "No se pudo completar la acción del dispositivo; recarga su estado antes de reintentar"
-	if errors.Is(err, whatsapp.ErrDeviceConnectionFailed) {
+	if errors.Is(err, whatsapp.ErrDeviceLifecycleBusy) {
+		status, code, message = fiber.StatusServiceUnavailable, "device_lifecycle_busy", "El dispositivo está ocupado. Inténtalo de nuevo en unos segundos."
+	} else if errors.Is(err, whatsapp.ErrDeviceConnectionFailed) {
 		status, code, message = fiber.StatusServiceUnavailable, "whatsapp_connection_failed", "No se pudo conectar con WhatsApp. Vuelve a intentarlo en unos instantes."
 	} else if errors.Is(err, whatsapp.ErrDeviceRelinkRequired) {
 		status, code, message = fiber.StatusConflict, "whatsapp_relink_required", "La sesión de WhatsApp ya no está disponible. Usa «Re-vincular» en este dispositivo."
