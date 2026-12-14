@@ -1,30 +1,38 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { RefreshCw, Check, Copy, ExternalLink, MessageCircle, Search, Send, ShieldCheck } from 'lucide-react'
+import { RefreshCw, Check, Copy, ExternalLink, MessageCircle, MessagesSquare, ShieldCheck } from 'lucide-react'
 import { connectionAccess, connectionScopes, type Connection, type ConnectionGoal } from './accountMCP'
 
 export const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50'
 export const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50'
 export const field = 'mt-1.5 min-h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100'
 const goals = [
-  { id: 'read', icon: Search, title: 'Consultar mis chats', text: 'Busca y resume conversaciones sin permitir envíos.' },
-  { id: 'dot', icon: MessageCircle, title: 'Hablar con Dot por WhatsApp', text: 'Escríbele a tu asistente desde tu teléfono y recibe su respuesta en WhatsApp.' },
-  { id: 'send', icon: Send, title: 'Enviar mensajes desde ChatGPT', text: 'Envía textos y archivos. Tú decides si compartes el historial.' },
+  { id: 'chatgpt', icon: MessagesSquare, title: 'Gestionar WhatsApp desde ChatGPT',
+    text: 'Pide a ChatGPT que consulte tus chats o envíe mensajes. Tú eliges los permisos.', example: 'Resume los mensajes de hoy.' },
+  { id: 'dot', icon: MessageCircle, title: 'Hablar con Dot por WhatsApp',
+    text: 'Hasta 20 números autorizados pueden escribir al asistente y recibir respuestas en ese mismo chat.', example: 'Dot, ayúdame a redactar una propuesta.' },
 ] as const
 
 export function GoalPicker({ value, onChange }: { value: ConnectionGoal; onChange: (goal: ConnectionGoal) => void }) {
   const group = useId()
-  return <fieldset className="min-w-0 space-y-2">
-    <legend className="mb-1 text-lg font-semibold text-slate-900">¿Qué quieres hacer?</legend>
-    {goals.map(({ id, icon: Icon, title, text }) => {
+  return <fieldset className="min-w-0">
+    <legend className="mb-3 text-lg font-semibold text-slate-900">¿Dónde quieres empezar la conversación?</legend>
+    <div className="grid gap-3 [@container(min-width:590px)]:grid-cols-2">
+    {goals.map(({ id, icon: Icon, title, text, example }) => {
       const active = value === id
-      return <label key={id} className={'flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border px-3 py-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-600 has-[:focus-visible]:ring-offset-2 ' +
-        (active ? 'border-emerald-600 bg-emerald-50/70' : 'border-slate-200 bg-white hover:border-slate-400')}>
-        <span className={'grid h-9 w-9 shrink-0 place-items-center rounded-xl ' + (active ? 'bg-white text-emerald-700' : 'bg-slate-100 text-slate-500')}><Icon aria-hidden size={18}/></span>
-        <span className="min-w-0 flex-1"><span className="block font-semibold text-slate-900">{title}</span>
-          <span id={group + id} className="mt-0.5 block text-[13px] leading-5 text-slate-600">{text}</span></span>
-        <input aria-label={title} aria-describedby={group + id} type="radio" name={group} className="h-4 w-4 shrink-0 accent-emerald-700" checked={active} onChange={() => onChange(id)} />
+      return <label key={id} className={'flex min-w-0 cursor-pointer flex-col gap-2 rounded-2xl border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-600 has-[:focus-visible]:ring-offset-2 motion-reduce:transition-none [@container(min-width:500px)]:p-4 ' +
+        (active ? 'border-emerald-600 bg-emerald-50/60 ring-1 ring-emerald-600' : 'border-slate-200 bg-white hover:border-slate-400')}>
+        <span className="flex min-w-0 items-center gap-2">
+          <Icon aria-hidden size={19} className={'shrink-0 ' + (active ? 'text-emerald-700' : 'text-slate-500')}/>
+          <span className="min-w-0 flex-1 font-semibold text-slate-900">{title}</span>
+          <input aria-label={title} aria-describedby={group + id} type="radio" name={group} className="h-4 w-4 shrink-0 accent-emerald-700" checked={active} onChange={() => onChange(id)} />
+        </span>
+        <span id={group + id} className="flex flex-1 flex-col gap-2 text-[13px] leading-5 text-slate-600">
+          <span>{text}</span>
+          <span className="mt-auto border-l-2 border-emerald-300 pl-2 font-medium text-slate-800">«{example}»</span>
+        </span>
       </label>
     })}
+    </div>
   </fieldset>
 }
 

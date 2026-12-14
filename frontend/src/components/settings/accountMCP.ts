@@ -7,7 +7,8 @@ export interface Connection {
   file_origins?: string[] | null
   sender_device_id?: string | null; sender_epoch_id?: string | null; sender_phone?: string
   line_device_id?: string | null; line_epoch_id?: string | null; line_phone?: string
-  events_enabled?: boolean; events_authorized_phone?: string; events_revision?: number
+  events_enabled?: boolean; events_authorized_phones?: string[] | null; events_authorized_phone?: string; events_revision?: number
+  events_group_mentions?: boolean
   events_status?: 'disabled' | 'pending' | 'active' | 'error'; events_last_error?: string
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
@@ -24,9 +25,11 @@ export function connectionSender(connection: Connection, senders: Sender[]) {
   return senders.find(s => s.id === device && s.epoch_id === epoch)
 }
 
-export type AccessProfile = 'read' | 'read_send' | 'send_only'
+// 'none' exists only while the administrator is changing checkboxes. It can never be saved.
+export type AccessProfile = 'read' | 'read_send' | 'send_only' | 'none'
 export type Access = { profile: AccessProfile; epoch: string }
 export const profileLabels: Record<AccessProfile, string> = {
+  none: 'Sin permisos seleccionados',
   read: 'Solo lectura',
   read_send: 'Lectura y envío directo',
   send_only: 'Envío sin acceso al historial',
@@ -41,6 +44,7 @@ export function connectionAccess(connection: Connection): Access {
 
 export function senderPayload(access: Access, senders: Sender[]) {
   const { profile, epoch } = access
+  if (profile === 'none') return null
   if (profile === 'read' && !epoch) return { allow_send: false, send_only: false }
   const sender = senders.find(s => s.epoch_id === epoch)
   if (!sender) return null
@@ -48,10 +52,16 @@ export function senderPayload(access: Access, senders: Sender[]) {
   return { allow_send: true, send_only: profile === 'send_only', sender_device_id: sender.id, sender_epoch_id: sender.epoch_id }
 }
 
-export type EventSettingsDraft = { enabled: boolean; phone: string }
+export const MAX_DOT_PHONES = 20
+export type EventSettingsDraft = { enabled: boolean; phones: string[]; pending?: string; groupMentions?: boolean }
+
+export function eventPhones(connection: Connection): string[] {
+  // A plural list, including an explicit empty one, is authoritative.
+  return connection.events_authorized_phones ?? (connection.events_authorized_phone ? [connection.events_authorized_phone] : [])
+}
 
 export function connectionEventSettings(connection?: Connection): EventSettingsDraft {
-  return { enabled: connection?.events_enabled === true, phone: connection?.events_authorized_phone ?? '' }
+  return { enabled: connection?.events_enabled === true, phones: connection ? eventPhones(connection) : [], groupMentions: !!connection?.events_group_mentions }
 }
 
 export function normalizedEventPhone(value: string) {
@@ -59,21 +69,51 @@ export function normalizedEventPhone(value: string) {
   return /^\+[1-9][0-9]{6,14}$/.test(phone) ? phone : null
 }
 
+// Include valid unsaved input on Continue/Save, even if the user did not click Add.
+// Keep invalid rows so validation rejects the entire change instead of silently dropping them.
+export function eventDraftPhones(settings: EventSettingsDraft) {
+  const pending = settings.pending?.trim()
+  // Strip blank separators, but never accept a paste consisting only of delimiters.
+  const entries = pending ? pending.split(/[,;\t\r\n]+/).filter(row => row.trim()) : []
+  if (pending && !entries.length) entries.push(pending)
+  return [...settings.phones, ...entries].map(row => normalizedEventPhone(row) ?? row.trim())
+}
+
 export function eventSettingsProblem(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
   if (!settings.enabled) return null
-  if (access.profile === 'read') return 'Selecciona un permiso de envío para recibir tus mensajes en Dot.'
+  if (access.profile === 'read' || access.profile === 'none') return 'Activa «Enviar mensajes» para que Dot pueda responder.'
   const sender = senders.find(s => s.epoch_id === access.epoch)
-  if (!sender) return 'Selecciona una línea conectada y verificada para recibir tus mensajes.'
-  const phone = normalizedEventPhone(settings.phone)
-  if (!phone) return 'Introduce un único número internacional con + y código de país.'
+  if (!sender) return 'Selecciona una línea conectada y verificada para recibir mensajes.'
+  const phones = eventDraftPhones(settings)
+  if (!phones.length) return 'Añade al menos un número con + y código de país.'
+  if (phones.length > MAX_DOT_PHONES) return `Se admiten hasta ${MAX_DOT_PHONES} números. Quita los que sobren antes de continuar.`
   const senderPhone = normalizedEventPhone(sender.phone.startsWith('+') ? sender.phone : '+' + sender.phone)
-  if (phone === senderPhone) return 'El número autorizado debe ser distinto de la línea del asistente.'
+  const seen = new Set<string>()
+  for (const [i, phone] of phones.entries()) {
+    if (!normalizedEventPhone(phone)) return `Revisa el número ${i + 1}. Usa + y código de país, con 7 a 15 dígitos en total.`
+    if (phone === senderPhone) return `El número ${i + 1} debe ser distinto de la línea del asistente.`
+    if (seen.has(phone)) return `El número ${i + 1} ya está en la lista. Quita el duplicado.`
+    seen.add(phone)
+  }
   return null
 }
 
 export function eventSettingsPayload(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
   if (eventSettingsProblem(settings, access, senders)) return null
-  return { events_enabled: settings.enabled, events_authorized_phone: normalizedEventPhone(settings.phone) ?? '' }
+  return {
+    events_enabled: settings.enabled,
+    events_authorized_phones: settings.enabled ? eventDraftPhones(settings).sort() : [],
+    ...(settings.enabled && settings.groupMentions ? { events_group_mentions: true } : {}),
+  }
+}
+
+export function usesSharedDot(settings: EventSettingsDraft) {
+  return settings.enabled && (!!settings.groupMentions || eventDraftPhones(settings).length > 1)
+}
+
+export function eventAccess(access: Access, settings: EventSettingsDraft): Access {
+  return usesSharedDot(settings) && access.profile === 'read_send'
+    ? { ...access, profile: 'send_only' } : access
 }
 
 export const eventStatusLabels = {
@@ -136,14 +176,15 @@ export function filePolicyPayload(policy: FilePolicyDraft) {
 
 export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings()) {
   const uri = redirect.trim()
-  const access = senderPayload(draft, senders)
+  const access = senderPayload(eventAccess(draft, events), senders)
   const files = filePolicyPayload(policy)
   const reception = eventSettingsPayload(events, draft, senders)
   if (!access || !files || !reception || !name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
   return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files, ...reception }
 }
 
-export function editedClientPayload(original: Connection, access: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original)) {
+export function editedClientPayload(original: Connection, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original)) {
+  const access = eventAccess(draft, events)
   const before = connectionAccess(original)
   let change = {}
   if (before.profile !== access.profile || before.epoch !== access.epoch) {
@@ -157,15 +198,18 @@ export function editedClientPayload(original: Connection, access: Access, sender
   if (files.file_download_mode !== stored?.file_download_mode) change = { ...change, file_download_mode: files.file_download_mode }
   if (JSON.stringify(files.file_origins) !== JSON.stringify(stored?.file_origins)) change = { ...change, file_origins: files.file_origins }
   const beforeEvents = connectionEventSettings(original)
-  const phone = normalizedEventPhone(events.phone) ?? ''
-  const eventsChanged = beforeEvents.enabled !== events.enabled || (normalizedEventPhone(beforeEvents.phone) ?? '') !== phone
+  const listChanged = events.enabled && JSON.stringify(eventDraftPhones(beforeEvents).sort()) !== JSON.stringify(eventDraftPhones(events).sort())
+  const mentionsChanged = events.enabled && !!beforeEvents.groupMentions !== !!events.groupMentions
+  const eventsChanged = beforeEvents.enabled !== events.enabled || listChanged || mentionsChanged
   if (eventsChanged || (events.enabled && (before.profile !== access.profile || before.epoch !== access.epoch))) {
     const reception = eventSettingsPayload(events, access, senders)
     if (!reception) return null
     if (beforeEvents.enabled !== reception.events_enabled) change = { ...change, events_enabled: reception.events_enabled }
-    if ((normalizedEventPhone(beforeEvents.phone) ?? '') !== reception.events_authorized_phone) change = { ...change, events_authorized_phone: reception.events_authorized_phone }
+    if (listChanged) change = { ...change, events_authorized_phones: reception.events_authorized_phones }
+    if (mentionsChanged) change = { ...change, events_group_mentions: !!events.groupMentions }
   }
-  return Object.keys(change).length ? change : null
+  if (!Object.keys(change).length) return null
+  return original.events_revision == null ? change : { ...change, events_revision: original.events_revision }
 }
 
 export async function mcpRequest<T>(path: string, scope: string, signal: AbortSignal, method = 'GET', body?: object): Promise<T> {
@@ -186,10 +230,11 @@ export async function mcpRequest<T>(path: string, scope: string, signal: AbortSi
   return result as T
 }
 
-export type ConnectionGoal = 'read' | 'dot' | 'send'
+export type ConnectionGoal = 'chatgpt' | 'dot'
 
-export function goalAccess(goal: ConnectionGoal, history: boolean): AccessProfile {
-  return goal === 'read' ? 'read' : history ? 'read_send' : 'send_only'
+export function accessProfile(read: boolean, send: boolean): AccessProfile {
+  if (send) return read ? 'read_send' : 'send_only'
+  return read ? 'read' : 'none'
 }
 
 export function connectionScopes(connection: Connection) {

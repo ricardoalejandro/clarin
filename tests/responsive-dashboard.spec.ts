@@ -1430,6 +1430,52 @@ test.describe('Clarin responsive authenticated matrix', () => {
     expect(connects).toBe(2)
   })
 
+  test('Dispositivos permite reintentar una eliminación en pausa y libera la plaza al finalizar', async ({ page }) => {
+    test.skip(!useMockSession, 'Solo prueba respuestas simuladas de eliminación')
+    test.setTimeout(60_000)
+    await authenticate(page)
+    const device = {
+      id: 'removal-test', provider: 'whatsapp_web', name: 'Línea de prueba', status: 'deleting',
+      deletion: {
+        operation_id: 'synthetic-removal', attempts: 6, phase: 'pending', state: 'paused',
+        error_code: 'whatsapp_cleanup_retry', can_retry: true, requested_at: new Date(Date.now() - 34 * 60_000).toISOString(),
+      },
+    }
+    let removed = false
+    let retries = 0
+    await page.route('**/api/devices', route => route.fulfill({ json: { success: true, devices: removed ? [] : [device] } }))
+    await page.route('**/api/devices/removal-test/deletion/retry', route => {
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().postDataJSON()).toEqual({ operation_id: device.deletion.operation_id, attempts: 6 })
+      retries++
+      device.deletion = { ...device.deletion, state: 'working', attempts: 7, can_retry: false, error_code: '' }
+      return route.fulfill({ status: 202, json: {
+        success: true, device_id: device.id, operation_id: device.deletion.operation_id, deletion_status: 'pending',
+      } })
+    })
+    await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('article').filter({ hasText: device.name })
+    const retry = row.getByRole('button', { name: 'Reintentar eliminación' })
+    await expect(row.getByText('Eliminación en pausa')).toBeVisible()
+    await expect(row.getByText(/6 intentos/)).toBeVisible()
+    for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 740 })
+      await retry.scrollIntoViewIfNeeded()
+      await expect(retry).toBeInViewport({ ratio: 0.99 })
+      await expect.poll(() => row.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+      expect((await retry.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+    await retry.click()
+    await expect(row.getByText(/7 intentos/)).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await expect(page.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    removed = true
+    await row.getByRole('button', { name: 'Comprobar estado' }).click()
+    await expect(page.getByText('No hay dispositivos')).toBeVisible()
+    await expect(page.getByText('0 dispositivos en la cuenta')).toBeVisible()
+    expect(retries).toBe(1)
+  })
+
   test('Dispositivos conserva la vinculación por QR en una laptop táctil amplia', async ({ page }) => {
     test.setTimeout(60_000)
     await page.setViewportSize({ width: 1024, height: 768 })

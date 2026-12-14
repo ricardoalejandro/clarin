@@ -191,17 +191,45 @@ h1 { font-size: clamp(24px, 5vw, 30px); line-height: 1.2; margin: 0 0 12px; }
 p { color: #526178; line-height: 1.55; margin: 0 0 20px; }
 strong { color: #162236; overflow-wrap: anywhere; }
 .details { background: #f6f8fc; border: 1px solid #e7edf5; border-radius: 12px; padding: 18px; margin: 24px 0; }
+details { margin-top: 14px; }
+summary { cursor: pointer; color: #07654f; font-weight: 600; }
+.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 6px 12px; padding: 0; margin-top: 10px; font-size: 14px; font-variant-numeric: tabular-nums; list-style: none; }
+.numbers li { margin: 0; overflow-wrap: anywhere; }
 h2 { font-size: 15px; margin: 0 0 10px; }
 ul { color: #3f4e65; padding-left: 20px; line-height: 1.5; margin: 0; }
 li + li { margin-top: 8px; }
 form { display: flex; gap: 12px; flex-wrap: wrap; }
 button { border: 1px solid #d8e0eb; border-radius: 10px; background: white; color: #263b5d; cursor: pointer; font: inherit; font-weight: 650; padding: 12px 20px; }
-button[value="allow"] { background: #2659c4; border-color: #2659c4; color: white; }
+button[value="allow"] { background: #047857; border-color: #2659c4; color: white; }
 button:focus-visible { outline: 3px solid #98b9ff; outline-offset: 2px; }
 @media (max-width: 480px) { main { margin: 24px auto; } .card { padding: 24px; } form { flex-direction: column; } }
 `
 
-var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head><body><main><div class="brand">Clarín</div><section class="card"><h1>Conectar ChatGPT a Clarín</h1><p>La conexión <strong>{{.Client}}</strong> solicita acceso a los chats de WhatsApp de <strong>{{.Account}}</strong>.</p><div class="details"><h2>Permisos solicitados</h2><ul>{{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}{{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}{{if .Events}}<li>Recibir en Dot tus mensajes nuevos de <strong>{{.EventsPhone}}</strong>, incluidos los adjuntos disponibles. Clarín filtra el remitente antes de crear eventos: ningún otro número se entrega a Dot. Este permiso no concede acceso al historial general.</li>{{end}}</ul></div><form method="post"><input type="hidden" name="consent" value="{{.Proof}}"><button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form></section></main></body></html>`))
+var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head>
+<body><main><div class="brand">Clarín</div><section class="card">
+<h1>Conectar ChatGPT a Clarín</h1>
+<p>La conexión <strong>{{.Client}}</strong> solicita acceso a WhatsApp en la cuenta <strong>{{.Account}}</strong>.</p>
+<div class="details"><h2>Permisos solicitados</h2><ul>
+{{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}
+{{if .SharedDot}}
+<li>Responder desde <strong>{{.Sender}}</strong> únicamente al chat que originó cada mensaje autorizado, sin acceso al historial general ni envíos a otros destinatarios.</li>
+{{if .Events}}
+<li>Dot recibirá los mensajes nuevos de <strong>{{len .EventsPhones}} {{if eq (len .EventsPhones) 1}}número autorizado{{else}}números autorizados{{end}}</strong> y sus adjuntos disponibles. Clarín filtra los remitentes antes de entregarlos.</li>
+{{if .GroupMentions}}<li>En grupos, solo se entregan mensajes de un número autorizado que mencione a la línea del asistente con la función de WhatsApp. Todo el grupo podrá ver la respuesta.</li>{{end}}
+{{if gt (len .EventsPhones) 1}}<li>El asistente es compartido. Evita enviar información confidencial de otras personas.</li>{{end}}
+{{else}}<li>Para recibir mensajes en Dot tendrás que autorizar la recepción por separado.</li>{{end}}
+{{else}}
+{{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}
+{{if .Events}}<li>Recibir en Dot los mensajes nuevos de <strong>{{.EventsPhone}}</strong> y sus adjuntos disponibles. Clarín filtra el remitente antes de crear eventos. Este permiso no concede acceso al historial general.</li>{{end}}
+{{end}}
+{{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. Informa a las personas autorizadas antes de continuar.</li>{{end}}</ul>
+{{if and .SharedDot .Events}}<details open><summary>Números autorizados</summary>
+<ul class="numbers">{{range .EventsPhones}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>
+<form method="post"><input type="hidden" name="consent" value="{{.Proof}}">
+<button type="submit" name="decision" value="allow">Autorizar conexión</button><button type="submit" name="decision" value="deny">Cancelar</button></form>
+</section></main></body></html>`))
 
 func mcpConsentCSP(callback string) string {
 	hash := sha256.Sum256([]byte(mcpConsentCSS))
@@ -251,6 +279,11 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// exact registered callback as well as the same-origin consent submission.
 		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
 		scope, events, ok := normalizedMessagingEventScope(q.Get("scope"), c.AllowSend, c.SendOnly, c.EventsEnabled)
+		sharedDot := c.EventsEnabled && (len(c.EventsAuthorizedPhones) > 1 || c.EventsGroupMentions)
+		if sharedDot && (!c.SendOnly || scope != mcpOAuthSendScope) {
+			http.Error(w, "Revisa los permisos de la conexión compartida en Clarín.", 400)
+			return
+		}
 		if !ok || q.Get("response_type") != "code" || q.Get("resource") != mcpResourceURI || q.Get("code_challenge_method") != "S256" || !validPKCEChallenge(q.Get("code_challenge")) {
 			http.Error(w, "Solicitud OAuth, permisos o PKCE no válidos", 400)
 			return
@@ -285,6 +318,15 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// The same requested scopes can resolve to a smaller profile. Bind the
 		// consent to what was displayed if an admin changes that profile mid-flow.
 		browserProof := messagingConsentBinding(cookie.Value, scope, c.SenderRevision, events, c.EventsRevision)
+		// A shared reply grant is narrower than regular sending, even when
+		// ChatGPT asks for the events grant in a later consent.
+		if events {
+			// A tab opened before the sender disclosure cannot opt in silently.
+			browserProof += "/sender-identity-v1"
+		}
+		if sharedDot {
+			browserProof += "/reply-only"
+		}
 		if r.Method == "GET" {
 			proof, err := issueConsent(s.jwtSecret, browserProof, q, time.Now())
 			if err != nil {
@@ -292,7 +334,12 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = mcpConsentPage.Execute(w, map[string]any{"Client": c.Name, "Account": name, "Proof": proof, "Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope), "Sender": c.SenderPhone, "Events": events, "EventsPhone": c.EventsAuthorizedPhone})
+			_ = mcpConsentPage.Execute(w, map[string]any{
+				"Client": c.Name, "Account": name, "Proof": proof,
+				"Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope),
+				"Sender": c.SenderPhone, "Events": events, "EventsPhone": c.EventsAuthorizedPhone,
+				"SharedDot": sharedDot, "GroupMentions": c.EventsGroupMentions, "EventsPhones": c.EventsAuthorizedPhones,
+			})
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)

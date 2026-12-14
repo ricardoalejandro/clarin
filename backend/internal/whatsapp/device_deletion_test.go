@@ -3,16 +3,181 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/repository"
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/keys"
 )
+
+type stalledDeletionTransport struct{}
+
+func (stalledDeletionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestDeletionStalledWebsocketLeavesSessionUntouched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		device, calls := deletionTestStore(), []string{}
+		fingerprint := deviceSessionFingerprint(device)
+		device.Container = checkpointStoreFake{calls: &calls}
+		client := whatsmeow.NewClient(device, nil)
+		defer client.Disconnect()
+		err := connectDeletionClient(ctx, client, stalledDeletionTransport{})
+		if !errors.Is(err, errDeletionConnection) || deletionFailureCode(err) != "whatsapp_cleanup_timeout" || time.Since(start) != 20*time.Second || ctx.Err() != nil {
+			t.Fatalf("upgrade took %s, failure %v", time.Since(start), err)
+		}
+		if deviceSessionFingerprint(device) != fingerprint || len(calls) != 0 || client.EnableAutoReconnect {
+			t.Fatal("failed upgrade affected the stored session or scheduled another client")
+		}
+	})
+}
+
+func TestDeletionWaitsForStoreAfterProviderLogout(t *testing.T) {
+	storageFailure := errors.New("synthetic checkpoint error")
+	for _, tc := range []struct {
+		name         string
+		event        any
+		storageErr   error
+		expectLogout bool
+	}{
+		{"revoked_by_phone", &events.LoggedOut{}, nil, false},
+		{"already_revoked_on_connect", &events.LoggedOut{OnConnect: true}, nil, false},
+		{"failed_checkpoint", &events.LoggedOut{}, storageFailure, false},
+		{"normal_logout", &events.Connected{}, nil, true},
+		{"logout_checkpoint_failed", &events.Connected{}, storageFailure, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			device, calls := deletionTestStore(), []string{}
+			checkpoint := &deletionCheckpointContainer{
+				DeviceContainer: checkpointStoreFake{calls: &calls},
+				repo:            checkpointRepositoryFake{calls: &calls, checkpointErr: tc.storageErr},
+				job:             &repository.DeviceDeletion{Fingerprint: deviceSessionFingerprint(device)},
+				removed:         make(chan error, 1),
+			}
+			ready := make(chan error, 1)
+			publishDeletionReadiness(ready, tc.event)
+			if !tc.expectLogout {
+				// The provider emits the event before the store operation. It
+				// must not be treated as an authentication or failure signal.
+				if len(ready) != 0 {
+					t.Fatal("advanced before the checkpoint")
+				}
+				if err := checkpoint.DeleteDevice(ctx, device); !errors.Is(err, tc.storageErr) {
+					t.Fatal(err)
+				}
+			}
+			called := false
+			err := awaitDeletionLogout(ctx, ready, checkpoint.removed, func() error {
+				called = true
+				if err := checkpoint.DeleteDevice(ctx, device); err != nil {
+					return errors.Join(errDeletionLogout, err)
+				}
+				return nil
+			})
+			if called != tc.expectLogout || err != tc.storageErr {
+				t.Fatalf("requested logout=%v err=%v", called, err)
+			}
+			if err := checkpoint.PutDevice(ctx, device); !errors.Is(err, repository.ErrDeviceDeletionLeaseLost) {
+				t.Fatal("late save bypassed checkpoint")
+			}
+			if err := checkpoint.DeleteDevice(ctx, device); !errors.Is(err, repository.ErrDeviceDeletionLeaseLost) {
+				t.Fatal("late deletion bypassed checkpoint")
+			}
+			want := []string{"verify", "checkpoint"}
+			if tc.storageErr == nil {
+				want = append(want, "local_delete")
+			}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("unexpected callbacks %v", calls)
+			}
+		})
+	}
+}
+
+func TestDeletionProviderFailuresNeverAuthorizeCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event any
+		code  string
+	}{
+		{"connection_dropped", &events.Disconnected{}, "whatsapp_cleanup_connection"},
+		{"provider_stream_error", &events.StreamError{}, "whatsapp_cleanup_connection"},
+		{"session_changed", &events.StreamReplaced{}, "whatsapp_session_identity_conflict"},
+		{"client_rejected", &events.ClientOutdated{}, "whatsapp_cleanup_unavailable"},
+		{"temporary_ban", &events.TemporaryBan{}, "whatsapp_cleanup_unavailable"},
+		{"remote_unconfirmed", &events.LoggedOut{}, "whatsapp_cleanup_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			ready := make(chan error, 1)
+			publishDeletionReadiness(ready, tc.event)
+			err := awaitDeletionLogout(ctx, ready, make(chan error, 1), func() error {
+				t.Fatal("attempted logout without connection")
+				return nil
+			})
+			if err == nil || deletionFailureCode(err) != tc.code {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestDeletionCallbackWinsOverStaleConnection(t *testing.T) {
+	for range 10 {
+		ready, removed := make(chan error, 1), make(chan error, 1)
+		publishDeletionReadiness(ready, &events.Connected{})
+		removed <- nil
+		if err := awaitDeletionLogout(context.Background(), ready, removed, func() error {
+			t.Fatal("sent duplicate logout after confirmed removal")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDeletionFailureScheduleAndClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{errors.Join(errDeletionConnection, &net.DNSError{IsTimeout: true}), "whatsapp_cleanup_timeout"},
+		{errors.Join(errDeletionLogout, whatsmeow.ErrIQTimedOut), "whatsapp_cleanup_timeout"},
+		{errors.Join(errDeletionConnection, context.DeadlineExceeded), "whatsapp_cleanup_timeout"},
+		{errDeletionLogout, "whatsapp_cleanup_logout"},
+		{errors.New("synthetic persistence error"), "whatsapp_cleanup_storage"},
+	} {
+		if code := deletionFailureCode(tc.err); code != tc.code {
+			t.Fatalf("got %s for %v", code, tc.err)
+		}
+	}
+	now := time.Now()
+	if next := nextDeletionRetry(4, now, 0.5); !next.Equal(now.Add(5 * time.Minute)) {
+		t.Fatalf("fourth failure resumed at %v", next)
+	}
+	for _, attempts := range []int{5, 6, 7, 100} {
+		if !nextDeletionRetry(attempts, now, 0.5).IsZero() {
+			t.Fatalf("did not pause at %d", attempts)
+		}
+	}
+}
 
 type checkpointRepositoryFake struct {
 	calls                    *[]string

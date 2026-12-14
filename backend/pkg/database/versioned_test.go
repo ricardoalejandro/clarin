@@ -115,7 +115,18 @@ func TestVersionedPostgres(t *testing.T) {
 		INSERT INTO accounts DEFAULT VALUES;
 		CREATE TABLE users(is_admin boolean);
 		INSERT INTO users VALUES(true);
-		CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
+		CREATE TABLE mcp_clients(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid REFERENCES accounts(id),
+        events_enabled boolean NOT NULL DEFAULT false, send_only boolean NOT NULL DEFAULT false,
+        events_revision bigint NOT NULL DEFAULT 0, sender_revision bigint NOT NULL DEFAULT 0,
+        events_authorized_phone text NOT NULL DEFAULT '', sender_phone text);
+        INSERT INTO mcp_clients(account_id,events_enabled,events_revision,events_authorized_phone,sender_phone)
+            SELECT id,true,12,'+12025550101','+12025550102' FROM accounts;
+        CREATE TABLE mcp_event_code_grants(id uuid);
+        CREATE TABLE mcp_event_session_grants(id uuid);
+        INSERT INTO mcp_event_code_grants VALUES(gen_random_uuid());
+        INSERT INTO mcp_event_session_grants VALUES(gen_random_uuid());
+        CREATE TABLE mcp_direct_sends(id uuid);
+        CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
 	// Both indexes can be created on this incompatible legacy table. The
 	// postcondition must roll them and both applied records back together.
 	if MigratePending(ctx, db, "qa") == nil {
@@ -124,7 +135,16 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT to_regclass('idx_api_keys_account_id') IS NULL AND to_regclass('idx_api_keys_key_hash') IS NULL
 		AND NOT EXISTS(SELECT 1 FROM schema_migrations)
 		AND NOT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id>0)`)
-	exec(`DROP TABLE api_keys`)
+	exec(`DROP TABLE api_keys;
+        ALTER TABLE mcp_direct_sends ADD COLUMN event_reply_id uuid`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("incompatible reply schema accepted")
+	}
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612130001_api_keys'`)
+	check(`SELECT NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='mcp_clients'::regclass AND attname='events_authorized_phones')
+        AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612140001_mcp_event_phones')
+        AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612140001)`)
+	exec(`ALTER TABLE mcp_direct_sends DROP COLUMN event_reply_id`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -135,6 +155,18 @@ func TestVersionedPostgres(t *testing.T) {
 	}
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612130001_api_keys'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612130001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612140001_mcp_event_phones'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612140001 AND is_applied`)
+	check(`SELECT NOT include_sender_identity AND NOT event_replies_only FROM mcp_event_code_grants`)
+	check(`SELECT NOT include_sender_identity FROM mcp_event_session_grants`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(events_enabled AND NOT events_group_mentions
+        AND events_authorized_phones=ARRAY[events_authorized_phone] AND events_revision=12) FROM mcp_clients`)
+	// An older binary may still change a single recipient without knowing the list field.
+	exec(`UPDATE mcp_clients SET events_authorized_phone='+12025550103'`)
+	check(`SELECT bool_and(events_authorized_phones=ARRAY['+12025550103'] AND events_phone_list IS NULL AND NOT events_replies_only) FROM mcp_clients`)
+	exec(`INSERT INTO mcp_clients(account_id) SELECT id FROM accounts`)
+	check(`SELECT count(*)=2 AND bool_and(events_authorized_phones='{}'::text[] AND NOT events_group_mentions)
+        FROM mcp_clients WHERE NOT events_enabled`)
 	exec(`INSERT INTO api_keys(account_id,key_hash) SELECT id, 'synthetic' FROM accounts`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(name='' AND key_prefix='' AND permissions='read'
 		AND is_active AND last_used_at IS NULL AND created_at IS NOT NULL AND updated_at IS NOT NULL) FROM api_keys`)
@@ -146,12 +178,22 @@ func TestVersionedPostgres(t *testing.T) {
 		t.Fatalf("applied metadata or first revision lost: %v", err)
 	}
 	check(`SELECT count(*)=2 FROM api_keys`)
+	exec(`ALTER TABLE mcp_event_code_grants DISABLE TRIGGER mcp_require_event_profile`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("disabled event profile guard accepted")
+	}
+	exec(`ALTER TABLE mcp_event_code_grants ENABLE TRIGGER mcp_require_event_profile`)
+	exec(`ALTER TABLE mcp_event_session_grants ALTER COLUMN include_sender_identity SET DEFAULT true`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("sender identity disclosure by default accepted")
+	}
+	exec(`ALTER TABLE mcp_event_session_grants ALTER COLUMN include_sender_identity SET DEFAULT false`)
 	exec(`ALTER TABLE api_keys ALTER COLUMN permissions SET DEFAULT 'invalid'`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("default drift accepted")
 	}
 	exec(`ALTER TABLE api_keys ALTER COLUMN permissions SET DEFAULT 'read';
-		UPDATE schema_migrations SET checksum=repeat('0',64)`)
+		UPDATE schema_migrations SET checksum=repeat('0',64) WHERE id='202612130001_api_keys'`)
 	if err := MigratePending(ctx, db, "qa"); err == nil {
 		t.Fatal("checksum drift accepted")
 	}

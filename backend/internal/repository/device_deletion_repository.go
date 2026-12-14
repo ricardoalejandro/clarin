@@ -16,6 +16,7 @@ var (
 	ErrDeviceDeleting            = errors.New("el dispositivo se está eliminando")
 	ErrDeviceSessionConflict     = errors.New("la sesión pertenece a otro dispositivo o cambió")
 	ErrDeviceDeletionLeaseLost   = errors.New("device deletion lease lost")
+	ErrDeviceDeletionChanged     = errors.New("device deletion operation changed")
 	ErrDeviceDeletionUnsupported = errors.New("este proveedor no admite baja de WhatsApp Web")
 )
 
@@ -264,9 +265,10 @@ func (r *DeviceRepository) ClaimDeletion(ctx context.Context) (*DeviceDeletion, 
 	job := &DeviceDeletion{LeaseToken: uuid.New()}
 	err := r.db.QueryRow(ctx, `WITH candidate AS (
 	 SELECT id FROM devices WHERE delete_operation_id IS NOT NULL AND delete_next_attempt_at<=NOW()
+	 AND (delete_attempts<$2 OR delete_last_error_code IS NULL)
 	 AND (delete_lease_until IS NULL OR delete_lease_until<NOW()) ORDER BY delete_next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1
-	) UPDATE devices d SET delete_lease_token=$1,delete_lease_until=NOW()+INTERVAL '120 seconds',delete_attempts=delete_attempts+1
-	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.account_id,d.delete_operation_id,COALESCE(d.jid,''),COALESCE(d.delete_session_fingerprint,''),d.delete_phase,d.delete_attempts`, job.LeaseToken).Scan(&job.DeviceID, &job.AccountID, &job.OperationID, &job.JID, &job.Fingerprint, &job.Phase, &job.Attempts)
+	) UPDATE devices d SET delete_lease_token=$1,delete_lease_until=NOW()+INTERVAL '120 seconds',delete_attempts=delete_attempts+1,delete_last_error_code=NULL
+	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.account_id,d.delete_operation_id,COALESCE(d.jid,''),COALESCE(d.delete_session_fingerprint,''),d.delete_phase,d.delete_attempts`, job.LeaseToken, domain.MaxAutomaticDeletionAttempts).Scan(&job.DeviceID, &job.AccountID, &job.OperationID, &job.JID, &job.Fingerprint, &job.Phase, &job.Attempts)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -338,8 +340,53 @@ func (r *DeviceRepository) Unlinked(ctx context.Context, job *DeviceDeletion) er
 }
 
 func (r *DeviceRepository) RetryDeletion(ctx context.Context, job *DeviceDeletion, next time.Time, code string) error {
-	_, err := r.db.Exec(ctx, `UPDATE devices SET delete_lease_token=NULL,delete_lease_until=NULL,delete_next_attempt_at=$5,delete_last_error_code=$6::text WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, next, code)
-	return err
+	// NULL keeps the tombstone, quota and checkpoint intact while the worker
+	// waits for a deliberate retry. A stale lease cannot pause the next attempt.
+	var scheduled *time.Time
+	if !next.IsZero() {
+		scheduled = &next
+	}
+	ct, err := r.db.Exec(ctx, `UPDATE devices SET delete_lease_token=NULL,delete_lease_until=NULL,
+		delete_next_attempt_at=$5,delete_last_error_code=NULLIF($6::text,'')
+		WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_lease_until>NOW()`,
+		job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, scheduled, code)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() != 1 {
+		return ErrDeviceDeletionLeaseLost
+	}
+	return nil
+}
+
+// RequestDeletionRetry only moves the matching failed attempt to the front
+// of the queue. Duplicate clicks cannot take a lease or replay a newer failure.
+func (r *DeviceRepository) RequestDeletionRetry(ctx context.Context, accountID, deviceID, operationID uuid.UUID, attempts int) error {
+	ct, err := r.db.Exec(ctx, `UPDATE devices SET delete_next_attempt_at=NOW(),delete_last_error_code=NULL
+		WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_attempts=$4
+		AND COALESCE(NULLIF(provider,''),'whatsapp_web')='whatsapp_web'
+		AND delete_last_error_code IS NOT NULL AND (delete_lease_until IS NULL OR delete_lease_until<=NOW())`,
+		accountID, deviceID, operationID, attempts)
+	if err != nil || ct.RowsAffected() == 1 {
+		return err
+	}
+	// An accepted operation may already have been claimed by another worker.
+	// Reading its committed state must not wait on a finalization row lock.
+	var accepted bool
+	err = r.db.QueryRow(ctx, `SELECT COALESCE(delete_operation_id=$3 AND
+		((delete_last_error_code IS NULL AND delete_next_attempt_at IS NOT NULL) OR delete_lease_until>NOW()),false)
+		FROM devices WHERE account_id=$1 AND id=$2 AND COALESCE(NULLIF(provider,''),'whatsapp_web')='whatsapp_web'`,
+		accountID, deviceID, operationID).Scan(&accepted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrDeviceNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !accepted {
+		return ErrDeviceDeletionChanged
+	}
+	return nil
 }
 
 func (r *DeviceRepository) FinishDeletion(ctx context.Context, job *DeviceDeletion) (*domain.DeviceDeletionResult, error) {

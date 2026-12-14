@@ -24,7 +24,12 @@ func mcpDBFailure(c *fiber.Ctx, err error) error {
 	if errors.Is(err, repository.ErrMCPClientSettings) {
 		return mcpFail(c, 400, err.Error())
 	}
-	if errors.Is(err, domain.ErrMCPEventPhone) {
+	if errors.Is(err, repository.ErrMCPEventSettingsConflict) {
+		return mcpFail(c, 409, err.Error())
+	}
+	if errors.Is(err, domain.ErrMCPEventPhone) || errors.Is(err, domain.ErrMCPEventPhoneLimit) ||
+		errors.Is(err, domain.ErrMCPEventPhoneDuplicate) || errors.Is(err, domain.ErrMCPEventPhoneList) ||
+		errors.Is(err, repository.ErrMCPEventSender) || errors.Is(err, repository.ErrMCPEventSharedProfile) {
 		return mcpFail(c, 400, err.Error())
 	}
 	if errors.Is(err, repository.ErrMCPSenderUnavailable) {
@@ -67,20 +72,37 @@ func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
 func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
 
 type messagingSenderConfig struct {
-	EventsEnabled         *bool           `json:"events_enabled"`
-	EventsAuthorizedPhone *string         `json:"events_authorized_phone"`
-	SendOnly              *bool           `json:"send_only"`
-	FileDownloadMode      *string         `json:"file_download_mode"`
-	FileOrigins           json.RawMessage `json:"file_origins"`
-	AllowSend             *bool           `json:"allow_send"`
-	SenderDeviceID        *uuid.UUID      `json:"sender_device_id"`
-	SenderEpochID         *uuid.UUID      `json:"sender_epoch_id"`
-	LineDeviceID          *uuid.UUID      `json:"line_device_id"`
-	LineEpochID           *uuid.UUID      `json:"line_epoch_id"`
+	EventsEnabled          *bool           `json:"events_enabled"`
+	EventsGroupMentions    *bool           `json:"events_group_mentions"`
+	EventsAuthorizedPhone  *string         `json:"events_authorized_phone"`
+	EventsAuthorizedPhones json.RawMessage `json:"events_authorized_phones"`
+	EventsRevision         *int64          `json:"events_revision"`
+	SendOnly               *bool           `json:"send_only"`
+	FileDownloadMode       *string         `json:"file_download_mode"`
+	FileOrigins            json.RawMessage `json:"file_origins"`
+	AllowSend              *bool           `json:"allow_send"`
+	SenderDeviceID         *uuid.UUID      `json:"sender_device_id"`
+	SenderEpochID          *uuid.UUID      `json:"sender_epoch_id"`
+	LineDeviceID           *uuid.UUID      `json:"line_device_id"`
+	LineEpochID            *uuid.UUID      `json:"line_epoch_id"`
 }
 
 func (cfg messagingSenderConfig) settings() (repository.MCPClientSettings, error) {
-	settings := repository.MCPClientSettings{SendOnly: cfg.SendOnly, Mode: cfg.FileDownloadMode, EventsEnabled: cfg.EventsEnabled, EventsAuthorizedPhone: cfg.EventsAuthorizedPhone}
+	settings := repository.MCPClientSettings{SendOnly: cfg.SendOnly, Mode: cfg.FileDownloadMode, EventsEnabled: cfg.EventsEnabled, EventsGroupMentions: cfg.EventsGroupMentions, EventsAuthorizedPhone: cfg.EventsAuthorizedPhone, EventsRevision: cfg.EventsRevision}
+	if cfg.EventsAuthorizedPhones != nil {
+		var raw []string
+		if cfg.EventsAuthorizedPhone != nil || json.Unmarshal(cfg.EventsAuthorizedPhones, &raw) != nil || raw == nil {
+			return settings, domain.ErrMCPEventPhoneList
+		}
+		phones, err := domain.NormalizeMCPEventPhones(raw)
+		if err != nil {
+			return settings, err
+		}
+		if cfg.EventsEnabled != nil && *cfg.EventsEnabled && len(phones) == 0 {
+			return settings, domain.ErrMCPEventPhone
+		}
+		settings.EventsAuthorizedPhones = &phones
+	}
 	if cfg.EventsAuthorizedPhone != nil {
 		phone, err := domain.NormalizeMCPEventPhone(*cfg.EventsAuthorizedPhone)
 		if err != nil {
@@ -176,7 +198,7 @@ func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 		Redirect string `json:"oauth_redirect_uri"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) {
+	if !decodeMessagingJSON(c, &req) || req.EventsRevision != nil {
 		return mcpFail(c, 400, "Configuración de conexión no válida.")
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -211,7 +233,7 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 		Name   *string `json:"name"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil && req.EventsEnabled == nil && req.EventsAuthorizedPhone == nil) {
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil && req.EventsEnabled == nil && req.EventsGroupMentions == nil && req.EventsAuthorizedPhone == nil && req.EventsAuthorizedPhones == nil) {
 		return mcpFail(c, 400, "Cambio de conexión no válido.")
 	}
 	name := ""

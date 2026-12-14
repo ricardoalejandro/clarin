@@ -85,10 +85,10 @@ test.describe('Durable device deletion on the disposable laboratory', () => {
       await expect(page.getByRole('heading', { name: 'Dispositivos WhatsApp', exact: true })).toBeVisible({ timeout: 90_000 })
       const row = page.locator('article').filter({ has: page.getByText(device.name, { exact: true }) })
       await expect(row).toHaveCount(1)
-      await expect(page.getByText(`${before + 1} disponibles · ${before + 1} en la cuenta. Las eliminaciones pendientes siguen ocupando su plaza.`, { exact: true })).toBeVisible()
+      await expect(page.getByText(`${before + 1} ${before === 0 ? 'dispositivo' : 'dispositivos'} en la cuenta`, { exact: true })).toBeVisible()
       page.on('dialog', async dialog => {
         expect(dialog.type()).toBe('confirm')
-        expect(dialog.message()).toBe('¿Estás seguro de eliminar este dispositivo?')
+        expect(dialog.message()).toContain('¿Eliminar este dispositivo de Clarin? Conservaremos sus contactos y chats.')
         await dialog.accept()
       })
       const path = `/api/devices/${device.id}`

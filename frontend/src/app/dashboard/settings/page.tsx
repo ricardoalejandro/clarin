@@ -32,7 +32,8 @@ import QuickRepliesSettings from '@/components/settings/QuickRepliesSettings'
 import type { Device } from '@/types/chat'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDeviceAdministration } from '@/components/settings/useDeviceAdministration'
-import { deviceDeletionMessage, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
+import { isDeviceDeleting } from '@/components/settings/deviceLifecycle'
+import { DeviceDeletionNotice } from '@/components/settings/DeviceDeletionNotice'
 import DevicePairingDialog from '@/components/settings/DevicePairingDialog'
 import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_DELETION_CONFIRMATION, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
 
@@ -975,6 +976,11 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState('profile')
+  const selectedTab = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    // A direct link can open a section beyond the visible tab strip.
+    selectedTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeTab, loading, user?.mcp_admin])
   const [formData, setFormData] = useState({
     userName: '',
     userEmail: '',
@@ -1003,7 +1009,12 @@ export default function SettingsPage() {
     id: string; name: string; phone: string; jid: string; status: string; qr_code?: string | null; last_seen_at: string; receive_messages: boolean
     provider?: DeviceProvider; waba_id?: string; phone_number_id?: string; api_display_phone?: string; api_webhook_status?: string; api_billing_status?: string; api_sending_enabled?: boolean; api_templates_enabled?: boolean; capabilities?: string[]
   }
-  const { devices: devDevices, setDevices: setDevDevices, loading: devLoading, setLoading: setDevLoading, error: devError, stale: devStale, refreshDevices: fetchDevicesForSettings, connectDevice, connectingIds: devConnectingIds, deleteDevice, pendingIds: devDeletingIds, total: devTotal, available: devAvailable, scope: devAuthScope, lastDeletion: devLastDeletion } = useDeviceAdministration<DeviceItem>(activeTab === 'devices')
+  const {
+    devices: devDevices, setDevices: setDevDevices, loading: devLoading, setLoading: setDevLoading, error: devError, stale: devStale,
+    refreshDevices: fetchDevicesForSettings, connectDevice, connectingIds: devConnectingIds, deleteDevice, retryDeletion, checkDevices,
+    pendingIds: devDeletingIds, total: devTotal, available: devAvailable, scope: devAuthScope, lastDeletion: devLastDeletion,
+  } = useDeviceAdministration<DeviceItem>(activeTab === 'devices')
+  const devRemoving = devTotal - devAvailable
   const devFormScopeRef = useRef(devAuthScope)
   const devFormsCurrent = devFormScopeRef.current === devAuthScope && !isAuthIdentityChanging(devAuthScope)
   const devDevicesRef = useRef(devDevices)
@@ -1676,7 +1687,7 @@ export default function SettingsPage() {
     const accepted = await deleteDevice(deviceId)
     if (accepted && scope === getAuthScope()) {
       if (devSelected?.id === deviceId) setDevPairing(null)
-      showMessage('success', 'Eliminación iniciada. Conservamos los contactos y chats; el servidor comprobará la sesión disponible para completar la baja.')
+      showMessage('success', 'Eliminación solicitada. Conservamos los contactos y chats.')
     }
   }
 
@@ -1733,7 +1744,7 @@ export default function SettingsPage() {
     const phase = deviceConnectionPhase(device)
     const pending = devConnectingIds.has(device.id)
     switch (phase === 'disconnected' && pending ? (device.jid ? 'reconnecting' : 'preparing') : phase) {
-      case 'deleting': return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-amber-50 text-amber-700"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Eliminando</span>
+      case 'deleting': return <span className="text-xs text-amber-800">Eliminación pendiente</span>
       case 'connected': return <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs bg-emerald-50 text-emerald-700"><Wifi className="w-3.5 h-3.5" /> Conectado</span>
       case 'scan': return <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800"><QrCode className="h-3.5 w-3.5" /> Pendiente de escaneo</span>
       case 'preparing':
@@ -1817,6 +1828,8 @@ export default function SettingsPage() {
             return (
               <button
                 key={tab.id}
+                ref={activeTab === tab.id ? selectedTab : undefined}
+                aria-current={activeTab === tab.id ? 'page' : undefined}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex min-h-11 items-center gap-1.5 px-3 py-2.5 sm:px-5 sm:py-3 font-medium transition whitespace-nowrap text-xs sm:text-sm ${
                   activeTab === tab.id
@@ -2388,7 +2401,11 @@ export default function SettingsPage() {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="text-sm font-medium text-slate-900">Dispositivos WhatsApp</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">{devAvailable} disponibles · {devTotal} en la cuenta. Las eliminaciones pendientes siguen ocupando su plaza.</p>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {devTotal} {devTotal === 1 ? 'dispositivo' : 'dispositivos'} en la cuenta
+                    {devRemoving > 0 && ` · ${devRemoving} ${devRemoving === 1 ? 'eliminación pendiente' : 'eliminaciones pendientes'}`}
+                  </p>
+                  {devRemoving > 0 && <p className="mt-1 text-xs text-slate-600">Cada eliminación libera una plaza al finalizar. Conservamos los contactos y chats.</p>}
                 </div>
                 <button ref={devAddButton} onClick={() => setDevShowCreate(true)} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-medium text-white shadow-sm transition hover:bg-emerald-700">
                   <Plus className="w-3.5 h-3.5" /> Agregar
@@ -2401,8 +2418,8 @@ export default function SettingsPage() {
 
               {devError && (
                 <div className="mb-3 flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between" role="alert">
-                  <span>{devError}. Conservamos la última lista disponible.</span>
-                  <button type="button" onClick={() => { setDevLoading(devDevices.length === 0); void fetchDevicesForSettings(true) }} className="min-h-11 shrink-0 rounded-lg border border-red-300 bg-white px-4 font-semibold text-red-700 hover:bg-red-100">Reintentar</button>
+                  <span>{devError}{devStale && devDevices.length > 0 && '. Conservamos la última lista disponible.'}</span>
+                  <button type="button" onClick={() => { setDevLoading(devDevices.length === 0); void checkDevices() }} className="min-h-11 shrink-0 rounded-lg border border-red-300 bg-white px-4 font-semibold text-red-700 hover:bg-red-100">Actualizar lista</button>
                 </div>
               )}
 
@@ -2432,11 +2449,16 @@ export default function SettingsPage() {
                           </div>
                           <p className="mt-1 break-all text-xs text-slate-500 md:mt-0 md:truncate">{device.api_display_phone || device.phone || device.phone_number_id || device.jid || 'Sin número'}</p>
                           {getApiGuardBadges(device)}{isApiDevice(device) && <p className="mt-2 max-w-lg text-xs text-slate-500">{CLOUD_DELETION_UNAVAILABLE}</p>}
-                          {isDeviceDeleting(device) && <p className="mt-2 max-w-lg text-xs leading-relaxed text-amber-800" role="status">{deviceDeletionMessage(device)}</p>}
-                          {!isApiDevice(device) && isCompactDeviceView && <div className="mt-2">{getDevStatusBadge(device)}</div>}
+                          {!isApiDevice(device) && !isDeviceDeleting(device) && isCompactDeviceView && <div className="mt-2">{getDevStatusBadge(device)}</div>}
                         </div>
                       </div>
-                      {!isCompactDeviceView && <div className="flex flex-wrap items-center gap-2">
+                      {isDeviceDeleting(device) && (
+                        <DeviceDeletionNotice
+                          deletion={device.deletion} pending={devDeletingIds.has(device.id)} stale={devStale}
+                          onCheck={checkDevices} onRetry={() => retryDeletion(device.id)}
+                        />
+                      )}
+                      {!isDeviceDeleting(device) && !isCompactDeviceView && <div className="flex flex-wrap items-center gap-2">
                         {!isApiDevice(device) && getDevStatusBadge(device)}
                         <div className="flex items-center gap-1.5">
                           <span className="text-[10px] text-slate-400 hidden sm:inline">{device.receive_messages ? 'Recibe' : 'No recibe'}</span>
@@ -2451,7 +2473,7 @@ export default function SettingsPage() {
                           </button>
                         </div>
                         <button disabled={!canMutateDevice(device.id)} onClick={() => openDevEdit(device)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40" title="Editar"><Edit className="w-3.5 h-3.5" /></button>
-                        {isApiDevice(device) || isDeviceDeleting(device) ? null : device.status === 'connected' ? (
+                        {isApiDevice(device) ? null : device.status === 'connected' ? (
                           <>
                             <button disabled={!canMutateDevice(device.id) || devResetting !== null} onClick={() => handleDevReset(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-purple-50 hover:text-purple-600 disabled:opacity-40" title="Re-vincular con un nuevo código QR"><RefreshCw className="w-3.5 h-3.5" /></button>
                             <button disabled={!canMutateDevice(device.id)} onClick={() => handleDevDisconnect(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-orange-50 hover:text-orange-600 disabled:opacity-40" title="Desconectar"><Power className="w-3.5 h-3.5" /></button>
@@ -2465,9 +2487,9 @@ export default function SettingsPage() {
                             <Power className="h-4 w-4" />Conectar
                           </button>
                         )}
-                        <button disabled={!canMutateDevice(device.id) || isApiDevice(device)} onClick={() => handleDevDelete(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40" title={isApiDevice(device) ? CLOUD_DELETION_UNAVAILABLE : isDeviceDeleting(device) ? 'Eliminación en curso' : 'Eliminar'}>{devDeletingIds.has(device.id) ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}</button>
+                        <button disabled={!canMutateDevice(device.id) || isApiDevice(device)} onClick={() => handleDevDelete(device.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-40" title={isApiDevice(device) ? CLOUD_DELETION_UNAVAILABLE : 'Eliminar'}>{devDeletingIds.has(device.id) ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}</button>
                       </div>}
-                      {isCompactDeviceView && <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                      {!isDeviceDeleting(device) && isCompactDeviceView && <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                         <div className="flex min-w-0 items-center gap-2">
                           <button
                             type="button"
@@ -2612,7 +2634,7 @@ export default function SettingsPage() {
                   pending={devConnectingIds.has(devPairing.id) || devResetting === devPairing.id}
                   failure={devPairing.failure} stale={devStale} relinkRequired={devPairing.relinkRequired}
                   onClose={closeDevPairing} onRetry={() => devPairing.relinkRequired ? void handleDevReset(devPairing.id) : void handleDevConnect(devPairing.id)}
-                  onRefresh={() => fetchDevicesForSettings(true)} />
+                  onRefresh={async () => { await fetchDevicesForSettings(true) }} />
               )}
 
               {/* Edit device modal */}

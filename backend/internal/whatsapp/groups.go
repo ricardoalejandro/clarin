@@ -444,6 +444,11 @@ func groupMessageMentions(message *waE2E.Message) []domain.MessageMention {
 	}
 	out := []domain.MessageMention{}
 	for _, jid := range info.GetMentionedJID() {
+		// Mentions are provider metadata, independent of the address book label.
+		// Strip the device suffix only for a WhatsApp user or linked identity.
+		if target, err := types.ParseJID(jid); err == nil && (target.Server == types.DefaultUserServer || target.Server == types.HiddenUserServer) {
+			jid = target.ToNonAD().String()
+		}
 		out = append(out, domain.MessageMention{JID: jid})
 	}
 	return out
@@ -461,6 +466,11 @@ func (p *DevicePool) groupMessageHasContent(ctx context.Context, evt *events.Mes
 	}
 	content, _ := p.extractGroupMessageContent(ctx, nil, evt.Message, evt.Info.Chat.String(), evt.Info.ID, evt.IsViewOnce)
 	return content.Body != "" || content.MessageType != domain.MessageTypeText
+}
+
+func liveGroupMention(evt *events.Message, mentions []domain.MessageMention) bool {
+	return evt != nil && evt.Info.Chat.Server == types.GroupServer && !evt.Info.IsFromMe &&
+		!evt.IsEdit && !evt.IsViewOnce && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && len(mentions) > 0
 }
 
 func (p *DevicePool) handleGroupMessage(ctx context.Context, instance *DeviceInstance, evt *events.Message) {
@@ -516,6 +526,11 @@ func (p *DevicePool) handleGroupMessage(ctx context.Context, instance *DeviceIns
 		msg.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
 	}
 	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
+	// Never let edits, history, repairs, or literal "@name" text initiate a
+	// group event. The repository verifies the author and mention again.
+	if liveGroupMention(evt, msg.Mentions) {
+		ctx = repository.WithMCPEventIncoming(ctx)
+	}
 	if err = p.repos.Message.Create(ctx, msg); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			p.broadcastForwardingHydration(ctx, instance, msg)

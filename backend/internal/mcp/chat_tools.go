@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -44,6 +45,24 @@ func (s *MCPServer) registerChatTools(srv *server.MCPServer) {
 	srv.AddTool(readOnlyTool("get_chat_message_status", mcp.WithDescription("Consulta el resultado de un envío de esta conexión."), mcp.WithString("operation_id", mcp.Required(), mcp.Description("UUID devuelto por send_chat_message."))), s.mcpChatHandler("get_chat_message_status"))
 }
 
+// Discovery must not mutate the SDK's shared catalog. The direct-send
+// descriptors remain available to ordinary connections in other requests.
+func eventReplyTool(tool mcp.Tool) mcp.Tool {
+	tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
+	tool.InputSchema.Required = slices.Clone(tool.InputSchema.Required)
+	tool.InputSchema.AdditionalProperties = false
+	mcp.WithString("event_id", mcp.Required(), mcp.Description("Copia el eventId del evento original de WhatsApp recibido por esta conexión."))(&tool)
+	if tool.Name == "send_chat_message" {
+		tool.Description = "Responde solo al chat de WhatsApp que originó el evento. En grupos se cita el mensaje automáticamente y todos los miembros ven tu respuesta. Usa su event_id, nunca un número ni un chat_id. Conserva la misma idempotency_key al reintentar."
+		delete(tool.InputSchema.Properties, "chat_id")
+		delete(tool.InputSchema.Properties, "recipient_phone")
+		mcp.WithString("reply_to_message_id", mcp.Description("Para citar el mensaje recibido, usa únicamente el message_id del propio evento."))(&tool)
+	} else {
+		tool.Description = "Consulta el resultado de una respuesta con su operation_id y el event_id original."
+	}
+	return tool
+}
+
 func chatToolSpec(tool string) (string, []string) {
 	switch tool {
 	case "get_connected_line":
@@ -57,9 +76,9 @@ func chatToolSpec(tool string) (string, []string) {
 	case "search_chat_messages":
 		return "mcp:read", []string{"chat_id", "query", "since", "until", "last_hours", "limit", "cursor"}
 	case "send_chat_message":
-		return "mcp:send", []string{"chat_id", "recipient_phone", "body", "file", "as_document", "idempotency_key", "reply_to_message_id"}
+		return "mcp:send", []string{"chat_id", "recipient_phone", "event_id", "body", "file", "as_document", "idempotency_key", "reply_to_message_id"}
 	case "get_chat_message_status":
-		return "mcp:send", []string{"operation_id"}
+		return "mcp:send", []string{"operation_id", "event_id"}
 	default:
 		return "", nil
 	}
@@ -69,6 +88,7 @@ type chatToolInput struct {
 	chat, key, operation     *uuid.UUID
 	reply                    []uuid.UUID
 	query, kind, body, phone string
+	eventID                  string
 	file                     *domain.MCPChatFile
 	limit                    int
 	lastHours                int
@@ -180,6 +200,11 @@ func parseChatTool(tool string, args map[string]any) (chatToolInput, error) {
 			return v, common
 		}
 		switch key {
+		case "event_id":
+			if !validMCPEventID(raw) {
+				return v, common
+			}
+			v.eventID = raw
 		case "recipient_phone":
 			if !domain.ValidWhatsAppE164(raw) {
 				return v, common
@@ -235,7 +260,19 @@ func parseChatTool(tool string, args map[string]any) (chatToolInput, error) {
 	if v.window.Since != nil && v.window.Until != nil && !v.window.Since.Before(*v.window.Until) {
 		return v, fmt.Errorf("since debe ser anterior a until")
 	}
-	if (tool == "get_chat_history" && v.chat == nil) || (tool == "send_chat_message" && ((v.chat == nil) == (v.phone == "") || v.key == nil || (v.body == "" && v.file == nil) || (v.file != nil && utf8.RuneCountInString(v.body) > 1024))) || (tool == "get_chat_message_status" && v.operation == nil) || (tool == "search_chat_messages" && utf8.RuneCountInString(v.query) < 2) {
+	if tool == "send_chat_message" {
+		if v.eventID != "" {
+			if v.chat != nil || v.phone != "" {
+				return v, common
+			}
+		} else if (v.chat == nil) == (v.phone == "") {
+			return v, common
+		}
+		if v.key == nil || (v.body == "" && v.file == nil) || (v.file != nil && utf8.RuneCountInString(v.body) > 1024) {
+			return v, common
+		}
+	}
+	if (tool == "get_chat_history" && v.chat == nil) || (tool == "get_chat_message_status" && v.operation == nil) || (tool == "search_chat_messages" && utf8.RuneCountInString(v.query) < 2) {
 		return v, common
 	}
 	err := v.parseCursorAndWindow(tool, rawCursor)
@@ -287,6 +324,20 @@ func (s *MCPServer) mcpChatHandler(tool string) server.ToolHandlerFunc {
 			}
 			return jsonResult(map[string]any{"messages": msgs, "next_cursor": v.nextMessageCursor(next)}), nil
 		case "send_chat_message", "get_chat_message_status":
+			if !p.EventRepliesOnly && v.eventID != "" {
+				return errResult("Esta conexión no usa event_id. Actualiza las herramientas de Clarín en ChatGPT."), nil
+			}
+			if p.EventRepliesOnly {
+				if v.eventID == "" {
+					return errResult("Usa el eventId original como event_id para responder o consultar el resultado en este Dot compartido."), nil
+				}
+				var chat uuid.UUID
+				ctx, chat, v.reply, e = s.repos.BindMCPEventReply(ctx, actor, v.eventID, groups, v.reply...)
+				if e != nil {
+					return mcpSendError(e), nil
+				}
+				v.chat = &chat
+			}
 			var result *repository.MCPSendResult
 			if tool == "get_chat_message_status" {
 				result, e = s.repos.MCPSendStatus(ctx, actor, *v.operation)
@@ -328,6 +379,8 @@ func mcpSendError(err error) *mcp.CallToolResult {
 		return result
 	case errors.Is(err, repository.ErrMCPSendConflict):
 		return errResult("La clave de idempotencia ya pertenece a un envío distinto.")
+	case errors.Is(err, repository.ErrMCPEventUnauthorized):
+		return errResult("No se pudo verificar el evento original. Revisa la suscripción y usa solo el evento al que respondes.")
 	case errors.As(err, &unavailable):
 		return errResult(unavailable.Error())
 	default:

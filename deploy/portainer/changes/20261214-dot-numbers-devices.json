@@ -1,0 +1,16 @@
+{
+  "summary": "Clarín admite hasta 20 números por conexión de Dot, menciones reales a la línea en grupos y respuestas al chat de origen. La baja de un dispositivo informa el motivo de espera y permite reintentar.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612140001_mcp_event_phones"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar Goose 202612140001, el límite de 20 teléfonos y la conservación de las listas individuales. Las autorizaciones anteriores deben mantener include_sender_identity en falso y los grupos deben estar desactivados por defecto.",
+    "Comprobar versiones de API, proceso de archivos e interfaz y respuesta 401 de /mcp sin autorización. Esperar a que todos los servicios estén actualizados antes de activar grupos o listas.",
+    "En QA con datos sintéticos, comprobar el consentimiento, los dos objetivos de conexión, la mención válida de un autor autorizado y el rechazo de un número ajeno. La respuesta debe citar el original en el mismo grupo.",
+    "Verificar en QA una baja en pausa y su reintento. La plaza sigue ocupada hasta completar la baja. No manipular dispositivos reales."
+  ],
+  "compatible": true,
+  "recovery": "La ampliación conserva la columna individual y admite escrituras de la versión previa para el perfil personal. Bloquear las conexiones con varios números o menciones antes de una reversión autorizada, pues la versión previa desconoce sus restricciones. Revisar las bajas en pausa porque el trabajador anterior puede reanudar reintentos. Conservar listas, autorizaciones y operaciones. No ejecutar Down ni restaurar datos."
+}

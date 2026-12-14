@@ -1038,7 +1038,8 @@ func (r *DeviceRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.D
 		SELECT id, account_id, name, phone, jid, status, qr_code, receive_messages, provider, waba_id,
 			phone_number_id, api_display_phone, api_webhook_status, api_billing_status, api_sending_enabled,
 			api_templates_enabled, capabilities, last_seen_at, created_at, updated_at,
-			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code
+			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code,
+			delete_requested_at,COALESCE(delete_lease_until>NOW(),FALSE)
 		FROM devices WHERE id = $1
 	`, id).Scan(
 		&device.ID, &device.AccountID, &device.Name, &device.Phone, &device.JID,
@@ -1047,6 +1048,7 @@ func (r *DeviceRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.D
 		&device.APISendingEnabled, &device.APITemplatesEnabled, &device.Capabilities, &device.LastSeenAt,
 		&device.CreatedAt, &device.UpdatedAt,
 		&device.DeletionOperationID, &device.DeletionPhase, &device.DeletionAttempts, &device.DeletionNextRetryAt, &device.DeletionErrorCode,
+		&device.DeletionRequestedAt, &device.DeletionWorking,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -1060,7 +1062,8 @@ func (r *DeviceRepository) GetByAccountID(ctx context.Context, accountID uuid.UU
 		SELECT id, account_id, name, phone, jid, status, qr_code, receive_messages, provider, waba_id,
 			phone_number_id, api_display_phone, api_webhook_status, api_billing_status, api_sending_enabled,
 			api_templates_enabled, capabilities, last_seen_at, created_at, updated_at,
-			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code
+			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code,
+			delete_requested_at,COALESCE(delete_lease_until>NOW(),FALSE)
 		FROM devices WHERE account_id = $1 ORDER BY created_at DESC
 	`, accountID)
 	if err != nil {
@@ -1078,6 +1081,7 @@ func (r *DeviceRepository) GetByAccountID(ctx context.Context, accountID uuid.UU
 			&device.APISendingEnabled, &device.APITemplatesEnabled, &device.Capabilities, &device.LastSeenAt,
 			&device.CreatedAt, &device.UpdatedAt,
 			&device.DeletionOperationID, &device.DeletionPhase, &device.DeletionAttempts, &device.DeletionNextRetryAt, &device.DeletionErrorCode,
+			&device.DeletionRequestedAt, &device.DeletionWorking,
 		); err != nil {
 			return nil, err
 		}
@@ -1092,7 +1096,8 @@ func (r *DeviceRepository) GetAll(ctx context.Context) ([]*domain.Device, error)
 		SELECT id, account_id, name, phone, jid, status, qr_code, receive_messages, provider, waba_id,
 			phone_number_id, api_display_phone, api_webhook_status, api_billing_status, api_sending_enabled,
 			api_templates_enabled, capabilities, last_seen_at, created_at, updated_at,
-			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code
+			delete_operation_id,delete_phase,delete_attempts,delete_next_attempt_at,delete_last_error_code,
+			delete_requested_at,COALESCE(delete_lease_until>NOW(),FALSE)
 		FROM devices ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -1110,6 +1115,7 @@ func (r *DeviceRepository) GetAll(ctx context.Context) ([]*domain.Device, error)
 			&device.APISendingEnabled, &device.APITemplatesEnabled, &device.Capabilities, &device.LastSeenAt,
 			&device.CreatedAt, &device.UpdatedAt,
 			&device.DeletionOperationID, &device.DeletionPhase, &device.DeletionAttempts, &device.DeletionNextRetryAt, &device.DeletionErrorCode,
+			&device.DeletionRequestedAt, &device.DeletionWorking,
 		); err != nil {
 			return nil, err
 		}

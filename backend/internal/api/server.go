@@ -542,6 +542,7 @@ func (s *Server) setupRoutes() {
 	devices.Post("/:id/connect", s.handleConnectDevice)
 	devices.Post("/:id/disconnect", s.handleDisconnectDevice)
 	devices.Post("/:id/reset", s.handleResetDevice)
+	devices.Post("/:id/deletion/retry", s.handleRetryDeviceDeletion)
 	devices.Delete("/:id", s.handleDeleteDevice)
 	devices.Get("/health/all", s.handleDeviceHealth)
 
