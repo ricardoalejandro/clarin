@@ -81,6 +81,8 @@ type Repositories struct {
 }
 
 func NewRepositories(db *pgxpool.Pool) *Repositories {
+	// Only a hint. The committed PostgreSQL outbox remains authoritative.
+	eventsReady := make(chan struct{}, 1)
 	return &Repositories{
 		db:                 db,
 		User:               &UserRepository{db: db},
@@ -89,7 +91,7 @@ func NewRepositories(db *pgxpool.Pool) *Repositories {
 		Subscription:       &SubscriptionRepository{db: db},
 		Device:             &DeviceRepository{db: db},
 		Chat:               &ChatRepository{db: db},
-		Message:            &MessageRepository{db: db},
+		Message:            &MessageRepository{db: db, eventsReady: eventsReady},
 		Contact:            &ContactRepository{db: db},
 		ContactProfile:     NewContactProfileRepository(db),
 		ContactAvatar:      NewContactAvatarRepository(db),
@@ -113,7 +115,7 @@ func NewRepositories(db *pgxpool.Pool) *Repositories {
 		Role:               &RoleRepository{db: db},
 		Logbook:            &LogbookRepository{db: db},
 		APIKey:             &APIKeyRepository{db: db},
-		MCP:                &MCPRepository{db: db},
+		MCP:                &MCPRepository{db: db, eventsReady: eventsReady},
 		ErosSettings:       &ErosSettingsRepository{db: db},
 		ErosConversation:   &ErosConversationRepository{db: db},
 		ErosRun:            &ErosRunRepository{db: db},
@@ -2134,7 +2136,8 @@ func (r *ChatRepository) DeleteAll(ctx context.Context, accountID uuid.UUID) err
 
 // MessageRepository handles message data access
 type MessageRepository struct {
-	db *pgxpool.Pool
+	eventsReady chan<- struct{}
+	db          *pgxpool.Pool
 }
 
 type MediaAssetUpsert struct {
@@ -2380,18 +2383,34 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 	} else {
 		created = true
 	}
+	var queuedEvents []uuid.UUID
 	if created {
 		if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
 			return err
 		}
-		if err := enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
+		if queuedEvents, err = enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
 			return err
 		}
 	}
 	if err := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	if len(queuedEvents) > 0 {
+		// Coalesce bursts without ever blocking a WhatsApp receive handler.
+		select {
+		case r.eventsReady <- struct{}{}:
+		default:
+		}
+		if received, ok := ctx.Value(mcpEventReceiptKey{}).(time.Time); ok {
+			for _, id := range queuedEvents {
+				log.Printf("[MCP Events] outbox=%s received_at=%s commit_ms=%d", id, received.UTC().Format(time.RFC3339Nano), time.Since(received).Milliseconds())
+			}
+		}
+	}
+	return nil
 }
 
 func (r *MessageRepository) GetByChatID(ctx context.Context, chatID uuid.UUID, limit, offset int) ([]*domain.Message, error) {

@@ -129,9 +129,10 @@ SELECT m.timestamp AS mensaje_utc, m.created_at AS registro_clarin_utc,
               AND ((nullif(own.own_pn,'') IS NOT NULL AND m.group_mentions @> jsonb_build_array(jsonb_build_object('jid',own.own_pn)))
                 OR (nullif(own.own_lid,'') IS NOT NULL AND m.group_mentions @> jsonb_build_array(jsonb_build_object('jid',own.own_lid))))
        ) END AS mencion_asistente_hoy,
+       e.outbox_id AS registro_entrega,
        CASE WHEN e.event_id ~ '^evt_[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$' THEN e.event_id END AS event_id,
        e.encolado AS encolado_utc, e.status AS estado_evento, e.attempts AS contador_intentos,
-       CASE WHEN e.last_error IN ('connection_refused','timeout','tls_error','http_4xx','http_5xx',
+       CASE WHEN e.last_error IN ('connection_refused','database_error','database_timeout','database_cancelled','timeout','tls_error','http_4xx','http_5xx',
                   'challenge_failed','authorization_revoked','payload_too_large','gone','line_unavailable','unsubscribed')
             THEN e.last_error WHEN e.last_error<>'' THEN 'otra' END AS ultima_categoria,
        CASE WHEN e.status IN ('pending','retry') THEN e.next_attempt_at END AS elegible_desde_utc,

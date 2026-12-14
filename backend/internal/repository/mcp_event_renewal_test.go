@@ -27,6 +27,12 @@ func TestMCPEventsOfflineRenewalPreservesSubscriptionAndQueue(t *testing.T) {
 	if items, err := repo.ClaimMCPEventDeliveries(ctx, 5); err != nil || len(items) != 0 {
 		t.Fatal("offline delivery escaped", err)
 	}
+	if state := eventRecoveryState(t, f, hidden.ID); state.Status != "pending" {
+		t.Fatal("claim unexpectedly ran the maintenance sweep")
+	}
+	if retired, err := repo.RetireInvalidMCPEvents(ctx); err != nil || retired != 1 {
+		t.Fatal("retire only the hidden event", retired, err)
+	}
 	if bad := eventRecoveryState(t, f, hidden.ID); bad.Status != "cancelled" {
 		t.Fatal("expected permanently cancelled event")
 	}

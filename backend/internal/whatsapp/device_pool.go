@@ -474,8 +474,11 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 
 // handleEvent processes WhatsApp events
 func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, rawEvt interface{}) {
-	if msg, ok := rawEvt.(*events.Message); ok && p.queueHistoryNotification(instance, msg) {
-		return
+	if msg, ok := rawEvt.(*events.Message); ok {
+		ctx = repository.WithMCPEventReceiptTime(ctx)
+		if p.queueHistoryNotification(instance, msg) {
+			return
+		}
 	}
 	if history, ok := rawEvt.(*events.HistorySync); ok {
 		// History has its own short leases, including the identity pre-pass.

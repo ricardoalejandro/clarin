@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/naperu/clarin/internal/repository"
 )
 
@@ -82,8 +83,8 @@ func TestMCPEventOfflineDeferralDoesNotReplaceRevocationOrHTTPFailures(t *testin
 	}{
 		{repository.ErrMCPEventUnauthorized, 1, "cancelled", "authorization_revoked"},
 		{fmt.Errorf("revoked: %w", repository.ErrMCPEventUnauthorized), mcpEventMaxAttempts, "cancelled", "authorization_revoked"},
-		{errors.New("database unavailable"), 1, "retry", "connection_refused"},
-		{errors.New("database unavailable"), mcpEventMaxAttempts, "failed", "connection_refused"},
+		{errors.New("database unavailable"), 1, "retry", "database_error"},
+		{errors.New("database unavailable"), mcpEventMaxAttempts, "failed", "database_error"},
 	} {
 		delivery := repository.MCPEventDelivery{ID: uuid.New(), LeaseID: uuid.New(), Attempts: test.attempts}
 		store := &mcpEventReadFailureRecorder{}
@@ -120,5 +121,29 @@ func TestMCPEventDeliveryRetainsOptionalSigningGraceWhenAvailable(t *testing.T) 
 	_, oldSecret, err = mcpEventDeliverySecrets(eventTestMaster, subscription, now.Add(11*time.Minute))
 	if err != nil || oldSecret != "" {
 		t.Fatal("previous signing secret survived its grace period")
+	}
+}
+
+type mcpFlakySettlement struct{ mcpEventReadFailureRecorder }
+
+func (r *mcpFlakySettlement) FinishMCPEventDelivery(ctx context.Context, id, lease uuid.UUID, status, reason string, next time.Time) error {
+	if r.finished == 0 {
+		r.finished++
+		return context.DeadlineExceeded
+	}
+	return r.mcpEventReadFailureRecorder.FinishMCPEventDelivery(ctx, id, lease, status, reason, next)
+}
+
+func TestMCPEventRetriesOnlySettlementAfterTimeout(t *testing.T) {
+	d := repository.MCPEventDelivery{ID: uuid.New(), LeaseID: uuid.New()}
+	store := &mcpFlakySettlement{}
+	settleMCPEvent(context.Background(), store, d, "delivered", "", time.Now())
+	if store.finished != 2 || store.status != "delivered" || store.id != d.ID || store.leaseID != d.LeaseID {
+		t.Fatal("acknowledgement was not retried on the original lease")
+	}
+	for err, want := range map[error]string{context.DeadlineExceeded: "database_timeout", context.Canceled: "database_cancelled", &pgconn.PgError{Code: "57014"}: "database_cancelled", errors.New("private value"): "database_error"} {
+		if got := mcpDatabaseFailure(fmt.Errorf("wrapped: %w", err)); got != want {
+			t.Fatal("incorrect database failure category", got)
+		}
 	}
 }

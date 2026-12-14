@@ -41,6 +41,17 @@ Los tiempos están en UTC. El símbolo `—` indica que el valor falta o no apli
 
 La consulta muestra solo categorías conocidas. Con `offline_renewal_unavailable`, Clarín no pudo verificar una suscripción vigente apta para renovar durante la desconexión. Con `offline_renewal_mismatch`, no pudo validar la misma clave de firma. Con `callback_verification`, falló la comprobación del destino. Esta última comprobación ocurre antes del alta o renovación y es independiente de la entrega del mensaje. Los motivos desconocidos se muestran como `otra_categoria`.
 
+## Medir el tiempo hasta el envío
+
+Para una prueba nueva, usa un remitente autorizado y una línea conectada con suscripción vigente. Evita compartir el contenido del mensaje. Obtén `registro_entrega` con la consulta anterior y busca ese UUID en los registros privados de backend con la etiqueta `[MCP Events]` y el campo `outbox`.
+
+- `received_at` registra la entrada en el manejador de WhatsApp de Clarín, según el reloj del servidor. `commit_ms` incluye el trabajo de recepción hasta que se guardaron el mensaje y la entrega.
+- Resta `received_at` de `dispatch_at` del primer intento para medir hasta el inicio de la petición HTTP. El objetivo en condiciones normales es menos de 500 ms. La línea de envío se registra cuando termina la petición. `http_ms` mide su duración y `http_status=0` indica que no se obtuvo respuesta HTTP. Un código 2xx acredita la aceptación del evento.
+- Si falta una marca, informa la medición como incompleta. No uses la hora del teléfono como sustituto. Los registros previos al cambio carecen de estas marcas. En varias instancias, revisa los registros de todas y comprueba que sus relojes estén sincronizados.
+- `database_timeout`, `database_cancelled` y `database_error` corresponden al procesamiento local. Si se agotan los reintentos de lectura, revisa el evento fallido. La suscripción permanece disponible para los siguientes mensajes. Un error al guardar el resultado tiene un segundo intento sobre la misma reserva. Si ambos fallan, la reserva vence y el evento puede volver a entregarse con el mismo identificador.
+
+Para repetir la prueba aislada, configura `MCP_TEST_DATABASE_URL` con un PostgreSQL desechable y ejecuta desde `backend` el comando `go test -count=1 -v -run '^TestMCPEventCommitToWebhook$' ./internal/mcp`. Mide desde el inicio de la escritura del mensaje hasta el transporte HTTP simulado. Excluye la recepción previa en WhatsApp, la red y la ejecución de Dot.
+
 ## Retención y comunicación
 
 La suscripción puede expirar o renovarse. Su vigencia predeterminada es de 24 horas y el receptor puede pedir menos. Esa duración no fija la retención del diagnóstico. El esquema no garantiza una ventana histórica de la cola. El borrado en cascada de mensajes, suscripciones, permisos de sesión o cuentas puede retirar la evidencia relacionada.
