@@ -1,4 +1,4 @@
-"""Passive production telemetry and the separate, restricted QA controller."""
+"""Passive monitoring by default. CPU control requires a per-task budget."""
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -194,12 +194,16 @@ def _sample_production(job, state, owner):
 
 
 def production_admit(state):
+    return _passive_admit(state, production=True)
+
+
+def _passive_admit(state, production):
     """Check operation ownership and memory independently of all CPU readings."""
     check(state.parent == BASE / "logs" and state.name.startswith("cpu-manual-")
           and state.is_dir() and private(state) == state, "invalid_production_context")
     owner = read(OWNER)
     data = read(state / "state.json")
-    check(owner.get("production") is True and owner["state_dir"] == str(state)
+    check(owner.get("production") is production and owner["state_dir"] == str(state)
           and owner == data.get("owner") and data["mode"] == "running"
           and (GROUP / "memory.high").read_text().strip() == MEMORY_HIGH,
           "invalid_production_context")
@@ -211,8 +215,12 @@ def _empty_slice():
             "populated 0" in (GROUP / "cgroup.events").read_text().splitlines())
 
 
-@contextmanager
 def production_monitor(job):
+    return _passive_monitor(job, production=True)
+
+
+@contextmanager
+def _passive_monitor(job, production):
     """Serialize production with QA. Only the task slice's MemoryHigh is modified."""
     import fcntl
     host()
@@ -223,7 +231,7 @@ def production_monitor(job):
         check(not os.path.lexists(state) and not os.path.lexists(OWNER) and _empty_slice(),
               "busy_or_reused_guard")
         private(state)
-        owner = dict(production=True, state_dir=str(state), pid=os.getpid(), nonce=os.urandom(16).hex())
+        owner = dict(production=production, state_dir=str(state), pid=os.getpid(), nonce=os.urandom(16).hex())
         with OWNER.open("x", encoding="ascii") as claim:
             json.dump(owner, claim)
         try:
@@ -234,7 +242,7 @@ def production_monitor(job):
             try:
                 memory(MEMORY_HIGH)
                 with _sample_production(job, state, owner):
-                    production_admit(state)
+                    _passive_admit(state, production)
                     yield state
             finally:
                 try:
@@ -252,6 +260,8 @@ def guard(state, *args, **kwargs):
 
 def admit(state):
     data = read(state / "state.json")
+    if (data.get("owner") or {}).get("production") is False:
+        return _passive_admit(state, production=False)
     latest = data.get("latest") or {}
     budget = data.get("budget_one_core_percent", 0)
     q, period = (GROUP / "cpu.max").read_text().split()
@@ -277,8 +287,13 @@ def startup_pending(job):
 
 
 @contextmanager
-def monitored(job, budget=22):
-    """Run owner outside the task slice so cleanup survives a dropped connection."""
+def monitored(job, *, budget=None):
+    """Observe QA unless the caller explicitly requested a temporary budget."""
+    if budget is None:
+        with _passive_monitor(job, production=False) as state:
+            yield state
+        return
+    check(type(budget) is int and 5 <= budget <= 60, "invalid_budget")
     import fcntl
     host()
     check(GUARD.resolve(strict=True) == GUARD and hashlib.sha256(GUARD.read_bytes()).hexdigest() == PIN,
@@ -294,7 +309,6 @@ def monitored(job, budget=22):
         active = False
         try:
             memory("4294967296")
-            check(5 <= budget <= 60, "invalid_budget")
             guard(state, "start", "--budget", str(budget), "--preserve-work")
             active = True
             admit(state)

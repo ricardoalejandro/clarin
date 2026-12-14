@@ -7,6 +7,8 @@ description: Use before finalizing Clarin changes, when selecting verification c
 
 ## Default Checks
 
+- For every Clarín task, including independent QA, [observe VPS CPU passively](../../../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) every second. CPU restrictions are off by default. Apply them only on explicit user request for that task. Remove temporary controls on success, failure or cancellation and verify restoration. Start the next task with restrictions off.
+- Preserve shared host and service limits, the task's `MemoryHigh=4G`, BuildKit's 4 GiB memory limit and existing container limits. Keep `GODEBUG=disablethp=1` in the Go builder only.
 - Read the diff and ensure the change is focused on the user's request.
 - Check for stale names, legacy product claims, wrong account vocabulary, and leaked secrets.
 - Do not claim a command passed unless it actually ran in this session.
@@ -86,7 +88,6 @@ git diff --check
 - Materialize QA sources in an independent physical directory. Verify the manifest, hashes, resolved paths and single-link editable files before patching. Keep recovery sources intact.
 - Run the checks appropriate to the change and associate their results with the exact candidate sources. Repeat checks when sources, dependencies or relevant conditions change, or when a failure remains unresolved. Documentation-only changes need diff and reference checks.
 - Review the evidence behind `--qa` for the exact candidate tree, dependencies and conditions. If the full Go suite passed for those inputs, the manual image build skips rerunning `go test ./...`. Complete missing or invalidated QA separately before preparation. Build or verify the matching production artifact and retain focused checks, startup logs and health probes. Distinguish reused results from tests run during the release.
-- For PR 48 and future manual production releases, observe host CPU passively every second through preparation, publication and rollback. Omit CPU quotas, pauses and CPU recovery waits. Preserve shared host and service settings, the task's `MemoryHigh=4G` and BuildKit's 4 GiB memory limit. Keep `GODEBUG=disablethp=1` in the Go builder only. Independent QA continues to use the [CPU safeguards](../../../deploy/validation/README.md#medición-de-cpu-del-anfitrión).
 - Resolve live containers using `com.docker.compose.project=clarin` and service labels. Verify the backend's `/health`, the relevant startup logs, `/api/version` and interface build compatibility. Inspect logs privately and report aggregate results.
 - For database changes, inspect the real PostgreSQL service with focused SQL and configured in-container credentials. For MCP changes, verify OAuth discovery and that `/mcp` without authorization returns HTTP 401.
 - Confirm the selected image and executable hashes, the expected changed services and the preserved mounts and limits. Record only checks that actually ran.

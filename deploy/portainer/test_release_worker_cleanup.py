@@ -72,14 +72,14 @@ class WorkerCleanup(unittest.TestCase):
     def test_primary_retained_if_controller_still_armed(self):
         self.guard_fixture()
         with self.assertRaisesRegex(guard.Blocked, "startup_cleanup_pending"):
-            with guard.monitored(self.job):
+            with guard.monitored(self.job, budget=22):
                 raise RuntimeError("worker interrupted")
         self.assertNotIn("stop", [call.args[1] for call in self.monitor.call_args_list])
         self.memory.assert_called_once_with("4294967296")
 
     def test_primary_and_task_memory_restored_after_controller_confirmation(self):
         self.guard_fixture()
-        with guard.monitored(self.job):
+        with guard.monitored(self.job, budget=22):
             self.mark_clean()
         self.assertIn("stop", [call.args[1] for call in self.monitor.call_args_list])
         self.assertEqual(self.memory.call_args.args, ("max",))

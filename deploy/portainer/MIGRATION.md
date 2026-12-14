@@ -101,22 +101,20 @@ de las sesiones de WhatsApp que estaban activas al detener el origen.
    derivadas de otros secretos. No rotar JWT u otros secretos hasta comprobar si
    también participan en el cifrado de datos existentes. Las contraseñas propias
    de PostgreSQL/Redis/MinIO del destino no necesitan ser las del origen.
-5. Medir CPU en ambos servidores mediante deltas de `/proc/stat`, con reloj
-   monotónico y muestras válidas al menos cada segundo. Pausar trabajo intensivo
-   al 55 %, detenerlo al 60 % o al perder medición, y reanudar con menor
-   presupuesto tras un minuto continuo por debajo del 40 %.
+5. Medir pasivamente la CPU en ambos servidores mediante deltas de `/proc/stat`
+   en ventanas consecutivas de un segundo monotónico. Seguir la [política de
+   recursos](OPERATIONS.md#5-medición-del-vps-y-cierre) durante la exportación,
+   transferencia, restauración y verificación. Preservar los límites de memoria
+   y los de los servicios compartidos. Aplicar restricciones de CPU solo si el
+   usuario las solicita expresamente para esta tarea y retirarlas al cerrarla.
 
-Los límites deben cubrir los procesos reales de exportación, restauración,
-transferencia, verificación y descompresión, incluidos los que ejecuta Docker.
-Limitar solo SSH o el cliente Docker no limita el trabajo del servidor de base
-de datos. Identificar la conexión de migración mediante un `application_name`
-propio y registrar su PID para cancelar exclusivamente su consulta si el monitor
-lo exige. Los cambios en servicios compartidos requieren autorización explícita.
+Identificar la conexión de migración con un `application_name` propio y
+registrar su PID para poder cancelar exclusivamente su consulta.
 
 ## 2. Respaldo lógico consistente de PostgreSQL
 
-Usar un cliente `pg_dump` de PostgreSQL 16 y el formato personalizado. Ejecutar
-un solo trabajo y desactivar la compresión para reducir CPU. La conexión se
+Usar un cliente `pg_dump` de PostgreSQL 16 y el formato personalizado.
+Conservar la compresión desactivada en esta receta. La conexión se
 configura mediante el mecanismo privado de credenciales; no incluir una URL con
 contraseña en argumentos, ejemplos, logs o informes.
 
@@ -236,13 +234,20 @@ comprobado con sus hashes y claves necesarias. Los volúmenes de datos, dumps y
 manifiestos de la migración quedan excluidos de cualquier limpieza de cachés o
 imágenes de compilación.
 
-Al terminar o cancelar, detener únicamente los procesos de migración, restaurar
-los límites temporales, apagar sus monitores y registrar media/pico de CPU,
-intervalo, cruces de umbral, `steal`, `iowait`, espacio utilizado y validaciones
+Al terminar, fallar o cancelar, detener únicamente los procesos de migración,
+restaurar los ajustes temporales, apagar sus monitores y registrar media y
+pico de CPU, intervalo, huecos, `steal`, `iowait`, espacio utilizado y validaciones
 realmente ejecutadas. Este documento no acredita que esas operaciones se hayan
 realizado.
 
-## 7. Límite de CPU durante el arranque en Portainer
+## 7. Registro histórico del primer arranque en Portainer
+
+> Las instrucciones de esta sección documentan el corte inicial. Sus cuotas,
+> pausas y cambios de reinicio están fuera del procedimiento vigente. Para
+> tareas nuevas sigue [OPERATIONS.md](OPERATIONS.md).
+
+<details>
+<summary>Consultar los controles de la migración histórica</summary>
 
 En `vps_kvm2`, el guard de migración debe estar tomando muestras de todo el
 servidor. Desde `/root/deploy/clarin/migrate-20261130`, ejecutar lo siguiente
@@ -293,3 +298,5 @@ Después de verificar los ocho servicios, ejecutar
 los límites originales.
 Para cancelar un intento retirado, usar `cancel` con el slice vacío. El estado
 y las transiciones del vigilante están en `/run/clarin-startup-guard-production`.
+
+</details>

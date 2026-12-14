@@ -102,14 +102,14 @@ Exige `reverted` y las comprobaciones de la versión anterior. Esta acción recu
 
 ## 5. Medición del VPS y cierre
 
-Desde el PR 48, la preparación, publicación y reversión de los pases manuales usan **medición pasiva de CPU cada segundo**. Incluye la transferencia, compilación, exportación, carga de imágenes, activación y comprobaciones. El pase no impone cuotas de CPU, pausas, congelaciones ni ventanas de espera por carga. Los picos y los huecos de medición se registran sin condicionar la activación. Conserva los límites existentes del host, los servicios y los contenedores compartidos.
+**Todas las tareas de Clarín usan medición pasiva de CPU cada segundo en el VPS.** Esto incluye diagnóstico, QA independiente, compilación, transferencia, migración, mantenimiento, publicación y reversión. Por defecto quedan desactivadas las cuotas de CPU, las pausas, la congelación, las detenciones por umbral y las esperas por carga. Registra los picos y los huecos de medición sin condicionar el trabajo. Conserva los límites existentes del host, los servicios y los contenedores compartidos.
+
+**Excepción por tarea.** Aplica restricciones de CPU únicamente cuando el usuario las solicite expresamente para esa tarea. Guarda el estado previo, limita solo los procesos propios indicados y comprueba el ajuste efectivo. Al terminar, fallar o cancelar, restituye el estado original y verifica que se retiraron los controles temporales. La tarea siguiente comienza sin restricciones adicionales de CPU.
 
 - Mantén una sola operación activa. Conserva `MemoryHigh=4G` en el cgroup de la tarea y el límite de 4 GiB de BuildKit. Verifica la memoria efectiva y mantén `GODEBUG=disablethp=1` en la compilación de Go.
 - Si `/tmp` del anfitrión usa `tmpfs`, las pruebas de Go interrumpidas pueden dejar temporales que siguen ocupando RAM en el cgroup de compilación. Para ejecutar Go directamente en el VPS, asigna a `GOTMPDIR` un directorio privado por intento en disco, con modo `0700`, fuera de las fuentes y de las cachés. Aplica esa variable solo al proceso de prueba.
 - Si la compilación deja de avanzar, compara `memory.current` con `memory.high`, revisa `shmem` en `memory.stat` y observa si aumentan los eventos `high` y la presión de memoria en `memory.pressure`. Identifica el intento propietario de los temporales antes de retirarlos. Evita vaciar `/tmp`, las cachés de compilación o la caché del anfitrión.
 - Lee la fila agregada `cpu` de `/proc/stat` en ventanas consecutivas de un segundo monotónico. Para la suma de deltas `T` de los ocho primeros campos, Hostinger mide `100 × (T − Δidle − Δiowait) / T`. La ejecución resta además `Δsteal`. Registra `steal`, `iowait`, `100 − %idle`, picos, promedios ponderados por ticks y muestras perdidas. Al contrastar con `mpstat`, alinea las ventanas de la fila `all`.
 - Al terminar, fallar o cancelar, confirma el cierre de los procesos propios y del monitor y la restitución de la configuración temporal de memoria. Preserva los artefactos de recuperación. Retira únicamente temporales propios sin montajes, descriptores ni referencias activas.
-
-**QA independiente.** Conserva el [perfil de validación](../validation/README.md#medición-de-cpu-del-anfitrión) con sus cuotas, pausas, detención y ventana de recuperación. Se aplica también a las pruebas independientes realizadas antes de preparar un pase.
 
 La [constancia de diciembre de 2026](releases/2026-12-05-account-purge.md) ilustra una entrega histórica.

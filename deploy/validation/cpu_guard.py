@@ -704,7 +704,7 @@ def main() -> int:
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "monitor"):
-        sub.add_parser(name).add_argument("--budget", type=int, default=10)
+        sub.add_parser(name).add_argument("--budget", type=int, required=True)
     sub.add_parser("budget").add_argument("--percent", type=int, required=True)
     sub.add_parser("watchdog")
     sub.add_parser("status")

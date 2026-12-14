@@ -1,9 +1,13 @@
 # Clarín con Portainer, Compose y Traefik
 
-La operación productiva vigente se describe en [OPERATIONS.md](OPERATIONS.md),
-con sus controles de CPU, fuentes, pruebas, publicación y recuperación.
+La [política de recursos vigente](OPERATIONS.md#5-medición-del-vps-y-cierre)
+establece medición pasiva de CPU cada segundo para todas las tareas de Clarín,
+incluida QA. Solo se aplican restricciones de CPU por solicitud expresa del
+usuario para una tarea concreta. Al terminar, fallar o cancelar se retiran.
+Se mantienen los límites de memoria y los ajustes de servicios compartidos.
 Las secciones siguientes conservan el registro de la instalación inicial y sus
-herramientas de preparación.
+herramientas de preparación. Las órdenes históricas que alteran límites de CPU
+o servicios compartidos quedan fuera del procedimiento vigente.
 
 Primera puesta en marcha en `vps_kvm2`, con base de datos vacía. El código y los
 cambios se mantienen en `C:\proyectos\009.New_clarin\code-clarin`; el VPS recibe
@@ -98,8 +102,8 @@ worker comparten la misma identidad de administrador inicial.
 
 ## Orden de instalación
 
-1. Confirmar host, rutas, cambios locales y servicios actuales; iniciar el monitor
-   y las cuotas temporales de CPU antes de las tareas intensivas.
+1. Confirmar host, rutas, cambios locales y servicios actuales. Iniciar la
+   medición pasiva de CPU antes de las tareas intensivas.
 2. Preparar los archivos privados y copiar certificados/configuración de Traefik
    al directorio neutral `/etc/clarin/traefik`, preservando permisos y contenidos.
 3. Arrancar solo Portainer y comprobar el acceso del administrador y la conexión
@@ -108,11 +112,11 @@ worker comparten la misma identidad de administrador inicial.
    los recursos anteriores disponibles para reversión hasta la verificación.
 5. Compilar backend y frontend secuencialmente en el constructor controlado del
    VPS. Por cada imagen, exportar un Docker TAR temporal privado en
-   `/root/deploy/clarin/build-artifacts`, reducir el presupuesto de la tarea y
+   `/root/deploy/clarin/build-artifacts` y
    detener BuildKit antes de cargar ese archivo en el Docker que usa Portainer.
    Comprobar la identidad de la imagen cargada y eliminar su TAR únicamente tras
-   una importación correcta. Antes de la siguiente compilación, cumplir de nuevo
-   la ventana de CPU estable y reiniciar el constructor. La compilación y la
+   una importación correcta. Reiniciar el constructor para la siguiente
+   compilación. La compilación y la
    importación quedan separadas para reducir su superposición de memoria y CPU.
 6. Crear el stack `clarin` desde su API de Compose standalone, usando
    `compose.json` y las imágenes ya construidas; esperar salud real del runtime.
@@ -149,6 +153,9 @@ whiteboards, y usa volúmenes nuevos `clarin_validation_*`. Las pruebas Go se
 ejecutan con concurrencia uno; la compilación frontend incluye TypeScript y la
 compilación productiva. Una respuesta de aceptación de la API de Portainer no
 se considera una verificación de salud.
+
+<details>
+<summary>Registro histórico de controles de CPU de la instalación inicial</summary>
 
 El monitor calcula el CPU agregado del VPS, separado de `steal`, `iowait` y
 `100 - idle`, mediante muestras válidas al menos cada segundo. Pausa las cargas
@@ -198,6 +205,8 @@ cuotas sobre un snapshot pendiente; tampoco borrar snapshots para forzar un
 nuevo inicio. Si solo queda activo el watchdog, o las unidades están inactivas
 pero persisten snapshots, comprobar y completar la restauración pendiente.
 
+</details>
+
 ## Limpieza y migración futura
 
 La limpieza se realiza por una lista explícita de recursos cuya pertenencia y
@@ -208,8 +217,8 @@ configuración privada del sistema nuevo permanecen. Al finalizar se detienen
 los monitores y se restauran los límites temporales, sin detener Clarín.
 
 Con las verificaciones de runtime y navegador en estado correcto, el orden
-operativo es el siguiente. Mantener activo el monitor y las cuotas durante las
-eliminaciones; los comandos describen el procedimiento y su ejecución debe
+operativo es el siguiente. Mantener activa la medición pasiva durante las
+eliminaciones. Los comandos describen el procedimiento y su ejecución debe
 quedar acreditada en los reportes del VPS.
 
 ```bash
@@ -228,6 +237,9 @@ volumen referenciado, recurso
 de identidad desconocida o directorio aún montado por otro contenedor; el reporte
 privado `logs/build-cleanup.json` enumera esas omisiones. El volumen histórico de
 Buildx sin etiquetas necesita una comprobación explícita antes de eliminarlo.
+
+<details>
+<summary>Registro histórico de retirada de cuotas de la instalación inicial</summary>
 
 Tras registrar el disco final y confirmar que no quedan compilaciones ni tareas
 de QA activas, restaurar primero las cuotas individuales mientras el padre
@@ -256,8 +268,10 @@ en `clarinvalidation.slice` y siguen atendiendo si el monitor detiene una compil
 La verificación final debe confirmar monitores inactivos, cuotas
 restauradas, panel accesible y Clarín funcionando.
 
+</details>
+
 Se registran disco antes/después, imágenes activas y media/pico de CPU, intervalo
-de muestreo, cruces de umbral y valores relevantes de `steal` e `iowait`. El
+de muestreo, huecos y valores relevantes de `steal` e `iowait`. El
 espacio recuperado se calcula con esas mediciones, considerando también el peso
 de las nuevas imágenes de aplicación y de Portainer.
 

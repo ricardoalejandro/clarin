@@ -22,6 +22,7 @@ import manual_mirror as mirror
 import manual_stack as stack
 import release_manifest as rules
 import remote
+import release_guard as resources
 
 ROOT = BASE / "releases/manual"
 HISTORY = BASE / "historial"
@@ -338,8 +339,82 @@ def owner(job):
     checkpoint(job, finished=utc())
 
 
+def qa_command(state, args, source):
+    """QA never receives production build flags or recipes from the synchronized files."""
+    carrier = read(BUNDLE / "release-inputs.json")["carrier_image_id"]
+    check(stack.DIGEST.fullmatch(carrier), "invalid_carrier")
+    bundle = BUNDLE / "buildkit-v0.35.1"
+    env = ["env", "-i", "HOME=/root", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+           f"CLARIN_QA_SOURCE_DIR={source}", f"CLARIN_QA_RECIPE_ROOT={HOME}",
+           "CLARIN_IMAGE_TAG=" + state.name.removeprefix("cpu-manual-"),
+           f"CLARIN_BUILDKIT_BUNDLE={bundle}", f"CLARIN_BUILDKIT_IMAGE={carrier}"]
+    command = ["/bin/bash", str(HOME / "build.sh")]
+    if args.limitar_cpu is not None:
+        env.extend([f"CLARIN_GUARD_STATE_DIR={state}", f"CLARIN_GUARD_SCRIPT={resources.GUARD}",
+                    f"CLARIN_COMPILE_BUDGET={args.limitar_cpu}"])
+        command.append("--limitar-cpu")
+    if args.only:
+        command.extend(["--only", args.only])
+    return env + command
+
+
+def qa(argv):
+    """Use the shared operation lock, private QA tree and one-shot CPU policy."""
+    parser = argparse.ArgumentParser(prog="clarin-release qa", allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("status")
+    actions.add_parser("sync").add_argument("checksum")
+    build_parser = actions.add_parser("build", allow_abbrev=False)
+    build_parser.add_argument("--only", choices=("backend", "frontend", "offline-signer", "codex-bridge"))
+    build_parser.add_argument("--limitar-cpu", type=int, choices=range(5, 61), metavar="PORCENTAJE")
+    args = parser.parse_args(argv)
+    if args.action == "status":
+        group = resources.GROUP
+        quota = group / "cpu.max"
+        return dict(default_cpu_policy="observe", monitoring=resources.OWNER.exists(),
+                    cpu_max=quota.read_text().strip() if quota.exists() else "max",
+                    frozen=(group / "cgroup.freeze").read_text().strip() == "1")
+    check(not PARENT_STATE.exists(), "legacy_quota_cleanup_pending")
+    budget = getattr(args, "limitar_cpu", None)
+    source = BASE / "qa/manual-source"
+    check(source.parent.resolve() == source.parent and source.resolve() == source, "unsafe_qa_source")
+    job = private(BASE / "logs" / ("qa-" + utc() + "-" + uuid4().hex[:12]))
+    with resources.monitored(job, budget=budget) as state:
+        resources.admit(state)
+        if args.action == "sync":
+            check(HEX.fullmatch(args.checksum), "invalid_qa_checksum")
+            private(source)
+            if any(source.iterdir()):
+                remote.verify_release_source(source)
+            package = job / "qa.tar"
+            try:
+                receive(sys.stdin.buffer, package, args.checksum)
+                run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--slice=clarinbuild.slice",
+                    "--property=UMask=0077", "--property=KillMode=control-group", "--working-directory=/",
+                    sys.executable, "-I", "-B", "-c", remote.EXTRACT_SCRIPT, package, source, args.checksum)
+            finally:
+                package.unlink(missing_ok=True)
+            remote.verify_release_source(source)
+        else:
+            check(source.is_dir(), "qa_sync_required")
+            remote.verify_release_source(source)
+            command = qa_command(state, args, source)
+            with (job / "build.log").open("xb") as log:
+                if budget is None:
+                    task = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--slice=clarinbuild.slice",
+                            "--property=UMask=0077", "--property=KillMode=control-group", "--working-directory=/"]
+                else:
+                    task = [sys.executable, str(resources.GUARD), "--state-dir", str(state), "run", "--cwd", "/", "--"]
+                subprocess.run(task + command, stdout=log, stderr=subprocess.STDOUT, check=True)
+    metrics = read(job / "cpu.json")
+    return dict(action=args.action, job=job.name, cpu_policy="observe" if budget is None else "limited",
+                cpu={k: metrics.get(k) for k in ("cpu_average", "cpu_peak", "samples", "lost_measurements")})
+
+
 def main():
     host()
+    if sys.argv[1:2] == ["qa"]:
+        return qa(sys.argv[2:])
     if len(sys.argv) == 3 and sys.argv[1] in ("_owner", "_worker"):
         job = job_path(sys.argv[2])
         check(read(job / "receipt.json")["status"] == "running", "cannot_replay_job")

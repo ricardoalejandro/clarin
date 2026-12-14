@@ -108,6 +108,24 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(stats["mode"], "finished")
         self.assertEqual(json.loads((state / "samples.jsonl").read_text())["cpu"], 100)
 
+    def test_qa_is_passive_at_full_cpu_and_never_a_production_owner(self):
+        with monitor.monitored(self.job) as state:
+            self.assertEqual(monitor.admit(state)["cpu_peak"], 100)
+            self.assertEqual(self.high.read_text(), "4294967296")
+            self.assertIs(monitor.read(self.owner)["production"], False)
+            with self.assertRaises(monitor.Blocked):
+                monitor.production_admit(state)
+        self.assertFalse(self.owner.exists())
+        self.assertEqual(self.high.read_text(), "max")
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_invalid_explicit_budget_never_touches_resources(self):
+        for value in (True, 0, -1, 61, "20"):
+            with self.assertRaisesRegex(monitor.Blocked, "invalid_budget"):
+                with monitor.monitored(self.job, budget=value):
+                    self.fail()
+        self.run.assert_not_called()
+
     def test_memory_drift_fails_and_restores_original_numeric_setting(self):
         self.high.write_text("123456")
         with self.assertRaisesRegex(monitor.Blocked, "invalid_production_context"):

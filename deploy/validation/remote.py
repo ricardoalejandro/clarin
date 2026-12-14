@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Synchronize local source and invoke bounded builds on the new VPS only.
+"""Sync and build isolated QA sources through the installed VPS operator.
 
-No application tests or compilation run on this PC. Secrets and runtime data
-are never included in the archive. Bootstrap the CPU guard before using sync.
+CPU control is opt-in per build. No command here updates the production mirror.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ import tempfile
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BASE = "/root/deploy/clarin"
-SOURCE = BASE + "/source"
+QA = BASE + "/ops/clarin-release"
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=8"]
 OPS_PREFIXES = ("deploy/validation/", "deploy/portainer/", "deploy/migration/")
 OPS_FILES = {"package.json", "package-lock.json", "docker-compose.yml"}  # QA tooling and upstream edge-test fixture
@@ -66,8 +65,8 @@ def allowed(name: str) -> bool:
             or bool(re.fullmatch(r"playwright(?:\.[a-z0-9-]+)?\.config\.ts", name)))
 
 
-def ssh(args: argparse.Namespace, command: list[str]) -> None:
-    subprocess.run(["ssh", *SSH_OPTIONS, args.host, shlex.join(command)], check=True)
+def ssh(args: argparse.Namespace, command: list[str], body=None) -> None:
+    subprocess.run(["ssh", *SSH_OPTIONS, args.host, shlex.join([QA, "qa", *command])], stdin=body, check=True)
 
 
 def physical(path: pathlib.Path, directory: bool = False) -> pathlib.Path:
@@ -148,17 +147,13 @@ def check_build_inputs(args: argparse.Namespace) -> None:
     if physical(recipes, True).is_relative_to(root / "source"):
         raise ValueError("Recipes must be installed independently of candidate code")
     if physical(recipes / "buildkitd.toml").read_bytes() != (
-            b"[worker.oci]\n  max-parallelism = 1\n\n[worker.containerd]\n  enabled = false\n"):
-        raise ValueError("Unexpected builder parallelism")
+            b"[worker.oci]\n\n[worker.containerd]\n  enabled = false\n"):
+        raise ValueError("Unexpected builder configuration")
     if args.bundle:
         verify_buildkit_bundle(args.bundle, args.wrapper)
     manifest = verify_release_source(root / "source")
     print(manifest["commit"], manifest["source_sha256"], manifest["build_version"],
           file_sha(recipes / ("Dockerfile." + args.service)))
-
-
-def guard_command(args: argparse.Namespace, command: list[str]) -> list[str]:
-    return ["python3", args.guard_script, "--state-dir", args.guard_state_dir, "run", "--cwd", SOURCE, "--", *command]
 
 
 def tracked_eol_metadata(raw: bytes) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -248,7 +243,7 @@ with tarfile.open(archive) as tf:
  names=set()
  for m in members:
   p=root/m.name
-  if not m.isfile() or m.name in names or not p.resolve().is_relative_to(root): raise SystemExit('Unsafe archive entry')
+  if not m.isfile() or m.name in names or p.is_symlink() or p.resolve()!=p or not p.resolve().is_relative_to(root): raise SystemExit('Unsafe archive entry')
   names.add(m.name)
  incoming=json.load(tf.extractfile('deployment-manifest.json'))
  previous=root/'deployment-manifest.json'
@@ -457,8 +452,6 @@ def selftest() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="vps_kvm2", choices=["vps_kvm2"])
-    parser.add_argument("--guard-state-dir")
-    parser.add_argument("--guard-script", default=BASE + "/ops/cpu_guard.py")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check-build-inputs")
     check.add_argument("root", type=pathlib.Path)
@@ -466,14 +459,22 @@ def main() -> None:
     check.add_argument("service", choices=["backend", "frontend", "codex-bridge", "offline-signer"])
     check.add_argument("--bundle", type=pathlib.Path)
     check.add_argument("--wrapper", type=pathlib.Path)
+    bundle = commands.add_parser("check-bundle")
+    bundle.add_argument("bundle", type=pathlib.Path)
+    bundle.add_argument("wrapper", type=pathlib.Path)
     sync = commands.add_parser("sync")
     sync.add_argument("--ops-only", action="store_true",
                       help="Update deployment scripts only after verifying the existing application source")
     commands.add_parser("status")
     commands.add_parser("selftest")
-    build = commands.add_parser("build")
+    build = commands.add_parser("build", allow_abbrev=False)
     build.add_argument("--only", choices=["backend", "frontend", "codex-bridge", "offline-signer"])
+    build.add_argument("--limitar-cpu", metavar="PORCENTAJE", type=int, choices=range(5, 61),
+                       help="Only on explicit request, restrict this QA build to 5–60 percent of one CPU")
     args = parser.parse_args()
+    if args.command == "check-bundle":
+        verify_buildkit_bundle(args.bundle, args.wrapper)
+        return
     if args.command == "check-build-inputs":
         check_build_inputs(args)
         return
@@ -481,28 +482,22 @@ def main() -> None:
         if os.name != "posix":
             parser.error("Run synchronization tests only on the Linux VPS")
         raise SystemExit(selftest())
-    if not args.guard_state_dir:
-        parser.error("--guard-state-dir is required for server operations")
-    if not args.guard_state_dir.startswith(("/run/clarin-validation", BASE + "/logs/cpu-")):
-        parser.error("Use the dedicated monitor state directory under /run/clarin-validation or /root/deploy/clarin/logs/cpu-")
-    if args.command == "status":
-        ssh(args, ["python3", args.guard_script, "--state-dir", args.guard_state_dir, "status"])
-    elif args.command == "sync":
-        ssh(args, ["python3", args.guard_script, "--state-dir", args.guard_state_dir, "status"])
-        ssh(args, ["mkdir", "-p", SOURCE])
+    if args.command == "sync":
         with tempfile.TemporaryDirectory(prefix="clarin-source-") as temporary:
             target = pathlib.Path(temporary) / "source.tar"
             checksum, count = archive_source(target, args.ops_only)
-            remote_archive = BASE + "/source-" + checksum[:16] + ".tar"
-            # Limit encryption/I/O load while the monitor remains active remotely.
-            subprocess.run(["scp", *SSH_OPTIONS, "-l", "16384", str(target), args.host + ":" + remote_archive], check=True)
-            ssh(args, guard_command(args, ["python3", "-c", EXTRACT_SCRIPT, remote_archive, SOURCE, checksum]))
-            print(f"Transferred {count} source files; archive_sha256={checksum}")
+            with target.open("rb") as stream:
+                ssh(args, ["sync", checksum], stream)
+            print(f"Transferred {count} QA files; archive_sha256={checksum}")
     elif args.command == "build":
-        command = ["env", "CLARIN_GUARD_STATE_DIR=" + args.guard_state_dir, "CLARIN_GUARD_SCRIPT=" + args.guard_script, "bash", SOURCE + "/deploy/validation/build.sh"]
+        command = ["build"]
         if args.only:
             command.extend(["--only", args.only])
-        ssh(args, guard_command(args, command))
+        if args.limitar_cpu is not None:
+            command.extend(["--limitar-cpu", str(args.limitar_cpu)])
+        ssh(args, command)
+    else:
+        ssh(args, ["status"])
 
 
 if __name__ == "__main__":

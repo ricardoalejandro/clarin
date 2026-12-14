@@ -142,14 +142,14 @@ try {
     Write-Output "PROGRAM_TRANSFER_TEST_SOURCE=$SourceRoot"
     Push-Location (Join-Path $SourceRoot 'backend')
     try {
-        & go test -p 2 ./internal/repository -run '^TestProgramTransfer' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'repository.log')
+        & go test ./internal/repository -run '^TestProgramTransfer' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'repository.log')
         if ($LASTEXITCODE -ne 0) { throw 'Program transfer PostgreSQL repository tests failed.' }
         if (Select-String -LiteralPath (Join-Path $evidenceRoot 'repository.log') -Pattern '^--- SKIP: TestProgramTransfer' -Quiet) { throw 'A Program transfer PostgreSQL repository test was skipped.' }
         # A second process repeats all startup migrations against the same
         # synthetic database and proves their idempotency during a re-run.
-        & go test -p 2 ./internal/repository -run '^TestProgramTransferReadAccountScopedCompleteSnapshot$' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'migration-repeat.log')
+        & go test ./internal/repository -run '^TestProgramTransferReadAccountScopedCompleteSnapshot$' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'migration-repeat.log')
         if ($LASTEXITCODE -ne 0) { throw 'Repeated Program transfer startup migrations failed.' }
-        & go test -p 2 ./internal/api -run '^TestProgramTransferHTTPRoundTrip$' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'http.log')
+        & go test ./internal/api -run '^TestProgramTransferHTTPRoundTrip$' -count=1 -v 2>&1 | Tee-Object -FilePath (Join-Path $evidenceRoot 'http.log')
         if ($LASTEXITCODE -ne 0) { throw 'Program transfer PostgreSQL HTTP round trip failed.' }
         if (Select-String -LiteralPath (Join-Path $evidenceRoot 'http.log') -Pattern '^--- SKIP:' -Quiet) { throw 'The Program transfer PostgreSQL HTTP test was skipped.' }
         Write-Output "PROGRAM_TRANSFER_POSTGRES_OK port=$Port evidence=$evidenceRoot"

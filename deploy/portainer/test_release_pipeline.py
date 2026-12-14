@@ -1,5 +1,6 @@
 """Exercise operator decisions with synthetic receipts, no network, Docker or SQL."""
 from argparse import Namespace
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -43,6 +44,48 @@ class Sandbox(unittest.TestCase):
 
     def receipt(self):
         return server.read(self.job / "receipt.json")
+
+    def test_qa_limit_is_opt_in_and_does_not_survive_failure(self):
+        source = self.home / "qa/manual-source"
+        source.mkdir(parents=True)
+        server.save(self.home / "release-inputs.json", dict(carrier_image_id="sha256:" + "a" * 64))
+        budgets = []
+
+        @contextmanager
+        def observe(job, *, budget):
+            budgets.append(budget)
+            server.save(job / "cpu.json", {})
+            yield self.home / ("cpu-manual-" + job.name)
+
+        self.enterContext(patch.object(server.resources, "monitored", observe))
+        self.enterContext(patch.object(server.resources, "admit"))
+        verify = self.enterContext(patch.object(server.remote, "verify_release_source"))
+        self.process.side_effect = [RuntimeError("cancelled"), None]
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            server.qa(["build", "--only", "frontend", "--limitar-cpu", "30"])
+        result = server.qa(["build", "--only", "frontend"])
+        self.assertEqual(budgets, [30, None])
+        self.assertEqual(result["cpu_policy"], "observe")
+        self.assertEqual(verify.call_args.args[0], source)
+        limited, ordinary = [call.args[0] for call in self.process.call_args_list]
+        self.assertIn("--limitar-cpu", limited)
+        self.assertIn("CLARIN_COMPILE_BUDGET=30", limited)
+        self.assertIn("--slice=clarinbuild.slice", ordinary)
+        self.assertIn("CLARIN_IMAGE_TAG=" + result["job"], ordinary)
+        self.assertIn("CLARIN_QA_SOURCE_DIR=" + str(source), ordinary)
+        for option in ("--limitar-cpu", "cpu_guard", "CPUQuota", "CLARIN_GUARD", "CLARIN_PRODUCTION"):
+            self.assertNotIn(option, str(ordinary))
+        self.apply.assert_not_called()
+
+    def test_qa_sync_cannot_target_live_mirror_through_a_symlink(self):
+        live = self.home / "source"
+        live.mkdir()
+        (self.home / "qa").mkdir()
+        (self.home / "qa/manual-source").symlink_to(live, target_is_directory=True)
+        with self.assertRaisesRegex(server.Blocked, "unsafe_qa_source"):
+            server.qa(["sync", "a" * 64])
+        self.run.assert_not_called()
+        self.assertEqual(list(live.iterdir()), [])
 
 
 class Pipeline(Sandbox):

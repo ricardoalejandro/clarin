@@ -2,13 +2,12 @@
 set -euo pipefail
 umask 077
 
-SOURCE_DIR=/root/deploy/clarin/source
+SOURCE_DIR=/root/deploy/clarin/qa/manual-source
 WORK_DIR=/root/deploy/clarin/build-contexts
 LOG_DIR=/root/deploy/clarin/logs
 ARTIFACT_DIR=/root/deploy/clarin/build-artifacts
 GUARD_SCRIPT=${CLARIN_GUARD_SCRIPT:-/root/deploy/clarin/ops/cpu_guard.py}
 DAEMON_LIMITS_SCRIPT=${CLARIN_DAEMON_LIMITS_SCRIPT:-/root/deploy/clarin/ops/daemon_limits.py}
-: "${CLARIN_GUARD_STATE_DIR:?Set CLARIN_GUARD_STATE_DIR to the active monitor state directory}"
 IMAGE_TAG=${CLARIN_IMAGE_TAG:-4d280332}
 COMPILE_BUDGET=${CLARIN_COMPILE_BUDGET:-20}
 BUILDER=${CLARIN_BUILDER:-clarin-validation}
@@ -18,11 +17,17 @@ BUILDKIT_SOCKET_DIR=/root/deploy/clarin/buildkit-socket
 BUILDKIT_IMAGE=${CLARIN_BUILDKIT_IMAGE:-moby/buildkit:buildx-stable-1}
 APP_ORIGIN=https://clarin.naperu.cloud
 RELEASE_ROOT=${CLARIN_RELEASE_ROOT:-}
+LIMIT_CPU=0
+if [[ ${1:-} == --limitar-cpu ]]; then LIMIT_CPU=1; shift; fi
 PRODUCTION=0
 if [[ -n "${CLARIN_RELEASE_JOB:-}" || "${CLARIN_PRODUCTION_MONITOR:-}" == 1 ]]; then
   [[ -n "$RELEASE_ROOT" && -n "${CLARIN_RELEASE_JOB:-}" && "${CLARIN_PRODUCTION_MONITOR:-}" == 1 ]] || exit 2
+  [[ "$LIMIT_CPU" == 0 && -n "${CLARIN_GUARD_STATE_DIR:-}" ]] || exit 2
   [[ "${CLARIN_GUARD_STATE_DIR##*/}" == "cpu-manual-$CLARIN_RELEASE_JOB" ]] || exit 2
   PRODUCTION=1
+fi
+if [[ "$LIMIT_CPU" == 1 ]]; then
+  : "${CLARIN_GUARD_STATE_DIR:?Set CLARIN_GUARD_STATE_DIR to the active CPU monitor for --limitar-cpu}"
 fi
 RECIPE_ROOT=$SOURCE_DIR/deploy/validation
 IMAGE_PREFIX=clarin-validation
@@ -32,7 +37,7 @@ BUILDKIT_BUNDLE=
 BUILDKIT_WRAPPER=/root/deploy/clarin/qa-tools/mcp-events-20261205/runtime/task-thp-exec
 BUILD_LABELS=()
 ONLY=all
-if [[ ${1:-} == --only && $# == 2 ]]; then ONLY=$2; elif [[ $# != 0 ]]; then echo 'Usage: build.sh [--only backend|frontend|codex-bridge|offline-signer]' >&2; exit 2; fi
+if [[ ${1:-} == --only && $# == 2 ]]; then ONLY=$2; elif [[ $# != 0 ]]; then echo 'Usage: build.sh [--limitar-cpu] [--only backend|frontend|codex-bridge|offline-signer]' >&2; exit 2; fi
 case "$ONLY" in all|backend|frontend|codex-bridge|offline-signer) ;; *) echo 'Unsupported image' >&2; exit 2 ;; esac
 [[ "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || exit 2
 [[ "$BUILDER" =~ ^clarin-validation[-a-zA-Z0-9]*$ ]] || exit 2
@@ -47,7 +52,7 @@ if [[ -n "$RELEASE_ROOT" ]]; then
   IMAGE_PREFIX=clarin-release
   HELPER_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
   RECIPE_ROOT=${CLARIN_RECIPE_ROOT:-$HELPER_DIR}
-  if [[ "$PRODUCTION" == 0 ]]; then
+  if [[ "$LIMIT_CPU" == 1 ]]; then
     COMPILE_BUDGET=${CLARIN_COMPILE_BUDGET:-60}
     [[ "$COMPILE_BUDGET" =~ ^([5-9]|[1-5][0-9]|60)$ ]] || exit 2
     GUARD_SCRIPT=${CLARIN_GUARD_SCRIPT:-/root/deploy/clarin/ops/cpu_guard_balanced_20261207.py}
@@ -67,22 +72,41 @@ if [[ -n "$RELEASE_ROOT" ]]; then
   # No operational Python module, Dockerfile or builder config comes from the PR.
   cd /
 else
-  [[ "$COMPILE_BUDGET" =~ ^([5-9]|1[0-9]|20)$ ]] || exit 2
+  [[ "${CLARIN_QA_SOURCE_DIR-$SOURCE_DIR}" == "$SOURCE_DIR" && -d "$SOURCE_DIR" &&
+      $(realpath -e -- "$SOURCE_DIR") == "$SOURCE_DIR" ]] || exit 2
+  if [[ -n "${CLARIN_QA_RECIPE_ROOT:-}" ]]; then
+    RECIPE_ROOT=$CLARIN_QA_RECIPE_ROOT
+    [[ "$RECIPE_ROOT" =~ ^/root/deploy/clarin/ops/manual-[a-f0-9]{64}$ && -d "$RECIPE_ROOT" &&
+        $(realpath -e -- "$RECIPE_ROOT") == "$RECIPE_ROOT" ]] || exit 2
+  fi
+  BUILDKIT_BUNDLE=${CLARIN_BUILDKIT_BUNDLE:-}
+  if [[ -n "$BUILDKIT_BUNDLE" ]]; then
+    [[ -n "${CLARIN_QA_RECIPE_ROOT:-}" && "$BUILDKIT_IMAGE" =~ ^sha256:[a-f0-9]{64}$ &&
+        "$BUILDKIT_BUNDLE" == /root/deploy/clarin/qa-tools/mcp-events-build-9f4a24f/buildkit-v0.35.1 &&
+        $(realpath -e -- "$RECIPE_ROOT/remote.py") == "$RECIPE_ROOT/remote.py" ]] || exit 2
+  fi
+  [[ -f "$RECIPE_ROOT/buildkitd.toml" &&
+      $(realpath -e -- "$RECIPE_ROOT/buildkitd.toml") == "$RECIPE_ROOT/buildkitd.toml" ]] || exit 2
+  if [[ "$LIMIT_CPU" == 1 ]]; then
+    [[ "$COMPILE_BUDGET" =~ ^([5-9]|[1-5][0-9]|60)$ ]] || exit 2
+  fi
 fi
 exec 9>/root/deploy/clarin/build.lock
 flock -n 9 || { echo 'Another Clarin build is running' >&2; exit 75; }
 
 guard() {
-  if [[ "$PRODUCTION" == 1 ]]; then
+  if [[ -n "$RELEASE_ROOT" ]]; then
     [[ $(< /sys/fs/cgroup/clarinbuild.slice/memory.high) == 4294967296 ]] || return 1
+  fi
+  if [[ "$LIMIT_CPU" == 0 ]]; then
     [[ ! -e /sys/fs/cgroup/clarinbuild.slice/cpu.max || $(< /sys/fs/cgroup/clarinbuild.slice/cpu.max) == 'max '* ]] || return 1
+    if [[ "$PRODUCTION" == 0 ]]; then return 0; fi
     python3 -B -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from release_guard import production_admit; production_admit(Path(sys.argv[2]))' \
       "$HELPER_DIR" "$CLARIN_GUARD_STATE_DIR"
     return
   fi
   python3 "$GUARD_SCRIPT" --state-dir "$CLARIN_GUARD_STATE_DIR" status >/dev/null
   if [[ -n "$RELEASE_ROOT" ]]; then
-    [[ $(< /sys/fs/cgroup/clarinbuild.slice/memory.high) == 4294967296 ]] || return 1
     python3 "$GUARD_SCRIPT" --state-dir "$CLARIN_GUARD_STATE_DIR" verify >/dev/null
   fi
 }
@@ -93,17 +117,23 @@ if [[ -n "$RELEASE_ROOT" ]]; then
   BUILD_LABELS=(--label "org.opencontainers.image.revision=$REVISION"
                 --label "io.clarin.source-sha256=$SOURCE_HASH"
                 --label "io.clarin.build-recipe-sha256=$RECIPE_HASH")
-  if [[ "$PRODUCTION" == 1 ]]; then BUILD_LABELS+=(--build-arg CLARIN_PRODUCTION=1); fi
+  if [[ "$PRODUCTION" == 1 && "$ONLY" == backend ]]; then BUILD_LABELS+=(--build-arg CLARIN_PRODUCTION=1); fi
   if [[ "$ONLY" == backend ]]; then BUILD_LABELS+=(--build-arg "CLARIN_REVISION=$REVISION"); fi
   WORK_DIR=$(mktemp -d "$RELEASE_ROOT/contexts/$ONLY.XXXXXXXX")
 else
+  if [[ -n "$BUILDKIT_BUNDLE" ]]; then
+    python3 -I -B "$RECIPE_ROOT/remote.py" check-bundle "$BUILDKIT_BUNDLE" "$BUILDKIT_WRAPPER"
+  fi
   cd "$SOURCE_DIR"
-  BUILD_VERSION=$(python3 -c 'import json; print(json.load(open("deployment-manifest.json"))["build_version"])')
+  BUILD_VERSION=$(python3 -I -B -c 'import json; print(json.load(open("deployment-manifest.json"))["build_version"])')
 fi
 mkdir -p "$WORK_DIR" "$LOG_DIR"
 [[ ! -L "$ARTIFACT_DIR" ]] || { echo 'Build artifact directory must not be a symlink' >&2; exit 1; }
 install -d -m 0700 "$ARTIFACT_DIR"
-if [[ "$PRODUCTION" == 0 ]]; then export GOMAXPROCS=1 GOFLAGS=-p=1; fi
+if [[ "$LIMIT_CPU" == 1 ]]; then
+  export GOMAXPROCS=1 GOFLAGS=-p=1
+  BUILD_LABELS+=(--build-arg CLARIN_LIMIT_CPU=1)
+fi
 LAST_IMPORT_COMPLETED=0
 
 # A budget reduction is acknowledged immediately. Every increase is accepted
@@ -118,13 +148,13 @@ announced=False
 while time.monotonic()<deadline:
  state=json.loads((directory/'state.json').read_text())
  now=time.monotonic()
- manual=bool(os.environ.get('CLARIN_RELEASE_ROOT'))
- if not 0<=now-state['monotonic']<=(1.10 if manual else 1.5):
+ balanced=bool(os.environ.get('CLARIN_RELEASE_ROOT') or state.get('preserve_work'))
+ if not 0<=now-state['monotonic']<=(1.10 if balanced else 1.5):
   raise SystemExit('CPU measurement is stale; refusing new build/import work')
  if state['mode'] not in ('running','paused'):
   raise SystemExit('CPU guard has stopped this work')
  current=state['budget_one_core_percent']
- if manual:
+ if balanced:
   if (not state.get("preserve_work") or not 1<=current<=60 or state.get("pause_threshold")!=55
       or state.get("stop_threshold")!=60 or not state.get("latest") or state["latest"]["cpu"]>=55):
    raise SystemExit("Unexpected release guard state")
@@ -160,11 +190,11 @@ PY
 # Buildx's docker-container driver ignores cgroup-parent with the systemd
 # cgroup driver. Manage this container explicitly and connect through a private
 # Unix socket; no BuildKit TCP listener or Docker socket enters the container.
-# Only QA requires the separate shared-daemon quota checks during import.
+# A manual limited archive can require separate daemon quota checks.
 ensure_builder() {
 guard
 docker image inspect "$BUILDKIT_IMAGE" >/dev/null 2>&1 || { echo 'Preload the BuildKit image first' >&2; exit 1; }
-if [[ -n "$RELEASE_ROOT" ]]; then
+if [[ -n "$RELEASE_ROOT" || -n "$BUILDKIT_BUNDLE" ]]; then
   [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$BUILDKIT_IMAGE") == linux/amd64 ]] || exit 1
   [[ ! -e "$BUILDKIT_SOCKET_DIR/buildkitd.sock" && ! -L "$BUILDKIT_SOCKET_DIR/buildkitd.sock" ]] || exit 1
 fi
@@ -175,25 +205,37 @@ if docker volume inspect "$BUILDKIT_VOLUME" >/dev/null 2>&1; then
 else
   docker volume create --label com.clarin.validation.builder=true "$BUILDKIT_VOLUME" >/dev/null
 fi
+# A stopped legacy QA builder can retain --cpus and GOMAXPROCS. Leave it
+# intact and reuse only the labelled cache volume, never its runtime options.
 if docker container inspect "$BUILDKIT_CONTAINER" >/dev/null 2>&1; then
   [[ -z "$RELEASE_ROOT" ]] || { echo 'Manual builder name is occupied' >&2; exit 1; }
   [[ $(docker inspect --format '{{index .Config.Labels "com.clarin.validation.builder"}}' "$BUILDKIT_CONTAINER") == true ]] || { echo 'BuildKit container name is already in use' >&2; exit 1; }
   [[ $(docker inspect --format '{{.HostConfig.CgroupParent}}' "$BUILDKIT_CONTAINER") == clarinbuild.slice ]] || { echo 'Existing BuildKit has an unexpected cgroup parent' >&2; exit 1; }
   [[ $(docker inspect --format '{{.HostConfig.CgroupnsMode}}' "$BUILDKIT_CONTAINER") == private ]] || { echo 'Existing BuildKit lacks a private cgroup namespace' >&2; exit 1; }
-  builder_environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$BUILDKIT_CONTAINER")
-  grep -Fxq 'GODEBUG=disablethp=1' <<< "$builder_environment" && grep -Fxq 'GOMEMLIMIT=1GiB' <<< "$builder_environment" || { echo 'Recreate only the task-owned BuildKit container to apply its Go memory settings; preserve its cache volume' >&2; exit 1; }
-  if [[ $(docker inspect --format '{{.State.Running}}' "$BUILDKIT_CONTAINER") != true ]]; then docker start "$BUILDKIT_CONTAINER" >/dev/null; fi
-else
-  local limits=() goenv=()
+  [[ $(docker inspect --format '{{.State.Running}}' "$BUILDKIT_CONTAINER") == false ]] || { echo 'Another builder is running' >&2; exit 1; }
+  BUILDKIT_CONTAINER=clarin-validation-buildkit-task
+fi
+local users
+users=$(docker ps --quiet --filter "volume=$BUILDKIT_VOLUME")
+[[ -z "$users" ]] || { echo 'BuildKit cache volume is in use' >&2; exit 1; }
+start_builder
+builder_id=$(docker inspect --format '{{.Id}}' "$BUILDKIT_CONTAINER")
+[[ "$builder_id" == "$BUILDER_OWNED" ]] || exit 1
+verify_builder
+}
+
+start_builder() {
+  local limits=(--memory 3g --memory-swap 3g) goenv=()
   local launcher=() daemon=() options=()
-  if [[ "$PRODUCTION" == 1 ]]; then
+  if [[ -n "$RELEASE_ROOT" ]]; then
     limits=(--memory 4g --memory-swap 4g)
-  else
+  fi
+  if [[ "$LIMIT_CPU" == 1 ]]; then
     goenv=(--env GOMAXPROCS=1)
     if [[ -n "$RELEASE_ROOT" ]]; then
-      limits=(--cpus .6 --memory 4g --memory-swap 4g)
+      limits+=(--cpus .6)
     else
-      limits=(--cpus .5 --memory 3g --memory-swap 3g)
+      limits+=(--cpus .5)
     fi
   fi
   if [[ -n "$BUILDKIT_BUNDLE" ]]; then
@@ -215,8 +257,9 @@ else
     --mount "type=bind,source=$RECIPE_ROOT/buildkitd.toml,target=/etc/buildkit/buildkitd.toml,readonly" \
     --mount "type=bind,source=$BUILDKIT_SOCKET_DIR,target=/run/buildkit" \
     "$BUILDKIT_IMAGE" "${daemon[@]}" --addr unix:///run/buildkit/buildkitd.sock --config /etc/buildkit/buildkitd.toml "${options[@]}")
-fi
-builder_id=$(docker inspect --format '{{.Id}}' "$BUILDKIT_CONTAINER")
+}
+
+verify_builder() {
 builder_parent=$(docker inspect --format '{{.HostConfig.CgroupParent}}' "$builder_id")
 builder_pid=$(docker inspect --format '{{.State.Pid}}' "$builder_id")
 [[ "$builder_parent" == clarinbuild.slice ]] || { echo 'BuildKit has an unexpected cgroup parent' >&2; exit 1; }
@@ -228,20 +271,22 @@ for _attempt in {1..60}; do
   sleep 1
 done
 [[ -S "$BUILDKIT_SOCKET_DIR/buildkitd.sock" ]] || { echo 'Private BuildKit socket is unavailable' >&2; exit 1; }
-if [[ -n "$RELEASE_ROOT" ]]; then
-  [[ "$builder_id" == "$BUILDER_OWNED" && ! -L "$BUILDKIT_SOCKET_DIR/buildkitd.sock" ]] || exit 1
+local group="/sys/fs/cgroup/clarinbuild.slice/docker-$builder_id.scope"
+local controllers=(memory pids)
+local memory=3221225472 percent=50
+if [[ -n "$RELEASE_ROOT" ]]; then memory=4294967296; percent=60; fi
+[[ $(< "$group/memory.max") == "$memory" && $(< "$group/memory.swap.max") == 0 ]] || exit 1
+if [[ "$LIMIT_CPU" == 0 ]]; then
+  [[ ! -e "$group/cpu.max" || $(< "$group/cpu.max") == 'max '* ]] || exit 1
+else
+  local quota period
+  read -r quota period < "$group/cpu.max"
+  [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[0-9]+$ ]] && (( quota > 0 && 100*quota <= percent*period )) || exit 1
+  controllers+=(cpu)
+fi
+if [[ -n "$RELEASE_ROOT" || -n "$BUILDKIT_BUNDLE" ]]; then
+  [[ ! -L "$BUILDKIT_SOCKET_DIR/buildkitd.sock" ]] || exit 1
   [[ $(docker inspect --format '{{.Image}}' "$builder_id") == "$(docker image inspect --format '{{.Id}}' "$BUILDKIT_IMAGE")" ]] || exit 1
-  local group="/sys/fs/cgroup/clarinbuild.slice/docker-$builder_id.scope"
-  local controllers=(memory pids)
-  if [[ "$PRODUCTION" == 1 ]]; then
-    [[ ! -e "$group/cpu.max" || $(< "$group/cpu.max") == 'max '* ]] || exit 1
-  else
-    local quota period
-    read -r quota period < "$group/cpu.max"
-    [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[0-9]+$ ]] && (( quota > 0 && 100*quota <= 60*period )) || exit 1
-    controllers+=(cpu)
-  fi
-  [[ $(< "$group/memory.max") == 4294967296 && $(< "$group/memory.swap.max") == 0 ]] || exit 1
   if [[ -n "$BUILDKIT_BUNDLE" ]]; then
     grep -Fxq "0::/clarinbuild.slice/docker-$builder_id.scope/init" "/proc/$builder_pid/cgroup" || exit 1
     grep -Eq '^THP_enabled:[[:space:]]*0$' "/proc/$builder_pid/status" || exit 1
@@ -262,21 +307,20 @@ docker buildx inspect --bootstrap "$BUILDER"
 }
 
 stop_builder() {
-  if [[ -n "$RELEASE_ROOT" ]]; then
-    [[ -n "$BUILDER_OWNED" ]] || return 0
-    [[ "$BUILDER_OWNED" =~ ^[a-f0-9]{64}$ && $(docker inspect --format '{{.Id}}' "$BUILDKIT_CONTAINER") == "$BUILDER_OWNED" ]] || return 1
-  fi
+  [[ -n "$BUILDER_OWNED" ]] || return 0
+  [[ "$BUILDER_OWNED" =~ ^[a-f0-9]{64}$ && $(docker inspect --format '{{.Id}}' "$BUILDKIT_CONTAINER") == "$BUILDER_OWNED" ]] || return 1
   if docker container inspect "$BUILDKIT_CONTAINER" >/dev/null 2>&1; then
     [[ $(docker inspect --format '{{index .Config.Labels "com.clarin.validation.builder"}}' "$BUILDKIT_CONTAINER") == true ]] || { echo 'Refusing to stop an unrelated BuildKit container' >&2; return 1; }
     if [[ $(docker inspect --format '{{.State.Running}}' "$BUILDKIT_CONTAINER") == true ]]; then
       docker stop --time 30 "$BUILDKIT_CONTAINER" >/dev/null
     fi
     [[ $(docker inspect --format '{{.State.Running}}' "$BUILDKIT_CONTAINER") == false ]] || { echo 'BuildKit must stop before image import' >&2; return 1; }
-    if [[ -n "$RELEASE_ROOT" ]]; then
-      if [[ -n "$BUILDX_CREATED" ]]; then docker buildx rm "$BUILDER" >/dev/null || return 1; fi
-      docker container rm "$BUILDER_OWNED" >/dev/null || return 1
-      BUILDER_OWNED=
+    if [[ -n "$BUILDX_CREATED" ]]; then
+      docker buildx rm "$BUILDER" >/dev/null || return 1
+      BUILDX_CREATED=
     fi
+    docker container rm "$BUILDER_OWNED" >/dev/null || return 1
+    BUILDER_OWNED=
   fi
 }
 
@@ -325,14 +369,14 @@ export_image() {
 
 verify_import() {
   guard
-  if [[ "$PRODUCTION" == 0 ]]; then
+  if [[ "$LIMIT_CPU" == 1 ]]; then
     python3 "$GUARD_SCRIPT" --state-dir "$CLARIN_GUARD_STATE_DIR" verify >/dev/null
-    python3 "$DAEMON_LIMITS_SCRIPT" verify-parent >/dev/null
+    if [[ -n "$RELEASE_ROOT" ]]; then python3 "$DAEMON_LIMITS_SCRIPT" verify-parent >/dev/null; fi
   fi
 }
 
 load_archive() {
-  if [[ "$PRODUCTION" == 1 ]]; then
+  if [[ "$LIMIT_CPU" == 0 ]]; then
     docker image load --input "$1"
   else
     python3 "$GUARD_SCRIPT" --state-dir "$CLARIN_GUARD_STATE_DIR" run --cwd "$SOURCE_DIR" -- \
@@ -340,11 +384,19 @@ load_archive() {
   fi
 }
 
+qa_recipe() {
+  case "$1" in
+    backend|frontend) printf '%s/Dockerfile.%s\n' "$RECIPE_ROOT" "$1" ;;
+    codex-bridge|offline-signer) printf '%s/deploy/Dockerfile.%s\n' "$SOURCE_DIR" "$1" ;;
+    *) return 2 ;;
+  esac
+}
+
 build_image() {
-  local service=$1 context=$2 dockerfile=$3
-  shift 3
+  local service=$1 context=$2 dockerfile
+  shift 2
   guard
-  if [[ "$PRODUCTION" == 0 ]]; then await_budget "$COMPILE_BUDGET" "$LAST_IMPORT_COMPLETED"; fi
+  if [[ "$LIMIT_CPU" == 1 ]]; then await_budget "$COMPILE_BUDGET" "$LAST_IMPORT_COMPLETED"; fi
   local image="$IMAGE_PREFIX/$service:$IMAGE_TAG"
   local artifact receipt="$ARTIFACT_DIR/$service.json" temp existing
   if [[ -n "$RELEASE_ROOT" ]]; then
@@ -364,7 +416,9 @@ build_image() {
     fi
   else
     artifact=$(mktemp "$ARTIFACT_DIR/${service}-${IMAGE_TAG}.XXXXXXXX.tar")
-    export_image "$service" "$context" "$SOURCE_DIR/$dockerfile" "$image" "$artifact" "$@"
+    dockerfile=$(qa_recipe "$service")
+    [[ -f "$dockerfile" && $(realpath -e -- "$dockerfile") == "$dockerfile" ]] || exit 2
+    export_image "$service" "$context" "$dockerfile" "$image" "$artifact" "$@"
   fi
   guard
   [[ -f "$artifact" && ! -L "$artifact" && -s "$artifact" && $(stat -c %h "$artifact") == 1 ]] || { echo 'Docker image archive is unavailable' >&2; return 1; }
@@ -438,7 +492,7 @@ print(checksum.hexdigest())
 PY
   )
   [[ "$archive_sha" =~ ^[a-f0-9]{64}$ ]] || { echo 'Docker archive verification failed' >&2; return 1; }
-  if [[ "$PRODUCTION" == 0 ]]; then await_budget 5; fi
+  if [[ "$LIMIT_CPU" == 1 ]]; then await_budget 5; fi
   verify_import
   existing=
   if [[ -n "$RELEASE_ROOT" ]]; then
@@ -499,17 +553,17 @@ with open(sys.argv[2],'x') as stream:
 PY
   fi
   rm -- "$artifact" "$metadata"
-  if [[ "$PRODUCTION" == 0 ]]; then LAST_IMPORT_COMPLETED=$(python3 -c 'import time; print(time.monotonic())'); fi
+  if [[ "$LIMIT_CPU" == 1 ]]; then LAST_IMPORT_COMPLETED=$(python3 -c 'import time; print(time.monotonic())'); fi
   echo "Image verified: $image $loaded_id; temporary archive removed."
 }
 
 # Eros and offline are disabled for this empty instance. Auxiliary images are
 # opt-in so the normal deployment retains only the two application images.
-if [[ "$ONLY" == offline-signer ]]; then build_image offline-signer offline-signer deploy/Dockerfile.offline-signer; fi
-if [[ "$ONLY" == codex-bridge ]]; then build_image codex-bridge codex-bridge deploy/Dockerfile.codex-bridge; fi
-if [[ "$ONLY" == all || "$ONLY" == backend ]]; then build_image backend backend deploy/validation/Dockerfile.backend; fi
+if [[ "$ONLY" == offline-signer ]]; then build_image offline-signer offline-signer; fi
+if [[ "$ONLY" == codex-bridge ]]; then build_image codex-bridge codex-bridge; fi
+if [[ "$ONLY" == all || "$ONLY" == backend ]]; then build_image backend backend; fi
 if [[ "$ONLY" == all || "$ONLY" == frontend ]]; then
-  build_image frontend frontend deploy/validation/Dockerfile.frontend \
+  build_image frontend frontend \
     --build-arg "NEXT_PUBLIC_API_URL=$APP_ORIGIN" \
     --build-arg "NEXT_PUBLIC_WS_URL=wss://${APP_ORIGIN#https://}" \
     --build-arg "NEXT_PUBLIC_APP_URL=$APP_ORIGIN" \

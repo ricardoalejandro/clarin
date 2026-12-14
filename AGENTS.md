@@ -180,17 +180,20 @@ If a task touches multiple areas, read all matching skills before editing.
 - Database/storage/MCP/security changes need focused manual reasoning in addition to automated checks.
 - Do not claim deployment or runtime health unless you actually ran the relevant deploy/log/health commands.
 
+## Resources for all Clarín tasks
+
+- CPU restrictions are off by default for every task, including independent QA, builds, migrations, maintenance, preparation, deployment and rollback. On the VPS, observe host CPU passively in consecutive one-second monotonic windows. Report peaks, averages and gaps. Do not apply CPU quotas, pauses, freezes, abort thresholds or recovery waits by default.
+- Only when the user explicitly requests CPU controls for a specific task, apply the requested limits to that task alone. Record the prior state, verify the effective settings, and restore them on completion, failure or cancellation. Confirm the temporary controls are gone. Never carry the request over to another task.
+- Preserve shared host, service and container limits. Keep the dedicated task's `MemoryHigh=4G`, BuildKit's 4 GiB limit and existing container memory limits. Keep `GODEBUG=disablethp=1` confined to the Go builder. See [VPS measurement and cleanup](deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre).
+
 ## Mandatory Deployment Rule
 
 - Follow [manual releases](deploy/portainer/OPERATIONS.md) for every PR and every handoff. Use the [PR template](.github/pull_request_template.md) and add a new declarative change file under `deploy/portainer/changes/` for every runtime change. Validate the exact commit with `python -B deploy/portainer/clarin_release.py validar --base <base-sha>`. Account for unreleased ancestors when comparing the live deployment. Do not edit an already published change file.
 - Production is manual, via the trusted SSH client and Portainer. A merge, push, successful test or mention of main is never permission to publish. An explicit request to deploy PR N authorizes that specific release. Reuse verified artifacts for the same inputs. Record private receipts outside Git. If verification fails or the outcome is uncertain, reconcile read-only, report and wait for a separate explicit rollback decision. Never issue an automatic second PUT, Down migration or database restore.
 
-- For PR 48 and future manual production releases, measure host CPU passively in consecutive one-second monotonic windows throughout preparation, publication and rollback. Record peaks, averages and gaps. Apply no release CPU quotas, pauses, freezes, abort thresholds or recovery waits. Leave shared host and service limits untouched. Keep the dedicated task's `MemoryHigh=4G`, BuildKit's 4 GiB limit and all existing container memory limits.
-- Independent QA retains the [CPU guard and recovery procedure](deploy/validation/README.md#medición-de-cpu-del-anfitrión). Pause at 55%, stop at 60% or on measurement loss and resume with a lower budget after one continuous minute below 40%. These controls apply to independent QA even when it precedes a release.
 - When the user explicitly requests a deployment, follow it through to runtime verification unless a safety check or missing authorization blocks it.
 - On `vps_kvm2`, connect with `ssh vps_kvm2` and follow the [current production procedure](deploy/portainer/OPERATIONS.md). The source mirror is `/root/deploy/clarin/source`. Resolve the live containers from the `com.docker.compose.project=clarin` and service labels before running checks.
 - Materialize QA sources in a private physical tree and verify their manifest and hashes before patching. Each editable source must have one physical link, with real directories along its path. Preserve historical recovery sources and verify their inventory separately.
-- Keep `GODEBUG=disablethp=1` confined to the Go builder. Only independent QA may preserve compiler progress through verified cgroup suspension with a measurement-loss watchdog.
 - A deployment is not complete until runtime verification has actually run:
   - `docker ps --filter name=clarin`
   - `docker exec clarin-validation-backend wget -qO- http://127.0.0.1:8080/health` for the current backend container

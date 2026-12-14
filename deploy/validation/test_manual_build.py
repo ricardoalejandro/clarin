@@ -174,9 +174,21 @@ class ArchiveAndGuard(unittest.TestCase):
         self.assertNotRegex(config.read_text(encoding="utf-8"), r"ignoreBuildErrors\s*:\s*true")
         self.assertIn("next build --webpack", json.loads((config.parent / "package.json").read_bytes())["scripts"]["build"])
 
+    def test_recipes_limit_parallelism_only_for_explicit_requests(self):
+        backend = (HERE / "Dockerfile.backend").read_text()
+        self.assertIn("GODEBUG=disablethp=1", backend)
+        self.assertIn('if [ "$CLARIN_PRODUCTION" != 1 ]; then CGO_ENABLED=1 go test ./...', backend)
+        for recipe, cap in ((backend, "GOMAXPROCS=1"), ((HERE / "Dockerfile.frontend").read_text(), "UV_THREADPOOL_SIZE=1")):
+            self.assertIn("ARG CLARIN_LIMIT_CPU=0", recipe)
+            self.assertIn(cap, recipe)
+            for line in recipe.splitlines():
+                if cap in line:
+                    self.assertIn('if [ "$CLARIN_LIMIT_CPU" = 1 ]; then export ', line)
+        self.assertNotIn("max-parallelism", (HERE / "buildkitd.toml").read_text())
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "The release worker uses Linux Bash")
-class ProductionMode(unittest.TestCase):
+class BuildModes(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -194,13 +206,13 @@ class ProductionMode(unittest.TestCase):
             "    with (state / 'calls').open('a') as stream: stream.write('admit\\n')\n")
         (self.state / "active").touch()
 
-    def shell(self, source, **overrides):
+    def shell(self, source, *args, **overrides):
         # Exercise only the selected fragments, with fake cgroups and a Bash double for Docker.
         prefix = BUILD.split("ONLY=all", 1)[0]
         guard = BUILD[BUILD.index("guard() {"):BUILD.index("\n}\nguard\n") + 3]
         script = (prefix + 'HELPER_DIR=$PWD\ndocker() { echo "$@"; }\n' + guard + source)
         script = script.replace("/sys/fs/cgroup/clarinbuild.slice", str(self.root))
-        return subprocess.run(["bash", "-c", script], cwd=self.root, env=dict(self.env, **overrides),
+        return subprocess.run(["bash", "-c", script, "build.sh", *args], cwd=self.root, env=dict(self.env, **overrides),
                               text=True, capture_output=True, timeout=5)
 
     def test_requires_matching_job_root_and_monitor(self):
@@ -211,13 +223,14 @@ class ProductionMode(unittest.TestCase):
                 self.assertEqual(self.shell("echo ok", **invalid).returncode, 2)
         self.assertEqual(self.shell('echo "$PRODUCTION"', CLARIN_PRODUCTION_MONITOR="",
                                     CLARIN_RELEASE_JOB="").stdout, "0\n")
+        self.assertEqual(self.shell("echo ok", "--limitar-cpu").returncode, 2)
 
     def test_production_builder_retains_memory_parent_and_thp_without_qa_cpu_caps(self):
-        args = BUILD[BUILD.index("  local limits="):BUILD.index("\nfi\nbuilder_id=")]
+        start = BUILD[BUILD.index("start_builder() {"):BUILD.index("verify_builder() {")]
         labels = BUILD[BUILD.index("  BUILD_LABELS=("):BUILD.index("  WORK_DIR=$(mktemp")]
         source = ('REVISION=rev SOURCE_HASH=sha RECIPE_HASH=recipe ONLY=backend\n' + labels +
-                  'echo "${BUILD_LABELS[@]}"\nguard() { :; }\nlaunch() {\n' + args +
-                  '\necho "$BUILDER_OWNED"\n}\nlaunch\n')
+                  'echo "${BUILD_LABELS[@]}"\nguard() { :; }\n' + start +
+                  'start_builder\necho "$BUILDER_OWNED"\n')
         result = self.shell(source)
         self.assertEqual(result.returncode, 0, result.stderr)
         for expected in ("--memory 4g --memory-swap 4g", "--cgroup-parent clarinbuild.slice",
@@ -225,13 +238,124 @@ class ProductionMode(unittest.TestCase):
             self.assertIn(expected, result.stdout)
         for absent in ("--cpus", "GOMAXPROCS"):
             self.assertNotIn(absent, result.stdout)
-        for release, limit in (("", ".5"), (str(self.root), ".6")):
-            qa = self.shell(source, CLARIN_RELEASE_ROOT=release, CLARIN_RELEASE_JOB="",
-                            CLARIN_PRODUCTION_MONITOR="")
+        for release, limit, memory in (("", ".5", "3g"), (str(self.root), ".6", "4g")):
+            options = dict(CLARIN_RELEASE_ROOT=release, CLARIN_RELEASE_JOB="", CLARIN_PRODUCTION_MONITOR="")
+            qa = self.shell(source, **options)
             self.assertEqual(qa.returncode, 0, qa.stderr)
-            self.assertIn("--cpus " + limit, qa.stdout)
-            self.assertIn("GOMAXPROCS=1", qa.stdout)
+            self.assertIn(f"--memory {memory} --memory-swap {memory}", qa.stdout)
+            self.assertNotIn("--cpus", qa.stdout)
+            self.assertNotIn("GOMAXPROCS", qa.stdout)
             self.assertNotIn("CLARIN_PRODUCTION=1", qa.stdout)
+            limited = self.shell(source, "--limitar-cpu", **options)
+            self.assertEqual(limited.returncode, 0, limited.stderr)
+            self.assertIn("--cpus " + limit, limited.stdout)
+            self.assertIn("GOMAXPROCS=1", limited.stdout)
+
+    def qa_start(self, *args, **overrides):
+        # Run real argument handling and QA initialization under an isolated temp root.
+        source = self.root / "qa/manual-source"
+        operator = self.root / "ops" / ("manual-" + "a" * 64)
+        source.mkdir(parents=True, exist_ok=True)
+        operator.mkdir(parents=True, exist_ok=True)
+        (source / "deployment-manifest.json").write_text('{"build_version":"qa-test"}')
+        (operator / "buildkitd.toml").write_text((HERE / "buildkitd.toml").read_text())
+        script = BUILD[:BUILD.index("# A budget reduction")]
+        script += 'docker() { echo "$@"; }\n'
+        script += BUILD[BUILD.index("start_builder() {"):BUILD.index("verify_builder() {")]
+        script += BUILD[BUILD.index("verify_import() {"):BUILD.index("build_image() {")]
+        script += ('qa_recipe "$ONLY"\nstart_builder\necho "$BUILDER_OWNED"\necho "${BUILD_LABELS[@]}"\n'
+                   'verify_import\nload_archive candidate.tar\nverify_import\n')
+        script = script.replace("/root/deploy/clarin", str(self.root))
+        script = script.replace("/sys/fs/cgroup/clarinbuild.slice", str(self.root))
+        env = dict(PATH=os.defpath, CLARIN_QA_SOURCE_DIR=str(source), CLARIN_QA_RECIPE_ROOT=str(operator))
+        env.update(overrides)
+        return subprocess.run(["bash", "-c", script, "build.sh", *args], cwd=self.root, env=env,
+                              text=True, capture_output=True, timeout=5)
+
+    def test_qa_start_and_load_without_guard_or_inherited_opt_in(self):
+        for service in ("backend", "frontend", "offline-signer", "codex-bridge"):
+            with self.subTest(service):
+                result = self.qa_start("--only", service, CLARIN_COMPILE_BUDGET="invalid", LIMIT_CPU="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                folder = ("ops/manual-" + "a" * 64 if service in ("backend", "frontend")
+                          else "qa/manual-source/deploy")
+                self.assertIn(str(self.root / folder / ("Dockerfile." + service)), result.stdout)
+                self.assertIn("image load --input candidate.tar", result.stdout)
+                self.assertNotIn("--cpus", result.stdout)
+                self.assertNotIn("CLARIN_LIMIT_CPU=1", result.stdout)
+        for invalid in (dict(CLARIN_QA_SOURCE_DIR=str(self.root / "source")),
+                        dict(CLARIN_QA_RECIPE_ROOT=str(self.root / "qa/manual-source"))):
+            self.assertEqual(self.qa_start("--only", "backend", **invalid).returncode, 2)
+        alias = self.root / "ops" / ("manual-" + "b" * 64)
+        alias.symlink_to(self.root / "qa/manual-source", target_is_directory=True)
+        self.assertEqual(self.qa_start("--only", "backend", CLARIN_QA_RECIPE_ROOT=str(alias)).returncode, 2)
+
+    def test_qa_bundle_requires_operator_validation_and_pinned_carrier(self):
+        operator = self.root / "ops" / ("manual-" + "a" * 64)
+        operator.mkdir(parents=True)
+        checker = operator / "remote.py"
+        checker.write_text("import sys\n"
+                           "assert sys.argv[1] == 'check-bundle'\n"
+                           "assert sys.argv[2].endswith('/buildkit-v0.35.1')\n"
+                           "assert sys.argv[3].endswith('/task-thp-exec')\n")
+        bundle = str(self.root / "qa-tools/mcp-events-build-9f4a24f/buildkit-v0.35.1")
+        opts = dict(CLARIN_BUILDKIT_BUNDLE=bundle, CLARIN_BUILDKIT_IMAGE="sha256:" + "b" * 64)
+        result = self.qa_start("--only", "backend", **opts)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--entrypoint /opt/taskops/task-thp-exec", result.stdout)
+        self.assertIn("--oci-worker-binary /opt/buildkit/bin/buildkit-runc", result.stdout)
+        self.assertNotIn("--cpus", result.stdout)
+        self.assertEqual(self.qa_start("--only", "backend", CLARIN_BUILDKIT_BUNDLE=bundle).returncode, 2)
+        checker.write_text("raise SystemExit(45)\n")
+        self.assertEqual(self.qa_start("--only", "backend", **opts).returncode, 45)
+
+    def test_cached_volume_never_restarts_an_old_capped_builder(self):
+        script = BUILD[BUILD.index("ensure_builder() {"):BUILD.index("verify_builder() {")]
+        script += r'''
+BUILDKIT_SOCKET_DIR=$PWD/sock
+verify_builder() { echo "$BUILDER_OWNED"; }
+docker() {
+  case "$1 $2" in
+    'image inspect'|'container inspect'|'volume inspect') echo true ;;
+    'inspect --format')
+      case "$3" in
+        *CgroupParent*) echo clarinbuild.slice ;;
+        *CgroupnsMode*) echo private ;;
+        *State.Running*) echo false ;;
+        *Labels*) echo true ;;
+        *Id*) echo "$BUILDER_OWNED" ;;
+        *) exit 90 ;;
+      esac ;;
+    'ps --quiet') echo "${VOLUME_OWNER:-}" ;;
+    'run --detach') echo "$@" ;;
+    *) exit 91 ;;
+  esac
+}
+ensure_builder
+'''
+        qa = dict(CLARIN_RELEASE_ROOT="", CLARIN_RELEASE_JOB="", CLARIN_PRODUCTION_MONITOR="")
+        launch = self.shell(script, **qa)
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertIn("--name clarin-validation-buildkit-task", launch.stdout)
+        self.assertIn("type=volume,source=clarin_validation_buildkit_state", launch.stdout)
+        self.assertNotIn("--cpus", launch.stdout)
+        self.assertNotIn("GOMAXPROCS=1", launch.stdout)
+        self.assertEqual(self.shell(script, **qa, VOLUME_OWNER="busy").returncode, 1)
+
+    def test_opt_in_requires_task_guard_and_leaves_shared_daemons_alone(self):
+        args = ("--limitar-cpu", "--only", "backend")
+        self.assertNotEqual(self.qa_start(*args).returncode, 0)
+        guard = self.root / "guard.py"
+        guard.write_text("import pathlib, sys\n"
+                         "with (pathlib.Path(sys.argv[2]) / 'guard_calls').open('a') as log:\n"
+                         "    log.write(sys.argv[3] + '\\n')\n")
+        result = self.qa_start(*args, CLARIN_GUARD_SCRIPT=str(guard), CLARIN_GUARD_STATE_DIR=str(self.state))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--cpus .5", result.stdout)
+        self.assertIn("--build-arg CLARIN_LIMIT_CPU=1", result.stdout)
+        calls = (self.state / "guard_calls").read_text().splitlines()
+        self.assertEqual(calls.count("verify"), 2)
+        self.assertEqual(calls.count("run"), 1)
 
     def test_import_checks_monitor_and_memory_without_budget_or_daemon_changes(self):
         self.assertNotIn("apply-parent", BUILD)

@@ -1,6 +1,20 @@
-# Clarín CRM: primera puesta en marcha en Dokploy
+# Compilación de QA de Clarín
 
-> Documento histórico. No ejecutes el Compose de Dokploy. Los controles y umbrales de CPU que siguen se conservan para QA independiente. Desde el PR 48, la preparación, publicación y reversión de [pases manuales de producción](../portainer/OPERATIONS.md) miden la CPU cada segundo sin cuotas ni pausas. Se mantienen los límites de memoria de la tarea y de BuildKit, sin modificar recursos de servicios compartidos.
+La CPU se mide cada segundo, sin tope predeterminado en ninguna tarea. Los picos y las muestras perdidas son informativos. Sigue la [política de recursos y cierre](../portainer/OPERATIONS.md#5-medición-del-vps-y-cierre). Conserva los límites de memoria, los controles de integridad y los recursos de los servicios existentes.
+
+Desde la raíz del repositorio, usa el operador instalado en el VPS. `status` consulta el estado, `sync` envía las fuentes al árbol privado de QA en `/root/deploy/clarin/qa/manual-source` y `build` utiliza ese árbol y las recetas del operador. El espejo productivo se gestiona exclusivamente mediante el [pase manual](../portainer/OPERATIONS.md).
+
+```powershell
+python -B deploy/validation/remote.py status
+python -B deploy/validation/remote.py sync
+python -B deploy/validation/remote.py build --only backend
+```
+
+Solo cuando el usuario solicite limitar una compilación de QA concreta, añade a ese comando `--limitar-cpu PORCENTAJE`. El perfil disponible acepta entre 5 y 60 por ciento de una vCPU y supervisa el trabajo en su propio grupo. Se restaura al terminar, fallar o cancelar. No establezcas valores persistentes. Comprueba el estado al cerrar la tarea. Las llamadas posteriores omiten el parámetro y vuelven al modo pasivo.
+
+## Primera instalación en Dokploy
+
+> Este apartado y los siguientes documentan la instalación histórica. No ejecutes este Compose ni uses estas rutas antiguas como procedimiento actual.
 
 Esta configuración levanta una instancia vacía en `vps_kvm2`. El proyecto de
 Dokploy es **Clarin CRM**, el entorno es **validacion** y el servicio Compose es
@@ -66,32 +80,20 @@ nuevo. La configuración no depende del proxy WARP del VPS antiguo.
 
 ## Recursos y verificación
 
-Durante el despliegue todos los contenedores usan el padre de cgroup
-`clarinvalidation.slice`, configurable con `CLARIN_CGROUP_PARENT`. El constructor
-dedicado y el monitor se gestionan mediante `cpu_guard.py` y los scripts de
-operación de esta carpeta. Al terminar se restauran los límites temporales;
-el cgroup puede conservarse como agrupación sin cuota temporal. Los límites
-de memoria y CPU de cada servicio forman parte de su configuración de ejecución.
-La unidad `clarinvalidation.slice` se instala sin cuota permanente para conservar
-esa agrupación después de reiniciar el VPS. El monitor aplica y retira su cuota
-temporal. El constructor usa un contenedor propio y un socket Unix privado;
-el driver `docker-container` de Buildx ignora el padre de cgroup con systemd.
+La instalación original agrupó los servicios bajo `clarinvalidation.slice`. Los límites permanentes de los contenedores pertenecen a su configuración de ejecución. El constructor utiliza un contenedor independiente y un socket Unix privado. Las unidades de trabajo carecen de cuota de CPU predeterminada.
 
 ### Medición de CPU del anfitrión
 
 La etapa `builder` del backend establece `GODEBUG=disablethp=1` para que los
 compiladores de Go usen páginas normales y reducir la compactación de memoria
 observada en el kernel durante esta tarea. El ajuste queda en esa etapa del
-Dockerfile. La imagen de ejecución parte de otra base. El monitor del anfitrión
-sigue aplicando el presupuesto de CPU durante toda la compilación.
+Dockerfile. La imagen de ejecución parte de otra base.
 
-El guardián lee los ocho primeros contadores de la fila agregada `cpu` de
+El monitor pasivo lee los ocho primeros contadores de la fila agregada `cpu` de
 `/proc/stat` del anfitrión cada segundo de reloj monotónico. Acepta intervalos
 de 0,95 a 1,10 s. Para cada intervalo, `T` es la suma de sus ocho deltas y
 `B = T − Δidle − Δiowait`. El campo `cpu` mide `100 × B / T`, la CPU usada
-según Hostinger e incluye `steal`. Al 55 % se congela la tarea y al 60 % se
-detiene. Un contador inválido o una medición vencida también detiene el trabajo.
-La reanudación exige un minuto continuo por debajo del 40 % y una cuota menor.
+según Hostinger e incluye `steal`. Ningún umbral activa controles por defecto.
 
 `execution` mide `100 × (B − Δsteal) / T`. El estado y `samples.jsonl`
 distinguen `iowait`, `steal` y `nonidle` (100 − %idle). Cada muestra conserva
