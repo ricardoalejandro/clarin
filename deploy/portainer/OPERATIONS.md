@@ -1,136 +1,115 @@
-# Operación de producción de Clarín
+# Pase manual a producción de Clarín
 
-El servidor actual es `vps_kvm2`, identificado como `srv2210725`. La sesión SSH
-abre en `/root`. Las fuentes se mantienen en
-`C:\proyectos\009.New_clarin\code-clarin` y se sincronizan al espejo
-`/root/deploy/clarin/source`. Portainer administra el stack Compose `clarin`.
-El [README de instalación](README.md) conserva el registro de la puesta en marcha.
+El objetivo es **activar y verificar en dos minutos** cuando ya hay imágenes preparadas y el VPS tiene margen. Distingue el tiempo total del comando, el de preparación, el de migración y la fase `startup`, que incluye activación y comprobaciones. La compilación en frío y los cambios de datos pueden alargar el total. Conserva las comprobaciones de salud aunque se supere el objetivo.
 
-## Estado que debe comprobarse antes de operar
+**Ruta habitual.** Valida el manifiesto al crear el PR. Prepara una sola vez la revisión probada. Al recibir la orden de pase, usa [`publicar`](#3-analizar-preparar-y-publicar) y revisa [el recibo](#4-historial-y-recuperación-manual). Reserva la instalación del operador para cambios de herramientas.
 
-- Consultar `git status --short`, la rama y su revisión local. En el espejo del
-  VPS, comprobar `deployment-manifest.json` y las huellas de sus archivos. Un
-  espejo sin directorio Git se verifica con ese manifiesto.
-- Resolver los contenedores mediante las etiquetas
-  `com.docker.compose.project=clarin` y `com.docker.compose.service`.
-  Los nombres visibles pueden conservar el prefijo `clarin-validation-`.
-- Comparar el stack vivo de Portainer, sus imágenes, montajes y límites con el
-  plan de la entrega. Guardar el estado anterior en el directorio privado de la
-  tarea, con permisos `0700` y archivos `0600`.
-- Los datos productivos utilizan volúmenes `clarin_migration_*`, incluidos
-  PostgreSQL, Redis, MinIO, sesiones de WhatsApp y Codex. Verificar sus montajes
-  antes de limpiar recursos. El nombre de un volumen o directorio es una pista
-  de procedencia, y sus referencias determinan su uso actual.
-- `production_stack.py` transforma la base de validación en el stack productivo.
-  Conserva los volúmenes migrados y configura PostgreSQL con 1 GiB de RAM. El
-  stack vivo es la referencia para preservar modificaciones posteriores.
-  Conservar también los overrides vigentes y comprobar el plan contra el
-  snapshot de Portainer antes de aplicarlo.
+El pase se solicita expresamente para un PR concreto. Fusionar, publicar una rama o completar QA no activa producción. La reversión requiere otra decisión explícita.
 
-## CPU y memoria durante el trabajo
+## 1. Entregar un PR listo
 
-Medir en el Linux anfitrión por SSH la línea agregada `cpu` de `/proc/stat`,
-usando sus ocho primeros contadores y ventanas consecutivas de un segundo
-monotónico. Con
-`T = Δ(user + nice + system + idle + iowait + irq + softirq + steal)`,
-la medida de Hostinger es `100 × (T − Δidle − Δiowait) / T`. La ejecución
-es `100 × (T − Δidle − Δiowait − Δsteal) / T`. Registrar también
-`steal`, `iowait` y `100 − %idle`. Los campos `guest` ya están incluidos
-en `user` y `nice`.
+Usa la [plantilla del PR](../../.github/pull_request_template.md). Para cada cambio desplegable, añade un JSON nuevo en `deploy/portainer/changes/` siguiendo [este ejemplo](changes/20261213-manual-releases.json). Conserva los manifiestos publicados. Las descripciones y comprobaciones se leen como texto, sin ejecutar instrucciones del JSON.
 
-Contrastar con `100 − %idle − %iowait` en la fila `all` de
-`LC_ALL=C mpstat -P ALL 1`. Los promedios se calculan dividiendo las sumas
-de ticks. Conservar las ventanas de cada fase y los cruces al reanudar una tarea.
-La [guía del monitor](../validation/README.md#medición-de-cpu-del-anfitrión)
-describe sus muestras, verificación y cierre.
+| Campo | Qué consignar |
+| --- | --- |
+| `summary` y `services` | Resultado observable y servicios afectados. Declara juntos `backend` y `mcp-file-egress`. Si cambia `frontend`, el plan incluye también ambos para publicar una versión compatible. |
+| `database` y `migrations` | `none` sin cambios, `queries` para consultas sobre esquema existente, `expand` para ampliaciones compatibles, `data` para transformaciones y `contract` para retirar estructuras. En los tres últimos casos, enumera exactamente los nuevos IDs sin extensión. En los dos primeros usa `[]`. |
+| `configuration` y `storage` | Nombres de variables en mayúsculas, sin valores, y un booleano para el impacto en almacenamiento. |
+| `checks` | Lista no vacía de comprobaciones específicas y resultados esperados. El operador revisa las pruebas. |
+| `compatible` y `recovery` | Indica si la versión anterior puede leer y escribir con el cambio aplicado. Explica cómo volver a ella preservando las escrituras posteriores. |
 
-Limitar la concurrencia y la CPU de la tarea antes de iniciarla. Al 55 %,
-pausar las cargas intensivas y aplazar nuevas cargas. Al 60 % o al perder la
-medición, detener el trabajo. Reanudar con un presupuesto menor tras un minuto
-continuo de muestras válidas por debajo del 40 %. El presupuesto del cgroup se
-expresa como porcentaje de una vCPU. En un VPS de dos vCPU, una cuota del 32 %
-de una vCPU permite como máximo aproximadamente el 16 % del total.
+Declara también cualquier dependencia de otros PR, tareas programadas o procesos auxiliares. Los cambios de configuración, almacenamiento, infraestructura, servicios auxiliares, datos, incompatibilidades o rutas sin clasificar requieren un plan aparte. Ante una entrega histórica sin manifiesto, revisa el delta y completa la declaración en una revisión trazable antes de continuar. Conserva los bloqueos cuando el impacto siga sin resolverse.
 
-El helper canónico `deploy/validation/cpu_guard.py` termina los procesos al
-60 %. Para conservar una compilación en curso, un controlador que admita
-suspensión puede detener exclusivamente el cgroup de la tarea mediante
-`cgroup.freeze=1`. Debe confirmar `frozen=1` en `cgroup.events`, comprobar
-que `usage_usec` deja de crecer, bloquear nuevas cargas y aplicar la ventana
-de recuperación anterior. La pérdida de medición necesita un vigilante
-independiente que mantenga la detención segura. El arranque de producción y
-su reversión requieren su propio control.
-Si el usuario cancela la tarea, terminar sus procesos, cerrar los monitores y
-restaurar las cuotas temporales después de asegurar la recuperación pendiente.
+**Base de datos.** Incluye cada SQL obligatorio en el mismo PR, en `backend/pkg/database/migrations/`. Sigue la [guía de Goose](../../DEVELOPMENT.md#3-base-de-datos). Prueba la instalación limpia y la actualización desde la versión anterior con un administrador existente y dos cuentas sintéticas. Verifica valores predeterminados, datos previos y cuentas nuevas, repetición, fallo con reversión de la transacción y compatibilidad de la versión anterior. El registro de Goose cubre las migraciones nuevas. El arranque mantiene las operaciones históricas de Go, que precisan su propia verificación.
 
-El tamaño de la reducción y la rampa de cuota son decisiones operativas.
-Elegirlas con la carga de referencia y el margen observado del host. Evitar
-reiniciar compiladores por cambios preventivos de política mientras avanzan.
-Si el controlador llega a su cuota mínima, diagnosticar la carga y consultar su
-política de recuperación antes de insistir con nuevos intentos.
-Los servicios compartidos requieren la autorización indicada en las
-instrucciones del workspace. Verificar las cuotas efectivas del kernel y
-restaurarlas desde sus snapshots al terminar.
+**QA.** Trabaja en un árbol físico independiente, con directorios reales y archivos modificables de un solo enlace. Comprueba inventario y SHA-256 antes y después de aplicar parches. Conserva las fuentes de recuperación por separado. Reutiliza las pruebas pertinentes si coinciden fuentes, dependencias, configuración y condiciones. Repite las afectadas cuando cambien esas entradas o quede un fallo abierto. Conserva resultados y limitaciones ligados al SHA revisado.
 
-Si aparecen picos con poca CPU de la tarea, atribuirlos con diferencias de
-`/proc/<pid>/stat` y cgroups en la misma ventana. Registrar nombres de procesos
-y porcentajes, manteniendo argumentos, entornos y datos privados fuera de la
-salida. Los procesos del kernel, como `kcompactd0` y `kswapd0`, cuentan en el
-total del VPS aunque trabajen fuera del cgroup de la tarea.
+Comprueba que la evidencia cubra el mismo árbol Git que se publicará. Si la suite completa de Go ya pasó para esas entradas, la receta manual de la imagen evita repetir `go test ./...`. Si falta evidencia, hubo fallos o cambiaron las entradas, completa primero la QA correspondiente por separado. El pase conserva la compilación o la validación del artefacto preparado, las pruebas específicas y las comprobaciones de salud. Distingue en el informe las pruebas reutilizadas de las ejecutadas durante el pase.
 
-La etapa builder de Go establece `GODEBUG=disablethp=1` para reducir la
-compactación de RAM provocada por sus asignaciones. La etapa runtime parte de
-su propio `FROM`. Comprobar que el ajuste está limitado a la compilación.
-Conservar la evidencia observada y los umbrales del monitor ante nuevos picos.
+## 2. Identificar el código y el entorno
 
-## Fuentes y pruebas
+Ejecuta el cliente desde la raíz del repositorio en una copia de confianza, con Git, Python 3.11 o posterior y OpenSSH. Sustituye los marcadores entre ángulos. Examina `git status --short --branch` y conserva el trabajo ajeno. El cliente empaqueta blobs del commit, por lo que excluye ediciones locales sin confirmar.
 
-Materializar QA en un directorio privado independiente a partir de la revisión
-y del manifiesto verificados. Antes de aplicar parches, exigir directorios
-reales en toda la ruta y archivos modificables con un único enlace físico.
-Verificar el inventario y SHA-256 antes y después. Las fuentes históricas
-necesarias para recuperación deben conservar su inventario y sus huellas.
-Los blobs OCI inmutables pueden compartir enlaces por contenido verificado.
+```powershell
+git fetch origin main
+git fetch origin refs/pull/<PR>/head
+python -B deploy/portainer/clarin_release.py validar --base <SHA_BASE_PR> --ref <SHA>
+```
 
-Ejecutar las pruebas aplicables al cambio en ese árbol y relacionar sus
-resultados con la revisión exacta que se compilará. Para SQL, triggers y
-transacciones, usar PostgreSQL aislado con cuentas ficticias. Comprobar
-aislamiento entre cuentas, confirmación errónea, rollback y éxito según el caso.
-Los cambios de documentación se verifican mediante el diff y sus referencias.
-Repetir una suite cuando cambien sus fuentes, dependencias o condiciones
-relevantes, o cuando quede un fallo por resolver.
+Usa los 40 caracteres del SHA comprobado en GitHub. Para validar un PR en desarrollo usa su base común y la revisión confirmada, o `HEAD` si coincide. Para el pase el cliente contrasta el PR con su referencia remota. Acepta la punta del PR o un commit de `origin/main` con el mismo árbol. Comprueba cualquier diferencia antes de elegir la revisión. La base de producción debe ser antecesora del objetivo y estar disponible en Git local.
 
-El builder canónico ya limita la concurrencia de Go y comparte su caché entre
-pruebas y compilación. Mantener compatibles sus flags cuando se reutiliza esa
-caché. Las variantes de flags deben responder a una necesidad comprobada.
+Confirma el alias `ssh vps_kvm2` y la huella indicada en el README del entorno. El host es `srv2210725`, la sesión abre en `/root` y el espejo está en `/root/deploy/clarin/source`. El stack Compose `clarin` se administra en Portainer. El [registro de instalación](README.md) conserva antecedentes. El stack vivo es la referencia para imágenes, configuración, límites, overrides y volúmenes.
 
-## Publicación y comprobación
+Solo para instalar o actualizar el operador de confianza, revisa su código y fija la revisión aprobada de la herramienta. Esta operación es independiente del PR de aplicación. El servidor requiere los recursos del constructor BuildKit y el monitor pasivo de la entrega.
 
-1. Publicar la revisión revisable en una rama `codex/` y conservar sus pruebas.
-   Revisar los cambios locales existentes antes de incorporarlos. La revisión
-   desplegada y el manifiesto de fuentes deben permitir identificar el contenido
-   exacto de la aplicación y sus operaciones.
-2. Compilar en el VPS con el entorno y las bibliotecas del runtime. Verificar el
-   binario, su revisión, su huella y el contenido de la imagen.
-   Seleccionar una referencia inmutable por entrega y comprobarla antes de
-   publicar. Pasar explícitamente esa referencia al build y al plan Compose
-   para seleccionar el artefacto verificado.
-3. Capturar el stack productivo vigente y sus imágenes antes de seleccionar la
-   candidata. Preparar una reversión a ese estado con sus datos y límites.
-   Comprobar nuevamente que el estado vivo coincide antes de activar.
-4. Aplicar la actualización autorizada mediante Portainer. El backend y
-   `mcp-file-egress` deben seleccionar la misma imagen. Verificar el conjunto
-   de servicios que cambiará y conservar los recursos de los demás.
-5. Comprobar salud, logs de arranque, PostgreSQL, Redis, `/api/version` y
-   compatibilidad con el build de la interfaz. Para MCP, comprobar OAuth y el
-   HTTP 401 de `/mcp` sin autorización. Inspeccionar logs de forma privada y
-   comunicar resultados agregados.
-6. Registrar las revisiones, las huellas y los resultados en un recibo
-   sanitizado. Sincronizar el espejo por manifiesto y comprobar que una
-   compilación posterior incluirá el parche publicado.
-7. Retirar los temporales específicos cuando sus procesos hayan terminado y
-   comprobar que carecen de montajes, descriptores o referencias activas.
-   Preservar las fuentes, recibos e imágenes necesarios para recuperación.
-   Restaurar cuotas y cerrar monitores al acabar las comprobaciones.
+```powershell
+python -B deploy/portainer/install_release.py --sha <SHA_HERRAMIENTA>
+```
 
-La [constancia del 5 de diciembre de 2026](releases/2026-12-05-account-purge.md)
-identifica la entrega de purga y sus comprobaciones.
+## 3. Analizar, preparar y publicar
+
+Cada acción vuelve a comprobar su propia entrada. `validar` es local. `estado` consulta el manifiesto del espejo y si hay monitor. Por sí solo no prueba qué contenedores están sirviendo tráfico. `analizar` procesa el paquete en el VPS y registra el delta completo desde el espejo, incluidos antecesores aún sin publicar. Utilízalo para revisar dudas o bloqueos sin compilar ni sustituir servicios.
+
+```powershell
+python -B deploy/portainer/clarin_release.py estado
+python -B deploy/portainer/clarin_release.py analizar <PR> --sha <SHA>
+```
+
+Revisa los servicios y los PR acumulados. Si el delta incorpora trabajo fuera del alcance autorizado, acláralo antes del pase. El servidor contrasta el inventario y las huellas del espejo, las fuentes recibidas y los manifiestos. Detén el pase ante diferencias sin explicación.
+
+**Preparación anticipada.** Una vez revisada la evidencia de QA del SHA, usa su identificador en `--qa`. Utiliza una letra o número inicial y un máximo de 80 caracteres alfanuméricos ASCII, puntos, guiones y guiones bajos. Es una referencia del operador. La herramienta registra el dato y valida su formato, sin certificar las pruebas ni recuperarlas automáticamente.
+
+```powershell
+python -B deploy/portainer/clarin_release.py preparar <PR> --sha <SHA> --qa <REF_QA>
+```
+
+`prepared` significa que las imágenes están disponibles y verificadas, y que se comprobó el plan y el estado de migraciones. La preparación conserva el stack y los datos productivos. Reutiliza el mismo SHA al publicar. Las imágenes se vuelven a comprobar por ID, revisión, versión, huella de las fuentes y receta. Si las entradas cambian, revisa de nuevo el impacto y QA.
+
+Cuando ya exista un recibo `analyzed` o `prepared` de ese PR y SHA, añade `--reutilizar <ID_INTENTO>` para omitir otra transferencia de fuentes. Sirve para analizar, preparar o publicar. El operador vuelve a verificar cada archivo, el manifiesto, la base productiva y las recetas antes de usar la copia. Ante discrepancias, detente y revisa la causa. Un análisis previo solo ahorra la transferencia y una preparación completa permite reutilizar además las imágenes.
+
+**Activación manual.** Ejecuta este comando al recibir la solicitud de despliegue. Se puede publicar directamente si no se preparó la entrega, asumiendo el tiempo de compilación correspondiente. Evita repetir análisis y preparación por rutina.
+
+```powershell
+python -B deploy/portainer/clarin_release.py publicar <PR> --sha <SHA> --qa <REF_QA> --reutilizar <ID_PREPARACION>
+```
+
+1. El operador en el VPS guarda el estado anterior en privado y resuelve servicios por las etiquetas `com.docker.compose.project=clarin` y `com.docker.compose.service`. Preserva las imágenes anteriores, los montajes y los volúmenes persistentes, incluidas las sesiones.
+2. Compara los IDs y SHA-256 del SQL con `migrate catalog` del binario y consulta `migrate status` en modo de solo lectura. Las pendientes deben estar declaradas en el delta. Al publicar, `migrate pending` ejecuta Goose antes de la activación. Cada archivo tiene su propia transacción. La versión en servicio debe seguir funcionando con el esquema ampliado.
+3. Revalida el estado vivo y limita el cambio a las imágenes previstas. El backend y `mcp-file-egress` comparten imagen. Si solo cambia backend, la versión pública puede conservar el identificador del frontend. Para identificar el código exacto consulta el SHA y los IDs de imagen del recibo.
+4. Envía una sola actualización del stack a Portainer. Comprueba imágenes y servicios, salud, PostgreSQL, Redis, logs de arranque, `/api/version` interno y público, manifiesto de la interfaz, `/sw.js`, descubrimiento OAuth y HTTP 401 de `/mcp` sin autorización. Verifica el estado de migraciones y promueve las fuentes al espejo conservando las anteriores.
+5. Revisa las comprobaciones específicas del PR que excedan las sondas comunes. Confirma `published`, comprobaciones y cierre antes de informar éxito. `no_runtime_change` indica que no hubo cambio de servicios. No atribuyas pruebas de flujos de usuario a una sonda de salud.
+
+## 4. Historial y recuperación manual
+
+```powershell
+python -B deploy/portainer/clarin_release.py historial
+python -B deploy/portainer/clarin_release.py detalle <ID_INTENTO>
+```
+
+El historial privado del VPS está en `/root/deploy/clarin/historial`. El cliente guarda recibos saneados en `.private/clarin-historial` en la raíz del entorno, fuera de Git. Usa el identificador del intento para recuperar PR, SHA anterior y objetivo, archivos cambiados, servicios, imágenes, migraciones, QA, tiempos por fase y métricas disponibles. Mantén snapshots, logs, entornos, credenciales y datos de sesión en privado. El directorio remoto debe tener modo `0700` y los archivos privados `0600`.
+
+- Ante `blocked`, resuelve la causa indicada sin ocultar cambios en el manifiesto.
+- Ante `failed`, `unconfirmed`, una desconexión o un intento aún en curso, consulta el historial y concilia en modo de lectura el estado de Portainer, contenedores, migraciones y espejo. Una respuesta perdida puede corresponder a una actualización aplicada. Nunca repitas el PUT automáticamente. Si falló la sincronización del espejo, identifica primero qué versión está atendiendo tráfico.
+- Informa el ID, la fase, el estado comprobado y las opciones. Conserva evidencias, imágenes y fuentes. Espera una decisión explícita para revertir. Confirma compatibilidad, disponibilidad del estado anterior y ausencia de cambios ajenos. Si no se pueden demostrar, detente y prepara una recuperación específica.
+
+Para una reversión autorizada usa el **ID de la publicación** que se quiere deshacer.
+
+```powershell
+python -B deploy/portainer/clarin_release.py revertir <ID_PUBLICACION> --confirmar-reversion
+```
+
+Exige `reverted` y las comprobaciones de la versión anterior. Esta acción recupera imágenes compatibles y, si corresponde, el espejo anterior. Conserva las escrituras de usuarios y migraciones confirmadas. `migrate down` está deshabilitado. Una corrección de datos o restauración de respaldo necesita un plan independiente y autorización expresa.
+
+## 5. Medición del VPS y cierre
+
+**Todas las tareas de Clarín usan medición pasiva de CPU cada segundo en el VPS.** Esto incluye diagnóstico, QA independiente, compilación, transferencia, migración, mantenimiento, publicación y reversión. Por defecto quedan desactivadas las cuotas de CPU, las pausas, la congelación, las detenciones por umbral y las esperas por carga. Registra los picos y los huecos de medición sin condicionar el trabajo. Conserva los límites existentes del host, los servicios y los contenedores compartidos.
+
+**Excepción por tarea.** Aplica restricciones de CPU únicamente cuando el usuario las solicite expresamente para esa tarea. Guarda el estado previo, limita solo los procesos propios indicados y comprueba el ajuste efectivo. Al terminar, fallar o cancelar, restituye el estado original y verifica que se retiraron los controles temporales. La tarea siguiente comienza sin restricciones adicionales de CPU.
+
+- Mantén una sola operación activa. Conserva `MemoryHigh=4G` en el cgroup de la tarea y el límite de 4 GiB de BuildKit. Verifica la memoria efectiva y mantén `GODEBUG=disablethp=1` en la compilación de Go.
+- Si `/tmp` del anfitrión usa `tmpfs`, las pruebas de Go interrumpidas pueden dejar temporales que siguen ocupando RAM en el cgroup de compilación. Para ejecutar Go directamente en el VPS, asigna a `GOTMPDIR` un directorio privado por intento en disco, con modo `0700`, fuera de las fuentes y de las cachés. Aplica esa variable solo al proceso de prueba.
+- Si la compilación deja de avanzar, compara `memory.current` con `memory.high`, revisa `shmem` en `memory.stat` y observa si aumentan los eventos `high` y la presión de memoria en `memory.pressure`. Identifica el intento propietario de los temporales antes de retirarlos. Evita vaciar `/tmp`, las cachés de compilación o la caché del anfitrión.
+- Lee la fila agregada `cpu` de `/proc/stat` en ventanas consecutivas de un segundo monotónico. Para la suma de deltas `T` de los ocho primeros campos, Hostinger mide `100 × (T − Δidle − Δiowait) / T`. La ejecución resta además `Δsteal`. Registra `steal`, `iowait`, `100 − %idle`, picos, promedios ponderados por ticks y muestras perdidas. Al contrastar con `mpstat`, alinea las ventanas de la fila `all`.
+- Al terminar, fallar o cancelar, confirma el cierre de los procesos propios y del monitor y la restitución de la configuración temporal de memoria. Preserva los artefactos de recuperación. Retira únicamente temporales propios sin montajes, descriptores ni referencias activas.
+
+La [constancia de diciembre de 2026](releases/2026-12-05-account-purge.md) ilustra una entrega histórica.

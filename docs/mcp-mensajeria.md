@@ -176,7 +176,7 @@ La prueba de seguridad debe demostrar que tu número genera la entrega y que otr
 - Comprueba que `/mcp` exige OAuth, que las rutas retiradas no ofrecen herramientas y que el catálogo y las llamadas impiden operaciones fuera de mensajería. Verifica historial, búsqueda, paginación, chats directos y grupos, archivos protegidos y aislamiento entre cuentas.
 - En un entorno aislado, ejecuta los tests Go con PostgreSQL de pruebas, las pruebas unitarias y la compilación de frontend, el recorrido Playwright `mcp-messaging.spec.ts` y las pruebas del puente de Eros. El recorrido de navegador usa datos sintéticos.
 - Comprueba alta, cambio y retirada de la línea, rechazo del remitente desconectado o revinculado, cita y permiso grupal. Con varias conexiones simultáneas, verifica el límite compartido y la espera al alcanzar 50 envíos. Verifica que un reintento concurrente o un corte de red no duplique el mensaje.
-- Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 50 envíos se prueban con datos sintéticos. En el VPS, aplica el monitor y los límites de CPU de la instalación durante todas las pruebas.
+- Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 50 envíos se prueban con datos sintéticos. En el VPS, sigue la [política general de recursos](../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) con medición pasiva de CPU cada segundo. Solo aplica restricciones de CPU por solicitud expresa para la tarea actual.
 
 
 ### Activación posterior en Portainer

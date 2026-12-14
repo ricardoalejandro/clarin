@@ -5,12 +5,14 @@ description: Use when changing Clarin PostgreSQL schema, migrations, indexes, co
 
 # Clarin Database Changes
 
-## Migration Model
+## Migration model for each PR
 
-- Runtime migrations live in the main `Migrate()` path in `backend/pkg/database/database.go`, invoked during startup by `InitDB()`.
-- Required production schema must be in that main `Migrate()`/startup migration list. Do not put required schema only in `SeedAdmin`, seed helpers, admin bootstrap, tests, or one-off setup.
-- Migrations run repeatedly, so schema SQL must be idempotent: `CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, and `CREATE INDEX IF NOT EXISTS`.
-- Keep legacy columns only when compatibility requires them; do not treat legacy flags as active product configuration.
+- Declare the database impact, including an explicit “none” when appropriate. List new migration IDs, required defaults, existing data changes, account provisioning, affected services, expected checks and compatibility with the previous images.
+- Add each new change to `backend/pkg/database/migrations/YYYYMMDDHHMM_description.sql`. Use a unique increasing 12-digit prefix and a lowercase name starting with a letter. Follow [the first migration](../../../backend/pkg/database/migrations/202612130001_api_keys.sql). Start with `-- +goose Up`, bound lock waits and use transactional SQL. Keep transaction control in Goose. Avoid environment interpolation, nontransactional statements and manual history edits.
+- The backend embeds these files. Each Goose migration runs in its own transaction under a PostgreSQL session lock. The transaction records the version in `goose_db_version` and the full ID, SHA-256 of LF-normalized SQL, first revision and timestamp in `schema_migrations`. Never rename or edit published files. Append a correction under a new ID.
+- Register one read-only boolean query per ID in `migrationChecks` for required schema, defaults and data. The catalog rejects missing checks. `verifyInstalled` runs the query before commit and on status. Test existing objects with the wrong definition. `IF NOT EXISTS` alone can hide a mismatch. Propagate errors and keep required work independent of `SeedAdmin` and optional setup.
+- Startup and full `migrate` retain the historical Go migrations before Goose. Historical operations are outside the new ledger. For an initialized installation, `migrate pending` applies only the versioned SQL. [Development guidance](../../../DEVELOPMENT.md#3-base-de-datos) describes command behavior.
+- Expand the schema compatibly, backfill existing rows without overwriting user edits, and remove old structures only in a later authorized release after the rollback window. Schedule long or incompatible work separately. For per-account defaults, test both existing accounts and all future account creation paths.
 
 ## Account Isolation
 
@@ -50,7 +52,9 @@ description: Use when changing Clarin PostgreSQL schema, migrations, indexes, co
 GOCACHE=/tmp/go-build go test ./...
 ```
 
-- For risky migrations, inspect startup logs or run the migration path in a local database before claiming it is verified.
+- On isolated PostgreSQL 16, test a clean installation and an upgrade from the previous release with an existing administrator and two synthetic accounts. Cover repeat execution, concurrency, rollback on failure, drift, tenant isolation and compatibility with the previous application. Add a test for each new contract. A skipped integration test provides no evidence.
+- For the focused suite, inject `CLARIN_MIGRATION_TEST_DATABASE_URL` privately for a disposable `clarin_migration_test` database. From `backend`, run `go test -mod=readonly -p 1 ./pkg/database ./cmd/server -run '^TestVersioned' -count=1 -v`. The fixture exercises the versioned path on a minimal existing schema. Test full startup separately.
 - Prepare or execute fragile repository SQL against PostgreSQL when parameter typing, constraints, triggers, or transaction behavior are part of the change; Go compilation and mocks do not cover PostgreSQL inference.
 - If the user asks to deploy a database change, follow [the current production procedure](../../../deploy/portainer/OPERATIONS.md) on `vps_kvm2`. Resolve PostgreSQL by its Compose service label and verify the focused SQL using its configured in-container credentials.
+- Compare the reviewed files, candidate binary's `migrate catalog` and read-only `migrate status` before activation. Record IDs, checksums and outcomes in the release receipt. On error stop activation, inspect status again and account for earlier committed migrations. Recover manually with compatible previous images or a reviewed forward correction. Database restoration needs a separate plan to preserve intervening writes. `migrate down` is disabled.
 - Do not claim a table, column, index, or constraint exists in production unless it was verified in the live database after deployment.

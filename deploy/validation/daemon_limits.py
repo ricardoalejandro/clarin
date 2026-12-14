@@ -131,6 +131,8 @@ def parent_operation(action, budget, state_file):
         saved = {'kind': 'parent_cpu_quota', 'unit': PARENT, 'control_group': group,
                  'effective': current(PARENT), 'kernel': kernel_state(group),
                  'applied_one_core_percent': budget}
+        if os.environ.get("CLARIN_RELEASE_JOB"):
+            saved["manual_owner"] = os.environ["CLARIN_RELEASE_JOB"]
         quota_value(saved['effective'])
         state_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -156,6 +158,8 @@ def parent_operation(action, budget, state_file):
             print(json.dumps({'parent': PARENT, 'temporary_parent_limit': False}))
             return
         saved = json.loads(state_file.read_text())
+        if saved.get("manual_owner") != os.environ.get("CLARIN_RELEASE_JOB"):
+            raise ValueError('Temporary quota belongs to a different operation')
         if (saved.get('kind') != 'parent_cpu_quota' or saved.get('unit') != PARENT or
                 saved.get('control_group') != PARENT_GROUP):
             raise ValueError('Unexpected saved parent limits')

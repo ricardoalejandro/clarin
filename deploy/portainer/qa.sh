@@ -3,7 +3,14 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR=/root/deploy/clarin
-SOURCE_DIR=$ROOT_DIR/source
+SOURCE_DIR=$ROOT_DIR/qa/manual-source
+cpu_args=()
+if [[ ${1:-} == --limitar-cpu ]]; then
+  shift
+  : "${CLARIN_GUARD_STATE_DIR:?Set the active CPU guard directory for --limitar-cpu}"
+  python3 "$ROOT_DIR/ops/cpu_guard_balanced_20261207.py" --state-dir "$CLARIN_GUARD_STATE_DIR" status >/dev/null
+  cpu_args=(--cpus .2)
+fi
 case "${1:-}" in
   --turnstile)
     qa_script=widget-smoke.mjs
@@ -17,8 +24,6 @@ case "${1:-}" in
     ;;
   *) exit 2 ;;
 esac
-: "${CLARIN_GUARD_STATE_DIR:?Set the active CPU guard directory}"
-python3 "$ROOT_DIR/ops/cpu_guard.py" --state-dir "$CLARIN_GUARD_STATE_DIR" status >/dev/null
 install -d -m 0700 "$ROOT_DIR/qa-tools"
 cp "$SOURCE_DIR/package.json" "$SOURCE_DIR/package-lock.json" "$ROOT_DIR/qa-tools/"
 if docker container inspect clarin-browser-qa >/dev/null 2>&1; then
@@ -29,7 +34,7 @@ fi
 # disposable container and the dedicated temporary tooling directory.
 docker run --rm --pull=never --name clarin-browser-qa \
   --label com.clarin.validation.qa=true \
-  --cgroup-parent clarinbuild.slice --cpus .2 \
+  --cgroup-parent clarinbuild.slice "${cpu_args[@]}" \
   --memory 1536m --memory-swap 1536m --shm-size 256m \
   --user 0:0 --network clarin-proxy --entrypoint sh \
   --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \

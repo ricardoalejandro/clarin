@@ -8,6 +8,6 @@ tar -xzf qa-candidate.tar.gz -C candidate
 set -a
 source .qa-test-env
 set +a
-export GOCACHE=/tmp/go-build GOMAXPROCS=2 GOTELEMETRY=off
+export GOCACHE=/tmp/go-build GOTELEMETRY=off
 cd candidate/backend
-go test -p 2 ./internal/repository ./internal/api ./internal/whatsapp ./internal/service ./pkg/database -run 'TestProgramDeleteIntegrity|TestSurveyTemplateSnapshotIntegrity|TestContactHistoryIntegrity|TestObservationCursor|TestQuotes|TestQuote|TestContactFailure' -count=1
+go test ./internal/repository ./internal/api ./internal/whatsapp ./internal/service ./pkg/database -run 'TestProgramDeleteIntegrity|TestSurveyTemplateSnapshotIntegrity|TestContactHistoryIntegrity|TestObservationCursor|TestQuotes|TestQuote|TestContactFailure' -count=1

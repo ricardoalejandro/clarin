@@ -8,7 +8,9 @@ the production `.env`.
 ## Isolated environment
 
 Start fresh PostgreSQL 16 and MinIO containers with unique task names, bounded
-memory/CPU, no production volumes and ports bound to `127.0.0.1`. Use Docker's
+memory, no production volumes and ports bound to `127.0.0.1`. Follow the
+[VPS resource policy](../../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre)
+with passive CPU observation by default. Use Docker's
 automatic networking rather than a manually chosen subnet. Create the database
 with the exact name `program_survey_integrity_test`.
 

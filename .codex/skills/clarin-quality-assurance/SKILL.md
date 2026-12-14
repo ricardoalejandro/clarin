@@ -7,6 +7,8 @@ description: Use before finalizing Clarin changes, when selecting verification c
 
 ## Default Checks
 
+- For every Clarín task, including independent QA, [observe VPS CPU passively](../../../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) every second. CPU restrictions are off by default. Apply them only on explicit user request for that task. Remove temporary controls on success, failure or cancellation and verify restoration. Start the next task with restrictions off.
+- Preserve shared host and service limits, the task's `MemoryHigh=4G`, BuildKit's 4 GiB memory limit and existing container limits. Keep `GODEBUG=disablethp=1` in the Go builder only.
 - Read the diff and ensure the change is focused on the user's request.
 - Check for stale names, legacy product claims, wrong account vocabulary, and leaked secrets.
 - Do not claim a command passed unless it actually ran in this session.
@@ -79,12 +81,14 @@ git diff --check
 
 ## Deployment When Requested
 
+- Before handing off a deployable PR, validate its change manifest using the [manual release procedure](../../../deploy/portainer/OPERATIONS.md). Tie QA evidence to the exact SHA and input hashes. Exercise migrations in isolated PostgreSQL, including verification, retry, and compatibility with the previous version. Record skipped checks. A human initiates publication and separately decides any rollback. Retain private receipts outside Git.
+
 - For the current host, use `ssh vps_kvm2` and follow [the production procedure](../../../deploy/portainer/OPERATIONS.md). The source mirror is `/root/deploy/clarin/source` and Portainer manages the `clarin` stack.
 - Reuse the user's existing authorization for the requested deployment. Capture the live stack, image identities, mounts and resource limits before selecting the candidate, and prepare a rollback to that exact state.
 - Materialize QA sources in an independent physical directory. Verify the manifest, hashes, resolved paths and single-link editable files before patching. Keep recovery sources intact.
 - Run the checks appropriate to the change and associate their results with the exact candidate sources. Repeat checks when sources, dependencies or relevant conditions change, or when a failure remains unresolved. Documentation-only changes need diff and reference checks.
-- For Go builds, preserve the builder's `GODEBUG=disablethp=1` setting and verify that the runtime stage uses its own environment. Attribute CPU spikes using host measurements, including kernel workers, before changing budgets. Keep the task controller and recovery rules in the production procedure.
+- Review the evidence behind `--qa` for the exact candidate tree, dependencies and conditions. If the full Go suite passed for those inputs, the manual image build skips rerunning `go test ./...`. Complete missing or invalidated QA separately before preparation. Build or verify the matching production artifact and retain focused checks, startup logs and health probes. Distinguish reused results from tests run during the release.
 - Resolve live containers using `com.docker.compose.project=clarin` and service labels. Verify the backend's `/health`, the relevant startup logs, `/api/version` and interface build compatibility. Inspect logs privately and report aggregate results.
 - For database changes, inspect the real PostgreSQL service with focused SQL and configured in-container credentials. For MCP changes, verify OAuth discovery and that `/mcp` without authorization returns HTTP 401.
 - Confirm the selected image and executable hashes, the expected changed services and the preserved mounts and limits. Record only checks that actually ran.
-- Close the task by checking GitHub, the local checkout and the VPS source manifest against the published revision, removing the verified task temporaries, restoring temporary quotas and stopping the monitors.
+- Close the task by checking GitHub, the local checkout and the VPS source manifest against the published revision, removing verified task temporaries, restoring temporary task memory settings and stopping the monitors.

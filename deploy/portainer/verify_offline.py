@@ -98,7 +98,7 @@ def destination(reference):
     installer_reference(BASE / "offline-artifacts", reference["installer_name"], reference["installer_sha256"])
     command = ["run", "-d", "--rm", "--pull=never", "--network=none", "--read-only",
                "--user=0:65532", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-               "--cgroup-parent=clarinbuild.slice", "--cpus=0.10", "--memory=96m"]
+               "--cgroup-parent=clarinbuild.slice", "--memory=96m"]
     for name in ("data", "auth"):
         command.extend(["--mount", f"type=bind,source={BASE}/signer-{name},target=/{name},readonly"])
     for key, value in reference["signer_env"].items():

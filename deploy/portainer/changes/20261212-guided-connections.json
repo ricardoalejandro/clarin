@@ -1,0 +1,18 @@
+{
+  "summary": "PR 48 previo al contrato de entrega. Conexiones guiadas, emparejamiento QR, acceso MCP y ciclo de vida de dispositivos.",
+  "services": [
+    "backend",
+    "mcp-file-egress",
+    "frontend"
+  ],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Comprobar acceso y manifiesto web, versiones de interfaz y API, y conexiones con cuentas sintéticas en QA.",
+    "Verificar que las consultas de dispositivos mantienen el aislamiento por cuenta. No emparejar sesiones reales."
+  ],
+  "compatible": true,
+  "recovery": "Volver a las imágenes anteriores solo con autorización. Se conservan las sesiones y los datos de los dispositivos. El cambio no requiere deshacer DDL."
+}

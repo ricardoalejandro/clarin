@@ -1,0 +1,163 @@
+package database
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func TestVersionedCheckCoverage(t *testing.T) {
+	catalog := []MigrationInfo{{ID: "202612130010_example"}}
+	for _, bad := range []map[string]string{nil, {"wrong": "SELECT true"}, {catalog[0].ID: " "}} {
+		if checkCoverage(catalog, bad) == nil {
+			t.Fatal("missing migration postcondition accepted")
+		}
+	}
+}
+
+func TestVersionedCatalog(t *testing.T) {
+	catalog, err := MigrationCatalog()
+	if err != nil || len(catalog) == 0 || catalog[0].ID != "202612130001_api_keys" ||
+		catalog[0].Checksum != "380d3082f2a48a79048412e6c29687c6b739c68580b4b40199715dfd98879668" {
+		t.Fatalf("missing or changed first migration: %v", err)
+	}
+	raw, err := json.Marshal(catalog[0])
+	if err != nil || string(raw) != `{"id":"202612130001_api_keys","checksum":"`+catalog[0].Checksum+`"}` {
+		t.Fatal("catalog must contain only migration identities")
+	}
+	const valid = "-- +goose Up\nSELECT 1;\n"
+	files := fstest.MapFS{"migrations/202612130010_test.sql": {Data: []byte(valid)}}
+	first, err := readCatalog(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["migrations/202612130010_test.sql"].Data = []byte(strings.ReplaceAll(valid, "\n", "\r\n"))
+	second, err := readCatalog(files)
+	if err != nil || !reflect.DeepEqual(first, second) {
+		t.Fatal("line ending normalization failed")
+	}
+	for name, sql := range map[string]string{
+		"bad.sql":                    valid,
+		"202612130010_duplicate.sql": valid,
+		"202612130011_missing.sql":   "SELECT 1;\n",
+		"202612130011_unsafe.sql":    "-- +goose Up\n-- +goose NO TRANSACTION\nSELECT 1;\n",
+	} {
+		files["migrations/"+name] = &fstest.MapFile{Data: []byte(sql)}
+		if _, err := readCatalog(files); err == nil {
+			t.Errorf("accepted invalid file %s", name)
+		}
+		delete(files, "migrations/"+name)
+	}
+}
+
+// The opt-in database is disposable. A unique schema isolates every run, even
+// when multiple test jobs share the PostgreSQL instance.
+func TestVersionedPostgres(t *testing.T) {
+	raw := os.Getenv("CLARIN_MIGRATION_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("isolated PostgreSQL integration not enabled")
+	}
+	cfg, err := pgxpool.ParseConfig(raw)
+	if err != nil || cfg.ConnConfig.Database != "clarin_migration_test" {
+		t.Fatal("dedicated clarin_migration_test database required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	schema := "qa_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	cfg.MaxConns = 4
+	db, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("cannot open isolated database")
+	}
+	defer db.Close()
+	var isolated bool
+	if err := db.QueryRow(ctx, `SELECT current_database()='clarin_migration_test'
+		AND current_setting('server_version_num')::integer >= 160000`).Scan(&isolated); err != nil || !isolated {
+		t.Fatal("expected PostgreSQL 16+ on clarin_migration_test")
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("test SQL failed: %v", err)
+		}
+	}
+	check := func(query string) {
+		t.Helper()
+		var ok bool
+		if err := db.QueryRow(ctx, query).Scan(&ok); err != nil || !ok {
+			t.Fatalf("failed test invariant %s: %v", query, err)
+		}
+	}
+	ident := pgx.Identifier{schema}.Sanitize()
+	exec("CREATE SCHEMA " + ident)
+	defer exec("DROP SCHEMA " + ident + " CASCADE")
+	check(`SELECT current_schema()=current_setting('search_path')`)
+	before, err := MigrationStatus(ctx, db)
+	if err != nil || before[0].Status != "pending" {
+		t.Fatalf("unexpected empty history: %v", err)
+	}
+	if MigratePending(ctx, db, "qa") == nil {
+		t.Fatal("pending cannot initialize a blank database")
+	}
+	check(`SELECT to_regclass('goose_db_version') IS NULL AND to_regclass('schema_migrations') IS NULL`)
+	exec(`CREATE TABLE accounts(id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+		INSERT INTO accounts DEFAULT VALUES;
+		INSERT INTO accounts DEFAULT VALUES;
+		CREATE TABLE users(is_admin boolean);
+		INSERT INTO users VALUES(true);
+		CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
+	// Both indexes can be created on this incompatible legacy table. The
+	// postcondition must roll them and both applied records back together.
+	if MigratePending(ctx, db, "qa") == nil {
+		t.Fatal("incompatible schema accepted")
+	}
+	check(`SELECT to_regclass('idx_api_keys_account_id') IS NULL AND to_regclass('idx_api_keys_key_hash') IS NULL
+		AND NOT EXISTS(SELECT 1 FROM schema_migrations)
+		AND NOT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id>0)`)
+	exec(`DROP TABLE api_keys`)
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { done <- MigratePending(ctx, db, "qa-first") }()
+	}
+	first, second := <-done, <-done
+	if first != nil || second != nil {
+		t.Fatalf("concurrent Goose upgrade failed: %v / %v", first, second)
+	}
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612130001_api_keys'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612130001 AND is_applied`)
+	exec(`INSERT INTO api_keys(account_id,key_hash) SELECT id, 'synthetic' FROM accounts`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(name='' AND key_prefix='' AND permissions='read'
+		AND is_active AND last_used_at IS NULL AND created_at IS NOT NULL AND updated_at IS NOT NULL) FROM api_keys`)
+	if err := MigratePending(ctx, db, "qa-second"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := MigrationStatus(ctx, db)
+	if err != nil || after[0].Status != "applied" || after[0].Revision != "qa-first" || after[0].AppliedAt == nil {
+		t.Fatalf("applied metadata or first revision lost: %v", err)
+	}
+	check(`SELECT count(*)=2 FROM api_keys`)
+	exec(`ALTER TABLE api_keys ALTER COLUMN permissions SET DEFAULT 'invalid'`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("default drift accepted")
+	}
+	exec(`ALTER TABLE api_keys ALTER COLUMN permissions SET DEFAULT 'read';
+		UPDATE schema_migrations SET checksum=repeat('0',64)`)
+	if err := MigratePending(ctx, db, "qa"); err == nil {
+		t.Fatal("checksum drift accepted")
+	}
+	exec(`UPDATE schema_migrations SET checksum=$1 WHERE id=$2`, after[0].Checksum, after[0].ID)
+	exec(`DELETE FROM goose_db_version WHERE version_id=202612130001`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("missing Goose record accepted")
+	}
+}

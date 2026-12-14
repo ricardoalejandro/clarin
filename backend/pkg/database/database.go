@@ -29,6 +29,15 @@ const programAttendanceStatusConstraintMigration = `DO $$
 	END $$`
 
 func Connect(databaseURL string) (*pgxpool.Pool, error) {
+	return connectPool(databaseURL, 10, 50)
+}
+
+// One-shot status checks do not need the application's idle connections.
+func ConnectMigration(databaseURL string) (*pgxpool.Pool, error) {
+	return connectPool(databaseURL, 0, 2)
+}
+
+func connectPool(databaseURL string, minConns, maxConns int32) (*pgxpool.Pool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -37,8 +46,8 @@ func Connect(databaseURL string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("failed to parse database URL: %w", err)
 	}
 
-	poolConfig.MaxConns = 50
-	poolConfig.MinConns = 10
+	poolConfig.MaxConns = maxConns
+	poolConfig.MinConns = minConns
 	poolConfig.MaxConnLifetime = time.Hour
 	poolConfig.MaxConnIdleTime = 30 * time.Minute
 
@@ -56,6 +65,20 @@ func Connect(databaseURL string) (*pgxpool.Pool, error) {
 }
 
 func Migrate(db *pgxpool.Pool) error {
+	return MigrateWithRevision(db, "dev")
+}
+
+// MigrateWithRevision keeps the existing startup path for fresh installations
+// and upgrades. A running installation can stage only the additive migrations
+// via MigratePending, without replaying the legacy startup repairs.
+func MigrateWithRevision(db *pgxpool.Pool, revision string) error {
+	if err := migrateLegacy(db); err != nil {
+		return err
+	}
+	return applyVersioned(context.Background(), db, revision, true)
+}
+
+func migrateLegacy(db *pgxpool.Pool) error {
 	ctx := context.Background()
 	const (
 		beginEventContactDataMigration = "__BEGIN_EVENT_CONTACT_DATA_MIGRATION_V1__"
@@ -4239,24 +4262,6 @@ func SeedAdmin(db *pgxpool.Pool, cfg *config.Config) error {
 			WHERE account_id = $3 AND pipeline_id IS NULL
 		`, pipelineID, firstStageID, accountID)
 	}
-
-	// ─── API Keys table for MCP / external integrations ───
-	_, _ = db.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS api_keys (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-			name TEXT NOT NULL DEFAULT '',
-			key_hash TEXT NOT NULL,
-			key_prefix TEXT NOT NULL DEFAULT '',
-			permissions TEXT NOT NULL DEFAULT 'read',
-			is_active BOOLEAN NOT NULL DEFAULT true,
-			last_used_at TIMESTAMPTZ,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-		)
-	`)
-	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_api_keys_account_id ON api_keys(account_id)`)
-	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_api_keys_key_hash ON api_keys(key_hash)`)
 
 	// ─── Global MCP clients, sessions and audit trail ───
 	_, _ = db.Exec(ctx, `

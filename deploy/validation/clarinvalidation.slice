@@ -2,4 +2,4 @@
 Description=Clarin CRM validation workloads
 
 [Slice]
-# cpu_guard.py installs a temporary CPUQuota during deployment.
+# Leave CPU unrestricted. Per-task CPU controls require an explicit request.

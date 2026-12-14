@@ -59,11 +59,22 @@ offline-artifact-check:
 db:
 	docker compose up -d postgres redis
 
+.PHONY: migrate-catalog migrate-status migrate-pending migrate-down
+migrate-catalog:
+	cd backend && go run ./cmd/server migrate catalog
+
+migrate-status:
+	cd backend && go run ./cmd/server migrate status
+
+migrate-pending:
+	cd backend && go run ./cmd/server migrate pending
+
 migrate:
 	cd backend && go run ./cmd/server migrate
 
 migrate-down:
-	cd backend && go run ./cmd/server migrate down
+	@echo "Down migrations are disabled. Restore compatible application images or apply an approved forward migration." >&2
+	@exit 1
 
 seed:
 	cd backend && go run ./cmd/server seed

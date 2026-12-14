@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log"
 	"math/rand"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,7 +37,65 @@ var (
 	BuildTime = "unknown"
 )
 
+func migrationRevision() string {
+	if rev := os.Getenv("CLARIN_REVISION"); rev != "" {
+		if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(rev) {
+			log.Fatal("CLARIN_REVISION must be a full Git SHA")
+		}
+		return rev
+	}
+	return Version
+}
+
+func migrationCommand(args []string) error {
+	mode := ""
+	if len(args) == 1 {
+		mode = args[0]
+	}
+	if len(args) > 1 || (len(args) == 1 && mode != "catalog" && mode != "status" && mode != "pending") {
+		return fmt.Errorf("usage: migrate [catalog|status|pending]. Down migrations are disabled")
+	}
+	catalog, err := database.MigrationCatalog()
+	if err != nil {
+		return err
+	}
+	if mode != "catalog" {
+		dsn := os.Getenv("DATABASE_URL")
+		if dsn == "" {
+			return fmt.Errorf("migrate requires an explicit DATABASE_URL")
+		}
+		db, err := database.ConnectMigration(dsn)
+		if err != nil {
+			return fmt.Errorf("cannot connect to migration database")
+		}
+		defer db.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		switch mode {
+		case "":
+			err = database.MigrateWithRevision(db, migrationRevision())
+		case "pending":
+			err = database.MigratePending(ctx, db, migrationRevision())
+		}
+		if err != nil {
+			// Legacy errors can include complete SQL or connection details.
+			return fmt.Errorf("migration failed. Check the schema, migration history and locks before retrying")
+		}
+		catalog, err = database.MigrationStatus(ctx, db)
+		if err != nil {
+			return fmt.Errorf("cannot verify migration history, checksums or schema")
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"migrations": catalog})
+}
+
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "migrate" {
+		if err := migrationCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "mcp-file-egress":
@@ -66,7 +127,7 @@ func main() {
 	defer db.Close()
 
 	// Run migrations
-	if err := database.Migrate(db); err != nil {
+	if err := database.MigrateWithRevision(db, migrationRevision()); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 	}
 

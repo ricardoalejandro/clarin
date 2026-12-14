@@ -156,15 +156,19 @@ make logs           # Ver logs
 make restart        # Reiniciar servicios
 make db             # Solo postgres, redis y dependencias basicas
 make build          # Construir imagenes
-make migrate        # Ejecutar migraciones via backend
-make seed           # Ejecutar seed via backend
+make migrate-catalog # Listar migraciones Goose y SHA-256 sin conexión
+make migrate-status  # Consultar el historial en modo de solo lectura
+make migrate-pending # Aplicar solo Goose en una base de desarrollo inicializada
+make migrate         # Ejecutar las migraciones históricas y Goose
 make test           # go test ./...
-make deploy         # Build con version y despliegue backend/frontend
+python -B deploy/portainer/clarin_release.py --help
 ```
 
-El despliegue se inicia manualmente desde la máquina local conectando por SSH
-al servidor. El procedimiento de actualización, `make deploy` y verificación
-está en [Despliegue manual por SSH](docs/manual-deployment.md).
+La [guía de migraciones](DEVELOPMENT.md#3-base-de-datos) explica cómo preparar el SQL del PR, verificar los datos por cuenta y ensayar la recuperación. Los comandos que conectan a PostgreSQL requieren `DATABASE_URL` privada para el entorno de prueba. La reversión de la aplicación conserva la base de datos.
+
+Los pases de Clarín se solicitan manualmente por PR. La preparación, las
+migraciones y la activación se ejecutan en el VPS mediante SSH y Portainer.
+Consulta el [procedimiento vigente](deploy/portainer/OPERATIONS.md).
 
 ## Estructura del Proyecto
 

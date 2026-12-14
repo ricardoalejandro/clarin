@@ -12,16 +12,7 @@ tag=clarin-migration/codex-bridge:origin
 volume=clarin_migration_codex_home
 [[ "$(docker image inspect --format '{{.Id}}' "$tag")" == sha256:97cc3cf05d4dc214e17d80fcad642203bb37d23e093f3803d2fb04a9ce8fcf89 ]]
 [[ "$(docker volume inspect --format '{{index .Labels "org.clarin.migration.codex-home"}}' "$volume")" == fresh ]]
-limits=(--cpus=0.10 --memory=384m)
-guard=/root/deploy/clarin/migrate-20261130/cpu_guard.py
-state=/run/clarin-validation-migrate-01
-if systemctl is-active --quiet clarinvalidation-monitor.service; then
-  python3 "$guard" --state-dir "$state" status >/dev/null || {
-    echo 'El control de CPU está en pausa. Reintenta tras la ventana de recuperación.' >&2
-    exit 75
-  }
-  limits+=(--cgroup-parent=clarinbuild.slice)
-fi
+limits=(--memory=384m)
 if [[ $# == 1 ]]; then
   output=$(docker run --rm --pull=never --network=none "${limits[@]}" \
     --cap-drop=ALL --security-opt=no-new-privileges \
