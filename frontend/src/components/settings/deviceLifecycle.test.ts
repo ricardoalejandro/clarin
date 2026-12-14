@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import type { Device, DeviceDeletionResult } from '@/types/chat'
-import { applyDeviceDeletionResult, canRetryDeletion, deviceDeletionView, isDeviceDeleting } from './deviceLifecycle'
+import { applyDeviceDeletionResult, canConfirmUnlinked, canRetryDeletion, deviceDeletionView, isDeviceDeleting } from './deviceLifecycle'
 
 const device: Device = { id: 'device-1', name: 'Synthetic channel', status: 'connected' }
 const pending: DeviceDeletionResult = { device_id: device.id, operation_id: 'operation-1', deletion_status: 'pending', devices_total: 1, devices_available: 0, contacts_detached: 2, chats_detached: 3 }
 describe('device deletion lifecycle', () => {
+  it('restricts confirmation to a paused Web deletion authorized for the current account', () => {
+    const deletion = { operation_id: 'operation-1', phase: 'pending' as const, attempts: 5, state: 'paused' as const, can_confirm_unlinked: true }
+    const row = { ...device, account_id: 'account-1', provider: 'whatsapp_web' as const, status: 'deleting', deletion }
+    expect(canConfirmUnlinked(row, 'account-1')).toBe(true)
+    expect(canConfirmUnlinked(row)).toBe(false)
+    expect(canConfirmUnlinked(row, 'account-2')).toBe(false)
+    expect(canConfirmUnlinked({ ...row, provider: 'whatsapp_cloud_api' }, 'account-1')).toBe(false)
+    expect(canConfirmUnlinked({ ...row, status: 'connected' }, 'account-1')).toBe(false)
+    for (const change of [
+      { phase: 'remote_unlinked' }, { state: 'working' }, { state: 'retrying' }, { can_confirm_unlinked: false },
+      { can_confirm_unlinked: undefined }, { attempts: 0 }, { operation_id: '' }, { next_retry_at: '2026-12-10T19:45:00Z' },
+    ] as const) {
+      expect(canConfirmUnlinked({ ...row, deletion: { ...deletion, ...change } }, 'account-1')).toBe(false)
+    }
+  })
   it('retains the committed pending row and disables all runtime capabilities', () => {
     const rows = applyDeviceDeletionResult([device], pending)
     expect(rows).toHaveLength(1)

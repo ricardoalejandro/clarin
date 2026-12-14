@@ -37,6 +37,23 @@ export function canRetryDeletion(deletion?: DeviceDeletionStatus | null) {
     (deletion.state === 'paused' || deletion.state === 'retrying'))
 }
 
+export function canConfirmUnlinked(device: Device, adminAccountId?: string) {
+  const deletion = device.deletion
+  return Boolean(adminAccountId && (!device.account_id || device.account_id === adminAccountId) &&
+    device.provider === 'whatsapp_web' && device.status === 'deleting' &&
+    deletion?.can_confirm_unlinked === true && deletion.operation_id &&
+    deletion.phase === 'pending' && deletion.state === 'paused' && !deletion.next_retry_at &&
+    Number.isSafeInteger(deletion.attempts) && deletion.attempts > 0)
+}
+
+export function isLocalDeletionResult(result: DeviceDeletionResult, id: string, operationId: string) {
+  return result.device_id === id && result.operation_id === operationId &&
+    result.deletion_status === 'completed' && result.cleanup_scope === 'local' &&
+    [result.devices_total, result.devices_available, result.contacts_detached, result.chats_detached]
+      .every(value => Number.isSafeInteger(value) && value >= 0) &&
+    result.devices_available <= result.devices_total
+}
+
 function deletionReason(deletion: DeviceDeletionStatus) {
   if (deletion.phase === 'local_detached') return 'No se desvinculó WhatsApp. Revisa «Dispositivos vinculados» en tu teléfono. Solo queda retirar el registro de Clarín.'
   if (deletion.phase === 'remote_unlinked') return 'WhatsApp ya se desvinculó. Solo queda retirar el registro de Clarín.'

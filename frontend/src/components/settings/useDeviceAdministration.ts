@@ -1,21 +1,21 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import type { Device, DeviceDeletionResult } from '@/types/chat'
 import { deviceConnectionFailure } from './deviceAdministration'
-import { applyDeviceDeletionResult, canRetryDeletion, isDeviceDeleting } from './deviceLifecycle'
+import { applyDeviceDeletionResult, canConfirmUnlinked, canRetryDeletion, isDeviceDeleting, isLocalDeletionResult } from './deviceLifecycle'
 
 const DEVICE_REQUEST_TIMEOUT = 20_000
 
-export function useDeviceAdministration<T extends Device>(enabled: boolean) {
+export function useDeviceAdministration<T extends Device>(enabled: boolean, adminAccountId?: string) {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   const ready = enabled && !isAuthIdentityChanging(scope)
   const [devices, setDevices] = useState<T[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [mutationError, setMutationError] = useState<{ id: string; message: string; operation?: string; attempts?: number } | null>(null)
+  const [mutationError, setMutationError] = useState<{ id: string; message: string; operation?: string; attempts?: number; confirmation?: boolean } | null>(null)
   const [lastDeletion, setLastDeletion] = useState<DeviceDeletionResult | null>(null)
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set())
   const [connectingIds, setConnectingIds] = useState<Set<string>>(new Set())
@@ -26,6 +26,15 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
   const fetchController = useRef<AbortController | null>(null)
   const fetchPromise = useRef<Promise<boolean> | null>(null)
   const deleteControllers = useRef(new Map<string, AbortController>())
+  const confirmableRows = useRef<T[]>([])
+
+  // A dialog or callback retained across a refresh must never submit a
+  // different attempt, device or account using the old confirmation.
+  useLayoutEffect(() => {
+    confirmableRows.current = ready && stateScope.current === scope && !error
+      ? devices.filter(row => canConfirmUnlinked(row, adminAccountId)) : []
+    return () => { confirmableRows.current = [] }
+  }, [ready, scope, error, devices, adminAccountId])
 
   const refreshDevices = useCallback(async (fresh = false) => {
     if (!ready || scope !== getAuthScope()) return false
@@ -64,6 +73,7 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
         const row = rows.find(item => item.id === previous.id)
         if (!row) return null
         if (!previous.operation) return isDeviceDeleting(row) ? null : previous
+        if (previous.confirmation) return row.deletion?.operation_id === previous.operation ? previous : null
         return row.deletion?.operation_id === previous.operation && row.deletion.attempts === previous.attempts &&
           canRetryDeletion(row.deletion) ? previous : null
       })
@@ -171,12 +181,15 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     return { failure, relinkRequired }
   }
 
-  const requestDeletion = async (id: string, retry: boolean) => {
+  const requestDeletion = async (id: string, action: 'delete' | 'retry' | 'confirm-unlinked', target?: T) => {
     if (!ready || scope !== getAuthScope() || deleteControllers.current.has(id)) return false
     const device = devices.find(row => row.id === id)
     if (!device || device.provider === 'whatsapp_cloud_api') return false
-    const deletion = retry ? device.deletion : null
-    if (retry ? error || !canRetryDeletion(deletion) : isDeviceDeleting(device)) return false
+    const confirmation = action === 'confirm-unlinked'
+    const deletion = action === 'delete' ? null : device.deletion
+    if (action === 'delete' && isDeviceDeleting(device)) return false
+    if (action === 'retry' && (error || !canRetryDeletion(deletion))) return false
+    if (confirmation && (target !== device || !deletion || !confirmableRows.current.includes(device))) return false
     const controller = new AbortController()
     const session = generation.current
     const current = () => session === generation.current && scope === getAuthScope() && deleteControllers.current.get(id) === controller
@@ -187,15 +200,16 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     setPendingIds(new Set(deleteControllers.current.keys()))
     setMutationError(null)
     const timeout = window.setTimeout(() => controller.abort(), DEVICE_REQUEST_TIMEOUT)
-    const failure = retry ? 'No se pudo confirmar el reintento. Comprueba el estado en unos instantes'
+    const failure = confirmation ? 'No se pudo confirmar el retiro de Clarín. Comprueba el estado antes de volver a intentarlo'
+      : action === 'retry' ? 'No se pudo confirmar el reintento. Comprueba el estado en unos instantes'
       : 'No se pudo confirmar la eliminación. Comprueba el estado antes de volver a intentarlo'
     let message = failure
     try {
       const headers = { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
       const response = deletion
-        ? await fetch(`/api/devices/${id}/deletion/retry`, {
+        ? await fetch(`/api/devices/${id}/deletion/${action}`, {
             method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, signal: controller.signal,
-            body: JSON.stringify({ operation_id: deletion.operation_id, attempts: deletion.attempts }),
+            body: JSON.stringify({ operation_id: deletion.operation_id, attempts: deletion.attempts, ...(confirmation && { confirmed_unlinked: true }) }),
           })
         : await fetch(`/api/devices/${id}`, { method: 'DELETE', headers, signal: controller.signal })
       const data = await response.json().catch(() => ({}))
@@ -203,12 +217,16 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
       if (controller.signal.aborted) throw new Error(failure)
       if (!response.ok || !data.success) {
         if (response.status === 401 || response.status === 403) message = 'Revisa tus permisos para eliminar dispositivos'
-        else if (retry && [404, 409].includes(response.status)) message = 'La eliminación cambió. Comprueba el estado actual'
-        else if (!retry && typeof data.error === 'string') message = data.error
+        else if (deletion && [404, 409].includes(response.status)) message = 'La eliminación cambió. Comprueba el estado actual'
+        else if (!deletion && typeof data.error === 'string') message = data.error
         throw new Error(message)
       }
       if (data.device_id !== id || !data.operation_id) throw new Error(failure)
-      if (deletion) {
+      if (confirmation) {
+        if (response.status !== 200 || data.success !== true || !deletion || !isLocalDeletionResult(data, id, deletion.operation_id)) {
+          throw new Error(failure)
+        }
+      } else if (deletion) {
         // Requeue acknowledges this request, not the outcome. The subsequent
         // GET or a completion event owns all visible state and counters.
         if (response.status !== 202 || data.operation_id !== deletion.operation_id || data.deletion_status !== 'pending') {
@@ -218,11 +236,11 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
       }
       const result = data as DeviceDeletionResult
       if (!['pending', 'completed'].includes(result.deletion_status)) throw new Error(failure)
-      setDevices(previous => applyDeviceDeletionResult(previous, result, true))
+      setDevices(previous => applyDeviceDeletionResult(previous, result, action === 'delete'))
       setLastDeletion(previous => previous?.operation_id === result.operation_id && previous.deletion_status === 'completed' ? previous : result)
       return true
     } catch {
-      if (current()) setMutationError({ id, message, operation: deletion?.operation_id, attempts: deletion?.attempts })
+      if (current()) setMutationError({ id, message, operation: deletion?.operation_id, attempts: deletion?.attempts, confirmation })
       return false
     } finally {
       window.clearTimeout(timeout)
@@ -230,7 +248,7 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
         // A 202, timeout or conflict can all precede a newer server state.
         // Never start another retry based on the pre-request attempt count.
         const refresh = refreshDevices(true)
-        if (retry) await refresh
+        if (deletion) await refresh
       }
       if (current()) {
         deleteControllers.current.delete(id)
@@ -244,8 +262,9 @@ export function useDeviceAdministration<T extends Device>(enabled: boolean) {
     devices: visible ? devices : [], setDevices, loading: visible && loading, setLoading, error: visible ? error || mutationError?.message || '' : '', stale: visible && Boolean(error),
     connectingIds: visible ? connectingIds : new Set<string>(), connectDevice,
     pendingIds: visible ? pendingIds : new Set<string>(), refreshDevices,
-    deleteDevice: (id: string) => requestDeletion(id, false),
-    retryDeletion: (id: string) => requestDeletion(id, true),
+    deleteDevice: (id: string) => requestDeletion(id, 'delete'),
+    retryDeletion: (id: string) => requestDeletion(id, 'retry'),
+    confirmUnlinked: (target: T) => requestDeletion(target.id, 'confirm-unlinked', target),
     checkDevices: () => { setMutationError(null); return refreshDevices(true) },
     lastDeletion: visible ? lastDeletion : null,
     total: visible ? devices.length : 0, available: visible ? devices.filter(device => !isDeviceDeleting(device)).length : 0,

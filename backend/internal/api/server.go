@@ -543,6 +543,7 @@ func (s *Server) setupRoutes() {
 	devices.Post("/:id/disconnect", s.handleDisconnectDevice)
 	devices.Post("/:id/reset", s.handleResetDevice)
 	devices.Post("/:id/deletion/retry", s.handleRetryDeviceDeletion)
+	devices.Post("/:id/deletion/confirm-unlinked", s.handleConfirmUnlinkedDevice)
 	devices.Delete("/:id", s.handleDeleteDevice)
 	devices.Get("/health/all", s.handleDeviceHealth)
 
@@ -2237,6 +2238,7 @@ func (s *Server) handleGetDevices(c *fiber.Ctx) error {
 	}
 	for _, device := range devices {
 		s.applyDeviceRuntimePolicy(device)
+		applyUnlinkConfirmationPolicy(c, device)
 	}
 	return c.JSON(fiber.Map{"success": true, "devices": devices})
 }
@@ -2298,6 +2300,7 @@ func (s *Server) handleGetDevice(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
 	}
 	s.applyDeviceRuntimePolicy(device)
+	applyUnlinkConfirmationPolicy(c, device)
 
 	return c.JSON(fiber.Map{"success": true, "device": device})
 }
