@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,15 +88,26 @@ func (p *DevicePool) ConnectedAvatarDeviceIDs(accountID uuid.UUID) []uuid.UUID {
 // persisting it. The API uses this to provide an explicit compare-and-confirm
 // step before replacing the Contact photo.
 func (p *DevicePool) FetchProfilePicture(ctx context.Context, accountID, deviceID uuid.UUID, contactJID string) ([]byte, error) {
-	release, lifecycleErr := p.acquireDeviceOperation(ctx, accountID, deviceID)
-	if lifecycleErr != nil {
-		return nil, profilePictureError("device_unavailable", "El dispositivo no está disponible")
-	}
-	defer release()
 	instance := p.GetDevice(deviceID)
 	if instance == nil || instance.AccountID != accountID {
 		return nil, profilePictureError("device_not_found", "El dispositivo no pertenece a esta cuenta")
 	}
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return nil, profilePictureError("device_unavailable", "El dispositivo no está disponible")
+	}
+	defer finish()
+	_, release, err := p.retainSessionBatch(work, instance)
+	if err != nil {
+		return nil, profilePictureError("device_unavailable", "El dispositivo no está disponible")
+	}
+	release()
+	return p.fetchSessionProfilePicture(work, instance, contactJID)
+}
+
+// Provider and HTTP requests use the exact originating client and never run
+// under the device gate. A delayed response cannot replace a new session's photo.
+func (p *DevicePool) fetchSessionProfilePicture(ctx context.Context, instance *DeviceInstance, contactJID string) ([]byte, error) {
 	if instance.Client == nil || !instance.Client.IsConnected() {
 		return nil, profilePictureError("device_disconnected", "El dispositivo de WhatsApp está desconectado")
 	}
@@ -156,40 +168,119 @@ func (p *DevicePool) FetchProfilePicture(ctx context.Context, accountID, deviceI
 	if len(data) > contactavatar.MaxInputBytes {
 		return nil, profilePictureError("whatsapp_photo_invalid", "La foto de WhatsApp supera el tamaño permitido")
 	}
+	if p.validateSessionWork(ctx, instance) != nil {
+		return nil, profilePictureError("device_unavailable", "El dispositivo no está disponible")
+	}
 	return data, nil
 }
 
-// FetchInitialContactAvatar is intentionally invoked only from a Contact
-// creation flow. ClaimAutomaticFetch makes the behavior one-shot even when
-// duplicate events race. Save(OnlyIfEmpty) prevents a late automatic request
-// from overwriting a manual upload.
-func (p *DevicePool) FetchInitialContactAvatar(instance *DeviceInstance, contactID uuid.UUID, contactJID string) {
+// One queue per connection generation. Thousands of imported groups only
+// allocate small jobs. At most four workers wait on WhatsApp or storage.
+type automaticAvatarJob struct {
+	contactID uuid.UUID
+	jid       string
+}
+
+type automaticAvatarQueue struct {
+	mu      sync.Mutex
+	running int
+	pending []automaticAvatarJob
+}
+
+const automaticAvatarWorkers = 4
+
+func (q *automaticAvatarQueue) enqueue(job automaticAvatarJob) (launch bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pending = append(q.pending, job)
+	if q.running >= automaticAvatarWorkers {
+		return false
+	}
+	q.running++
+	return true
+}
+
+func (q *automaticAvatarQueue) next(ctx context.Context) (automaticAvatarJob, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if ctx.Err() != nil || len(q.pending) == 0 {
+		q.pending = nil
+		q.running--
+		return automaticAvatarJob{}, false
+	}
+	job := q.pending[0]
+	q.pending[0] = automaticAvatarJob{}
+	q.pending = q.pending[1:]
+	return job, true
+}
+
+func (p *DevicePool) queueInitialContactAvatar(instance *DeviceInstance, contactID uuid.UUID, contactJID string) {
 	if p == nil || instance == nil || p.repos == nil || p.repos.ContactAvatar == nil || p.storage == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), profilePictureTimeout+5*time.Second)
+	work, finish, err := p.startSessionWork(context.Background(), instance)
+	if err != nil {
+		return
+	}
+	generation := work.Value(workGenerationKey{}).(*workGeneration)
+	if !generation.avatars.enqueue(automaticAvatarJob{contactID, contactJID}) {
+		finish()
+		return
+	}
+	go func() {
+		defer finish()
+		for {
+			job, ok := generation.avatars.next(generation.ctx)
+			if !ok {
+				return
+			}
+			p.fetchInitialContactAvatar(work, instance, job.contactID, job.jid)
+		}
+	}()
+}
+
+// ClaimAutomaticFetch is one-shot and OnlyIfEmpty protects manual uploads.
+// The repository rechecks the session after storage I/O in its transaction.
+func (p *DevicePool) fetchInitialContactAvatar(work context.Context, instance *DeviceInstance, contactID uuid.UUID, contactJID string) {
+	ctx, cancel := context.WithTimeout(work, profilePictureTimeout+5*time.Second)
 	defer cancel()
-	claimed, err := p.repos.ContactAvatar.ClaimAutomaticFetch(ctx, instance.AccountID, contactID)
+	batch, release, err := p.retainSessionBatch(ctx, instance)
+	if err != nil {
+		return
+	}
+	claimed, err := p.repos.ContactAvatar.ClaimAutomaticFetch(batch, instance.AccountID, contactID)
+	release()
 	if err != nil || !claimed {
 		return
 	}
-	raw, err := p.FetchProfilePicture(ctx, instance.AccountID, instance.ID, contactJID)
+	markFailure := func(code string) {
+		batch, release, err := p.retainSessionBatch(ctx, instance)
+		if err == nil {
+			defer release()
+			_ = p.repos.ContactAvatar.MarkWhatsAppCheck(batch, instance.AccountID, contactID, code)
+		}
+	}
+	raw, err := p.fetchSessionProfilePicture(ctx, instance, contactJID)
 	if err != nil {
-		_ = p.repos.ContactAvatar.MarkWhatsAppCheck(ctx, instance.AccountID, contactID, ProfilePictureErrorCode(err))
+		markFailure(ProfilePictureErrorCode(err))
 		return
 	}
 	normalized, err := contactavatar.Normalize(raw)
 	if err != nil {
-		_ = p.repos.ContactAvatar.MarkWhatsAppCheck(ctx, instance.AccountID, contactID, "whatsapp_photo_invalid")
+		markFailure("whatsapp_photo_invalid")
 		return
 	}
-	record, err := p.repos.ContactAvatar.Save(ctx, p.storage, instance.AccountID, contactID, "whatsapp", normalized, repository.SaveContactAvatarOptions{OnlyIfEmpty: true})
-	if err != nil || record == nil || record.AvatarURL == nil {
+	if p.validateSessionWork(ctx, instance) != nil {
 		return
 	}
-	p.invalidateChatCaches(instance.AccountID, uuid.Nil)
+	options := repository.SaveContactAvatarOptions{OnlyIfEmpty: true, AutomaticDeviceID: instance.ID}
+	record, err := p.repos.ContactAvatar.Save(ctx, p.storage, instance.AccountID, contactID, "whatsapp", normalized, options)
+	if err != nil || record == nil || record.AvatarURL == nil || p.validateSessionWork(ctx, instance) != nil {
+		return
+	}
 	if p.cache != nil {
-		_ = p.cache.DelPattern(context.Background(), "contacts:"+instance.AccountID.String()+":*")
+		_ = p.cache.DelPattern(ctx, "chats:"+instance.AccountID.String()+":*")
+		_ = p.cache.DelPattern(ctx, "contacts:"+instance.AccountID.String()+":*")
 	}
 	if p.hub != nil {
 		payload := map[string]interface{}{

@@ -180,7 +180,13 @@ func TestDevicePairingWatchdogExtendsOnRotation(t *testing.T) {
 		ch <- whatsmeow.QRChannelItem{Event: "code", Code: "synthetic-two", Timeout: 20 * time.Second}
 		synctest.Wait()
 		time.Sleep(10 * time.Second)
-		if repo.qr == "" || repo.qr == first || live.Status != "connecting" {
+		// A virtual clock advances time, but does not synchronize these
+		// reads with the next watchdog write. Use the same gate as the writer.
+		gate := p.deviceLifecycleLock(live.ID)
+		gate.RLock()
+		qr, status := repo.qr, live.Status
+		gate.RUnlock()
+		if qr == "" || qr == first || status != "connecting" {
 			t.Fatal("rotation failed to renew the challenge")
 		}
 		<-done

@@ -235,21 +235,84 @@ func TestMCPEventIncrementalConsentReusesExistingConnection(t *testing.T) {
 				delete(mcpEventVerifiedCallbacks.entries, key)
 				mcpEventVerifiedCallbacks.Unlock()
 			})
-			rec, out = call(pair["access_token"].(string), "events/subscribe", subscribe)
+			// Valid consent does not allow creating the first subscription offline.
+			token := pair["access_token"].(string)
+			exec(`UPDATE devices SET status='disconnected' WHERE id=$1`, h.device)
+			deniedWithoutChallenge(token)
+			exec(`UPDATE devices SET status='connected' WHERE id=$1`, h.device)
+			subscribe["ttlMs"] = time.Hour.Milliseconds()
+			rec, out = call(token, "events/subscribe", subscribe)
 			if rec.Code != http.StatusOK || out.Error != nil || out.Result["id"] != id {
 				t.Fatal("explicit consent could not subscribe on the existing connection")
+			}
+			// An online error state is reactivated through the original
+			// verified upsert. An identical active renewal keeps its key.
+			exec(`UPDATE mcp_event_subscriptions SET status='error',last_error='gone' WHERE id=$1`, id)
+			rec, out = call(token, "events/subscribe", subscribe)
+			if rec.Code != http.StatusOK || out.Error != nil || out.Result["id"] != id {
+				t.Fatal("online resubscription failed after delivery error")
+			}
+			var restoredKey string
+			if err = h.db.QueryRow(ctx, `SELECT secret_ciphertext FROM mcp_event_subscriptions WHERE id=$1 AND status='active' AND last_error=''`, id).Scan(&restoredKey); err != nil {
+				t.Fatal("failed to restore an errored online subscription", err)
+			}
+			rec, out = call(token, "events/subscribe", subscribe)
+			var unchanged bool
+			if err = h.db.QueryRow(ctx, `SELECT secret_ciphertext=$2 FROM mcp_event_subscriptions WHERE id=$1`, id, restoredKey).Scan(&unchanged); err != nil || !unchanged || rec.Code != http.StatusOK || out.Error != nil || out.Result["id"] != id {
+				t.Fatal("a matching online renewal unexpectedly rotated the key", err)
 			}
 			exec(`UPDATE devices SET status='disconnected' WHERE id=$1`, h.device)
 			state, err = h.server.repos.MCP.GetMCPEventConsentState(ctx, newActor)
 			if err != nil || state.Connected || !state.Consented {
 				t.Fatal("temporary disconnect was confused with missing durable consent")
 			}
-			deniedWithoutChallenge(pair["access_token"].(string))
+			// The same destination and secret may renew an unexpired lease.
+			// A changed URL or key must be denied before a network challenge.
+			deniedWithoutChallenge(access) // Same client, older session without consent.
+			delivery := subscribe["delivery"].(map[string]any)
+			delivery["url"] = "https://receiver.example/different"
+			deniedWithoutChallenge(token)
+			delivery["url"] = "https://receiver.example/callback"
+			delivery["secret"] = strings.Replace(eventTestSecret, "AAEC", "BAEC", 1)
+			deniedWithoutChallenge(token)
+			delivery["secret"] = eventTestSecret
+			var safe bool
+			err = h.db.QueryRow(ctx, `SELECT COUNT(*)=3 AND COUNT(*) FILTER (WHERE metadata->>'reason'='offline_renewal_mismatch')=1
+                AND bool_and(tool_name='events/subscribe' AND account_ids=ARRAY[$3::text]
+                AND metadata=jsonb_build_object('reason', metadata->>'reason', 'user_id',$4::uuid)
+                AND metadata->>'reason' IN ('offline_renewal_mismatch','offline_renewal_unavailable'))
+                FROM mcp_audit_events WHERE client_id=$1 AND session_id=$2 AND event_type='events_subscribe_denied'`,
+				client.ID, newActor.Session, h.account.String(), h.user).Scan(&safe)
+			if err != nil || !safe {
+				t.Fatal("offline failures did not produce only sanitized reason codes", err)
+			}
+			for _, ttl := range []time.Duration{2 * time.Hour, 36 * time.Hour} {
+				subscribe["ttlMs"] = ttl.Milliseconds()
+				start := time.Now()
+				rec, out = call(token, "events/subscribe", subscribe)
+				if rec.Code != http.StatusOK || out.Error != nil || out.Result["id"] != id || rec.Header().Get("WWW-Authenticate") != "" {
+					t.Fatal("matching offline renewal failed")
+				}
+				var stored time.Time
+				err = h.db.QueryRow(ctx, `SELECT expires_at FROM mcp_event_subscriptions WHERE id=$1 AND session_id=$2 AND status='active'`, id, newActor.Session).Scan(&stored)
+				raw, _ := out.Result["refreshBefore"].(string)
+				deadline, parseErr := time.Parse(time.RFC3339Nano, raw)
+				want := min(ttl, mcpEventDefaultTTL)
+				if err != nil || parseErr != nil || !deadline.Equal(stored) || stored.Before(start.Add(want-time.Microsecond)) || stored.After(time.Now().Add(want)) {
+					t.Fatal("refreshBefore must equal the stored expiry at the requested, capped TTL", err, parseErr)
+				}
+			}
+			if reads != 0 {
+				t.Fatal("offline subscription changed access to original files")
+			}
+			exec(`UPDATE mcp_event_subscriptions SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1`, id)
+			deniedWithoutChallenge(token)
 			unsubscribe := map[string]any{"name": mcpAssistantEventName, "arguments": map[string]any{}, "delivery": map[string]any{"url": "https://receiver.example/callback"}}
 			rec, out = call(pair["access_token"].(string), "events/unsubscribe", unsubscribe)
 			if rec.Code != http.StatusOK || out.Error != nil {
 				t.Fatal("base-authorized cancellation failed during disconnection")
 			}
+			deniedWithoutChallenge(token)
 			exec(`UPDATE devices SET status='connected' WHERE id=$1`, h.device)
 			func() {
 				var databaseName, definition string

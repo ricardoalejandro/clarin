@@ -21,16 +21,32 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 	return ok, err
 }
 
-const mcpClientFields = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,''),sender_revision,
-	COALESCE(sender_device_id,read_device_id),COALESCE(sender_epoch_id,read_epoch_id),COALESCE(sender_phone,read_phone,''),
+const mcpClientColumns = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,'') AS sender_phone,sender_revision,
+	COALESCE(sender_device_id,read_device_id) AS line_device_id,COALESCE(sender_epoch_id,read_epoch_id) AS line_epoch_id,COALESCE(sender_phone,read_phone,'') AS line_phone,
 	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins,
-	events_enabled,events_group_mentions,events_authorized_phones,events_revision,mcp_event_client_status(id)`
+	events_enabled,events_group_mentions,events_authorized_phones,events_revision`
+
+const mcpClientFields = mcpClientColumns + `,mcp_event_client_status(id)`
 
 func scanMCPClient(row pgx.Row) (*domain.MCPClient, error) {
+	return scanMCPClientWithCheck(row, nil)
+}
+
+func scanMCPClientWithCheck(row pgx.Row, check *mcpConnectionEvidence) (*domain.MCPClient, error) {
 	var c domain.MCPClient
-	err := row.Scan(&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
+	fields := []any{&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
 		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt,
-		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsGroupMentions, &c.EventsAuthorizedPhones, &c.EventsRevision, &c.EventsStatus)
+		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsGroupMentions, &c.EventsAuthorizedPhones, &c.EventsRevision}
+	if check == nil {
+		fields = append(fields, &c.EventsStatus)
+	} else {
+		fields = append(fields, &c.ChatGPTConnected, &check.checkedAt, &check.lineValid, &check.permission,
+			&check.revision, &check.status, &check.authorized, &check.online, &check.expiresAt, &check.lastDeliveredAt, &check.deliveryError)
+	}
+	err := row.Scan(fields...)
+	if err == nil && check != nil {
+		check.apply(&c)
+	}
 	if len(c.EventsAuthorizedPhones) == 1 {
 		c.EventsAuthorizedPhone = c.EventsAuthorizedPhones[0]
 	}
@@ -158,14 +174,14 @@ func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user
 }
 
 func (r *MCPRepository) ListMessagingClients(ctx context.Context, account uuid.UUID) ([]*domain.MCPClient, error) {
-	rows, err := r.db.Query(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND status<>'revoked' ORDER BY created_at DESC,id`, account)
+	rows, err := r.db.Query(ctx, mcpConnectionChecksSQL, account, MCPAssistantMessageEvent)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	res := []*domain.MCPClient{}
 	for rows.Next() {
-		c, err := scanMCPClient(rows)
+		c, err := scanMCPClientWithCheck(rows, &mcpConnectionEvidence{})
 		if err != nil {
 			return nil, err
 		}
@@ -419,7 +435,7 @@ func (r *MCPRepository) CloseMessagingSession(ctx context.Context, account, user
 }
 
 func (r *MCPRepository) ListMessagingSessions(ctx context.Context, account uuid.UUID) ([]*domain.MCPSession, error) {
-	rows, err := r.db.Query(ctx, `SELECT s.id,s.client_id,c.name,s.transport,s.status,s.first_seen_at,s.last_seen_at,s.disconnected_at FROM mcp_sessions s JOIN mcp_clients c ON c.id=s.client_id WHERE c.account_id=$1 ORDER BY s.last_seen_at DESC,s.id LIMIT 200`, account)
+	rows, err := r.db.Query(ctx, mcpSessionChecksSQL, account, MCPAssistantMessageEvent)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +443,7 @@ func (r *MCPRepository) ListMessagingSessions(ctx context.Context, account uuid.
 	res := []*domain.MCPSession{}
 	for rows.Next() {
 		var v domain.MCPSession
-		if err := rows.Scan(&v.ID, &v.ClientID, &v.ClientName, &v.Transport, &v.Status, &v.FirstSeenAt, &v.LastSeenAt, &v.DisconnectedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.ClientID, &v.ClientName, &v.Transport, &v.Status, &v.FirstSeenAt, &v.LastSeenAt, &v.DisconnectedAt, &v.ExpiresAt, &v.DotSubscription); err != nil {
 			return nil, err
 		}
 		res = append(res, &v)

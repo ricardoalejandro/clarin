@@ -8,6 +8,7 @@ const redirect = 'https://chatgpt.com/connector/oauth/fixture'
 const first = {id:'30000000-0000-4000-a000-000000000001',epoch_id:'40000000-0000-4000-a000-000000000001',name:'Ventas',phone:'+12025550101'}
 const second = {id:'30000000-0000-4000-a000-000000000002',epoch_id:'40000000-0000-4000-a000-000000000002',name:'Ventas',phone:'+12025550102'}
 type Connection = {
+  chatgpt_connected?:boolean;events_check?:{state:string;checked_at:string;last_delivered_at?:string}
   id:string;name:string;status:string;oauth_redirect_uri:string;allow_send:boolean;send_only?:boolean
   sender_device_id?:string;sender_epoch_id?:string;sender_phone?:string;line_device_id?:string;line_epoch_id?:string;line_phone?:string
   events_enabled?:boolean;events_authorized_phone?:string;events_authorized_phones?:string[];events_status?:string;events_last_error?:string
@@ -233,7 +234,7 @@ test('opts the existing assistant into Dot reception and disables it without cha
   await save.focus()
   await expect(save).toBeFocused()
   await save.press('Enter')
-  await expect(entry.getByText('Pendiente de vincular',{exact:true})).toBeVisible()
+  await expect(entry.getByText('Por comprobar',{exact:true})).toBeVisible()
   expect(fixture.changes).toEqual([{method:'PATCH',body:{events_enabled:true,events_authorized_phones:['+12025550199']}}])
   expect(fixture.client).toMatchObject({...directPayload(first),send_only:true,events_enabled:true})
   await expect(entry.getByText('Envío sin acceso al historial',{exact:true})).toBeVisible()
@@ -269,7 +270,7 @@ test('does not activate reception from an unknown status and hides private callb
   fixture.client!.events_enabled = true
   fixture.client!.events_authorized_phone = '+12025550199'
   await page.getByRole('button',{name:'Actualizar',exact:true}).click()
-  await expect(entry.getByText('Pendiente de vincular',{exact:true})).toBeVisible()
+  await expect(entry.getByText('Por comprobar',{exact:true})).toBeVisible()
   await expect(entry.getByText('Activo',{exact:true})).toHaveCount(0)
   fixture.client!.events_status = 'error'
   await page.getByRole('button',{name:'Actualizar',exact:true}).click()
@@ -296,7 +297,7 @@ test('walks through Dot without granting history and keeps the subscription pend
   await expect(page.getByLabel('Nombre de la conexión')).toHaveValue('Asistente')
   await page.getByRole('button',{name:'Crear conexión'}).click()
   await expect(page.getByText('mcp:send mcp:events',{exact:true})).toBeVisible()
-  await expect(page.getByText('Pendiente de vincular',{exact:true})).toBeVisible()
+  await expect(page.getByText('Por comprobar',{exact:true})).toBeVisible()
   await expect(page.getByText(/suscríbete a los mensajes nuevos/)).toBeVisible()
   expect(fixture.changes).toEqual([{method:'POST',body:{...creationDefaults,...directPayload(first),name:'Asistente',oauth_redirect_uri:'https://chatgpt.com/connector/oauth/ejemplo',send_only:true,events_enabled:true,events_authorized_phones:['+12025550199']}}])
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth',await page.evaluate(() => document.documentElement.clientWidth))
@@ -380,7 +381,8 @@ test('keeps one group-enabled sender in reply-only mode and explains real mentio
   fixture.linked = true
   await row.getByRole('button',{name:'Comprobar sesión'}).click()
   await expect(row.getByText('ChatGPT conectado')).toBeVisible()
-  await expect(row.getByText('Pendiente de vincular')).toBeVisible()
+  await expect(row.getByText('Por comprobar',{exact:true})).toBeVisible()
+  await expect(row.getByRole('region',{name:'Guía de Dot'}).getByRole('status')).toContainText('Suscripción sin confirmar')
   fixture.client!.events_status = 'active'
   await row.getByRole('button',{name:'Comprobar suscripción'}).click()
   await expect(row.getByText('Activo',{exact:true})).toBeVisible()
@@ -422,7 +424,7 @@ test('edits a legacy assistant and asks before restricting or restoring direct s
   fixture.linked = false
   await save.click()
   await expect(row.getByText('2 de 20 números autorizados')).toBeVisible()
-  await expect(row.getByText('Pendiente de vincular')).toBeVisible()
+  await expect(row.getByText('Por comprobar',{exact:true})).toBeVisible()
   await expect(row.getByText(/una vez para toda la lista/)).toBeVisible()
   expect(fixture.changes).toEqual([{method:'PATCH',body:{
     ...directPayload(first),send_only:true,events_authorized_phones:authorized.slice(0,2),events_revision:5,
@@ -474,5 +476,34 @@ test('keeps connection rows compact, scopes help to one assistant and restores k
     await expect(more).toBeFocused()
     await expect(confirm).toHaveCount(0)
   }
+  expect(fixture.changes).toEqual([])
+})
+
+test('shows an existing Dot while WhatsApp is offline and verifies the server state without writing', async ({page}) => {
+  await page.setViewportSize({width:360,height:768})
+  const fixture = await setup(page)
+  fixture.linked = true
+  fixture.client = {
+    id:clientID, name:'Asistente QA', status:'active', oauth_redirect_uri:redirect, ...directPayload(first),
+    sender_phone:first.phone, events_enabled:true, events_authorized_phones:[authorized[0]], events_status:'pending',
+    chatgpt_connected:true, events_check:{state:'offline',checked_at:'2026-11-02T11:21:00Z'},
+  }
+  fixture.senders = []
+  await openSettings(page)
+  const row = page.getByRole('article',{name:'Asistente QA'})
+  await row.getByRole('button',{name:'Revisar Dot'}).click()
+  await expect(row.getByText('Dot sigue vinculado')).toBeVisible()
+  await expect(row.getByRole('button',{name:'Copiar mensaje'})).toHaveCount(0)
+  const check = row.getByRole('button',{name:'Comprobar suscripción'})
+  await check.click()
+  await expect(row.getByRole('status')).toContainText('WhatsApp desconectado')
+  fixture.senders = [first]
+  fixture.client.events_check = {state:'active',checked_at:'2026-11-02T11:27:00Z',last_delivered_at:'2026-11-02T11:25:00Z'}
+  await check.click()
+  await expect(row.getByRole('status')).toContainText('no confirma que Dot haya respondido')
+  await expect(row.getByText(/Hola, Dot/)).toBeVisible()
+  await page.getByText('Sesiones de ChatGPT', {exact:false}).first().click()
+  await expect(page.getByText('1 activa en 1 conexión')).toBeVisible()
+  await expectPanelFits(page)
   expect(fixture.changes).toEqual([])
 })

@@ -1411,7 +1411,9 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await expect(add).toBeFocused()
-    await expect(page.getByText('Pendiente de escaneo')).toBeVisible()
+    const row = page.locator('article').filter({ hasText: device.name })
+    await expect(row.getByText('Desconectado', { exact: true })).toBeVisible()
+    await expect(row).not.toContainText(/Pendiente de escaneo|Preparando QR|Reconectando/)
     await page.getByRole('button', { name: 'Ver QR' }).click()
     await expect(dialog.getByRole('img', { name: 'Código QR de WhatsApp' })).toBeVisible()
     await page.setViewportSize({ width: 375, height: 667 })
@@ -1430,10 +1432,149 @@ test.describe('Clarin responsive authenticated matrix', () => {
     expect(connects).toBe(2)
   })
 
+  test('Dispositivos evita bajas repetidas y espera la confirmación para liberar la plaza', async ({ page }) => {
+    test.skip(!useMockSession, 'Solo simula solicitudes y eventos de dispositivos')
+    test.setTimeout(60_000)
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const ws = await installMockSession(page)
+    const device = { id: 'busy-device', provider: 'whatsapp_web', name: 'Línea principal', status: 'connected' }
+    const other = { ...device, id: 'second-device', name: 'Línea auxiliar' }
+    const pending = { ...device, status: 'deleting', deletion: { operation_id: 'removal-1', phase: 'pending', state: 'working', attempts: 1 } }
+    let rows = [device, other]
+    let deletes = 0
+    let checking = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/devices', async route => {
+      if (deletes === 1) {
+        checking = true
+        await gate
+      }
+      await route.fulfill({ json: { success: true, devices: rows } })
+    })
+    await page.route('**/api/devices/busy-device', route => {
+      expect(route.request().method()).toBe('DELETE')
+      if (++deletes === 1) return route.fulfill({
+        status: 503, json: { success: false, code: 'device_lifecycle_busy', error: 'QA internal detail' },
+      })
+      rows = [pending, other]
+      return route.fulfill({ status: 202, json: {
+        success: true, device_id: device.id, operation_id: pending.deletion.operation_id, deletion_status: 'pending',
+      } })
+    })
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('article').filter({ hasText: device.name })
+    const otherRow = page.locator('article').filter({ hasText: other.name })
+    await expect(row.getByText('Conectado', { exact: true })).toBeVisible({ timeout: 20_000 })
+    await row.getByTitle('Eliminar', { exact: true }).click({ clickCount: 2 })
+    await expect.poll(() => checking).toBe(true)
+    await expect(row.getByTitle('Eliminar', { exact: true })).toHaveAttribute('aria-busy', 'true')
+    await expect(row.locator('button:enabled')).toHaveCount(0)
+    await expect(otherRow.getByTitle('Desconectar')).toBeEnabled()
+    expect(deletes).toBe(1)
+    release()
+    await expect(page.getByText('No se pudo eliminar el dispositivo.')).toBeVisible()
+    await expect(page.getByText('QA internal detail')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Reintentar', exact: true }).click()
+    await expect(row.getByRole('status', { name: 'Eliminando dispositivo' })).toBeVisible()
+    await expect(row.locator('button:enabled')).toHaveCount(0)
+    await expect(page.getByText('2 dispositivos en la cuenta', { exact: true })).toBeVisible()
+    await expect(page.getByText('No se pudo eliminar el dispositivo.')).toHaveCount(0)
+    rows = [other]
+    ws.send({ event: 'device_deletion', data: {
+      device_id: device.id, operation_id: pending.deletion.operation_id, deletion_status: 'completed', cleanup_scope: 'remote',
+    } })
+    await expect(row).toHaveCount(0, { timeout: 3000 })
+    await expect(page.getByText('1 dispositivo en la cuenta', { exact: true })).toBeVisible()
+    await expect(otherRow.getByText('Conectado', { exact: true })).toBeVisible()
+    expect(deletes).toBe(2)
+  })
+
+  test('Dispositivos concilia un DELETE sin respuesta antes de permitir otra acción', async ({ page }) => {
+    test.skip(!useMockSession, 'Solo simula la pérdida de la respuesta del servidor')
+    test.setTimeout(60_000)
+    await page.setViewportSize({ width: 1280, height: 768 })
+    await installMockSession(page)
+    await page.clock.install()
+    const device = { id: 'slow-device', name: 'Línea en prueba', provider: 'whatsapp_web', status: 'connected' }
+    const pending = { ...device, status: 'deleting', deletion: { operation_id: 'slow-job', phase: 'pending', state: 'working', attempts: 1 } }
+    let deletes = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/devices', async route => {
+      if (deletes) await gate
+      await route.fulfill({ json: { success: true, devices: [deletes ? pending : device] } })
+    })
+    await page.route('**/api/devices/slow-device', async route => {
+      expect(route.request().method()).toBe('DELETE')
+      deletes++
+      await gate
+      await route.abort()
+    })
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('article').filter({ hasText: device.name })
+    const timeout = page.waitForEvent('requestfailed', request => request.method() === 'DELETE')
+    await row.getByTitle('Eliminar', { exact: true }).click()
+    await expect.poll(() => deletes).toBe(1)
+    await page.clock.fastForward(20_001)
+    await timeout
+    await expect(row.locator('button:enabled')).toHaveCount(0)
+    await expect(page.getByText('1 dispositivo en la cuenta', { exact: true })).toBeVisible()
+    release()
+    await expect(row.getByRole('status', { name: 'Eliminando dispositivo' })).toBeVisible()
+    await expect(page.getByText(/No se pudo confirmar la eliminación/)).toHaveCount(0)
+    expect(deletes).toBe(1)
+  })
+
+  test('Dispositivos bloquea acciones incompatibles mientras desconecta y vuelve a conectar', async ({ page }) => {
+    test.skip(!useMockSession, 'Solo simula una sesión de WhatsApp')
+    test.setTimeout(60_000)
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const ws = await installMockSession(page)
+    const device = { id: 'session-device', provider: 'whatsapp_web', name: 'Línea de prueba', status: 'connected' }
+    const writes: string[] = []
+    let disconnect!: () => void
+    let connect!: () => void
+    const closing = new Promise<void>(resolve => { disconnect = resolve })
+    const opening = new Promise<void>(resolve => { connect = resolve })
+    await page.route('**/api/devices', route => route.fulfill({ json: { success: true, devices: [device] } }))
+    await page.route('**/api/devices/session-device/**', async route => {
+      const action = new URL(route.request().url()).pathname.split('/').pop()!
+      writes.push(action)
+      expect(route.request().method()).toBe('POST')
+      await (action === 'disconnect' ? closing : opening)
+      device.status = action === 'disconnect' ? 'disconnected' : 'connected'
+      await route.fulfill({ json: { success: true } })
+    })
+    await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
+    const row = page.locator('article').filter({ hasText: device.name })
+    await row.getByTitle('Desconectar').click({ clickCount: 2 })
+    await expect.poll(() => writes).toEqual(['disconnect'])
+    await expect(row.getByTitle('Desconectar')).toHaveAttribute('aria-busy', 'true')
+    await expect(row.locator('button:enabled')).toHaveCount(0)
+    disconnect()
+    await expect(row.getByText('Desconectado', { exact: true })).toBeVisible()
+    await row.getByRole('button', { name: 'Conectar', exact: true }).click({ clickCount: 2 })
+    await expect.poll(() => writes).toEqual(['disconnect', 'connect'])
+    await expect(row.getByTitle('Eliminar', { exact: true })).toBeDisabled()
+    await expect(row).not.toContainText(/Reconectando|Conectando|Sincronizando|Preparando QR/)
+    connect()
+    await expect(row.getByText('Conectado', { exact: true })).toBeVisible()
+    await expect(row.getByTitle('Desconectar')).toBeEnabled()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    device.status = 'logged_out'
+    ws.send({ event: 'device_status', data: { device_id: device.id, status: device.status } })
+    await expect(row.getByText('Desconectado', { exact: true })).toBeVisible({ timeout: 3000 })
+    await expect(page.getByText('1 dispositivo en la cuenta', { exact: true })).toBeVisible()
+    expect(writes).toEqual(['disconnect', 'connect'])
+  })
+
   test('Dispositivos permite reintentar una eliminación en pausa y libera la plaza al finalizar', async ({ page }) => {
     test.skip(!useMockSession, 'Solo prueba respuestas simuladas de eliminación')
     test.setTimeout(60_000)
-    await authenticate(page)
+    await installMockSession(page)
     const device = {
       id: 'removal-test', provider: 'whatsapp_web', name: 'Línea de prueba', status: 'deleting',
       deletion: {
@@ -1455,9 +1596,10 @@ test.describe('Clarin responsive authenticated matrix', () => {
     })
     await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
     const row = page.locator('article').filter({ hasText: device.name })
-    const retry = row.getByRole('button', { name: 'Reintentar eliminación' })
-    await expect(row.getByText('Eliminación en pausa')).toBeVisible()
-    await expect(row.getByText(/6 intentos/)).toBeVisible()
+    const retry = row.getByRole('button', { name: 'Reintentar', exact: true })
+    await expect(row.getByText('Desconectado', { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(retry).toBeEnabled()
+    await expect(row).not.toContainText(/Eliminación en pausa|intentos|whatsapp_cleanup_retry|Comprobar estado/)
     for (const width of [1440, 1280, 1024, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 740 })
       await retry.scrollIntoViewIfNeeded()
@@ -1466,12 +1608,13 @@ test.describe('Clarin responsive authenticated matrix', () => {
       expect((await retry.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     }
     await retry.click()
-    await expect(row.getByText(/7 intentos/)).toBeVisible()
+    await expect(row.getByRole('status', { name: 'Eliminando dispositivo' })).toBeVisible()
     await expect(retry).toHaveCount(0)
-    await expect(page.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    await expect(row.locator('button:enabled')).toHaveCount(0)
+    await expect(page.getByText('1 dispositivo en la cuenta', { exact: true })).toBeVisible()
+    // A lost WebSocket message must not require a manual refresh.
     removed = true
-    await row.getByRole('button', { name: 'Comprobar estado' }).click()
-    await expect(page.getByText('No hay dispositivos')).toBeVisible()
+    await expect(page.getByText('No hay dispositivos')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('0 dispositivos en la cuenta')).toBeVisible()
     expect(retries).toBe(1)
   })
@@ -1479,7 +1622,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
   test('Dispositivos conserva la plaza si WhatsApp no confirma el cierre tras un fallo de servicio', async ({ page }) => {
     test.skip(!useMockSession, 'Solo prueba respuestas simuladas de eliminación')
     test.setTimeout(60_000)
-    await authenticate(page)
+    await installMockSession(page)
     const device = {
       id: 'paused-provider', provider: 'whatsapp_web', name: 'Línea de prueba', status: 'deleting',
       deletion: {
@@ -1500,10 +1643,10 @@ test.describe('Clarin responsive authenticated matrix', () => {
     })
     await page.goto(`${baseURL}/dashboard/settings?tab=devices`, { waitUntil: 'domcontentloaded' })
     const row = page.locator('article').filter({ hasText: device.name })
-    const retry = row.getByRole('button', { name: 'Reintentar eliminación' })
-    await expect(row.getByText(/WhatsApp informó de un fallo del servicio/)).toBeVisible()
-    await expect(row.getByText('WhatsApp → Dispositivos vinculados')).toBeVisible()
-    await expect(row.getByText(/La plaza sigue ocupada hasta que WhatsApp confirme/)).toBeVisible()
+    const retry = row.getByRole('button', { name: 'Reintentar', exact: true })
+    await expect(row.getByText('Desconectado', { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(retry).toBeEnabled()
+    await expect(row).not.toContainText(/WhatsApp informó|whatsapp_cleanup_provider|intentos|Comprobar estado|Eliminación en pausa/)
     await expect(row.getByRole('button', { name: /Retirar de Clarín|Ya lo desvinculé/ })).toHaveCount(0)
     for (const width of [1440, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 740 })
@@ -1511,12 +1654,12 @@ test.describe('Clarin responsive authenticated matrix', () => {
       await expect(retry).toBeInViewport({ ratio: 0.99 })
       await expect.poll(() => row.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
     }
-    await row.getByRole('button', { name: 'Comprobar estado' }).click()
-    await expect(row.getByRole('button', { name: 'Estado actualizado' })).toBeVisible()
     expect(writes).toEqual([])
-    await retry.click()
-    await expect(row.getByText(/15 intentos/)).toBeVisible()
-    await expect(page.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    const rechecked = page.waitForResponse(response => writes.length === 1 && new URL(response.url()).pathname === '/api/devices' && response.ok())
+    await retry.press('Enter')
+    await rechecked
+    await expect(retry).toBeEnabled()
+    await expect(page.getByText('1 dispositivo en la cuenta', { exact: true })).toBeVisible()
     await expect(page.getByText('No hay dispositivos')).toHaveCount(0)
     expect(writes).toEqual([{
       method: 'POST', path: '/api/devices/paused-provider/deletion/retry',

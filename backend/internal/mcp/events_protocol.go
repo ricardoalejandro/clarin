@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 )
 
@@ -101,7 +103,7 @@ func (s *MCPServer) eventPrincipal(ctx context.Context) (*MCPPrincipal, error) {
 	return p, nil
 }
 
-func (s *MCPServer) eventDiscovery(ctx context.Context) (*MCPPrincipal, *repository.MCPEventConsentState, error) {
+func (s *MCPServer) eventDiscovery(ctx context.Context, subscribing bool) (*MCPPrincipal, *repository.MCPEventConsentState, error) {
 	p, err := s.eventPrincipal(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -110,10 +112,26 @@ func (s *MCPServer) eventDiscovery(ctx context.Context) (*MCPPrincipal, *reposit
 	if err != nil {
 		return nil, nil, err
 	}
-	if !state.Connected {
+	// An explicitly consented renewal gets one more check against the
+	// existing subscription before any callback. Keep all reads online-only.
+	if !state.Connected && !(subscribing && state.Consented) {
 		return nil, nil, repository.ErrMCPEventTemporarilyUnavailable
 	}
 	return p, state, nil
+}
+
+// Reasons are fixed server-side categories. Never persist RPC arguments,
+// callback addresses, signing material, provider errors or request IDs.
+func (s *MCPServer) auditSubscriptionDenied(ctx context.Context, reason string) {
+	p, err := s.getPrincipal(ctx)
+	if err != nil || s.repos == nil || s.repos.MCP == nil {
+		return
+	}
+	_ = s.repos.MCP.RecordAuditEvent(ctx, &domain.MCPAuditEvent{
+		ClientID: &p.ClientID, SessionID: &p.SessionID, AccountIDs: []string{p.AccountID.String()},
+		EventType: "events_subscribe_denied", ToolName: "events/subscribe",
+		Metadata: map[string]any{"reason": reason, "user_id": p.UserID.String()},
+	})
 }
 
 func mcpEventConsentChallenge(baseScope string) string {
@@ -177,12 +195,20 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		}
 		if isEventMethod || isEventTool || isEventResource {
 			w = mcpEventResponseWriter(w, r)
+			subscribing := request.Method == "events/subscribe"
+			denySubscribe := func(reason string) {
+				if subscribing {
+					s.auditSubscriptionDenied(r.Context(), reason)
+				}
+			}
 			contentType, _, contentErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if contentErr != nil || contentType != "application/json" {
+				denySubscribe("content_type")
 				http.Error(w, "Content-Type must be application/json", http.StatusBadRequest)
 				return
 			}
 			if request.JSONRPC != "2.0" || !validMCPEventRequestID(request.ID) {
+				denySubscribe("invalid_request")
 				mcpEventRPCReply(w, nil, nil, &mcpEventRPCError{Code: -32600, Message: "Solicitud JSON-RPC inválida."})
 				return
 			}
@@ -191,6 +217,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				return
 			}
 			if version := r.Header.Get("MCP-Protocol-Version"); version != "" && !mcp.IsValidProtocolVersion(version) {
+				denySubscribe("protocol_version")
 				mcpEventRPCReply(w, request.ID, nil, &mcpEventRPCError{Code: -32600, Message: "Versión MCP no admitida."})
 				return
 			}
@@ -202,14 +229,23 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				// the base OAuth grant and ownership before changing any rows.
 				p, err = s.eventPrincipal(r.Context())
 			} else {
-				p, discovery, err = s.eventDiscovery(r.Context())
+				p, discovery, err = s.eventDiscovery(r.Context(), subscribing)
 			}
 			if err != nil {
+				switch {
+				case errors.Is(err, repository.ErrMCPEventTemporarilyUnavailable):
+					denySubscribe("offline")
+				case errors.Is(err, repository.ErrMCPEventUnauthorized):
+					denySubscribe("unauthorized")
+				default:
+					denySubscribe("consent_lookup")
+				}
 				mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
 				return
 			}
 			if discovery != nil && !discovery.Consented && request.Method != "events/list" {
-				if request.Method == "events/subscribe" || isEventTool {
+				if subscribing || isEventTool {
+					denySubscribe("consent_required")
 					mcpEventRequestConsent(w, request, discovery.BaseScope, isEventTool)
 				} else {
 					mcpEventRPCReply(w, request.ID, nil, mcpEventForbidden())
@@ -220,7 +256,8 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				s.serveMCPEventRead(w, r, p, request)
 				return
 			}
-			result, rpcErr := s.handleMCPEventMethod(r.Context(), p, request.Method, request.Params)
+			offlineRenewal := subscribing && discovery != nil && !discovery.Connected
+			result, rpcErr := s.handleMCPEventMethod(r.Context(), p, request.Method, request.Params, offlineRenewal)
 			mcpEventRPCReply(w, request.ID, result, rpcErr)
 			return
 		}
@@ -230,7 +267,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		capture := &mcpEventResponseCapture{header: make(http.Header)}
 		next.ServeHTTP(capture, r)
 		if capture.status >= 200 && capture.status < 300 {
-			if _, discovery, err := s.eventDiscovery(r.Context()); err == nil {
+			if _, discovery, err := s.eventDiscovery(r.Context(), false); err == nil {
 				updated, changed := rewriteMCPEventMetadata(capture.body.Bytes(), capture.header.Get("Content-Type"), func(result map[string]any) {
 					if request.Method == "initialize" || request.Method == "server/discover" {
 						capabilities, _ := result["capabilities"].(map[string]any)
@@ -445,7 +482,7 @@ func cachedMCPEventVerification(ctx context.Context, master string, actor reposi
 	return nil
 }
 
-func (s *MCPServer) handleMCPEventMethod(ctx context.Context, p *MCPPrincipal, method string, params json.RawMessage) (any, *mcpEventRPCError) {
+func (s *MCPServer) handleMCPEventMethod(ctx context.Context, p *MCPPrincipal, method string, params json.RawMessage, offlineRenewal bool) (any, *mcpEventRPCError) {
 	if method == "events/list" {
 		var input struct {
 			Cursor string          `json:"cursor"`
@@ -465,6 +502,9 @@ func (s *MCPServer) handleMCPEventMethod(ctx context.Context, p *MCPPrincipal, m
 	}
 	input, err := parseMCPEventSubscription(params, method == "events/subscribe")
 	if err != nil {
+		if method == "events/subscribe" {
+			s.auditSubscriptionDenied(ctx, "invalid_params")
+		}
 		return nil, mcpEventInvalidParams()
 	}
 	actor := mcpEventActor(p)
@@ -476,26 +516,74 @@ func (s *MCPServer) handleMCPEventMethod(ctx context.Context, p *MCPPrincipal, m
 		_ = s.auditChatTool(ctx, p, method, "events_unsubscribed")
 		return map[string]any{}, nil
 	}
-	secret, err := sealMCPEventSecret(s.jwtSecret, id, input.Delivery.Secret)
+	// An identical lease may survive either transition during the callback.
+	// Never fall back to registration after a failed conditional renewal.
+	proof, err := s.repos.MCP.PrepareMCPEventRenewal(ctx, actor, id, input.Delivery.URL)
 	if err != nil {
-		return nil, &mcpEventRPCError{Code: -32603, Message: "No está disponible la protección de la suscripción."}
+		if offlineRenewal && errors.Is(err, repository.ErrMCPEventUnauthorized) {
+			s.auditSubscriptionDenied(ctx, "offline_renewal_unavailable")
+		} else {
+			s.auditSubscriptionDenied(ctx, "renewal_lookup")
+		}
+		return nil, mcpEventForbidden()
+	}
+	renew := proof.SecretCiphertext != "" && sameMCPEventSecret(s.jwtSecret, id, proof.SecretCiphertext, input.Delivery.Secret)
+	var secret string
+	if !renew {
+		if offlineRenewal || !proof.Connected {
+			s.auditSubscriptionDenied(ctx, "offline_renewal_mismatch")
+			return nil, mcpEventForbidden()
+		}
+		secret, err = sealMCPEventSecret(s.jwtSecret, id, input.Delivery.Secret)
+		if err != nil {
+			s.auditSubscriptionDenied(ctx, "secret_protection")
+			return nil, &mcpEventRPCError{Code: -32603, Message: "No está disponible la protección de la suscripción."}
+		}
 	}
 	if err := cachedMCPEventVerification(ctx, s.jwtSecret, actor, input, id); err != nil {
+		s.auditSubscriptionDenied(ctx, "callback_verification")
 		return nil, &mcpEventRPCError{Code: -32015, Message: "No se pudo verificar el destino de ChatGPT.", Data: map[string]string{"reason": mcpCallbackFailure(err)}}
 	}
 	ttl := mcpEventDefaultTTL
 	if input.TTL != nil && *input.TTL < ttl.Milliseconds() {
 		ttl = time.Duration(*input.TTL) * time.Millisecond
 	}
-	subscription, err := s.repos.MCP.UpsertMCPEventSubscription(ctx, actor, repository.MCPEventSubscription{
-		ID: id, CallbackURL: input.Delivery.URL, SecretCiphertext: secret, ExpiresAt: time.Now().UTC().Add(ttl),
-	})
+	expires := time.Now().UTC().Add(ttl)
+	var subscription *repository.MCPEventSubscription
+	if renew {
+		subscription, err = s.repos.MCP.RenewMCPEventSubscription(ctx, proof, expires)
+	} else {
+		subscription, err = s.repos.MCP.UpsertMCPEventSubscription(ctx, actor, repository.MCPEventSubscription{
+			ID: id, CallbackURL: input.Delivery.URL, SecretCiphertext: secret, ExpiresAt: expires,
+		})
+	}
 	if errors.Is(err, repository.ErrMCPEventConflict) {
+		s.auditSubscriptionDenied(ctx, "destination_conflict")
 		return nil, &mcpEventRPCError{Code: -32024, Message: "Esta conexión ya tiene otro destino activo. Detén su suscripción antes de vincular otro Dot."}
 	}
 	if err != nil {
+		if errors.Is(err, repository.ErrMCPEventUnauthorized) {
+			s.auditSubscriptionDenied(ctx, "authority_changed")
+		} else {
+			s.auditSubscriptionDenied(ctx, "storage")
+		}
 		return nil, mcpEventForbidden()
 	}
 	_ = s.auditChatTool(ctx, p, method, "events_subscribed")
 	return map[string]any{"id": subscription.ID, "refreshBefore": subscription.ExpiresAt.Format(time.RFC3339Nano), "cursor": nil, "truncated": false}, nil
+}
+
+// Compare key bytes, including equivalent padded and unpadded encodings.
+// Key rotation requires the normal online subscription path.
+func sameMCPEventSecret(master, id, ciphertext, secret string) bool {
+	stored, err := openMCPEventSecret(master, id, ciphertext)
+	if err != nil {
+		return false
+	}
+	current, err := mcpSigningKey(stored)
+	if err != nil {
+		return false
+	}
+	incoming, err := mcpSigningKey(secret)
+	return err == nil && hmac.Equal(current, incoming)
 }

@@ -1088,6 +1088,9 @@ func (r *DeviceRepository) GetByAccountID(ctx context.Context, accountID uuid.UU
 		device.HydrateDeletion()
 		devices = append(devices, device)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return devices, nil
 }
 
@@ -1121,6 +1124,9 @@ func (r *DeviceRepository) GetAll(ctx context.Context) ([]*domain.Device, error)
 		}
 		device.HydrateDeletion()
 		devices = append(devices, device)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return devices, nil
 }
@@ -2197,6 +2203,41 @@ func (r *MediaAssetRepository) Upsert(ctx context.Context, input MediaAssetUpser
 }
 
 func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) error {
+	return r.createMessage(ctx, msg, nil)
+}
+
+// CreateHistoricalPoll commits the message (including a repaired placeholder)
+// and all options together. Otherwise a cancelled import could leave a partial
+// poll whose message ID prevents its options from being restored on replay.
+func (r *MessageRepository) CreateHistoricalPoll(ctx context.Context, msg *domain.Message, options []string) error {
+	if msg == nil || msg.DeviceID == nil || msg.Sender == nil || msg.Sender.Origin != "history" ||
+		msg.MessageType == nil || *msg.MessageType != domain.MessageTypePoll || len(options) == 0 {
+		return errors.New("invalid historical poll")
+	}
+	return r.createMessage(ctx, msg, options)
+}
+
+func insertHistoryPollOptionsTx(ctx context.Context, tx pgx.Tx, msg *domain.Message, options []string) error {
+	if len(options) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO poll_options(message_id, name)
+		SELECT m.id, o.name FROM messages m
+		JOIN chats c ON c.id=m.chat_id AND c.account_id=m.account_id AND c.device_id=m.device_id
+		CROSS JOIN unnest($5::text[]) AS o(name)
+		WHERE m.id=$1 AND m.account_id=$2 AND m.chat_id=$3 AND m.device_id=$4
+		  AND c.jid LIKE '%@g.us' AND m.message_type='poll'`,
+		msg.ID, msg.AccountID, msg.ChatID, msg.DeviceID, options)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != int64(len(options)) {
+		return errors.New("historical poll scope changed")
+	}
+	return nil
+}
+
+func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Message, historyPollOptions []string) error {
 	msg.RepairedPlaceholder = false
 	if msg.SharingLimits != nil && !msg.SharingLimits.Valid() {
 		return fmt.Errorf("invalid message sharing limits")
@@ -2305,6 +2346,9 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 			}
 			if repaired {
 				msg.RepairedPlaceholder = true
+				if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
+					return err
+				}
 				if err := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); err != nil {
 					return err
 				}
@@ -2337,6 +2381,9 @@ func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) err
 		created = true
 	}
 	if created {
+		if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
+			return err
+		}
 		if err := enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
 			return err
 		}

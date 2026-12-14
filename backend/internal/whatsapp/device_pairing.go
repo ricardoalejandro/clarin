@@ -84,6 +84,7 @@ func (p *DevicePool) startDeviceConnection(ctx context.Context, instance *Device
 		previous.mu.Lock()
 		previous.clearPairingLocked()
 		previous.retired = true
+		p.cancelSessionWork(previous)
 		previous.Status = domain.DeviceStatusDisconnected
 		previous.mu.Unlock()
 	}
@@ -182,17 +183,22 @@ func (p *DevicePool) handleTerminalConnectionEvent(instance *DeviceInstance, rep
 	return true
 }
 
-func (p *DevicePool) stopDeviceConnection(instance *DeviceInstance, repo deviceConnectionStore) error {
+func (p *DevicePool) retireConnection(instance *DeviceInstance) {
 	instance.mu.Lock()
 	instance.clearPairingLocked()
 	instance.Status = domain.DeviceStatusDisconnected
 	instance.retired = true
+	p.cancelSessionWork(instance)
 	if instance.stopReconnect != nil {
 		close(instance.stopReconnect)
 		instance.stopReconnect = nil
 	}
 	instance.reconnecting = false
 	instance.mu.Unlock()
+}
+
+func (p *DevicePool) stopDeviceConnection(instance *DeviceInstance, repo deviceConnectionStore) error {
+	p.retireConnection(instance)
 	instance.Client.Disconnect()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

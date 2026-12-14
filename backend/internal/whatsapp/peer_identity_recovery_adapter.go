@@ -77,8 +77,14 @@ func (p *DevicePool) DeviceIdentitySession(ctx context.Context, accountID, devic
 	if err != nil {
 		return "", err
 	}
-	fingerprint := deviceSessionFingerprint(instance.Client.Store)
-	if fingerprint == "" {
+	if gen, ok := ctx.Value(workGenerationKey{}).(*workGeneration); ok {
+		if err := p.validateSessionWork(ctx, instance); err != nil {
+			return "", err
+		}
+		return gen.fingerprint, nil
+	}
+	_, fingerprint := instance.companionIdentity()
+	if fingerprint == "" || instance.isRetired() {
 		return "", ErrDeviceDisconnected
 	}
 	return fingerprint, nil
@@ -89,29 +95,58 @@ func (p *DevicePool) requirePeerIdentitySession(instance *DeviceInstance, expect
 		return repository.ErrWhatsAppIdentitySessionChanged
 	}
 	current := p.GetDevice(instance.ID)
-	if current != instance || current.AccountID != instance.AccountID || deviceSessionFingerprint(current.Client.Store) != expected {
+	if current != instance || current.AccountID != instance.AccountID || current.isRetired() {
+		return repository.ErrWhatsAppIdentitySessionChanged
+	}
+	if _, fingerprint := current.companionIdentity(); fingerprint != expected {
 		return repository.ErrWhatsAppIdentitySessionChanged
 	}
 	return nil
 }
 
+// FetchAppState dispatches provider callbacks synchronously. A lease here
+// would deadlock a callback behind an already waiting deletion writer.
+func (p *DevicePool) identityLookupWork(ctx context.Context, instance *DeviceInstance, fingerprint string) (context.Context, func(), error) {
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if _, current := instance.companionIdentity(); current != fingerprint {
+		finish()
+		return ctx, nil, repository.ErrWhatsAppIdentitySessionChanged
+	}
+	if err = p.repos.Device.Active(work, instance.AccountID, instance.ID); err != nil {
+		finish()
+		return ctx, nil, err
+	}
+	return work, finish, nil
+}
+
 func (p *DevicePool) getUserInfoWithIdentity(ctx context.Context, instance *DeviceInstance, jids []types.JID, fingerprint string) (map[types.JID]types.UserInfo, error) {
-	if err := p.requirePeerIdentitySession(instance, fingerprint); err != nil {
-		return nil, err
-	}
-	operationCtx, release, err := p.retainDeviceOperation(ctx, instance.AccountID, instance.ID)
+	work, finish, err := p.identityLookupWork(ctx, instance, fingerprint)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	results, err := instance.Client.GetUserInfo(operationCtx, jids)
+	defer finish()
+	results, err := instance.Client.GetUserInfo(work, jids)
 	if err != nil {
 		return nil, err
 	}
-	if err = p.requirePeerIdentitySession(instance, fingerprint); err != nil {
-		return nil, err
+	// A synchronous send can already own this lease. Never acquire it twice
+	// when a writer is queued, nor transfer it to separate background work.
+	if held, _ := ctx.Value(deviceLifecycleContextKey{}).(uuid.UUID); held == instance.ID {
+		if err = p.validateSessionWork(work, instance); err != nil {
+			return nil, err
+		}
+	} else {
+		var release func()
+		ctx, release, err = p.retainSessionBatch(work, instance)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	}
-	if err = p.observePeerIdentitiesForSession(operationCtx, instance, fingerprint, peerUserInfoObservations(results)); err != nil {
+	if err = p.observePeerIdentitiesForSession(ctx, instance, fingerprint, peerUserInfoObservations(results)); err != nil {
 		return nil, withIdentityRecoveryFailureCode("persistence_unavailable", err)
 	}
 	return results, nil
@@ -203,18 +238,15 @@ func recordPeerIdentitySyncComplete(instance *DeviceInstance, name appstate.WAPa
 }
 
 func (p *DevicePool) RecoverDeviceIdentityAppState(ctx context.Context, accountID, deviceID uuid.UUID, fingerprint string) error {
-	operationCtx, release, err := p.retainDeviceOperation(ctx, accountID, deviceID)
-	if err != nil {
-		return err
-	}
-	defer release()
 	instance, err := p.reportDevice(accountID, deviceID)
 	if err != nil {
 		return err
 	}
-	if err = p.requirePeerIdentitySession(instance, fingerprint); err != nil {
+	operationCtx, finish, err := p.identityLookupWork(ctx, instance, fingerprint)
+	if err != nil {
 		return err
 	}
+	defer finish()
 	if !instance.Client.EmitAppStateEventsOnFullSync {
 		return errors.New("identity recovery events disabled")
 	}
@@ -228,7 +260,7 @@ func (p *DevicePool) RecoverDeviceIdentityAppState(ctx context.Context, accountI
 	if err = instance.Client.FetchAppState(requestCtx, appstate.WAPatchCriticalUnblockLow, true, false); err != nil {
 		return err
 	}
-	if err = p.requirePeerIdentitySession(instance, fingerprint); err != nil {
+	if err = p.validateSessionWork(requestCtx, instance); err != nil {
 		return err
 	}
 	return epoch.result()

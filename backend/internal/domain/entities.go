@@ -2773,9 +2773,19 @@ type APIKey struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
+// MCPEventsCheck is an administrative snapshot. It cannot grant access to events.
+type MCPEventsCheck struct {
+	State           string     `json:"state"`
+	CheckedAt       time.Time  `json:"checked_at"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	LastDeliveredAt *time.Time `json:"last_delivered_at,omitempty"`
+}
+
 // MCPClient is a named connection owned by one account.
 type MCPClient struct {
 	MCPFilePolicy
+	ChatGPTConnected       *bool              `json:"chatgpt_connected,omitempty"` // Only projected by the account dashboard.
+	EventsCheck            *MCPEventsCheck    `json:"events_check,omitempty"`
 	EventsEnabled          bool               `json:"events_enabled"`
 	EventsGroupMentions    bool               `json:"events_group_mentions"`
 	EventsAuthorizedPhone  string             `json:"events_authorized_phone"`
@@ -2854,19 +2864,21 @@ type MCPClientAccount struct {
 
 // MCPSession represents a concrete MCP client session/endpoint.
 type MCPSession struct {
-	ID             uuid.UUID  `json:"id"`
-	ClientID       uuid.UUID  `json:"client_id"`
-	ClientName     string     `json:"client_name,omitempty"`
-	Transport      string     `json:"transport"`
-	SessionKeyHash string     `json:"-"`
-	IPHash         string     `json:"ip_hash,omitempty"`
-	UserAgentHash  string     `json:"user_agent_hash,omitempty"`
-	OriginHash     string     `json:"origin_hash,omitempty"`
-	Status         string     `json:"status"`
-	BlockReason    string     `json:"block_reason,omitempty"`
-	FirstSeenAt    time.Time  `json:"first_seen_at"`
-	LastSeenAt     time.Time  `json:"last_seen_at"`
-	DisconnectedAt *time.Time `json:"disconnected_at,omitempty"`
+	ID              uuid.UUID  `json:"id"`
+	ClientID        uuid.UUID  `json:"client_id"`
+	ClientName      string     `json:"client_name,omitempty"`
+	Transport       string     `json:"transport"`
+	SessionKeyHash  string     `json:"-"`
+	IPHash          string     `json:"ip_hash,omitempty"`
+	UserAgentHash   string     `json:"user_agent_hash,omitempty"`
+	OriginHash      string     `json:"origin_hash,omitempty"`
+	Status          string     `json:"status"`
+	BlockReason     string     `json:"block_reason,omitempty"`
+	FirstSeenAt     time.Time  `json:"first_seen_at"`
+	LastSeenAt      time.Time  `json:"last_seen_at"`
+	DisconnectedAt  *time.Time `json:"disconnected_at,omitempty"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	DotSubscription bool       `json:"dot_subscription,omitempty"`
 }
 
 // MCPAuditEvent captures auth and tool activity for MCP security review.

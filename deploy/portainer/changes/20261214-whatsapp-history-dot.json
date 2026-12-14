@@ -1,0 +1,17 @@
+{
+  "summary": "Las acciones de WhatsApp interrumpen el historial de la sesión afectada. La baja conserva la plaza hasta confirmar el cierre. Clarín agiliza la lectura de avatares y muestra por separado las sesiones de ChatGPT y la suscripción de Dot.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Confirmar versiones de los tres servicios, salud del backend, Redis y PostgreSQL, registro de migraciones sin pendientes y respuesta 401 de /mcp sin autorización. Este cambio requiere el esquema previo de números y menciones de Dot.",
+    "En QA, bloquear una importación masiva y pedir la baja cuatro veces. Comprobar que se acepta una única operación o responde un error controlado en menos de cinco segundos y que la otra línea sigue operativa.",
+    "Comprobar que la plaza permanece ocupada sin confirmación de WhatsApp. Con confirmación del proveedor simulado, comprobar la baja tras reinicio, la conservación de chats y contactos y la protección de una vinculación nueva.",
+    "En QA, verificar que un avatar referenciado responde para el usuario autorizado y sigue protegido entre cuentas. Se conservan los objetos y la política de acceso del catálogo.",
+    "Revisar en QA los accesos agrupados por conexión y la suscripción al desconectar y reconectar una línea. Comprobar suscripción muestra hora y resultado sin enviar mensajes ni renovar permisos. Evitar pruebas sobre dispositivos o suscripciones de clientes."
+  ],
+  "compatible": true,
+  "recovery": "La versión previa conserva el esquema, las operaciones de baja y los permisos actuales. Revisar en modo de lectura las operaciones pendientes y el estado del proveedor. Ante una reversión autorizada recuperar juntas las tres imágenes del recibo anterior, verificar salud y conciliar las bajas sin borrar sesiones, eventos, contactos ni archivos. Evitar repetir una baja con resultado incierto. No ejecutar Down ni restaurar datos."
+}

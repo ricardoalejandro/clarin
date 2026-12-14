@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react'
 import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, Users } from 'lucide-react'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionSender, eventDeliveryErrorLabel, eventPhones,
-  eventStatusLabels, MAX_DOT_PHONES, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
+  dotLabel, MAX_DOT_PHONES, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
 } from './accountMCP'
 import { ConnectionSetup, Progress, secondary } from './MCPSetup'
 import { DotActivationGuide } from './DotActivationGuide'
@@ -21,6 +21,7 @@ type Props = {
   onOpen: (action?: ConnectionAction) => void
   onUpdate: (change: object, guide?: boolean) => void
   onRevoke: () => void
+  checkResult?: string
   onRefresh: () => void
 }
 
@@ -28,7 +29,7 @@ const textAction = 'inline-flex min-h-11 max-w-full items-center justify-center 
 const subtleAction = 'inline-flex min-h-11 min-w-11 max-w-full items-center justify-center gap-2 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50'
 const dangerAction = 'inline-flex min-h-11 max-w-full items-center justify-center gap-2 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50'
 
-export function MCPConnectionRow({ connection: c, session, senders, senderListAvailable, defaultOrigins, locked, action, onOpen, onUpdate, onRevoke, onRefresh }: Props) {
+export function MCPConnectionRow({ connection: c, session, senders, senderListAvailable, defaultOrigins, locked, action, checkResult, onOpen, onUpdate, onRevoke, onRefresh }: Props) {
   const labelId = useId(), contentId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const contextual = useRef<HTMLButtonElement>(null)
@@ -37,7 +38,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const previous = useRef<ConnectionAction | undefined>(undefined)
   const sender = connectionSender(c, senders)
   const phone = sender?.phone || c.line_phone || c.sender_phone
-  const status = connectionEventStatus(c)
+  const status = checkResult === 'failed' && c.events_enabled ? 'pending' : connectionEventStatus(c)
   const active = c.status === 'active'
   const blocked = c.status === 'blocked'
   const canEdit = active || blocked
@@ -47,7 +48,8 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const options = action === 'options' || action === 'revoke' || action === 'block'
   const setup = action === 'created' || action === 'setup'
   const guide = action === 'created' || action === 'guide'
-  const warnLine = active && !sender && (!!phone || c.allow_send)
+  const lineConnected = senderListAvailable ? !!sender : undefined
+  const warnLine = active && (!sender || ['offline', 'unavailable'].includes(c.events_check?.state ?? '')) && (!!phone || c.allow_send)
   const Identity = c.events_enabled ? MessageCircle : Link2
   const toggle = (next: ConnectionAction) => onOpen(next === action ? undefined : next)
   useEffect(() => {
@@ -98,18 +100,18 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
             </span>
           </div>
           {active && (c.events_enabled || c.allow_send) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
-            <span>Dot · <strong className={status === 'error' || status === 'pending' ? 'text-amber-800' : status === 'active' ? 'text-emerald-800' : 'font-medium text-slate-500'}>{eventStatusLabels[status]}</strong></span>
+            <span>Dot · <strong className={status === 'error' || status === 'pending' || (warnLine && status === 'active') ? 'text-amber-800' : status === 'active' ? 'text-emerald-800' : 'font-medium text-slate-500'}>{checkResult === 'failed' && c.events_enabled ? 'Sin verificar' : dotLabel(c, lineConnected)}</strong></span>
             {c.events_enabled && <span className="inline-flex items-center gap-1.5 text-slate-600"><Users size={15} aria-hidden className="shrink-0"/>{count} de {MAX_DOT_PHONES} números autorizados</span>}
             {c.events_enabled && c.events_group_mentions && <span className="inline-flex items-center gap-1.5 text-slate-600"><AtSign size={14} aria-hidden className="shrink-0"/>Menciones en grupos</span>}
           </div>}
           {c.file_download_mode === 'trusted' && !editing && <p className="text-xs text-amber-800">Adjuntos de cualquier sitio HTTPS público</p>}
-          {warnLine && <p className="text-[13px] font-medium text-amber-800">{senderListAvailable ? 'Línea desconectada o revinculada' : 'Estado de la línea sin verificar'}</p>}
+          {warnLine && (!senderListAvailable || !c.events_check || !c.events_enabled) && <p className="text-[13px] font-medium text-amber-800">{senderListAvailable ? 'Línea desconectada o revinculada' : 'Estado de la línea sin verificar'}</p>}
           {active && status === 'error' && !guide && <p className="text-[13px] text-amber-900">{eventDeliveryErrorLabel(c.events_last_error)}</p>}
         </div>
       </div>
       {!editing && canEdit && <div className="flex min-w-0 flex-wrap items-center gap-1 [@container(min-width:410px)]:pl-[52px] [@container(min-width:730px)]:pl-0">
         {active && c.events_enabled && action !== 'created' && <button type="button" disabled={locked} ref={contextual} className={textAction} aria-expanded={guide} aria-controls={contentId} onClick={() => toggle('guide')}>
-          {guide ? 'Ocultar guía' : status === 'active' && !warnLine ? 'Probar Dot' : status === 'pending' ? 'Vincular Dot' : 'Revisar Dot'}
+          {guide ? 'Ocultar guía' : status === 'active' && !warnLine ? 'Probar Dot' : 'Revisar Dot'}
           <ChevronDown size={15} aria-hidden className={guide ? 'rotate-180' : ''}/>
         </button>}
         {active && !c.events_enabled && c.allow_send && <button type="button" disabled={locked} ref={contextual} className={textAction} onClick={() => onOpen('activate')}><MessageCircle size={15} aria-hidden />Activar Dot</button>}
@@ -140,8 +142,8 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
         defaultOrigins={defaultOrigins} locked={locked} onCancel={() => onOpen()} onSave={onUpdate}/>}
       {active && setup && <ConnectionSetup connection={c} session={session} onRefresh={onRefresh} locked={locked}/>}
       {active && guide && <>
-        {action === 'guide' && !session && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen('setup')}><Link2 size={15} aria-hidden/>Vincular con ChatGPT</button>}
-        <DotActivationGuide connection={c} onRefresh={onRefresh} session={session} refreshing={locked} lineConnected={senderListAvailable ? !!sender : undefined}/>
+        {action === 'guide' && !session && status !== 'active' && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen('setup')}><Link2 size={15} aria-hidden/>Vincular con ChatGPT</button>}
+        <DotActivationGuide connection={c} onRefresh={onRefresh} session={session} checkResult={checkResult} refreshing={locked && checkResult !== 'failed'} lineConnected={lineConnected}/>
       </>}
       {setup && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen()}>Volver a mis conexiones</button>}
     </div>

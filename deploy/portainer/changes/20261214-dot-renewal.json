@@ -1,0 +1,15 @@
+{
+  "summary": "Clarín admite que ChatGPT renueve la misma suscripción vigente durante una desconexión temporal de WhatsApp. El panel comprueba el vencimiento y el diagnóstico muestra rechazos registrados sin datos privados.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar las versiones de los tres servicios, la salud del backend, PostgreSQL y Redis, el descubrimiento OAuth y la respuesta 401 de /mcp sin autorización.",
+    "En QA, renovar durante un corte y comprobar que no hay lecturas ni entregas hasta reconectar. Con la línea desconectada, rechazar altas, suscripciones vencidas y cambios de identidad, destino o permisos.",
+    "Comprobar que el panel vuelve a leer la vigencia sin modificar permisos ni descartar la edición. Verificar el diagnóstico de rechazos con datos sintéticos y permisos de solo lectura."
+  ],
+  "compatible": true,
+  "recovery": "El esquema no cambia. Una reversión autorizada recupera juntas las tres imágenes anteriores. Verificar salud, vigencia y entregas pendientes sin borrar datos ni repetir eventos. La versión anterior vuelve a exigir una línea conectada para renovar."
+}

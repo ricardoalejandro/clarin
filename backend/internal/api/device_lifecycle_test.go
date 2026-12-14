@@ -77,6 +77,7 @@ func TestDeviceActionsExposeLifecycleConflictsWithoutProviderMaterial(t *testing
 		status int
 		code   string
 	}{
+		{"busy", whatsapp.ErrDeviceLifecycleBusy, 503, "device_lifecycle_busy"},
 		{"pending", fmt.Errorf("wrapped: %w", repository.ErrDeviceDeleting), 409, "device_deleting"},
 		{"foreign_or_missing", repository.ErrDeviceNotFound, 404, "device_not_found"},
 		{"identity_changed", repository.ErrDeviceSessionConflict, 409, "device_session_identity_conflict"},

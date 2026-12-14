@@ -88,13 +88,14 @@ test.describe('Durable device deletion on the disposable laboratory', () => {
       await expect(page.getByText(`${before + 1} ${before === 0 ? 'dispositivo' : 'dispositivos'} en la cuenta`, { exact: true })).toBeVisible()
       page.on('dialog', async dialog => {
         expect(dialog.type()).toBe('confirm')
-        expect(dialog.message()).toContain('¿Eliminar este dispositivo de Clarin? Conservaremos sus contactos y chats.')
+        expect(dialog.message()).toContain('¿Eliminar este dispositivo de Clarín? Se conservarán los chats y contactos.')
         await dialog.accept()
       })
       const path = `/api/devices/${device.id}`
       failure = await failNext(page, (url, method) => url.pathname === path && method === 'DELETE', 'QA device deletion unavailable')
       await row.getByTitle('Eliminar', { exact: true }).click()
-      await expect(page.getByRole('alert').filter({ hasText: 'QA device deletion unavailable' })).toBeVisible()
+      await expect(row.getByRole('alert')).toContainText('No se pudo confirmar la eliminación.')
+      await expect(row).not.toContainText('QA device deletion unavailable')
       expect(failure.didFail()).toBe(true)
       await expect(row).toHaveCount(1)
       await expect(row.getByTitle('Eliminar', { exact: true })).toBeEnabled()
@@ -102,7 +103,7 @@ test.describe('Durable device deletion on the disposable laboratory', () => {
       expect(await deviceUsage(page, lab!)).toBe(before + 1)
 
       const accepted = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'DELETE')
-      await row.getByTitle('Eliminar', { exact: true }).click()
+      await row.getByRole('button', { name: 'Reintentar', exact: true }).click()
       const response = await accepted
       expect(response.status()).toBe(202)
       const result = await response.json()

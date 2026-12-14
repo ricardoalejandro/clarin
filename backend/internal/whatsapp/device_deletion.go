@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/ws"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -33,17 +34,14 @@ var (
 	errDeletionLogout        = errors.New("deletion logout failed")
 )
 
-func (p *DevicePool) deviceLifecycleLock(id uuid.UUID) *sync.RWMutex {
-	value, _ := p.lifecycleLocks.LoadOrStore(id, &sync.RWMutex{})
-	return value.(*sync.RWMutex)
-}
-
 func (p *DevicePool) acquireDeviceOperation(ctx context.Context, accountID, deviceID uuid.UUID) (func(), error) {
 	if held, ok := ctx.Value(deviceLifecycleContextKey{}).(uuid.UUID); ok && held == deviceID {
 		return func() {}, nil // The outer operation owns this same resource lock.
 	}
 	lock := p.deviceLifecycleLock(deviceID)
-	lock.RLock()
+	if err := lock.permits.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
 	if err := p.repos.Device.Active(ctx, accountID, deviceID); err != nil {
 		lock.RUnlock()
 		return nil, err
@@ -123,14 +121,37 @@ func nextDeletionRetry(attempts int, now time.Time, jitter float64) time.Time {
 }
 
 func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.UUID) (*domain.DeviceDeletionResult, error) {
+	// Reserve a small part of the same request budget to reconcile a lost
+	// COMMIT acknowledgment. Neither context can start work after its expiry.
+	deadline, stop := context.WithTimeout(ctx, DeviceAdmissionTimeout)
+	defer stop()
+	until, _ := deadline.Deadline()
+	admission, cancel := context.WithDeadline(deadline, until.Add(-250*time.Millisecond))
+	defer cancel()
+	start := time.Now()
+	result, err := p.admitDeletion(admission, deadline, accountID, deviceID)
+	if err != nil && !errors.Is(err, repository.ErrDeviceCommitUnknown) && (errors.Is(err, context.DeadlineExceeded) || admission.Err() != nil) {
+		err = ErrDeviceLifecycleBusy
+	}
+	log.Printf("[DeviceDelete] admission device=%s elapsed_ms=%d accepted=%t busy=%t", deviceID, time.Since(start).Milliseconds(), err == nil, errors.Is(err, ErrDeviceLifecycleBusy))
+	return result, err
+}
+
+func (p *DevicePool) admitDeletion(ctx, deadline context.Context, accountID, deviceID uuid.UUID) (*domain.DeviceDeletionResult, error) {
 	// Repeated requests for an already committed operation do not wait for
 	// resource locks or restart any provider work during finalization.
 	if pending, err := p.repos.Device.PendingDeletion(ctx, accountID, deviceID); err != nil || pending != nil {
 		return pending, err
 	}
-	lock := p.deviceLifecycleLock(deviceID)
-	lock.Lock()
-	defer lock.Unlock()
+	release, err := p.beginDeviceChange(ctx, accountID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// The first request may have committed while duplicates were queued.
+	if pending, err := p.repos.Device.PendingDeletion(ctx, accountID, deviceID); err != nil || pending != nil {
+		return pending, err
+	}
 	device, err := p.repos.Device.GetByID(ctx, deviceID)
 	if err != nil {
 		return nil, err
@@ -147,11 +168,13 @@ func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.
 	}
 	// A pairing callback assigns Store.ID just before its guarded Save. Never
 	// classify that handoff window as an unpaired device eligible for deletion.
-	if device.Deletion == nil {
-		p.mu.RLock()
-		instance := p.devices[deviceID]
-		p.mu.RUnlock()
-		if instance != nil && instance.Client != nil {
+	instance := p.GetDevice(deviceID)
+	liveJID, liveFingerprint := instance.companionIdentity()
+	if device.Deletion == nil && instance != nil && instance.Client != nil {
+		if liveJID != "" && liveJID != jid {
+			return nil, repository.ErrDeviceSessionConflict
+		}
+		if liveJID == "" {
 			if identityErr := requireDeletionSessionIdentity(jid, instance.Client.Store); identityErr != nil {
 				return nil, identityErr
 			}
@@ -171,6 +194,9 @@ func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.
 			return nil, repository.ErrDeviceSessionConflict
 		}
 		fingerprint = deviceSessionFingerprint(waDevice)
+		if waDevice != nil && liveFingerprint != "" && liveFingerprint != fingerprint {
+			return nil, repository.ErrDeviceSessionConflict
+		}
 		// Preserve only the authenticated ownership ledger before the session is
 		// removed. History reconciliation is a separate connection/sync operation.
 		if waDevice != nil && waDevice.ID != nil {
@@ -180,9 +206,15 @@ func (p *DevicePool) DeleteDevice(ctx context.Context, accountID, deviceID uuid.
 		}
 	}
 	result, err := p.repos.Device.BeginDeletion(ctx, accountID, deviceID, jid, fingerprint)
+	if errors.Is(err, repository.ErrDeviceCommitUnknown) {
+		if known, readErr := p.repos.Device.PendingDeletion(deadline, accountID, deviceID); readErr == nil && known != nil {
+			result, err = known, nil
+		}
+	}
 	if err != nil {
 		return nil, err
-	} // No provider or pool changes before durable commit.
+	}
+	// No provider or pool changes before durable commit.
 	p.suspendDeletedDevice(deviceID, result.OperationID)
 	p.broadcastDeviceDeletion(accountID, result)
 	p.startDeletionWorkers()
@@ -195,11 +227,10 @@ func (p *DevicePool) hasAvailableSession(jid string) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	for _, instance := range p.devices {
-		instance.mu.RLock()
-		client := instance.Client
-		available := client != nil && client.Store != nil && client.Store.ID != nil && client.Store.ID.String() == jid
-		instance.mu.RUnlock()
-		if available {
+		if instance.sessionContainer.revocationRecorded() {
+			continue
+		}
+		if liveJID, _ := instance.companionIdentity(); liveJID == jid && jid != "" {
 			return true
 		}
 	}
@@ -229,6 +260,8 @@ func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 	if instance != nil {
 		instance.mu.Lock()
 		instance.retired = true
+		instance.revocationOperationID = operationID
+		p.cancelSessionWork(instance)
 		instance.Status = domain.DeviceStatusDeleting
 		instance.clearPairingLocked()
 		instance.ReceiveMessages = false
@@ -239,23 +272,25 @@ func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 		instance.reconnecting = false
 		instance.mu.Unlock()
 		if instance.Client != nil && !p.holdForLogout(operationID, instance.Client) {
-			instance.Client.Disconnect()
+			go instance.Client.Disconnect()
 		}
 	}
 	if target != nil && p.hub != nil {
-		p.hub.BroadcastToAccountWithPermission(target.AccountID, domain.PermChats, "history_sync_complete", map[string]interface{}{"device_id": deviceID.String(), "chat_id": target.ChatID.String(), "request_id": target.RequestID.String(), "finished": true, "error": "El dispositivo se está eliminando."})
+		p.hub.TryBroadcast(&ws.Message{AccountID: target.AccountID.String(), RequiredPermission: domain.PermChats, Event: "history_sync_complete", Data: map[string]interface{}{"device_id": deviceID.String(), "chat_id": target.ChatID.String(), "request_id": target.RequestID.String(), "finished": true, "error": "El dispositivo se está eliminando."}})
 	}
 }
 
 func (p *DevicePool) broadcastDeviceDeletion(accountID uuid.UUID, result *domain.DeviceDeletionResult) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if p.cache != nil {
-		_ = p.cache.DelPattern(ctx, "chats:"+accountID.String()+":*")
-		_ = p.cache.DelPattern(ctx, "contacts:"+accountID.String()+":*")
-	}
 	if p.hub != nil {
-		p.hub.BroadcastToAccount(accountID, "device_deletion", result)
+		p.hub.TryBroadcast(&ws.Message{AccountID: accountID.String(), Event: "device_deletion", Data: result})
+	}
+	if p.cache != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = p.cache.DelPattern(ctx, "chats:"+accountID.String()+":*")
+			_ = p.cache.DelPattern(ctx, "contacts:"+accountID.String()+":*")
+		}()
 	}
 }
 
@@ -297,7 +332,9 @@ func (p *DevicePool) deletionWorker(ctx context.Context) {
 			continue
 		}
 		lock := p.deviceLifecycleLock(job.DeviceID)
-		lock.Lock()
+		if err := lock.lockContext(ctx); err != nil {
+			return
+		}
 		p.suspendDeletedDevice(job.DeviceID, job.OperationID)
 		lock.Unlock()
 		started := time.Now()
@@ -446,6 +483,9 @@ func (d *deletionLoginDiagnostic) classify(err error) error {
 // not use a short-lived ConnectContext child: it also owns the live socket.
 func connectDeletionClient(ctx context.Context, client *whatsmeow.Client, transport http.RoundTripper) error {
 	client.EnableAutoReconnect = false
+	// This socket exists only to unlink. Never let a history notification
+	// spawn detached writes against a store being removed. Keep SDK receipts.
+	client.ManualHistorySyncDownload = true
 	client.SetWebsocketHTTPClient(&http.Client{Timeout: 20 * time.Second, Transport: transport})
 	if err := client.ConnectContext(ctx); err != nil {
 		return errors.Join(errDeletionConnection, err)
@@ -495,8 +535,16 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 	live := p.takeLogoutClient(job.OperationID)
 	if live != nil {
 		defer live.Disconnect()
-		if job.JID == "" || job.Fingerprint == "" || deviceSessionFingerprint(live.Store) != job.Fingerprint {
+		container, ok := live.Store.Container.(*activeDeviceContainer)
+		if !ok || container == nil || container.device != live.Store || container.accountID != job.AccountID || container.deviceID != job.DeviceID {
 			return nil, repository.ErrDeviceSessionConflict
+		}
+		s := container.identity.Load()
+		if s == nil || job.JID == "" || job.Fingerprint == "" || s.jid != job.JID || s.fingerprint != job.Fingerprint {
+			return nil, repository.ErrDeviceSessionConflict
+		}
+		if container.revocationRecorded() {
+			live = nil // The checkpoint, not this obsolete socket, now owns cleanup.
 		}
 	}
 	// Session-level reservation also fences a late worker whose lease expired.

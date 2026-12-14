@@ -11,19 +11,16 @@ import (
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/ws"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 	"log"
 	"strings"
-	"sync"
 	"time"
 )
 
-var groupAvatarSlots = make(chan struct{}, 4)
-
 type groupSendContextKey struct{}
-type groupContactsContextKey struct{}
 type groupHistoryContextKey struct{}
 type groupSendAuthorization struct {
 	AccountID, DeviceID, ChatID uuid.UUID
@@ -65,11 +62,28 @@ func groupProjection(info *types.GroupInfo, ownPN, ownLID types.JID, joined bool
 	return g, members
 }
 
-func (p *DevicePool) saveGroupInfo(ctx context.Context, instance *DeviceInstance, info *types.GroupInfo, joined bool) (*domain.Chat, error) {
-	fingerprint := deviceSessionFingerprint(instance.Client.Store)
-	if err := p.requirePeerIdentitySession(instance, fingerprint); err != nil {
+// Capture the provider-local store under the session guard. Reading an entire
+// address book and downloading group metadata must never pin the device gate.
+func (p *DevicePool) sessionContactStore(ctx context.Context, instance *DeviceInstance) (store.ContactStore, string, error) {
+	_, release, err := p.retainSessionBatch(ctx, instance)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	if instance.Client.Store.Contacts == nil {
+		return nil, "", ErrDeviceDisconnected
+	}
+	_, fingerprint := instance.companionIdentity()
+	return instance.Client.Store.Contacts, fingerprint, nil
+}
+
+func (p *DevicePool) saveGroupInfo(work context.Context, instance *DeviceInstance, info *types.GroupInfo, joined bool, contacts map[types.JID]types.ContactInfo) (*domain.Chat, error) {
+	ctx, release, err := p.retainSessionBatch(work, instance)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
+	_, fingerprint := instance.companionIdentity()
 	chat, err := p.repos.Chat.GetOrCreateGroup(ctx, instance.AccountID, instance.ID, info.JID.ToNonAD().String(), info.Name)
 	if err != nil {
 		return nil, err
@@ -85,28 +99,17 @@ func (p *DevicePool) saveGroupInfo(ctx context.Context, instance *DeviceInstance
 		ownPN = instance.Client.Store.ID.ToNonAD()
 	}
 	g, members := groupProjection(info, ownPN, instance.Client.Store.LID.ToNonAD(), joined)
-	// One provider-local snapshot lookup, never CRM Contact writes for participants.
-	contacts, ok := ctx.Value(groupContactsContextKey{}).(map[types.JID]types.ContactInfo)
-	var contactErr error
-	if !ok {
-		contacts, contactErr = instance.Client.Store.Contacts.GetAllContacts(ctx)
+	if err = p.observePeerGroupMetadata(ctx, instance, info, contacts); err != nil {
+		return nil, err
 	}
-	if contactErr != nil {
-		return nil, fmt.Errorf("load group contact cache: %w", contactErr)
+	identities := &GroupParticipantIdentitySnapshot{pool: p, fingerprint: fingerprint, instance: instance, contacts: contacts, repo: p.repos.Chat, accountID: instance.AccountID, deviceID: instance.ID}
+	members, err = identities.Resolve(ctx, members)
+	if err != nil {
+		return nil, err
 	}
-	{
-		if err = p.observePeerGroupMetadata(ctx, instance, info, contacts); err != nil {
-			return nil, err
-		}
-		identities := &GroupParticipantIdentitySnapshot{pool: p, fingerprint: fingerprint, instance: instance, contacts: contacts, repo: p.repos.Chat, accountID: instance.AccountID, deviceID: instance.ID}
-		members, err = identities.Resolve(ctx, members)
-		if err != nil {
-			return nil, err
-		}
-		for i := range members {
-			if members[i].Phone != "" {
-				members[i].JID = types.NewJID(members[i].Phone, types.DefaultUserServer).String()
-			}
+	for i := range members {
+		if members[i].Phone != "" {
+			members[i].JID = types.NewJID(members[i].Phone, types.DefaultUserServer).String()
 		}
 	}
 	if err = p.repos.Chat.SaveGroupForIdentitySession(ctx, instance.AccountID, instance.ID, chat.ID, g, members, fingerprint); err != nil {
@@ -122,42 +125,58 @@ func (p *DevicePool) SyncGroups(ctx context.Context, accountID, deviceID uuid.UU
 	if !p.GroupsEnabledForAccount(accountID) {
 		return 0, fmt.Errorf("los grupos todavía no están habilitados para esta cuenta")
 	}
-	operationCtx, release, err := p.retainDeviceOperation(ctx, accountID, deviceID)
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	lockValue, _ := p.groupSyncLocks.LoadOrStore(deviceID, &sync.Mutex{})
-	lock := lockValue.(*sync.Mutex)
-	if !lock.TryLock() {
-		return 0, fmt.Errorf("ya hay una actualización de grupos en curso")
-	}
-	defer lock.Unlock()
 	instance, err := p.reportDevice(accountID, deviceID)
 	if err != nil {
 		return 0, err
 	}
-	fingerprint := deviceSessionFingerprint(instance.Client.Store)
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	return p.syncSessionGroups(work, instance)
+}
+
+func (p *DevicePool) syncSessionGroups(ctx context.Context, instance *DeviceInstance) (int, error) {
+	if err := p.validateSessionWork(ctx, instance); err != nil {
+		return 0, err
+	}
+	accountID, deviceID := instance.AccountID, instance.ID
+	// An old request completing late cannot block a new pairing or unlock it.
+	generation := ctx.Value(workGenerationKey{}).(*workGeneration)
+	if _, busy := p.groupSyncLocks.LoadOrStore(generation, struct{}{}); busy {
+		return 0, fmt.Errorf("ya hay una actualización de grupos en curso")
+	}
+	defer p.groupSyncLocks.Delete(generation)
 	instance.mu.RLock()
 	receive := instance.ReceiveMessages
 	instance.mu.RUnlock()
 	if !receive {
 		return 0, ErrHistorySyncReceiveDisabled
 	}
-	requestCtx, cancel := context.WithTimeout(operationCtx, 45*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	cache, fingerprint, err := p.sessionContactStore(requestCtx, instance)
+	if err != nil {
+		return 0, err
+	}
 	groups, err := instance.Client.GetJoinedGroups(requestCtx)
 	if err != nil {
 		return 0, err
 	}
-	contacts, err := instance.Client.Store.Contacts.GetAllContacts(requestCtx)
+	if err := p.validateSessionWork(requestCtx, instance); err != nil {
+		return 0, err
+	}
+	contacts, err := cache.GetAllContacts(requestCtx)
 	if err != nil {
 		return 0, fmt.Errorf("load group contact cache: %w", err)
 	}
-	requestCtx = context.WithValue(requestCtx, groupContactsContextKey{}, contacts)
 	count := 0
 	joinedJIDs := []string{}
 	for _, info := range groups {
+		if err := requestCtx.Err(); err != nil {
+			return count, err
+		}
 		if info == nil || info.JID.Server != types.GroupServer {
 			continue
 		}
@@ -169,29 +188,50 @@ func (p *DevicePool) SyncGroups(ctx context.Context, accountID, deviceID uuid.UU
 		if hidden {
 			continue
 		}
-		chat, e := p.saveGroupInfo(requestCtx, instance, info, true)
+		chat, e := p.saveGroupInfo(requestCtx, instance, info, true, contacts)
 		if e != nil {
 			return count, e
 		}
 		// Current group metadata can establish a PN/LID author pair that was
 		// unavailable when the historical perspectives first converged.
 		if len(chat.AliasChatIDs) > 0 {
-			if e = p.repos.Message.ReconcileConversationMessage(requestCtx, accountID, chat.ID, ""); e != nil {
+			batch, release, e := p.retainSessionBatch(requestCtx, instance)
+			if e != nil {
 				return count, e
 			}
+			e = p.repos.Message.ReconcileConversationMessage(batch, accountID, chat.ID, "")
+			release()
+			if e != nil {
+				return count, e
+			}
+		}
+		if err := p.validateSessionWork(requestCtx, instance); err != nil {
+			return count, err
 		}
 		count++
 		p.broadcastGroup(chat)
 	}
-	if err := p.repos.Chat.ReconcileJoinedGroupsForIdentitySession(requestCtx, accountID, deviceID, joinedJIDs, fingerprint); err != nil {
+	batch, release, err := p.retainSessionBatch(requestCtx, instance)
+	if err != nil {
+		return count, err
+	}
+	err = p.repos.Chat.ReconcileJoinedGroupsForIdentitySession(batch, accountID, deviceID, joinedJIDs, fingerprint)
+	release()
+	if err != nil {
+		return count, err
+	}
+	if err := p.validateSessionWork(requestCtx, instance); err != nil {
 		return count, err
 	}
 	if p.hub != nil {
 		p.hub.BroadcastToAccountWithPermission(accountID, domain.PermChats, "groups_synced", map[string]interface{}{"device_id": deviceID, "synced": count})
 	}
-	p.invalidateAccountMessageCaches(accountID)
 	if p.cache != nil {
+		_ = p.cache.DelPattern(ctx, "messages:"+accountID.String()+":*")
 		_ = p.cache.DelPattern(ctx, "chats:"+accountID.String()+":*")
+	}
+	if err := p.validateSessionWork(ctx, instance); err != nil {
+		return count, err
 	}
 	if err := p.EnqueueIdentityRecovery(ctx, accountID, deviceID, "sync"); err != nil {
 		return count, err
@@ -203,26 +243,47 @@ func (p *DevicePool) RefreshGroup(ctx context.Context, accountID, deviceID uuid.
 	if !p.GroupsEnabledForAccount(accountID) {
 		return nil, fmt.Errorf("los grupos todavía no están habilitados para esta cuenta")
 	}
-	operationCtx, release, err := p.retainDeviceOperation(ctx, accountID, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
 	instance, err := p.reportDevice(accountID, deviceID)
 	if err != nil {
 		return nil, err
 	}
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
+	return p.refreshSessionGroup(work, instance, jid, nil)
+}
+
+func (p *DevicePool) refreshSessionGroup(ctx context.Context, instance *DeviceInstance, jid string, joined *types.GroupInfo) (*domain.Chat, error) {
 	parsed, err := types.ParseJID(jid)
 	if err != nil || parsed.Server != types.GroupServer {
 		return nil, fmt.Errorf("grupo inválido")
 	}
-	requestCtx, cancel := context.WithTimeout(operationCtx, 20*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	info, err := instance.Client.GetGroupInfo(requestCtx, parsed)
+	cache, _, err := p.sessionContactStore(requestCtx, instance)
 	if err != nil {
 		return nil, err
 	}
-	chat, err := p.saveGroupInfo(requestCtx, instance, info, false)
+	info := joined
+	if info == nil {
+		info, err = instance.Client.GetGroupInfo(requestCtx, parsed)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if info == nil || info.JID.ToNonAD() != parsed.ToNonAD() {
+		return nil, ErrGroupReportInvalidGroup
+	}
+	contacts, err := cache.GetAllContacts(requestCtx)
+	if err != nil {
+		return nil, err
+	}
+	chat, err := p.saveGroupInfo(requestCtx, instance, info, joined != nil, contacts)
+	if err == nil {
+		err = p.validateSessionWork(requestCtx, instance)
+	}
 	if err == nil {
 		p.broadcastGroup(chat)
 	}
@@ -235,41 +296,62 @@ func (p *DevicePool) broadcastGroup(chat *domain.Chat) {
 	}
 }
 
-func (p *DevicePool) handleGroupInfo(ctx context.Context, instance *DeviceInstance, evt *events.GroupInfo) {
-	if !p.GroupsEnabledForAccount(instance.AccountID) {
-		return
-	}
+func (p *DevicePool) acceptsGroupInfo(instance *DeviceInstance) bool {
 	instance.mu.RLock()
-	receive := instance.ReceiveMessages
-	instance.mu.RUnlock()
-	if !receive {
+	defer instance.mu.RUnlock()
+	return instance.ReceiveMessages && p.GroupsEnabledForAccount(instance.AccountID)
+}
+
+func (p *DevicePool) handleJoinedGroup(ctx context.Context, instance *DeviceInstance, evt *events.JoinedGroup) {
+	if !p.acceptsGroupInfo(instance) {
 		return
 	}
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return
+	}
+	defer finish()
+	if hidden, err := p.repos.Chat.GroupHidden(work, instance.AccountID, instance.ID, evt.JID.String()); err == nil && !hidden {
+		_, _ = p.refreshSessionGroup(work, instance, evt.JID.String(), &evt.GroupInfo)
+	}
+}
+
+func (p *DevicePool) handleGroupInfo(ctx context.Context, instance *DeviceInstance, evt *events.GroupInfo) {
+	if !p.acceptsGroupInfo(instance) {
+		return
+	}
+	work, finish, err := p.startSessionWork(ctx, instance)
+	if err != nil {
+		return
+	}
+	defer finish()
+	batch, release, err := p.retainSessionBatch(work, instance)
+	if err != nil {
+		return
+	}
+	leftGroup := evt.Delete != nil && evt.Delete.Deleted
 	for _, left := range evt.Leave {
 		if (instance.Client.Store.ID != nil && sameReportJID(left, *instance.Client.Store.ID)) || sameReportJID(left, instance.Client.Store.LID) {
-			_ = p.repos.Chat.MarkGroupLeft(ctx, instance.AccountID, instance.ID, evt.JID.String())
-			chat, _ := p.repos.Chat.FindByDeviceJID(ctx, instance.AccountID, instance.ID, evt.JID.String())
-			if chat != nil {
-				_ = p.repos.Chat.HydrateGroups(ctx, instance.AccountID, []*domain.Chat{chat})
+			leftGroup = true
+			break
+		}
+	}
+	if leftGroup {
+		err = p.repos.Chat.MarkGroupLeft(batch, instance.AccountID, instance.ID, evt.JID.String())
+		release()
+		if err == nil {
+			chat, _ := p.repos.Chat.FindByDeviceJID(work, instance.AccountID, instance.ID, evt.JID.String())
+			if chat != nil && p.repos.Chat.HydrateGroups(work, instance.AccountID, []*domain.Chat{chat}) == nil {
 				p.broadcastGroup(chat)
 			}
-			return
-		}
-	}
-	if evt.Delete != nil && evt.Delete.Deleted {
-		_ = p.repos.Chat.MarkGroupLeft(ctx, instance.AccountID, instance.ID, evt.JID.String())
-		chat, _ := p.repos.Chat.FindByDeviceJID(ctx, instance.AccountID, instance.ID, evt.JID.String())
-		if chat != nil {
-			_ = p.repos.Chat.HydrateGroups(ctx, instance.AccountID, []*domain.Chat{chat})
-			p.broadcastGroup(chat)
 		}
 		return
 	}
+	release()
 	// A metadata event refreshes its own group only, never the whole chat list.
-	if hidden, _ := p.repos.Chat.GroupHidden(ctx, instance.AccountID, instance.ID, evt.JID.String()); hidden {
-		return
+	if hidden, err := p.repos.Chat.GroupHidden(work, instance.AccountID, instance.ID, evt.JID.String()); err == nil && !hidden {
+		_, _ = p.refreshSessionGroup(work, instance, evt.JID.String(), nil)
 	}
-	_, _ = p.RefreshGroup(ctx, instance.AccountID, instance.ID, evt.JID.String())
 }
 
 func (p *DevicePool) PrepareGroupSend(ctx context.Context, accountID, deviceID, chatID uuid.UUID, jid string, mentions []domain.MessageMention, requireSend bool) (context.Context, error) {
@@ -550,11 +632,12 @@ func (p *DevicePool) handleGroupMessage(ctx context.Context, instance *DeviceIns
 	}
 	if chat.ContactCreated {
 		p.queueInitialGroupAvatar(instance, chat)
-		go func() {
-			refreshCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-			defer cancel()
-			_, _ = p.RefreshGroup(refreshCtx, instance.AccountID, instance.ID, chat.JID)
-		}()
+		if work, finish, err := p.startSessionWork(context.Background(), instance); err == nil {
+			go func() {
+				defer finish()
+				_, _ = p.refreshSessionGroup(work, instance, chat.JID, nil)
+			}()
+		}
 	}
 	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventNewMessage, map[string]interface{}{"chat_id": chat.ID, "device_id": instance.ID, "chat_jid": chat.JID, "message": msg, "sender_name": evt.Info.PushName, "is_from_me": evt.Info.IsFromMe})
 }
@@ -570,7 +653,7 @@ func (p *DevicePool) broadcastGroupMessageRepair(ctx context.Context, instance *
 	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventChatUpdate, map[string]interface{}{"chat_id": message.ChatID, "device_id": instance.ID})
 }
 
-func (p *DevicePool) applyGroupProtocol(ctx context.Context, instance *DeviceInstance, chat *domain.Chat, protocol *waE2E.ProtocolMessage) {
+func (p *DevicePool) applyGroupProtocol(ctx context.Context, instance *DeviceInstance, chat *domain.Chat, protocol *waE2E.ProtocolMessage) bool {
 	id := protocol.GetKey().GetID()
 	event := ""
 	body := ""
@@ -579,7 +662,7 @@ func (p *DevicePool) applyGroupProtocol(ctx context.Context, instance *DeviceIns
 	switch protocol.GetType() {
 	case waE2E.ProtocolMessage_REVOKE:
 		if err := p.repos.Message.RevokeInChat(ctx, instance.AccountID, chat.ID, id, &previewVersion); err != nil {
-			return
+			return false
 		}
 		event = ws.EventMessageRevoked
 	case waE2E.ProtocolMessage_MESSAGE_EDIT:
@@ -591,18 +674,27 @@ func (p *DevicePool) applyGroupProtocol(ctx context.Context, instance *DeviceIns
 		}
 		snapshot := &domain.Message{AccountID: instance.AccountID, Body: &body}
 		p.attachReceivedLinkPreview(ctx, snapshot, protocol.GetEditedMessage(), false)
+		if history, _ := ctx.Value(groupHistoryContextKey{}).(bool); history {
+			leased, release, err := p.retainSessionBatch(ctx, instance)
+			if err != nil {
+				return false
+			}
+			defer release()
+			ctx = leased
+		}
 		applied, err := p.repos.Message.ApplyGroupMessageEdit(ctx, instance.AccountID, chat.ID, id, body, groupMessageMentions(protocol.GetEditedMessage()), editedAt, snapshot.LinkPreview, snapshot.LinkPreviewMediaAssetID, snapshot)
 		if err != nil || !applied {
-			return
+			return err == nil
 		}
 		preview = snapshot.LinkPreview
 		previewVersion = snapshot.LinkPreviewVersion
 		event = ws.EventMessageEdited
 	default:
-		return
+		return true
 	}
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, event, map[string]interface{}{"chat_id": chat.ID, "device_id": instance.ID, "chat_jid": chat.JID, "message_id": id, "new_body": body, "link_preview": preview, "link_preview_version": previewVersion, "mentions": groupMessageMentions(protocol.GetEditedMessage())})
+	return true
 }
 
 func (p *DevicePool) handleGroupReceipt(ctx context.Context, instance *DeviceInstance, evt *events.Receipt) {
@@ -748,10 +840,5 @@ func (p *DevicePool) queueInitialGroupAvatar(instance *DeviceInstance, chat *dom
 	if chat == nil || !chat.ContactCreated || chat.ContactID == nil || chat.ContactAvatarURL != nil {
 		return
 	}
-	contactID, jid := *chat.ContactID, chat.JID
-	go func() {
-		groupAvatarSlots <- struct{}{}
-		defer func() { <-groupAvatarSlots }()
-		p.FetchInitialContactAvatar(instance, contactID, jid)
-	}()
+	p.queueInitialContactAvatar(instance, *chat.ContactID, chat.JID)
 }

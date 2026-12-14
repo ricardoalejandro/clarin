@@ -249,6 +249,9 @@ func (s *Server) authorizeOrdinaryMediaChecked(c *fiber.Ctx, objectKey string) (
 		}
 		return false, err
 	}
+	if allowed, err := ordinaryContactAvatarAllowed(ctx, s.repos.DB(), claims, objectKey); allowed || err != nil {
+		return allowed, err
+	}
 	refs, err := storageSelfServiceObjectReferences(ctx, s.repos.DB(), accountID, objectKey, s.storage)
 	if err != nil {
 		return false, err
