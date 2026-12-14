@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,12 +21,14 @@ import (
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 var (
 	ErrDeviceDisconnected    = errors.New("dispositivo desconectado")
 	errDeletionStoreRetained = errors.New("deletion session store still present")
 	errDeletionConnection    = errors.New("deletion connection failed")
+	errDeletionProvider      = errors.New("WhatsApp service error during login")
 	errDeletionUnavailable   = errors.New("deletion provider unavailable")
 	errDeletionLogout        = errors.New("deletion logout failed")
 )
@@ -99,6 +102,8 @@ func deletionFailureCode(err error) string {
 		return "whatsapp_session_identity_conflict"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, whatsmeow.ErrIQTimedOut), errors.As(err, &networkErr) && networkErr.Timeout():
 		return "whatsapp_cleanup_timeout"
+	case errors.Is(err, errDeletionProvider):
+		return "whatsapp_cleanup_provider"
 	case errors.Is(err, errDeletionConnection):
 		return "whatsapp_cleanup_connection"
 	case errors.Is(err, errDeletionUnavailable):
@@ -202,7 +207,7 @@ func (p *DevicePool) hasAvailableSession(jid string) bool {
 }
 
 func finishMissingDeviceSession(job *repository.DeviceDeletion, available bool, checkpoint func() error, finish func() (*domain.DeviceDeletionResult, error)) (*domain.DeviceDeletionResult, error) {
-	if available {
+	if available || (job.Fingerprint != "" && job.Phase != "remote_unlinked") {
 		return nil, repository.ErrDeviceSessionConflict
 	}
 	if job.Phase != "remote_unlinked" {
@@ -412,6 +417,31 @@ func publishDeletionReadiness(ready chan<- error, event any) {
 	}
 }
 
+// The pinned Whatsmeow client reports 500/503 login failures only through
+// Warnf followed by Disconnected. Capture a boolean for the user-facing
+// diagnosis. Never forward log arguments or use this hint to authorize a
+// deletion. If the library changes the template, keep the generic error.
+type deletionLoginDiagnostic struct {
+	waLog.Logger
+	providerError atomic.Bool
+}
+
+func (d *deletionLoginDiagnostic) Warnf(format string, args ...any) {
+	if format != "Got %d/%s connect failure, assuming automatic reconnect will handle it" || len(args) == 0 {
+		return
+	}
+	if code, ok := args[0].(int); ok && (code == int(events.ConnectFailureInternalServerError) || code == int(events.ConnectFailureServiceUnavailable)) {
+		d.providerError.Store(true)
+	}
+}
+
+func (d *deletionLoginDiagnostic) classify(err error) error {
+	if err == errDeletionConnection && d.providerError.Load() {
+		return errDeletionProvider
+	}
+	return err
+}
+
 // Limit the HTTP upgrade independently of the overall cleanup budget. Do
 // not use a short-lived ConnectContext child: it also owns the live socket.
 func connectDeletionClient(ctx context.Context, client *whatsmeow.Client, transport http.RoundTripper) error {
@@ -524,7 +554,8 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 		return p.finishConfirmedDeletion(ctx, job, jid)
 	}
 	configureDeviceProps()
-	client := whatsmeow.NewClient(waDevice, nil)
+	diagnostic := &deletionLoginDiagnostic{Logger: waLog.Noop}
+	client := whatsmeow.NewClient(waDevice, diagnostic)
 	defer client.Disconnect()
 	ready := make(chan error, 1)
 	client.AddEventHandler(func(evt interface{}) { publishDeletionReadiness(ready, evt) })
@@ -541,7 +572,7 @@ func (p *DevicePool) cleanupDeletedDevice(ctx context.Context, job *repository.D
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, diagnostic.classify(err)
 	}
 	return p.finishConfirmedDeletion(ctx, job, jid)
 }

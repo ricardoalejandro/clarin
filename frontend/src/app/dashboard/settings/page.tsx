@@ -32,7 +32,7 @@ import QuickRepliesSettings from '@/components/settings/QuickRepliesSettings'
 import type { Device } from '@/types/chat'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDeviceAdministration } from '@/components/settings/useDeviceAdministration'
-import { canConfirmUnlinked, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
+import { isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import { DeviceDeletionNotice } from '@/components/settings/DeviceDeletionNotice'
 import DevicePairingDialog from '@/components/settings/DevicePairingDialog'
 import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_DELETION_CONFIRMATION, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
@@ -93,7 +93,6 @@ interface UserProfile {
   account_id?: string
   is_super_admin?: boolean
   mcp_admin?: boolean
-  device_admin_scope?: string
   is_admin?: boolean
   permissions?: string[]
 }
@@ -1010,13 +1009,11 @@ export default function SettingsPage() {
     id: string; name: string; phone: string; jid: string; status: string; qr_code?: string | null; last_seen_at: string; receive_messages: boolean
     provider?: DeviceProvider; waba_id?: string; phone_number_id?: string; api_display_phone?: string; api_webhook_status?: string; api_billing_status?: string; api_sending_enabled?: boolean; api_templates_enabled?: boolean; capabilities?: string[]
   }
-  const deviceAdminAccount = user?.device_admin_scope && user.device_admin_scope === getAuthScope() && user.account_id === account?.id
-    ? user.account_id : undefined
   const {
     devices: devDevices, setDevices: setDevDevices, loading: devLoading, setLoading: setDevLoading, error: devError, stale: devStale,
-    refreshDevices: fetchDevicesForSettings, connectDevice, connectingIds: devConnectingIds, deleteDevice, retryDeletion, confirmUnlinked, checkDevices,
+    refreshDevices: fetchDevicesForSettings, connectDevice, connectingIds: devConnectingIds, deleteDevice, retryDeletion, checkDevices,
     pendingIds: devDeletingIds, total: devTotal, available: devAvailable, scope: devAuthScope, lastDeletion: devLastDeletion,
-  } = useDeviceAdministration<DeviceItem>(activeTab === 'devices', deviceAdminAccount)
+  } = useDeviceAdministration<DeviceItem>(activeTab === 'devices')
   const devRemoving = devTotal - devAvailable
   const devFormScopeRef = useRef(devAuthScope)
   const devFormsCurrent = devFormScopeRef.current === devAuthScope && !isAuthIdentityChanging(devAuthScope)
@@ -1076,7 +1073,6 @@ export default function SettingsPage() {
 
   const fetchSettings = useCallback(async () => {
     const token = localStorage.getItem('token')
-    const requestScope = getAuthScope()
     try {
       // Fetch user info from /api/me (always works)
       const meRes = await fetch('/api/me', {
@@ -1085,17 +1081,13 @@ export default function SettingsPage() {
       const meData = await meRes.json()
       if (meData.success && meData.user) {
         const u = meData.user
-        // Only /me supplies the membership role for this account. The role
-        // from /settings and the global admin flag can refer to other scopes.
-        const accountAdmin = u.role === 'admin' || u.role === 'super_admin'
         setUser({
           id: u.id,
           username: u.username || '',
           email: u.email,
           name: u.display_name || u.username,
           role: u.role,
-          mcp_admin: accountAdmin,
-          device_admin_scope: accountAdmin ? requestScope : undefined,
+          mcp_admin: u.role === 'admin' || u.role === 'super_admin',
           account_id: u.account_id,
           is_super_admin: u.is_super_admin,
           is_admin: u.is_admin,
@@ -1128,7 +1120,7 @@ export default function SettingsPage() {
             setIncomingStageId(data.account.default_incoming_stage_id || '')
           }
           if (data.user) {
-            setUser(prev => ({ ...prev!, ...data.user, account_id: prev?.account_id, mcp_admin: prev?.mcp_admin, device_admin_scope: prev?.device_admin_scope }))
+            setUser(prev => ({ ...prev!, ...data.user, account_id: prev?.account_id, mcp_admin: prev?.mcp_admin }))
             setFormData(prev => ({
               ...prev,
               userName: data.user?.name || prev.userName,
@@ -2462,9 +2454,8 @@ export default function SettingsPage() {
                       </div>
                       {isDeviceDeleting(device) && (
                         <DeviceDeletionNotice
-                          device={device} pending={devDeletingIds.has(device.id)} stale={devStale}
+                          deletion={device.deletion} pending={devDeletingIds.has(device.id)} stale={devStale}
                           onCheck={checkDevices} onRetry={() => retryDeletion(device.id)}
-                          onConfirmUnlinked={canConfirmUnlinked(device, deviceAdminAccount) ? () => confirmUnlinked(device) : undefined}
                         />
                       )}
                       {!isDeviceDeleting(device) && !isCompactDeviceView && <div className="flex flex-wrap items-center gap-2">

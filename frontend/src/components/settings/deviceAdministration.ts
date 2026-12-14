@@ -19,7 +19,7 @@ export function cloudDeviceBadges(device: { api_sending_enabled?: boolean; api_b
 }
 
 export const CLOUD_DELETION_UNAVAILABLE = 'La baja de canales oficiales todavía no está disponible. El canal se conserva en Clarin y en Meta.'
-export const LOCAL_DEVICE_DELETION_MESSAGE = 'Se retiró el dispositivo de Clarín y se liberó una plaza. Conservamos los contactos y chats. Clarín no puede confirmar el cierre en WhatsApp. Revisa «Dispositivos vinculados» en tu teléfono.'
+export const LOCAL_DEVICE_DELETION_MESSAGE = 'Se eliminó el registro local de Clarin y se conservaron sus contactos y chats. No se desvinculó WhatsApp: revisa Dispositivos vinculados en tu teléfono.'
 export const DEVICE_DELETION_CONFIRMATION = '¿Eliminar este dispositivo de Clarin? Conservaremos sus contactos y chats. Si existe una sesión disponible, también intentaremos desvincular WhatsApp. Si la sesión local se perdió, retiraremos solo el registro de Clarin; deberás revisar Dispositivos vinculados en WhatsApp.'
 
 export type PairingDevice = {

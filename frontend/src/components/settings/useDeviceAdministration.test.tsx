@@ -13,82 +13,11 @@ const paused: Device = {
     operation_id: pending.operation_id, phase: 'pending', attempts: 6, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_retry',
   },
 }
-const confirmable: Device = {
-  ...paused, provider: 'whatsapp_web', account_id: 'account-1',
-  deletion: { ...paused.deletion!, error_code: 'whatsapp_cleanup_connection', can_confirm_unlinked: true },
-}
-const confirmed = { ...pending, success: true, deletion_status: 'completed', cleanup_scope: 'local', devices_total: 0 }
 const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response
 beforeEach(() => { localStorage.clear(); localStorage.setItem('token', 'synthetic-device-token') })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); ws.listeners.clear() })
 
 describe('device administration canonical state', () => {
-  it('requires an exact 200 local completion, keeps the device on errors and never retries the write', async () => {
-    const replies = [
-      json(confirmed, 202), json({ ...confirmed, operation_id: 'another' }), json({ ...confirmed, device_id: 'another' }),
-      json({ ...confirmed, deletion_status: 'pending' }), json({ ...confirmed, cleanup_scope: 'remote' }),
-      json({ ...confirmed, contacts_detached: undefined }), json({ ...confirmed, devices_total: -1 }),
-      json({ success: false, error: 'private info' }, 503),
-    ]
-    const writes = replies.length
-    const request = vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => init?.method
-      ? replies.shift()! : json({ success: true, devices: [confirmable] }))
-    vi.stubGlobal('fetch', request)
-    const view = renderHook(() => useDeviceAdministration<Device>(true, 'account-1'))
-    await waitFor(() => expect(view.result.current.total).toBe(1))
-    for (let index = 0; index < writes; index++) {
-      await act(async () => { expect(await view.result.current.confirmUnlinked(confirmable)).toBe(false) })
-      expect(view.result.current.error).toContain('No se pudo confirmar el retiro')
-      expect(view.result.current.error).not.toContain('private info')
-      expect(view.result.current.lastDeletion).toBeNull()
-      expect(view.result.current.total).toBe(1)
-      expect(view.result.current.pendingIds.size).toBe(0)
-      expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(index + 1)
-    }
-  })
-
-  it('serializes confirmation with normal retry, preserves conflict feedback and rejects stale targets', async () => {
-    let row = confirmable
-    let finish!: (value: Response) => void
-    const request = vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => init?.method
-      ? new Promise<Response>(resolve => { finish = resolve }) : json({ success: true, devices: [row] }))
-    vi.stubGlobal('fetch', request)
-    const view = renderHook(() => useDeviceAdministration<Device>(true, 'account-1'))
-    await waitFor(() => expect(view.result.current.total).toBe(1))
-    const previous = view.result.current.confirmUnlinked
-    let first!: Promise<boolean>
-    act(() => { first = previous(confirmable) })
-    expect(await view.result.current.confirmUnlinked(confirmable)).toBe(false)
-    expect(await view.result.current.retryDeletion(row.id)).toBe(false)
-    row = { ...row, deletion: { ...row.deletion!, attempts: 7 } }
-    await act(async () => { finish(json({ success: false }, 409)); expect(await first).toBe(false) })
-    expect(view.result.current.error).toContain('La eliminación cambió')
-    expect(view.result.current.devices).toEqual([row])
-    expect(await previous(confirmable)).toBe(false)
-    expect(await view.result.current.confirmUnlinked(confirmable)).toBe(false)
-    await act(async () => { await view.result.current.checkDevices() })
-    expect(view.result.current.error).toBe('')
-    expect(request.mock.calls.filter(([, init]) => init?.method)).toHaveLength(1)
-  })
-
-  it('aborts local removal on account switch and ignores a late valid completion', async () => {
-    let finish!: (value: Response) => void
-    let signal!: AbortSignal
-    vi.stubGlobal('fetch', vi.fn(async (_: RequestInfo | URL, init?: RequestInit) => {
-      if (!init?.method) return json({ success: true, devices: [confirmable] })
-      signal = init.signal!
-      return new Promise<Response>(resolve => { finish = resolve })
-    }))
-    const view = renderHook(() => useDeviceAdministration<Device>(true, 'account-1'))
-    await waitFor(() => expect(view.result.current.total).toBe(1))
-    let write!: Promise<boolean>
-    act(() => { write = view.result.current.confirmUnlinked(confirmable) })
-    act(() => { beginAuthIdentityChange() })
-    expect(signal.aborted).toBe(true)
-    await act(async () => { finish(json(confirmed)); expect(await write).toBe(false) })
-    expect(view.result.current.lastDeletion).toBeNull()
-    expect(view.result.current.pendingIds.size).toBe(0)
-  })
   it('replaces a stale read after a mutation while ordinary polling joins it', async () => {
     const reads: ((response: Response) => void)[] = []
     const fetchMock = vi.fn(() => new Promise<Response>(resolve => { reads.push(resolve) }))

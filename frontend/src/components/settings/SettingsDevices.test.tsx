@@ -25,19 +25,14 @@ beforeEach(() => {
   mocks.router.push.mockClear()
   vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
   vi.spyOn(window, 'confirm').mockReturnValue(true)
-  // Native modal focus management is exercised by the browser suite.
-  Object.assign(HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true },
-    close(this: HTMLDialogElement) { this.open = false },
-  })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); mocks.listeners.clear() })
-function fixture(devices: unknown[], mutation: (input: string, options: RequestInit) => Promise<Response>, membershipRole = 'admin') {
+function fixture(devices: unknown[], mutation: (input: string, options: RequestInit) => Promise<Response>) {
   const request = vi.fn((input: RequestInfo | URL, options: RequestInit = {}) => {
     const url = String(input)
     if (options.method === 'DELETE' || options.method === 'PUT' || options.method === 'POST') return mutation(url, options)
     if (url === '/api/devices') return Promise.resolve(json({ success: true, devices: [...devices] }))
-    if (url === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'actor', username: 'QA', email: '', account_id: 'synthetic-account', account_name: 'Synthetic Account', role: membershipRole, is_admin: true } }))
+    if (url === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'actor', username: 'QA', email: '', account_id: 'synthetic-account', account_name: 'Synthetic Account', role: 'admin', is_admin: true } }))
     return Promise.resolve(json({ success: false }))
   })
   vi.stubGlobal('fetch', request)
@@ -176,6 +171,41 @@ describe('device administration controls', () => {
     expect(screen.getByText(/libera una plaza al finalizar/)).toBeVisible()
   })
 
+  it.each(['desktop', 'mobile'])('explains phone unlink and only offers checking or retrying the pending operation on %s', async mode => {
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: mode === 'mobile', media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const deletion = { operation_id: 'operation-1', phase: 'pending', attempts: 5, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_provider' }
+    const rows = [{ ...device, status: 'deleting', deletion }]
+    const request = fixture(rows, async () => {
+      rows[0].deletion = { ...deletion, state: 'working', can_retry: false, attempts: 6 }
+      return json({ success: true, device_id: device.id, operation_id: deletion.operation_id, deletion_status: 'pending' }, 202)
+    })
+    render(<SettingsPage />)
+    const row = (await screen.findByText(device.name)).closest('article')!
+    expect(row).toHaveTextContent('WhatsApp informó de un fallo del servicio')
+    expect(row).toHaveTextContent('WhatsApp → Dispositivos vinculados')
+    expect(row).toHaveTextContent('selecciona solo la de este dispositivo y toca «Cerrar sesión»')
+    expect(row).toHaveTextContent('«Reintentar eliminación» para que Clarín solicite la confirmación a WhatsApp')
+    expect(row).toHaveTextContent('La plaza sigue ocupada hasta que WhatsApp confirme la desvinculación')
+    expect(row).toHaveTextContent('«Comprobar estado» solo actualiza la información')
+    const check = within(row).getByRole('button', { name: 'Comprobar estado' })
+    const retry = within(row).getByRole('button', { name: 'Reintentar eliminación' })
+    expect(within(row).getAllByRole('button')).toEqual([check, retry])
+    expect(within(row).queryByRole('checkbox')).toBeNull()
+    fireEvent.click(check)
+    await screen.findByRole('button', { name: 'Estado actualizado' })
+    const writes = () => request.mock.calls.filter(([, options]) => options?.method === 'POST' || options?.method === 'DELETE')
+    expect(writes()).toHaveLength(0)
+    fireEvent.click(retry)
+    await screen.findByText('6 intentos')
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0][0]).toBe('/api/devices/device-1/deletion/retry')
+    expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({ operation_id: deletion.operation_id, attempts: 5 })
+    expect(screen.getByText('1 dispositivo en la cuenta · 1 eliminación pendiente')).toBeVisible()
+    expect(screen.queryByText(LOCAL_DEVICE_DELETION_MESSAGE)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(row).not.toHaveTextContent('WhatsApp → Dispositivos vinculados')
+  })
+
   it('shows a blocked mobile removal and rechecks before offering a retry on that same operation', async () => {
     vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: true, media, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
     const deletion = { operation_id: 'operation-1', phase: 'pending', attempts: 6, state: 'paused', can_retry: true, error_code: 'whatsapp_cleanup_retry' }
@@ -229,81 +259,6 @@ describe('device administration controls', () => {
   })
 })
 
-describe('manual confirmation of phone unlink', () => {
-  const deletion = {
-    operation_id: 'operation-1', phase: 'pending', attempts: 5, state: 'paused', can_retry: true,
-    can_confirm_unlinked: true, error_code: 'whatsapp_cleanup_connection',
-  }
-  const paused = { ...device, phone: '12025550123', status: 'deleting', deletion }
-  const action = 'Ya lo desvinculé en mi teléfono'
-  const confirmation = /Confirmo que esta sesión ya no aparece/
-
-  it('requires the account role and server capability, even with a global admin flag', async () => {
-    const request = fixture([paused], async () => json({ success: false }), 'agent')
-    render(<SettingsPage />)
-    await screen.findByText('Eliminación en pausa')
-    expect(screen.queryByRole('button', { name: action })).toBeNull()
-    expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
-  })
-
-  it('requires a fresh acknowledgement after Cancel, then retires just the selected session', async () => {
-    const rows = [paused]
-    const request = fixture(rows, async () => {
-      rows.splice(0)
-      return json({ success: true, device_id: device.id, operation_id: deletion.operation_id, deletion_status: 'completed',
-        cleanup_scope: 'local', devices_total: 0, devices_available: 0, contacts_detached: 0, chats_detached: 0 })
-    })
-    render(<SettingsPage />)
-    const open = await screen.findByRole('button', { name: action })
-    fireEvent.click(open)
-    const dialog = screen.getByRole('dialog', { name: 'Retirar dispositivo de Clarín' })
-    expect(dialog).toHaveTextContent(paused.name)
-    expect(dialog).toHaveTextContent(paused.phone)
-    expect(dialog).toHaveTextContent('WhatsApp → Dispositivos vinculados')
-    expect(dialog).toHaveTextContent('Esta acción no cierra la sesión en WhatsApp')
-    const submit = () => screen.getByRole('button', { name: 'Retirar de Clarín' })
-    expect(submit()).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: confirmation }))
-    expect(submit()).toBeEnabled()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(request.mock.calls.filter(([, options]) => options?.method)).toHaveLength(0)
-    fireEvent.click(open)
-    expect(submit()).toBeDisabled()
-    fireEvent.click(screen.getByRole('checkbox', { name: confirmation }))
-    fireEvent.click(submit())
-    expect(await screen.findByText(LOCAL_DEVICE_DELETION_MESSAGE)).toBeVisible()
-    expect(screen.queryByText(device.name)).toBeNull()
-    expect(screen.getByText('0 dispositivos en la cuenta')).toBeVisible()
-    const writes = request.mock.calls.filter(([, options]) => options?.method)
-    expect(writes).toHaveLength(1)
-    expect(writes[0][0]).toBe('/api/devices/device-1/deletion/confirm-unlinked')
-    expect(writes[0][1]?.method).toBe('POST')
-    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ operation_id: deletion.operation_id, attempts: 5, confirmed_unlinked: true })
-  })
-
-  it('discards the open confirmation on a newer attempt and after losing the capability', async () => {
-    const rows = [paused]
-    const request = fixture(rows, async () => json({ success: false }))
-    const refresh = async () => act(async () => {
-      mocks.listeners.forEach(listener => listener({ event: 'device_status', data: { device_id: device.id } }))
-    })
-    render(<SettingsPage />)
-    fireEvent.click(await screen.findByRole('button', { name: action }))
-    fireEvent.click(screen.getByRole('checkbox', { name: confirmation }))
-    rows[0] = { ...paused, deletion: { ...deletion, attempts: 6 } }
-    await refresh()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: action }))
-    expect(screen.getByRole('checkbox', { name: confirmation })).not.toBeChecked()
-    rows[0] = { ...paused, deletion: { ...deletion, attempts: 6, can_confirm_unlinked: false } }
-    await refresh()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.queryByRole('button', { name: action })).toBeNull()
-    expect(request.mock.calls.filter(([, options]) => options?.method)).toHaveLength(0)
-  })
-})
-
 describe('WhatsApp pairing', () => {
   const firstCode = 'data:image/png;base64,b25l'
   const secondCode = 'data:image/png;base64,dHdv'
@@ -311,6 +266,13 @@ describe('WhatsApp pairing', () => {
   const scanning = { ...device, status: 'connecting', qr_code: firstCode }
   const emit = async (event: string) => act(async () => {
     mocks.listeners.forEach(listener => listener({ event, data: { device_id: device.id } }))
+  })
+  beforeEach(() => {
+    // Native modal focus management is exercised by the browser suite.
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false },
+    })
   })
 
   it('keeps a 201 when WhatsApp is unavailable, retries only /connect, rotates the QR and closes on connection', async () => {

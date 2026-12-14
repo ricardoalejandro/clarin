@@ -1,25 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Device, DeviceDeletionResult } from '@/types/chat'
-import { applyDeviceDeletionResult, canConfirmUnlinked, canRetryDeletion, deviceDeletionView, isDeviceDeleting } from './deviceLifecycle'
+import { applyDeviceDeletionResult, canRetryDeletion, deviceDeletionView, isDeviceDeleting } from './deviceLifecycle'
 
 const device: Device = { id: 'device-1', name: 'Synthetic channel', status: 'connected' }
 const pending: DeviceDeletionResult = { device_id: device.id, operation_id: 'operation-1', deletion_status: 'pending', devices_total: 1, devices_available: 0, contacts_detached: 2, chats_detached: 3 }
 describe('device deletion lifecycle', () => {
-  it('restricts confirmation to a paused Web deletion authorized for the current account', () => {
-    const deletion = { operation_id: 'operation-1', phase: 'pending' as const, attempts: 5, state: 'paused' as const, can_confirm_unlinked: true }
-    const row = { ...device, account_id: 'account-1', provider: 'whatsapp_web' as const, status: 'deleting', deletion }
-    expect(canConfirmUnlinked(row, 'account-1')).toBe(true)
-    expect(canConfirmUnlinked(row)).toBe(false)
-    expect(canConfirmUnlinked(row, 'account-2')).toBe(false)
-    expect(canConfirmUnlinked({ ...row, provider: 'whatsapp_cloud_api' }, 'account-1')).toBe(false)
-    expect(canConfirmUnlinked({ ...row, status: 'connected' }, 'account-1')).toBe(false)
-    for (const change of [
-      { phase: 'remote_unlinked' }, { state: 'working' }, { state: 'retrying' }, { can_confirm_unlinked: false },
-      { can_confirm_unlinked: undefined }, { attempts: 0 }, { operation_id: '' }, { next_retry_at: '2026-12-10T19:45:00Z' },
-    ] as const) {
-      expect(canConfirmUnlinked({ ...row, deletion: { ...deletion, ...change } }, 'account-1')).toBe(false)
-    }
-  })
   it('retains the committed pending row and disables all runtime capabilities', () => {
     const rows = applyDeviceDeletionResult([device], pending)
     expect(rows).toHaveLength(1)
@@ -53,6 +38,23 @@ describe('device deletion lifecycle', () => {
     expect(deviceDeletionView(local).reason).not.toContain('WhatsApp ya se desvinculó')
     expect(deviceDeletionView({ ...awaiting, error_code: 'whatsapp_session_missing' }).reason).toContain('Solo se podrá retirar el registro de Clarín')
     expect(deviceDeletionView({ ...awaiting, error_code: 'whatsapp_session_identity_conflict' }).reason).toContain('evitar cerrar otra sesión')
+  })
+  it('only recommends a phone check for paused transport failures awaiting WhatsApp', () => {
+    const paused = { operation_id: pending.operation_id, phase: 'pending' as const, attempts: 5, state: 'paused' as const, error_code: 'whatsapp_cleanup_provider' }
+    for (const reason of ['provider', 'connection', 'logout', 'unavailable', 'timeout']) {
+      expect(deviceDeletionView({ ...paused, error_code: `whatsapp_cleanup_${reason}` }).showPhoneCheck).toBe(true)
+    }
+    expect(deviceDeletionView(paused).reason).toContain('WhatsApp informó de un fallo del servicio')
+    for (const error_code of ['whatsapp_session_missing', 'whatsapp_session_identity_conflict', 'whatsapp_cleanup_storage']) {
+      expect(deviceDeletionView({ ...paused, error_code }).showPhoneCheck).toBe(false)
+    }
+    for (const phase of ['remote_unlinked', 'local_detached'] as const) {
+      expect(deviceDeletionView({ ...paused, phase }).showPhoneCheck).toBe(false)
+    }
+    for (const state of ['working', 'retrying', 'queued'] as const) {
+      expect(deviceDeletionView({ ...paused, state }).showPhoneCheck).toBe(false)
+    }
+    expect(deviceDeletionView().showPhoneCheck).toBe(false)
   })
   it('displays a real pause, preserves the checkpoint on a late pending echo and gates retries by the server capability', () => {
     const paused = {

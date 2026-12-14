@@ -302,7 +302,9 @@ func (r *DeviceRepository) CheckpointUnlinked(ctx context.Context, job *DeviceDe
 // The worker supplies its reserved connection so the same full companion-JID
 // fence remains held across the store read, this proof and finalization.
 func (r *DeviceRepository) CheckpointLocalDetachment(ctx context.Context, job *DeviceDeletion, conn *pgxpool.Conn) error {
-	if conn == nil || job.JID == "" {
+	// If the operation began with saved credentials, a missing store is
+	// not proof of revocation. Require the remote checkpoint instead.
+	if conn == nil || job.JID == "" || job.Fingerprint != "" {
 		return ErrDeviceSessionConflict
 	}
 	tx, err := conn.Begin(ctx)
@@ -425,7 +427,7 @@ func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeleti
 		return nil, err
 	}
 	if phase == "local_detached" {
-		if reserved == nil {
+		if reserved == nil || job.Fingerprint != "" {
 			return nil, ErrDeviceSessionConflict
 		}
 		if job.JID != "" {

@@ -18,7 +18,6 @@ export interface DeviceDeletionStatus {
   attempts: number
   state?: 'queued' | 'working' | 'retrying' | 'paused'
   can_retry?: boolean
-  can_confirm_unlinked?: boolean
   requested_at?: string | null
   next_retry_at?: string | null
   error_code?: string | null
@@ -39,7 +38,6 @@ export interface DeviceDeletionResult {
 
 export interface Device {
   id: string
-  account_id?: string
   name: string
   phone?: string
   status: string

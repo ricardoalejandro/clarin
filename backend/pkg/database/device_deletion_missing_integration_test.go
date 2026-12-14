@@ -130,6 +130,24 @@ func TestMissingDeviceSessionLocalDetachmentIsFencedAndPreservesHistory(t *testi
 			t.Fatalf("unpaired cleanup falsely remote: %+v %v", result, err)
 		}
 	})
+	t.Run("losing_a_previously_saved_session_does_not_release_its_slot", func(t *testing.T) {
+		job, conn, account, _ := fixture(t)
+		job.Fingerprint = "originally-paired"
+		if _, err := db.Exec(ctx, `UPDATE devices SET delete_session_fingerprint=$1 WHERE id=$2`, job.Fingerprint, job.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repos.Device.CheckpointLocalDetachment(ctx, job, conn); !errors.Is(err, repository.ErrDeviceSessionConflict) {
+			t.Fatalf("local checkpoint allowed without remote confirmation: %v", err)
+		}
+		assertInt(t, db, `SELECT count(*) FROM devices WHERE id=$1 AND account_id=$2 AND delete_phase='pending'`, 1, job.DeviceID, account)
+		if _, err := db.Exec(ctx, `UPDATE devices SET delete_phase='local_detached' WHERE id=$1`, job.DeviceID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repos.Device.FinishLocalDeletion(ctx, job, conn); !errors.Is(err, repository.ErrDeviceSessionConflict) {
+			t.Fatalf("stale local phase released a previously paired device: %v", err)
+		}
+		assertInt(t, db, `SELECT count(*) FROM devices WHERE id=$1 AND account_id=$2`, 1, job.DeviceID, account)
+	})
 	t.Run("identity_account_operation_lease_and_fingerprint_must_match", func(t *testing.T) {
 		job, conn, _, b := fixture(t)
 		cases := []struct {

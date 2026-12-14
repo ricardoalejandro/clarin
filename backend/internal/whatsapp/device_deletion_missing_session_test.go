@@ -80,3 +80,27 @@ func TestMissingStoreCleanupChecksEveryRetainedClientAndFullCompanion(t *testing
 		t.Fatal("replacement keys in a retained local client were overlooked")
 	}
 }
+
+func TestMissingDeviceSessionAfterFailedLoginCannotProveUnlink(t *testing.T) {
+	for _, phase := range []string{"pending", "local_detached", "remote_unlinked"} {
+		t.Run(phase, func(t *testing.T) {
+			job := &repository.DeviceDeletion{Phase: phase, Fingerprint: "session-present-at-request"}
+			result, err := finishMissingDeviceSession(job, false, func() error {
+				t.Fatal("a previously stored session cannot be downgraded to local removal")
+				return nil
+			}, func() (*domain.DeviceDeletionResult, error) {
+				if phase != "remote_unlinked" {
+					t.Fatal("finished without a remote checkpoint")
+				}
+				return &domain.DeviceDeletionResult{CleanupScope: "remote"}, nil
+			})
+			if phase == "remote_unlinked" {
+				if err != nil || result == nil || result.CleanupScope != "remote" {
+					t.Fatal("lost a durable remote confirmation")
+				}
+			} else if !errors.Is(err, repository.ErrDeviceSessionConflict) || result != nil {
+				t.Fatal("lost session treated as a remote revocation")
+			}
+		})
+	}
+}

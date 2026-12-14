@@ -17,6 +17,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/keys"
+	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
 type stalledDeletionTransport struct{}
@@ -394,5 +395,32 @@ func TestDeletionDoesNotMistakePairingHandoffForEmptySession(t *testing.T) {
 	}
 	if err := requireDeletionSessionIdentity("", &store.Device{}); err != nil {
 		t.Fatal("truly unpaired device rejected")
+	}
+}
+
+func TestDeletionLoginFailureDiagnosticOnlyClassifiesServiceErrors(t *testing.T) {
+	const warning = "Got %d/%s connect failure, assuming automatic reconnect will handle it"
+	for _, tc := range []struct {
+		format string
+		code   any
+		want   string
+	}{
+		{warning, 500, "whatsapp_cleanup_provider"},
+		{warning, 503, "whatsapp_cleanup_provider"},
+		{warning, 401, "whatsapp_cleanup_connection"},
+		{warning, "500", "whatsapp_cleanup_connection"},
+		{"unrelated warning", 500, "whatsapp_cleanup_connection"},
+	} {
+		diagnostic := &deletionLoginDiagnostic{Logger: waLog.Noop}
+		diagnostic.Warnf(warning)
+		diagnostic.Warnf(tc.format, tc.code, "sensitive-payload-must-not-propagate")
+		if got := deletionFailureCode(diagnostic.classify(errDeletionConnection)); got != tc.want {
+			t.Fatalf("unexpected code %s", got)
+		}
+		for _, err := range []error{nil, context.DeadlineExceeded, repository.ErrDeviceSessionConflict, errDeletionLogout, errDeletionStoreRetained} {
+			if diagnostic.classify(err) != err {
+				t.Fatal("a log message changed the cleanup outcome")
+			}
+		}
 	}
 }

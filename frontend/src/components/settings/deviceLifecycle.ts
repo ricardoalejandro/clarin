@@ -37,23 +37,6 @@ export function canRetryDeletion(deletion?: DeviceDeletionStatus | null) {
     (deletion.state === 'paused' || deletion.state === 'retrying'))
 }
 
-export function canConfirmUnlinked(device: Device, adminAccountId?: string) {
-  const deletion = device.deletion
-  return Boolean(adminAccountId && (!device.account_id || device.account_id === adminAccountId) &&
-    device.provider === 'whatsapp_web' && device.status === 'deleting' &&
-    deletion?.can_confirm_unlinked === true && deletion.operation_id &&
-    deletion.phase === 'pending' && deletion.state === 'paused' && !deletion.next_retry_at &&
-    Number.isSafeInteger(deletion.attempts) && deletion.attempts > 0)
-}
-
-export function isLocalDeletionResult(result: DeviceDeletionResult, id: string, operationId: string) {
-  return result.device_id === id && result.operation_id === operationId &&
-    result.deletion_status === 'completed' && result.cleanup_scope === 'local' &&
-    [result.devices_total, result.devices_available, result.contacts_detached, result.chats_detached]
-      .every(value => Number.isSafeInteger(value) && value >= 0) &&
-    result.devices_available <= result.devices_total
-}
-
 function deletionReason(deletion: DeviceDeletionStatus) {
   if (deletion.phase === 'local_detached') return 'No se desvinculó WhatsApp. Revisa «Dispositivos vinculados» en tu teléfono. Solo queda retirar el registro de Clarín.'
   if (deletion.phase === 'remote_unlinked') return 'WhatsApp ya se desvinculó. Solo queda retirar el registro de Clarín.'
@@ -63,7 +46,10 @@ function deletionReason(deletion: DeviceDeletionStatus) {
     case 'whatsapp_session_identity_conflict': return 'La sesión cambió o está en uso. Verifica el dispositivo en tu teléfono para evitar cerrar otra sesión.'
     case 'whatsapp_cleanup_timeout': return 'Se agotó el tiempo de espera para completar la eliminación.'
     case 'whatsapp_cleanup_connection': return 'Clarín no pudo conectarse con WhatsApp.'
-    case 'whatsapp_cleanup_logout': return 'WhatsApp aún no confirmó el cierre de sesión. Revisa «Dispositivos vinculados» en tu teléfono.'
+    case 'whatsapp_cleanup_provider': return 'WhatsApp informó de un fallo del servicio al conectar.'
+    case 'whatsapp_cleanup_logout': return deletion.state === 'paused'
+      ? 'WhatsApp aún no confirmó el cierre de sesión.'
+      : 'WhatsApp aún no confirmó el cierre de sesión. Revisa «Dispositivos vinculados» en tu teléfono.'
     case 'whatsapp_cleanup_storage': return 'Clarín no pudo guardar el avance de la eliminación.'
     case 'whatsapp_cleanup_unavailable': return 'La sesión de WhatsApp no está disponible en este momento.'
     default: return deletion.error_code || deletion.state === 'paused'
@@ -71,6 +57,11 @@ function deletionReason(deletion: DeviceDeletionStatus) {
       : 'Clarín comprobará si puede desvincular la sesión de WhatsApp.'
   }
 }
+
+const phoneCheckErrors = new Set([
+  'whatsapp_cleanup_connection', 'whatsapp_cleanup_timeout', 'whatsapp_cleanup_logout',
+  'whatsapp_cleanup_unavailable', 'whatsapp_cleanup_provider',
+])
 
 function deletionTime(time: number, now: number) {
   const date = new Date(time)
@@ -97,6 +88,7 @@ export function deviceDeletionView(deletion?: DeviceDeletionStatus | null, now =
   return {
     status,
     reason: deletion ? deletionReason(deletion) : 'Clarín está verificando el estado de esta eliminación.',
+    showPhoneCheck: paused && deletion.phase === 'pending' && phoneCheckErrors.has(deletion.error_code ?? ''),
     detail: details.join(' · '),
   }
 }
