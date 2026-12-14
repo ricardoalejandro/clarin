@@ -109,7 +109,7 @@ def summary(value):
         "id": RECEIPT, "reverses": RECEIPT, "reused": RECEIPT, "base": SHA, "commit": SHA,
         "source_sha256": r"[0-9a-f]{64}", "candidate": r"[0-9a-f]{64}",
         "version": r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}",
-        "action": "analizar|preparar|publicar|revertir",
+        "action": "analizar|preparar|publicar|revertir", "cpu_policy": "observe",
         "status": "running|blocked|failed|unconfirmed|analyzed|prepared|published|reverted|no_runtime_change",
         "phase": "[a-z_]{2,32}", "reason": "[a-zA-Z0-9_]{2,100}",
         **{k: r"[0-9]{8}T[0-9]{6}Z" for k in ("started", "updated", "finished")},
@@ -185,7 +185,6 @@ def main():
         p.add_argument("--sha", required=True)
         p.add_argument("--reutilizar", help="ID of the verified analysis or preparation for this exact PR and SHA")
         if command != "analizar":
-            p.add_argument("--cuota-compartida-autorizada", action="store_true", required=True)
             p.add_argument("--qa", required=True, help="Reference of the reviewed QA for this SHA")
     actions.add_parser("historial")
     actions.add_parser("estado")
@@ -194,7 +193,6 @@ def main():
         p.add_argument("receipt")
         if command == "revertir":
             p.add_argument("--confirmar-reversion", action="store_true", required=True)
-            p.add_argument("--cuota-compartida-autorizada", action="store_true", required=True)
     args = parser.parse_args()
     cmd = args.command
     if cmd == "validar":
@@ -205,7 +203,7 @@ def main():
         execute(cmd)
     elif cmd in ("detalle", "revertir"):
         check(RECEIPT.fullmatch(args.receipt), "invalid_receipt")
-        flags = ["--confirmar-reversion", "--cuota-compartida-autorizada"] if cmd == "revertir" else []
+        flags = ["--confirmar-reversion"] if cmd == "revertir" else []
         result = execute(cmd, args.receipt, *flags)
         if cmd == "revertir":
             return int(not confirmed(cmd, result))
@@ -218,8 +216,6 @@ def main():
         if args.reutilizar:
             request["reuse"] = args.reutilizar
         flags = []
-        if getattr(args, "cuota_compartida_autorizada", False):
-            flags.append("--cuota-compartida-autorizada")
         if cmd != "analizar":
             check(args.qa and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", args.qa),
                   "qa_reference_required")

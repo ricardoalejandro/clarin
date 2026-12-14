@@ -1,5 +1,6 @@
-"""A killed worker must not leave production frozen or retry the stack PUT."""
+"""Uncertain production outcomes and cleanup of legacy QA supervision."""
 from contextlib import nullcontext
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -18,83 +19,55 @@ class WorkerCleanup(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.job = self.root / "attempt"
-        self.control = self.job / "startup-control"
-        self.control.mkdir(parents=True)
         self.state = self.root / "logs" / ("cpu-manual-" + self.job.name)
         self.parent = self.root / "parent.json"
-        server.save(self.job / "action.json", dict(action="publicar", cuota_compartida_autorizada=True,
-                                                  package=None))
-        server.checkpoint(self.job, status="running", activation_requested=True)
-        server.save(self.parent, {"manual_owner": self.job.name})
-        server.save(self.control / "original.json", {"guard": str(self.state)})
+        self.job.mkdir()
+        server.save(self.job / "action.json", dict(action="publicar", package=None))
+        server.checkpoint(self.job, status="running")
         self.enterContext(patch.object(server, "PARENT_STATE", self.parent))
-        self.enterContext(patch.object(server, "monitored", return_value=nullcontext(self.state)))
-        self.enterContext(patch.object(server, "guard", side_effect=subprocess.CalledProcessError(137, "worker")))
+        self.enterContext(patch.object(server, "production_monitor", return_value=nullcontext(self.state)))
         self.admit = self.enterContext(patch.object(server, "admit"))
-        self.sleep = self.enterContext(patch.object(server.time, "sleep"))
         self.run = self.enterContext(patch.object(server, "run"))
         self.apply = self.enterContext(patch.object(server.stack, "apply"))
         self.enterContext(patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")))
 
-    def mark_clean(self):
-        server.save(self.control / "released.json", {"reason": "unconfirmed-no-rollback"})
-        server.save(self.control / "cleanup.json", {"limits_restored": True})
-
-    def test_owner_closes_admission_before_shared_restore_after_sigkill(self):
-        def controlled(*args, **kwargs):
-            if "inconclusive" in args:
-                self.assertEqual(args[-1], self.job)
-                self.mark_clean()
-            elif "restore-parent" in args:
-                self.assertFalse(guard.startup_pending(self.job))
-            else:
-                self.fail("Only admission cleanup and quota restoration are permitted")
-        self.run.side_effect = controlled
+    def test_owner_uses_no_cpu_quotas_and_never_retries_ambiguous_put(self):
+        server.checkpoint(self.job, activation_requested=True)
+        self.run.side_effect = subprocess.CalledProcessError(137, "worker")
         server.owner(self.job)
-        self.assertEqual(self.run.call_count, 2)
+        self.run.assert_called_once()
+        self.assertNotIn("CPUQuota", str(self.run.call_args))
+        self.assertIn("--slice=clarinbuild.slice", self.run.call_args.args)
+        self.assertNotIn("daemon_limits", str(self.run.call_args))
         self.apply.assert_not_called()
+        self.assertEqual(server.read(self.job / "receipt.json")["status"], "unconfirmed")
+
+    def test_owner_does_not_assume_worker_success(self):
+        server.owner(self.job)
+        self.run.assert_called_once()
+        self.assertEqual(server.read(self.job / "receipt.json")["reason"], "worker_outcome_missing")
+
+    def test_job_preserves_worker_status_and_reports_cpu_spikes(self):
+        def worker(*args, **kwargs):
+            server.checkpoint(self.job, status="prepared")
+            server.save(self.job / "cpu.json", dict(cpu_peak=99, crossings60=20, lost_measurements=1))
+        self.run.side_effect = worker
+        server.owner(self.job)
         rec = server.read(self.job / "receipt.json")
-        self.assertEqual(rec["status"], "unconfirmed")
-        self.assertTrue(rec["startup_cleanup_recovered"])
-        self.assertFalse(rec["startup_cleanup_pending"])
+        self.assertEqual(rec["status"], "prepared")
+        self.assertEqual(rec["cpu"]["cpu_peak"], 99)
 
-    def test_recovery_waits_for_guard_and_reconciles_lost_cleanup_response(self):
-        self.admit.side_effect = [guard.Blocked("paused"), True]
-        def lost_response(*args, **kwargs):
-            self.mark_clean()
-            raise subprocess.TimeoutExpired("inconclusive", 90)
-        self.run.side_effect = lost_response
-        server.recover_startup(self.job, self.state)
-        self.sleep.assert_called_once()
-        self.run.assert_called_once()
-        self.apply.assert_not_called()
-
-    def test_interrupted_finalization_after_release_needs_only_cleanup(self):
-        server.save(self.control / "released.json", {"reason": "healthy"})
-        self.run.side_effect = lambda *a, **k: self.mark_clean()
-        server.recover_startup(self.job, self.state)
-        self.admit.assert_not_called()
-        self.run.assert_called_once()
-
-    def test_foreign_guard_and_parent_untouched(self):
-        server.save(self.control / "original.json", {"guard": "different"})
-        server.save(self.parent, {"manual_owner": "different"})
+    def test_cleanup_on_early_failure(self):
+        self.admit.side_effect = guard.Blocked("memory_high_mismatch")
         server.owner(self.job)
         self.run.assert_not_called()
-        self.assertTrue(server.read(self.job / "receipt.json")["startup_cleanup_pending"])
+        rec = server.read(self.job / "receipt.json")
+        self.assertEqual(rec["status"], "failed")
+        self.assertTrue(rec["finished"])
 
-    def test_no_startup_or_already_clean_is_inert(self):
-        server.recover_startup(self.root / "never-armed", self.state)
-        self.mark_clean()
-        server.recover_startup(self.job, self.state)
-        self.run.assert_not_called()
-
-    def test_cleanup_requires_durable_confirmation(self):
-        with patch.object(server.time, "monotonic", side_effect=[0., 1., 3.]):
-            with self.assertRaisesRegex(guard.Blocked, "startup_cleanup_pending"):
-                server.recover_startup(self.job, self.state, timeout=2)
-        self.run.assert_called_once()
-        self.assertTrue(guard.startup_pending(self.job))
+    def mark_clean(self):
+        server.save(self.control / "released.json", {"reason": "healthy"})
+        server.save(self.control / "cleanup.json", {"limits_restored": True})
 
     def test_primary_retained_if_controller_still_armed(self):
         self.guard_fixture()
@@ -112,13 +85,19 @@ class WorkerCleanup(unittest.TestCase):
         self.assertEqual(self.memory.call_args.args, ("max",))
 
     def guard_fixture(self):
+        self.control = self.job / "startup-control"
+        self.control.mkdir()
+        server.save(self.control / "original.json", {"guard": str(self.state)})
         group = self.root / "group"
         group.mkdir()
         (self.root / "ops").mkdir()
         for name, value in {"cpu.max": "max 100000", "memory.high": "max", "cgroup.freeze": "0",
                             "cgroup.events": "populated 0"}.items():
             (group / name).write_text(value)
-        self.enterContext(patch.multiple(guard, BASE=self.root, GROUP=group, host=MagicMock(), admit=MagicMock()))
+        controller = self.root / "ops" / "controller.py"
+        controller.write_bytes(b"# test QA controller")
+        self.enterContext(patch.multiple(guard, BASE=self.root, GROUP=group, GUARD=controller,
+                        PIN=hashlib.sha256(controller.read_bytes()).hexdigest(), host=MagicMock(), admit=MagicMock()))
         self.enterContext(patch.dict(sys.modules, {"fcntl": MagicMock()}))
         self.enterContext(patch.object(subprocess, "Popen"))
         self.memory = self.enterContext(patch.object(guard, "memory"))

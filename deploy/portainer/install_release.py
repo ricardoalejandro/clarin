@@ -12,10 +12,10 @@ from clarin_release import SHA, SSH, git, resolve
 from release_guard import Blocked, check
 
 MODULES = {
-    "portainer": ("release_server.py", "release_guard.py", "release_manifest.py", "manual_admission.py",
+    "portainer": ("release_server.py", "release_guard.py", "release_manifest.py",
                    "manual_database.py", "manual_stack.py", "manual_mirror.py", "portainer_api.py",
                    "production_stack.py", "generate_config.py"),
-    "validation": ("remote.py", "daemon_limits.py", "build.sh", "Dockerfile.frontend",
+    "validation": ("remote.py", "build.sh", "Dockerfile.frontend",
                    "Dockerfile.backend", "buildkitd.toml"),
 }
 

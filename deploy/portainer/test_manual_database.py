@@ -92,7 +92,7 @@ class Execution(unittest.TestCase):
         self.connection = self.database.start()
         self.addCleanup(self.database.stop)
         self.state = dict(Id=CID, Image=IMAGE, Config={}, Mounts=[],
-                          HostConfig=dict(NanoCpus=100_000_000, Memory=128 * 1024**2, Privileged=False,
+                          HostConfig=dict(NanoCpus=0, Memory=128 * 1024**2, Privileged=False,
                                           CgroupParent="clarinbuild.slice"))
         self.commands = []
 

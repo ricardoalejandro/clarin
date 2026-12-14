@@ -7,10 +7,12 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,id=clarin-go-mod,target=/go/pkg/mod,sharing=locked go mod download
 COPY . .
 COPY .upstream-compose.yml /docker-compose.yml
-# Tests run on the VPS inside the same bounded builder used for compilation.
-RUN --mount=type=cache,id=clarin-go-mod,target=/go/pkg/mod,sharing=locked --mount=type=cache,id=clarin-go-build,target=/tmp/go-build CGO_ENABLED=1 go test -p 1 ./...
+# Manual production builds require reviewed QA for the exact Git tree.
+# Independent QA and normal validation builds still run the suite.
+ARG CLARIN_PRODUCTION=0
+RUN --mount=type=cache,id=clarin-go-mod,target=/go/pkg/mod,sharing=locked --mount=type=cache,id=clarin-go-build,target=/tmp/go-build if [ "$CLARIN_PRODUCTION" != 1 ]; then CGO_ENABLED=1 go test -p 1 ./...; fi
 ARG BUILD_VERSION=dev
-RUN --mount=type=cache,id=clarin-go-mod,target=/go/pkg/mod,sharing=locked --mount=type=cache,id=clarin-go-build,target=/tmp/go-build CGO_ENABLED=1 GOOS=linux go build -mod=readonly -ldflags "-X main.Version=${BUILD_VERSION} -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o /clarin ./cmd/server
+RUN --mount=type=cache,id=clarin-go-mod,target=/go/pkg/mod,sharing=locked --mount=type=cache,id=clarin-go-build,target=/tmp/go-build if [ "$CLARIN_PRODUCTION" = 1 ]; then unset GOMAXPROCS GOFLAGS; fi && CGO_ENABLED=1 GOOS=linux go build -mod=readonly -ldflags "-X main.Version=${BUILD_VERSION} -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o /clarin ./cmd/server
 
 FROM alpine:3.19
 WORKDIR /app

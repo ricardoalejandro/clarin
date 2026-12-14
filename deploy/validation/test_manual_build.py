@@ -175,5 +175,84 @@ class ArchiveAndGuard(unittest.TestCase):
         self.assertIn("next build --webpack", json.loads((config.parent / "package.json").read_bytes())["scripts"]["build"])
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "The release worker uses Linux Bash")
+class ProductionMode(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state = self.root / "cpu-manual-attempt"
+        self.state.mkdir()
+        self.env = dict(PATH=os.defpath, CLARIN_RELEASE_ROOT=str(self.root),
+                        CLARIN_RELEASE_JOB="attempt", CLARIN_PRODUCTION_MONITOR="1",
+                        CLARIN_GUARD_STATE_DIR=str(self.state))
+        (self.root / "memory.high").write_text("4294967296\n")
+        (self.root / "cpu.max").write_text("max 100000\n")
+        (self.root / "release_guard.py").write_text(
+            "def production_admit(state):\n"
+            "    if not (state / 'active').exists(): raise SystemExit(42)\n"
+            "    with (state / 'calls').open('a') as stream: stream.write('admit\\n')\n")
+        (self.state / "active").touch()
+
+    def shell(self, source, **overrides):
+        # Exercise only the selected fragments, with fake cgroups and a Bash double for Docker.
+        prefix = BUILD.split("ONLY=all", 1)[0]
+        guard = BUILD[BUILD.index("guard() {"):BUILD.index("\n}\nguard\n") + 3]
+        script = (prefix + 'HELPER_DIR=$PWD\ndocker() { echo "$@"; }\n' + guard + source)
+        script = script.replace("/sys/fs/cgroup/clarinbuild.slice", str(self.root))
+        return subprocess.run(["bash", "-c", script], cwd=self.root, env=dict(self.env, **overrides),
+                              text=True, capture_output=True, timeout=5)
+
+    def test_requires_matching_job_root_and_monitor(self):
+        subprocess.run(["bash", "-n"], input=BUILD, text=True, check=True)
+        for invalid in (dict(CLARIN_PRODUCTION_MONITOR=""), dict(CLARIN_RELEASE_JOB=""),
+                        dict(CLARIN_RELEASE_ROOT=""), dict(CLARIN_RELEASE_JOB="different")):
+            with self.subTest(invalid):
+                self.assertEqual(self.shell("echo ok", **invalid).returncode, 2)
+        self.assertEqual(self.shell('echo "$PRODUCTION"', CLARIN_PRODUCTION_MONITOR="",
+                                    CLARIN_RELEASE_JOB="").stdout, "0\n")
+
+    def test_production_builder_retains_memory_parent_and_thp_without_qa_cpu_caps(self):
+        args = BUILD[BUILD.index("  local limits="):BUILD.index("\nfi\nbuilder_id=")]
+        labels = BUILD[BUILD.index("  BUILD_LABELS=("):BUILD.index("  WORK_DIR=$(mktemp")]
+        source = ('REVISION=rev SOURCE_HASH=sha RECIPE_HASH=recipe ONLY=backend\n' + labels +
+                  'echo "${BUILD_LABELS[@]}"\nguard() { :; }\nlaunch() {\n' + args +
+                  '\necho "$BUILDER_OWNED"\n}\nlaunch\n')
+        result = self.shell(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for expected in ("--memory 4g --memory-swap 4g", "--cgroup-parent clarinbuild.slice",
+                         "GODEBUG=disablethp=1", "--build-arg CLARIN_PRODUCTION=1"):
+            self.assertIn(expected, result.stdout)
+        for absent in ("--cpus", "GOMAXPROCS"):
+            self.assertNotIn(absent, result.stdout)
+        for release, limit in (("", ".5"), (str(self.root), ".6")):
+            qa = self.shell(source, CLARIN_RELEASE_ROOT=release, CLARIN_RELEASE_JOB="",
+                            CLARIN_PRODUCTION_MONITOR="")
+            self.assertEqual(qa.returncode, 0, qa.stderr)
+            self.assertIn("--cpus " + limit, qa.stdout)
+            self.assertIn("GOMAXPROCS=1", qa.stdout)
+            self.assertNotIn("CLARIN_PRODUCTION=1", qa.stdout)
+
+    def test_import_checks_monitor_and_memory_without_budget_or_daemon_changes(self):
+        self.assertNotIn("apply-parent", BUILD)
+        self.assertNotIn("restore-parent", BUILD)
+        source = BUILD[BUILD.index("verify_import() {"):BUILD.index("build_image() {")]
+        source += "await_budget() { exit 70; }\n"
+        source += "\n".join(line for line in BUILD.splitlines() if "await_budget " in line)
+        source += "\nverify_import\nload_archive candidate.tar\nverify_import\n"
+        result = self.shell(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "image load --input candidate.tar\n")
+        self.assertEqual((self.state / "calls").read_text().splitlines(), ["admit", "admit"])
+        (self.state / "active").unlink()
+        self.assertEqual(self.shell(source).returncode, 42)
+        (self.state / "active").touch()
+        (self.root / "memory.high").write_text("max\n")
+        self.assertEqual(self.shell(source).returncode, 1)
+        (self.root / "memory.high").write_text("4294967296\n")
+        (self.root / "cpu.max").write_text("60000 100000\n")
+        self.assertEqual(self.shell(source).returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

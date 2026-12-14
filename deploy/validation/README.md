@@ -1,8 +1,6 @@
 # Clarín CRM: primera puesta en marcha en Dokploy
 
-> Documento del intento anterior. El despliegue vigente está definido en
-> `../portainer/README.md`; los helpers de CPU, compilación y verificación de esta
-> carpeta se reutilizan allí. No ejecutar el Compose histórico de Dokploy.
+> Documento histórico. No ejecutes el Compose de Dokploy. Los controles y umbrales de CPU que siguen se conservan para QA independiente. Desde el PR 48, la preparación, publicación y reversión de [pases manuales de producción](../portainer/OPERATIONS.md) miden la CPU cada segundo sin cuotas ni pausas. Se mantienen los límites de memoria de la tarea y de BuildKit, sin modificar recursos de servicios compartidos.
 
 Esta configuración levanta una instancia vacía en `vps_kvm2`. El proyecto de
 Dokploy es **Clarin CRM**, el entorno es **validacion** y el servicio Compose es

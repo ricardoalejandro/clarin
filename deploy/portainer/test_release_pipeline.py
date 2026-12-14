@@ -1,6 +1,5 @@
 """Exercise operator decisions with synthetic receipts, no network, Docker or SQL."""
 from argparse import Namespace
-from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -34,7 +33,7 @@ class Sandbox(unittest.TestCase):
         self.run = self.enterContext(patch.object(server, "run"))
         self.process = self.enterContext(patch.object(server.subprocess, "run",
                                                     side_effect=AssertionError("unexpected process")))
-        self.admit = self.enterContext(patch.object(server, "admit", return_value={"budget_one_core_percent": 60}))
+        self.admit = self.enterContext(patch.object(server, "admit", return_value={"mode": "running"}))
         self.apply = self.enterContext(patch.object(server.stack, "apply"))
         self.docker = self.enterContext(patch.object(server.stack, "_docker"))
         self.before = dict(version="v1", ids={"backend": "old"}, runtime={
@@ -60,8 +59,6 @@ class Pipeline(Sandbox):
         self.rollback = self.enterContext(patch.object(server.stack, "rollback_plan",
                                                       return_value={**self.before, "rollback": True}))
         self.verify = self.enterContext(patch.object(server.stack, "verify", return_value={"healthy": True}))
-        self.ready = self.enterContext(patch.object(server, "wait_ready"))
-        self.authorized = self.enterContext(patch.object(server, "authorized_parent", return_value=nullcontext()))
         self.enterContext(patch.object(server, "materialize", return_value=(self.root, self.selected, self.manifest)))
         self.build = self.enterContext(patch.object(server, "build", return_value=dict(
             image="clarin-release/backend:example", image_id="candidate", archive_sha256="a" * 64)))
@@ -73,7 +70,7 @@ class Pipeline(Sandbox):
 
     def perform(self, action):
         args = Namespace(action=action, receipt=PREVIOUS if action == "revertir" else None,
-                         confirmar_reversion=action == "revertir", cuota_compartida_autorizada=True,
+                         confirmar_reversion=action == "revertir",
                          qa="tested-sha")
         server.save(self.job / "action.json", vars(args))
         return server.perform(self.job, self.state, args)
@@ -84,10 +81,9 @@ class Pipeline(Sandbox):
         self.assertEqual(self.plan.call_args.args[1]["mcp-file-egress"], self.build.return_value["image"])
         self.assertEqual([call.args[2] for call in self.sql.call_args_list], ["status"])
         self.assertEqual(self.receipt()["migrations"], self.pending)
-        self.authorized.assert_not_called()
+        self.run.assert_not_called()
         self.apply.assert_not_called()
         self.promote.assert_not_called()
-        self.ready.assert_not_called()
 
     def test_analysis_and_blocked_publication_cannot_prepare_artifacts(self):
         self.assertEqual(self.perform("analizar"), "analyzed")
@@ -109,18 +105,15 @@ class Pipeline(Sandbox):
         with self.assertRaisesRegex(server.Blocked, "failed_sql"):
             self.perform("publicar")
         self.assertEqual([call.args[2] for call in self.sql.call_args_list], ["status", "pending"])
-        self.authorized.assert_not_called()
+        self.run.assert_not_called()
         self.apply.assert_not_called()
-        self.ready.assert_not_called()
         self.promote.assert_not_called()
         self.assertTrue(self.receipt()["migration_started"])
         self.assertFalse(self.receipt().get("activation_requested"))
 
     def test_verification_failure_records_uncertainty_without_rollback(self):
-        (self.job / "startup-control").mkdir()
-        (self.job / "startup-control/original.json").write_text("{}")
         self.verify.side_effect = server.stack.StackError("bad_health")
-        server.save(self.job / "action.json", {"action": "publicar", "cuota_compartida_autorizada": True,
+        server.save(self.job / "action.json", {"action": "publicar",
                                                "package": "a" * 64, "qa": "tested-sha"})
         server.checkpoint(self.job, status="running")
         with patch.object(Path, "read_text", return_value="0::/clarinbuild.slice/test.scope"), \
@@ -130,12 +123,12 @@ class Pipeline(Sandbox):
         self.rollback.assert_not_called()
         self.promote.assert_not_called()
         self.assertEqual(self.receipt()["status"], "unconfirmed")
-        self.assertEqual(self.ready.call_args.args[2], "inconclusive")
+        self.run.assert_not_called()
 
     def test_timeout_after_put_reconciles_once_before_promotion(self):
         self.apply.side_effect = server.stack.UncertainActivation("simulated_missing_response")
         self.assertEqual(self.perform("publicar"), "published")
-        self.authorized.assert_called_once_with(True, self.job)
+        self.run.assert_not_called()
         self.apply.assert_called_once()
         self.verify.assert_called_once()
         self.rollback.assert_not_called()
@@ -190,18 +183,17 @@ class AuthorizationAndBuild(Sandbox):
         with patch.object(server, "LIMIT", 3), self.assertRaisesRegex(server.Blocked, "oversized_transfer"):
             server.receive(io.BytesIO(b"oversize"), self.job / "big.tgz", "a" * 64)
 
-    def test_compile_ramp_respects_protective_reductions_and_recovery_window(self):
-        stable = dict(budget_one_core_percent=5, lost_measurements=0, crossings55=0, crossings60=0,
-                      stable_since=10.0, monotonic=70.0)
-        with patch.object(server, "guard") as guard, patch.object(server.time, "sleep") as sleep:
-            for key in ("lost_measurements", "crossings55", "crossings60"):
-                self.admit.return_value = {**stable, key: 1}
-                server.restore_build_budget(self.state)
-            guard.assert_not_called()
-            self.admit.side_effect = [dict(stable, monotonic=69.99), stable, dict(budget_one_core_percent=20)]
-            server.restore_build_budget(self.state)
-            sleep.assert_called_once_with(1)
-            guard.assert_called_once_with(self.state, "budget", "--percent", "20")
+    def test_cpu_observation_does_not_throttle_build(self):
+        server.save(self.home / "release-inputs.json", {"carrier_image_id": "sha256:" + "2" * 64})
+        self.admit.return_value = dict(mode="running", latest={"cpu": 100.0}, crossings60=12)
+        self.process.side_effect = server.Blocked("checked_build")
+        with self.assertRaisesRegex(server.Blocked, "checked_build"):
+            server.build(self.root, "backend", self.manifest, self.state)
+        env = self.process.call_args.kwargs["env"]
+        self.assertEqual(env["CLARIN_PRODUCTION_MONITOR"], "1")
+        self.assertNotIn("CLARIN_COMPILE_BUDGET", env)
+        self.assertNotIn("CLARIN_DAEMON_LIMITS_SCRIPT", env)
+        self.run.assert_not_called()
 
     def test_revert_requires_explicit_confirmation(self):
         with patch.object(server, "host"), patch.object(sys, "argv", ["server", "revertir", PREVIOUS]):
@@ -210,16 +202,16 @@ class AuthorizationAndBuild(Sandbox):
         self.run.assert_not_called()
         self.apply.assert_not_called()
 
-    def test_shared_budget_never_applied_without_permission(self):
-        server.save(self.job / "action.json", {"action": "publicar", "cuota_compartida_autorizada": False})
+    def test_foreign_shared_budget_is_not_adopted(self):
+        server.save(self.job / "action.json", {"action": "publicar", "package": None})
+        server.save(server.PARENT_STATE, {"owner": "other"})
         server.checkpoint(self.job, status="running")
-        with patch.object(server, "monitored", return_value=nullcontext(self.state)), \
-                patch.object(server, "authorized_parent") as parent, patch.object(server, "guard") as guard:
+        with patch.object(server, "production_monitor") as monitor:
             server.owner(self.job)
-            parent.assert_not_called()
-            guard.assert_not_called()
-        self.assertEqual(self.receipt()["status"], "failed")
-        self.assertEqual(self.receipt()["reason"], "explicit_shared_budget_required")
+            monitor.assert_not_called()
+        self.assertTrue(server.PARENT_STATE.exists())
+        self.run.assert_not_called()
+        self.assertEqual(self.receipt()["reason"], "legacy_quota_cleanup_pending")
 
     def test_reuse_receipt_requires_live_image_and_same_recipe(self):
         carrier = "sha256:" + "1" * 64

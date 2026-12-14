@@ -103,7 +103,7 @@ def _run(image_id, action, admit):
     name = "clarin-migration-" + owner
     args = ["create", "--name", name, "--label", LABEL + "=" + owner, "--pull=never",
             "--entrypoint=/app/clarin", "--log-driver=none", "--network", network,
-            "--cgroup-parent=clarinbuild.slice", "--cpus=0.10", "--memory=128m",
+            "--cgroup-parent=clarinbuild.slice", "--memory=128m",
             "--memory-swap=128m", "--pids-limit=32", "--read-only", "--restart=no",
             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65532:65532"]
     if url:
@@ -117,7 +117,7 @@ def _run(image_id, action, admit):
         group = state["HostConfig"]
         check(state["Id"] == cid and state["Image"] == image_id and state["Config"]["Labels"][LABEL] == owner
               and group["CgroupParent"] == "clarinbuild.slice" and group["NetworkMode"] == network
-              and group["NanoCpus"] == 100_000_000 and group["Memory"] == 128 * 1024**2
+              and group["NanoCpus"] == 0 and group["Memory"] == 128 * 1024**2
               and not group["Privileged"] and not state["Mounts"], "migration_container_limits_invalid")
         stack._admitted(admit)
         result = subprocess.run(["docker", "start", "--attach", cid], stdin=subprocess.DEVNULL,
@@ -146,7 +146,7 @@ def validate_catalog(source: Path, image_id: str, admit=None):
         return []
     if admit is None:
         # An unguarded standalone call must never start Docker work.
-        from release_guard import admit as guard_admit
+        from release_guard import production_admit as guard_admit
         state = json.loads(Path("/run/clarin-preserve-work-owner.json").read_bytes())["state_dir"]
         admit = lambda: guard_admit(Path(state))
     return _validated(_run(image_id, "catalog", admit), expected, "catalog")

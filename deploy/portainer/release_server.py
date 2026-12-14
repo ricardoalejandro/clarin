@@ -15,9 +15,8 @@ import tarfile
 import time
 from uuid import uuid4
 
-from release_guard import (BASE, GUARD, HOME, PARENT_STATE, Blocked, admit, authorized_parent, check, guard,
-                           host, monitored, private, read, run, save, startup_pending)
-import manual_admission as start
+from release_guard import (BASE, HOME, PARENT_STATE, Blocked, check, host, private, read, run, save,
+                           production_admit as admit, production_monitor)
 import manual_database as database
 import manual_mirror as mirror
 import manual_stack as stack
@@ -173,10 +172,9 @@ def build(root, service, manifest, state):
         spec = dict(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME="/root",
                     CLARIN_RELEASE_ROOT=str(root), CLARIN_RECIPE_ROOT=str(HOME), CLARIN_IMAGE_TAG=tag,
                     CLARIN_RELEASE_JOB=state.name.removeprefix("cpu-manual-"),
-                    CLARIN_GUARD_STATE_DIR=str(state), CLARIN_GUARD_SCRIPT=str(GUARD),
-                    CLARIN_DAEMON_LIMITS_SCRIPT=str(HOME / "daemon_limits.py"),
-                    CLARIN_BUILDKIT_IMAGE=carrier, CLARIN_BUILDKIT_BUNDLE=str(BUNDLE / "buildkit-v0.35.1"),
-                    CLARIN_COMPILE_BUDGET=str(min(60, max(5, admit(state)["budget_one_core_percent"]))))
+                    CLARIN_GUARD_STATE_DIR=str(state), CLARIN_PRODUCTION_MONITOR="1",
+                    CLARIN_BUILDKIT_IMAGE=carrier, CLARIN_BUILDKIT_BUNDLE=str(BUNDLE / "buildkit-v0.35.1"))
+        admit(state)
         with (root / (service + ".log")).open("ab") as log:
             subprocess.run(["bash", HOME / "build.sh", "--only", service], cwd="/", env=spec,
                            stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -195,23 +193,11 @@ def build(root, service, manifest, state):
     return proof
 
 
-def wait_ready(job, state, action, timeout=180):
-    limit = time.monotonic() + timeout
-    while True:
-        admit(state)
-        if subprocess.run([sys.executable, "-B", HOME / "manual_admission.py", action,
-                          "--state-dir", job], capture_output=True).returncode == 0:
-            return
-        check(time.monotonic() < limit, "startup_admission_timeout")
-        time.sleep(1)
-
-
 def activate(job, state, before, target, catalog):
     save(job / "live-before.json", before)
     save(job / "plan.json", target)
     def gate():
         admit(state)
-        run(sys.executable, HOME / "daemon_limits.py", "verify-parent")
 
     rollback = target.get("rollback", False)
     if not rollback and catalog:
@@ -221,33 +207,19 @@ def activate(job, state, before, target, catalog):
             checkpoint(job, migration_started=True)
             status = database.migrate(target["ids"]["backend"], catalog, "pending", lambda: admit(state))
             checkpoint(job, migrations=status)
-    with phase(job, "startup"), authorized_parent(read(job / "action.json")["cuota_compartida_autorizada"], job):
+    with phase(job, "startup"):
         gate()
-        complete = False
+        checkpoint(job, activation_requested=True)
         try:
-            run(sys.executable, "-B", HOME / "manual_admission.py", "arm", "--state-dir", job,
-                "--guard-dir", state, "--budget", "12")
-            def ready():
-                gate()
-                wait_ready(job, state, "ready")
-            ready()
-            checkpoint(job, activation_requested=True)
-            try:
-                stack.apply(before, target, ready)
-            except stack.UncertainActivation:
-                # The PUT may have reached Portainer. Never repeat it here.
-                checkpoint(job, uncertain_response=True)
-            result = stack.verify(before, target, gate)
-            if catalog and not rollback:
-                verified = database.migrate(target["ids"]["backend"], catalog, "status", gate)
-                check(all(m["status"] == "applied" for m in verified), "pending_after_activation")
-            checkpoint(job, checks=result)
-            wait_ready(job, state, "release")
-            complete = True
-        finally:
-            if not complete and (job / "startup-control/original.json").exists() and not (job / "startup-control/cleanup.json").exists():
-                # Restore only admission controls. This is never a second stack PUT.
-                wait_ready(job, state, "inconclusive")
+            stack.apply(before, target, gate)
+        except stack.UncertainActivation:
+            # A lost PUT response is reconciled using reads only.
+            checkpoint(job, uncertain_response=True)
+        result = stack.verify(before, target, gate)
+        if catalog and not rollback:
+            verified = database.migrate(target["ids"]["backend"], catalog, "status", gate)
+            check(all(m["status"] == "applied" for m in verified), "pending_after_activation")
+        checkpoint(job, checks=result)
     checkpoint(job, runtime_verified=True)
 
 
@@ -291,8 +263,6 @@ def perform(job, state, args):
         if service not in selected["services"]:
             continue
         with phase(job, service):
-            if not (root / ("artifacts/" + service + ".json")).exists():
-                restore_build_budget(state)
             proofs[service] = build(root, service, manifest, state)
         checkpoint(job, images={n: {k:p[k] for k in ("image","image_id","archive_sha256")}
                                 for n,p in proofs.items()})
@@ -316,21 +286,6 @@ def perform(job, state, args):
     with phase(job, "mirror"):
         check(mirror.promote(SOURCE, root / "source", job / "mirror", old) == manifest, "mirror_update_failed")
     return "published"
-
-
-def restore_build_budget(state):
-    # Transition from diagnostics or import after a valid low-load window.
-    # Never reverse a protective reduction.
-    for _ in range(90):
-        d = admit(state)
-        if d["budget_one_core_percent"] != 5 or any(d[k] for k in ("lost_measurements","crossings55","crossings60")):
-            return
-        if d["stable_since"] is not None and d["monotonic"] - d["stable_since"] >= 60:
-            # A cold Go build exceeded the pause threshold at 36% of one CPU.
-            guard(state, "budget", "--percent", "20")
-            admit(state)
-            return
-        time.sleep(1)
 
 
 def worker(job):
@@ -359,53 +314,22 @@ def receive(stream, path, expected):
     check(checksum.hexdigest() == expected, "transfer_incomplete")
 
 
-def recover_startup(job, state, timeout=180):
-    """Finish only this attempt's admission controls after a worker crash.
-
-    Run from the separate owner unit while the sampler is still active. Never
-    replay the deployment, migrate data or switch the selected images.
-    """
-    if not startup_pending(job):
-        return
-    control = job / "startup-control"
-    check(read(control / "original.json").get("guard") == str(state), "foreign_startup_guard")
-    deadline = time.monotonic() + timeout
-    while startup_pending(job):
-        check(time.monotonic() < deadline, "startup_cleanup_pending_guard_retained")
-        try:
-            if not (control / "released.json").exists():
-                admit(state)
-            run(sys.executable, "-B", HOME / "manual_admission.py", "inconclusive",
-                "--state-dir", job, timeout=90)
-        except (Blocked, OSError, subprocess.SubprocessError):
-            # A paused CPU guard must complete its recovery window. A lost
-            # helper response may also have already produced a valid receipt.
-            pass
-        if startup_pending(job):
-            time.sleep(2)
-    checkpoint(job, startup_cleanup_recovered=True)
-
-
 def owner(job):
     args = argparse.Namespace(**read(job / "action.json"))
     try:
-        with monitored(job, 20) as state:
-            if args.action != "analizar":
-                check(args.cuota_compartida_autorizada, "explicit_shared_budget_required")
-            try:
-                guard(state, "run", "--cwd", HOME, "--", sys.executable, "-B", __file__, "_worker", job.name,
-                      stdin=sys.stdin.buffer if args.package else subprocess.DEVNULL)
-            finally:
-                try:
-                    recover_startup(job, state)
-                finally:
-                    if PARENT_STATE.exists() and read(PARENT_STATE).get("manual_owner") == job.name:
-                        run(sys.executable, HOME / "daemon_limits.py", "restore-parent",
-                            env=dict(os.environ, CLARIN_RELEASE_JOB=job.name))
+        # Never adopt a pending shared limit or a frozen legacy operation.
+        check(not PARENT_STATE.exists(), "legacy_quota_cleanup_pending")
+        with production_monitor(job) as state:
+            admit(state)
+            run("systemd-run", "--quiet", "--pipe", "--wait", "--collect",
+                "--unit=clarin-manual-worker-" + job.name, "--slice=clarinbuild.slice",
+                "--property=UMask=0077", "--property=KillMode=control-group",
+                "--working-directory=" + str(HOME), sys.executable, "-B", __file__, "_worker", job.name,
+                stdin=sys.stdin.buffer if args.package else subprocess.DEVNULL)
+            check(read(job / "receipt.json")["status"] != "running", "worker_outcome_missing")
     except Exception as e:
         rec = read(job / "receipt.json")
         checkpoint(job, status="unconfirmed" if rec.get("activation_requested") else "failed",
-                   startup_cleanup_pending=startup_pending(job),
                    reason=str(e) if isinstance(e, Blocked) else type(e).__name__)
     if (job / "cpu.json").exists():
         d = read(job / "cpu.json")
@@ -424,7 +348,6 @@ def main():
     parser.add_argument("action", choices=(*COMMANDS, "estado", "historial", "detalle"))
     parser.add_argument("receipt", nargs="?")
     parser.add_argument("--package")
-    parser.add_argument("--cuota-compartida-autorizada", action="store_true")
     parser.add_argument("--confirmar-reversion", action="store_true")
     parser.add_argument("--qa")
     args = parser.parse_args()
@@ -447,9 +370,9 @@ def main():
     private(HISTORY)
     job = private(job_path(utc() + "-" + uuid4().hex[:12]))
     save(job / "action.json", vars(args))
-    checkpoint(job, id=job.name, action=args.action, status="running", qa=args.qa, started=utc())
+    checkpoint(job, id=job.name, action=args.action, status="running", cpu_policy="observe", qa=args.qa, started=utc())
     run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--unit=clarin-manual-" + job.name,
-        "--property=UMask=0077", "--property=CPUQuota=5%", "--property=MemoryHigh=4G",
+        "--property=UMask=0077", "--property=MemoryHigh=4G",
         sys.executable, "-B", __file__, "_owner", job.name,
         stdin=sys.stdin.buffer if args.package else subprocess.DEVNULL)
     rec = read(job / "receipt.json")
