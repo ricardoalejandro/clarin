@@ -35,18 +35,19 @@ type NoticeRecipient struct {
 }
 
 type NoticeResult struct {
-	ID         uuid.UUID         `json:"notice_id"`
-	Code       string            `json:"code"`
-	Purpose    string            `json:"purpose"`
-	Status     string            `json:"status"`
-	SendAt     time.Time         `json:"send_at"`
-	Team       bool              `json:"team"`
-	Author     string            `json:"author"`
-	Preview    string            `json:"preview,omitempty"`
-	Recipients []NoticeRecipient `json:"recipients"`
-	requester  *uuid.UUID
-	body       string
-	created    time.Time
+	ID               uuid.UUID         `json:"notice_id"`
+	Code             string            `json:"code"`
+	Purpose          string            `json:"purpose"`
+	Status           string            `json:"status"`
+	SendAt           time.Time         `json:"send_at"`
+	Team             bool              `json:"team"`
+	Author           string            `json:"author"`
+	Preview          string            `json:"preview,omitempty"`
+	ConfirmationHint string            `json:"confirmation_hint,omitempty"`
+	Recipients       []NoticeRecipient `json:"recipients"`
+	requester        *uuid.UUID
+	body             string
+	created          time.Time
 }
 
 type NoticeDirectory struct {
@@ -165,6 +166,14 @@ func (n NoticeResult) message(name string) string {
 }
 
 func (n NoticeResult) previewText() string {
+	return n.previewWithPrompt("Responde «sí» u «OK» para confirmar.")
+}
+
+func (n NoticeResult) legacyPreview() string {
+	return n.previewWithPrompt(fmt.Sprintf("Responde CONFIRMAR %s o CANCELAR %s.", n.Code, n.Code))
+}
+
+func (n NoticeResult) previewWithPrompt(prompt string) string {
 	if n.requester == nil {
 		return n.message(n.Recipients[0].Name)
 	}
@@ -176,7 +185,7 @@ func (n NoticeResult) previewText() string {
 	if n.SendAt.After(n.created) {
 		when = n.SendAt.In(time.FixedZone("Lima", -5*60*60)).Format("02/01/2006 15:04:05") + " (Lima)"
 	}
-	return fmt.Sprintf("Aviso privado de %s\nPara %s\n%s\n\n%s\n\nResponde CONFIRMAR %s o CANCELAR %s.", n.Author, strings.Join(names, ", "), when, n.body, n.Code, n.Code)
+	return fmt.Sprintf("Aviso privado de %s\nPara %s\n%s\n\n%s\n\n%s", n.Author, strings.Join(names, ", "), when, n.body, prompt)
 }
 
 // A retried key recovers the original audience, even after membership changes.
@@ -263,6 +272,9 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 		return nil, err
 	}
 	n.Preview = n.previewText()
+	if n.Status == "pending_confirmation" {
+		n.ConfirmationHint = "Envía preview sin cambios al solicitante. Cuando responda sí, OK, bien, continúa, bien continúa o listo, llama a confirm_whatsapp_notice con notice_id y el event_id de su respuesta. No pidas código ni aprobación de otra persona. Si hay varios avisos, pide que responda citando la vista previa."
+	}
 	if utf8.RuneCountInString(n.Preview) > 4096 {
 		return nil, &MCPSendUnavailable{"Acorta el texto para que la vista previa completa quepa en un mensaje."}
 	}
@@ -290,8 +302,8 @@ func (r *Repositories) changeNotice(ctx context.Context, p MCPChatActor, id uuid
 	if err != nil {
 		return nil, err
 	}
-	var requestMsg *uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT request_message FROM mcp_notices WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND id=$4 AND notice_revision=$5 FOR UPDATE`, p.Account, p.Client, p.User, id, d.revision).Scan(&requestMsg)
+	var requestMsg, confirmedBy *uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT request_message,confirmation_message FROM mcp_notices WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND id=$4 AND notice_revision=$5 FOR UPDATE`, p.Account, p.Client, p.User, id, d.revision).Scan(&requestMsg, &confirmedBy)
 	if err != nil {
 		return nil, errNoticeDenied
 	}
@@ -299,14 +311,13 @@ func (r *Repositories) changeNotice(ctx context.Context, p MCPChatActor, id uuid
 	if err != nil {
 		return nil, err
 	}
-	command := "CONFIRMAR "
-	if cancel {
-		command = "CANCELAR "
-	}
-	if !strings.EqualFold(strings.TrimSpace(ev.body), command+n.Code) || ev.received.Before(n.created) {
+	if ev.received.Before(n.created) {
 		return nil, ErrMCPEventUnauthorized
 	}
 	if cancel {
+		if !strings.EqualFold(strings.TrimSpace(ev.body), "CANCELAR "+n.Code) {
+			return nil, ErrMCPEventUnauthorized
+		}
 		// All current members can stop unclaimed sends, including someone else's.
 		if n.Status == "cancelled" {
 			return n, nil
@@ -325,28 +336,21 @@ func (r *Repositories) changeNotice(ctx context.Context, p MCPChatActor, id uuid
 		if requestMsg == nil || n.requester == nil || *n.requester != ev.member || ev.message == *requestMsg || n.Status == "cancelled" {
 			return nil, ErrMCPEventUnauthorized
 		}
-		if n.Status == "ready" {
-			return n, nil
+		legacy := strings.EqualFold(strings.TrimSpace(ev.body), "CONFIRMAR "+n.Code)
+		if !legacy && !noticeAffirmative(ev.body) {
+			return nil, &MCPSendUnavailable{"Para confirmar, responde «sí» u «OK» a la vista previa en el mismo chat privado."}
+		}
+		if confirmedBy != nil {
+			if *confirmedBy == ev.message && (n.Status == "ready" || n.Status == "partial" || n.Status == "dispatched") {
+				return n, nil
+			}
+			return nil, ErrMCPEventUnauthorized
 		}
 		if n.Status != "pending_confirmation" {
 			return nil, errNoticeDenied
 		}
-		// Never trust the model's assertion that it displayed the audience and text.
-		var shown bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_direct_sends a
- JOIN mcp_event_outbox o ON o.account_id=a.account_id AND o.event_id=a.event_reply_id
- JOIN messages m ON m.account_id=a.account_id AND m.chat_id=a.chat_id AND m.id=a.message_id
- WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND o.message_id=$4
- AND a.state='sent' AND m.body=$5 AND m.is_from_me AND a.reserved_at<=$6
- AND m.timestamp<=$6 AND m.created_at<=$6 AND NOT COALESCE(m.is_edited,false)
- AND NOT mcp_chat_message_hidden(m.account_id,m.id,m.is_revoked,m.is_view_once,m.mcp_hide_after)
- AND (m.mcp_hide_after IS NULL OR m.mcp_hide_after>clock_timestamp())
- FOR SHARE OF m)`, p.Account, p.Client, p.User, *requestMsg, n.previewText(), ev.received).Scan(&shown)
-		if err != nil {
+		if err = verifyNoticePreview(ctx, tx, p, d.revision, ev, id, legacy); err != nil {
 			return nil, err
-		}
-		if !shown {
-			return nil, &MCPSendUnavailable{"Primero envía la vista previa exacta al chat privado original y solicita una nueva confirmación."}
 		}
 		_, err = tx.Exec(ctx, `UPDATE mcp_notices SET confirmed_at=clock_timestamp(),confirmation_message=$4 WHERE account_id=$1 AND client_id=$2 AND id=$3`, p.Account, p.Client, id, ev.message)
 	}

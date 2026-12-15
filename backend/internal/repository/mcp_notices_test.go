@@ -45,6 +45,19 @@ func TestNoticePurposeRequiresItsOwnPermission(t *testing.T) {
 	}
 }
 
+func TestNoticeAffirmative(t *testing.T) {
+	for _, body := range []string{"sí", "Si", " SÍ ", "¡Ok!", "ok.", "bien", "Continúa", "CONTINUA", "Bien, continúa.", "bien  continua", "Listo"} {
+		if !noticeAffirmative(body) {
+			t.Errorf("expected consent for %q", body)
+		}
+	}
+	for _, body := range []string{"", "no", "OK?", "¿sí?", "si cambia el texto", "ok no", "sí, pero espera", "casi", "CANCELAR", "CONFIRMAR 12AB34CD", "bien, continúa mañana", "no está bien"} {
+		if noticeAffirmative(body) {
+			t.Errorf("unexpected consent for %q", body)
+		}
+	}
+}
+
 func TestNoticeAttributionAndProjection(t *testing.T) {
 	member := uuid.New()
 	n := NoticeResult{requester: &member, Author: "Ana", body: "Reunión a las 5", Code: "12AB34CD",
@@ -54,10 +67,16 @@ func TestNoticeAttributionAndProjection(t *testing.T) {
 		t.Error(got)
 	}
 	preview := n.previewText()
-	for _, item := range []string{"15:00:00 (Lima)", "Ana, Bruno", "CONFIRMAR 12AB34CD", "CANCELAR 12AB34CD"} {
+	for _, item := range []string{"15:00:00 (Lima)", "Ana, Bruno", "sí", "OK"} {
 		if !strings.Contains(preview, item) {
 			t.Errorf("preview missing %q", item)
 		}
+	}
+	if strings.Contains(preview, n.Code) || strings.Contains(preview, "CONFIRMAR") {
+		t.Fatal("a short confirmation must not show a code")
+	}
+	if !strings.HasSuffix(n.legacyPreview(), "Responde CONFIRMAR 12AB34CD o CANCELAR 12AB34CD.") {
+		t.Fatal("legacy preview changed")
 	}
 	encoded, err := json.Marshal(n)
 	if err != nil || strings.Contains(string(encoded), "private-number") || strings.Contains(string(encoded), "Reunión") {

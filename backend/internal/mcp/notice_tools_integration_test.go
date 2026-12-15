@@ -62,6 +62,7 @@ type noticeTestReceipt struct {
 	ID      string `json:"notice_id"`
 	Code    string
 	Preview string
+	Hint    string `json:"confirmation_hint"`
 	Status  string
 	Notices []struct {
 		ID   string `json:"notice_id"`
@@ -112,13 +113,16 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 	// The compatibility harness supplies a verified owner but no device phone.
 	// Reopening a private chat also requires a matching sender in its history.
 	exec(`UPDATE devices SET phone='12025550100' WHERE account_id=$1 AND id=$2`, h.account, h.device)
-	incoming := func(idx int, body string) string {
+	incoming := func(idx int, body string, quote ...string) string {
 		t.Helper()
 		chat := []uuid.UUID{h.chat, h.outsiderChat}[idx]
 		from := strings.TrimPrefix(members[idx].Phone, "+") + "@s.whatsapp.net"
 		kind, status := "text", "received"
 		m := &domain.Message{AccountID: h.account, DeviceID: &h.device, ChatID: chat, MessageID: uuid.NewString(), FromJID: &from,
 			Body: &body, MessageType: &kind, Status: &status, Timestamp: time.Now()}
+		if len(quote) != 0 {
+			m.QuotedMessageID = &quote[0]
+		}
 		companion := repository.WithCompanionSession(ctx, h.epoch.String())
 		if err := repos.Message.Create(repository.WithMCPEventIncoming(companion), m); err != nil {
 			t.Fatal(err)
@@ -180,7 +184,7 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 		}
 		_, err = h.db.Exec(ctx, `INSERT INTO messages(id,account_id,chat_id,device_id,message_id,from_jid,body,is_from_me,timestamp,send_operation_id,sender,status)
 		 VALUES($1,$2,$3,$4,$5,'fixture@lid',$6,true,clock_timestamp(),$7,jsonb_build_object('origin','mcp','user_id',$8::text),'sent')`,
-			msg, p.Account, chat, h.device, msg.String(), body, op, p.User.String())
+			msg, p.Account, chat, h.device, "WA-"+uuid.NewString(), body, op, p.User.String())
 		if err != nil {
 			t.Errorf("synthetic receipt: %v", err)
 			return nil, err
@@ -278,10 +282,10 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 		t.Fatal("opt-out during dispatch did not block admission", err)
 	}
 
-	prepare := func(team, future bool) noticeTestReceipt {
+	request := func(who int, team, future bool, body string) (noticeTestReceipt, string) {
 		t.Helper()
-		event := incoming(0, "Recordatorio")
-		in := args{"purpose": "reminder", "event_id": event, "body": "La reunión es a las cinco.", "idempotency_key": uuid.New()}
+		event := incoming(who, "Recordatorio")
+		in := args{"purpose": "reminder", "event_id": event, "body": body, "idempotency_key": uuid.New()}
 		if team {
 			in["team"] = true
 		} else {
@@ -291,33 +295,67 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 			in["send_at"] = time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339)
 		}
 		n := call(prepareNoticeTool, in, false)
-		if n.ID == "" || len(n.Code) != 8 || !strings.Contains(n.Preview, n.Code) || !strings.Contains(n.Preview, "Bruno") {
-			t.Fatal("missing private preview")
+		if n.ID == "" || !strings.Contains(n.Hint, confirmNoticeTool) || n.Status != "pending_confirmation" || len(n.Code) != 8 || strings.Contains(n.Preview, n.Code) ||
+			!strings.Contains(n.Preview, "sí") || !strings.Contains(n.Preview, "OK") ||
+			!strings.Contains(n.Preview, members[who].Name) || !strings.Contains(n.Preview, "Bruno") || !strings.Contains(n.Preview, body) {
+			t.Fatal("expected a private preview with short replies and a separate cancellation code")
 		}
 		call(sendNoticeTool, args{"notice_id": n.ID}, true)
-		confirm := func(who int, denied bool) {
-			t.Helper()
-			call(confirmNoticeTool, args{"notice_id": n.ID, "event_id": incoming(who, "CONFIRMAR "+n.Code)}, denied)
-		}
-		confirm(0, true)
-		call("send_chat_message", args{"event_id": event, "body": n.Preview, "idempotency_key": uuid.New()}, false)
-		confirm(1, true)
-		if !team && !future {
-			// Even a matching body and code cannot authorize a modified or
-			// withdrawn preview. A fresh copy must reach the requester.
-			exec(`UPDATE messages SET is_edited=true WHERE account_id=$1 AND chat_id=$2 AND body=$3`, h.account, h.chat, n.Preview)
-			confirm(0, true)
-			exec(`UPDATE messages SET is_edited=false,is_revoked=true WHERE account_id=$1 AND chat_id=$2 AND body=$3`, h.account, h.chat, n.Preview)
-			confirm(0, true)
-			call("send_chat_message", args{"event_id": event, "body": n.Preview, "idempotency_key": uuid.New()}, false)
-		}
-		confirm(0, false)
-		if future {
-			call(sendNoticeTool, args{"notice_id": n.ID}, true)
-		}
-		return n
+		return n, event
 	}
-	delegated := dispatch(prepare(false, false))
+	// WhatsApp quotes refer to the provider stanza, not the local messages.id.
+	show := func(event, preview string) string {
+		t.Helper()
+		key := uuid.New()
+		call("send_chat_message", args{"event_id": event, "body": preview, "idempotency_key": key}, false)
+		var providerID string
+		err := h.db.QueryRow(ctx, `SELECT m.message_id FROM mcp_direct_sends a
+			JOIN messages m ON m.account_id=a.account_id AND m.id=a.message_id
+			WHERE a.account_id=$1 AND a.client_id=$2 AND a.idempotency_key=$3 AND a.event_reply_id=$4`,
+			h.account, client.ID, key, event).Scan(&providerID)
+		if err != nil || providerID == "" {
+			t.Fatal("missing WhatsApp preview receipt", err)
+		}
+		return providerID
+	}
+	confirm := func(n noticeTestReceipt, event string, denied bool) {
+		t.Helper()
+		result := call(confirmNoticeTool, args{"notice_id": n.ID, "event_id": event}, denied)
+		if !denied && (result.ID != n.ID || result.Status != "ready") {
+			t.Fatal("confirmation did not authorize the selected notice")
+		}
+	}
+
+	const reminder = "La reunión es a las cinco."
+	n, requestEvent := request(0, false, false, reminder)
+	confirm(n, incoming(0, "OK"), true) // not shown yet
+	failedPreview := show(requestEvent, n.Preview)
+	exec(`UPDATE messages SET status='failed' WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, h.account, h.chat, failedPreview)
+	confirm(n, incoming(0, "OK", failedPreview), true)
+	preview := show(requestEvent, n.Preview)
+	confirm(n, incoming(1, "sí"), true) // another authorized member
+	confirm(n, incoming(0, "OK", "WA-"+uuid.NewString()), true)
+	for _, body := range []string{"no", "sí, pero espera", "OK?", "CONFIRMAR " + n.Code} {
+		confirm(n, incoming(0, body, preview), true)
+	}
+	confirm(n, incoming(0, "OK"), true) // unrelated messages intervened
+	exec(`UPDATE messages SET is_edited=true WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, h.account, h.chat, preview)
+	confirm(n, incoming(0, "sí", preview), true)
+	exec(`UPDATE messages SET is_edited=false,is_revoked=true WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, h.account, h.chat, preview)
+	confirm(n, incoming(0, "OK", preview), true)
+	preview = show(requestEvent, n.Preview)
+	for _, edit := range []bool{true, false} {
+		reply := incoming(0, "sí", preview)
+		exec(`UPDATE messages m SET is_edited=$3,is_revoked=NOT $3 FROM mcp_event_outbox o
+			WHERE o.account_id=$1 AND o.event_id=$2 AND m.account_id=o.account_id AND m.id=o.message_id`, h.account, reply, edit)
+		confirm(n, reply, true)
+	}
+	show(requestEvent, n.Preview)
+	yes := incoming(0, "sí")
+	confirm(n, yes, false)
+	confirm(n, yes, false)              // retry the same event
+	confirm(n, incoming(0, "sí"), true) // a new event cannot replace that authorization
+	delegated := dispatch(n)
 	if len(delegated.Recipients) != 1 || delegated.Recipients[0].Name != "Bruno" || delegated.Recipients[0].Operation == "" {
 		t.Fatal("delegated delivery mismatch")
 	}
@@ -326,7 +364,39 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 		t.Fatal("missing verified attribution", err)
 	}
 
-	cancelled := prepare(false, true)
+	// Two distinct requests with active previews need a WhatsApp quote, even
+	// when the short answer immediately follows the second preview.
+	earlier, eventA := request(0, false, false, "Revisar el horario.")
+	quoteA := show(eventA, earlier.Preview)
+	later, eventB := request(0, false, false, "Revisar la sala.")
+	quoteB := show(eventB, later.Preview)
+	ambiguous := incoming(0, "OK")
+	confirm(earlier, ambiguous, true)
+	confirm(later, ambiguous, true)
+	chosen := incoming(0, "OK", quoteA)
+	confirm(later, chosen, true)
+	confirm(earlier, chosen, false)
+	confirm(later, chosen, true)
+	confirm(later, incoming(0, "bien", quoteB), false)
+
+	// Only a previously displayed legacy preview can authorize a legacy command.
+	legacy, oldEvent := request(0, false, false, reminder)
+	show(oldEvent, "Aviso privado de Ana\nPara Bruno\nAl confirmar\n\n"+reminder+"\n\nResponde CONFIRMAR "+legacy.Code+" o CANCELAR "+legacy.Code+".")
+	confirm(legacy, incoming(0, "CONFIRMAR "+legacy.Code), false)
+
+	expired, expiredEvent := request(0, false, false, reminder)
+	show(expiredEvent, expired.Preview)
+	exec(`UPDATE mcp_notices SET created_at=created_at-interval '31 minutes',send_at=send_at-interval '31 minutes'
+		WHERE account_id=$1 AND client_id=$2 AND id=$3`, h.account, client.ID, expired.ID)
+	confirm(expired, incoming(0, "OK"), true)
+	if call(noticeStatusTool, args{"notice_id": expired.ID}, false).Status != "expired" {
+		t.Fatal("unconfirmed notice outlived its 30 minute window")
+	}
+
+	cancelled, cancelEvent := request(0, false, true, reminder)
+	show(cancelEvent, cancelled.Preview)
+	confirm(cancelled, incoming(0, "continúa"), false)
+	call(sendNoticeTool, args{"notice_id": cancelled.ID}, true)
 	pending := call(listNoticesTool, args{"event_id": incoming(1, "Consultar encargos")}, false)
 	visible := false
 	for _, n := range pending.Notices {
@@ -347,7 +417,15 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 
 	// Dot retained only the notice ID. Reauthorizing after a membership
 	// change must not add an unconfirmed person or revive a removed one.
-	team := prepare(true, true)
+	// Bruno can request and confirm his own team notices without Ana's approval.
+	own, ownEvent := request(1, true, false, "Revisar la agenda.")
+	show(ownEvent, own.Preview)
+	confirm(own, incoming(0, "OK"), true)
+	confirm(own, incoming(1, "bien continúa"), false)
+	team, teamEvent := request(1, true, true, reminder)
+	show(teamEvent, team.Preview)
+	confirm(team, incoming(1, "listo"), false)
+	call(sendNoticeTool, args{"notice_id": team.ID}, true)
 	if len(team.Recipients) != 3 {
 		t.Fatal("team must include the requester")
 	}

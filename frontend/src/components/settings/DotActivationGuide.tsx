@@ -31,7 +31,9 @@ export function DotPrompt({ settings }: { settings: EventSettingsDraft }) {
     parts.push('Para avisos privados usa list_authorized_recipients y prepare_whatsapp_notice. Aclara nombres ambiguos.')
     if (settings.notice_proactive) parts.push('Puedes proponer mejoras por iniciativa propia a una sola persona en el momento, solo con fuentes de trabajo autorizadas.')
     if (settings.notice_delegated || settings.notice_team) {
-      parts.push('Recibe encargos solo por WhatsApp privado. Envía preview sin cambios mediante send_chat_message con el event_id del solicitante. Espera su CONFIRMAR con el código. Usa confirm_whatsapp_notice con su respuesta.')
+      parts.push('Recibe encargos solo por WhatsApp privado. Envía preview sin cambios mediante send_chat_message con el event_id del solicitante.')
+      parts.push('Cada solicitante, incluido el titular, confirma su propio encargo en ese chat. Acepta «sí», «ok», «bien», «continúa», «bien, continúa» o «listo», sin distinguir mayúsculas ni tildes. No pidas código ni autorización de un administrador.')
+      parts.push('Si hay varias vistas previas pendientes, pide al solicitante que cite la correspondiente al responder. Usa confirm_whatsapp_notice con el notice_id del encargo y el nuevo event_id de su respuesta.')
       if (settings.notice_team) parts.push('Todo el equipo incluye al solicitante. Conserva la lista confirmada.')
       parts.push('Tú gestionas la agenda. Guarda el notice_id en la tarea y verifica la programación antes de anunciarla. Cualquier integrante puede consultar el código con list_whatsapp_notices desde su chat privado. Si envía CANCELAR con el código, usa cancel_whatsapp_notice con su evento y desactiva la tarea en Dot por notice_id.')
     }

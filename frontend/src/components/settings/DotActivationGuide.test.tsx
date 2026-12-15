@@ -114,17 +114,23 @@ it('copies one subscription for the entire list and directs replies only to each
   expect(write).toHaveBeenCalledTimes(1)
 })
 
-it('keeps one-member notices on the restricted profile and leaves scheduling with Dot', async () => {
+it.each(['notice_team', 'notice_delegated'] as const)('keeps %s confirmation private to the requester and cancellation by code', async permission => {
   const write = vi.fn().mockResolvedValue(undefined)
   mockCopy(write)
   render(<DotActivationGuide connection={{
-    ...assistant, notice_team: true, notice_members: [{ phone: assistant.events_authorized_phone!, name: 'Nombre privado' }],
+    ...assistant, [permission]: true, notice_members: [{ phone: assistant.events_authorized_phone!, name: 'Nombre privado' }],
   }} />)
   fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
   await screen.findByText('Mensaje copiado')
   const text = write.mock.calls[0][0]
-  expect(text).toMatch(/preview sin cambios.*send_chat_message.*event_id.*CONFIRMAR.*incluye al solicitante.*gestionas la agenda.*list_whatsapp_notices.*CANCELAR.*send_authorized_whatsapp_message/)
-  expect(text).not.toMatch(/1202555|Nombre privado|iniciativa propia/)
+  expect(text).toMatch(/WhatsApp privado.*preview sin cambios.*send_chat_message.*event_id del solicitante/)
+  expect(text).toContain('Cada solicitante, incluido el titular, confirma su propio encargo en ese chat.')
+  expect(text).toContain('«sí», «ok», «bien», «continúa», «bien, continúa» o «listo», sin distinguir mayúsculas ni tildes')
+  expect(text).toContain('No pidas código ni autorización de un administrador.')
+  expect(text).toMatch(/varias vistas previas pendientes.*cite la correspondiente.*confirm_whatsapp_notice.*notice_id.*nuevo event_id de su respuesta/)
+  expect(text.includes('Todo el equipo incluye al solicitante')).toBe(permission === 'notice_team')
+  expect(text).toMatch(/gestionas la agenda.*list_whatsapp_notices.*CANCELAR con el código.*cancel_whatsapp_notice.*send_authorized_whatsapp_message/)
+  expect(text).not.toMatch(/CONFIRMAR|1202555|Nombre privado|iniciativa propia/)
 })
 
 it('protects group replies with one authorized phone and explains how to make a real mention', async () => {

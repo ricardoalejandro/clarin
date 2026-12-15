@@ -66,6 +66,11 @@ func TestNoticeCatalogIsOptInAndIndependentOfReply(t *testing.T) {
 			if name == ownerMessageTool && (tool.Meta.AdditionalFields["openai/fileParams"] == nil || schema.Properties["file"] == nil || schema.Properties["event_id"] != nil || !slices.Equal(schema.Required, []string{"recipient_id", "idempotency_key"})) {
 				t.Fatal("invalid owner delivery catalog")
 			}
+			if name == prepareNoticeTool || name == confirmNoticeTool {
+				if strings.Contains(tool.Description, "CONFIRMAR") || !strings.Contains(tool.Description, "«OK»") || !strings.Contains(tool.Description, "«sí»") {
+					t.Errorf("%s must ask for a short WhatsApp reply", name)
+				}
+			}
 			if (name == sendNoticeTool || name == noticeStatusTool) && (!slices.Equal(schema.Required, []string{"notice_id"}) || len(schema.Properties) != 1) {
 				t.Errorf("%s must use only the fixed notice", name)
 			}
