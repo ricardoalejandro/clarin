@@ -217,6 +217,7 @@ func TestNoticeOAuthLifecycle(t *testing.T) {
 		catalog := rec.Body.String()
 		if rec.Code != http.StatusOK || !strings.Contains(catalog, "send_chat_message") ||
 			strings.Contains(catalog, "send_authorized_whatsapp_message") != want ||
+			strings.Contains(catalog, ownerMessageTool) != want ||
 			strings.Contains(catalog, "recipient_phone") || strings.Contains(catalog, "get_chat_history") {
 			t.Fatal("HTTP tool catalog disagrees with consent")
 		}

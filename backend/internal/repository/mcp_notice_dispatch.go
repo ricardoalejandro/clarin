@@ -11,6 +11,7 @@ import (
 
 type noticeDispatchKey struct{}
 type noticeDispatch struct {
+	owner                      *ownerDelivery
 	NoticeID, RecipientID, Key uuid.UUID
 	Phone, Body                string
 }
@@ -23,6 +24,9 @@ func noticeFromContext(ctx context.Context) *noticeDispatch {
 // Never allow a stale authorization to acquire a new recipient. This check
 // runs again under row locks at the existing pre-provider reservation boundary.
 func (n *noticeDispatch) validate(ctx context.Context, db mcpSendQueryer, p MCPChatActor, lock bool) error {
+	if n.owner != nil {
+		return n.validateOwner(ctx, db, p, lock)
+	}
 	q := `SELECT x.purpose,x.requester_id,x.requester_name,x.body,m.name` + noticeGrant + `
  JOIN mcp_notices x ON x.account_id=c.account_id AND x.client_id=c.id AND x.notice_revision=c.notice_revision AND x.user_id=g.user_id
  JOIN mcp_notice_recipients r ON r.account_id=c.account_id AND r.client_id=c.id AND r.notice_id=x.id
@@ -175,10 +179,10 @@ func (r *Repositories) ListNotices(ctx context.Context, p MCPChatActor, event st
 }
 
 type resolveNoticePhone func(context.Context, MCPChatActor, string, uuid.UUID) (uuid.UUID, error)
-type sendNoticeText func(context.Context, MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*MCPSendResult, error)
+type sendPrivateMessage func(context.Context, MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*MCPSendResult, error)
 
 // Dot owns the clock. No database worker scans or dispatches these records.
-func (r *Repositories) DispatchNotice(ctx context.Context, p MCPChatActor, id uuid.UUID, resolve resolveNoticePhone, send sendNoticeText) (*NoticeResult, error) {
+func (r *Repositories) DispatchNotice(ctx context.Context, p MCPChatActor, id uuid.UUID, resolve resolveNoticePhone, send sendPrivateMessage) (*NoticeResult, error) {
 	n, err := r.NoticeStatus(ctx, p, id)
 	if err != nil {
 		return nil, err

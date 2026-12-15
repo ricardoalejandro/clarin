@@ -254,7 +254,7 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 <li>Responder desde <strong>{{.Sender}}</strong> únicamente al chat que originó cada mensaje autorizado, sin acceso al historial general{{if not .Notices}} ni envíos a otros destinatarios{{end}}.</li>
 {{if .Notices}}
 <li><strong>Avisos privados.</strong> Dot podrá consultar los nombres de la lista e iniciar mensajes desde esta línea a los números autorizados aunque no hayan escrito antes.</li>
-{{if .NoticeProactive}}<li>Dot podrá enviar avisos individuales inmediatos por iniciativa propia, sin pedir confirmación por WhatsApp.</li>{{end}}
+{{if .NoticeProactive}}<li>Dot podrá enviar avisos individuales inmediatos por iniciativa propia, sin pedir confirmación por WhatsApp. Si hay un único número autorizado, también podrá recibir resultados de tareas con texto o archivos adjuntos.</li>{{end}}
 {{if .NoticeDelegated}}<li>Cualquier integrante podrá encargar un aviso a otra persona de la lista.</li>{{end}}
 {{if .NoticeTeam}}<li>Cualquier integrante podrá encargar un aviso a todo el equipo. Cada integrante recibirá un mensaje privado, incluido el solicitante.</li>{{end}}
 {{if or .NoticeDelegated .NoticeTeam}}<li>El solicitante confirmará cada encargo por WhatsApp. Dot gestionará la programación y cualquier integrante podrá cancelar un aviso pendiente.</li>{{end}}

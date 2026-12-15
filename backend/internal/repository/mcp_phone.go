@@ -45,10 +45,10 @@ func (r *Repositories) MCPRecordedPhoneTarget(ctx context.Context, p MCPChatActo
 	noticeID, recipientID := notice.sendIDs()
 	var chat uuid.UUID
 	var matches bool
-	err := r.DB().QueryRow(ctx, `SELECT a.chat_id,COALESCE(a.recipient_hash=sha256(convert_to($8::text,'UTF8')),
-	 EXISTS(SELECT 1 FROM chats c WHERE c.account_id=a.account_id AND c.id=a.chat_id AND c.jid=substr($8::text,2)||'@s.whatsapp.net'))
+	err := r.DB().QueryRow(ctx, `SELECT a.chat_id,COALESCE(a.recipient_hash=sha256(convert_to($9::text,'UTF8')),
+	 EXISTS(SELECT 1 FROM chats c WHERE c.account_id=a.account_id AND c.id=a.chat_id AND c.jid=substr($9::text,2)||'@s.whatsapp.net'))
 	 FROM mcp_direct_sends a WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.idempotency_key=$5 AND a.event_reply_id IS NULL AND `+mcpSenderGrant,
-		p.Account, p.Client, p.User, p.Session, key, noticeID, recipientID, phone).Scan(&chat, &matches)
+		p.Account, p.Client, p.User, p.Session, key, noticeID, recipientID, notice.ownerID(), phone).Scan(&chat, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil
 	}

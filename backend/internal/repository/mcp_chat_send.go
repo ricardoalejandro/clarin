@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/naperu/clarin/internal/domain"
 )
 
@@ -76,15 +77,22 @@ func matchesMCPIntent(hash, stored []byte) bool {
 }
 
 // Notice dispatches are created only by the server. Never combine their
-// authority with an incoming event, an attachment, or a quoted message.
+// authority with an event or quote. Only a separate owner delivery can bind a file.
 func (n *noticeDispatch) checkTransport(ctx context.Context) error {
 	if n == nil {
 		return nil
 	}
 	_, file := domain.MCPChatFileFromContext(ctx)
-	if n.NoticeID == uuid.Nil || n.RecipientID == uuid.Nil || n.Key == uuid.Nil ||
-		!domain.ValidWhatsAppE164(n.Phone) || strings.TrimSpace(n.Body) == "" ||
-		file || eventReplyFromContext(ctx).eventID != "" {
+	if n.RecipientID == uuid.Nil || n.Key == uuid.Nil || !domain.ValidWhatsAppE164(n.Phone) || eventReplyFromContext(ctx).eventID != "" {
+		return ErrMCPSendConflict
+	}
+	if n.owner != nil {
+		if n.NoticeID != uuid.Nil || !n.owner.matchesFile(ctx) || (!file && strings.TrimSpace(n.Body) == "") {
+			return ErrMCPSendConflict
+		}
+		return nil
+	}
+	if n.NoticeID == uuid.Nil || strings.TrimSpace(n.Body) == "" || file {
 		return ErrMCPSendConflict
 	}
 	return nil
@@ -98,7 +106,7 @@ func (n *noticeDispatch) checkText(ctx context.Context, key uuid.UUID, body stri
 }
 
 func (n *noticeDispatch) sendIDs() (*uuid.UUID, *uuid.UUID) {
-	if n == nil {
+	if n == nil || n.owner != nil {
 		return nil, nil
 	}
 	return &n.NoticeID, &n.RecipientID
@@ -106,12 +114,13 @@ func (n *noticeDispatch) sendIDs() (*uuid.UUID, *uuid.UUID) {
 
 // A reauthorized administrator of the same connection can reconcile a lost
 // response. A regular tool can never look up a private notice operation.
-// $6 and $7 bind both the retry and phone lookup to the same dispatch.
+// $6, $7 and $8 isolate ordinary replies, notices and private task deliveries.
 const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_chat_grants_v2 g
 	JOIN mcp_clients client ON client.id=g.client_id AND client.account_id=g.account_id
 	WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
+	AND a.owner_recipient_id IS NOT DISTINCT FROM $8::uuid
 	AND (($6::uuid IS NULL AND $7::uuid IS NULL AND a.notice_id IS NULL AND a.notice_recipient_id IS NULL
-	      AND client.events_replies_only=(a.event_reply_id IS NOT NULL))
+	      AND client.events_replies_only=(a.event_reply_id IS NOT NULL OR a.owner_recipient_id IS NOT NULL))
 	     OR (client.events_replies_only AND a.notice_id=$6 AND a.notice_recipient_id=$7
 	         AND a.event_reply_id IS NULL AND a.session_id=g.session_id))
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))) `
@@ -135,7 +144,7 @@ func mcpSendRecord(ctx context.Context, db mcpSendQueryer, p MCPChatActor, colum
 			WHERE a.state IN('sending','uncertain') AND m.account_id=a.account_id AND m.chat_id=a.chat_id AND m.send_operation_id=a.id
 			AND m.sender->>'origin'='mcp' AND m.sender->>'user_id'=a.user_id::text LIMIT 1) m ON true
 		WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.`+column+`=$5 AND `+mcpSenderGrant,
-		p.Account, p.Client, p.User, p.Session, value, noticeID, recipientID).Scan(&r.OperationID, &r.ChatID, &r.State, &r.MessageID, &stored, &eventID, &session)
+		p.Account, p.Client, p.User, p.Session, value, noticeID, recipientID, notice.ownerID()).Scan(&r.OperationID, &r.ChatID, &r.State, &r.MessageID, &stored, &eventID, &session)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +219,9 @@ func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, ch
 	}
 	if err == nil && notice != nil {
 		err = notice.checkPeer(ctx, db, p.Account, target, lock)
+		if err == nil && !lock && notice.owner != nil {
+			err = notice.checkContact(ctx, db, p.Account, chat, target.JID)
+		}
 	}
 	if err == nil && reply.eventID != "" {
 		if target.JID != reply.jid {
@@ -297,16 +309,20 @@ func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target 
 	recent AS MATERIALIZED (SELECT a.reserved_at FROM mcp_direct_sends a,instant WHERE a.account_id=$1 AND a.reserved_at>instant.t-interval '60 seconds'
 		ORDER BY a.reserved_at DESC LIMIT 50),
 	budget AS(SELECT CASE WHEN count(*)<50 THEN 0 ELSE GREATEST(1,ceil(extract(epoch FROM min(reserved_at)+interval '60 seconds'-(SELECT t FROM instant)))::int) END AS wait FROM recent),
-	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state,event_reply_id,notice_id,notice_recipient_id,recipient_hash)
-		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending',NULLIF($13::text,''),$14::uuid,$15::uuid,
+	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state,event_reply_id,notice_id,notice_recipient_id,owner_recipient_id,recipient_hash)
+		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending',NULLIF($13::text,''),$14::uuid,$15::uuid,$16::uuid,
 		(SELECT sha256(convert_to('+'||split_part(CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid WHEN c.jid=o.own_lid THEN o.own_pn ELSE pair.pn_jid END,'@',1),'UTF8'))
 		 FROM chats c LEFT JOIN whatsapp_conversation_owners o ON o.account_id=c.account_id AND o.id=c.whatsapp_owner_id
 		 LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=c.account_id AND scope.device_id=c.device_id AND scope.session_fingerprint=$12
 		 LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=c.jid
 		 WHERE c.account_id=$1 AND c.id=$8 AND c.jid NOT LIKE '%@g.us')
 		FROM instant,budget WHERE budget.wait=0 RETURNING id)
-	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision, target.Fingerprint, reply.eventID, noticeID, recipientID).Scan(&wait)
+	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision, target.Fingerprint, reply.eventID, noticeID, recipientID, notice.ownerID()).Scan(&wait)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "mcp_owner_delivery_key" {
+			return nil, ErrMCPSendConflict
+		}
 		return nil, err
 	}
 	if wait > 0 {
