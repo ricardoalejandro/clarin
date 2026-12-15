@@ -102,6 +102,33 @@ it('only grants group mentions explicitly and removes general history for group 
   }))
 })
 
+it('requires explicit consent to enable private notices and resets consent after changing the recipients', () => {
+  const onCreate = start()
+  fill(people.slice(0, 2).join(','))
+  fireEvent.click(add())
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Por iniciativa de Dot' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'A todo el equipo' }))
+  expect(screen.queryByText('Solo respuestas.')).toBeNull()
+  const consent = screen.getByRole('checkbox', { name: /Confirmo que los integrantes/ })
+  const member = (n: number, value: string) => fireEvent.change(screen.getByLabelText('Nombre del integrante ' + n), { target: { value } })
+  member(1, 'Eva')
+  member(2, 'Éva')
+  expect(screen.getByText(/Hay nombres repetidos/)).toBeVisible()
+  member(2, 'Eva Cruz')
+  expect(next()).toBeDisabled()
+  fireEvent.click(consent)
+  expect(next()).toBeEnabled()
+  fireEvent.change(screen.getByLabelText('WhatsApp del integrante 2'), { target: { value: people[2] } })
+  expect(consent).not.toBeChecked()
+  expect(next()).toBeDisabled()
+  fireEvent.click(consent)
+  create()
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    events_authorized_phones: [people[0], people[2]], notice_proactive: true, notice_delegated: false, notice_team: true, notice_consent: true, send_only: true,
+    notice_members: [{ name: 'Eva', phone: people[0] }, { name: 'Eva Cruz', phone: people[2] }],
+  }))
+})
+
 it('separates a Dot draft from a new read-only connection', () => {
   const onCreate = start()
   fill(people[0])

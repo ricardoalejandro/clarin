@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -74,12 +75,45 @@ func matchesMCPIntent(hash, stored []byte) bool {
 	return bytes.Equal(hash, stored)
 }
 
+// Notice dispatches are created only by the server. Never combine their
+// authority with an incoming event, an attachment, or a quoted message.
+func (n *noticeDispatch) checkTransport(ctx context.Context) error {
+	if n == nil {
+		return nil
+	}
+	_, file := domain.MCPChatFileFromContext(ctx)
+	if n.NoticeID == uuid.Nil || n.RecipientID == uuid.Nil || n.Key == uuid.Nil ||
+		!domain.ValidWhatsAppE164(n.Phone) || strings.TrimSpace(n.Body) == "" ||
+		file || eventReplyFromContext(ctx).eventID != "" {
+		return ErrMCPSendConflict
+	}
+	return nil
+}
+
+func (n *noticeDispatch) checkText(ctx context.Context, key uuid.UUID, body string, replies []uuid.UUID) error {
+	if n != nil && (key != n.Key || body != n.Body || len(replies) != 0) {
+		return ErrMCPSendConflict
+	}
+	return n.checkTransport(ctx)
+}
+
+func (n *noticeDispatch) sendIDs() (*uuid.UUID, *uuid.UUID) {
+	if n == nil {
+		return nil, nil
+	}
+	return &n.NoticeID, &n.RecipientID
+}
+
 // A reauthorized administrator of the same connection can reconcile a lost
-// response. The current grant must still authorize direct sends for this actor.
+// response. A regular tool can never look up a private notice operation.
+// $6 and $7 bind both the retry and phone lookup to the same dispatch.
 const mcpSenderGrant = ` EXISTS(SELECT FROM mcp_active_chat_grants_v2 g
 	JOIN mcp_clients client ON client.id=g.client_id AND client.account_id=g.account_id
 	WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4
-	AND (client.events_replies_only)=(a.event_reply_id IS NOT NULL)
+	AND (($6::uuid IS NULL AND $7::uuid IS NULL AND a.notice_id IS NULL AND a.notice_recipient_id IS NULL
+	      AND client.events_replies_only=(a.event_reply_id IS NOT NULL))
+	     OR (client.events_replies_only AND a.notice_id=$6 AND a.notice_recipient_id=$7
+	         AND a.event_reply_id IS NULL AND a.session_id=g.session_id))
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))) `
 
 type mcpSendQueryer interface {
@@ -91,6 +125,8 @@ func mcpSendRecord(ctx context.Context, db mcpSendQueryer, p MCPChatActor, colum
 	var stored []byte
 	var eventID string
 	var session uuid.UUID
+	notice := noticeFromContext(ctx)
+	noticeID, recipientID := notice.sendIDs()
 	// "column" is chosen only by the two internal call sites.
 	err := db.QueryRow(ctx, `SELECT a.id,a.chat_id,CASE WHEN m.id IS NOT NULL THEN 'sent'
 		WHEN a.state='sending' AND a.reserved_at < now()-interval '2 minutes' THEN 'uncertain' ELSE a.state END,
@@ -99,9 +135,14 @@ func mcpSendRecord(ctx context.Context, db mcpSendQueryer, p MCPChatActor, colum
 			WHERE a.state IN('sending','uncertain') AND m.account_id=a.account_id AND m.chat_id=a.chat_id AND m.send_operation_id=a.id
 			AND m.sender->>'origin'='mcp' AND m.sender->>'user_id'=a.user_id::text LIMIT 1) m ON true
 		WHERE a.account_id=$1 AND a.client_id=$2 AND a.user_id=$3 AND a.`+column+`=$5 AND `+mcpSenderGrant,
-		p.Account, p.Client, p.User, p.Session, value).Scan(&r.OperationID, &r.ChatID, &r.State, &r.MessageID, &stored, &eventID, &session)
+		p.Account, p.Client, p.User, p.Session, value, noticeID, recipientID).Scan(&r.OperationID, &r.ChatID, &r.State, &r.MessageID, &stored, &eventID, &session)
 	if err != nil {
 		return nil, err
+	}
+	if notice != nil {
+		if err := notice.validate(ctx, db, p, false); err != nil {
+			return nil, err
+		}
 	}
 	reply := eventReplyFromContext(ctx)
 	if eventID != reply.eventID || (eventID != "" && (r.ChatID != reply.chat || session != p.Session)) {
@@ -123,6 +164,9 @@ func (r *Repositories) MCPSendStatus(ctx context.Context, p MCPChatActor, id uui
 }
 
 func (r *Repositories) MCPFindSend(ctx context.Context, p MCPChatActor, chat, key uuid.UUID, body string, replies ...uuid.UUID) (*MCPSendResult, error) {
+	if err := noticeFromContext(ctx).checkText(ctx, key, body, replies); err != nil {
+		return nil, err
+	}
 	existing, err := mcpSendRecord(ctx, r.DB(), p, "idempotency_key", key, mcpIntentHash(ctx, chat, body, replies...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -136,6 +180,16 @@ func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, ch
 	if reply.eventID != "" && chat != reply.chat {
 		return target, ErrMCPEventUnauthorized
 	}
+	notice := noticeFromContext(ctx)
+	if notice != nil {
+		if err := notice.checkTransport(ctx); err != nil {
+			return target, err
+		}
+		if err := notice.validate(ctx, db, p, lock); err != nil {
+			return target, err
+		}
+		groups = false
+	}
 	sql := `SELECT c.device_id,c.jid,c.binding_revision,sender.epoch_id,sender.session_fingerprint,client.sender_revision,client.name
 	FROM chats c JOIN mcp_clients client ON client.account_id=c.account_id AND client.id=$2 AND client.sender_device_id=c.device_id
 	JOIN (` + mcpConnectedSendersSQL + `) sender ON sender.account_id=c.account_id AND sender.device_id=c.device_id
@@ -143,16 +197,19 @@ func mcpResolveSender(ctx context.Context, db mcpSendQueryer, p MCPChatActor, ch
 	JOIN mcp_active_chat_grants_v2 g ON g.account_id=c.account_id AND g.client_id=client.id AND g.user_id=$3 AND g.session_id=$4
 	AND 'mcp:send'=ANY(string_to_array(g.scope,' '))
 	JOIN mcp_sessions active_session ON active_session.id=g.session_id AND active_session.expires_at>clock_timestamp()
-	WHERE c.account_id=$1 AND c.id=$5 AND (client.events_replies_only)=$7::bool AND ` + mcpAllowedWeb +
+	WHERE c.account_id=$1 AND c.id=$5 AND client.events_replies_only=$7::bool AND ` + mcpAllowedWeb +
 		` AND ((c.jid NOT LIKE '%@g.us' AND c.channel_key='whatsapp_web_owner:'||sender.owner_id::text) OR (c.jid LIKE '%@g.us' AND $6 AND c.binding_state='verified_continuity' AND c.whatsapp_owner_id=sender.owner_id))`
 	if lock {
 		// Serialize admission with revocation and physical line changes as well
 		// as client edits. PostgreSQL locks the base rows of both inner views.
 		sql += " FOR SHARE OF client,c,sender,g"
 	}
-	err := db.QueryRow(ctx, sql, p.Account, p.Client, p.User, p.Session, chat, groups, reply.eventID != "").Scan(&target.DeviceID, &target.JID, &target.ChatRevision, &target.EpochID, &target.Fingerprint, &target.SenderRevision, &target.ClientName)
+	err := db.QueryRow(ctx, sql, p.Account, p.Client, p.User, p.Session, chat, groups, reply.eventID != "" || notice != nil).Scan(&target.DeviceID, &target.JID, &target.ChatRevision, &target.EpochID, &target.Fingerprint, &target.SenderRevision, &target.ClientName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return target, errMCPSenderChanged
+	}
+	if err == nil && notice != nil {
+		err = notice.checkPeer(ctx, db, p.Account, target, lock)
 	}
 	if err == nil && reply.eventID != "" {
 		if target.JID != reply.jid {
@@ -179,6 +236,10 @@ func (r *Repositories) MCPSendQuote(ctx context.Context, account, chat, id uuid.
 // reservations. Sample the database clock after waiting for that lock, and commit
 // before entering the provider. No provider call is retried on an ambiguous commit.
 func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target MCPSendTarget, id, chat, key uuid.UUID, body string, groups bool, replies ...uuid.UUID) (*MCPSendResult, error) {
+	notice := noticeFromContext(ctx)
+	if err := notice.checkText(ctx, key, body, replies); err != nil {
+		return nil, err
+	}
 	reply := eventReplyFromContext(ctx)
 	if reply.eventID != "" && (chat != reply.chat || !reply.permitsQuote(replies)) {
 		return nil, ErrMCPEventUnauthorized
@@ -211,6 +272,11 @@ func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target 
 		current.Fingerprint != target.Fingerprint || current.JID != target.JID || current.ChatRevision != target.ChatRevision {
 		return nil, errMCPSenderChanged
 	}
+	if notice != nil {
+		if err := notice.checkContact(ctx, tx, p.Account, chat, current.JID); err != nil {
+			return nil, err
+		}
+	}
 	if len(replies) > 0 {
 		// A quote may expire or be revoked while waiting for another connection
 		// to reserve its slot. Lock and check it after acquiring the account lock.
@@ -226,19 +292,20 @@ func (r *Repositories) MCPAdmitSend(ctx context.Context, p MCPChatActor, target 
 		}
 	}
 	var wait int
+	noticeID, recipientID := notice.sendIDs()
 	err = tx.QueryRow(ctx, `WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS t),
 	recent AS MATERIALIZED (SELECT a.reserved_at FROM mcp_direct_sends a,instant WHERE a.account_id=$1 AND a.reserved_at>instant.t-interval '60 seconds'
 		ORDER BY a.reserved_at DESC LIMIT 50),
 	budget AS(SELECT CASE WHEN count(*)<50 THEN 0 ELSE GREATEST(1,ceil(extract(epoch FROM min(reserved_at)+interval '60 seconds'-(SELECT t FROM instant)))::int) END AS wait FROM recent),
-	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state,event_reply_id,recipient_hash)
-		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending',NULLIF($13::text,''),
+	accepted AS (INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state,event_reply_id,notice_id,notice_recipient_id,recipient_hash)
+		SELECT $2,$1,$3,$4,$5,$6,$7,$8,$9,$10,$11,t,'sending',NULLIF($13::text,''),$14::uuid,$15::uuid,
 		(SELECT sha256(convert_to('+'||split_part(CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN c.jid WHEN c.jid=o.own_lid THEN o.own_pn ELSE pair.pn_jid END,'@',1),'UTF8'))
 		 FROM chats c LEFT JOIN whatsapp_conversation_owners o ON o.account_id=c.account_id AND o.id=c.whatsapp_owner_id
 		 LEFT JOIN whatsapp_identity_scopes scope ON scope.account_id=c.account_id AND scope.device_id=c.device_id AND scope.session_fingerprint=$12
 		 LEFT JOIN whatsapp_peer_identity_aliases pair ON pair.account_id=scope.account_id AND pair.device_id=scope.device_id AND pair.session_generation=scope.session_generation AND pair.lid_jid=c.jid
 		 WHERE c.account_id=$1 AND c.id=$8 AND c.jid NOT LIKE '%@g.us')
 		FROM instant,budget WHERE budget.wait=0 RETURNING id)
-	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision, target.Fingerprint, reply.eventID).Scan(&wait)
+	SELECT wait FROM budget`, p.Account, id, p.Client, p.User, p.Session, key, hash, chat, target.DeviceID, target.EpochID, target.SenderRevision, target.Fingerprint, reply.eventID, noticeID, recipientID).Scan(&wait)
 	if err != nil {
 		return nil, err
 	}

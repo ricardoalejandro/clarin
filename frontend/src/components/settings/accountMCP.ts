@@ -7,7 +7,10 @@ export interface DotCheck {
   last_delivered_at?: string
 }
 
-export interface Connection {
+type NoticePermissions = { notice_proactive?: boolean; notice_delegated?: boolean; notice_team?: boolean }
+type Member = { phone: string; name: string }
+
+export interface Connection extends NoticePermissions {
   chatgpt_connected?: boolean
   events_check?: DotCheck
   id: string; name: string; status: string; allow_send: boolean; oauth_redirect_uri: string; oauth_client_id?: string
@@ -18,6 +21,9 @@ export interface Connection {
   line_device_id?: string | null; line_epoch_id?: string | null; line_phone?: string
   events_enabled?: boolean; events_authorized_phones?: string[] | null; events_authorized_phone?: string; events_revision?: number
   events_group_mentions?: boolean
+  notice_members?: Member[] | null
+  notice_revision?: number
+  notice_members_revision?: number
   events_status?: 'disabled' | 'pending' | 'active' | 'error'; events_last_error?: string
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
@@ -65,7 +71,28 @@ export function senderPayload(access: Access, senders: Sender[]) {
 }
 
 export const MAX_DOT_PHONES = 20
-export type EventSettingsDraft = { enabled: boolean; phones: string[]; pending?: string; groupMentions?: boolean }
+export type EventSettingsDraft = NoticePermissions & {
+  enabled: boolean; phones: string[]; pending?: string; groupMentions?: boolean
+  names?: string[]; pendingName?: string; consent?: boolean
+}
+
+export function noticesEnabled(value: NoticePermissions) {
+  return !!(value.notice_proactive || value.notice_delegated || value.notice_team)
+}
+
+export function noticeSummary(value: NoticePermissions) {
+  return [value.notice_proactive && 'iniciativa de Dot', value.notice_delegated && 'encargos individuales',
+    value.notice_team && 'avisos al equipo'].filter(Boolean).join(' · ')
+}
+
+export function noticePermissionsChanged(before: NoticePermissions, next: NoticePermissions) {
+  return !!before.notice_proactive !== !!next.notice_proactive || !!before.notice_delegated !== !!next.notice_delegated ||
+    !!before.notice_team !== !!next.notice_team
+}
+
+function noticePermissions(value: NoticePermissions) {
+  return { notice_proactive: !!value.notice_proactive, notice_delegated: !!value.notice_delegated, notice_team: !!value.notice_team }
+}
 
 export function eventPhones(connection: Connection): string[] {
   // A plural list, including an explicit empty one, is authoritative.
@@ -73,7 +100,11 @@ export function eventPhones(connection: Connection): string[] {
 }
 
 export function connectionEventSettings(connection?: Connection): EventSettingsDraft {
-  return { enabled: connection?.events_enabled === true, phones: connection ? eventPhones(connection) : [], groupMentions: !!connection?.events_group_mentions }
+  const phones = connection ? eventPhones(connection) : []
+  const draft = { enabled: connection?.events_enabled === true, phones, groupMentions: !!connection?.events_group_mentions }
+  if (!connection || (!connection.notice_members?.length && !noticesEnabled(connection))) return draft
+  const names = new Map(connection.notice_members?.map(m => [m.phone, m.name]))
+  return { ...draft, ...noticePermissions(connection), names: phones.map(phone => names.get(phone) ?? ''), consent: noticesEnabled(connection) }
 }
 
 export function normalizedEventPhone(value: string) {
@@ -91,7 +122,7 @@ export function eventDraftPhones(settings: EventSettingsDraft) {
   return [...settings.phones, ...entries].map(row => normalizedEventPhone(row) ?? row.trim())
 }
 
-export function eventSettingsProblem(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
+export function eventPhoneProblem(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
   if (!settings.enabled) return null
   if (access.profile === 'read' || access.profile === 'none') return 'Activa «Enviar mensajes» para que Dot pueda responder.'
   const sender = senders.find(s => s.epoch_id === access.epoch)
@@ -110,17 +141,59 @@ export function eventSettingsProblem(settings: EventSettingsDraft, access: Acces
   return null
 }
 
+export function eventDraftMembers(settings: EventSettingsDraft): Member[] {
+  return eventDraftPhones(settings).map((phone, index) => {
+    const name = index === settings.phones.length ? settings.pendingName : settings.names?.[index]
+    return { phone, name: (name ?? '').normalize('NFC').trim().replace(/\s+/g, ' ') }
+  })
+}
+
+export function noticeProblem(settings: EventSettingsDraft) {
+  if (!settings.enabled) return null
+  const members = eventDraftMembers(settings)
+  if (settings.pendingName?.trim() && members.length !== settings.phones.length + 1) {
+    return 'Indica un solo número para ese nombre o borra el nombre para pegar varios números.'
+  }
+  const seen = new Set<string>()
+  for (const [index, member] of members.entries()) {
+    const name = member.name
+    if (!name && !noticesEnabled(settings)) continue
+    if (!name) return 'Para enviar avisos, escribe el nombre de cada integrante. Si pegaste varios números, pulsa Añadir número.'
+    if (!/^\p{L}[\p{L}\p{M}\p{N} .'’\-]{0,59}$/u.test(name)) return `Revisa el nombre del integrante ${index + 1}. Debe comenzar por una letra y tener hasta 60 caracteres.`
+    const key = name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    if (seen.has(key)) return 'Hay nombres repetidos. Añade un apellido para distinguir a cada integrante.'
+    seen.add(key)
+  }
+  if (noticesEnabled(settings) && !settings.consent) return 'Confirma el consentimiento del equipo para los avisos seleccionados.'
+  return null
+}
+
+export function eventSettingsProblem(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
+  return eventPhoneProblem(settings, access, senders) ?? noticeProblem(settings)
+}
+
+function memberSettings(settings: EventSettingsDraft) {
+  const notice_members = settings.enabled
+    ? eventDraftMembers(settings).filter(m => m.name).sort((a, b) => a.phone.localeCompare(b.phone)) : []
+  return {
+    notice_members, ...noticePermissions(settings.enabled ? settings : {}),
+    ...(settings.enabled && noticesEnabled(settings) && settings.consent ? { notice_consent: true } : {}),
+  }
+}
+
 export function eventSettingsPayload(settings: EventSettingsDraft, access: Access, senders: Sender[]) {
   if (eventSettingsProblem(settings, access, senders)) return null
+  const notices = memberSettings(settings)
   return {
     events_enabled: settings.enabled,
     events_authorized_phones: settings.enabled ? eventDraftPhones(settings).sort() : [],
     ...(settings.enabled && settings.groupMentions ? { events_group_mentions: true } : {}),
+    ...(notices.notice_members.length ? notices : {}),
   }
 }
 
 export function usesSharedDot(settings: EventSettingsDraft) {
-  return settings.enabled && (!!settings.groupMentions || eventDraftPhones(settings).length > 1)
+  return settings.enabled && (noticesEnabled(settings) || !!settings.groupMentions || eventDraftPhones(settings).length > 1)
 }
 
 export function eventAccess(access: Access, settings: EventSettingsDraft): Access {
@@ -229,6 +302,12 @@ export function editedClientPayload(original: Connection, draft: Access, senders
   if (files.file_download_mode !== stored?.file_download_mode) change = { ...change, file_download_mode: files.file_download_mode }
   if (JSON.stringify(files.file_origins) !== JSON.stringify(stored?.file_origins)) change = { ...change, file_origins: files.file_origins }
   const beforeEvents = connectionEventSettings(original)
+  const beforeNotices = memberSettings(beforeEvents)
+  const notices = memberSettings(events)
+  if (noticeProblem(events)) return null
+  if (noticePermissionsChanged(beforeNotices, notices) || JSON.stringify(beforeNotices.notice_members) !== JSON.stringify(notices.notice_members)) {
+    change = { ...change, ...notices, notice_revision: original.notice_revision, notice_members_revision: original.notice_members_revision }
+  }
   const listChanged = events.enabled && JSON.stringify(eventDraftPhones(beforeEvents).sort()) !== JSON.stringify(eventDraftPhones(events).sort())
   const mentionsChanged = events.enabled && !!beforeEvents.groupMentions !== !!events.groupMentions
   const eventsChanged = beforeEvents.enabled !== events.enabled || listChanged || mentionsChanged
@@ -273,5 +352,6 @@ export function connectionScopes(connection: Connection) {
   if (profile === 'read') return 'mcp:read'
   const scopes = profile === 'read_send' ? ['mcp:read', 'mcp:send'] : ['mcp:send']
   if (connection.events_enabled) scopes.push('mcp:events')
+  if (connection.events_enabled && noticesEnabled(connection)) scopes.push('mcp:send:authorized_outbound')
   return scopes.join(' ')
 }

@@ -125,7 +125,11 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE mcp_event_session_grants(id uuid);
         INSERT INTO mcp_event_code_grants VALUES(gen_random_uuid());
         INSERT INTO mcp_event_session_grants VALUES(gen_random_uuid());
-        CREATE TABLE mcp_direct_sends(id uuid);
+        ALTER TABLE mcp_clients ADD COLUMN sender_device_id uuid, ADD COLUMN sender_epoch_id uuid,
+          ADD COLUMN sender_owner_id uuid, ADD COLUMN status text DEFAULT 'active';
+        CREATE TABLE mcp_oauth_codes(id uuid);
+        CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
+        CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid);
         CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
 	// Both indexes can be created on this incompatible legacy table. The
 	// postcondition must roll them and both applied records back together.
@@ -161,6 +165,20 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT NOT include_sender_identity FROM mcp_event_session_grants`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(events_enabled AND NOT events_group_mentions
         AND events_authorized_phones=ARRAY[events_authorized_phone] AND events_revision=12) FROM mcp_clients`)
+	check(`SELECT count(*)=2 AND bool_and(NOT notice_team AND NOT notice_proactive AND NOT notice_delegated
+        AND notice_revision=1) FROM mcp_clients`)
+	check(`SELECT NOT EXISTS(SELECT FROM mcp_notice_grants)`)
+	exec(`UPDATE mcp_clients SET notice_team=true,events_replies_only=true,send_only=true`)
+	check(`SELECT bool_and(notice_revision=2) FROM mcp_clients`)
+	if _, err := MigrationStatus(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE mcp_clients SET notice_team=false,events_replies_only=false,send_only=false`)
+	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_notice`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("missing notice guard")
+	}
+	exec(`ALTER TABLE mcp_direct_sends ENABLE TRIGGER mcp_require_notice`)
 	// An older binary may still change a single recipient without knowing the list field.
 	exec(`UPDATE mcp_clients SET events_authorized_phone='+12025550103'`)
 	check(`SELECT bool_and(events_authorized_phones=ARRAY['+12025550103'] AND events_phone_list IS NULL AND NOT events_replies_only) FROM mcp_clients`)

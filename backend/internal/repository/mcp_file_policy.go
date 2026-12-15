@@ -22,6 +22,13 @@ type MCPClientSettings struct {
 	EventsAuthorizedPhone  *string
 	EventsAuthorizedPhones *[]string
 	EventsRevision         *int64
+	NoticeRevision         *int64
+	NoticeMembersRevision  *int64
+	NoticeMembers          *[]domain.MCPNoticeMember
+	NoticeConsent          *bool
+	NoticeProactive        *bool
+	NoticeDelegated        *bool
+	NoticeTeam             *bool
 }
 
 func setMCPClientSettings(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, wasSendOnly bool, s MCPClientSettings) error {

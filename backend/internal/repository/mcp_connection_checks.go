@@ -32,7 +32,7 @@ SELECT c.*, base.client_id IS NOT NULL, NOW(), d.id IS NOT NULL AND d.status IS 
          AND o.grant_session_id=sub.session_id AND o.events_revision=sub.events_revision
          AND o.status='delivered' AND o.delivered_at=sub.last_delivered_at
        ) THEN sub.last_delivered_at END, COALESCE(sub.delivery_error,'')
-FROM (SELECT ` + mcpClientColumns + ` FROM mcp_clients WHERE account_id=$1 AND status<>'revoked') c
+FROM (SELECT ` + mcpClientColumns + ` FROM mcp_clients c WHERE account_id=$1 AND status<>'revoked') c
 LEFT JOIN (SELECT DISTINCT account_id,client_id FROM mcp_active_chat_grants_v2 WHERE account_id=$1) base
   ON base.account_id=c.account_id AND base.client_id=c.id
 LEFT JOIN (SELECT DISTINCT account_id,client_id FROM permissions) consent

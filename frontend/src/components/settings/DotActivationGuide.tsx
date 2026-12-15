@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, CircleCheck, Copy, MessageCircle, RefreshCw, TriangleAlert } from 'lucide-react'
-import { connectionEventSettings, connectionEventStatus, dotLabel, eventDeliveryErrorLabel, normalizedEventPhone, usesSharedDot, type Connection } from './accountMCP'
+import { connectionEventSettings, connectionEventStatus, dotLabel, eventDeliveryErrorLabel, normalizedEventPhone, noticesEnabled, usesSharedDot, type Connection, type EventSettingsDraft } from './accountMCP'
 import { PluginsLink, primary, secondary } from './MCPSetup'
 
 type Props = {
@@ -25,8 +25,19 @@ function ending(phone?: string) {
   return number ? ' (··· ' + number.slice(-3) + ')' : ''
 }
 
-export function DotPrompt({ multi = false, groupMentions = false }: { multi?: boolean; groupMentions?: boolean }) {
-  const prompt = groupMentions ? [shared, mentions, reply].join(' ') : multi ? [shared, reply].join(' ') : personal
+export function DotPrompt({ settings }: { settings: EventSettingsDraft }) {
+  const parts = usesSharedDot(settings) ? [shared, settings.groupMentions ? mentions : '', reply] : [personal]
+  if (noticesEnabled(settings)) {
+    parts.push('Para avisos privados usa list_authorized_recipients y prepare_whatsapp_notice. Aclara nombres ambiguos.')
+    if (settings.notice_proactive) parts.push('Puedes proponer mejoras por iniciativa propia a una sola persona en el momento, solo con fuentes de trabajo autorizadas.')
+    if (settings.notice_delegated || settings.notice_team) {
+      parts.push('Recibe encargos solo por WhatsApp privado. Envía preview sin cambios mediante send_chat_message con el event_id del solicitante. Espera su CONFIRMAR con el código. Usa confirm_whatsapp_notice con su respuesta.')
+      if (settings.notice_team) parts.push('Todo el equipo incluye al solicitante. Conserva la lista confirmada.')
+      parts.push('Tú gestionas la agenda. Guarda el notice_id en la tarea y verifica la programación antes de anunciarla. Cualquier integrante puede consultar el código con list_whatsapp_notices desde su chat privado. Si envía CANCELAR con el código, usa cancel_whatsapp_notice con su evento y desactiva la tarea en Dot por notice_id.')
+    }
+    parts.push('Al enviar usa send_authorized_whatsapp_message con el notice_id. Ante dudas consulta get_whatsapp_notice_status antes de reintentar.')
+  }
+  const prompt = parts.filter(Boolean).join(' ')
   return <CopyPrompt key={prompt} prompt={prompt} />
 }
 
@@ -75,6 +86,7 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
 
   const settings = connectionEventSettings(connection)
   const { phones, groupMentions } = settings
+  const notices = noticesEnabled(settings)
   const multi = phones.length > 1
   const subscribed = status === 'active'
   const evidence = connection.events_check
@@ -116,10 +128,15 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
       {ready && <p>
         {multi ? 'Desde cualquiera de los ' + phones.length + ' números autorizados' : 'Desde tu número autorizado' + ending(phones[0])}, escribe <strong>«Hola, Dot. ¿Me recibes?»</strong> al WhatsApp del asistente{ending(connection.sender_phone || connection.line_phone)}. Comprueba si llega la respuesta en ese mismo chat.
       </p>}
+      {notices && <p className="rounded-xl bg-emerald-50 p-3 text-[13px] text-emerald-950">Para usar avisos privados, actualiza la conexión en ChatGPT y autoriza <code>mcp:send:authorized_outbound</code>. La comprobación de la suscripción solo verifica la recepción.</p>}
+      {ready && notices && <details>
+        <summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">Instrucciones para Dot y avisos privados</summary>
+        <DotPrompt settings={settings}/>
+      </details>}
       {needsSetup && <ol className="list-decimal space-y-3 pl-5 marker:font-semibold marker:text-emerald-800">
         {(!session || reason === 'permission' || reason === 'changed') && <li>En <PluginsLink />, abre la conexión «<bdi>{connection.name}</bdi>» y pulsa <strong>Actualizar</strong>.</li>}
         <li>Abre tu Dot, selecciona esa conexión y pega este mensaje tal como está.{multi && ' Basta con enviarlo una vez para toda la lista.'}
-          <DotPrompt key={connection.id + '-' + connection.events_revision} multi={multi} groupMentions={groupMentions} />
+          <DotPrompt key={connection.id + '-' + connection.events_revision} settings={settings}/>
         </li>
         <li>Revisa la cuenta y los permisos en Clarín. Pulsa <strong>Autorizar conexión</strong> cuando se te solicite y comprueba aquí la suscripción.</li>
       </ol>}

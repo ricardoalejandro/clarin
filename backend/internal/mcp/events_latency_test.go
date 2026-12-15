@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -17,6 +18,16 @@ import (
 // Real PostgreSQL, message admission, worker and signing. Stop the clock at the
 // HTTP transport boundary, before DNS, the remote response or any Dot execution.
 func TestMCPEventCommitToWebhook(t *testing.T) {
+	checkCommitToWebhook(t, false)
+}
+
+// Exercise the normal inbound path with a full shared directory and all three
+// private-notice permissions. This must keep the original latency budget.
+func TestMCPEventCommitToWebhookWithNotices(t *testing.T) {
+	checkCommitToWebhook(t, true)
+}
+
+func checkCommitToWebhook(t *testing.T, withNotices bool) {
 	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 		t.Skip("requires disposable PostgreSQL")
 	}
@@ -27,6 +38,20 @@ func TestMCPEventCommitToWebhook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if withNotices {
+		phones := make([]string, domain.MaxMCPEventPhones)
+		members := make([]domain.MCPNoticeMember, len(phones))
+		for i := range phones {
+			phones[i] = fmt.Sprintf("+120255501%02d", i+1)
+			members[i] = domain.MCPNoticeMember{Name: fmt.Sprintf("Integrante %d", i+1), Phone: phones[i]}
+		}
+		yes := true
+		settings := repository.MCPClientSettings{EventsAuthorizedPhones: &phones, NoticeMembers: &members,
+			NoticeProactive: &yes, NoticeDelegated: &yes, NoticeTeam: &yes, NoticeConsent: &yes}
+		if err := h.server.repos.MCP.ChangeMessagingClient(ctx, h.account, h.user, client.ID, "", "", nil, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
 	actor := repository.MCPChatActor{Account: h.account, Client: client.ID, User: h.user, Session: uuid.New()}
 	if _, err = h.db.Exec(ctx, `INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
 		VALUES($1::uuid,$2,$3,$1::uuid::text,'mcp:send',NOW()+INTERVAL '1 hour')`, actor.Session, actor.Client, actor.User); err != nil {
@@ -36,6 +61,13 @@ func TestMCPEventCommitToWebhook(t *testing.T) {
 		SELECT $1,account_id,id,$2,events_revision,sender_device_id,sender_epoch_id FROM mcp_clients WHERE id=$3 AND account_id=$4`,
 		actor.Session, actor.User, actor.Client, actor.Account); err != nil {
 		t.Fatal(err)
+	}
+	if withNotices {
+		if _, err = h.db.Exec(ctx, `INSERT INTO mcp_notice_grants(session_id,account_id,client_id,user_id,notice_revision)
+			SELECT $1,account_id,id,$2,notice_revision FROM mcp_clients WHERE id=$3 AND account_id=$4`,
+			actor.Session, actor.User, actor.Client, actor.Account); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const callback = "https://receiver.example.invalid/dot"
 	id := mcpEventSubscriptionID(actor, callback)
@@ -49,6 +81,55 @@ func TestMCPEventCommitToWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !withNotices {
+		measureInboundMessages(t, ctx, h, actor, id, callback)
+		return
+	}
+
+	// Keep the outgoing provider call pending on the very same private chat.
+	// The webhook worker must still publish all inbound messages before that
+	// call returns. Use real notice, recipient and account quota reservations.
+	repos := h.server.repos
+	d, err := repos.NoticeMembers(ctx, actor)
+	if err != nil || len(d.Recipients) != domain.MaxMCPEventPhones {
+		t.Fatal("incomplete notice directory", err)
+	}
+	var recipient uuid.UUID
+	for _, member := range d.Recipients {
+		if member.Name == "Integrante 1" {
+			recipient = member.ID
+		}
+	}
+	n, err := repos.PrepareNotice(ctx, actor, repository.NoticeInput{
+		RecipientID: recipient, Key: uuid.New(), Body: "Test de prueba", Purpose: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	measured := false
+	send := func(sendCtx context.Context, p repository.MCPChatActor, chat, key uuid.UUID, body string, groups bool, replies ...uuid.UUID) (*repository.MCPSendResult, error) {
+		target, err := repos.MCPResolveSendTarget(sendCtx, p, chat, groups)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := uuid.New()
+		prior, err := repos.MCPAdmitSend(sendCtx, p, target, op, chat, key, body, groups)
+		if err != nil || prior != nil {
+			t.Fatal("notice reservation failed", err)
+		}
+		measureInboundMessages(t, ctx, h, actor, id, callback)
+		measured = true
+		return repos.MCPFinishSend(sendCtx, p, op, nil)
+	}
+	if _, err := repos.DispatchNotice(ctx, actor, n.ID, h.server.ResolveSendPhone, send); err != nil || !measured {
+		t.Fatal("notice dispatch failed", err)
+	}
+}
+
+func measureInboundMessages(t *testing.T, parent context.Context, h *dotCompatibilityHarness, actor repository.MCPChatActor, id, callback string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	type dispatch struct {
 		at   time.Time
 		Data struct {

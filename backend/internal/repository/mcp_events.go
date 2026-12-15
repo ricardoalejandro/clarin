@@ -21,8 +21,8 @@ var (
 	ErrMCPEventTemporarilyUnavailable = errors.New("MCP event line temporarily unavailable")
 	ErrMCPEventConflict               = errors.New("a different MCP event destination is already active")
 	ErrMCPEventSender                 = errors.New("Elige la línea del asistente y autoriza números distintos de esa línea.")
-	ErrMCPEventSharedProfile          = errors.New("Para permitir varios números o menciones en grupos, desactiva el acceso al historial.")
-	ErrMCPEventSettingsConflict       = errors.New("La lista de Dot cambió. Actualiza la conexión y revisa los números antes de guardar.")
+	ErrMCPEventSharedProfile          = errors.New("Para permitir varios números, menciones en grupos o avisos privados, desactiva el acceso al historial.")
+	ErrMCPEventSettingsConflict       = errors.New("La configuración de Dot cambió. Actualiza la conexión y revisa los integrantes y permisos antes de guardar.")
 )
 
 type MCPEventAuthority struct {
@@ -102,15 +102,19 @@ func mcpMapEventConstraint(err error) error {
 }
 
 func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, settings MCPClientSettings) error {
-	if settings.EventsEnabled == nil && settings.EventsGroupMentions == nil && settings.EventsAuthorizedPhone == nil && settings.EventsAuthorizedPhones == nil {
+	if settings.EventsEnabled == nil && settings.EventsGroupMentions == nil && settings.EventsAuthorizedPhone == nil && settings.EventsAuthorizedPhones == nil && !settings.editsNotices() {
 		return nil
 	}
 	var on, sendOnly, groups bool
 	var phones []string
 	var senderPhone string
 	var sender *uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT events_enabled,events_authorized_phones,COALESCE(sender_phone,''),sender_device_id,send_only,events_group_mentions
-        FROM mcp_clients WHERE account_id=$1 AND id=$2 FOR UPDATE`, account, client).Scan(&on, &phones, &senderPhone, &sender, &sendOnly, &groups); err != nil {
+	var current domain.MCPClient
+	if err := tx.QueryRow(ctx, `SELECT events_enabled,events_authorized_phones,COALESCE(sender_phone,''),sender_device_id,send_only,events_group_mentions,
+        notice_proactive,notice_delegated,notice_team,`+mcpNoticeMembersSQL+`
+        FROM mcp_clients c WHERE account_id=$1 AND id=$2 FOR UPDATE OF c`, account, client).Scan(
+		&on, &phones, &senderPhone, &sender, &sendOnly, &groups,
+		&current.NoticeProactive, &current.NoticeDelegated, &current.NoticeTeam, &current.NoticeMembers); err != nil {
 		return err
 	}
 	wasEnabled, previous, wasGroup := on, phones, groups
@@ -155,6 +159,11 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 	if on && (groups || len(phones) > 1) && !sendOnly {
 		return ErrMCPEventSharedProfile
 	}
+	notices, err := settings.applyNoticeSettings(current, on, sendOnly, phones)
+	if err != nil {
+		return err
+	}
+	membersChanged := !slices.Equal(current.NoticeMembers, notices.NoticeMembers)
 	legacy := ""
 	if len(phones) > 0 {
 		legacy = phones[0]
@@ -177,13 +186,22 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 	}
 	if _, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_enabled=$3,events_authorized_phone=$4,
         events_phone_list=$5::text[],send_only=$6,events_group_mentions=$7,
-        events_replies_only=$3 AND $5::text[] IS NOT NULL,updated_at=NOW() WHERE account_id=$1 AND id=$2`,
-		account, client, on, legacy, list, sendOnly, groups); err != nil {
+        notice_proactive=$8,notice_delegated=$9,notice_team=$10,
+        events_replies_only=$3 AND ($5::text[] IS NOT NULL OR $8 OR $9 OR $10),
+        notice_members_revision=notice_members_revision+CASE WHEN $11::bool THEN 1 ELSE 0 END,
+        updated_at=NOW() WHERE account_id=$1 AND id=$2`,
+		account, client, on, legacy, list, sendOnly, groups, notices.NoticeProactive, notices.NoticeDelegated, notices.NoticeTeam, membersChanged); err != nil {
 		return mcpMapEventConstraint(err)
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata)
-        VALUES($1,'events_configuration_updated',ARRAY[$2::text],jsonb_build_object('actor_id',$3::uuid,'enabled',$4::boolean,'phone_count',$5::int,'group_mentions',$6::boolean))`,
-		client, account.String(), user, on, len(phones), groups)
+	if membersChanged || !slices.Equal(noticePurposes(current), noticePurposes(notices)) {
+		if err := replaceMCPNoticeMembersTx(ctx, tx, account, client, user, current, notices); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata)
+        VALUES($1,'events_configuration_updated',ARRAY[$2::text],jsonb_build_object('actor_id',$3::uuid,'enabled',$4::boolean,'phone_count',$5::int,'group_mentions',$6::boolean,
+            'notice_proactive',$7::boolean,'notice_delegated',$8::boolean,'notice_team',$9::boolean,'notice_members_changed',$10::boolean,'consent_recorded',$11::boolean))`,
+		client, account.String(), user, on, len(phones), groups, notices.NoticeProactive, notices.NoticeDelegated, notices.NoticeTeam, membersChanged, noticeAudienceExpanded(current, notices))
 	return err
 }
 
@@ -191,7 +209,7 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 // It never grants history and cannot be retrofitted to an existing session.
 func CreateMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID, actor MCPChatActor, revision int64) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity)
-	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_group_mentions OR cardinality(c.events_authorized_phones)>1,true
+	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_replies_only,true
 	 FROM mcp_oauth_codes oc JOIN mcp_clients c ON c.id=oc.client_id
 	 JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=oc.user_id
 	 JOIN mcp_verified_chat_lines line ON line.account_id=c.account_id AND line.device_id=c.sender_device_id AND line.epoch_id=c.sender_epoch_id AND line.owner_id=c.sender_owner_id AND line.phone=c.sender_phone

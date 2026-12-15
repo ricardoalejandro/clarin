@@ -9,7 +9,7 @@ const goals = [
   { id: 'chatgpt', icon: MessagesSquare, title: 'Gestionar WhatsApp desde ChatGPT',
     text: 'Pide a ChatGPT que consulte tus chats o envíe mensajes. Tú eliges los permisos.', example: 'Resume los mensajes de hoy.' },
   { id: 'dot', icon: MessageCircle, title: 'Hablar con Dot por WhatsApp',
-    text: 'Hasta 20 números autorizados pueden escribir al asistente y recibir respuestas en ese mismo chat.', example: 'Dot, ayúdame a redactar una propuesta.' },
+    text: 'Hasta 20 integrantes pueden hablar con Dot. También puedes habilitar avisos privados para ese equipo.', example: 'Dot, ayúdame a redactar una propuesta.' },
 ] as const
 
 export function GoalPicker({ value, onChange }: { value: ConnectionGoal; onChange: (goal: ConnectionGoal) => void }) {

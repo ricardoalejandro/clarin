@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, X } from 'lucide-react'
 import {
-  connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, usesSharedDot,
+  connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, noticePermissionsChanged, usesSharedDot,
   type Connection, type Sender,
 } from './accountMCP'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
@@ -34,7 +34,8 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
   const restricted = eventAccess(access, events)
   const changesMode = wasShared !== shared
   const payload = editedClientPayload(initial, restricted, senders, policy, events)
-  const stale = initial.events_revision !== connection.events_revision || initial.status !== connection.status
+  const stale = initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
+    initial.notice_revision !== connection.notice_revision || initial.notice_members_revision !== connection.notice_members_revision
   const canSave = !locked && !stale && payload && (!changesMode || confirmed)
   const dirty = JSON.stringify([access, policy, events]) !== JSON.stringify([connectionAccess(initial), connectionFilePolicy(initial), connectionEventSettings(initial)])
   const cancel = () => {
@@ -58,7 +59,8 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
     onSubmit={e => {
       e.preventDefault()
       if (!canSave || !payload || discard) return
-      const updateSubscription = events.enabled && ('events_enabled' in payload || 'events_authorized_phones' in payload || 'events_group_mentions' in payload || 'sender_epoch_id' in payload)
+      const updateSubscription = events.enabled && ('events_enabled' in payload || 'events_authorized_phones' in payload || 'events_group_mentions' in payload || 'sender_epoch_id' in payload ||
+        changesMode || (noticesEnabled(events) && noticePermissionsChanged(initial, events)))
       onSave(payload, updateSubscription)
     }}>
     <fieldset disabled={locked || stale} className="min-w-0 space-y-4">
@@ -70,13 +72,19 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
           setConfirmed(false)
         }} />
       <EventSettingsFields settings={events} access={restricted} senders={senders} locked={locked}
-        onChange={value => { setEvents(value); setConfirmed(false) }} />
-      {shared && <p className="text-[13px] text-slate-600">El mismo Dot responderá en cada chat. Evita guardar datos privados de otras personas en su memoria o en sus instrucciones.</p>}
+        onChange={value => {
+          setEvents(value)
+          if (usesSharedDot(value) && access.profile === 'read_send') setAccess(current => ({ ...current, profile: 'send_only' }))
+          setConfirmed(false)
+        }} />
+      {shared && <p className="text-[13px] text-slate-600">Evita guardar información privada de otras personas en la memoria o las instrucciones de Dot.</p>}
       {initial.events_enabled && !events.enabled && <p className="text-[13px] font-medium text-amber-900">Al guardar se cancelarán la suscripción de Dot y las entregas pendientes.</p>}
       <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>
       {changesMode && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">
         <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />Cambian los permisos de esta conexión</p>
-        <p>{shared
+        <p>{shared && noticesEnabled(events)
+          ? 'Dot podrá responder y enviar los avisos privados seleccionados. Se desactivarán el envío libre y la consulta del historial general.'
+          : shared
           ? 'Dot solo podrá responder en el chat que recibió el mensaje. Esta conexión no podrá consultar el historial general ni iniciar envíos a otros destinos.'
           : access.profile === 'read'
             ? 'Con este cambio, ChatGPT podrá consultar el historial de chats de esta cuenta.'

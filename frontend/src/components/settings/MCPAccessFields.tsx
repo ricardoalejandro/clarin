@@ -1,10 +1,11 @@
 import { useId, useRef } from 'react'
-import { ExternalLink, Plus, Search, Send, ShieldCheck, X } from 'lucide-react'
+import { ExternalLink, Plus, Search, Send, X } from 'lucide-react'
 import {
-  accessProfile, eventDraftPhones, eventSettingsProblem, filePolicyPayload, MAX_DOT_PHONES, usesSharedDot, validMCPRedirect,
+  accessProfile, eventDraftMembers, eventDraftPhones, eventPhoneProblem, filePolicyPayload, MAX_DOT_PHONES, noticesEnabled, validMCPRedirect,
   type Access, type EventSettingsDraft, type FilePolicyDraft, type Sender,
 } from './accountMCP'
 import { field, secondary } from './MCPSetup'
+import { MCPNoticeFields } from './MCPNoticeFields'
 
 function Permissions({ access, onChange }: { access: Access; onChange: (value: Access) => void }) {
   const group = useId()
@@ -59,7 +60,7 @@ export function AccessFields({ access, senders, senderListAvailable, onChange, e
       {send && senders.length > 0 && !multi && <p className="text-[13px] text-slate-600">
         {dot ? 'Aquí llegarán los mensajes para Dot. ' : ''}Los envíos son directos. La cuenta admite hasta 50 por minuto entre todas las conexiones.
       </p>}
-      {editing && multi && <p className="text-[13px] text-slate-600">Dot solo responderá en el chat donde recibió el mensaje.</p>}
+      {editing && multi && <p className="text-[13px] text-slate-600">Las respuestas de Dot se envían al chat de origen.</p>}
     </div>}
   </>
 }
@@ -70,16 +71,25 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
   const helpId = useId(), phoneHelpId = useId(), phoneId = useId(), groupHelpId = useId()
   const input = useRef<HTMLInputElement>(null)
   const canEnable = (access.profile === 'send_only' || access.profile === 'read_send') && senders.some(s => s.epoch_id === access.epoch)
-  const problem = eventSettingsProblem(settings, access, senders)
+  const problem = eventPhoneProblem(settings, access, senders)
+  const notices = noticesEnabled(settings)
+  const names = settings.phones.map((_, i) => settings.names?.[i] || '')
   const pending = settings.pending ?? ''
   const phones = eventDraftPhones(settings)
   const hasEntry = pending.trim().length > 0
-  const canAdd = !locked && hasEntry && !problem && phones.length > settings.phones.length
+  const canAdd = !locked && hasEntry && !problem && phones.length > settings.phones.length &&
+    (!settings.pendingName?.trim() || phones.length === settings.phones.length + 1)
   const full = settings.phones.length >= MAX_DOT_PHONES
   function add() {
     if (!canAdd) return
-    onChange({ enabled: true, phones, groupMentions: settings.groupMentions })
+    onChange({ ...settings, phones, names: eventDraftMembers(settings).map(m => m.name), pending: '', pendingName: '' })
     input.current?.focus()
+  }
+  function updateMember(index: number, phone: string, name: string) {
+    const phones = [...settings.phones]
+    phones[index] = phone
+    names[index] = name
+    onChange({ ...settings, names, phones, consent: false })
   }
   return <fieldset className="min-w-0 space-y-2 border-t border-slate-200 pt-3" disabled={locked}>
     <legend className="pr-2 text-sm font-semibold text-slate-900">{required ? '¿Quién puede escribirle a Dot?' : 'Dot en WhatsApp'}</legend>
@@ -93,17 +103,21 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
       <p>{!settings.enabled && !canEnable
         ? 'Marca «Enviar mensajes» y elige una línea conectada para que Dot pueda responder.'
         : 'Solo los números de esta lista podrán hablar con Dot. La línea del asistente debe ser diferente.'}</p>
-      {settings.enabled && <p>Con cada mensaje, Dot recibirá el número verificado y un identificador de quien lo envió. No se comparte la lista de números autorizados.</p>}
+      {settings.enabled && <p>Con cada mensaje, Dot recibirá el número verificado y un identificador de quien lo envió. {notices
+        ? 'Para los avisos, Dot podrá consultar los nombres del equipo sin ver el directorio de teléfonos.'
+        : 'No se comparte la lista de números autorizados.'}</p>}
     </div>
     {settings.enabled && <>
       <div className="flex flex-wrap items-center justify-between gap-1">
-        <label className="font-medium text-slate-900" htmlFor={phoneId}>Número con código de país</label>
+        <p className="font-medium text-slate-900">Integrantes autorizados</p>
         <span aria-live="polite" aria-atomic="true" className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-emerald-800">
           {problem ? settings.phones.length : phones.length} de {MAX_DOT_PHONES}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <input ref={input} id={phoneId} className={field + ' !mt-0 flex-[1_1_13rem] disabled:bg-slate-100'} type="tel" autoComplete="off"
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="min-w-0 flex-[1_1_12rem] text-[13px]">
+        <label htmlFor={phoneId}>Número con código de país</label>
+        <input ref={input} id={phoneId} className={field + ' disabled:bg-slate-100'} type="tel" autoComplete="off"
           placeholder="+1 202 555 0101" value={pending} disabled={full} aria-invalid={!!problem && canEnable && (hasEntry || full)} aria-describedby={phoneHelpId}
           onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); add() } }}
           onPaste={e => {
@@ -113,25 +127,38 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
             e.preventDefault()
             const { selectionStart, selectionEnd } = e.currentTarget
             const inserted = text.trim().replace(/[\r\n\t]+/g, ', ')
-            onChange({ ...settings, pending: pending.slice(0, selectionStart ?? pending.length) + inserted + pending.slice(selectionEnd ?? pending.length) })
+            onChange({ ...settings, pending: pending.slice(0, selectionStart ?? pending.length) + inserted + pending.slice(selectionEnd ?? pending.length), consent: false })
           }}
-          onChange={e => onChange({ ...settings, pending: e.target.value })}/>
+          onChange={e => onChange({ ...settings, pending: e.target.value, consent: false })}/>
+        </div>
+        <label className="min-w-0 flex-[1_1_10rem] text-[13px]">Nombre
+          <input className={field + ' disabled:bg-slate-100'} autoComplete="off" placeholder={notices ? 'Ej. Andrea' : 'Opcional sin avisos'}
+            value={settings.pendingName ?? ''} disabled={full}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); add() } }}
+            onChange={e => onChange({ ...settings, pendingName: e.target.value, consent: false })} />
+        </label>
         <button type="button" className={secondary} disabled={!canAdd} onClick={add}><Plus aria-hidden size={15}/> Añadir número</button>
       </div>
       <p id={phoneHelpId} aria-live="polite" className={'text-[13px] ' + (problem && (hasEntry || settings.phones.length) ? 'text-amber-900' : 'text-slate-600')}>
         {problem && (hasEntry || settings.phones.length || !canEnable) ? problem : full ? 'Lista completa. Quita un número para añadir otro.'
           : 'Usa + y el código de país. Puedes pegar varios números separados por comas o saltos de línea.'}
       </p>
-      {!!settings.phones.length && <ul aria-label="Números autorizados" className="flex flex-wrap gap-1.5">
-        {settings.phones.map(phone => <li key={phone} className="flex max-w-full items-center rounded-xl border border-slate-200 bg-white pl-2.5">
-          <span className="min-w-0 text-[13px] font-medium tabular-nums text-slate-800">{phone}</span>
+      {!!settings.phones.length && <ul aria-label="Números autorizados" className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+        {settings.phones.map((phone, index) => <li key={index} className="flex items-center gap-1 p-1.5">
+          <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+            <input className={field + ' !mt-0 flex-[1_1_11rem] tabular-nums'} type="tel" autoComplete="off" aria-label={'WhatsApp del integrante ' + (index + 1)}
+              value={phone} onChange={e => updateMember(index, e.target.value, names[index])}/>
+            <input className={field + ' !mt-0 flex-[1_1_10rem]'} autoComplete="off" aria-label={'Nombre del integrante ' + (index + 1)}
+              placeholder={notices ? 'Nombre' : 'Nombre opcional'} value={names[index]} onChange={e => updateMember(index, phone, e.target.value)}/>
+          </div>
           <button className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-700" type="button"
             aria-label={'Quitar ' + phone} onClick={() => {
-              onChange({ ...settings, phones: settings.phones.filter(value => value !== phone) })
+              onChange({ ...settings, phones: settings.phones.filter((_, i) => i !== index), names: names.filter((_, i) => i !== index) })
               requestAnimationFrame(() => input.current?.focus())
             }}><X size={16} aria-hidden/></button>
         </li>)}
       </ul>}
+      <MCPNoticeFields settings={settings} onChange={onChange} canEnable={canEnable}/>
       <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-2">
         <input type="checkbox" aria-label="Responder a menciones en grupos" aria-describedby={groupHelpId} className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-700"
           checked={!!settings.groupMentions} onChange={e => onChange({ ...settings, groupMentions: e.target.checked })}/>
@@ -140,11 +167,7 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
           <span id={groupHelpId} className="mt-0.5 block text-[13px] text-slate-600">Requiere que tu cuenta tenga los grupos habilitados. Dot solo responderá si un número de la lista lo menciona con @ en el grupo. Todos los miembros verán la respuesta.</span>
         </span>
       </label>
-      {usesSharedDot(settings) && <p className="flex items-start gap-2 rounded-xl bg-emerald-50 p-3 text-[13px] text-emerald-950">
-        <ShieldCheck aria-hidden size={17} className="mt-0.5 shrink-0"/>
-        <span><strong>Solo respuestas.</strong> Dot solo puede responder en el chat donde recibió el mensaje. No puede iniciar otros chats ni consultar el historial general.</span>
-      </p>}
-      {!required && <p className="text-[13px] text-slate-600">Si cambias la lista o las menciones, tendrás que volver a autorizar la conexión en ChatGPT y pedir a Dot una nueva suscripción.</p>}
+      {!required && <p className="text-[13px] text-slate-600">Si cambias los números o las menciones, vuelve a autorizar la conexión en ChatGPT y pide a Dot una nueva suscripción. Si habilitas o cambias avisos, actualiza también el permiso de envío de avisos.</p>}
     </>}
   </fieldset>
 }

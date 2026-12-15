@@ -70,7 +70,7 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 	hooks.AddBeforeCallTool(func(ctx context.Context, _ any, req *mcp.CallToolRequest) {
 		p, err := s.getPrincipal(ctx)
 		scope, _ := chatToolSpec(req.Params.Name)
-		if err == nil && scope != "" && !p.canUseChatTool(req.Params.Name) {
+		if err == nil && (scope != "" || isNoticeTool(req.Params.Name)) && !p.canUseChatTool(req.Params.Name) {
 			_ = s.auditChatTool(ctx, p, req.Params.Name, "tool_denied")
 		}
 	})
@@ -84,6 +84,7 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 	)
 
 	s.registerChatTools(mcpSrv)
+	s.registerNoticeTools(mcpSrv)
 	s.mcpServer = mcpSrv
 	return s
 }
@@ -154,7 +155,9 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-		p := &MCPPrincipal{ClientID: g.ClientID, AccountID: g.AccountID, SessionID: g.SessionID, UserID: g.UserID, GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, IPHash: hashKey(remoteIP(r)), UserAgentHash: hashKey(r.UserAgent())}
+		p := &MCPPrincipal{ClientID: g.ClientID, AccountID: g.AccountID, SessionID: g.SessionID, UserID: g.UserID,
+			GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, Notices: g.Notices,
+			IPHash: hashKey(remoteIP(r)), UserAgentHash: hashKey(r.UserAgent())}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKeyPrincipal, p)))
 	})
 }
@@ -240,6 +243,7 @@ type MCPPrincipal struct {
 	ClientID, AccountID, UserID, SessionID uuid.UUID
 	GrantedScopes                          []string
 	EventRepliesOnly                       bool
+	Notices                                bool
 	IPHash, UserAgentHash                  string
 }
 
@@ -256,6 +260,9 @@ func (p *MCPPrincipal) HasScope(scope string) bool {
 }
 
 func (p *MCPPrincipal) canUseChatTool(name string) bool {
+	if isNoticeTool(name) {
+		return p.Notices && p.EventRepliesOnly && p.HasScope(mcpOAuthSendScope)
+	}
 	if p.EventRepliesOnly {
 		return p.HasScope(mcpOAuthSendScope) && (name == "send_chat_message" || name == "get_chat_message_status")
 	}
@@ -271,7 +278,7 @@ func (s *MCPServer) authorizedChatTools(ctx context.Context, tools []mcp.Tool) [
 	available := make([]mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if p.canUseChatTool(tool.Name) {
-			if p.EventRepliesOnly {
+			if p.EventRepliesOnly && !isNoticeTool(tool.Name) {
 				tool = eventReplyTool(tool)
 			}
 			available = append(available, tool)
@@ -386,7 +393,7 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 			if auditErr != nil {
 				// Dispatch records the send independently. Preserve its receipt when
 				// the additional tool-call audit cannot be written.
-				if req.Params.Name == "send_chat_message" && err == nil && result != nil && !result.IsError {
+				if (req.Params.Name == "send_chat_message" || req.Params.Name == sendNoticeTool) && err == nil && result != nil && !result.IsError {
 					return result, nil
 				}
 				return errResult("no se pudo registrar la operación"), nil
