@@ -1,0 +1,15 @@
+{
+  "summary": "Dot conserva la agenda y puede emitir avisos privados proactivos, por encargo o a todo el equipo. El solicitante confirma los encargos por WhatsApp y cualquier integrante vigente puede cancelarlos.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612150001_mcp_private_notices"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar el catálogo y el estado de Goose antes y después de la activación. Los tres permisos nacen desactivados y las sesiones anteriores carecen de autorización de avisos.",
+    "Comprobar versiones, salud, descubrimiento OAuth, 401 de /mcp sin autorización, consentimiento nuevo, alta y edición de nombres y revocación. Usar datos ficticios.",
+    "Ejercitar la atribución por evento privado, cancelación cruzada, exclusión de incorporaciones y bajas, y reintento sin duplicación. Probar por separado en Dot la herramienta manual y programada únicamente con un voluntario autorizado."
+  ],
+  "compatible": true,
+  "recovery": "No habilitar avisos hasta tener el conjunto actualizado. Antes de volver a la versión anterior, desactivar los tres permisos, verificar que no queden perfiles individuales restringidos por avisos y cerrar las sesiones con avisos. Detener las tareas correspondientes en Dot. Se conservan las tablas, la identidad de las operaciones y los envíos ya realizados. Sin Down ni restauración automática."
+}

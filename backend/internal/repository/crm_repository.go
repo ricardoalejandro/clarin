@@ -856,6 +856,11 @@ func (r *ContactRepository) IsDoNotContactByJID(ctx context.Context, accountID u
 // historical durable suppressions. Errors are returned to callers so outbound
 // delivery can fail closed instead of treating a database outage as consent.
 func (r *ContactRepository) IsOutboundSuppressed(ctx context.Context, accountID uuid.UUID, rawIdentities []string) (bool, error) {
+	return isOutboundSuppressed(ctx, r.db, accountID, rawIdentities)
+}
+
+// Callers in a transaction must reuse its connection, even under pool pressure.
+func isOutboundSuppressed(ctx context.Context, db contactIdentityQuerier, accountID uuid.UUID, rawIdentities []string) (bool, error) {
 	identities := make([]string, 0, len(rawIdentities)*2)
 	seen := make(map[string]struct{}, len(rawIdentities)*2)
 	for _, raw := range rawIdentities {
@@ -884,7 +889,7 @@ func (r *ContactRepository) IsOutboundSuppressed(ctx context.Context, accountID 
 	}
 
 	var blocked bool
-	err := r.db.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM contact_suppressions cs
 			WHERE cs.account_id=$1 AND cs.active=TRUE AND cs.normalized_value=ANY($2)

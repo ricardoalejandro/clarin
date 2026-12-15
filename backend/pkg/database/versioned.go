@@ -278,6 +278,18 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612150001_mcp_private_notices": `SELECT
+        (SELECT count(*)=3 FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+          WHERE a.attrelid='mcp_clients'::regclass AND a.attname IN ('notice_proactive','notice_delegated','notice_team')
+          AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped AND pg_get_expr(d.adbin,d.adrelid)='false')
+        AND (SELECT count(*)=2 FROM pg_trigger WHERE tgenabled='O' AND (
+          (tgrelid='mcp_clients'::regclass AND tgname='mcp_notice_revision' AND tgfoid='mcp_track_notice_permissions()'::regprocedure) OR
+          (tgrelid='mcp_direct_sends'::regclass AND tgname='mcp_require_notice' AND tgfoid='mcp_require_notice()'::regprocedure)))
+        AND EXISTS(SELECT FROM pg_index WHERE indexrelid='mcp_notice_single_send'::regclass AND indisunique AND indisvalid)
+        AND (SELECT count(*)=4 FROM pg_constraint WHERE conrelid IN ('mcp_notice_members'::regclass,
+          'mcp_notice_grants'::regclass,'mcp_notices'::regclass,'mcp_notice_recipients'::regclass) AND contype='p')
+        AND NOT EXISTS (SELECT FROM mcp_clients WHERE events_enabled AND (notice_proactive OR notice_team OR notice_delegated)
+          AND NOT (events_replies_only AND send_only))`,
 	"202612140001_mcp_event_phones": `SELECT EXISTS (
         SELECT FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
         WHERE a.attrelid='mcp_clients'::regclass AND a.attname='events_authorized_phones'
@@ -314,7 +326,10 @@ var migrationChecks = map[string]string{
         SELECT FROM mcp_clients WHERE NOT mcp_event_phones_valid(events_authorized_phones)
           OR events_authorized_phone<>COALESCE(events_authorized_phones[1],'')
           OR (events_phone_list IS NOT NULL)<>(events_group_mentions OR cardinality(events_authorized_phones)>1)
-          OR events_replies_only<>(events_enabled AND events_phone_list IS NOT NULL)
+          OR events_replies_only<>(events_enabled AND (events_phone_list IS NOT NULL
+            OR COALESCE((to_jsonb(mcp_clients)->>'notice_proactive')::boolean,false)
+            OR COALESCE((to_jsonb(mcp_clients)->>'notice_delegated')::boolean,false)
+            OR COALESCE((to_jsonb(mcp_clients)->>'notice_team')::boolean,false)))
           OR (events_enabled AND (sender_phone IS NULL OR cardinality(events_authorized_phones)=0
             OR sender_phone=ANY(events_authorized_phones) OR ((events_group_mentions OR cardinality(events_authorized_phones)>1) AND NOT send_only)))
     )`,

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react'
 import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, Users } from 'lucide-react'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionSender, eventDeliveryErrorLabel, eventPhones,
-  dotLabel, MAX_DOT_PHONES, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
+  dotLabel, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
 } from './accountMCP'
 import { ConnectionSetup, Progress, secondary } from './MCPSetup'
 import { DotActivationGuide } from './DotActivationGuide'
@@ -96,7 +96,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
             </span>}
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck size={15} aria-hidden className="shrink-0"/>
-              {shared ? 'Solo respuestas en el chat de origen' : profileLabels[connectionAccess(c).profile]}
+              {shared && noticesEnabled(c) ? 'Respuestas y avisos privados' : shared ? 'Solo respuestas en el chat de origen' : profileLabels[connectionAccess(c).profile]}
             </span>
           </div>
           {active && (c.events_enabled || c.allow_send) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">

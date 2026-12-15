@@ -33,10 +33,13 @@ const (
 	mcpOAuthScope          = "mcp:read"
 	mcpOAuthSendScope      = "mcp:send"
 	mcpOAuthEventsScope    = "mcp:events"
+	mcpOAuthNoticeScope    = "mcp:send:authorized_outbound"
 	mcpOAuthCodeTTL        = 5 * time.Minute
 	mcpOAuthAccessTokenTTL = time.Hour
 	mcpOAuthRefreshTTL     = 30 * 24 * time.Hour
 )
+
+var messagingOAuthScopes = []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope, mcpOAuthNoticeScope}
 
 func setMCPAuthChallenge(w http.ResponseWriter, reason string) {
 	v := `Bearer resource_metadata="` + mcpPublicBaseURL + `/.well-known/oauth-protected-resource"`
@@ -51,7 +54,7 @@ func (s *MCPServer) oauthProtectedResourceMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope}, "bearer_methods_supported": []string{"header"}})
+		writeOAuthJSON(w, map[string]any{"resource": mcpResourceURI, "authorization_servers": []string{mcpPublicBaseURL}, "scopes_supported": messagingOAuthScopes, "bearer_methods_supported": []string{"header"}})
 	}
 }
 func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
@@ -60,7 +63,7 @@ func (s *MCPServer) oauthAuthorizationServerMetadataHandler() http.HandlerFunc {
 			w.WriteHeader(405)
 			return
 		}
-		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope}})
+		writeOAuthJSON(w, map[string]any{"issuer": mcpPublicBaseURL, "authorization_endpoint": mcpPublicBaseURL + "/oauth/authorize", "token_endpoint": mcpPublicBaseURL + "/oauth/token", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": messagingOAuthScopes})
 	}
 }
 
@@ -141,6 +144,27 @@ func normalizedMessagingEventScope(raw string, allowSend, sendOnly, eventsEnable
 		return "", false, false
 	}
 	return scope, events, ok
+}
+
+// Preserve both legacy discovery and the full advertised set. Only the exact
+// full set may be narrowed when notices are disabled. An explicit notice
+// request always needs a restricted Dot profile and fresh event consent.
+func normalizedMessagingScopes(raw string, c *domain.MCPClient) (base string, events, notices, ok bool) {
+	scopes := strings.Fields(raw)
+	if i := slices.Index(scopes, mcpOAuthNoticeScope); i >= 0 {
+		scopes = slices.Delete(scopes, i, i+1)
+		if c.NoticesEnabled() {
+			notices = true
+		} else if len(scopes) != 3 || !slices.Contains(scopes, mcpOAuthScope) ||
+			!slices.Contains(scopes, mcpOAuthSendScope) || !slices.Contains(scopes, mcpOAuthEventsScope) {
+			return "", false, false, false
+		}
+	}
+	base, events, ok = normalizedMessagingEventScope(strings.Join(scopes, " "), c.AllowSend, c.SendOnly, c.EventsEnabled)
+	if !ok || (notices && (!events || !c.EventsRepliesOnly || !c.SendOnly || base != mcpOAuthSendScope)) {
+		return "", false, false, false
+	}
+	return base, events, notices, true
 }
 
 func messagingConsentBinding(browser, scope string, senderRevision int64, events bool, eventsRevision int64) string {
@@ -227,7 +251,14 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 <div class="details"><h2>Permisos solicitados</h2><ul>
 {{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}
 {{if .SharedDot}}
-<li>Responder desde <strong>{{.Sender}}</strong> únicamente al chat que originó cada mensaje autorizado, sin acceso al historial general ni envíos a otros destinatarios.</li>
+<li>Responder desde <strong>{{.Sender}}</strong> únicamente al chat que originó cada mensaje autorizado, sin acceso al historial general{{if not .Notices}} ni envíos a otros destinatarios{{end}}.</li>
+{{if .Notices}}
+<li><strong>Avisos privados.</strong> Dot podrá consultar los nombres de la lista e iniciar mensajes desde esta línea a los números autorizados aunque no hayan escrito antes.</li>
+{{if .NoticeProactive}}<li>Dot podrá enviar avisos individuales inmediatos por iniciativa propia, sin pedir confirmación por WhatsApp.</li>{{end}}
+{{if .NoticeDelegated}}<li>Cualquier integrante podrá encargar un aviso a otra persona de la lista.</li>{{end}}
+{{if .NoticeTeam}}<li>Cualquier integrante podrá encargar un aviso a todo el equipo. Cada integrante recibirá un mensaje privado, incluido el solicitante.</li>{{end}}
+{{if or .NoticeDelegated .NoticeTeam}}<li>El solicitante confirmará cada encargo por WhatsApp. Dot gestionará la programación y cualquier integrante podrá cancelar un aviso pendiente.</li>{{end}}
+{{end}}
 {{if .Events}}
 <li>Dot recibirá los mensajes nuevos de <strong>{{len .EventsPhones}} {{if eq (len .EventsPhones) 1}}número autorizado{{else}}números autorizados{{end}}</strong> y sus adjuntos disponibles. Clarín filtra los remitentes antes de entregarlos.</li>
 {{if .GroupMentions}}<li>En grupos, solo se entregan mensajes de un número autorizado que mencione a la línea del asistente con la función de WhatsApp. Todo el grupo podrá ver la respuesta.</li>{{end}}
@@ -291,8 +322,8 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// Some browsers apply form-action to the final 303 redirect. Allow the
 		// exact registered callback as well as the same-origin consent submission.
 		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
-		scope, events, ok := normalizedMessagingEventScope(q.Get("scope"), c.AllowSend, c.SendOnly, c.EventsEnabled)
-		sharedDot := c.EventsEnabled && (len(c.EventsAuthorizedPhones) > 1 || c.EventsGroupMentions)
+		scope, events, notices, ok := normalizedMessagingScopes(q.Get("scope"), c)
+		sharedDot := c.EventsRepliesOnly
 		if sharedDot && (!c.SendOnly || scope != mcpOAuthSendScope) {
 			http.Error(w, "Revisa los permisos de la conexión compartida en Clarín.", 400)
 			return
@@ -340,6 +371,9 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		if sharedDot {
 			browserProof += "/reply-only"
 		}
+		if notices {
+			browserProof += fmt.Sprintf("/notices/%d", c.NoticeRevision)
+		}
 		if r.Method == "GET" {
 			proof, err := issueConsent(s.jwtSecret, browserProof, q, time.Now())
 			if err != nil {
@@ -352,6 +386,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				"Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope),
 				"Sender": c.SenderPhone, "Events": events, "EventsPhone": c.EventsAuthorizedPhone,
 				"SharedDot": sharedDot, "GroupMentions": c.EventsGroupMentions, "EventsPhones": c.EventsAuthorizedPhones,
+				"Notices": notices, "NoticeProactive": c.NoticeProactive, "NoticeDelegated": c.NoticeDelegated, "NoticeTeam": c.NoticeTeam,
 			})
 			return
 		}
@@ -378,7 +413,13 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 			if events {
 				eventRevision = []int64{c.EventsRevision}
 			}
-			err = s.repos.MCP.CreateMessagingCode(r.Context(), &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID, RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI, Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}, hashKey(r.PostForm.Get("consent")), c.SenderRevision, eventRevision...)
+			authorization := &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(code), ClientID: c.ID,
+				RedirectURI: c.OAuthRedirectURI, CodeChallenge: q.Get("code_challenge"), Resource: mcpResourceURI,
+				Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}
+			if notices {
+				authorization.NoticeRevision = &c.NoticeRevision
+			}
+			err = s.repos.MCP.CreateMessagingCode(r.Context(), authorization, hashKey(r.PostForm.Get("consent")), c.SenderRevision, eventRevision...)
 			if err != nil {
 				http.Error(w, "La autorización ya no está disponible.", 409)
 				return
@@ -481,6 +522,9 @@ func (s *MCPServer) oauthTokenHandler() http.HandlerFunc {
 		externalScope := g.Scope
 		if g.EventsAuthorized {
 			externalScope += " " + mcpOAuthEventsScope
+		}
+		if g.Notices {
+			externalScope += " " + mcpOAuthNoticeScope
 		}
 		writeOAuthJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(mcpOAuthAccessTokenTTL.Seconds()), "refresh_token": refresh, "resource": resource, "scope": externalScope})
 	}

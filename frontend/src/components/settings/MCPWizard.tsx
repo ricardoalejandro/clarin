@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, Info } from 'lucide-react'
 import {
   connectionEventSettings, connectionFilePolicy, eventAccess, eventDraftPhones, eventSettingsProblem, filePolicyPayload,
-  newClientPayload, profileLabels, senderPayload, usesSharedDot, validMCPRedirect, type Access, type ConnectionGoal, type Sender,
+  eventDraftMembers, newClientPayload, noticesEnabled, noticeSummary, profileLabels, senderPayload, usesSharedDot, validMCPRedirect, type Access, type ConnectionGoal, type Sender,
 } from './accountMCP'
 import { DotPrompt } from './DotActivationGuide'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
@@ -23,6 +23,7 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   const dot = goal === 'dot'
   const phones = eventDraftPhones(events)
   const multi = usesSharedDot(events)
+  const notices = noticesEnabled(events)
   const access = eventAccess(draft, events)
   const line = senders.find(sender => sender.epoch_id === access.epoch)
   const sending = access.profile === 'send_only' || access.profile === 'read_send'
@@ -65,7 +66,7 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
             <summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">¿Qué le escribo a Dot?</summary>
             <div className="pb-3">
               <p>Una vez que autorices la conexión, selecciónala en tu Dot y envíale este mensaje. Podrás comprobar la suscripción en Clarín.</p>
-              <DotPrompt multi={multi} groupMentions={events.groupMentions}/>
+              <DotPrompt settings={events}/>
             </div>
           </details>
         </div>}
@@ -90,10 +91,13 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
       {step === 3 && <>
         <RegisterFields name={name} redirect={redirect} onName={setName} onRedirect={setRedirect} invalid={!!redirect.trim() && !validMCPRedirect(redirect)}/>
         <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-[13px] text-slate-700">
-          <p className="font-semibold text-slate-900">{multi ? 'Dot · Solo respuestas en el chat de origen' : profileLabels[access.profile]}</p>
+          <p className="font-semibold text-slate-900">{notices ? 'Dot · Respuestas y avisos privados' : multi ? 'Dot · Solo respuestas en el chat de origen' : profileLabels[access.profile]}</p>
           {line && <p>{line.name} · {line.phone}</p>}
           {dot && <p>Dot recibirá mensajes nuevos de {phones.length > 1 ? `estos ${phones.length} números` : 'este número'}.</p>}
-          {dot && <p className="tabular-nums">{phones.join(' · ')}</p>}
+          {dot && <ul className="tabular-nums [overflow-wrap:anywhere]">
+            {eventDraftMembers(events).map(({ phone, name }) => <li key={phone}>{name && <bdi>{name} · </bdi>}{phone}</li>)}
+          </ul>}
+          {notices && <p className="font-medium">Permisos de avisos · {noticeSummary(events)}</p>}
           {events.groupMentions && <p>También responderá a menciones de la lista en grupos habilitados. Todo el grupo podrá ver la respuesta.</p>}
           {multi && <p>Todos usarán el mismo Dot. Evita incluir datos privados en su memoria o en sus instrucciones.</p>}
           {sending && !multi && <p>ChatGPT podrá enviar mensajes directamente desde esta línea.</p>}

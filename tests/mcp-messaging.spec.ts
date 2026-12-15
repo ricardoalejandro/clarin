@@ -13,6 +13,7 @@ type Connection = {
   sender_device_id?:string;sender_epoch_id?:string;sender_phone?:string;line_device_id?:string;line_epoch_id?:string;line_phone?:string
   events_enabled?:boolean;events_authorized_phone?:string;events_authorized_phones?:string[];events_status?:string;events_last_error?:string
   events_group_mentions?:boolean;events_revision?:number
+  notice_revision?:number; notice_members_revision?:number
 }
 async function setup(page: Page, admin = true, globalAdmin = false) {
   const fixture = {
@@ -54,6 +55,9 @@ async function setup(page: Page, admin = true, globalAdmin = false) {
         if (['events_enabled','events_authorized_phones','events_group_mentions'].some(key => Object.hasOwn(body,key))) {
           next.events_status = next.events_enabled ? 'pending' : 'disabled'
           if (next.events_revision != null) next.events_revision++
+        }
+        if (method === 'POST' && body.notice_members) {
+          Object.assign(next, {events_revision:2, notice_revision:3, notice_members_revision:4})
         }
         fixture.client = next
       }
@@ -317,6 +321,62 @@ async function expectPanelFits(page: Page) {
 }
 
 const authorized = Array.from({ length: 20 }, (_, i) => '+120255501' + (10 + i))
+
+test('stages private notices, verifies consent, and edits the same member list without general chat access', async ({page}) => {
+  const fixture = await setup(page)
+  await startCreation(page,'Hablar con Dot por WhatsApp')
+  await page.getByLabel('WhatsApp del asistente').selectOption(first.epoch_id)
+  const input = page.getByLabel('Número con código de país')
+  await input.fill(authorized.slice(0, 2).join(', '))
+  await input.press('Enter')
+  await page.getByRole('checkbox',{name:'Por iniciativa de Dot'}).check()
+  await page.getByRole('checkbox',{name:'A todo el equipo'}).check()
+  await expect(page.getByText('Solo respuestas.')).toHaveCount(0)
+  await page.getByLabel('Nombre del integrante 1').fill('Ana')
+  await page.getByLabel('Nombre del integrante 2').fill('Ána')
+  await expect(page.getByText(/Hay nombres repetidos/)).toBeVisible()
+  await page.getByLabel('Nombre del integrante 2').fill('Ana Ruiz')
+  await expect(page.getByRole('button',{name:'Continuar'})).toBeDisabled()
+  const consent = page.getByRole('checkbox',{name:/Confirmo que los integrantes/})
+  await consent.check()
+  await page.getByRole('checkbox',{name:'Por encargo individual'}).check()
+  await expect(consent).not.toBeChecked()
+  await consent.check()
+  for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({width, height:800})
+    await expectPanelFits(page)
+  }
+  expect(fixture.changes).toHaveLength(0)
+  await finishCreation(page)
+  const row = page.getByRole('article',{name:'ChatGPT QA'})
+  await expect(row.getByText('Respuestas y avisos privados')).toBeVisible()
+  await expect(row.getByText('mcp:send mcp:events mcp:send:authorized_outbound',{exact:true})).toBeVisible()
+  await expect(row.getByText(/send_authorized_whatsapp_message/)).not.toContainText('Ana Ruiz')
+  expect(fixture.changes).toEqual([{method:'POST', body:{
+    ...creationDefaults,...directPayload(first),name:'ChatGPT QA',oauth_redirect_uri:redirect,send_only:true,events_enabled:true,
+    events_authorized_phones:authorized.slice(0,2), notice_proactive:true, notice_delegated:true, notice_team:true, notice_consent:true,
+    notice_members:[{phone:authorized[0],name:'Ana'}, {phone:authorized[1],name:'Ana Ruiz'}],
+  }}])
+  await page.setViewportSize({width:375,height:812})
+  await row.getByRole('button',{name:'Editar'}).click()
+  await expect(row.getByLabel('Nombre del integrante 2')).toHaveValue('Ana Ruiz')
+  await row.getByRole('button',{name:'Quitar ' + authorized[0]}).click()
+  await expect(row.getByRole('checkbox',{name:'Consultar chats'})).toHaveCount(0)
+  await expect(row.getByText(/podrá iniciar envíos a otros destinatarios/)).toHaveCount(0)
+  await expectPanelFits(page)
+  await row.getByRole('button',{name:'Guardar cambios'}).click()
+  await expect(row.getByText('1 de 20 números autorizados')).toBeVisible()
+  expect(fixture.changes[1].body).toMatchObject({
+    events_authorized_phones:[authorized[1]],notice_members:[{phone:authorized[1],name:'Ana Ruiz'}],notice_consent:true,
+    events_revision:2, notice_revision:3, notice_members_revision:4,
+  })
+  await row.getByRole('button',{name:'Editar'}).click()
+  for (const name of ['Por iniciativa de Dot','Por encargo individual','A todo el equipo']) {
+    await row.getByRole('checkbox',{name}).uncheck()
+  }
+  await expect(row.getByText(/podrá iniciar envíos a otros destinatarios/)).toBeVisible()
+  await expect(row.getByRole('button',{name:'Guardar cambios'})).toBeDisabled()
+})
 
 test('adds 20 numbers on mobile and rejects the entire 21-number draft without granting chat history', async ({page}) => {
   await page.setViewportSize({width:320,height:740})

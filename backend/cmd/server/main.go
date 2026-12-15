@@ -35,6 +35,8 @@ import (
 var (
 	Version   = "dev"
 	BuildTime = "unknown"
+	// Private QA builds can bind MCP away from reserved desktop ports via -X.
+	mcpPort = "8081"
 )
 
 func migrationRevision() string {
@@ -285,7 +287,7 @@ func main() {
 	mcpServer.ResolveSendPhone = server.ResolveMCPSendPhone
 	mcpServer.SendChat = server.SendMCPChat
 	mcpServer.ReadEventFile = store.GetFileLimited
-	mcpServer.Start("8081")
+	mcpServer.Start(mcpPort)
 
 	// Start event tag auto-sync worker
 	eventSyncCtx, eventSyncCancel := context.WithCancel(context.Background())

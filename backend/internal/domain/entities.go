@@ -2791,6 +2791,13 @@ type MCPClient struct {
 	EventsAuthorizedPhone  string             `json:"events_authorized_phone"`
 	EventsAuthorizedPhones []string           `json:"events_authorized_phones"`
 	EventsRevision         int64              `json:"events_revision"`
+	EventsRepliesOnly      bool               `json:"-"`
+	NoticeMembersRevision  int64              `json:"notice_members_revision"`
+	NoticeMembers          []MCPNoticeMember  `json:"notice_members"`
+	NoticeProactive        bool               `json:"notice_proactive"`
+	NoticeDelegated        bool               `json:"notice_delegated"`
+	NoticeTeam             bool               `json:"notice_team"`
+	NoticeRevision         int64              `json:"notice_revision"`
 	EventsStatus           string             `json:"events_status"`
 	EventsLastError        string             `json:"events_last_error,omitempty"`
 	SendOnly               bool               `json:"send_only"`
@@ -2825,6 +2832,7 @@ type MCPClient struct {
 
 // MCPOAuthCode is a short-lived authorization code for MCP OAuth.
 type MCPOAuthCode struct {
+	NoticeRevision      *int64     `json:"-"`
 	ID                  uuid.UUID  `json:"id"`
 	CodeHash            string     `json:"-"`
 	ClientID            uuid.UUID  `json:"client_id"`

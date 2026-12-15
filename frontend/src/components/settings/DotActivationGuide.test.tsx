@@ -114,6 +114,19 @@ it('copies one subscription for the entire list and directs replies only to each
   expect(write).toHaveBeenCalledTimes(1)
 })
 
+it('keeps one-member notices on the restricted profile and leaves scheduling with Dot', async () => {
+  const write = vi.fn().mockResolvedValue(undefined)
+  mockCopy(write)
+  render(<DotActivationGuide connection={{
+    ...assistant, notice_team: true, notice_members: [{ phone: assistant.events_authorized_phone!, name: 'Nombre privado' }],
+  }} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
+  await screen.findByText('Mensaje copiado')
+  const text = write.mock.calls[0][0]
+  expect(text).toMatch(/preview sin cambios.*send_chat_message.*event_id.*CONFIRMAR.*incluye al solicitante.*gestionas la agenda.*list_whatsapp_notices.*CANCELAR.*send_authorized_whatsapp_message/)
+  expect(text).not.toMatch(/1202555|Nombre privado|iniciativa propia/)
+})
+
 it('protects group replies with one authorized phone and explains how to make a real mention', async () => {
   const write = vi.fn().mockResolvedValue(undefined)
   mockCopy(write)

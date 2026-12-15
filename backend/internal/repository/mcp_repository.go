@@ -26,10 +26,16 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 	return ok, err
 }
 
+// Each admin query aliases mcp_clients as c. Resolve the connection-local
+// labels in one query without exposing phone numbers to MCP tools.
+const mcpNoticeMembersSQL = `COALESCE((SELECT jsonb_agg(jsonb_build_object('name',nm.name,'phone',nm.phone) ORDER BY nm.phone COLLATE "C")
+	FROM mcp_notice_members nm WHERE nm.account_id=c.account_id AND nm.client_id=c.id),'[]'::jsonb)`
+
 const mcpClientColumns = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,'') AS sender_phone,sender_revision,
 	COALESCE(sender_device_id,read_device_id) AS line_device_id,COALESCE(sender_epoch_id,read_epoch_id) AS line_epoch_id,COALESCE(sender_phone,read_phone,'') AS line_phone,
 	status,oauth_redirect_uri,created_at,last_seen_at,send_only,file_download_mode,file_origins,
-	events_enabled,events_group_mentions,events_authorized_phones,events_revision`
+	events_enabled,events_group_mentions,events_authorized_phones,events_revision,events_replies_only,
+	notice_proactive,notice_delegated,notice_team,notice_revision,notice_members_revision,` + mcpNoticeMembersSQL + ` AS notice_members`
 
 const mcpClientFields = mcpClientColumns + `,mcp_event_client_status(id)`
 
@@ -41,7 +47,8 @@ func scanMCPClientWithCheck(row pgx.Row, check *mcpConnectionEvidence) (*domain.
 	var c domain.MCPClient
 	fields := []any{&c.ID, &c.Name, &c.AccountID, &c.SenderDeviceID, &c.SenderEpochID, &c.SenderPhone, &c.SenderRevision,
 		&c.LineDeviceID, &c.LineEpochID, &c.LinePhone, &c.Status, &c.OAuthRedirectURI, &c.CreatedAt, &c.LastSeenAt,
-		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsGroupMentions, &c.EventsAuthorizedPhones, &c.EventsRevision}
+		&c.SendOnly, &c.Mode, &c.Origins, &c.EventsEnabled, &c.EventsGroupMentions, &c.EventsAuthorizedPhones, &c.EventsRevision, &c.EventsRepliesOnly,
+		&c.NoticeProactive, &c.NoticeDelegated, &c.NoticeTeam, &c.NoticeRevision, &c.NoticeMembersRevision, &c.NoticeMembers}
 	if check == nil {
 		fields = append(fields, &c.EventsStatus)
 	} else {
@@ -122,7 +129,9 @@ func setMessagingSender(ctx context.Context, tx pgx.Tx, account, client uuid.UUI
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_replies_only=events_replies_only AND $3::uuid IS NOT NULL,sender_device_id=$3,sender_epoch_id=$4,sender_owner_id=$5,sender_phone=$6,
+	tag, err := tx.Exec(ctx, `UPDATE mcp_clients SET events_replies_only=events_replies_only AND $3::uuid IS NOT NULL,
+		notice_proactive=notice_proactive AND $3::uuid IS NOT NULL,notice_delegated=notice_delegated AND $3::uuid IS NOT NULL,
+		notice_team=notice_team AND $3::uuid IS NOT NULL,sender_device_id=$3,sender_epoch_id=$4,sender_owner_id=$5,sender_phone=$6,
 		read_device_id=$7,read_epoch_id=$8,read_owner_id=$9,read_phone=$10,sender_revision=sender_revision+1,updated_at=NOW()
 		WHERE account_id=$1 AND id=$2 AND (sender_device_id,sender_epoch_id,sender_owner_id,sender_phone,read_device_id,read_epoch_id,read_owner_id,read_phone)
 		IS DISTINCT FROM ($3::uuid,$4::uuid,$5::uuid,$6::text,$7::uuid,$8::uuid,$9::uuid,$10::text)`,
@@ -168,7 +177,7 @@ func (r *MCPRepository) CreateMessagingClient(ctx context.Context, account, user
 	if err = setMCPClientSettings(ctx, tx, account, id, user, false, settings); err != nil {
 		return nil, err
 	}
-	c, err := scanMCPClient(tx.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND id=$2`, account, id))
+	c, err := scanMCPClient(tx.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients c WHERE account_id=$1 AND id=$2`, account, id))
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +205,7 @@ func (r *MCPRepository) ListMessagingClients(ctx context.Context, account uuid.U
 }
 
 func (r *MCPRepository) GetMessagingClient(ctx context.Context, account, id uuid.UUID) (*domain.MCPClient, error) {
-	return scanMCPClient(r.db.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients WHERE account_id=$1 AND id=$2 AND status<>'revoked'`, account, id))
+	return scanMCPClient(r.db.QueryRow(ctx, `SELECT `+mcpClientFields+` FROM mcp_clients c WHERE account_id=$1 AND id=$2 AND status<>'revoked'`, account, id))
 }
 
 // Public OAuth metadata is available only for an active, manually registered client.
@@ -212,12 +221,14 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 	defer tx.Rollback(ctx)
 	var current string
 	var wasSendOnly, wasRepliesOnly bool
-	var revision int64
-	err = tx.QueryRow(ctx, `SELECT c.status,c.send_only,c.events_revision,c.events_replies_only FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c FOR SHARE OF a`, account, id, user).Scan(&current, &wasSendOnly, &revision, &wasRepliesOnly)
+	var revision, noticeRevision, membersRevision int64
+	err = tx.QueryRow(ctx, `SELECT c.status,c.send_only,c.events_revision,c.events_replies_only,c.notice_revision,c.notice_members_revision FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$3 WHERE c.account_id=$1 AND c.id=$2 AND c.status<>'revoked' FOR UPDATE OF c FOR SHARE OF a`, account, id, user).Scan(&current, &wasSendOnly, &revision, &wasRepliesOnly, &noticeRevision, &membersRevision)
 	if err != nil {
 		return err
 	}
-	if settings.EventsRevision != nil && *settings.EventsRevision != revision {
+	if (settings.EventsRevision != nil && *settings.EventsRevision != revision) ||
+		(settings.NoticeRevision != nil && *settings.NoticeRevision != noticeRevision) ||
+		(settings.NoticeMembersRevision != nil && *settings.NoticeMembersRevision != membersRevision) {
 		return ErrMCPEventSettingsConflict
 	}
 	if status == "" {
@@ -270,6 +281,9 @@ func (r *MCPRepository) ChangeMessagingClient(ctx context.Context, account, user
 }
 
 func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MCPOAuthCode, consentHash string, senderRevision int64, eventRevision ...int64) error {
+	if code.NoticeRevision != nil && (len(eventRevision) != 1 || code.Scope != "mcp:send") {
+		return ErrMCPClientSettings
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -279,16 +293,19 @@ func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MC
 	err = tx.QueryRow(ctx, `SELECT c.account_id FROM mcp_clients c JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=$2
 	WHERE c.id=$1 AND c.status='active' AND c.oauth_redirect_uri=$3 AND
 	 ((NOT c.send_only AND $4::text='mcp:read') OR (c.sender_device_id IS NOT NULL AND c.sender_revision=$5 AND
-	  ($4='mcp:send' OR (NOT c.send_only AND $4='mcp:read mcp:send')))) FOR SHARE OF c,a`, code.ClientID, code.UserID, code.RedirectURI, code.Scope, senderRevision).Scan(&account)
+	  ($4='mcp:send' OR (NOT c.send_only AND $4='mcp:read mcp:send'))))
+	 AND ($6::bigint IS NULL OR (c.events_enabled AND c.send_only AND c.events_replies_only
+	  AND (c.notice_proactive OR c.notice_delegated OR c.notice_team) AND c.notice_revision=$6))
+	 FOR SHARE OF c,a`, code.ClientID, code.UserID, code.RedirectURI, code.Scope, senderRevision, code.NoticeRevision).Scan(&account)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO mcp_oauth_codes(id,code_hash,client_id,redirect_uri,code_challenge,code_challenge_method,resource,scope,user_id,expires_at,consent_hash)
-	VALUES($1,$2,$3,$4,$5,'S256',$6,$7,$8,$9,$10)`, code.ID, code.CodeHash, code.ClientID, code.RedirectURI, code.CodeChallenge, code.Resource, code.Scope, code.UserID, code.ExpiresAt, consentHash)
+	_, err = tx.Exec(ctx, `INSERT INTO mcp_oauth_codes(id,code_hash,client_id,redirect_uri,code_challenge,code_challenge_method,resource,scope,user_id,expires_at,consent_hash,notice_revision)
+	VALUES($1,$2,$3,$4,$5,'S256',$6,$7,$8,$9,$10,$11)`, code.ID, code.CodeHash, code.ClientID, code.RedirectURI, code.CodeChallenge, code.Resource, code.Scope, code.UserID, code.ExpiresAt, consentHash, code.NoticeRevision)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'oauth_authorized',ARRAY[$2::text],jsonb_build_object('user_id',$3::uuid,'scope',$4::text))`, code.ClientID, account.String(), code.UserID, code.Scope); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,event_type,account_ids,metadata) VALUES($1,'oauth_authorized',ARRAY[$2::text],jsonb_build_object('user_id',$3::uuid,'scope',$4::text,'notices',$5::boolean))`, code.ClientID, account.String(), code.UserID, code.Scope, code.NoticeRevision != nil); err != nil {
 		return err
 	}
 	if len(eventRevision) > 1 {
@@ -315,7 +332,14 @@ type MCPGrant struct {
 	Scope, ClientName                      string
 	EventsAuthorized                       bool
 	EventRepliesOnly                       bool
+	Notices                                bool
 }
+
+// Notice consent belongs to the exact event grant and connection revision.
+// A transient disconnect keeps consent, while a closed session, a different
+// line, or a revoked event or notice grant makes it unusable immediately.
+const mcpAuthorizedNoticeGrants = `SELECT a.account_id,a.client_id,a.user_id,a.session_id` + noticeGrant + `
+	WHERE c.events_replies_only AND c.send_only AND (c.notice_proactive OR c.notice_delegated OR c.notice_team)`
 
 // Exchange, refresh, suspension and permanent revocation serialize on the client
 // row. A repeated authorization code or refresh cannot create a second pair.
@@ -363,6 +387,17 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		if err = ExchangeMCPEventCodeGrantTx(ctx, tx, codeID, g.SessionID); err != nil {
 			return nil, err
 		}
+		// Never mint this grant on refresh or from the client's current settings.
+		// A null or superseded revision on the consented code grants no notices.
+		if _, err = tx.Exec(ctx, `INSERT INTO mcp_notice_grants(account_id,client_id,user_id,session_id,notice_revision)
+			SELECT e.account_id,e.client_id,e.user_id,e.session_id,oc.notice_revision
+			FROM mcp_oauth_codes oc JOIN mcp_clients c ON c.id=oc.client_id AND c.notice_revision=oc.notice_revision
+			JOIN mcp_event_session_grants e ON e.account_id=c.account_id AND e.client_id=c.id AND e.user_id=oc.user_id
+			WHERE oc.id=$1 AND e.session_id=$2 AND e.revoked_at IS NULL AND e.events_revision=c.events_revision
+				AND c.events_replies_only AND c.send_only AND (c.notice_proactive OR c.notice_delegated OR c.notice_team)`,
+			codeID, g.SessionID); err != nil {
+			return nil, err
+		}
 	} else {
 		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_refresh_tokens t SET revoked_at=NOW(),last_used_at=NOW() FROM mcp_active_chat_grants_v2 g
 		WHERE t.client_id=$1 AND t.token_hash=$2 AND t.resource=$3 AND t.revoked_at IS NULL AND t.expires_at>NOW()
@@ -391,12 +426,19 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 	if p.RefreshHash != "" {
 		event = "oauth_token_refreshed"
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata) VALUES($1,$2,$3,ARRAY[$4::text],jsonb_build_object('actor_id',$5::uuid,'scope',$6::text))`, g.ClientID, g.SessionID, event, g.AccountID.String(), g.UserID, g.Scope); err != nil {
-		return nil, err
-	}
 	// Compose the durable event scope before committing. A failed lookup must
 	// roll back code/refresh consumption, never strand a client's base grant.
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_authorized_event_grants WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`, g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.EventsAuthorized); err != nil {
+		return nil, err
+	}
+	if g.EventsAuthorized && g.EventRepliesOnly {
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM (`+mcpAuthorizedNoticeGrants+`) n
+			WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`,
+			g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.Notices); err != nil {
+			return nil, err
+		}
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO mcp_audit_events(client_id,session_id,event_type,account_ids,metadata) VALUES($1,$2,$3,ARRAY[$4::text],jsonb_build_object('actor_id',$5::uuid,'scope',$6::text,'notices',$7::boolean))`, g.ClientID, g.SessionID, event, g.AccountID.String(), g.UserID, g.Scope, g.Notices); err != nil {
 		return nil, err
 	}
 	return g, tx.Commit(ctx)
@@ -404,12 +446,20 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 
 func (r *MCPRepository) AuthenticateMessagingToken(ctx context.Context, hash, resource string) (*MCPGrant, error) {
 	g := &MCPGrant{}
+	// Keep ordinary chat and event requests off the notice path. CASE skips
+	// the correlated grant lookup entirely when the client has no notices.
 	err := r.db.QueryRow(ctx, `WITH auth_grant AS (
-		SELECT g.*,c.name,c.events_replies_only AS event_replies_only FROM mcp_oauth_tokens t JOIN mcp_active_chat_grants_v2 g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
+		SELECT g.*,c.name,c.events_replies_only AS event_replies_only,
+			CASE WHEN c.events_replies_only AND c.send_only AND (c.notice_proactive OR c.notice_delegated OR c.notice_team)
+			THEN EXISTS(SELECT FROM (`+mcpAuthorizedNoticeGrants+`) n WHERE n.session_id=g.session_id
+				AND n.account_id=g.account_id AND n.client_id=g.client_id AND n.user_id=g.user_id)
+			ELSE false END AS notices
+		FROM mcp_oauth_tokens t JOIN mcp_active_chat_grants_v2 g ON g.session_id=t.session_id AND g.client_id=t.client_id AND g.scope=t.scope
 		JOIN mcp_clients c ON c.id=g.client_id WHERE t.token_hash=$1 AND t.resource=$2 AND t.revoked_at IS NULL AND t.expires_at>NOW()
 	), touch_session AS(UPDATE mcp_sessions s SET last_seen_at=NOW() FROM auth_grant g WHERE s.id=g.session_id AND s.last_seen_at<NOW()-INTERVAL '1 minute'),
 	touch_client AS(UPDATE mcp_clients c SET last_seen_at=NOW() FROM auth_grant g WHERE g.client_id=c.id AND (c.last_seen_at IS NULL OR c.last_seen_at<NOW()-INTERVAL '1 minute'))
-	SELECT account_id,user_id,client_id,session_id,scope,name,event_replies_only FROM auth_grant`, hash, resource).Scan(&g.AccountID, &g.UserID, &g.ClientID, &g.SessionID, &g.Scope, &g.ClientName, &g.EventRepliesOnly)
+	SELECT account_id,user_id,client_id,session_id,scope,name,event_replies_only,notices
+	FROM auth_grant`, hash, resource).Scan(&g.AccountID, &g.UserID, &g.ClientID, &g.SessionID, &g.Scope, &g.ClientName, &g.EventRepliesOnly, &g.Notices)
 	return g, err
 }
 

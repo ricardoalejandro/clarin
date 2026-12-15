@@ -164,6 +164,45 @@ describe('account-scoped MCP', () => {
       events_revision: 2, events_enabled: false,
     })
   })
+  it('binds names to phones through normalization and sorting, without promoting existing sessions', () => {
+    const original: Connection = {
+      id: 'dot', name: 'Demo', oauth_redirect_uri: redirect, status: 'active', allow_send: true,
+      events_enabled: true, sender_epoch_id: first.epoch_id, events_authorized_phone: second.phone,
+      events_revision: 7, notice_revision: 3, notice_members_revision: 10,
+    }
+    const draft = { ...connectionEventSettings(original), notice_proactive: true, names: ['  Eva  '], consent: true }
+    expect(usesSharedDot(draft)).toBe(true)
+    expect(connectionScopes(original)).toBe('mcp:read mcp:send mcp:events')
+    const update = editedClientPayload(original, connectionAccess(original), senders, policy, draft)
+    expect(update).toEqual({
+      send_only: true, allow_send: true, sender_device_id: first.id, sender_epoch_id: first.epoch_id,
+      notice_members: [{ phone: second.phone, name: 'Eva' }], notice_proactive: true, notice_delegated: false,
+      notice_team: false, notice_consent: true, notice_revision: 3, notice_members_revision: 10, events_revision: 7,
+    })
+    const withNotices = { ...original, ...update }
+    expect(connectionScopes(withNotices)).toBe('mcp:send mcp:events mcp:send:authorized_outbound')
+    expect(editedClientPayload(withNotices, connectionAccess(withNotices), senders, policy)).toBeNull()
+    const team = { ...draft, phones: ['+12025550199'], names: ['Ana'], pending: '+1 (202) 555-0102', pendingName: 'Eva' }
+    expect(newClientPayload('Equipo', redirect, send(first.epoch_id), senders, policy, team)).toMatchObject({
+      send_only: true, notice_members: [{ phone: second.phone, name: 'Eva' }, { phone: '+12025550199', name: 'Ana' }],
+      events_authorized_phones: [second.phone, '+12025550199'],
+    })
+    expect(editedClientPayload(withNotices, connectionAccess(withNotices), [], policy, { ...draft, enabled: false })).toMatchObject({
+      events_enabled: false, notice_proactive: false, notice_members: [], notice_revision: 3, notice_members_revision: 10,
+    })
+  })
+  it('requires unique valid member names and consent for each private notice permission', () => {
+    const access = send(first.epoch_id)
+    for (const key of ['notice_proactive', 'notice_delegated', 'notice_team']) {
+      const settings = { enabled: true, phones: [second.phone, '+12025550199'], [key]: true, consent: true }
+      for (const names of [['Ana'], ['ANA', 'Ána'], ['Ana', '123'], ['Ana', 'X'.repeat(61)], ['Ana', 'Eva!']]) {
+        expect(eventSettingsPayload({ ...settings, names }, access, senders)).toBeNull()
+      }
+      const names = ['Ana', 'Éva García']
+      expect(eventSettingsPayload({ ...settings, names, consent: false }, access, senders)).toBeNull()
+      expect(eventSettingsPayload({ ...settings, names }, access, senders)).toMatchObject({ [key]: true })
+    }
+  })
   it('projects reception states without exposing callback errors or changing a disabled connection', () => {
     const original: Connection = {id:'client',name:'QA',status:'active',oauth_redirect_uri:redirect,allow_send:true}
     expect(connectionEventStatus({...original,events_status:'active'})).toBe('disabled')

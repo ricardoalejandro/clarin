@@ -11,7 +11,7 @@ Abre **Configuración → Conexiones MCP** como administrador de la cuenta que v
 3. En **ChatGPT**, abre [Complementos](https://chatgpt.com/plugins), inicia la configuración OAuth manual y pega la URL del [servidor de mensajería](https://clarin.naperu.cloud/mcp) que muestra Clarín. Copia la URL de retorno que genera ChatGPT, vuelve a Clarín y pégala junto al nombre de la conexión. Revisa los permisos y pulsa **Crear conexión**.
 4. En **Prueba**, copia el ID de cliente. Deja el secreto vacío. Si ChatGPT muestra un campo de permisos, pega los que indica Clarín. Si se muestran las opciones avanzadas, usa autenticación del cliente `none`, recurso `https://clarin.naperu.cloud/mcp` y PKCE S256. Revisa la cuenta y los permisos en Clarín antes de autorizar. Luego selecciona el complemento en ChatGPT y utiliza el ejemplo que muestra la pantalla. Pulsa **Comprobar sesión**. Para Dot debes completar también la suscripción.
 
-Si ChatGPT solicita juntos los tres permisos publicados por el servidor y Dot está desactivado, Clarín te ofrece solo los permisos configurados para esa conexión. Una conexión de solo lectura sigue sin poder enviar mensajes. La autorización no activa Dot.
+Si ChatGPT solicita juntos todos los permisos publicados por el servidor y Dot está desactivado, Clarín te ofrece solo los permisos configurados para esa conexión. Una conexión de solo lectura sigue sin poder enviar mensajes. La autorización no activa Dot.
 
 En una vista de prueba privada, **Usar URL de ejemplo** permite recorrer el formulario y registrar una conexión local. La autorización de ChatGPT requiere el origen público configurado en el servidor. Mantén separados los identificadores de prueba y los de producción.
 
@@ -135,14 +135,14 @@ Antes de aplicar la versión en un entorno compartido, verifica la migración en
 
 ## Hablar con Dot desde WhatsApp
 
-Elige la línea que debe recibir las preguntas. Desde un chat individual, cualquiera de los números autorizados puede escribir directamente a esa línea. Un mismo Dot atiende a todas esas personas. Si también necesitas enviar avisos por iniciativa propia desde ChatGPT o consultar el historial, conserva una conexión separada para esas tareas.
+Elige la línea que debe recibir las preguntas. Desde un chat individual, cualquiera de los números autorizados puede escribir directamente a esa línea. Un mismo Dot atiende a todas esas personas. Para habilitar avisos sin dar acceso al historial, sigue la sección «Avisos privados» al final de esta guía. Conserva una conexión separada para el envío libre o la consulta del historial.
 
 ### Activar en la conexión del asistente
 
 1. En **Configuración → Conexiones MCP**, pulsa **Editar** y marca **Activar Dot en WhatsApp**. También puedes elegir **Hablar con Dot por WhatsApp** al crear la conexión.
 2. Escribe o pega de 1 a 20 números con `+` y código de país. Puedes separarlos con comas o saltos de línea. Clarín ignora espacios, guiones y paréntesis al comprobar duplicados. La línea del asistente queda excluida.
 3. Si quieres usar grupos, marca **Responder a menciones en grupos**. La cuenta debe tener habilitados los grupos y la línea debe poder participar y responder. La opción comienza desactivada.
-4. Revisa los permisos y guarda. Con varios números o con menciones en grupos se activa **Solo respuestas en el chat de origen**. Esta conexión pierde el acceso al historial general y el envío libre a otros destinos. Al entrar o salir de ese modo se cierran las sesiones anteriores. Para una sola persona sin grupos se conserva la opción de envío directo.
+4. Revisa los permisos y guarda. Con varios números, menciones en grupos o avisos privados, las respuestas ordinarias quedan restringidas al chat de origen. Los avisos privados usan herramientas y permisos propios. Esta conexión pierde el acceso al historial general y el envío libre a otros destinos. Al entrar o salir de ese modo se cierran las sesiones anteriores. Para una sola persona sin grupos ni avisos se conserva la opción de envío directo.
 5. En [Complementos de ChatGPT](https://chatgpt.com/plugins), actualiza la conexión y vuelve a vincularla si se cerró la sesión. Selecciónala en Dot, pulsa **Copiar mensaje** en Clarín y pega el texto en Dot. Autoriza la recepción cuando se solicite. ChatGPT proporciona automáticamente su dirección de entrega y el secreto de firma.
 6. Pulsa **Comprobar suscripción**. Cuando esté activa, envía «Hola, Dot. ¿Me recibes?» desde un número autorizado. En un grupo, escribe `@`, **selecciona la línea del asistente en la lista de WhatsApp** y añade tu pregunta. Dot responde en ese mismo grupo citando tu mensaje. **Todos los miembros pueden ver la respuesta.**
 
@@ -168,7 +168,7 @@ Al usar varios números o grupos puedes pedirle lo siguiente.
 
 En este modo, Clarín resuelve el chat y agrega automáticamente la cita en grupos. Rechaza un `chat_id`, un `recipient_phone` o una cita diferente como destino. La entrega de `whatsapp.assistant.message.received` señala los mensajes grupales con `is_group`. El teléfono y el ID del autor sirven para identificarlo. La autorización de cada respuesta depende del evento original, la cuenta, la sesión y el estado vigente de la línea.
 
-Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo se sigue respondiendo al `chat_id` de la conversación. Conserva las notas de voz originales sin transcribirlas ni enviarlas a servicios externos.
+Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo sin avisos se sigue respondiendo al `chat_id` de la conversación. Conserva las notas de voz originales sin transcribirlas ni enviarlas a servicios externos.
 
 ### Adjuntos y compatibilidad comprobada
 
@@ -228,3 +228,39 @@ Cada conexión tiene una política de descarga en **Configuración → Conexione
 **Conexión de confianza** permite al conector autenticado usar cualquier dominio HTTPS público para su adjunto. La pantalla muestra la advertencia antes de guardar. La decisión se puede revertir y Clarín la consulta en cada envío. Un enlace escrito en el cuerpo del mensaje se conserva como texto.
 
 El proceso `mcp-file-egress` recibe la URL a través de un socket Unix que comparte con el backend, en una red Docker dedicada. Comprueba TLS, fija la dirección pública resuelta, limita el tamaño y rechaza direcciones privadas y redirecciones. El modo de confianza requiere ese proceso disponible. La validación de tipos de archivo no ofrece detección antivirus.
+
+## Avisos privados de Dot
+
+En **Configuración → Conexiones MCP**, abre la conexión de Dot y registra un nombre inequívoco y el número internacional de cada integrante. La lista admite hasta 20 personas. En **Avisos privados de Dot**, elige las capacidades que necesita el equipo.
+
+| Permiso de esta conexión | Qué permite |
+| --- | --- |
+| Por iniciativa de Dot | Dot puede iniciar un aviso individual inmediato sin mensaje previo del destinatario. |
+| Por encargo individual | Un integrante puede encargar un aviso privado a una sola persona de la lista. |
+| A todo el equipo | Un integrante puede solicitar un mensaje privado por persona, incluido quien lo pide. |
+
+Antes de activar una opción, comprueba que cada integrante haya aceptado recibir esos avisos por WhatsApp. Registra su aceptación en el formulario. Si alguien retira su consentimiento, quítalo de la lista. La opción **No contactar** también bloquea el envío. Las solicitudes, confirmaciones y cancelaciones se realizan por WhatsApp privado. Las menciones en grupos conservan su funcionamiento habitual.
+
+Guarda los cambios, actualiza el complemento en ChatGPT y autoriza `mcp:send mcp:events mcp:send:authorized_outbound` para la cuenta y línea seleccionadas. Revisa la pantalla de autorización y vuelve a suscribir a Dot cuando lo indique Clarín. Comprueba que ChatGPT muestre las herramientas de la tabla siguiente. Una sesión antigua conserva los permisos que recibió. El perfil con avisos mantiene `send_chat_message` limitado al evento original incluso si solo hay un integrante.
+
+Para retirar los avisos desmarca sus tres opciones. Revisa el perfil resultante antes de guardar, especialmente si solo queda una persona sin menciones. Si cambia el modo de respuesta, vuelve a autorizar y suscribir a Dot. Cambiar los permisos de avisos o la línea invalida las autorizaciones de envío anteriores. Tras cambiar los integrantes, vuelve a autorizar y suscribir la conexión para usar la nueva lista. Los avisos ya confirmados conservan sus destinatarios originales. Se excluyen las bajas y las incorporaciones posteriores, incluso si se vuelve a registrar un número eliminado.
+
+### Herramientas para Dot
+
+| Herramienta | Entrada y resultado |
+| --- | --- |
+| `list_authorized_recipients` | Sin argumentos. Devuelve las capacidades y los pares `recipient_id`, `name` de la conexión. Si el nombre es ambiguo, pide una aclaración. |
+| `prepare_whatsapp_notice` | Envía `purpose`, `body` de 1 a 3000 caracteres sin cabecera, una `idempotency_key` UUID nueva por intención y exactamente uno de `recipient_id` o `team: true`. Devuelve `notice_id`, `code`, `preview`, audiencia y estado. Conserva la misma clave y argumentos al reintentar. |
+| `confirm_whatsapp_notice` | Usa el `notice_id` y el nuevo `event_id` de la confirmación escrita por el solicitante. |
+| `send_authorized_whatsapp_message` | Pasa únicamente `notice_id` para iniciar los envíos ya autorizados. Dot debe invocarla en el momento previsto. Devuelve un resultado por integrante. |
+| `get_whatsapp_notice_status` | Consulta el mismo `notice_id` para reconciliar una respuesta perdida o revisar cada operación. |
+| `list_whatsapp_notices` | Usa el `event_id` de una consulta privada de un integrante. Devuelve hasta 100 avisos pendientes, con códigos de cancelación y sin el texto del encargo. |
+| `cancel_whatsapp_notice` | Pasa el `notice_id` y el `event_id` de la orden privada de cancelación de cualquier integrante vigente. Impide iniciar nuevos envíos de ese aviso. |
+
+**Encargos.** Para `reminder` o `team_notice` incluye el `event_id` del mensaje privado de quien hace el encargo. Para un recordatorio futuro añade `send_at` en RFC 3339 con zona, por ejemplo `2027-06-03T15:00:00-05:00` para las 3 p. m. en Lima. Para un aviso inmediato omite ese campo. Comparte el contenido exacto de `preview` por `send_chat_message` con el evento original. El solicitante dispone de 30 minutos para escribir el comando mostrado, por ejemplo `CONFIRMAR 12AB34CD`. Clarín comprueba que la vista previa se haya enviado y que el mismo integrante haya respondido con el código. Al enviar a cada persona, Clarín añade la atribución «De Ana para Bruno» con los nombres verificados.
+
+**Agenda y cancelación.** Cuando Clarín devuelva `ready`, envía el aviso inmediato o crea la tarea futura en Dot con el `notice_id`. Comprueba que Dot haya guardado la tarea antes de decir que quedó programada. Clarín registra la autorización y verifica la hora al ejecutar la herramienta. La agenda sigue en Dot. Para cancelar, cualquier integrante puede responder, por ejemplo, `CANCELAR 12AB34CD`. Invalida primero los envíos pendientes en Clarín y desactiva la tarea correspondiente en Dot. Informa si alguno de esos pasos falla. Los mensajes cuyo envío ya comenzó no se pueden retirar mediante esta acción. Para cambiar el texto, la hora o la audiencia, cancela el aviso anterior y solicita una nueva confirmación.
+
+**Iniciativa de Dot.** Usa `work_suggestion` únicamente para sugerencias propias de trabajo basadas en fuentes autorizadas del equipo. Restringe el destino a un integrante y omite `event_id` y `send_at`. La cabecera identifica a Dot. Para una prueba autorizada con un único voluntario usa `test` y el texto exacto «Test de prueba». El análisis del calendario y la ejecución autónoma dependen de Dot.
+
+**Resultados.** Comprueba el estado de cada destinatario. `provider_accepted` indica aceptación del envío y `delivered` requiere un acuse. Ante `sending` o `unknown` consulta el estado y evita crear otro aviso para la misma intención. Ante un fallo parcial, conserva el `notice_id` para impedir que se dupliquen las operaciones aceptadas. Un `queued` indica que la operación sigue pendiente. Verifica por separado con un destinatario de prueba la ejecución manual desde ChatGPT y la ejecución automática de una tarea en Dot. El acceso de ChatGPT a una herramienta durante una conversación no garantiza su disponibilidad en una tarea programada.
