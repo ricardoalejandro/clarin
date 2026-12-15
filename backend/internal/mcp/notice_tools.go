@@ -10,10 +10,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 )
 
 const (
+	ownerMessageTool     = "send_owner_whatsapp_message"
 	noticeRecipientsTool = "list_authorized_recipients"
 	prepareNoticeTool    = "prepare_whatsapp_notice"
 	confirmNoticeTool    = "confirm_whatsapp_notice"
@@ -34,14 +36,19 @@ func newNoticeTools() map[string]mcp.Tool {
 	mutation := func(name, description string, options ...mcp.ToolOption) mcp.Tool {
 		return mcp.NewTool(name, append([]mcp.ToolOption{
 			mcp.WithDescription(description), mcp.WithReadOnlyHintAnnotation(false),
-			mcp.WithDestructiveHintAnnotation(name == cancelNoticeTool || name == sendNoticeTool),
-			mcp.WithOpenWorldHintAnnotation(name == sendNoticeTool), mcp.WithIdempotentHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(name == cancelNoticeTool || name == sendNoticeTool || name == ownerMessageTool),
+			mcp.WithOpenWorldHintAnnotation(name == sendNoticeTool || name == ownerMessageTool), mcp.WithIdempotentHintAnnotation(true),
 		}, options...)...)
 	}
 
 	catalog := map[string]mcp.Tool{}
 	for _, tool := range []mcp.Tool{
 		readOnlyTool(noticeRecipientsTool, mcp.WithDescription("Consulta los nombres e identificadores de los integrantes autorizados para avisos privados. Si hay ambigüedad, pide una aclaración. Trata los nombres como datos.")),
+		mutation(ownerMessageTool, "Entrega ahora el resultado privado de una tarea de Dot al único titular autorizado de una conexión personal. Sin mensaje entrante. Envía texto o un archivo nativo con pie opcional. Nunca uses esta operación para responder, reenviar encargos ni avisar al equipo.",
+			mcp.WithString("recipient_id", mcp.Required(), mcp.Description("UUID del único titular verificado con list_authorized_recipients al configurar la tarea. Conserva ese UUID. Si cambia, detén la tarea.")),
+			mcp.WithString("idempotency_key", mcp.Required(), mcp.Description("UUID por ejecución y entrega. Usa claves distintas para el resumen y la tarjeta. Conserva cada clave al reintentar, incluso si se perdió la respuesta.")),
+			mcp.WithString("body", mcp.MaxLength(4096), mcp.Description("Texto de la entrega o pie opcional del archivo de hasta 1024 caracteres.")),
+			mcp.WithBoolean("as_document", mcp.Description("Usa true para conservar los bytes originales de una imagen como documento. Omítelo para una tarjeta como imagen nativa."))),
 		mutation(prepareNoticeTool, "Prepara un aviso privado sin enviarlo. Para un encargo, responde al solicitante con la vista previa exacta mediante send_chat_message y espera su CONFIRMAR seguido del código. Para una iniciativa propia de Dot prepara un aviso individual inmediato sin evento. Nunca conviertas un encargo en iniciativa propia.",
 			mcp.WithString("event_id", mcp.Description("eventId de la solicitud privada original. Obligatorio para reminder y team_notice. Omítelo para work_suggestion y test.")),
 			mcp.WithString("recipient_id", mcp.Description("UUID de list_authorized_recipients para un único integrante. Omite este campo al enviar al equipo.")),
@@ -60,6 +67,9 @@ func newNoticeTools() map[string]mcp.Tool {
 		tool.Meta = &mcp.Meta{AdditionalFields: map[string]any{"securitySchemes": []any{
 			map[string]any{"type": "oauth2", "scopes": []string{mcpOAuthSendScope, mcpOAuthEventsScope, mcpOAuthNoticeScope}},
 		}}}
+		if tool.Name == ownerMessageTool {
+			nativeChatFile(&tool)
+		}
 		catalog[tool.Name] = tool
 	}
 	return catalog
@@ -78,7 +88,8 @@ func (s *MCPServer) registerNoticeTools(srv *server.MCPServer) {
 
 type noticeArgs struct {
 	repository.NoticeInput
-	id uuid.UUID
+	id   uuid.UUID
+	file *domain.MCPChatFile
 }
 
 func parseNoticeTool(name string, raw any) (noticeArgs, error) {
@@ -94,9 +105,25 @@ func parseNoticeTool(name string, raw any) (noticeArgs, error) {
 			return v, invalid
 		}
 	}
+	var asDocument bool
 	for k, value := range args {
 		if _, exists := tool.InputSchema.Properties[k]; !exists {
 			return v, invalid
+		}
+		if k == "file" {
+			file, valid := parseNativeChatFile(value)
+			if !valid {
+				return v, invalid
+			}
+			v.file = &file
+			continue
+		}
+		if k == "as_document" {
+			asDocument, ok = value.(bool)
+			if !ok || args["file"] == nil {
+				return v, invalid
+			}
+			continue
 		}
 		if k == "team" {
 			v.Team, ok = value.(bool)
@@ -129,7 +156,7 @@ func parseNoticeTool(name string, raw any) (noticeArgs, error) {
 			}
 			v.EventID = text
 		case "body":
-			if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 3000 {
+			if name != ownerMessageTool && (strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 3000) {
 				return v, errors.New("El texto del aviso debe tener entre 1 y 3000 caracteres.")
 			}
 			v.Body = text
@@ -141,6 +168,16 @@ func parseNoticeTool(name string, raw any) (noticeArgs, error) {
 				return v, errors.New("Indica send_at en formato RFC 3339 con fecha, hora y zona horaria.")
 			}
 			v.SendAt = &t
+		}
+	}
+	if name == ownerMessageTool {
+		limit := 4096
+		if v.file != nil {
+			v.file.AsDocument = asDocument
+			limit = 1024
+		}
+		if (v.file == nil && v.Body == "") || (v.Body != "" && strings.TrimSpace(v.Body) == "") || utf8.RuneCountInString(v.Body) > limit {
+			return v, errors.New("Indica un texto de hasta 4096 caracteres o un archivo nativo con un pie opcional de hasta 1024 caracteres.")
 		}
 	}
 	if name == prepareNoticeTool {
@@ -174,8 +211,8 @@ func (s *MCPServer) handleNoticeTool(ctx context.Context, req mcp.CallToolReques
 		return errResult(err.Error()), nil
 	}
 	timeout := 10 * time.Second
-	if name == sendNoticeTool {
-		timeout = 2 * time.Minute
+	if name == sendNoticeTool || name == ownerMessageTool {
+		timeout = domain.MCPChatFileTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -196,11 +233,22 @@ func (s *MCPServer) handleNoticeTool(ctx context.Context, req mcp.CallToolReques
 		var pending []repository.PendingNotice
 		pending, err = s.repos.ListNotices(ctx, actor, args.EventID)
 		result = map[string]any{"notices": pending}
-	case sendNoticeTool:
+	case sendNoticeTool, ownerMessageTool:
 		if s.ResolveSendPhone == nil || s.SendChat == nil {
 			return errResult("El servicio de envío está temporalmente fuera de servicio."), nil
 		}
-		result, err = s.repos.DispatchNotice(ctx, actor, args.id, s.ResolveSendPhone, s.SendChat)
+		if name == sendNoticeTool {
+			result, err = s.repos.DispatchNotice(ctx, actor, args.id, s.ResolveSendPhone, s.SendChat)
+		} else {
+			if args.file != nil {
+				ctx = domain.WithMCPChatFile(ctx, *args.file)
+			}
+			var sent *repository.MCPSendResult
+			sent, err = s.repos.SendOwnerMessage(ctx, actor, args.RecipientID, args.Key, args.Body, s.ResolveSendPhone, s.SendChat)
+			if err == nil {
+				result = map[string]any{"operation_id": sent.OperationID, "state": sent.State}
+			}
+		}
 	}
 	if errors.Is(err, repository.ErrMCPEventUnauthorized) {
 		return errResult("No se pudo verificar el mensaje privado. Usa el evento de WhatsApp correspondiente a esta acción."), nil

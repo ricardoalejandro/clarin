@@ -1,0 +1,22 @@
+{
+  "summary": "Entrega privada de texto o un adjunto nativo desde una tarea de Dot al único integrante autorizado de una conexión personal. Conserva la clave por pieza y rechaza cambios de titular.",
+  "services": [
+    "backend",
+    "mcp-file-egress"
+  ],
+  "database": "expand",
+  "migrations": [
+    "202612150002_mcp_owner_deliveries"
+  ],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Comparar el SQL de Goose con el catálogo, verificar la columna opcional owner_recipient_id y el índice único mcp_owner_delivery_key. Comprobar los tres disparadores de admisión.",
+    "Revisar que las cuentas existentes y nuevas conserven su configuración y las reservas previas queden con el campo nulo.",
+    "Con proveedor simulado y PostgreSQL, enviar resumen y tarjeta PNG sin evento al mismo destino privado. Repetir las dos claves y verificar dos operaciones.",
+    "Denegar equipo, sustitución, baja, bloqueo y permisos ausentes. Verificar confirmación de avisos y respuestas por evento.",
+    "Comprobar salud, versión, OAuth, 401 de MCP y catálogo con autorización vigente. Probar la tarea de Dot y WhatsApp reales solo con aprobación y un destinatario voluntario."
+  ],
+  "recovery": "Detener las tareas que usen send_owner_whatsapp_message. Con autorización independiente, volver a las imágenes anteriores conservando las columnas y reservas nuevas. Las filas antiguas mantienen el comportamiento de respuesta y avisos. No revertir datos ni reenviar operaciones inciertas."
+}

@@ -393,7 +393,7 @@ func (s *MCPServer) auditToolCallMiddleware() server.ToolHandlerMiddleware {
 			if auditErr != nil {
 				// Dispatch records the send independently. Preserve its receipt when
 				// the additional tool-call audit cannot be written.
-				if (req.Params.Name == "send_chat_message" || req.Params.Name == sendNoticeTool) && err == nil && result != nil && !result.IsError {
+				if (req.Params.Name == "send_chat_message" || req.Params.Name == sendNoticeTool || req.Params.Name == ownerMessageTool) && err == nil && result != nil && !result.IsError {
 					return result, nil
 				}
 				return errResult("no se pudo registrar la operación"), nil

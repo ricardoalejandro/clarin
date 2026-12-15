@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestVersionedCheckCoverage(t *testing.T) {
@@ -129,7 +131,8 @@ func TestVersionedPostgres(t *testing.T) {
           ADD COLUMN sender_owner_id uuid, ADD COLUMN status text DEFAULT 'active';
         CREATE TABLE mcp_oauth_codes(id uuid);
         CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
-        CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid);
+        CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
+        INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
         CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
 	// Both indexes can be created on this incompatible legacy table. The
 	// postcondition must roll them and both applied records back together.
@@ -148,7 +151,21 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='mcp_clients'::regclass AND attname='events_authorized_phones')
         AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612140001_mcp_event_phones')
         AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612140001)`)
-	exec(`ALTER TABLE mcp_direct_sends DROP COLUMN event_reply_id`)
+	// A conflicting function fails after the new column and constraint are
+	// created. Goose must leave the previous release and both ledgers intact.
+	exec(`ALTER TABLE mcp_direct_sends DROP COLUMN event_reply_id;
+        CREATE FUNCTION mcp_require_owner_delivery() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RETURN NEW; END $$`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("conflicting owner delivery guard accepted")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202612150001_mcp_private_notices')
+        AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='mcp_direct_sends'::regclass AND attname='owner_recipient_id')
+        AND to_regclass('mcp_owner_delivery_key') IS NULL
+        AND NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mcp_direct_sends'::regclass AND conname='mcp_owner_delivery_exclusive')
+        AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612150002_mcp_owner_deliveries')
+        AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612150002)`)
+	exec(`DROP FUNCTION mcp_require_owner_delivery()`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -161,6 +178,48 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612130001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612140001_mcp_event_phones'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612140001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612150002_mcp_owner_deliveries'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612150002 AND is_applied`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(owner_recipient_id IS NULL) FROM mcp_direct_sends`)
+	// A rollback image starts with the previous catalog and still verifies
+	// its own triggers. Its read-only startup accepts only a newer suffix.
+	t.Run("previous release startup", func(t *testing.T) {
+		var prior []MigrationInfo
+		for _, m := range before {
+			if m.version < 202612150002 {
+				prior = append(prior, m)
+			}
+		}
+		conn := stdlib.OpenDBFromPool(db)
+		defer conn.Close()
+		tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err = readHistory(ctx, tx, prior, true); err != nil {
+			t.Fatal(err)
+		}
+		if prior[len(prior)-1].Status != "applied" {
+			t.Fatal("previous release saw pending migrations")
+		}
+		if err = verifyInstalled(ctx, tx, prior); err != nil {
+			t.Fatal(err)
+		}
+	})
+	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_owner_delivery`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("disabled owner delivery guard accepted")
+	}
+	exec(`ALTER TABLE mcp_direct_sends ENABLE TRIGGER mcp_require_owner_delivery;
+        CREATE OR REPLACE TRIGGER mcp_require_event_reply BEFORE INSERT ON mcp_direct_sends
+            FOR EACH ROW WHEN (NEW.notice_id IS NULL) EXECUTE FUNCTION mcp_require_event_reply()`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("wrong partition of event and owner guards accepted")
+	}
+	exec(`CREATE OR REPLACE TRIGGER mcp_require_event_reply BEFORE INSERT ON mcp_direct_sends
+        FOR EACH ROW WHEN (NEW.notice_id IS NULL AND NEW.owner_recipient_id IS NULL)
+        EXECUTE FUNCTION mcp_require_event_reply()`)
 	check(`SELECT NOT include_sender_identity AND NOT event_replies_only FROM mcp_event_code_grants`)
 	check(`SELECT NOT include_sender_identity FROM mcp_event_session_grants`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(events_enabled AND NOT events_group_mentions

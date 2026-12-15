@@ -35,8 +35,8 @@ func TestNoticeCatalogIsOptInAndIndependentOfReply(t *testing.T) {
 	}
 	for range 2 {
 		tools := catalog(actor)
-		if len(tools) != 9 {
-			t.Fatalf("expected only the two reply tools and seven notice tools, found %d", len(tools))
+		if len(tools) != 10 {
+			t.Fatalf("expected only the two reply tools and eight notice tools, found %d", len(tools))
 		}
 		for _, name := range []string{"send_chat_message", "get_chat_message_status"} {
 			reply := tools[name].InputSchema
@@ -44,7 +44,7 @@ func TestNoticeCatalogIsOptInAndIndependentOfReply(t *testing.T) {
 				t.Fatal("existing replies lost their event binding")
 			}
 		}
-		for _, name := range []string{noticeRecipientsTool, prepareNoticeTool, confirmNoticeTool, sendNoticeTool, noticeStatusTool, listNoticesTool, cancelNoticeTool} {
+		for _, name := range []string{noticeRecipientsTool, ownerMessageTool, prepareNoticeTool, confirmNoticeTool, sendNoticeTool, noticeStatusTool, listNoticesTool, cancelNoticeTool} {
 			tool, ok := tools[name]
 			if !ok || tool.InputSchema.AdditionalProperties != false {
 				t.Fatalf("missing or open tool %s", name)
@@ -59,10 +59,13 @@ func TestNoticeCatalogIsOptInAndIndependentOfReply(t *testing.T) {
 			}
 			read := name == noticeRecipientsTool || name == listNoticesTool || name == noticeStatusTool
 			hints := tool.Annotations
-			if hints.ReadOnlyHint == nil || *hints.ReadOnlyHint != read || hints.OpenWorldHint == nil || *hints.OpenWorldHint != (name == sendNoticeTool) {
+			if hints.ReadOnlyHint == nil || *hints.ReadOnlyHint != read || hints.OpenWorldHint == nil || *hints.OpenWorldHint != (name == sendNoticeTool || name == ownerMessageTool) {
 				t.Errorf("unexpected tool annotations on %s", name)
 			}
 			schema := tool.InputSchema
+			if name == ownerMessageTool && (tool.Meta.AdditionalFields["openai/fileParams"] == nil || schema.Properties["file"] == nil || schema.Properties["event_id"] != nil || !slices.Equal(schema.Required, []string{"recipient_id", "idempotency_key"})) {
+				t.Fatal("invalid owner delivery catalog")
+			}
 			if (name == sendNoticeTool || name == noticeStatusTool) && (!slices.Equal(schema.Required, []string{"notice_id"}) || len(schema.Properties) != 1) {
 				t.Errorf("%s must use only the fixed notice", name)
 			}

@@ -264,3 +264,26 @@ Para retirar los avisos desmarca sus tres opciones. Revisa el perfil resultante 
 **Iniciativa de Dot.** Usa `work_suggestion` únicamente para sugerencias propias de trabajo basadas en fuentes autorizadas del equipo. Restringe el destino a un integrante y omite `event_id` y `send_at`. La cabecera identifica a Dot. Para una prueba autorizada con un único voluntario usa `test` y el texto exacto «Test de prueba». El análisis del calendario y la ejecución autónoma dependen de Dot.
 
 **Resultados.** Comprueba el estado de cada destinatario. `provider_accepted` indica aceptación del envío y `delivered` requiere un acuse. Ante `sending` o `unknown` consulta el estado y evita crear otro aviso para la misma intención. Ante un fallo parcial, conserva el `notice_id` para impedir que se dupliquen las operaciones aceptadas. Un `queued` indica que la operación sigue pendiente. Verifica por separado con un destinatario de prueba la ejecución manual desde ChatGPT y la ejecución automática de una tarea en Dot. El acceso de ChatGPT a una herramienta durante una conversación no garantiza su disponibilidad en una tarea programada.
+
+## Entregar el resultado de una tarea al titular
+
+Usa `send_owner_whatsapp_message` cuando se ejecute una tarea personal de Dot, por ejemplo un resumen de agenda y una tarjeta. Dot conserva el horario. Clarín valida y entrega cada resultado cuando recibe la llamada. No hace falta que el titular escriba primero ni crear una sugerencia de trabajo.
+
+### Preparar la tarea
+
+1. Usa una conexión personal con un único número autorizado, el del titular. Comprueba su identidad y consentimiento al configurar la tarea. Activa **Por iniciativa de Dot**. Se requieren `mcp:send`, `mcp:events` y `mcp:send:authorized_outbound`.
+2. Actualiza el catálogo del complemento. Comprueba que la tarea pueda usar la conexión y adjuntar archivos nativos. La disponibilidad en un chat manual por sí sola no garantiza acceso desde una tarea.
+3. Con `list_authorized_recipients`, verifica `proactive=true` y el único integrante. Guarda su `recipient_id` con la tarea. Si cambia, detén la entrega y pide al titular que revise la conexión. Nunca sustituyas el identificador automáticamente. Clarín no deduce la identidad de un titular entre varios integrantes.
+4. Al ejecutar, prepara una clave UUID distinta por pieza y por ejecución. Guarda las claves antes de enviar. Para un resumen seguido de una tarjeta, espera `state=sent` para el resumen antes de enviar la tarjeta.
+
+| Campo | Uso |
+| --- | --- |
+| `recipient_id` | UUID del destinatario fijado en la tarea, obligatorio. |
+| `idempotency_key` | UUID de esta entrega, obligatorio. |
+| `body` | Texto de 1 a 4096 caracteres si se envía solo. Pie opcional de hasta 1024 caracteres con archivo. |
+| `file` | Un adjunto nativo de ChatGPT. Usa el mismo mecanismo y límites que los archivos de `send_chat_message`. Adjunta el PNG en este campo, sin enlaces en el texto ni Base64. |
+| `as_document` | Solo con archivo. Para ver la tarjeta como imagen, omítelo. Para conservar el PNG original sin conversión, usa `true` y llegará como documento. |
+
+La respuesta incluye `operation_id` y `state`. `sent` indica aceptación del envío por el proveedor. Si la respuesta se pierde, repite la misma petición con la misma clave y el mismo contenido. La clave se reserva para la conexión completa. Si la conexión pasa a otro administrador, la misma clave se rechaza sin reenviar ni revelar el recibo anterior. Para archivos conserva el mismo identificador nativo, nombre, tipo y modo. Puede cambiar la URL temporal. Cambiar el texto, la referencia del archivo o el modo de envío con la misma clave produce un conflicto. Si ya existe una reserva, el reintento recupera el recibo por referencia sin descargar de nuevo el archivo. Si recibes `sending` o `uncertain`, conserva la clave y consulta repitiendo la misma petición. Nunca generes otra clave para resolver una duda de entrega.
+
+La operación rechaza teléfonos libres, chats, grupos, citas, `event_id`, avisos por encargo y conexiones con varios destinatarios. Vuelve a validar el permiso, el contacto, la sesión y la línea al reservar. Una baja y posterior alta del mismo número genera un identificador nuevo. Las respuestas a mensajes entrantes siguen usando `send_chat_message` con su evento. Los encargos y avisos al equipo siguen requiriendo su confirmación por código.

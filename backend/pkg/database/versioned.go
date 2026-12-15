@@ -278,6 +278,29 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612150002_mcp_owner_deliveries": `WITH guards AS (
+        SELECT tgname,tgfoid,translate(split_part(split_part(pg_get_triggerdef(oid),' WHEN ',2),' EXECUTE ',1),'()','') AS predicate
+        FROM pg_trigger WHERE tgrelid='mcp_direct_sends'::regclass AND tgenabled='O' AND tgtype=7
+    ) SELECT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='mcp_direct_sends'::regclass AND attname='owner_recipient_id'
+          AND atttypid='uuid'::regtype AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped
+    ) AND EXISTS (
+        SELECT FROM pg_constraint WHERE conrelid='mcp_direct_sends'::regclass AND contype='c'
+          AND conname='mcp_owner_delivery_exclusive' AND convalidated
+          AND translate(pg_get_expr(conbin,conrelid),'()','') =
+              'owner_recipient_id IS NULL OR event_reply_id IS NULL AND notice_id IS NULL AND notice_recipient_id IS NULL'
+    ) AND EXISTS (
+        SELECT FROM pg_index WHERE indrelid='mcp_direct_sends'::regclass AND indexrelid='mcp_owner_delivery_key'::regclass
+          AND indisunique AND indisvalid AND indnkeyatts=3 AND pg_get_indexdef(indexrelid,1,true)='account_id'
+          AND pg_get_indexdef(indexrelid,2,true)='client_id' AND pg_get_indexdef(indexrelid,3,true)='idempotency_key'
+          AND translate(pg_get_expr(indpred,indrelid),'()','')='owner_recipient_id IS NOT NULL'
+    ) AND (SELECT count(*)=3 FROM guards WHERE
+        (tgname='mcp_require_event_reply' AND tgfoid='mcp_require_event_reply()'::regprocedure
+          AND predicate='new.notice_id IS NULL AND new.owner_recipient_id IS NULL') OR
+        (tgname='mcp_require_notice' AND tgfoid='mcp_require_notice()'::regprocedure
+          AND predicate='new.notice_id IS NOT NULL') OR
+        (tgname='mcp_require_owner_delivery' AND tgfoid='mcp_require_owner_delivery()'::regprocedure
+          AND predicate='new.owner_recipient_id IS NOT NULL'))`,
 	"202612150001_mcp_private_notices": `SELECT
         (SELECT count(*)=3 FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
           WHERE a.attrelid='mcp_clients'::regclass AND a.attname IN ('notice_proactive','notice_delegated','notice_team')

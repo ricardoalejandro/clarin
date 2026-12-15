@@ -547,6 +547,9 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 			t.Fatalf("uncertain replay: %+v %v", retry, err)
 		}
 	})
+	t.Run("owner native PNG delivery", func(t *testing.T) {
+		testMCPOwnerFileDelivery(t, s, p, manual)
+	})
 	t.Run("50 per rolling minute across connections", func(t *testing.T) {
 		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '2 minutes' WHERE account_id=$1`, account)
 		keys := make([]uuid.UUID, 51)
