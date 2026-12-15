@@ -1,0 +1,19 @@
+{
+  "summary": "Cada solicitante confirma su propio aviso privado o de equipo con una respuesta breve a la vista previa. Se conserva la conexión MCP y se actualiza el texto de la guía de Dot.",
+  "services": [
+    "backend",
+    "mcp-file-egress",
+    "frontend"
+  ],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Probar el encargo individual y de equipo con PostgreSQL y WhatsApp simulado. Aceptar sí, OK, bien, continúa y listo solo para el solicitante en su chat privado y con una vista previa válida.",
+    "Rechazar respuestas de terceros, ambiguas, negativas, caducadas, citas equivocadas y vistas alteradas. Verificar reintentos, reserva única y compatibilidad con vistas previas anteriores.",
+    "Comprobar la guía de activación, la cancelación compartida, el catálogo MCP, las suscripciones existentes, las entregas al titular y las sondas de salud de la interfaz y del backend."
+  ],
+  "recovery": "Con autorización independiente, volver a las imágenes anteriores de los tres servicios. Mantener las autorizaciones, destinatarios y operaciones ya registrados. Para avisos pendientes con la nueva vista previa, pedir una nueva vista previa antes de confirmar en la versión anterior. No repetir entregas iniciadas."
+}
