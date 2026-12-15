@@ -367,8 +367,8 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 	if err = tx.QueryRow(ctx, actorQuery, g.AccountID, g.ClientID, proofHash).Scan(&g.UserID); err != nil {
 		return nil, err
 	}
+	var codeID uuid.UUID
 	if p.RefreshHash == "" {
-		var codeID uuid.UUID
 		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_codes oc SET consumed_at=NOW() FROM mcp_chat_account_admins a,mcp_clients c
 		WHERE oc.client_id=c.id AND c.id=$1 AND oc.code_hash=$2 AND oc.redirect_uri=$3 AND c.oauth_redirect_uri=oc.redirect_uri AND oc.resource=$4
 		AND oc.code_challenge=$5 AND oc.code_challenge_method='S256' AND oc.expires_at>NOW() AND oc.consumed_at IS NULL AND oc.consent_hash IS NOT NULL
@@ -435,6 +435,13 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM (`+mcpAuthorizedNoticeGrants+`) n
 			WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND session_id=$4)`,
 			g.AccountID, g.ClientID, g.UserID, g.SessionID).Scan(&g.Notices); err != nil {
+			return nil, err
+		}
+	}
+	// Only explicit consent can move a live subscription. A refresh may be
+	// issued by an older session long after ChatGPT has reconnected.
+	if p.RefreshHash == "" && g.EventsAuthorized {
+		if err = reconnectMCPEventsTx(ctx, tx, g, codeID); err != nil {
 			return nil, err
 		}
 	}

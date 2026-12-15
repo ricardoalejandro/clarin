@@ -283,13 +283,25 @@ func (r *MCPRepository) UpsertMCPEventSubscription(ctx context.Context, actor MC
 	 FROM retired s WHERE o.subscription_id=s.id AND o.account_id=s.account_id AND o.status IN ('pending','retry','sending')`, actor.Client, actor.Account); err != nil {
 		return nil, err
 	}
+	// A delayed subscribe from the previous session must not take the
+	// verified destination back, even after its new owner unsubscribes.
 	var existing string
-	err = tx.QueryRow(ctx, `SELECT id FROM mcp_event_subscriptions WHERE client_id=$1 AND status='active'`, actor.Client).Scan(&existing)
+	var stale bool
+	err = tx.QueryRow(ctx, `SELECT s.id, s.session_id<>incoming.id AND incoming.first_seen_at<=owner.first_seen_at
+	 FROM mcp_event_subscriptions s
+	 JOIN mcp_sessions owner ON owner.client_id=s.client_id AND owner.id=s.session_id
+	 JOIN mcp_sessions incoming ON incoming.client_id=s.client_id AND incoming.id=$3
+	 WHERE s.account_id=$1 AND s.client_id=$2 AND (s.status='active' OR s.id=$4)
+	 ORDER BY (s.status='active') DESC LIMIT 1`,
+		actor.Account, actor.Client, actor.Session, sub.ID).Scan(&existing, &stale)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if existing != "" && existing != sub.ID {
 		return nil, ErrMCPEventConflict
+	}
+	if stale {
+		return nil, ErrMCPEventUnauthorized
 	}
 	// ID is not authority. An existing ID must belong to this exact principal.
 	var storedOwner bool
@@ -325,10 +337,18 @@ func (r *MCPRepository) UnsubscribeMCPEventSubscription(ctx context.Context, act
 	if err = tx.QueryRow(ctx, `SELECT c.id FROM mcp_clients c JOIN mcp_active_chat_grants_v2 g ON g.client_id=c.id WHERE g.account_id=$1 AND g.client_id=$2 AND g.user_id=$3 AND g.session_id=$4 FOR UPDATE OF c`, actor.Account, actor.Client, actor.User, actor.Session).Scan(&client); err != nil {
 		return ErrMCPEventUnauthorized
 	}
-	if _, err = tx.Exec(ctx, `UPDATE mcp_event_subscriptions SET status='closed',updated_at=NOW() WHERE id=$1 AND account_id=$2 AND client_id=$3 AND user_id=$4`, id, actor.Account, actor.Client, actor.User); err != nil {
+	closed, err := tx.Exec(ctx, `UPDATE mcp_event_subscriptions SET status='closed',updated_at=NOW()
+	 WHERE id=$1 AND account_id=$2 AND client_id=$3 AND user_id=$4 AND session_id=$5`,
+		id, actor.Account, actor.Client, actor.User, actor.Session)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE mcp_event_outbox SET status='cancelled',lease_until=NULL,last_error='unsubscribed' WHERE subscription_id=$1 AND account_id=$2 AND status IN ('pending','retry','sending')`, id, actor.Account); err != nil {
+	if closed.RowsAffected() == 0 {
+		return ErrMCPEventUnauthorized
+	}
+	if _, err = tx.Exec(ctx, `UPDATE mcp_event_outbox SET status='cancelled',lease_until=NULL,lease_id=NULL,last_error='unsubscribed'
+	 WHERE subscription_id=$1 AND account_id=$2 AND grant_session_id=$3 AND status IN ('pending','retry','sending')`,
+		id, actor.Account, actor.Session); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

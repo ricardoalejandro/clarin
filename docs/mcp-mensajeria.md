@@ -160,6 +160,16 @@ Si hay una entrega confirmada para la suscripción actual, se muestra la fecha d
 
 **Cambios y estado.** Modificar la lista, las menciones o la línea requiere revisar los permisos y volver a suscribir a Dot. Desactivar la recepción cancela las suscripciones y las entregas pendientes. Dot conserva lo que ya recibió. Solo se admite un destino de suscripción activo por conexión. Una suscripción activa confirma el vínculo. La aceptación de un evento por ChatGPT tampoco garantiza que haya terminado de procesarlo.
 
+### Reconectar sin duplicar la suscripción
+
+En ChatGPT, elige **Reconectar** en el complemento existente y autoriza la recepción de eventos con la misma cuenta, usuario y permisos. Al canjear el código, Clarín vincula la suscripción activa a la nueva sesión si la línea sigue conectada y coincide la autorización anterior. El destino verificado, las claves y el vencimiento se conservan. No hace falta crear otra conexión. Una renovación automática de credenciales conserva su sesión y no cambia este vínculo.
+
+Solo se entregan a la nueva sesión los mensajes que lleguen después del cambio. Los eventos de la sesión anterior que aún estén en cola se cancelan. Una notificación que ya salió puede llegar a ChatGPT, pero la sesión nueva no podrá abrirla. Los avisos encargados al equipo y sus destinatarios siguen sus propias reglas.
+
+Si el problema existía antes de esta actualización, reconecta una vez con la línea conectada y los mismos permisos. Comprueba en **Configuración → Conexiones MCP → Sesiones de ChatGPT** qué sesión figura como **Usada por Dot** y prueba con un mensaje nuevo. Si la suscripción venció o se revocó, o si cambiaste la línea, los permisos o los integrantes, sigue las instrucciones de activación y solicita la suscripción desde la sesión autorizada. No compartas códigos ni direcciones de retorno.
+
+En la auditoría, `events_session_transferred` identifica un cambio de sesión conservando la suscripción y `events_subscribed` indica una suscripción o renovación aceptada. Una lectura denegada puede dejar `event_content_read_denied`. La causa `subscription_other_session` indica que la suscripción activa corresponde a otra sesión del mismo usuario. No confirma que el identificador del evento solicitado fuera válido.
+
 ### Instrucciones para Dot
 
 Al usar varios números o grupos puedes pedirle lo siguiente.
