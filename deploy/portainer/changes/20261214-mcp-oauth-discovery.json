@@ -1,0 +1,15 @@
+{
+  "summary": "Cuando ChatGPT solicita los tres permisos publicados y Dot está desactivado, Clarín pide consentimiento solo para los permisos habilitados en esa conexión.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar imágenes, salud de los servicios, descubrimiento OAuth y HTTP 401 de /mcp sin credenciales.",
+    "Comprobar con los tres permisos que el consentimiento y la sesión reflejan solo lectura, envío o ambos según la conexión y que la renovación no agrega eventos.",
+    "Comprobar que Dot activo conserva su autorización explícita, que se rechazan permisos desconocidos o duplicados y que los cambios de perfil invalidan el consentimiento anterior."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización expresa, recuperar juntas las imágenes previas de backend y mcp-file-egress. Conservar datos y sesiones. La versión anterior puede utilizarlos, pero volverá a rechazar el conjunto completo de permisos con Dot desactivado."
+}
