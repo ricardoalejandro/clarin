@@ -175,12 +175,16 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		}
 		isEventMethod := strings.HasPrefix(request.Method, "events/")
 		isEventTool, isEventResource := false, false
+		var readTool string
 		if request.Method == "tools/call" {
 			var call struct {
 				Name string `json:"name"`
 			}
 			_ = json.Unmarshal(request.Params, &call)
 			isEventTool = call.Name == "get_assistant_event_message" || call.Name == "get_assistant_event_attachment"
+			if isEventTool {
+				readTool = call.Name
+			}
 		}
 		if request.Method == "resources/read" {
 			var read struct {
@@ -188,6 +192,9 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 			}
 			_ = json.Unmarshal(request.Params, &read)
 			isEventResource = strings.HasPrefix(read.URI, "clarin-event:")
+			if isEventResource {
+				readTool = "resources/read"
+			}
 		}
 		if !isEventMethod && !isEventTool && !isEventResource && request.Method != "initialize" && request.Method != "server/discover" && request.Method != "tools/list" {
 			next.ServeHTTP(w, r)
@@ -230,6 +237,15 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				p, err = s.eventPrincipal(r.Context())
 			} else {
 				p, discovery, err = s.eventDiscovery(r.Context(), subscribing)
+			}
+			if readTool != "" && (err != nil || (discovery != nil && !discovery.Consented)) {
+				// Discovery precedes all content lookups. A denied grant here
+				// cannot say anything about the requested event or subscription.
+				cause := err
+				if cause == nil || errors.Is(cause, repository.ErrMCPEventUnauthorized) {
+					cause = errMCPEventReadPermission
+				}
+				s.auditEventReadDenied(r.Context(), readTool, cause)
 			}
 			if err != nil {
 				switch {

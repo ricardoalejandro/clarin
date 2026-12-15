@@ -268,7 +268,8 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 {{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}
 {{if .Events}}<li>Recibir en Dot los mensajes nuevos de <strong>{{.EventsPhone}}</strong> y sus adjuntos disponibles. Clarín filtra el remitente antes de crear eventos. Este permiso no concede acceso al historial general.</li>{{end}}
 {{end}}
-{{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. Informa a las personas autorizadas antes de continuar.</li>{{end}}</ul>
+{{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. Informa a las personas autorizadas antes de continuar.</li>
+<li>Si reconectas con los mismos permisos y la línea está conectada, tu suscripción activa de Dot usará esta sesión para los mensajes nuevos. Los eventos pendientes de la sesión anterior se cancelarán.</li>{{end}}</ul>
 {{if and .SharedDot .Events}}<details open><summary>Números autorizados</summary>
 <ul class="numbers">{{range .EventsPhones}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>
 <form method="post"><input type="hidden" name="consent" value="{{.Proof}}">

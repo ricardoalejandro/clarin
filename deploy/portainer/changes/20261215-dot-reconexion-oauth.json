@@ -1,0 +1,15 @@
+{
+  "summary": "Al reconectar Dot con los mismos permisos, la suscripción activa usa la nueva sesión OAuth para los mensajes nuevos. Se auditan el traspaso y las lecturas denegadas.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Probar con PostgreSQL aislado, consentimiento OAuth, PKCE y WhatsApp simulado. Tras dos reconexiones debe quedar una suscripción con el destino, las claves y el vencimiento originales. Leer un evento nuevo y comprobar una sola respuesta al reintentar.",
+    "Verificar que una sesión anterior no puede cerrar ni desplazar la suscripción activa. Comprobar renovación de credenciales, cola previa, expiración, revocación, otra cuenta, otros permisos y auditoría sin datos de mensajes.",
+    "Comprobar la salud de los servicios, el descubrimiento OAuth y el rechazo de MCP sin autorización. Para una conexión existente ya desincronizada, reconectar una vez con los mismos permisos y validar la sesión de Dot con un mensaje nuevo."
+  ],
+  "recovery": "Con autorización independiente, volver a las imágenes anteriores de backend y mcp-file-egress. El esquema es compatible. Conservar los vínculos, permisos, historial y envíos registrados. No reactivar entregas canceladas. La versión anterior requiere renovar explícitamente la suscripción al volver a autorizar."
+}

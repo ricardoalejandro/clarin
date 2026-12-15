@@ -28,6 +28,82 @@ const mcpEventFileReadTimeout = 10 * time.Second
 
 var errMCPEventReadBusy = errors.New("event attachment read capacity unavailable")
 
+var (
+	errMCPEventReadPermission  = errors.New("event read permission denied")
+	errMCPEventReadID          = errors.New("noncanonical event identifier")
+	errMCPEventReadUnavailable = errors.New("event content unavailable")
+	errMCPEventReadInternal    = errors.New("event read failed")
+)
+
+// Classify a failed lookup only. The accepted IDs and public RPC errors are
+// unchanged, including for older clients and synthetic compatibility fixtures.
+func mcpEventReadLookupError(eventID string, err error) error {
+	if !errors.Is(err, repository.ErrMCPEventUnauthorized) {
+		return errMCPEventReadInternal
+	}
+	id, parseErr := uuid.Parse(strings.TrimPrefix(eventID, "evt_"))
+	if parseErr != nil || eventID != "evt_"+id.String() {
+		return errMCPEventReadID
+	}
+	return repository.ErrMCPEventUnauthorized
+}
+
+type mcpEventReadAuditStore interface {
+	MCPEventSubscriptionSessionMismatch(context.Context, repository.MCPChatActor) (bool, error)
+	RecordAuditEvent(context.Context, *domain.MCPAuditEvent) error
+}
+
+func (s *MCPServer) auditEventReadDenied(ctx context.Context, tool string, cause error) {
+	p, err := s.getPrincipal(ctx)
+	if err != nil || s.repos == nil || s.repos.MCP == nil {
+		return
+	}
+	recordMCPEventReadDenial(ctx, s.repos.MCP, p, tool, cause)
+}
+
+// Never persist arguments, event IDs, URIs or error text. Only a canonical
+// lookup denied by the repository warrants a subscription check. A mismatch
+// describes the current subscription, not the existence or owner of an event.
+func recordMCPEventReadDenial(ctx context.Context, store mcpEventReadAuditStore, p *MCPPrincipal, tool string, cause error) {
+	if ctx.Err() != nil || cause == nil || p.AccountID == uuid.Nil || p.UserID == uuid.Nil || p.SessionID == uuid.Nil || p.ClientID == uuid.Nil {
+		return
+	}
+	switch tool {
+	case "get_assistant_event_message", "get_assistant_event_attachment", "resources/read":
+	default:
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	reason := "internal_error"
+	switch {
+	case errors.Is(cause, errMCPEventReadPermission):
+		reason = "permission_denied"
+	case errors.Is(cause, repository.ErrMCPEventTemporarilyUnavailable):
+		reason = "offline"
+	case errors.Is(cause, errMCPEventReadID):
+		reason = "noncanonical_event_id"
+	case errors.Is(cause, errMCPEventReadUnavailable):
+		reason = "content_unavailable"
+	case errors.Is(cause, repository.ErrMCPEventUnauthorized):
+		mismatch, err := store.MCPEventSubscriptionSessionMismatch(ctx, mcpEventActor(p))
+		if err == nil {
+			reason = "content_unavailable"
+			if mismatch {
+				reason = "subscription_other_session"
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	_ = store.RecordAuditEvent(ctx, &domain.MCPAuditEvent{
+		ClientID: &p.ClientID, SessionID: &p.SessionID, AccountIDs: []string{p.AccountID.String()},
+		EventType: "event_content_read_denied", ToolName: tool,
+		Metadata: map[string]any{"reason": reason, "user_id": p.UserID.String()},
+	})
+}
+
 // Entries exist only while a request owns a slot, so this registry cannot grow
 // with expired clients or tokens. A connection shares its slot across sessions.
 var mcpEventReadSlots = struct {
@@ -288,21 +364,36 @@ func (s *MCPServer) readMCPEventFile(ctx context.Context, p *MCPPrincipal, event
 		defer release()
 	}
 	attachment, err := s.repos.MCP.GetMCPEventAttachment(ctx, mcpEventActor(p), eventID, attachmentID)
-	if err != nil || attachment == nil || !s.eventChatAllowed(p.AccountID, attachment.Group) || attachment.Availability != "available" || attachment.SizeBytes < 0 || attachment.SizeBytes > mcpEventMaxAttachmentBytes || !strings.HasPrefix(attachment.ObjectKey, p.AccountID.String()+"/") || s.ReadEventFile == nil {
-		return nil, nil, errors.New("event attachment unavailable")
+	if err != nil {
+		return nil, nil, mcpEventReadLookupError(eventID, err)
+	}
+	if attachment != nil && !s.eventChatAllowed(p.AccountID, attachment.Group) {
+		return nil, nil, errMCPEventReadPermission
+	}
+	if attachment == nil || attachment.Availability != "available" || attachment.SizeBytes < 0 || attachment.SizeBytes > mcpEventMaxAttachmentBytes || !strings.HasPrefix(attachment.ObjectKey, p.AccountID.String()+"/") || s.ReadEventFile == nil {
+		return nil, nil, errMCPEventReadUnavailable
 	}
 	data, err := s.ReadEventFile(ctx, attachment.ObjectKey, mcpEventMaxAttachmentBytes)
 	if ctx.Err() != nil {
 		return nil, nil, ctx.Err()
 	}
-	if err != nil || int64(len(data)) > mcpEventMaxAttachmentBytes || len(data) == 0 || (attachment.SizeBytes > 0 && int64(len(data)) != attachment.SizeBytes) {
-		return nil, nil, errors.New("event attachment unavailable")
+	if err != nil {
+		return nil, nil, errMCPEventReadInternal
+	}
+	if int64(len(data)) > mcpEventMaxAttachmentBytes || len(data) == 0 || (attachment.SizeBytes > 0 && int64(len(data)) != attachment.SizeBytes) {
+		return nil, nil, errMCPEventReadUnavailable
 	}
 	// Storage reads may take time. A revoked message/grant/number must not
 	// become readable because it was valid only at the beginning of the read.
 	current, err := s.repos.MCP.GetMCPEventAttachment(ctx, mcpEventActor(p), eventID, attachmentID)
-	if err != nil || current == nil || !s.eventChatAllowed(p.AccountID, current.Group) || current.ObjectKey != attachment.ObjectKey || current.Availability != "available" {
-		return nil, nil, errors.New("event attachment unavailable")
+	if err != nil {
+		return nil, nil, mcpEventReadLookupError(eventID, err)
+	}
+	if current != nil && !s.eventChatAllowed(p.AccountID, current.Group) {
+		return nil, nil, errMCPEventReadPermission
+	}
+	if current == nil || current.ObjectKey != attachment.ObjectKey || current.Availability != "available" {
+		return nil, nil, errMCPEventReadUnavailable
 	}
 	return attachment, data, nil
 }
@@ -325,6 +416,7 @@ func (s *MCPServer) handleMCPEventRead(ctx context.Context, p *MCPPrincipal, req
 		}
 		attachment, data, err := s.readMCPEventFile(ctx, p, event, attachmentID)
 		if err != nil {
+			s.auditEventReadDenied(ctx, "resources/read", err)
 			return nil, mcpEventReadRPCError(err)
 		}
 		return map[string]any{"contents": []any{map[string]any{"uri": input.URI, "mimeType": attachment.MIMEType, "blob": base64.StdEncoding.EncodeToString(data)}}}, nil
@@ -339,7 +431,11 @@ func (s *MCPServer) handleMCPEventRead(ctx context.Context, p *MCPPrincipal, req
 	}
 	decoder := json.NewDecoder(bytes.NewReader(request.Params))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil || !validMCPEventID(input.Arguments.EventID) {
+	if decoder.Decode(&input) != nil {
+		return nil, mcpEventInvalidParams()
+	}
+	if !validMCPEventID(input.Arguments.EventID) {
+		s.auditEventReadDenied(ctx, input.Name, errMCPEventReadID)
 		return nil, mcpEventInvalidParams()
 	}
 	if input.Name == "get_assistant_event_message" {
@@ -348,6 +444,13 @@ func (s *MCPServer) handleMCPEventRead(ctx context.Context, p *MCPPrincipal, req
 		}
 		payload, err := s.repos.MCP.GetMCPEventMessage(ctx, actor, input.Arguments.EventID)
 		if err != nil || payload == nil || !s.eventChatAllowed(p.AccountID, payload.Group) {
+			cause := errMCPEventReadPermission
+			if err != nil {
+				cause = mcpEventReadLookupError(input.Arguments.EventID, err)
+			} else if payload == nil {
+				cause = errMCPEventReadUnavailable
+			}
+			s.auditEventReadDenied(ctx, input.Name, cause)
 			return nil, mcpEventForbidden()
 		}
 		data := s.eventPayloadData(actor, payload, false)
@@ -360,9 +463,14 @@ func (s *MCPServer) handleMCPEventRead(ctx context.Context, p *MCPPrincipal, req
 	}
 	attachment, original, err := s.readMCPEventFile(ctx, p, input.Arguments.EventID, id)
 	if err != nil {
+		s.auditEventReadDenied(ctx, input.Name, err)
 		return nil, mcpEventReadRPCError(err)
 	}
-	return mcpEventOriginalAttachmentResult(input.Arguments.EventID, attachment, original)
+	result, rpcErr := mcpEventOriginalAttachmentResult(input.Arguments.EventID, attachment, original)
+	if rpcErr != nil {
+		s.auditEventReadDenied(ctx, input.Name, errMCPEventReadUnavailable)
+	}
+	return result, rpcErr
 }
 
 // The server bounds originals to 32 MiB; actual host ingestion is independently
