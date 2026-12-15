@@ -116,7 +116,8 @@ def materialize(job, old):
           for n in added if n.startswith((rules.CHANGES, rules.MIGRATIONS))), "invalid_addition_inventory")
     notes = [read(working / n) for n in sorted(added) if rules.note(n)]
     selected = rules.impact(delta, added, notes)
-    rules.review_sql(selected, lambda path: (working / path).read_bytes())
+    rules.review_sql(selected, lambda path: (working / path).read_bytes(),
+                     pr=meta["pr"], base=old["commit"], commit=meta["commit"])
     check(meta["impact"] == selected and notes == meta["notes"], "manifest_disagreement")
     prior = old["file_sha256"]
     # A legacy projection may have omitted tests and QA-only config. No hidden
@@ -134,6 +135,12 @@ def materialize(job, old):
             digest.update(name.encode() + b"\0")
             digest.update((working / name).read_bytes())
         source_sha = digest.hexdigest()
+    # Never trust the submitted SHA or the client's review alone. Recheck the
+    # full source digest from the verified inventory, including on cache reuse.
+    if "reviewed_sql_sha256" in selected:
+        inventory_sha = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+        if source_sha != rules.NOTICE_SOURCE_SHA256 or inventory_sha != rules.NOTICE_INVENTORY_SHA256:
+            selected["blockers"].append("reviewed_source_mismatch")
     commit = meta["commit"]
     version = "pr%d-%s" % (meta["pr"], commit[:12]) if "frontend" in selected["services"] else old["build_version"]
     manifest = dict(commit=commit, application_commit=commit, base_commit=meta["base"],
