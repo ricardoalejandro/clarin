@@ -1,4 +1,5 @@
 """Shared, declarative PR contract. Never evaluate shell or SQL from a declaration."""
+import hashlib
 import re
 from pathlib import PurePosixPath
 
@@ -17,8 +18,29 @@ def note(name):
     return bool(re.fullmatch(CHANGES + r"[a-z0-9][a-z0-9_-]{2,95}\.json", name))
 
 
-def review_sql(selection, read_file):
+# PR 55 replaces the phone constraint and splits the insert trigger in one
+# Goose transaction. Only the independently installed operator owns these pins.
+NOTICE_MIGRATION = "202612150001_mcp_private_notices"
+NOTICE_RELEASE = (55, "e9d7d193410c147bff86f73314b5c0881a771505",
+                  "6fd1c51a16545330087ce91943a5126e2082a3a0")
+NOTICE_SQL_SHA256 = "fe66f0b3e8fb9a83c179e3fa4099478cfa278dee3bf514feb134a5dba3e24017"
+NOTICE_SOURCE_SHA256 = "2a1653540140dfcbba20749465e5c68c1307273b22a90544beda83e844f58186"
+NOTICE_INVENTORY_SHA256 = "b36d8d6686aa2625c4f12fb641460f463ba6ffe04ad19a664407d6731fdc0e00"
+
+
+def review_sql(selection, read_file, *, pr=None, base=None, commit=None):
     """Conservative triage for the short path. A human must still review every query."""
+    if NOTICE_MIGRATION in selection["migrations"]:
+        data = read_file(MIGRATIONS + NOTICE_MIGRATION + ".sql")
+        if ((pr, base, commit) == NOTICE_RELEASE
+                and selection["migrations"] == [NOTICE_MIGRATION]
+                and selection["services"] == ["backend", "frontend", "mcp-file-egress"]
+                and selection["compatible"] and not selection["blockers"]
+                and hashlib.sha256(data).hexdigest() == NOTICE_SQL_SHA256):
+            selection["reviewed_sql_sha256"] = NOTICE_SQL_SHA256
+            return
+        selection["blockers"] = sorted(set(selection["blockers"]) | {"review_non_additive_sql"})
+        return
     for migration in selection["migrations"]:
         raw = read_file(MIGRATIONS + migration + ".sql").decode().replace("\r\n", "\n")
         sql = re.sub(r"--[^\n]*", "", raw).upper()

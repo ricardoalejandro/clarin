@@ -46,6 +46,20 @@ Solo para instalar o actualizar el operador de confianza, revisa su código y fi
 python -B deploy/portainer/install_release.py --sha <SHA_HERRAMIENTA>
 ```
 
+### Revisión SQL del PR 55
+
+El análisis de `202612150001_mcp_private_notices` requiere revisar dos sustituciones en la misma transacción Goose. Con los tres permisos apagados, la restricción `mcp_event_phones_check` conserva el perfil existente. Al habilitar avisos exige el modo de solo respuestas para la recepción. El disparador `mcp_require_event_reply` sigue protegiendo los envíos ordinarios. Los avisos pasan por `mcp_require_notice`, que comprueba cuenta, sesión, destinatario, consentimiento, confirmación, vencimiento y cancelación. Revisar también el incremento de la revisión de permisos y el índice único por destinatario.
+
+Usa el cliente y el operador de la misma revisión aprobada de herramientas. Valida el PR contra el espejo del PR 54 con las revisiones originales de GitHub.
+
+```powershell
+python -B deploy/portainer/clarin_release.py validar --pr 55 --base e9d7d193410c147bff86f73314b5c0881a771505 --ref 6fd1c51a16545330087ce91943a5126e2082a3a0
+```
+
+El número de PR aporta contexto al validador local. Solo esta combinación de base, revisión, servicios y migración única admite la huella SQL fijada en `release_manifest.py`. El VPS vuelve a comprobar los bytes, las fuentes completas y el inventario por archivo, incluso al reutilizar una preparación. Verifica `impact.reviewed_sql_sha256` en el recibo y exige una lista de bloqueos vacía. Un análisis anterior con estado `blocked` requiere un análisis nuevo. Cualquier diferencia exige detenerse y revisar los cambios.
+
+Antes de publicar, comprueba el respaldo, las pruebas de actualización y la escritura del cliente previo con permisos apagados. Después, verifica los dos disparadores de envío, los permisos inicialmente desactivados, la ausencia de autorizaciones heredadas y el alcance OAuth `mcp:send:authorized_outbound`. Conserva los permisos apagados hasta la autorización de cada conexión. Para recuperar la aplicación sigue el manifiesto del PR 55. Para retirar la excepción, reinstala la revisión previa aprobada del operador y usa su cliente correspondiente.
+
 ## 3. Analizar, preparar y publicar
 
 Cada acción vuelve a comprobar su propia entrada. `validar` es local. `estado` consulta el manifiesto del espejo y si hay monitor. Por sí solo no prueba qué contenedores están sirviendo tráfico. `analizar` procesa el paquete en el VPS y registra el delta completo desde el espejo, incluidos antecesores aún sin publicar. Utilízalo para revisar dudas o bloqueos sin compilar ni sustituir servicios.

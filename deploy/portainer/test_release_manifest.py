@@ -1,4 +1,4 @@
-"""The PR contract and Git-to-server package, using only synthetic blobs."""
+"""The PR contract and Git-to-server package, including the reviewed notice SQL."""
 from contextlib import nullcontext
 import hashlib
 import io
@@ -24,6 +24,12 @@ SQL_ID = "202612130001_example"
 SQL_PATH = rules.MIGRATIONS + SQL_ID + ".sql"
 NOTE = rules.CHANGES + "example.json"
 PAIR = ["backend", "mcp-file-egress"]
+NOTICE_PATH = rules.MIGRATIONS + rules.NOTICE_MIGRATION + ".sql"
+
+
+def notice_sql():
+    # The transport uses Git blobs, even in CRLF working directories.
+    return (Path(__file__).resolve().parents[2] / NOTICE_PATH).read_bytes().replace(b"\r\n", b"\n")
 
 
 def declaration(**changes):
@@ -38,6 +44,34 @@ def impact(paths, notes, added=None):
 
 
 class Contract(unittest.TestCase):
+    def test_notice_review_is_bound_to_one_release_and_exact_sql(self):
+        pr, base, commit = rules.NOTICE_RELEASE
+        data = notice_sql()
+        note = declaration(services=PAIR + ["frontend"], migrations=[rules.NOTICE_MIGRATION])
+
+        def review(number=pr, prior=base, head=commit, sql=data, other=False, **changes):
+            notes = [{**note, **changes}]
+            paths = [NOTICE_PATH]
+            if other:
+                notes.append(declaration())
+                paths.append(SQL_PATH)
+            selected = impact(paths, notes)
+            rules.review_sql(selected, lambda path: sql, pr=number, base=prior, commit=head)
+            return selected
+
+        accepted = review()
+        self.assertEqual(accepted["blockers"], [])
+        self.assertEqual(accepted["reviewed_sql_sha256"], hashlib.sha256(data).hexdigest())
+        for change in (dict(number=None), dict(number=54), dict(prior=BASE), dict(head=COMMIT),
+                       dict(sql=data+b"\n"), dict(sql=b"-- +goose Up\nSELECT 1;\n"),
+                       dict(other=True), dict(services=PAIR), dict(compatible=False),
+                       dict(storage=True), dict(database="contract")):
+            with self.subTest(change=list(change)):
+                denied = review(**change)
+                self.assertIn("review_non_additive_sql", denied["blockers"])
+                self.assertNotIn("reviewed_sql_sha256", denied)
+        self.assertIn("review_configuration_storage_or_incompatibility", review(storage=True)["blockers"])
+
     def test_expand_and_queries_have_distinct_inventory(self):
         selected = impact([SQL_PATH, NOTE], [declaration()])
         self.assertEqual(selected["services"], PAIR)
@@ -188,8 +222,35 @@ class Package(unittest.TestCase):
                 patch.object(client.subprocess, "Popen", return_value=nullcontext(batch)), \
                 (job / "source.tgz").open("xb") as stream:
             client.write_package(stream, self.request)
-            git.assert_called_once_with("ls-tree", "-rz", COMMIT)
+            git.assert_called_once_with("ls-tree", "-rz", self.request["commit"])
         return job
+
+    def test_notice_package_requires_server_side_review_and_full_inventory(self):
+        pr, base, commit = rules.NOTICE_RELEASE
+        note = declaration(services=PAIR + ["frontend"], migrations=[rules.NOTICE_MIGRATION])
+        self.blobs = {NOTE: json.dumps(note).encode(), NOTICE_PATH: notice_sql()}
+        paths = sorted(self.blobs)
+        self.old = dict(self.old, commit=base, file_sha256={})
+        selected = impact(paths, [note])
+        rules.review_sql(selected, self.blobs.__getitem__, pr=pr, base=base, commit=commit)
+        self.request = dict(pr=pr, base=base, commit=commit, paths=paths, added=paths,
+                            notes=[note], impact=selected)
+        job = self.package("different-source")
+        _, denied, manifest = server.materialize(job, self.old)
+        self.assertIn("reviewed_source_mismatch", denied["blockers"])
+        with patch.object(rules, "NOTICE_SOURCE_SHA256", manifest["source_sha256"]):
+            _, denied, _ = server.materialize(self.package("different-inventory"), self.old)
+            self.assertIn("reviewed_source_mismatch", denied["blockers"])
+            inventory = json.dumps(manifest["file_sha256"], sort_keys=True).encode()
+            with patch.object(rules, "NOTICE_INVENTORY_SHA256", hashlib.sha256(inventory).hexdigest()):
+                accepted = self.package("reviewed")
+                server.materialize(accepted, self.old)
+                result = client.summary(server.read(accepted / "receipt.json"))["impact"]
+                self.assertEqual(result["blockers"], [])
+                self.assertEqual(result["reviewed_sql_sha256"], rules.NOTICE_SQL_SHA256)
+        self.blobs[NOTICE_PATH] += b"\n"
+        with self.assertRaisesRegex(Blocked, "manifest_disagreement"):
+            server.materialize(self.package("forged-review"), self.old)
 
     def test_committed_sql_bytes_and_hashes_survive_prepare_and_cache_reuse(self):
         job = self.package("first")

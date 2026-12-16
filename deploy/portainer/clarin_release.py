@@ -35,7 +35,7 @@ def resolve(ref):
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
 
-def changes(base, target):
+def changes(base, target, *, pr=None):
     check(git("merge-base", base, target).decode().strip() == base, "divergent_history")
     diff = ["diff", "--no-renames", "-z", "--name-only", base, target]
     names = git(*diff).decode().strip("\0").split("\0") if base != target else []
@@ -43,7 +43,8 @@ def changes(base, target):
     added = sorted(filter(None, git(*diff, "--diff-filter=A").decode().split("\0")))
     notes = [json.loads(git("show", target + ":" + path)) for path in added if contract.note(path)]
     selection = contract.impact(paths, set(added), notes)
-    contract.review_sql(selection, lambda path: git("show", target + ":" + path))
+    contract.review_sql(selection, lambda path: git("show", target + ":" + path),
+                        pr=pr, base=base, commit=target)
     return dict(base=base, commit=target, paths=paths, added=added, notes=notes, impact=selection)
 
 
@@ -131,6 +132,8 @@ def summary(value):
     if "impact" in value:
         safe["impact"] = {k: [v for v in value["impact"][k] if re.fullmatch("[a-z0-9_-]{1,128}", v)]
                           for k in ("services", "migrations", "blockers")}
+        if value["impact"].get("reviewed_sql_sha256") == contract.NOTICE_SQL_SHA256:
+            safe["impact"]["reviewed_sql_sha256"] = contract.NOTICE_SQL_SHA256
     if "migrations" in value:
         safe["migrations"] = [{k: row[k] for k in ("id", "checksum", "status")}
                               for row in value["migrations"] if contract.SQL.fullmatch(row["id"])
@@ -179,6 +182,7 @@ def main():
     verify = actions.add_parser("validar")
     verify.add_argument("--base", required=True)
     verify.add_argument("--ref", default="HEAD")
+    verify.add_argument("--pr", type=int, help="PR number for revision-specific SQL review")
     for command in ("analizar","preparar","publicar"):
         p = actions.add_parser(command)
         p.add_argument("pr", type=int)
@@ -196,7 +200,7 @@ def main():
     args = parser.parse_args()
     cmd = args.command
     if cmd == "validar":
-        result = changes(resolve(args.base), resolve(args.ref))["impact"]
+        result = changes(resolve(args.base), resolve(args.ref), pr=args.pr)["impact"]
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return int(bool(result["blockers"]))
     if cmd in ("estado", "historial"):
@@ -212,7 +216,7 @@ def main():
         pin(args.pr, args.sha)
         base = execute("estado")["commit"]
         check(SHA.fullmatch(base), "invalid_mirror_revision")
-        request = dict(pr=args.pr, **changes(base, args.sha))
+        request = dict(pr=args.pr, **changes(base, args.sha, pr=args.pr))
         if args.reutilizar:
             request["reuse"] = args.reutilizar
         flags = []
