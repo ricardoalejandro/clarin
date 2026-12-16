@@ -46,6 +46,14 @@ Solo para instalar o actualizar el operador de confianza, revisa su código y fi
 python -B deploy/portainer/install_release.py --sha <SHA_HERRAMIENTA>
 ```
 
+### Versión pública y notas de publicación
+
+Antes del primer pase de Novedades privadas, revisar e instalar por separado la revisión aprobada del operador. Preparar de nuevo la interfaz si el recibo anterior usa un identificador con el número de PR. El operador calcula un identificador estable de 24 dígitos hexadecimales para cada nueva compilación de interfaz. Un pase exclusivo de backend conserva el identificador de la interfaz activa. Para identificar el código exacto consultar el commit del manifiesto privado y el recibo del pase.
+
+- Publicar interfaz y API juntas. Confirmar que la consulta pública de versión devuelve únicamente `version` y coincide con `X-Clarin-Version`, `/sw.js` y el manifiesto offline. Invalidar en el proxy las respuestas anteriores de `/api/version` y `/health` si estaban almacenadas. Las pestañas anteriores conservan el aviso de actualización y necesitan recargar para usar el nuevo botón de Novedades.
+- Revisar las notas funcionales en `backend/internal/api/novedades.txt` antes de incluirlas. Mantener fechas con `##`, títulos con `###` y viñetas con `- `. El panel las solicita a `/api/changelog` únicamente al abrir Novedades. La superadministración global recibe el historial técnico de `CHANGELOG.md` si está disponible. Evitar incluir secretos o datos de cuentas en ambos archivos.
+- Los monitores externos deben usar el código HTTP y `status` de `/health`. Para la comprobación detallada del pase conservar la consulta directa a `http://127.0.0.1:8080/health` dentro del contenedor de backend. Verificar los monitores externos que dependieran de campos retirados antes del cambio.
+
 ## 3. Analizar, preparar y publicar
 
 Cada acción vuelve a comprobar su propia entrada. `validar` es local. `estado` consulta el manifiesto del espejo y si hay monitor. Por sí solo no prueba qué contenedores están sirviendo tráfico. `analizar` procesa el paquete en el VPS y registra el delta completo desde el espejo, incluidos antecesores aún sin publicar. Utilízalo para revisar dudas o bloqueos sin compilar ni sustituir servicios.

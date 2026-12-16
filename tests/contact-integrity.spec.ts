@@ -115,8 +115,8 @@ test.describe('Contact identity integrity on the isolated real API', () => {
       await openContactContext(observer, lab!, 'lead')
       await openContactContext(page, lab!, 'contact')
       await expect.poll(async () => {
-        const health = await observer.request.get(`${lab!.api_url || lab!.base_url}/health`)
-        return health.ok() ? (await health.json()).websocket?.clients || 0 : 0
+        const { stats } = await labRequest(observer, lab!, '/api/stats')
+        return stats.ws_clients
       }, { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
       const editor = await openPhotoEditor(page)
       const savedResponse = page.waitForResponse(response => new URL(response.url()).pathname === `/api/contact-avatars/${lab!.fixture.contact_id}/upload` && response.request().method() === 'POST')

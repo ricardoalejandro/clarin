@@ -91,6 +91,12 @@ def unpack(package, source):
     return metadata, hashes
 
 
+def frontend_version(commit, source_sha):
+    """Stable public update token. Keep the PR and revision in private receipts."""
+    data = f"clarin-build-v1:{commit}:{source_sha}".encode("ascii")
+    return hashlib.sha256(data).hexdigest()[:24]
+
+
 def materialize(job, old):
     working = job / "candidate"
     meta, hashes = unpack(job / "source.tgz", working)
@@ -135,7 +141,7 @@ def materialize(job, old):
             digest.update((working / name).read_bytes())
         source_sha = digest.hexdigest()
     commit = meta["commit"]
-    version = "pr%d-%s" % (meta["pr"], commit[:12]) if "frontend" in selected["services"] else old["build_version"]
+    version = frontend_version(commit, source_sha) if "frontend" in selected["services"] else old["build_version"]
     manifest = dict(commit=commit, application_commit=commit, base_commit=meta["base"],
                     files=sorted(hashes), file_sha256=hashes, source_sha256=source_sha,
                     build_version=version)

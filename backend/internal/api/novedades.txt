@@ -1,0 +1,191 @@
+## 2026-11-20
+
+### Más espacio en Utilitarios
+- Al ocultar el menú lateral, el botón «Mostrar menú» queda junto a las pestañas y deja más espacio para el documento.
+
+## 2026-11-19
+
+### Confirmación de guardado en Utilitarios
+- La cabecera confirma que el documento se guardó sin mover el texto ni alterar la selección.
+
+## 2026-11-18
+
+### Documentos en Utilitarios
+- Guarda con Ctrl+S o Cmd+S. Si el guardado falla, puedes conservar una copia del borrador antes de recuperar la versión anterior.
+- Puedes renombrar o eliminar un documento desde la lista, sin abrirlo.
+
+### Formato de texto en Pizarras
+- Selecciona parte del texto para cambiar solo su color, fuente o tamaño.
+
+## 2026-11-15
+
+### Herramientas de Utilitarios
+- La biblioteca se abre sobre el editor en pantallas estrechas. La pestaña activa sigue visible.
+- Encontrarás las opciones secundarias en «Más» y los controles de zoom al pie del editor.
+
+## 2026-11-14
+
+### Biblioteca personal en Utilitarios
+- Organiza documentos en carpetas, marca favoritos y busca por nombre o contenido.
+- Cierra una pestaña sin perder el documento y recupera el borrador si el guardado se interrumpe.
+
+## 2026-11-02
+
+### Vista amplia de escritorio
+- Oculta o recupera el menú principal con Ctrl+Mayús+F o Cmd+Mayús+F. También puedes usar «Mostrar menú».
+
+### Calendario de Tareas
+- El selector propone hoy como fecha de entrega y espera a que pulses «Aplicar» para guardarla.
+- Pulsa «+N más» en la vista mensual para consultar todas las tareas de un día.
+
+## 2026-10-25
+
+### Visor de imágenes
+- Amplía una foto con Ctrl y la rueda del ratón o con dos dedos en una pantalla táctil. El gesto conserva los comentarios y las marcas.
+
+### Grupos y mensajes de WhatsApp
+- Los administradores aparecen primero en la lista de integrantes y en los resultados de búsqueda.
+- Puedes enviar una copia de textos y archivos compatibles cuando el reenvío de WhatsApp no esté disponible.
+
+## 2026-10-24
+
+### Integrantes de grupos de WhatsApp
+- Consulta el perfil y los grupos en común de un integrante sin crear un contacto.
+- Pulsa «Mensaje» para abrir una conversación privada sin perder el borrador del grupo.
+
+### Recuperación de Entornos
+- Puedes revisar el contenido de un Entorno antes de eliminarlo y restaurarlo después desde la Papelera.
+
+## 2026-10-23
+
+### Listas y carpetas de Tareas
+- Al eliminar una lista o carpeta, elige si quieres conservar el contenido en el mismo Entorno o enviarlo a la Papelera.
+- Al restaurar, solo se recuperan los elementos que enviaste juntos a la Papelera.
+
+## 2026-10-18
+
+### Grupos y conversaciones fijadas
+- La bandeja de Chats incluye grupos de WhatsApp. Puedes identificar autores, consultar citas y mencionar a integrantes.
+- Las conversaciones que fijas conservan su orden en tus otras sesiones.
+
+## 2026-10-12
+
+### Tablero y bitácoras de Eventos
+- Configura los datos, las etapas y las reglas desde el tablero del evento.
+- Revisa la selección de contactos antes de incorporarlos al evento.
+- Las bitácoras conservan tus notas al actualizarse y se pueden exportar a CSV o Excel.
+
+## 2026-10-11
+
+### Chats y Contactos
+- Puedes seguir escribiendo durante un envío y recuperar el borrador al volver a una conversación.
+- Leer un mensaje sin responderlo mantiene la conversación en «Pendientes».
+- La lista de contactos conserva tu posición al actualizarse.
+
+### Diseño y exportación de Plantillas
+- Edita imágenes y capas, dibuja a mano alzada y consulta el historial de cambios.
+- Si falta una imagen, verás su nombre y podrás reintentar la carga.
+- Revisa la vista previa y el tamaño del archivo antes de exportar a PNG, JPEG o PDF.
+
+### Almacenamiento
+- Consulta cuánto espacio ocupan los archivos y reproduce audios y videos desde la vista previa.
+
+## 2026-09-21
+
+### Respuestas rápidas en Chats
+- Ordena los mensajes de una respuesta rápida, revisa los pies de imagen y edita el contenido antes de enviar.
+- La bandeja «Pendientes» da prioridad a las conversaciones que llevan más tiempo esperando respuesta.
+
+## 2026-09-15
+
+### Trabajo sin conexión
+- Con el acceso aprobado, puedes consultar los recursos elegidos de Tareas, Contactos, Programas y Pizarras desde el mismo navegador.
+- Los cambios admitidos se guardan en el dispositivo y se sincronizan cuando recuperas la conexión.
+
+## 2026-08-25
+
+### Pizarras en Tareas
+- Añade varias pizarras a una lista o carpeta. Puedes abrir la misma pizarra desde Tareas o desde Pizarras.
+
+## 2026-08-02
+
+### Traslado de tareas
+- Al mover una tarea a otra lista, su ubicación y los contadores se actualizan de inmediato.
+
+### Resultados de Encuestas
+- «Exportar resultados» descarga un Excel con resumen, gráficos editables por pregunta y respuestas completas.
+
+## 2026-08-01
+
+### Entornos y comentarios en Tareas
+- Organiza listas y carpetas en Entornos y encuentra las tareas que otros te han compartido en «Compartidas conmigo».
+- Puedes resolver y reabrir conversaciones sobre un archivo adjunto sin cerrar el visor.
+
+### Historial de Encuestas
+- Archiva y restaura encuestas sin perder el historial y consulta las respuestas de texto completas.
+
+## 2026-07-31
+
+### Vistas y seguimiento de Tareas
+- Agrupa la lista por estado, responsable, prioridad o vencimiento. Activa «Mostrar cerradas» para incluir tareas completadas y canceladas.
+- Indica el progreso manualmente o calcúlalo a partir de las subtareas.
+- Añade comentarios en puntos concretos de una imagen o documento adjunto.
+
+## 2026-07-30
+
+### Organización de Tareas
+- Selecciona varias tareas para moverlas juntas a otra lista o cambiar su estado.
+- Crea tareas directamente en un día o una franja horaria del Calendario.
+- Desde la Papelera puedes consultar la ubicación original de tareas, listas y carpetas y restaurarlas.
+
+## 2026-07-29
+
+### Tablero y detalle de Tareas
+- Mueve tarjetas entre columnas con el ratón, el teclado o una pulsación prolongada.
+- Combina filtros y guarda vistas privadas para volver a tus búsquedas habituales.
+- Reúne comentarios, menciones, adjuntos, dependencias y subtareas en la ficha de cada tarea.
+
+## 2026-07-22
+
+### Contactos y Programas
+- Abre la misma ficha de contacto desde Contactos, Leads, Chats, Eventos y Programas. Desde ella puedes sincronizar el contacto con Google.
+- Planifica las clases y registra la asistencia por sesión. Cada participante tiene un historial independiente en cada programa.
+
+### Encuestas por programa
+- Reutiliza una plantilla y consulta por separado los destinatarios y resultados de cada encuesta.
+
+## 2026-07-13
+
+### Consultas con Eros
+- Retoma una selección anterior sin repetir los filtros. Las consultas en curso continúan si cierras la ventana de Eros.
+
+### Leads e importación desde Excel
+- La vista de oportunidades ganadas, perdidas y archivadas respeta el embudo elegido.
+- La vista previa de la importación de Kommo identifica los contactos que ya tienen una oportunidad abierta para evitar duplicados.
+
+## 2026-07-12
+
+### Importación de Leads
+- Revisa las coincidencias del archivo de Kommo y decide si quieres vincular, separar u omitir una oportunidad.
+
+### Participantes de Eventos
+- Incorpora participantes desde Contactos y consulta su historial en el evento por separado de sus oportunidades comerciales.
+
+## 2026-07-11
+
+### Mensajes de WhatsApp
+- Busca emojis en español y retira una reacción cuando quieras.
+- Pega imágenes o archivos con Ctrl+V o Cmd+V. El texto que escribiste acompaña al adjunto y vuelve al editor si cancelas el envío.
+
+## 2026-03-27
+
+### Acceso rápido a Eros
+- Abre o cierra Eros con Ctrl+I o Cmd+I desde cualquier página.
+
+## 2026-03-26
+
+### Avisos de actualización
+- Clarín te avisa cuando hay una nueva versión. Puedes consultar las novedades desde el menú lateral.
+
+### Eventos
+- Al archivar una oportunidad desde Eventos, puedes elegir el motivo y dejar constancia en las observaciones.

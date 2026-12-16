@@ -342,7 +342,7 @@ func (s *Server) setupRoutes() {
 	api := s.app.Group("/api")
 	api.Use(s.normalizeMediaResponse)
 
-	// Version endpoint — public, returns version info and changelog
+	// Update checks never load session data or return release notes.
 	api.Get("/version", s.handleGetVersion)
 	api.Get("/public/plans", s.handleListPlans)
 	api.Get("/public/security-config", s.handlePublicSecurityConfig)
@@ -440,6 +440,7 @@ func (s *Server) setupRoutes() {
 
 	// User routes
 	protected.Get("/me", s.handleGetMe)
+	protected.Get("/changelog", s.handleChangelog)
 	protected.Get("/me/accounts", s.handleGetMyAccounts)
 	protected.Get("/utilities/access", s.requirePermission(domain.PermUtilities), func(c *fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusNoContent)
@@ -18171,16 +18172,12 @@ func (s *Server) integrationOutboxSummary(ctx context.Context, instanceID uuid.U
 // Health Check Endpoints
 // ─────────────────────────────────────────────────────────
 
-// handleHealthCheck is a deep health probe that checks all dependencies.
-// Returns 200 with "healthy" if all systems are operational,
-// 503 with "degraded" if some dependencies are down.
 func (s *Server) handleGetVersion(c *fiber.Ctx) error {
-	return c.JSON(fiber.Map{
-		"version":   s.version,
-		"changelog": s.changelog,
-	})
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(fiber.Map{"version": s.version})
 }
 
+// Keep the deep probe and HTTP status identical for internal and public callers.
 func (s *Server) handleHealthCheck(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 	defer cancel()
@@ -18206,6 +18203,30 @@ func (s *Server) handleHealthCheck(c *fiber.Ctx) error {
 		}
 	} else {
 		redisOk = false
+	}
+
+	return s.writeHealth(c, httpStatus, status, dbOk, redisOk)
+}
+
+// Only the direct in-container monitor needs dependency and activity details.
+// Use the actual TCP peer, never client-supplied IP headers, to grant access.
+func directHealthProbe(c *fiber.Ctx) bool {
+	ctx := c.Context()
+	if !ctx.RemoteIP().IsLoopback() || !ctx.LocalIP().IsLoopback() || string(ctx.Host()) != ctx.LocalAddr().String() {
+		return false
+	}
+	for _, header := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP"} {
+		if c.Get(header) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) writeHealth(c *fiber.Ctx, httpStatus int, status string, dbOk, redisOk bool) error {
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	if !directHealthProbe(c) {
+		return c.Status(httpStatus).JSON(fiber.Map{"status": status})
 	}
 
 	// WhatsApp devices

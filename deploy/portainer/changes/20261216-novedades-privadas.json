@@ -1,0 +1,16 @@
+{
+  "summary": "La consulta pública de versión solo devuelve el identificador de actualización. Novedades usa la sesión del panel y reserva el historial técnico para superadministración. El estado público conserva el resultado de la sonda y limita los detalles al monitor interno.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Revisar e instalar por separado el operador actualizado antes de preparar las imágenes. Verificar que el identificador opaco de 24 caracteres coincide en API, cabecera, interfaz, manifiesto offline y servicio de actualización.",
+    "Comprobar que /api/version contiene solo version. Verificar el rechazo sin sesión de /api/changelog, las notas funcionales en una cuenta normal y el historial técnico solo para superadministración. Revisar que no se almacenen en caché.",
+    "Confirmar que /health público solo devuelve status y que la sonda directa de 127.0.0.1 dentro del contenedor confirma PostgreSQL y Redis. Mantener los códigos 200 y 503.",
+    "Probar acceso, cierre de sesión, Novedades, actualización de una pestaña anterior, WebSocket y modo offline. Validar también los manifiestos de las revisiones anteriores aún pendientes de publicación."
+  ],
+  "recovery": "Con autorización independiente, volver al conjunto anterior de interfaz, backend y mcp-file-egress sin restaurar la base de datos. Conservar las escrituras. La versión anterior vuelve a mostrar el historial y los diagnósticos. Verificar la caché y la versión de las pestañas abiertas."
+}

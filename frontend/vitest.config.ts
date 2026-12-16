@@ -67,6 +67,7 @@ export default defineConfig({
       'src/lib/offlineV5*.test.{ts,tsx}',
       'src/app/dashboard/admin/**/*.test.{ts,tsx}',
       'src/app/dashboard/DashboardPolicy.test.tsx',
+      'src/app/dashboard/useChangelog.test.ts',
       'src/app/dashboard/events/**/*.test.{ts,tsx}',
       'src/app/dashboard/reports/**/*.test.{ts,tsx}',
       'src/components/TagInput.test.tsx',

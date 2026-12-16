@@ -38,6 +38,7 @@ import { fetchAuthCookie } from '@/lib/authCookieLock'
 import { canUseUtilities, isUtilitiesPath, UTILITIES_HREF, UTILITIES_PERMISSION } from '@/components/utilities/catalog'
 import { effectiveUtilitiesNavigation, useUtilitiesWorkspacePreferences, UtilitiesWorkspacePreferencesProvider } from '@/lib/utilitiesWorkspacePreferences'
 import { browserOfflineV5Client } from '@/offline-v5/client'
+import { useChangelog } from './useChangelog'
 import { shouldToggleErosFromKeyboard } from '@/lib/dashboardKeyboard'
 import {
   availableMobileAppModules,
@@ -180,8 +181,8 @@ function DashboardLayoutContent({
   const effectiveSidebarCollapsed = effectiveUtilitiesNavigation(isUtilitiesPath(pathname), sidebarCollapsed, utilitiesWorkspace.preferences)
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [serverVersion, setServerVersion] = useState<string | null>(null)
-  const [showChangelog, setShowChangelog] = useState(false)
-  const [changelogContent, setChangelogContent] = useState('')
+  const { changelog, open: loadChangelog, close: closeChangelog } = useChangelog(isOffline)
+  const showChangelog = changelog !== null
   const [isErosOpen, setIsErosOpen] = useState(false)
   useEffect(() => { if (!erosAvailable) setIsErosOpen(false) }, [erosAvailable])
   const [chatComposerKeyboardOpen, setChatComposerKeyboardOpen] = useState(false)
@@ -485,35 +486,40 @@ function DashboardLayoutContent({
     }
   }, [checkForUpdate, isOffline])
 
-  // Close changelog on Escape (capture phase to intercept before page handlers)
+  const changelogDialog = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!showChangelog) return
+    const dialog = changelogDialog.current
+    if (!showChangelog || !dialog) return
+    const trigger = document.activeElement
+    dialog.querySelector('button')?.focus()
     const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') {
+        const buttons = Array.from(dialog.querySelectorAll('button'))
+        const index = buttons.findIndex(button => button === document.activeElement)
+        const next = index < 0 ? 0 : (index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length
+        e.preventDefault()
+        buttons[next]?.focus()
+      }
       if (e.key === 'Escape') {
         e.stopPropagation()
         e.preventDefault()
-        setShowChangelog(false)
+        closeChangelog()
       }
     }
     document.addEventListener('keydown', handler, true)
-    return () => document.removeEventListener('keydown', handler, true)
-  }, [showChangelog])
+    return () => {
+      document.removeEventListener('keydown', handler, true)
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [showChangelog, closeChangelog])
 
   const dismissUpdate = () => {
     setUpdateAvailable(false)
     if (serverVersion) sessionStorage.setItem('dismissed_version', serverVersion)
   }
 
-  const openChangelog = async () => {
-    if (!requireOnline('Consultar novedades de la versión')) return
-    setShowChangelog(true)
-    try {
-      const res = await fetch('/api/version')
-      if (res.ok) {
-        const json = await res.json()
-        if (json.changelog) setChangelogContent(json.changelog)
-      }
-    } catch { /* ignore */ }
+  const openChangelog = () => {
+    if (requireOnline('Consultar novedades de la versión')) void loadChangelog()
   }
 
   const handleLogout = async () => {
@@ -905,7 +911,7 @@ function DashboardLayoutContent({
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <RefreshCw className="w-4 h-4" />
               <span className="min-w-0 truncate font-medium">Nueva versión disponible</span>
-              {serverVersion && <span className="text-emerald-100 text-xs">v{serverVersion}</span>}
+              {serverVersion && <span className="min-w-0 truncate text-emerald-100 text-xs">v{serverVersion}</span>}
             </div>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -1003,44 +1009,34 @@ function DashboardLayoutContent({
     {/* Changelog Modal */}
     {showChangelog && (
       <div className="responsive-dialog-backdrop fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center">
-        <div className="responsive-dialog-panel bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+        <div ref={changelogDialog} role="dialog" aria-modal="true" aria-label="Novedades" className="responsive-dialog-panel bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
           {/* Header */}
           <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:py-5 border-b border-slate-100">
             <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
               <h2 className="text-lg font-bold text-slate-800">Novedades</h2>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 rounded-full">
                 <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                <span className="text-xs font-semibold text-emerald-700 font-mono">v{clientVersion}</span>
+                <span className="break-all text-xs font-semibold text-emerald-700 font-mono">v{clientVersion}</span>
               </span>
             </div>
-            <button onClick={() => setShowChangelog(false)} className="flex h-11 w-11 shrink-0 items-center justify-center hover:bg-slate-100 rounded-lg transition-colors" title="Cerrar (Esc)" aria-label="Cerrar novedades">
+            <button onClick={closeChangelog} className="flex h-11 w-11 shrink-0 items-center justify-center hover:bg-slate-100 rounded-lg transition-colors" title="Cerrar (Esc)" aria-label="Cerrar novedades">
               <X className="w-5 h-5 text-slate-400" />
             </button>
           </div>
           {/* Body */}
           <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
-            {changelogContent ? (
+            {changelog.phase === 'error' ? (
+              <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center text-sm text-slate-600">
+                No se pudieron cargar las novedades.
+                <button type="button" onClick={openChangelog} className="min-h-11 rounded-xl bg-emerald-700 px-4 font-medium text-white hover:bg-emerald-800">
+                  Reintentar
+                </button>
+              </div>
+            ) : changelog.phase === 'ready' && !changelog.sections.length ? (
+              <p role="status" className="py-8 text-center text-sm text-slate-600">Aún no hay novedades publicadas.</p>
+            ) : changelog.phase === 'ready' ? (
               <div className="space-y-6">
                 {(() => {
-                  const sections: { date: string; builds: { title: string; items: { emoji: string; text: string }[] }[] }[] = []
-                  changelogContent.split('\n').forEach(line => {
-                    if (line.startsWith('## ') && !line.startsWith('## Dev')) {
-                      sections.push({ date: line.replace('## ', '').trim(), builds: [] })
-                    } else if (line.startsWith('### Build ') && sections.length > 0) {
-                      sections[sections.length - 1].builds.push({ title: line.replace('### ', '').trim(), items: [] })
-                    } else if (line.startsWith('- ') && sections.length > 0) {
-                      const current = sections[sections.length - 1]
-                      if (current.builds.length > 0) {
-                        const text = line.replace('- ', '').trim()
-                        const emojis = ['✨', '🐛', '💄', '⚡', '🔧']
-                        const emoji = emojis.find(e => text.startsWith(e))
-                        current.builds[current.builds.length - 1].items.push({
-                          emoji: emoji || '',
-                          text: emoji ? text.slice(emoji.length).trim() : text,
-                        })
-                      }
-                    }
-                  })
                   const badgeColors: Record<string, string> = {
                     '✨': 'bg-blue-50 text-blue-600 border-blue-100',
                     '🐛': 'bg-red-50 text-red-600 border-red-100',
@@ -1048,7 +1044,7 @@ function DashboardLayoutContent({
                     '⚡': 'bg-amber-50 text-amber-600 border-amber-100',
                     '🔧': 'bg-slate-50 text-slate-600 border-slate-200',
                   }
-                  return sections.map((dateSection, di) => (
+                  return changelog.sections.map((dateSection, di) => (
                     <div key={di}>
                       <div className="flex items-center gap-2 mb-4">
                         <div className="w-2 h-2 bg-slate-300 rounded-full" />
@@ -1081,8 +1077,9 @@ function DashboardLayoutContent({
                 })()}
               </div>
             ) : (
-              <div className="flex items-center justify-center py-12">
-                <div className="animate-spin rounded-full h-6 w-6 border-2 border-emerald-200 border-t-emerald-600" />
+              <div role="status" className="flex items-center justify-center py-12">
+                <span className="sr-only">Cargando novedades</span>
+                <div className="motion-safe:animate-spin rounded-full h-6 w-6 border-2 border-emerald-200 border-t-emerald-600" />
               </div>
             )}
           </div>
