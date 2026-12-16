@@ -209,6 +209,61 @@ class Package(unittest.TestCase):
         with self.assertRaises((ValueError, Blocked)):
             server.materialize(self.package("repeat"), self.old)
 
+    def frontend_request(self):
+        note = declaration(services=[*PAIR, "frontend"])
+        self.blobs[NOTE] = json.dumps(note).encode()
+        self.blobs["frontend/page.tsx"] = b"export default function Page() { return null }"
+        paths = [NOTE, SQL_PATH, "frontend/page.tsx"]
+        self.request.update(paths=paths, added=paths, notes=[note], impact=impact(paths, [note]))
+
+    def reuse(self, key, folder, **edits):
+        job = self.base / folder
+        job.mkdir()
+        with (job / "source.tgz").open("xb") as stream, patch.object(
+                client, "git", side_effect=AssertionError("no blob transfer")):
+            client.write_package(stream, {**self.request, "reuse": key, **edits})
+        return server.materialize(job, self.old)
+
+    def test_opaque_frontend_version_is_stable_across_preparation_and_reuse(self):
+        self.frontend_request()
+        self.enterContext(patch.object(server, "HISTORY", self.base))
+        key = "20261214T001100Z-123456abcdef"
+        first = self.package(key)
+        original = server.materialize(first, self.old)
+        manifest = original[2]
+        version = manifest["build_version"]
+        self.assertRegex(version, r"^[a-f0-9]{24}$")
+        self.assertNotIn(COMMIT[:12], version)
+        receipt = server.read(first / "receipt.json")
+        self.assertEqual((receipt["version"], receipt["pr"], receipt["commit"]), (version, 99, COMMIT))
+        server.checkpoint(first, id=key, finished="done", action="preparar", status="prepared")
+        self.assertEqual(self.reuse(key, "reuse"), original)
+        self.assertEqual(server.materialize(self.package("fresh"), self.old), original)
+        self.assertNotEqual(version, server.frontend_version("c" * 40, manifest["source_sha256"]))
+        self.blobs["frontend/page.tsx"] += b"\n"
+        self.assertNotEqual(server.materialize(self.package("changed"), self.old)[2]["build_version"], version)
+
+    def test_legacy_frontend_preparation_requires_fresh_artifacts(self):
+        self.frontend_request()
+        self.enterContext(patch.object(server, "HISTORY", self.base))
+        key = "20261214T001100Z-123456abcdef"
+        previous = self.package(key)
+        with patch.object(server, "frontend_version", return_value="pr99-" + COMMIT[:12]):
+            root, _, manifest = server.materialize(previous, self.old)
+        server.checkpoint(previous, id=key, finished="done", action="preparar", status="prepared")
+        with self.assertRaisesRegex(Blocked, "cached_inputs_changed"):
+            self.reuse(key, "retry")
+        self.assertNotEqual(server.materialize(self.package("fresh"), self.old)[0], root)
+        self.assertEqual(client.remote.verify_release_source(root / "source"), manifest)
+
+    def test_backend_only_keeps_the_live_frontend_version_including_legacy_ids(self):
+        for live in ("pr42-" + BASE[:12], server.frontend_version(BASE, "e" * 64)):
+            with self.subTest(live=live):
+                job = self.package(live)
+                _, _, manifest = server.materialize(job, dict(self.old, build_version=live))
+                self.assertEqual(manifest["build_version"], live)
+                self.assertEqual(server.read(job / "receipt.json")["version"], live)
+
     def test_reuse_sends_metadata_only_and_rechecks_every_input(self):
         key = "20261214T001100Z-123456abcdef"
         self.enterContext(patch.object(server, "HISTORY", self.base))
@@ -217,12 +272,7 @@ class Package(unittest.TestCase):
         server.checkpoint(previous, id=key, finished="done", action="analizar", status="analyzed")
 
         def retry(folder, **edits):
-            job = self.base / folder
-            job.mkdir()
-            with (job / "source.tgz").open("xb") as stream, patch.object(
-                    client, "git", side_effect=AssertionError("no blob transfer")):
-                client.write_package(stream, {**self.request, "reuse": key, **edits})
-            return server.materialize(job, self.old)
+            return self.reuse(key, folder, **edits)
 
         self.assertEqual(retry("same"), original)
         with self.assertRaises(Blocked):

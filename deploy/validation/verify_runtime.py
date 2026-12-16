@@ -306,8 +306,27 @@ def deployed_version_matches(client: Client, expected: str) -> bool:
     sw_status, _, script = client.request(APP_URL + "/sw.js", headers=headers)
     build = re.search(rb'^const BUILD_ID = "([a-zA-Z0-9._-]+)";$', script, re.MULTILINE)
     return bool(expected and expected != "dev" and api_status == sw_status == 200 and build and
-                json.loads(body).get("version") == api_headers.get("X-Clarin-Version") ==
-                build.group(1).decode("ascii") == expected)
+                json.loads(body) == {"version": expected} and
+                api_headers.get("X-Clarin-Version") == build.group(1).decode("ascii") == expected)
+
+
+def commit_matches(manifest: dict, prefix: str | None) -> bool:
+    # A backend-only release retains the previous frontend's public token.
+    if prefix is None:
+        return True
+    return bool(re.fullmatch(r"[0-9a-fA-F]{7,40}", prefix) and
+                manifest["commit"].startswith(prefix.lower()))
+
+
+def verify_health(client: Client) -> dict:
+    status, _, body = client.request(APP_URL + "/health")
+    require(status == 200 and json.loads(body) == {"status": "healthy"}, "Unexpected public health response")
+    value = json.loads(docker("exec", "clarin-validation-backend", "wget", "-qO-", "http://127.0.0.1:8080/health"))
+    require(value["status"] == "healthy", "Unhealthy API")
+    dependencies = value["dependencies"]
+    require(dependencies["postgres"]["ok"] and dependencies["redis"]["ok"], "Unavailable dependencies")
+    require(value["whatsapp"]["devices_connected"] == 0 and value["whatsapp"]["devices_total"] == 0, "Unexpected WhatsApp device")
+    return {"postgres": True, "redis": True, "whatsapp_devices": 0, "tls_verified": True}
 
 
 def verify(env_file: Path, expected_commit: str | None, before: Path | None, report_file: Path) -> int:
@@ -352,19 +371,12 @@ def verify(env_file: Path, expected_commit: str | None, before: Path | None, rep
                 "internal_storage_endpoints": True, "new_volume_names": True}
     report.check("isolated_configuration", isolated_configuration)
 
-    def health():
-        status, _, body = client.request(APP_URL + "/health")
-        value = json.loads(body)
-        require(status == 200 and value["status"] == "healthy", "Unhealthy API")
-        dependencies = value["dependencies"]
-        require(dependencies["postgres"]["ok"] and dependencies["redis"]["ok"], "Unavailable dependencies")
-        require(value["whatsapp"]["devices_connected"] == 0 and value["whatsapp"]["devices_total"] == 0, "Unexpected WhatsApp device")
-        return {"postgres": True, "redis": True, "whatsapp_devices": 0, "tls_verified": True}
-    report.check("health", health)
+    report.check("health", lambda: verify_health(client))
 
     def version():
-        expected = json.loads(Path("/root/deploy/clarin/source/deployment-manifest.json").read_text())["build_version"]
-        require(not expected_commit or expected_commit in expected, "Unexpected release commit")
+        manifest = json.loads(Path("/root/deploy/clarin/source/deployment-manifest.json").read_text())
+        expected = manifest["build_version"]
+        require(commit_matches(manifest, expected_commit), "Unexpected release commit")
         require(deployed_version_matches(client, expected), "Frontend and API must both serve the expected release")
         return {"frontend_api_manifest_match": True}
     report.check("version", version)
@@ -498,6 +510,41 @@ def selftest() -> int:
                     (200, {}, ('const BUILD_ID = "' + frontend + '";\n').encode())]
                 self.assertEqual(deployed_version_matches(client, release), matches)
 
+        def test_public_version_rejects_technical_history(self):
+            client = mock.Mock()
+            client.request.side_effect = [
+                (200, {"X-Clarin-Version": "v1"}, b'{"version":"v1","changelog":"internal"}'),
+                (200, {}, b'const BUILD_ID = "v1";')]
+            self.assertFalse(deployed_version_matches(client, "v1"))
+
+        def test_commit_check_is_independent_of_public_build_id(self):
+            manifest = {"commit": "0123456789" * 4, "build_version": "deadbeef"}
+            for valid in (None, "0123456", manifest["commit"]):
+                self.assertTrue(commit_matches(manifest, valid))
+            for invalid in ("", "012", "12345678", "deadbeef", "invalid"):
+                self.assertFalse(commit_matches(manifest, invalid))
+
+        def test_public_health_is_minimal_and_internal_checks_remain_mandatory(self):
+            client = mock.Mock()
+            client.request.return_value = (200, {}, b'{"status":"healthy"}')
+            internal = {"status": "healthy", "dependencies": {"postgres": {"ok": True}, "redis": {"ok": True}},
+                        "whatsapp": {"devices_connected": 0, "devices_total": 0}}
+            with mock.patch(__name__ + ".docker", side_effect=lambda *args: json.dumps(internal)) as probe:
+                self.assertTrue(verify_health(client)["postgres"])
+                probe.assert_called_once_with("exec", "clarin-validation-backend", "wget", "-qO-", "http://127.0.0.1:8080/health")
+                for name in ("postgres", "redis"):
+                    internal["dependencies"][name]["ok"] = False
+                    with self.assertRaises(CheckFailure):
+                        verify_health(client)
+                    internal["dependencies"][name]["ok"] = True
+                internal["whatsapp"]["devices_total"] = 1
+                with self.assertRaises(CheckFailure):
+                    verify_health(client)
+                internal["whatsapp"]["devices_total"] = 0
+                client.request.return_value = (200, {}, json.dumps(internal).encode())
+                with self.assertRaises(CheckFailure):
+                    verify_health(client)
+
         def test_websocket_accept_rfc_example(self):
             self.assertEqual(ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
 
@@ -565,7 +612,7 @@ def main() -> int:
     capture.add_argument("--output", type=Path, required=True)
     check = sub.add_parser("verify")
     check.add_argument("--env-file", type=Path, default=Path("/root/deploy/clarin/config/validation.env"))
-    check.add_argument("--expected-commit", help="Also require this commit fragment in the release identifier")
+    check.add_argument("--expected-commit", help="Match the deployment manifest commit by its 7–40 digit hexadecimal prefix")
     check.add_argument("--baseline", type=Path)
     check.add_argument("--report", type=Path, default=Path("/root/deploy/clarin/logs/runtime-verification.json"))
     sub.add_parser("selftest")
