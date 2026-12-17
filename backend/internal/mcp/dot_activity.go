@@ -21,9 +21,14 @@ func (s *MCPServer) wakeDotActivity() {
 
 const dotRefresh = 3 * time.Second
 
+type dotPresence struct {
+	jid     string
+	updated time.Time
+}
+
 type dotChatActivity struct {
 	typing   bool
-	updated  time.Time
+	presence dotPresence
 	receipts []repository.DotActivity
 }
 
@@ -38,10 +43,10 @@ func dotChatActivities(items []repository.DotActivity) map[repository.DotChat]*d
 			chats[a.DotChat] = current
 		}
 		if a.Typing {
-			current.typing = true
-			if a.Updated.After(current.updated) {
-				current.updated = a.Updated
+			if !current.typing || a.Updated.After(current.presence.updated) {
+				current.presence = dotPresence{jid: a.PresenceJID, updated: a.Updated}
 			}
+			current.typing = true
 		}
 		if a.ReadPending && a.ProviderID != "" {
 			current.receipts = append(current.receipts, a)
@@ -53,7 +58,7 @@ func dotChatActivities(items []repository.DotActivity) map[repository.DotChat]*d
 func (s *MCPServer) runDotActivity(ctx context.Context) {
 	ticker := time.NewTicker(dotRefresh)
 	defer ticker.Stop()
-	active := make(map[repository.DotChat]time.Time)
+	active := make(map[repository.DotChat]dotPresence)
 	renew := false
 	for ctx.Err() == nil {
 		s.refreshDotActivity(ctx, active, renew)
@@ -69,7 +74,7 @@ func (s *MCPServer) runDotActivity(ctx context.Context) {
 	}
 }
 
-func (s *MCPServer) refreshDotActivity(parent context.Context, active map[repository.DotChat]time.Time, renew bool) {
+func (s *MCPServer) refreshDotActivity(parent context.Context, active map[repository.DotChat]dotPresence, renew bool) {
 	ctx, cancel := context.WithTimeout(parent, dotRefresh)
 	defer cancel()
 	items, err := s.repos.MCP.DotActivities(ctx)
@@ -93,8 +98,9 @@ func (s *MCPServer) refreshDotActivity(parent context.Context, active map[reposi
 			break
 		}
 		last, wasTyping := active[chat]
-		// WhatsApp may clear composing on each visible progress message.
-		update := state.typing != wasTyping || state.typing && (renew || !state.updated.Equal(last))
+		// A newly verified LID replaces the PN without a competing pause.
+		// WhatsApp may also clear composing on each visible progress message.
+		update := state.typing != wasTyping || state.typing && (renew || state.presence.jid != last.jid || !state.presence.updated.Equal(last.updated))
 		if !update && len(state.receipts) == 0 {
 			continue
 		}
@@ -108,8 +114,11 @@ func (s *MCPServer) refreshDotActivity(parent context.Context, active map[reposi
 		}
 		if update {
 			if state.typing {
-				active[chat] = state.updated
+				active[chat] = state.presence
 			} else {
+				// The last event may already be gone. Pause exactly where
+				// we sent composing, keeping the same device and session.
+				state.presence = last
 				delete(active, chat)
 			}
 		}
@@ -117,7 +126,7 @@ func (s *MCPServer) refreshDotActivity(parent context.Context, active map[reposi
 		wg.Go(func() {
 			defer func() { <-slots }()
 			if update {
-				if err := s.SendDotSignal(ctx, chat.Account, chat.Device, chat.Fingerprint, chat.JID, "", state.typing); err != nil && ctx.Err() == nil {
+				if err := s.SendDotSignal(ctx, chat.Account, chat.Device, chat.Fingerprint, state.presence.jid, "", state.typing); err != nil && ctx.Err() == nil {
 					log.Print("[MCP Events] typing unavailable")
 				}
 			}

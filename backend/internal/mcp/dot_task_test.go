@@ -59,11 +59,11 @@ func TestDotActivitySharedChatAndIndependentRequests(t *testing.T) {
 	other := chat
 	other.Account = uuid.New()
 	active := dotChatActivities([]repository.DotActivity{
-		{DotChat: chat, Typing: true},
+		{DotChat: chat, Typing: true, PresenceJID: "12345@lid"},
 		{DotChat: chat, ReadPending: true, ProviderID: "one"},
 		{DotChat: other, ReadPending: true, ProviderID: "two"},
 	})
-	if len(active) != 2 || !active[chat].typing || active[other].typing || len(active[chat].receipts) != 1 || active[other].receipts[0].ProviderID != "two" {
+	if len(active) != 2 || !active[chat].typing || active[chat].presence.jid != "12345@lid" || active[other].typing || len(active[chat].receipts) != 1 || active[other].receipts[0].ProviderID != "two" {
 		t.Fatal("task or receipt crossed account or request")
 	}
 }

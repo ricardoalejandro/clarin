@@ -268,10 +268,22 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 	}
 	t.Run("progress and silent status use the original event", func(t *testing.T) {
 		event := incoming(0, "Preparar informe")
-		active := make(map[repository.DotChat]time.Time)
+		active := make(map[repository.DotChat]dotPresence)
+		pn := strings.TrimPrefix(members[0].Phone, "+") + "@s.whatsapp.net"
+		const lid = "45678900123@lid"
+		generation, err := repos.Chat.EnsureWhatsAppIdentitySession(ctx, h.account, h.device, h.epoch.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO whatsapp_peer_identity_aliases(account_id,device_id,session_generation,pn_jid,lid_jid,source,source_priority,received_at)
+			VALUES($1,$2,$3,$4,$5,'fixture',1,now())`, h.account, h.device, generation, pn, lid)
 		var signals []string
 		h.server.SendDotSignal = func(_ context.Context, account, device uuid.UUID, fingerprint, jid, message string, typing bool) error {
-			if account != h.account || device != h.device || fingerprint != h.epoch.String() || jid != strings.TrimPrefix(members[0].Phone, "+")+"@s.whatsapp.net" {
+			want := lid
+			if message != "" {
+				want = pn
+			}
+			if account != h.account || device != h.device || fingerprint != h.epoch.String() || jid != want {
 				t.Error("wrong chat for typing or receipt")
 			}
 			switch {
@@ -289,6 +301,10 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 		h.server.refreshDotActivity(ctx, active, false)
 		if strings.Join(signals, ",") != "typing,read" {
 			t.Fatalf("initial signals %v", signals)
+		}
+		h.server.refreshDotActivity(ctx, active, false)
+		if len(signals) != 2 {
+			t.Fatal("duplicate signal without progress or renewal")
 		}
 		args1 := args{"event_id": event, "body": "Avance", "task_status": "progress", "idempotency_key": uuid.New()}
 		call("send_chat_message", args1, false)

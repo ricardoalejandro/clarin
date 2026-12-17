@@ -1,0 +1,15 @@
+{
+  "summary": "Dot dirige la señal nativa de escritura al identificador de WhatsApp verificado para ese contacto y esa sesión. Conserva el chat original para lecturas y grupos.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "En PostgreSQL aislado probar cuentas existentes y nuevas con y sin equivalencia vigente. Comprobar el aislamiento por dispositivo y generación.",
+    "Probar inicio, renovación, avance y pausa en el mismo LID y una lectura en el chat de origen. Verificar que un aviso independiente no interrumpe la escritura.",
+    "Comprobar la versión y la salud de los servicios. Con una prueba autorizada en WhatsApp Web, observar los puntos en el chat y el estado en la lista durante la solicitud y tras la respuesta."
+  ],
+  "recovery": "Con autorización independiente, volver a las imágenes anteriores de backend y mcp-file-egress. Se conservan datos, suscripciones y sesiones. No hay cambios de esquema. La versión anterior vuelve a dirigir la escritura al identificador original del chat."
+}
