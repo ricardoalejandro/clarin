@@ -64,6 +64,25 @@ func TestMessagingTransportIdentityAndOrigin(t *testing.T) {
 	}
 }
 
+func TestMessagingSessionRequestBudget(t *testing.T) {
+	s := &MCPServer{}
+	for i := 1; i <= 600; i++ {
+		if !s.allowMCPRate("grant:first", mcpSessionRequestsPerMinute) {
+			t.Fatalf("session throttled on request %d", i)
+		}
+	}
+	if s.allowMCPRate("grant:first", mcpSessionRequestsPerMinute) {
+		t.Fatal("request 601 allowed within one minute")
+	}
+	if !s.allowMCPRate("grant:second", mcpSessionRequestsPerMinute) {
+		t.Fatal("one session throttled another")
+	}
+	s.rateByIP[hashKey("grant:first")].resetAt = time.Now().Add(-time.Second)
+	if !s.allowMCPRate("grant:first", mcpSessionRequestsPerMinute) {
+		t.Fatal("session remained throttled after expiry")
+	}
+}
+
 func TestMessagingConsentBoundToBrowserRequestAndExpiry(t *testing.T) {
 	at := time.Now()
 	q := url.Values{"client_id": {"client"}, "scope": {"mcp:read"}}

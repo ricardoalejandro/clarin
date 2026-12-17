@@ -255,9 +255,9 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 {{if .Notices}}
 <li><strong>Avisos privados.</strong> Dot podrá consultar los nombres de la lista e iniciar mensajes desde esta línea a los números autorizados aunque no hayan escrito antes.</li>
 {{if .NoticeProactive}}<li>Dot podrá enviar avisos individuales inmediatos por iniciativa propia, sin pedir confirmación por WhatsApp. Si hay un único número autorizado, también podrá recibir resultados de tareas con texto o archivos adjuntos.</li>{{end}}
-{{if .NoticeDelegated}}<li>Cualquier integrante podrá encargar un aviso a otra persona de la lista.</li>{{end}}
+{{if .NoticeDelegated}}<li>Cualquier integrante podrá encargar un aviso a otra persona de la lista. También podrá pedir recordatorios privados para sí mismo con fecha y hora, sin confirmación adicional. Solo quien lo pidió podrá consultar y cancelar su recordatorio personal.</li>{{end}}
 {{if .NoticeTeam}}<li>Cualquier integrante podrá encargar un aviso a todo el equipo. Cada integrante recibirá un mensaje privado, incluido el solicitante.</li>{{end}}
-{{if or .NoticeDelegated .NoticeTeam}}<li>El solicitante confirmará cada encargo por WhatsApp. Dot gestionará la programación y cualquier integrante podrá cancelar un aviso pendiente.</li>{{end}}
+{{if or .NoticeDelegated .NoticeTeam}}<li>Para avisar a otras personas, el solicitante confirmará cada encargo por WhatsApp. Dot gestionará la programación y cualquier integrante podrá cancelar un aviso pendiente para terceros.</li>{{end}}
 {{end}}
 {{if .Events}}
 <li>Dot recibirá los mensajes nuevos de <strong>{{len .EventsPhones}} {{if eq (len .EventsPhones) 1}}número autorizado{{else}}números autorizados{{end}}</strong> y sus adjuntos disponibles. Clarín filtra los remitentes antes de entregarlos.</li>
@@ -268,7 +268,7 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 {{if .Send}}<li>Enviar mensajes y archivos directamente desde <strong>{{.Sender}}</strong> sin confirmar cada envío en Clarín. Consultar la línea conectada y el estado de sus propios envíos. Un administrador puede cambiar la línea de esta conexión.</li>{{end}}
 {{if .Events}}<li>Recibir en Dot los mensajes nuevos de <strong>{{.EventsPhone}}</strong> y sus adjuntos disponibles. Clarín filtra el remitente antes de crear eventos. Este permiso no concede acceso al historial general.</li>{{end}}
 {{end}}
-{{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. Informa a las personas autorizadas antes de continuar.</li>
+{{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. También recibirá su nombre y correo electrónico cuando estén registrados, incluidas las correcciones posteriores. Informa a las personas autorizadas antes de continuar.</li>
 <li>Si reconectas con los mismos permisos y la línea está conectada, tu suscripción activa de Dot usará esta sesión para los mensajes nuevos. Los eventos pendientes de la sesión anterior se cancelarán.</li>{{end}}</ul>
 {{if and .SharedDot .Events}}<details open><summary>Números autorizados</summary>
 <ul class="numbers">{{range .EventsPhones}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>
@@ -367,7 +367,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// ChatGPT asks for the events grant in a later consent.
 		if events {
 			// A tab opened before the sender disclosure cannot opt in silently.
-			browserProof += "/sender-identity-v1"
+			browserProof += "/member-services-v2"
 		}
 		if sharedDot {
 			browserProof += "/reply-only"

@@ -78,7 +78,7 @@ func TestMCPSharedDotConsentTracksEveryRecipient(t *testing.T) {
 	limited := page("mcp:send")
 	const scope = "mcp:send mcp:events"
 	full := page(scope)
-	for _, notice := range []string{"número verificado del autor", "identificador propio", "Todo el grupo podrá ver la respuesta"} {
+	for _, notice := range []string{"número verificado del autor", "identificador propio", "su nombre y correo electrónico", "Todo el grupo podrá ver la respuesta"} {
 		if strings.Contains(limited, notice) || !strings.Contains(full, notice) {
 			t.Fatal("incorrect event consent disclosure")
 		}

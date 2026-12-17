@@ -278,6 +278,29 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612170003_mcp_task_status": `SELECT (
+        SELECT count(*)=3 FROM pg_attribute WHERE attrelid='mcp_event_outbox'::regclass
+          AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped AND
+          ((attname='task_status' AND atttypid='text'::regtype) OR
+           (attname IN ('task_updated_at','task_read_at') AND atttypid='timestamptz'::regtype))
+    ) AND EXISTS (
+        SELECT FROM pg_constraint WHERE conrelid='mcp_event_outbox'::regclass AND conname='mcp_task_status_valid'
+          AND contype='c' AND convalidated AND translate(pg_get_expr(conbin,conrelid),'()','') =
+            'task_status = ANY ARRAY[''processing''::text, ''progress''::text, ''waiting_user''::text, ''completed''::text, ''failed''::text, ''cancelled''::text]'
+    ) AND EXISTS (
+        SELECT FROM pg_index WHERE indrelid='mcp_event_outbox'::regclass AND indexrelid='mcp_dot_activity'::regclass
+          AND NOT indisunique AND indisvalid AND indnkeyatts=1 AND pg_get_indexdef(indexrelid,1,true)='task_updated_at'
+          AND translate(pg_get_expr(indpred,indrelid),'()','')='task_updated_at IS NOT NULL'
+    )`,
+	"202612170001_mcp_member_email": `SELECT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='mcp_notice_members'::regclass AND attname='email'
+          AND atttypid='text'::regtype AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped
+    ) AND (
+        SELECT count(*)=2 FROM pg_attribute a JOIN pg_attrdef d ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+        WHERE a.attrelid IN ('mcp_event_code_grants'::regclass,'mcp_event_session_grants'::regclass)
+          AND a.attname='include_member_services' AND a.atttypid='boolean'::regtype AND a.attnotnull AND NOT a.attisdropped
+          AND pg_get_expr(d.adbin,d.adrelid)='false'
+    )`,
 	"202612150002_mcp_owner_deliveries": `WITH guards AS (
         SELECT tgname,tgfoid,translate(split_part(split_part(pg_get_triggerdef(oid),' WHEN ',2),' EXECUTE ',1),'()','') AS predicate
         FROM pg_trigger WHERE tgrelid='mcp_direct_sends'::regclass AND tgenabled='O' AND tgtype=7

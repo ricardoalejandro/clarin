@@ -286,12 +286,15 @@ func main() {
 	mcpServer.GroupsEnabledForAccount = devicePool.GroupsEnabledForAccount
 	mcpServer.ResolveSendPhone = server.ResolveMCPSendPhone
 	mcpServer.SendChat = server.SendMCPChat
+	mcpServer.SendDotSignal = devicePool.SendDotSignal
+	mcpServer.DotReadCommitted = server.DotReadCommitted
 	mcpServer.ReadEventFile = store.GetFileLimited
 	mcpServer.Start(mcpPort)
 
 	// Start event tag auto-sync worker
 	eventSyncCtx, eventSyncCancel := context.WithCancel(context.Background())
 	mcpServer.StartEventDeliveryWorker(eventSyncCtx)
+	go devicePool.RunDotDeliveryReceipts(eventSyncCtx)
 	server.StartEventTagSyncWorker(eventSyncCtx)
 	server.StartLeadTrashPurgeWorker(eventSyncCtx)
 	server.StartErosRunWorker(eventSyncCtx)

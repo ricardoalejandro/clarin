@@ -1,0 +1,22 @@
+{
+  "summary": "Dot informa avances por solicitud, activa escribiendo y lectura en WhatsApp y admite recordatorios personales. El panel guarda el correo opcional y genera las instrucciones desde el equipo guardado. La cuenta comparte 200 envíos MCP por minuto entre sus líneas.",
+  "services": [
+    "backend",
+    "frontend",
+    "mcp-file-egress"
+  ],
+  "database": "expand",
+  "migrations": [
+    "202612170001_mcp_member_email",
+    "202612170003_mcp_task_status"
+  ],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar ambas migraciones y que autorizaciones antiguas conservan sus permisos. Comprobar el panel, versión, salud, OAuth y 401 en /mcp sin token.",
+    "Con dos integrantes sintéticos comprobar el directorio guardado, aislamiento de avisos personales, reintentos y límite compartido. En prueba autorizada revisar visto, entrega y avances con el móvil apagado.",
+    "Actualizar las herramientas y renovar OAuth para datos de perfil y recordatorios propios. Verificar la suscripción y copiar la guía vigente en Dot. Probar Calendar y la ejecución diferida con el titular."
+  ],
+  "compatible": true,
+  "recovery": "Las columnas nuevas son opcionales o parten de falso. Conservar datos y suscripciones. Una reversión autorizada recupera conjuntamente las imágenes anteriores, sin Down. Revisar las tareas programadas, los permisos y el catálogo del complemento antes de reanudar los avisos."
+}

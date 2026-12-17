@@ -125,6 +125,8 @@ func TestVersionedPostgres(t *testing.T) {
             SELECT id,true,12,'+12025550101','+12025550102' FROM accounts;
         CREATE TABLE mcp_event_code_grants(id uuid);
         CREATE TABLE mcp_event_session_grants(id uuid);
+        CREATE TABLE mcp_event_outbox(id uuid,account_id uuid);
+        INSERT INTO mcp_event_outbox SELECT gen_random_uuid(),id FROM accounts;
         INSERT INTO mcp_event_code_grants VALUES(gen_random_uuid());
         INSERT INTO mcp_event_session_grants VALUES(gen_random_uuid());
         ALTER TABLE mcp_clients ADD COLUMN sender_device_id uuid, ADD COLUMN sender_epoch_id uuid,
@@ -165,7 +167,18 @@ func TestVersionedPostgres(t *testing.T) {
         AND NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mcp_direct_sends'::regclass AND conname='mcp_owner_delivery_exclusive')
         AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612150002_mcp_owner_deliveries')
         AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612150002)`)
-	exec(`DROP FUNCTION mcp_require_owner_delivery()`)
+	exec(`DROP FUNCTION mcp_require_owner_delivery();
+        INSERT INTO mcp_notice_members(account_id,client_id,phone,name)
+          SELECT account_id,id,events_authorized_phone,'Equipo' FROM mcp_clients;
+        ALTER TABLE mcp_event_session_grants ADD COLUMN include_member_services text`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("incompatible sender profile consent accepted")
+	}
+	check(`SELECT NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='mcp_notice_members'::regclass AND attname='email')
+        AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='mcp_event_code_grants'::regclass AND attname='include_member_services')
+        AND NOT EXISTS (SELECT FROM schema_migrations WHERE id='202612170001_mcp_member_email')
+        AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=202612170001)`)
+	exec(`ALTER TABLE mcp_event_session_grants DROP COLUMN include_member_services`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -180,13 +193,34 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612140001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612150002_mcp_owner_deliveries'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612150002 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170001_mcp_member_email'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170003_mcp_task_status'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170003 AND is_applied`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(task_status IS NULL AND task_updated_at IS NULL AND task_read_at IS NULL)
+        FROM mcp_event_outbox`)
+	exec(`DROP INDEX mcp_dot_activity;
+        CREATE INDEX mcp_dot_activity ON mcp_event_outbox(task_read_at) WHERE task_updated_at IS NOT NULL`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("wrong task activity index accepted")
+	}
+	exec(`DROP INDEX mcp_dot_activity;
+        CREATE INDEX mcp_dot_activity ON mcp_event_outbox(task_updated_at) WHERE task_updated_at IS NOT NULL`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(email IS NULL AND name='Equipo') FROM mcp_notice_members`)
+	check(`SELECT NOT include_member_services FROM mcp_event_code_grants`)
+	check(`SELECT NOT include_member_services FROM mcp_event_session_grants`)
+	exec(`ALTER TABLE mcp_event_session_grants ALTER COLUMN include_member_services SET DEFAULT true`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("sender profile disclosure by default accepted")
+	}
+	exec(`ALTER TABLE mcp_event_session_grants ALTER COLUMN include_member_services SET DEFAULT false`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(owner_recipient_id IS NULL) FROM mcp_direct_sends`)
 	// A rollback image starts with the previous catalog and still verifies
 	// its own triggers. Its read-only startup accepts only a newer suffix.
 	t.Run("previous release startup", func(t *testing.T) {
 		var prior []MigrationInfo
 		for _, m := range before {
-			if m.version < 202612150002 {
+			if m.version < 202612170001 {
 				prior = append(prior, m)
 			}
 		}

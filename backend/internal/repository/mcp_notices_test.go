@@ -45,6 +45,38 @@ func TestNoticePurposeRequiresItsOwnPermission(t *testing.T) {
 	}
 }
 
+func TestNoticeSelfReminderRequiresUpdatedConsent(t *testing.T) {
+	when := time.Now().Add(time.Hour)
+	self := NoticeInput{Key: uuid.New(), EventID: "verified", Self: true, SendAt: &when, Body: "Tomar agua", Purpose: "reminder"}
+	granted := NoticeDirectory{Delegated: true, Self: true}
+	if !granted.permits(self) {
+		t.Fatal("authorized personal reminder denied")
+	}
+	for _, grant := range []NoticeDirectory{{Delegated: true}, {Team: true, Proactive: true}, {Self: true}} {
+		if grant.permits(self) {
+			t.Fatal("allowed a personal reminder without delegated permission and new consent")
+		}
+	}
+	for _, change := range []func(*NoticeInput){
+		func(in *NoticeInput) { in.Team = true },
+		func(in *NoticeInput) { in.RecipientID = uuid.New() },
+		func(in *NoticeInput) { in.EventID = "" },
+		func(in *NoticeInput) { in.SendAt = nil },
+		func(in *NoticeInput) { in.Purpose = "team_notice" },
+	} {
+		bad := self
+		change(&bad)
+		if granted.permits(bad) {
+			t.Error("invalid personal reminder")
+		}
+	}
+	// A new optional field must not invalidate the digest of a pre-upgrade retry.
+	old, err := json.Marshal(NoticeInput{})
+	if err != nil || strings.Contains(string(old), "Self") {
+		t.Fatal("legacy notice serialization changed")
+	}
+}
+
 func TestNoticeAffirmative(t *testing.T) {
 	for _, body := range []string{"sí", "Si", " SÍ ", "¡Ok!", "ok.", "bien", "Continúa", "CONTINUA", "Bien, continúa.", "bien  continua", "Listo"} {
 		if !noticeAffirmative(body) {

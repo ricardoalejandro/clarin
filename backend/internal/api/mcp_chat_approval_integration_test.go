@@ -550,9 +550,19 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	t.Run("owner native PNG delivery", func(t *testing.T) {
 		testMCPOwnerFileDelivery(t, s, p, manual)
 	})
-	t.Run("50 per rolling minute across connections", func(t *testing.T) {
+	t.Run("200 per rolling minute across connections", func(t *testing.T) {
+		const accountLimit = 200
+		const remaining = 8
 		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '2 minutes' WHERE account_id=$1`, account)
-		keys := make([]uuid.UUID, 51)
+		// Exercise concurrent admission at the rolling boundary without requiring
+		// a burst of 200 provider calls to finish before their transport timeout.
+		exec(`INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,
+		        request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state)
+		    SELECT gen_random_uuid(),account_id,id,$3,$4,gen_random_uuid(),sha256('synthetic'::bytea),
+		        $5,sender_device_id,sender_epoch_id,sender_revision,now(),'sent'
+		    FROM mcp_clients CROSS JOIN generate_series(1,$6::int) WHERE account_id=$1 AND id=$2`,
+			account, client, user, session, chat.ID, accountLimit-remaining)
+		keys := make([]uuid.UUID, remaining+1)
 		actors := []repository.MCPChatActor{p, second}
 		type outcome struct {
 			i   int
@@ -586,7 +596,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 				t.Errorf("unexpected quota result: %+v %v", o.res, o.err)
 			}
 		}
-		if accepted != 50 || rejected != 1 || sends.Load() != before+50 {
+		if accepted != remaining || rejected != 1 || sends.Load() != before+remaining {
 			t.Fatalf("accepted=%d rejected=%d provider=%d", accepted, rejected, sends.Load()-before)
 		}
 		t.Run("another account still has a full budget", func(t *testing.T) {
@@ -615,11 +625,11 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 				t.Fatalf("crash before response: %+v %v", res, err)
 			}
 		})
-		if _, err := send(actors[successful%2], keys[successful], "quota QA", provider); err != nil || sends.Load() != before+50 {
+		if _, err := send(actors[successful%2], keys[successful], "quota QA", provider); err != nil || sends.Load() != before+remaining {
 			t.Fatalf("quota on duplicate: %v", err)
 		}
 		var inWindow int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM mcp_direct_sends WHERE account_id=$1 AND reserved_at>clock_timestamp()-interval '60 seconds'`, account).Scan(&inWindow); err != nil || inWindow != 50 {
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM mcp_direct_sends WHERE account_id=$1 AND reserved_at>clock_timestamp()-interval '60 seconds'`, account).Scan(&inWindow); err != nil || inWindow != accountLimit {
 			t.Fatalf("window rows=%d %v", inWindow, err)
 		}
 		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '55 seconds' WHERE account_id=$1 AND idempotency_key=$2`, account, keys[successful])
@@ -629,7 +639,7 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 		}
 		exec(`UPDATE mcp_direct_sends SET reserved_at=clock_timestamp()-interval '60 seconds' WHERE account_id=$1 AND idempotency_key=$2`, account, keys[successful])
 		res, err := send(actors[denied%2], keys[denied], "quota QA", provider)
-		if err != nil || res.State != "sent" || sends.Load() != before+51 {
+		if err != nil || res.State != "sent" || sends.Load() != before+remaining+1 {
 			t.Fatalf("rolling boundary retry: %+v %v", res, err)
 		}
 	})

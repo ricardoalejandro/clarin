@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, X } from 'lucide-react'
 import {
-  connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, noticePermissionsChanged, usesSharedDot,
+  connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, usesSharedDot,
   type Connection, type Sender,
 } from './accountMCP'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
@@ -59,13 +59,11 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
     onSubmit={e => {
       e.preventDefault()
       if (!canSave || !payload || discard) return
-      const updateSubscription = events.enabled && ('events_enabled' in payload || 'events_authorized_phones' in payload || 'events_group_mentions' in payload || 'sender_epoch_id' in payload ||
-        changesMode || (noticesEnabled(events) && noticePermissionsChanged(initial, events)))
-      onSave(payload, updateSubscription)
+      onSave(payload, events.enabled)
     }}>
     <fieldset disabled={locked || stale} className="min-w-0 space-y-4">
       <legend className="text-base font-semibold text-slate-900">Permisos y línea de WhatsApp</legend>
-      <AccessFields editing access={restricted} multi={shared} senders={senders} senderListAvailable={senderListAvailable}
+      <AccessFields access={restricted} multi={shared} senders={senders} senderListAvailable={senderListAvailable}
         onChange={value => {
           setAccess(value)
           if (value.profile === 'read' || value.profile === 'none') setEvents(prev => ({ ...prev, enabled: false }))
@@ -77,7 +75,6 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
           if (usesSharedDot(value) && access.profile === 'read_send') setAccess(current => ({ ...current, profile: 'send_only' }))
           setConfirmed(false)
         }} />
-      {shared && <p className="text-[13px] text-slate-600">Evita guardar información privada de otras personas en la memoria o las instrucciones de Dot.</p>}
       {initial.events_enabled && !events.enabled && <p className="text-[13px] font-medium text-amber-900">Al guardar se cancelarán la suscripción de Dot y las entregas pendientes.</p>}
       <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>
       {changesMode && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">

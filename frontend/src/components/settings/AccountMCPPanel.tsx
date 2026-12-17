@@ -178,7 +178,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
           onRefresh={() => reload(c.id)}
           checkResult={stale && !loading ? 'failed' : checkId !== c.id ? undefined : loading ? 'checking' : checkedAt}
           onUpdate={(body, guide) => void save('/clients/' + c.id, 'PATCH', body, guide
-            ? 'Cambios guardados. Autoriza la conexión en ChatGPT y vuelve a suscribir a Dot una vez para toda la lista.'
+            ? 'Cambios guardados. Copia las instrucciones actualizadas en Dot y revisa la suscripción.'
             : 'Configuración de la conexión actualizada.', guide ? c.id : undefined)}
           onRevoke={() => void save('/clients/' + c.id, 'DELETE', undefined, 'Conexión revocada.')}
         />)}

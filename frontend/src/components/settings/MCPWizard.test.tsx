@@ -144,3 +144,31 @@ it('separates a Dot draft from a new read-only connection', () => {
   }))
   expect(onCreate.mock.calls[0][0]).not.toHaveProperty('events_group_mentions')
 })
+
+it('validates optional email, preserves the surviving row and sends the last unadded member', () => {
+  const onCreate = start()
+  fill(people[1])
+  const email = screen.getByLabelText('Correo electrónico (opcional)')
+  const name = screen.getByLabelText('Nombre')
+  fireEvent.change(email, {target: {value: 'eva@equipo'}})
+  expect(screen.getByText(/nombre del integrante 1 para asociar/)).toBeVisible()
+  fireEvent.change(name, {target: {value: 'Eva'}})
+  expect(screen.getByText(/Revisa el correo del integrante 1/)).toBeVisible()
+  expect(next()).toBeDisabled()
+  fireEvent.change(email, {target: {value: 'eva@example.org'}})
+  fireEvent.click(add())
+  fill(people[2])
+  fireEvent.change(email, {target: {value: 'ana@example.org'}})
+  fireEvent.change(name, {target: {value: 'Ana'}})
+  fireEvent.click(add())
+  fireEvent.click(screen.getByRole('button', { name: 'Quitar ' + people[1] }))
+  expect(screen.getByLabelText('Correo del integrante 1')).toHaveValue('ana@example.org')
+  fill(people[0])
+  fireEvent.change(email, {target: {value: 'pedro@example.org'}})
+  fireEvent.change(name, {target: {value: 'Pedro'}})
+  create()
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    notice_members: [{ phone: people[0], name: 'Pedro', email: 'pedro@example.org' },
+      { phone: people[2], name: 'Ana', email: 'ana@example.org' }],
+  }))
+})

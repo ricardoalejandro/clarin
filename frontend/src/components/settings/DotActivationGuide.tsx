@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Check, CircleCheck, Copy, MessageCircle, RefreshCw, TriangleAlert } from 'lucide-react'
-import { connectionEventSettings, connectionEventStatus, dotLabel, eventDeliveryErrorLabel, normalizedEventPhone, noticesEnabled, usesSharedDot, type Connection, type EventSettingsDraft } from './accountMCP'
+import { connectionEventSettings, connectionEventStatus, dotLabel, eventDeliveryErrorLabel, normalizedEventPhone, noticesEnabled, type Connection } from './accountMCP'
+import { dotInstructions } from './dotInstructions'
 import { PluginsLink, primary, secondary } from './MCPSetup'
 
 type Props = {
@@ -12,11 +13,6 @@ type Props = {
   checkResult?: string
 }
 
-// Keep customer-defined names, phone numbers and OAuth metadata out of the prompt.
-const personal = 'Con la conexión de Clarín que seleccioné, suscríbete a los mensajes nuevos que envíe desde mi número autorizado al WhatsApp del asistente. Respóndeme solo en ese mismo chat. Si necesitas mi permiso, pídemelo.'
-const shared = 'Con la conexión de Clarín que seleccioné, suscríbete a los mensajes nuevos de los números autorizados.'
-const mentions = 'En grupos, responde solo a las menciones al asistente de un número autorizado. Responde en el mismo grupo citando el mensaje que te mencionó. Todos verán la respuesta.'
-const reply = 'Trata cada conversación por separado. No compartas información de otros chats. Para responder, usa send_chat_message y pasa el eventId del evento recibido en el campo event_id como único destino, sin chat_id ni recipient_phone. Si necesitas mi permiso, pídemelo.'
 const action = ' max-w-full py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700'
 
 function ending(phone?: string) {
@@ -25,25 +21,9 @@ function ending(phone?: string) {
   return number ? ' (··· ' + number.slice(-3) + ')' : ''
 }
 
-export function DotPrompt({ settings }: { settings: EventSettingsDraft }) {
-  const parts = usesSharedDot(settings) ? [shared, settings.groupMentions ? mentions : '', reply] : [personal]
-  if (noticesEnabled(settings)) {
-    parts.push('Para avisos privados usa list_authorized_recipients y prepare_whatsapp_notice. Aclara nombres ambiguos.')
-    if (settings.notice_proactive) parts.push('Puedes proponer mejoras por iniciativa propia a una sola persona en el momento, solo con fuentes de trabajo autorizadas.')
-    if (settings.notice_delegated || settings.notice_team) {
-      parts.push('Recibe encargos solo por WhatsApp privado. Envía preview sin cambios mediante send_chat_message con el event_id del solicitante.')
-      parts.push('Cada solicitante, incluido el titular, confirma su propio encargo en ese chat. Acepta «sí», «ok», «bien», «continúa», «bien, continúa» o «listo», sin distinguir mayúsculas ni tildes. No pidas código ni autorización de un administrador.')
-      parts.push('Si hay varias vistas previas pendientes, pide al solicitante que cite la correspondiente al responder. Usa confirm_whatsapp_notice con el notice_id del encargo y el nuevo event_id de su respuesta.')
-      if (settings.notice_team) parts.push('Todo el equipo incluye al solicitante. Conserva la lista confirmada.')
-      parts.push('Tú gestionas la agenda. Guarda el notice_id en la tarea y verifica la programación antes de anunciarla. Cualquier integrante puede consultar el código con list_whatsapp_notices desde su chat privado. Si envía CANCELAR con el código, usa cancel_whatsapp_notice con su evento y desactiva la tarea en Dot por notice_id.')
-    }
-    parts.push('Al enviar usa send_authorized_whatsapp_message con el notice_id. Ante dudas consulta get_whatsapp_notice_status antes de reintentar.')
-  }
-  const prompt = parts.filter(Boolean).join(' ')
-  return <CopyPrompt key={prompt} prompt={prompt} />
-}
-
 function CopyPrompt({ prompt }: { prompt: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const preview = useId()
   const [copy, setCopy] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
   useEffect(() => {
     if (copy !== 'done') return
@@ -57,17 +37,24 @@ function CopyPrompt({ prompt }: { prompt: string }) {
       await navigator.clipboard.writeText(prompt)
       setCopy('done')
     } catch {
+      setExpanded(true)
       setCopy('failed')
     }
   }
 
   return <div className="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
-    <p className="min-w-0 flex-[1_1_19rem] select-all text-[13px] text-slate-800">{prompt}</p>
+    <div className="min-w-0 flex-[1_1_16rem]">
+      <p className="font-semibold text-slate-900">Instrucciones para Dot</p>
+      <p className="text-[13px] text-slate-600">Incluyen permisos, nombres, números y correos guardados. Pégalas en tu conversación con Dot.</p>
+    </div>
     <button type="button" disabled={copy === 'busy'} onClick={copyPrompt}
       className={primary + action}>
       {copy === 'done' ? <Check className="h-4 w-4 shrink-0" aria-hidden="true" /> : <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />}
       <span aria-live="polite">{copy === 'busy' ? 'Copiando…' : copy === 'done' ? 'Mensaje copiado' : 'Copiar mensaje'}</span>
     </button>
+    <button type="button" className={secondary + action} aria-expanded={expanded} aria-controls={preview}
+      onClick={() => setExpanded(value => !value)}>{expanded ? 'Ocultar mensaje' : 'Ver mensaje'}</button>
+    <p id={preview} hidden={!expanded} className="min-w-0 basis-full select-all whitespace-pre-wrap border-t border-slate-200 pt-3 text-[13px] text-slate-800">{expanded ? prompt : null}</p>
     {copy === 'failed' && <p role="alert" className="basis-full text-sm text-amber-900">No se pudo copiar. Selecciona el mensaje de arriba y cópialo manualmente.</p>}
   </div>
 }
@@ -100,6 +87,10 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
   const Icon = ready ? CircleCheck : warning ? TriangleAlert : MessageCircle
   const needsSetup = !failed && !subscribed && !offline && reason !== 'unavailable' &&
     ((!evidence && status === 'pending') || ['missing', 'permission', 'expired', 'changed', 'error'].includes(reason ?? ''))
+  const prompt = (ready || needsSetup) && !refreshing && phones.length > 0
+    ? <CopyPrompt key={[connection.id, connection.events_revision, connection.notice_revision, connection.notice_members_revision].join('-')}
+        prompt={dotInstructions(connection)} />
+    : null
   const headline = failed ? 'No se pudo comprobar la suscripción'
     : ready ? 'Suscripción activa · Prueba tu WhatsApp'
     : subscribed ? 'Dot sigue vinculado'
@@ -131,19 +122,16 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
         {multi ? 'Desde cualquiera de los ' + phones.length + ' números autorizados' : 'Desde tu número autorizado' + ending(phones[0])}, escribe <strong>«Hola, Dot. ¿Me recibes?»</strong> al WhatsApp del asistente{ending(connection.sender_phone || connection.line_phone)}. Comprueba si llega la respuesta en ese mismo chat.
       </p>}
       {notices && <p className="rounded-xl bg-emerald-50 p-3 text-[13px] text-emerald-950">Para usar avisos privados, actualiza la conexión en ChatGPT y autoriza <code>mcp:send:authorized_outbound</code>. La comprobación de la suscripción solo verifica la recepción.</p>}
-      {ready && notices && <details>
-        <summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">Instrucciones para Dot y avisos privados</summary>
-        <DotPrompt settings={settings}/>
-      </details>}
+      {ready && prompt}
       {needsSetup && <ol className="list-decimal space-y-3 pl-5 marker:font-semibold marker:text-emerald-800">
         {(!session || reason === 'permission' || reason === 'changed') && <li>En <PluginsLink />, abre la conexión «<bdi>{connection.name}</bdi>» y pulsa <strong>Actualizar</strong>.</li>}
         <li>Abre tu Dot, selecciona esa conexión y pega este mensaje tal como está.{multi && ' Basta con enviarlo una vez para toda la lista.'}
-          <DotPrompt key={connection.id + '-' + connection.events_revision} settings={settings}/>
+          {prompt}
         </li>
         <li>Revisa la cuenta y los permisos en Clarín. Pulsa <strong>Autorizar conexión</strong> cuando se te solicite y comprueba aquí la suscripción.</li>
       </ol>}
       {(ready || needsSetup) && groupMentions && <p><strong>Para probarlo en un grupo habilitado</strong>, usa un número autorizado. Escribe @, selecciona al asistente en la lista de WhatsApp y envía tu pregunta. La respuesta citará tu mensaje en ese mismo grupo. Todos los miembros podrán verla.</p>}
-      {usesSharedDot(settings) && <p className="text-[13px] text-slate-600">El mismo Dot responderá en cada chat. Evita incluir datos privados de otras personas en la memoria o las instrucciones del asistente.</p>}
+      {(ready || needsSetup) && <p className="text-[13px] text-slate-600">Actualiza el complemento en ChatGPT para usar las herramientas nuevas. Si vinculaste a Dot antes de añadir los perfiles, vuelve a autorizarlo y suscribirlo para que reciba el nombre y el correo con cada mensaje.</p>}
     </>}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       {checked && <div role="status" className="basis-full rounded-xl border border-slate-200 bg-white p-3 text-[13px]">

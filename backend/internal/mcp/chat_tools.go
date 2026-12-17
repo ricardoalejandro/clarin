@@ -76,7 +76,7 @@ func chatToolSpec(tool string) (string, []string) {
 	case "search_chat_messages":
 		return "mcp:read", []string{"chat_id", "query", "since", "until", "last_hours", "limit", "cursor"}
 	case "send_chat_message":
-		return "mcp:send", []string{"chat_id", "recipient_phone", "event_id", "body", "file", "as_document", "idempotency_key", "reply_to_message_id"}
+		return "mcp:send", []string{"chat_id", "recipient_phone", "event_id", "task_event_id", "task_status", "body", "file", "as_document", "idempotency_key", "reply_to_message_id"}
 	case "get_chat_message_status":
 		return "mcp:send", []string{"operation_id", "event_id"}
 	default:
@@ -85,15 +85,15 @@ func chatToolSpec(tool string) (string, []string) {
 }
 
 type chatToolInput struct {
-	chat, key, operation     *uuid.UUID
-	reply                    []uuid.UUID
-	query, kind, body, phone string
-	eventID                  string
-	file                     *domain.MCPChatFile
-	limit                    int
-	lastHours                int
-	cursor                   repository.MCPChatCursor
-	window                   repository.MCPMessageWindow
+	chat, key, operation             *uuid.UUID
+	reply                            []uuid.UUID
+	query, kind, body, phone         string
+	eventID, taskEventID, taskStatus string
+	file                             *domain.MCPChatFile
+	limit                            int
+	lastHours                        int
+	cursor                           repository.MCPChatCursor
+	window                           repository.MCPMessageWindow
 }
 
 // time.Parse also accepts one-digit hours, comma fractions and out-of-range zone offsets.
@@ -200,6 +200,16 @@ func parseChatTool(tool string, args map[string]any) (chatToolInput, error) {
 			return v, common
 		}
 		switch key {
+		case "task_status":
+			if !validDotStatus(raw) {
+				return v, common
+			}
+			v.taskStatus = raw
+		case "task_event_id":
+			if !validMCPEventID(raw) {
+				return v, common
+			}
+			v.taskEventID = raw
 		case "event_id":
 			if !validMCPEventID(raw) {
 				return v, common
@@ -261,6 +271,9 @@ func parseChatTool(tool string, args map[string]any) (chatToolInput, error) {
 		return v, fmt.Errorf("since debe ser anterior a until")
 	}
 	if tool == "send_chat_message" {
+		if v.taskEventID != "" && (v.chat == nil || v.taskStatus == "") || v.taskStatus != "" && v.taskEventID == "" && v.eventID == "" {
+			return v, common
+		}
 		if v.eventID != "" {
 			if v.chat != nil || v.phone != "" {
 				return v, common
@@ -345,6 +358,19 @@ func (s *MCPServer) mcpChatHandler(tool string) server.ToolHandlerFunc {
 				if s.SendChat == nil {
 					return errResult("El servicio de envío está temporalmente fuera de servicio."), nil
 				}
+				if v.taskStatus != "" {
+					event := v.eventID
+					if !p.EventRepliesOnly {
+						// Direct replies need an explicit event. An unrelated send
+						// must never terminate another task in the same chat.
+						event = v.taskEventID
+						payload, err := s.repos.MCP.GetMCPEventMessage(ctx, actor, event)
+						if err != nil || payload.Group || payload.ChatID != *v.chat {
+							return errResult("El evento no pertenece a esta conversación."), nil
+						}
+					}
+					ctx = repository.WithMCPTask(ctx, event, v.taskStatus)
+				}
 				if v.file != nil {
 					ctx = domain.WithMCPChatFile(ctx, *v.file)
 				}
@@ -359,6 +385,9 @@ func (s *MCPServer) mcpChatHandler(tool string) server.ToolHandlerFunc {
 					v.chat = &chat
 				}
 				result, e = s.SendChat(ctx, actor, *v.chat, *v.key, v.body, groups, v.reply...)
+				if v.eventID != "" || v.taskEventID != "" {
+					s.wakeDotActivity()
+				}
 			}
 			if e != nil {
 				return mcpSendError(e), nil

@@ -115,7 +115,7 @@ Estas indicaciones se aplican al envío directo. Si tu conexión dice **Solo res
 1. Consulta `get_connected_line` para conocer el remitente. El chat consigo misma de esa línea es su autochat. Si el usuario desea recibir algo en su número personal desde la línea de su asistente, el destino es el número personal que el usuario ha identificado. Un mismo nombre puede aparecer en varias líneas. `is_self_chat` describe el chat respecto de la línea que figura en esa fila del listado.
 2. Llama a `send_chat_message` con exactamente un destino, el `chat_id` de `list_chats` o un `recipient_phone` en formato E.164 con signo + y código de país. Para texto, añade `body` de 1 a 4096 caracteres. Para un adjunto, añade `file`. Las imágenes, los GIF y los documentos admiten un pie opcional en `body` de hasta 1024 caracteres. Usa una `idempotency_key` UUID nueva por operación. Para responder citando, incluye `reply_to_message_id` de un mensaje visible del mismo chat. La llamada envía directamente desde la línea configurada.
 3. Si se pierde la respuesta, repite la llamada con la misma clave, chat, texto y cita. Si ya tienes el `operation_id`, pásalo a `get_chat_message_status`. El estado `sending` indica que el envío sigue en curso. Si recibes `uncertain`, revisa el chat antes de iniciar otro envío. El estado `sent` indica que Clarín registró el envío y el destinatario puede leerlo más tarde.
-4. La cuenta comparte un límite de 50 envíos MCP en cualquier ventana de 60 segundos entre todas sus líneas y conexiones. Cuando el servidor devuelve `rate_limited`, espera el tiempo indicado por `retry_after_seconds` y reutiliza la clave de la misma intención.
+4. La cuenta comparte un límite de 200 envíos MCP en cualquier ventana de 60 segundos entre todas sus líneas y conexiones. Cuando el servidor devuelve `rate_limited`, espera el tiempo indicado por `retry_after_seconds` y reutiliza la clave de la misma intención. Cada sesión de ChatGPT admite hasta 600 solicitudes por minuto a `/mcp`, incluidas las lecturas y consultas de estado. Si superas ese límite, el servidor devuelve HTTP 429.
 
 La lectura depende del historial local y del acceso a grupos habilitado para la cuenta. La escritura requiere un dispositivo asociado y disponible. Para grupos, Clarín vuelve a comprobar las capacidades y permisos del grupo. Con `recipient_phone`, Clarín comprueba el número en WhatsApp y abre su conversación en la línea autorizada si hace falta. Las preferencias de contacto, los permisos de la conexión y el límite de envíos se aplican también al primer mensaje. Cada llamada admite un solo destinatario.
 
@@ -148,7 +148,7 @@ Elige la línea que debe recibir las preguntas. Desde un chat individual, cualqu
 
 El nombre guardado en la agenda puede ser distinto en cada teléfono. Whatsmeow entrega las menciones mediante `ContextInfo.MentionedJID`. Clarín compara esos identificadores con los de la línea vinculada. Escribir el nombre, citar un mensaje o mencionar a otra persona no activa a Dot. El autor debe tener un teléfono autorizado comprobado por WhatsApp. Si solo se conoce su identificador alternativo (LID), hace falta una asociación verificada con el teléfono en la sesión actual. Sin esa prueba, se descarta la notificación.
 
-**Privacidad.** Con una nueva autorización, Dot recibe el teléfono internacional verificado del autor (`sender_phone`) y un identificador por cuenta, conexión y número (`sender_id`). Informa a las personas antes de añadirlas. Las autorizaciones previas conservan su comportamiento incluso al renovar el token. El identificador permite reconocer al mismo número en privado y en grupo dentro de la conexión y puede cambiar si se rota la clave del servidor. No es un identificador permanente de una persona. Clarín omite el directorio del grupo, la lista de autorizados y las citas de terceros en grupos. Un mensaje o archivo puede incluir datos que su autor haya escrito o adjuntado. Evita guardar datos privados en las instrucciones o la memoria de un Dot compartido. La administración de esa memoria depende de ChatGPT.
+**Datos del remitente.** Al guardar puedes añadir el correo de cada integrante. Tras renovar el consentimiento, el evento y su consulta incluyen `sender_name` y `sender_email` cuando estén registrados. Esos datos proceden de la ficha de ese número en la conexión. La verificación de WhatsApp acredita el número, mientras que el correo es el registrado por el administrador. Con una nueva autorización, Dot recibe el teléfono internacional verificado del autor (`sender_phone`) y un identificador por cuenta, conexión y número (`sender_id`). Informa a las personas antes de añadirlas. Las autorizaciones previas conservan su comportamiento incluso al renovar el token. El identificador permite reconocer al mismo número en privado y en grupo dentro de la conexión y puede cambiar si se rota la clave del servidor. No es un identificador permanente de una persona. Clarín omite el directorio del grupo, la lista de autorizados y las citas de terceros en grupos. Un mensaje o archivo puede incluir datos que su autor haya escrito o adjuntado. El texto que copias para el titular sí contiene el directorio guardado. Pégalo solo en el Dot de esta conexión. La administración de esa memoria depende de ChatGPT.
 
 **Comprobar suscripción** vuelve a consultar Clarín y muestra la hora de comprobación. **ChatGPT conectado** confirma una autorización vigente. Dot necesita además una suscripción para la línea y los permisos actuales. Si Dot sigue vinculado y WhatsApp se desconectó, reconecta la línea en **Dispositivos** y vuelve a comprobar. Si cambió la vinculación por QR, revisa la línea en **Editar**. Si caducó la suscripción, sigue la guía para renovarla. La comprobación también se actualiza al volver de ChatGPT con la guía abierta. No envía mensajes, cambia permisos ni renueva suscripciones.
 
@@ -172,13 +172,56 @@ En la auditoría, `events_session_transferred` identifica un cambio de sesión c
 
 ### Instrucciones para Dot
 
-Al usar varios números o grupos puedes pedirle lo siguiente.
+Al guardar o editar la conexión, usa **Copiar mensaje** para integrar el directorio vigente, los permisos y las instrucciones de trabajo. Una nueva versión sustituye las reglas incompatibles de esa conexión. Revisa las tareas ante altas y bajas. Clarín también ofrece instrucciones en el inicio de MCP. El titular debe verificar con Dot qué suscripción, tareas y aplicaciones quedaron disponibles. El calendario y el correo requieren sus propias conexiones.
 
-> Suscríbete a los mensajes nuevos de los números autorizados de esta conexión de Clarín. Mantén cada conversación separada. En los grupos responde a quien mencionó al asistente, en el mismo grupo. Evita compartir datos de otros chats. Para responder usa `send_chat_message` con el `eventId` recibido en el campo `event_id` como único destino. Si necesitas permiso, pídemelo.
+**Ejemplo de agenda.** Cuando María diga «agéndame una reunión mañana a las 16:00», Dot crea un único evento en el calendario general autorizado y la invita por el correo de su ficha sin preguntarle si desea incluirse. Si falta el correo, pide ese dato para la invitación. Verifica el evento y la invitación antes de anunciarlos. La aparición en el calendario personal depende de cómo gestione invitaciones el destinatario.
+
+**Equipo.** Cada integrante autorizado puede solicitar trabajos y tareas. Dot puede relacionar acuerdos y entregas usando fuentes de trabajo compartidas autorizadas. Programa el seguimiento individual en Dot según las instrucciones del titular. Mantén los resultados de cada solicitud en su conversación. Para responder con varios números, grupos o avisos habilitados, usa `send_chat_message` con el `eventId` recibido en el campo `event_id` como único destino.
 
 En este modo, Clarín resuelve el chat y agrega automáticamente la cita en grupos. Rechaza un `chat_id`, un `recipient_phone` o una cita diferente como destino. La entrega de `whatsapp.assistant.message.received` señala los mensajes grupales con `is_group`. El teléfono y el ID del autor sirven para identificarlo. La autorización de cada respuesta depende del evento original, la cuenta, la sesión y el estado vigente de la línea.
 
 Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo sin avisos se sigue respondiendo al `chat_id` de la conversación. Conserva las notas de voz originales sin transcribirlas ni enviarlas a servicios externos.
+
+### Entrega, lectura y avances
+
+En la línea de WhatsApp Web con una suscripción activa, la confirmación de entrega de WhatsMeow se activa para toda la sesión. La lectura automática se limita al mensaje autorizado que el receptor aceptó o comenzó a atender. Su visibilidad depende de la privacidad de WhatsApp. Las consultas al historial siguen siendo de lectura local.
+
+Al iniciar el envío a Dot, Clarín mantiene el indicador de escritura en segundo plano. Para responder, pasa `task_status` como argumento de `send_chat_message`. En el modo personal directo asocia la respuesta con `chat_id` y `task_event_id` igual al `eventId`. En el modo de solo respuestas basta el `event_id`. Usa una clave de idempotencia por envío y repite la misma clave y argumentos ante una respuesta perdida.
+
+| Estado | Cuándo usarlo |
+| --- | --- |
+| `processing` | Dot está trabajando. Para renovar silenciosamente usa `update_assistant_task` con `event_id` y `task_status`. |
+| `progress` | Hay un hito concreto. Por ejemplo, el PDF ya se envió y queda entregarlo por correo. |
+| `waiting_user` | Hace falta una decisión o un dato. La respuesta del usuario abre un evento nuevo. |
+| `completed`, `failed`, `cancelled` | La solicitud terminó, falló definitivamente o se canceló. |
+
+`waiting_user`, `completed`, `failed` y `cancelled` detienen el indicador de esa solicitud. Otras consultas activas pueden mantenerlo en el mismo chat. Las respuestas antiguas vinculadas por `event_id` sin estado se consideran finales. Los recordatorios independientes llevan su propio identificador. Tras tres minutos sin señales se suspende la escritura y se sigue admitiendo la respuesta mientras siga autorizada. Si continúa una tarea larga, renueva la actividad antes de ese plazo. Comunica hitos reales por WhatsApp únicamente cuando sean útiles.
+
+#### Ejemplo de una consulta con varias entregas
+
+María pide comparar precios, preparar un PDF y mandarlo por correo. Dot usa el mismo evento de María en todas las respuestas. Las claves de ejemplo corresponden a envíos diferentes.
+
+```json
+{
+  "event_id": "evt_12345678-1234-4123-8123-123456789abc",
+  "body": "Ya comparé las cuatro ofertas. Estoy preparando el PDF.",
+  "task_status": "progress",
+  "idempotency_key": "0bedb446-1731-4d92-94d7-a5e89c54e8ae"
+}
+```
+
+El PDF también se entrega con `progress`. Si el correo tarda, puede renovar el indicador sin otro WhatsApp mediante `update_assistant_task` con el mismo `event_id` y `task_status` igual a `processing`. Cuando el servicio de correo confirme el envío, Dot responde mediante `send_chat_message`.
+
+```json
+{
+  "event_id": "evt_12345678-1234-4123-8123-123456789abc",
+  "body": "Te envié por correo el PDF con las cuatro ofertas.",
+  "task_status": "completed",
+  "idempotency_key": "1dab4afe-74a7-4d47-ae41-136fd0c3d5d2"
+}
+```
+
+Si WhatsApp devuelve un resultado incierto, conserva la operación y consulta `get_chat_message_status`. Informa del estado verificado. Para cerrar la tarea sin duplicar la respuesta, usa `update_assistant_task`. Si llega un recordatorio durante la consulta, ejecútalo por su propio `notice_id` a la hora prevista. Si se intercala un mensaje entre una vista previa para terceros y su confirmación, pide que el solicitante conteste «sí» citando la vista previa. La escritura por sí sola no intercala mensajes.
 
 ### Adjuntos y compatibilidad comprobada
 
@@ -197,8 +240,8 @@ Prueba dos autores autorizados y verifica que cada respuesta cita el mensaje cor
 - Con dos cuentas y usuarios de prueba, comprueba consentimiento, denegación, PKCE, permisos, cambio de cuenta o rol, caducidad, cierre de sesión, revocación y rechazo de credenciales anteriores. Comprueba que la migración se puede repetir sin retirar conexiones nuevas.
 - Comprueba que `/mcp` exige OAuth, que las rutas retiradas no ofrecen herramientas y que el catálogo y las llamadas impiden operaciones fuera de mensajería. Verifica historial, búsqueda, paginación, chats directos y grupos, archivos protegidos y aislamiento entre cuentas.
 - En un entorno aislado, ejecuta los tests Go con PostgreSQL de pruebas, las pruebas unitarias y la compilación de frontend, el recorrido Playwright `mcp-messaging.spec.ts` y las pruebas del puente de Eros. El recorrido de navegador usa datos sintéticos.
-- Comprueba alta, cambio y retirada de la línea, rechazo del remitente desconectado o revinculado, cita y permiso grupal. Con varias conexiones simultáneas, verifica el límite compartido y la espera al alcanzar 50 envíos. Verifica que un reintento concurrente o un corte de red no duplique el mensaje.
-- Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 50 envíos se prueban con datos sintéticos. En el VPS, sigue la [política general de recursos](../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) con medición pasiva de CPU cada segundo. Solo aplica restricciones de CPU por solicitud expresa para la tarea actual.
+- Comprueba alta, cambio y retirada de la línea, rechazo del remitente desconectado o revinculado, cita y permiso grupal. Con varias conexiones simultáneas, verifica el límite compartido y la espera al alcanzar 200 envíos. Verifica que un reintento concurrente o un corte de red no duplique el mensaje.
+- Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 200 envíos se prueban con datos sintéticos. En el VPS, sigue la [política general de recursos](../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) con medición pasiva de CPU cada segundo. Solo aplica restricciones de CPU por solicitud expresa para la tarea actual.
 
 
 ### Activación posterior en Portainer
@@ -260,22 +303,24 @@ Para retirar los avisos desmarca sus tres opciones. Revisa el perfil resultante 
 | Herramienta | Entrada y resultado |
 | --- | --- |
 | `list_authorized_recipients` | Sin argumentos. Devuelve las capacidades y los pares `recipient_id`, `name` de la conexión. Si el nombre es ambiguo, pide una aclaración. |
-| `prepare_whatsapp_notice` | Envía `purpose`, `body` de 1 a 3000 caracteres sin cabecera, una `idempotency_key` UUID nueva por intención y exactamente uno de `recipient_id` o `team: true`. Devuelve `notice_id`, `preview`, audiencia, estado y el `code` de cancelación. Cuando hay que confirmar, `confirmation_hint` incluye instrucciones para Dot. Envía al solicitante solo `preview` sin alterarlo. Conserva la misma clave y argumentos al reintentar. |
+| `prepare_whatsapp_notice` | Envía `purpose`, `body` de 1 a 3000 caracteres sin cabecera, una `idempotency_key` UUID nueva por intención y exactamente una opción entre `recipient_id`, `self: true` y `team: true`. Devuelve `notice_id`, `preview`, audiencia, estado y el `code` de cancelación. Cuando hay que confirmar, `confirmation_hint` incluye instrucciones para Dot. Envía al solicitante solo `preview` sin alterarlo. Conserva la misma clave y argumentos al reintentar. |
 | `confirm_whatsapp_notice` | Usa el `notice_id` y el `event_id` de la respuesta privada de quien hizo el encargo. Para reintentar, conserva ambos identificadores. |
 | `send_authorized_whatsapp_message` | Pasa únicamente `notice_id` para iniciar los envíos ya autorizados. Dot debe invocarla en el momento previsto. Devuelve un resultado por integrante. |
 | `get_whatsapp_notice_status` | Consulta el mismo `notice_id` para reconciliar una respuesta perdida o revisar cada operación. |
 | `list_whatsapp_notices` | Usa el `event_id` de una consulta privada de un integrante. Devuelve hasta 100 avisos pendientes, con códigos de cancelación y sin el texto del encargo. |
-| `cancel_whatsapp_notice` | Pasa el `notice_id` y el `event_id` de la orden privada de cancelación de cualquier integrante vigente. Impide iniciar nuevos envíos de ese aviso. |
+| `cancel_whatsapp_notice` | Pasa el `notice_id` y el `event_id` de la orden privada de cancelación. Para un recordatorio personal se exige el autor de la solicitud. Impide iniciar nuevos envíos de ese aviso. |
 
-**Encargos.** Para `reminder` o `team_notice` incluye el `event_id` del mensaje privado de quien hace el encargo. Para un recordatorio futuro añade `send_at` en RFC 3339 con zona, por ejemplo `2027-06-03T15:00:00-05:00` para las 3 p. m. en Lima. Para un aviso inmediato omite ese campo. Comparte el contenido exacto de `preview` por `send_chat_message` con el evento original. Quien hace el encargo dispone de 30 minutos desde la preparación para responder en ese mismo chat privado. Basta con «sí», «OK», «bien», «continúa», «bien, continúa» o «listo». Se admiten mayúsculas y variantes sin tilde. La regla se aplica también al titular. Nadie necesita la aprobación de un administrador para confirmar su propio encargo. Al enviar a cada persona, Clarín añade la atribución «De Ana para Bruno» con los nombres verificados.
+**Recordatorios personales.** Activa **Por encargo individual** y vuelve a autorizar la conexión para que `list_authorized_recipients` devuelva `self: true`. Ante «recuérdame tomar agua en cinco minutos», usa `prepare_whatsapp_notice` con `self: true`, `purpose: "reminder"`, `body`, `event_id` privado, `send_at` futuro con zona y `idempotency_key`. Omite `recipient_id` y `team`. Clarín resuelve un único destinatario a partir del autor verificado y devuelve `ready`. La solicitud privada autoriza un recordatorio. Dot guarda una tarea con el `notice_id`, comprueba su programación y ejecuta `send_authorized_whatsapp_message` a la hora indicada. El calendario queda reservado para las actividades que se quiere agendar. Solo el solicitante puede listar y cancelar su recordatorio personal.
+
+**Encargos a otras personas.** Para `reminder` o `team_notice` incluye el `event_id` del mensaje privado de quien hace el encargo. Para un recordatorio futuro añade `send_at` en RFC 3339 con zona, por ejemplo `2027-06-03T15:00:00-05:00` para las 3 p. m. en Lima. Para un aviso inmediato omite ese campo. Comparte el contenido exacto de `preview` por `send_chat_message` con el evento original. Quien hace el encargo dispone de 30 minutos desde la preparación para responder en ese mismo chat privado. Basta con «sí», «OK», «bien», «continúa», «bien, continúa» o «listo». Se admiten mayúsculas y variantes sin tilde. La regla se aplica también al titular. Nadie necesita la aprobación de un administrador para confirmar su propio encargo. Al enviar a cada persona, Clarín añade la atribución «De Ana para Bruno» con los nombres verificados.
 
 Si hay varias vistas previas pendientes o cambió el tema de conversación, usa **Responder** en WhatsApp sobre la vista previa elegida y escribe «sí». Dot debe utilizar el evento de esa respuesta. Una respuesta negativa, una pregunta, un cambio de instrucciones o un mensaje de otra persona no confirma el aviso. Se conserva la compatibilidad con el comando de las vistas previas emitidas por la versión anterior.
 
 **Conexiones ya suscritas.** Mantén la conexión, los permisos y la suscripción existentes. Si Dot conserva una instrucción anterior, actualiza la regla en el mismo chat.
 
-> Mantén la suscripción actual. Para cada encargo privado, envía la vista previa exacta y acepta «sí», «OK», «bien», «continúa», «bien, continúa» o «listo» de quien lo pidió. Usa confirm_whatsapp_notice con el notice_id y el event_id de su respuesta. No solicites códigos de confirmación ni aprobación de otra persona. Si hay varios avisos pendientes, pide que responda citando el aviso elegido.
+> Mantén la suscripción actual. Para cada encargo a otras personas, envía la vista previa exacta y acepta «sí», «OK», «bien», «continúa», «bien, continúa» o «listo» de quien lo pidió. Usa confirm_whatsapp_notice con el notice_id y el event_id de su respuesta. No solicites códigos de confirmación ni aprobación de otra persona. Si hay varios avisos pendientes, pide que responda citando el aviso elegido.
 
-**Agenda y cancelación.** Cuando Clarín devuelva `ready`, envía el aviso inmediato o crea la tarea futura en Dot con el `notice_id`. Comprueba que Dot haya guardado la tarea antes de decir que quedó programada. Clarín registra la autorización y verifica la hora al ejecutar la herramienta. La agenda sigue en Dot. Para cancelar, cualquier integrante puede responder, por ejemplo, `CANCELAR 12AB34CD`. Invalida primero los envíos pendientes en Clarín y desactiva la tarea correspondiente en Dot. Informa si alguno de esos pasos falla. Los mensajes cuyo envío ya comenzó no se pueden retirar mediante esta acción. Para cambiar el texto, la hora o la audiencia, cancela el aviso anterior y solicita una nueva confirmación.
+**Agenda y cancelación.** Cuando Clarín devuelva `ready`, envía el aviso inmediato o crea la tarea futura en Dot con el `notice_id`. Comprueba que Dot haya guardado la tarea antes de decir que quedó programada. Clarín registra la autorización y verifica la hora al ejecutar la herramienta. La agenda sigue en Dot. Para cancelar un encargo a otras personas, cualquier integrante puede responder, por ejemplo, `CANCELAR 12AB34CD`. Invalida primero los envíos pendientes en Clarín y desactiva la tarea correspondiente en Dot. Informa si alguno de esos pasos falla. Los mensajes cuyo envío ya comenzó no se pueden retirar mediante esta acción. Para cambiar el texto, la hora o la audiencia, cancela el aviso anterior y solicita una nueva confirmación.
 
 **Iniciativa de Dot.** Usa `work_suggestion` únicamente para sugerencias propias de trabajo basadas en fuentes autorizadas del equipo. Restringe el destino a un integrante y omite `event_id` y `send_at`. La cabecera identifica a Dot. Para una prueba autorizada con un único voluntario usa `test` y el texto exacto «Test de prueba». El análisis del calendario y la ejecución autónoma dependen de Dot.
 

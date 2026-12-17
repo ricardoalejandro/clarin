@@ -174,15 +174,16 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 			return
 		}
 		isEventMethod := strings.HasPrefix(request.Method, "events/")
-		isEventTool, isEventResource := false, false
+		isEventTool, isEventResource, isTaskUpdate := false, false, false
 		var readTool string
 		if request.Method == "tools/call" {
 			var call struct {
 				Name string `json:"name"`
 			}
 			_ = json.Unmarshal(request.Params, &call)
-			isEventTool = call.Name == "get_assistant_event_message" || call.Name == "get_assistant_event_attachment"
-			if isEventTool {
+			isTaskUpdate = call.Name == dotTaskTool
+			isEventTool = isTaskUpdate || call.Name == "get_assistant_event_message" || call.Name == "get_assistant_event_attachment"
+			if isEventTool && !isTaskUpdate {
 				readTool = call.Name
 			}
 		}
@@ -268,6 +269,11 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 				}
 				return
 			}
+			if isTaskUpdate {
+				result, rpcErr := s.handleDotUpdate(r.Context(), p, request)
+				mcpEventRPCReply(w, request.ID, result, rpcErr)
+				return
+			}
 			if isEventTool || isEventResource {
 				s.serveMCPEventRead(w, r, p, request)
 				return
@@ -283,7 +289,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		capture := &mcpEventResponseCapture{header: make(http.Header)}
 		next.ServeHTTP(capture, r)
 		if capture.status >= 200 && capture.status < 300 {
-			if _, discovery, err := s.eventDiscovery(r.Context(), false); err == nil {
+			if principal, discovery, err := s.eventDiscovery(r.Context(), false); err == nil {
 				updated, changed := rewriteMCPEventMetadata(capture.body.Bytes(), capture.header.Get("Content-Type"), func(result map[string]any) {
 					if request.Method == "initialize" || request.Method == "server/discover" {
 						capabilities, _ := result["capabilities"].(map[string]any)
@@ -292,10 +298,11 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 							result["capabilities"] = capabilities
 						}
 						capabilities["events"] = map[string]any{}
+						result["instructions"] = dotInstructions(principal)
 						capabilities["resources"] = map[string]any{}
 					} else if request.Method == "tools/list" {
 						tools, _ := result["tools"].([]any)
-						result["tools"] = append(tools, mcpEventReadTools(strings.Fields(discovery.BaseScope)...)...)
+						result["tools"] = dotTools(tools, principal, strings.Fields(discovery.BaseScope))
 					}
 				})
 				if changed {
@@ -401,13 +408,13 @@ func mcpEventDefinition() map[string]any {
 	stringProperty := map[string]any{"type": "string"}
 	return map[string]any{
 		"name":        mcpAssistantEventName,
-		"description": "Un mensaje nuevo de un número autorizado. En grupos habilitados se requiere una mención de WhatsApp a la línea del asistente. Responde solo al chat de origen. La respuesta en un grupo es visible para sus miembros.",
+		"description": "Un mensaje nuevo de un número autorizado. En grupos habilitados se requiere una mención de WhatsApp a la línea del asistente. Responde solo al chat de origen. La respuesta en un grupo es visible para sus miembros. Informa avances concretos mediante task_status=progress y termina con completed.",
 		"delivery":    []string{"webhook"},
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		"payloadSchema": map[string]any{
 			"type": "object", "required": []string{"chat_id", "message_id", "timestamp", "type", "text", "attachments", "text_truncated"},
 			"properties": map[string]any{
-				"chat_id": stringProperty, "message_id": stringProperty, "sender_id": stringProperty, "sender_phone": stringProperty, "is_group": map[string]any{"type": "boolean"}, "timestamp": stringProperty,
+				"chat_id": stringProperty, "message_id": stringProperty, "sender_id": stringProperty, "sender_phone": stringProperty, "sender_name": stringProperty, "sender_email": stringProperty, "is_group": map[string]any{"type": "boolean"}, "timestamp": stringProperty,
 				"type": stringProperty, "text": stringProperty, "text_truncated": map[string]any{"type": "boolean"},
 				"reply_to":           map[string]any{"type": "object"},
 				"reply_to_truncated": map[string]any{"type": "boolean"},

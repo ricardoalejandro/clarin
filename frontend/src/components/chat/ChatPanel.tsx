@@ -644,6 +644,11 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (focusRequest && isActive) requestAnimationFrame(() => { if (!suspendedRef.current) inputRef.current?.focus() })
   }, [focusRequest, isActive])
   const readInFlightRef = useRef(new Map<string, string>())
+  // A local read can succeed while WhatsApp is temporarily unreachable. Keep
+  // one retry for the same visible conversation and the same sender binding.
+  const failedReadReceipts = useMemo(() => new Set<string>(), [
+    chatId, chat?.account_id, chat?.device_id, chat?.jid, chat?.binding_revision,
+  ])
   isActiveRef.current = isActive
   onReadRef.current = onRead
 
@@ -652,32 +657,44 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (historyContextRef.current || !isConversationAtLatest(messagesContainerRef.current)) return
     const latest = latestReadBoundary(displayedMessages)
     const unreadCount = chatSnapshotRef.current?.id === targetChatId ? chatSnapshotRef.current.unread_count : 0
-    const hasUnread = displayedMessages.some(message => !message.is_from_me && !message.is_read && !message.is_revoked)
-    if (!hasUnread && unreadCount <= 0) return
     if (!latest) return
+    const through = latest.id || latest.message_id
+    if (!through || readInFlightRef.current.has(targetChatId)) return
+    // A second layout/visibility callback can still see the previous React
+    // render after the server has acknowledged this exact boundary.
+    const needsLocalRead = unreadCount > 0 || (readThroughRef.current.get(targetChatId) !== through &&
+      displayedMessages.some(message => !message.is_from_me && !message.is_read && !message.is_revoked))
+    if (!needsLocalRead && !failedReadReceipts.size) return
     // Fetch and realtime callbacks can run before React commits the displayed boundary.
     const rendered = Array.from(messagesContainerRef.current?.querySelectorAll<HTMLElement>('[data-chat-message-id]') || [])
       .some(row => row.dataset.chatMessageId === latest.id)
     if (!rendered) return
-    const through = latest.id || latest.message_id
-    if (!through || readInFlightRef.current.has(targetChatId)) return
     readInFlightRef.current.set(targetChatId, through)
     try {
       const token = localStorage.getItem('token')
       const snapshot = chatSnapshotRef.current
-      const unreadIncoming = displayedMessages.filter(message => !message.is_from_me && !message.is_read && !message.is_revoked && !message.id.startsWith('optimistic-'))
-      if (snapshot?.id === targetChatId && snapshot.device_id && snapshot.jid && unreadIncoming.length) {
-        void chatRequest('/api/messages/read-receipt', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            device_id: snapshot.device_id,
-            chat_jid: snapshot.jid,
-            sender_jid: unreadIncoming[unreadIncoming.length - 1].from_jid || '',
-            message_ids: unreadIncoming.map(message => message.message_id),
-          }),
-        }).catch(() => {})
+      if (snapshot?.id === targetChatId && snapshot.device_id && snapshot.jid) {
+        const receiptIds = displayedMessages.filter(message =>
+          !message.is_from_me && !message.is_revoked && !message.id.startsWith('optimistic-') &&
+          message.message_id && ((needsLocalRead && !message.is_read) || failedReadReceipts.has(message.message_id))
+        ).map(message => message.message_id)
+        // The provider adapter limits a group receipt to 500 messages.
+        for (let offset = 0; offset < receiptIds.length; offset += 500) {
+          const ids = receiptIds.slice(offset, offset + 500)
+          const firstAttempt = ids.filter(id => !failedReadReceipts.delete(id))
+          const retry = () => firstAttempt.forEach(id => failedReadReceipts.add(id))
+          void chatRequest('/api/messages/read-receipt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ device_id: snapshot.device_id, chat_jid: snapshot.jid, message_ids: ids }),
+          }).then(response => {
+            if (response.status >= 500 || response.status === 408) retry()
+          }).catch(error => {
+            if (error?.name !== 'AbortError') retry()
+          })
+        }
       }
+      if (!needsLocalRead) return
       const response = await chatRequest(`/api/chats/${targetChatId}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -702,7 +719,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     } finally {
       if (readInFlightRef.current.get(targetChatId) === through) readInFlightRef.current.delete(targetChatId)
     }
-  }, [reconcileChatSnapshot, updateMessages])
+  }, [chatRequest, failedReadReceipts, reconcileChatSnapshot, updateMessages])
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current

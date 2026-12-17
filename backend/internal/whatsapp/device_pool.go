@@ -151,6 +151,7 @@ type DeviceInstance struct {
 	Status                string
 	QRCode                string
 	ReceiveMessages       bool // when false, incoming messages are silently dropped
+	dotReceipts           bool // force delivery receipts only for a live Dot subscription
 	InitialPairing        bool // consumes contact import only for the first QR pairing, never a resumed session
 	Metrics               DeviceHealthMetrics
 	mu                    sync.RWMutex
@@ -210,6 +211,7 @@ type DevicePool struct {
 	deletionCancel      context.CancelFunc
 	deletionWG          sync.WaitGroup
 	shuttingDown        bool
+	dotReceiptsWake     chan struct{}
 }
 
 // NewDevicePool creates a new device pool
@@ -238,6 +240,7 @@ func NewDevicePool(cfg *config.Config, repos *repository.Repositories, hub *ws.H
 		cfg:                 cfg,
 		startTime:           time.Now(),
 		onDemandSyncTargets: make(map[uuid.UUID]*onDemandSyncTarget),
+		dotReceiptsWake:     make(chan struct{}, 1),
 	}, nil
 }
 
@@ -279,6 +282,9 @@ func (p *DevicePool) SetReceiveMessages(deviceID uuid.UUID, value bool) {
 	if ok {
 		instance.mu.Lock()
 		instance.ReceiveMessages = value
+		if !value {
+			instance.setDotReceiptsLocked(false)
+		}
 		instance.mu.Unlock()
 	}
 }
@@ -638,6 +644,10 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 	instance.mu.Unlock()
 
 	syncInitialContacts := instance.consumeInitialPairingContactSync()
+	select {
+	case p.dotReceiptsWake <- struct{}{}:
+	default:
+	}
 	if p.GroupsEnabledForAccount(instance.AccountID) {
 		if err := p.EnqueueIdentityRecovery(ctx, instance.AccountID, instance.ID, "connected"); err != nil {
 			log.Printf("[PeerIdentity] recovery enqueue unavailable account=%s device=%s", instance.AccountID, instance.ID)
@@ -686,6 +696,7 @@ func (p *DevicePool) handleDisconnected(ctx context.Context, instance *DeviceIns
 	}
 	instance.clearPairingLocked()
 	instance.Status = domain.DeviceStatusDisconnected
+	instance.setDotReceiptsLocked(false)
 	instance.work.endSocket(true)
 	instance.Metrics.DisconnectCount++
 	instance.Metrics.LastDisconnected = time.Now()

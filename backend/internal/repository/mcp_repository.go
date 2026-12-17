@@ -28,7 +28,7 @@ func (r *MCPRepository) IsMessagingAdmin(ctx context.Context, account, user uuid
 
 // Each admin query aliases mcp_clients as c. Resolve the connection-local
 // labels in one query without exposing phone numbers to MCP tools.
-const mcpNoticeMembersSQL = `COALESCE((SELECT jsonb_agg(jsonb_build_object('name',nm.name,'phone',nm.phone) ORDER BY nm.phone COLLATE "C")
+const mcpNoticeMembersSQL = `COALESCE((SELECT jsonb_agg(jsonb_build_object('name',nm.name,'phone',nm.phone,'email',nm.email) ORDER BY nm.phone COLLATE "C")
 	FROM mcp_notice_members nm WHERE nm.account_id=c.account_id AND nm.client_id=c.id),'[]'::jsonb)`
 
 const mcpClientColumns = `id,name,account_id,sender_device_id,sender_epoch_id,COALESCE(sender_phone,'') AS sender_phone,sender_revision,

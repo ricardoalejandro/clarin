@@ -24,6 +24,9 @@ func (s *MCPServer) StartEventDeliveryWorker(ctx context.Context) {
 		return
 	}
 	go s.runEventDeliveryWorker(ctx, 2*time.Second, mcpEventHTTPClient())
+	if s.SendDotSignal != nil {
+		go s.runDotActivity(ctx)
+	}
 }
 
 // Local commits coalesce into a single hint. Always drain eligible work on
@@ -169,6 +172,7 @@ func (s *MCPServer) finishMCPEventDelivery(ctx context.Context, delivery reposit
 		return
 	}
 	settleMCPEvent(ctx, s.repos.MCP, delivery, status, reason, retryAt)
+	s.wakeDotActivity()
 }
 
 // Only retry the conditional write, never the HTTP request. A lost database
@@ -254,6 +258,7 @@ func (s *MCPServer) deliverMCPEvent(parent context.Context, delivery repository.
 		return
 	}
 	started := time.Now()
+	s.wakeDotActivity()
 	response, err := client.Do(req)
 	statusCode, reason := 0, ""
 	if err != nil {
