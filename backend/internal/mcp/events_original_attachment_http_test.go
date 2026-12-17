@@ -92,6 +92,7 @@ func TestMCPEventOriginalAttachmentsHTTPPreserveBytesAndRevalidateAuthority(t *t
 			} `json:"structuredContent"`
 			Content []struct {
 				Type     string `json:"type"`
+				MIME     string `json:"mimeType"`
 				Data     string `json:"data"`
 				Resource struct {
 					URI  string `json:"uri"`
@@ -125,6 +126,45 @@ func TestMCPEventOriginalAttachmentsHTTPPreserveBytesAndRevalidateAuthority(t *t
 	attachment := func(access string) reply {
 		return call(access, "tools/call", map[string]any{"name": "get_assistant_event_attachment", "arguments": map[string]string{"event_id": current.event, "attachment_id": current.asset.String()}})
 	}
+	t.Run("audit distinguishes message attachment and resource without content", func(t *testing.T) {
+		audio := []byte("OggS\x00synthetic-audit-audio")
+		current, reads = seed("audio/ogg; codecs=opus", "audio", audio, int64(len(audio))), 0
+		checkAudit := func(tool string, total int) {
+			t.Helper()
+			var ok bool
+			err := h.db.QueryRow(ctx, `SELECT count(*)=$5 AND count(*) FILTER (WHERE tool_name=$4)=1
+				AND bool_and(metadata=jsonb_build_object('user_id',$6::uuid))
+				FROM mcp_audit_events WHERE account_ids=ARRAY[$1::text] AND client_id=$2 AND session_id=$3
+				AND event_type='event_content_read'`, h.account.String(), client.ID, session, tool, total, h.user).Scan(&ok)
+			if err != nil || !ok {
+				t.Fatalf("missing, duplicate or unsafe read audit for %s", tool)
+			}
+		}
+		message := call(token, "tools/call", map[string]any{"name": "get_assistant_event_message", "arguments": map[string]string{"event_id": current.event}})
+		if message.Error != nil || reads != 0 {
+			t.Fatal("message lookup failed or read the attachment")
+		}
+		checkAudit("get_assistant_event_message", 1)
+		response := attachment(token)
+		if response.Error != nil || reads != 1 || len(response.Result.Content) != 2 {
+			t.Fatal("attachment lookup failed")
+		}
+		native := response.Result.Content[1]
+		if native.Type != "audio" || native.MIME != "audio/ogg" || native.Data != base64.StdEncoding.EncodeToString(audio) {
+			t.Fatal("the Opus note did not reach the native audio block intact")
+		}
+		checkAudit("get_assistant_event_attachment", 2)
+		uri := mcpEventAttachmentURI(current.event, current.asset)
+		if response := call(token, "resources/read", map[string]string{"uri": uri}); response.Error != nil || reads != 2 {
+			t.Fatal("resource lookup failed")
+		}
+		checkAudit("resources/read", 3)
+		denied := call(token, "tools/call", map[string]any{"name": "get_assistant_event_attachment", "arguments": map[string]string{"event_id": current.event, "attachment_id": uuid.NewString()}})
+		if denied.Error == nil || reads != 2 {
+			t.Fatal("unrelated attachment reached storage")
+		}
+		checkAudit("get_assistant_event_attachment", 3)
+	})
 	fixtures := dotCompatibilityFixtures(t)
 	for _, example := range []struct {
 		name, mime, kind string

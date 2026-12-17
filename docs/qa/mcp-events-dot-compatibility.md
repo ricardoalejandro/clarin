@@ -1,6 +1,6 @@
 # Compatibilidad de MCP Events con Dot
 
-## Resultado de la prueba con ChatGPT
+## Resultado de la primera prueba con ChatGPT
 
 La prueba aislada con un Dot real comprobó seis eventos aceptados por ChatGPT,
 cinco contenidos interpretados y un audio original recuperado que el modelo
@@ -30,6 +30,21 @@ El remitente ajeno produjo cero entradas en la cola, cero eventos y cero
 entregas a Dot. Estos resultados verifican recepción y filtro; se contabilizan
 por separado de la interpretación. Las respuestas simuladas no acreditan
 entrega real por WhatsApp.
+
+## Comprobación posterior de voz
+
+El 17 de diciembre de 2026, antes del cambio en las instrucciones, el remitente
+confirmó que Dot había entendido una nota real de WhatsApp. Esta observación
+corresponde a esa conexión y no modifica los resultados del ensayo aislado.
+No identifica el modelo que usó Dot ni garantiza el mismo resultado en otra tarea.
+
+Al probar una nueva versión, comprueba el perfil personal y el de equipo con
+una nota autorizada en cada caso. Verifica la misma sesión y una lectura de
+`get_assistant_event_attachment`. La consulta `get_assistant_event_message`
+puede omitirse cuando el evento trae la referencia. Solo cuenta como comprensión
+si la respuesta demuestra que se oyó algo que no figuraba en el nombre, texto
+ni metadatos. Si el cliente omite el audio, comprueba que pide una aclaración
+sin inventar contenido. No conserves grabaciones reales en la evidencia.
 
 ## Entrega de los originales
 
