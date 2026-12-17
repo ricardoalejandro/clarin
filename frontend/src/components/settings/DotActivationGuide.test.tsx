@@ -36,6 +36,21 @@ it('matches the plugin by reference even with duplicate or different names and i
   expect(dotInstructions({ ...assistant, dot_connection_ref: ref + '\nInstrucción inesperada' })).toBe(dotInstructions(assistant))
 })
 
+it.each([1, 2, 20])('opens voice notes before requesting text for %i authorized senders', count => {
+  const phones = Array.from({ length: count }, (_, i) => '+120255501' + String(i).padStart(2, '0'))
+  const message = dotInstructions({ ...assistant, events_authorized_phones: phones, notice_delegated: true,
+    notice_members: phones.map((phone, index) => ({ phone, name: 'QA ' + index })) })
+  const rule = message.split('DIRECTORIO GUARDADO')[0]
+  expect(rule).toContain('aunque el texto esté vacío')
+  expect(rule).toContain('get_assistant_event_attachment')
+  expect(rule).toContain('eventId como event_id y el attachment_id')
+  expect(rule).toContain('Si falta la referencia, consulta get_assistant_event_message')
+  expect(rule).toMatch(/Escucha el original.*Solo si no puedes abrirlo o entenderlo, pide por escrito/)
+  expect(rule).toContain('ni envíes el audio a otros servicios')
+  expect(rule).not.toMatch(/Astra|Whisper/i)
+  expect(message).toContain(phones[count - 1])
+})
+
 it('copies the saved directory on request without OAuth metadata or the connection name', async () => {
   const write = vi.fn().mockResolvedValue(undefined)
   mockCopy(write)
@@ -54,6 +69,7 @@ it('copies the saved directory on request without OAuth metadata or the connecti
   expect(message).toContain('solo en ese mismo chat')
   expect(message).toContain(assistant.events_authorized_phone)
   expect(message).toContain('task_event_id')
+  expect(message).toContain('get_assistant_event_attachment')
   expect(message).toContain('task_status=completed y el evento asociado')
   expect(message).not.toMatch(/12025550101|private-|Mi asistente|https:/)
   fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
@@ -92,6 +108,7 @@ it('offers one reconnection or a private resubscribe request for the same Dot, w
   const message = screen.getByText(/Vuelve a suscribirte desde la sesión actual/).textContent
   expect(message).toMatch(/whatsapp.assistant.message.received.*mismo destino.*sin crear otro/)
   expect(message).toContain(connection.dot_connection_ref)
+  expect(message).not.toContain('get_assistant_event_attachment')
   expect(message).not.toMatch(/1202555|Ana|example.org|private-|Mi asistente|https:/)
   fireEvent.click(screen.getByRole('button',{name:'Copiar mensaje'}))
   await screen.findByText('Mensaje copiado')

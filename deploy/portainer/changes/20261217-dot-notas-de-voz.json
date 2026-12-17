@@ -1,0 +1,15 @@
+{
+  "summary": "Dot recibe instrucciones para abrir la nota de voz autorizada antes de pedir texto en cuentas personales y de equipo. La auditoría distingue lecturas de mensajes, adjuntos y recursos.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Comprobar las instrucciones de inicio y descubrimiento, las herramientas y el texto de activación con un remitente y con varios, sin alterar la recuperación de una sesión desalineada.",
+    "Con PostgreSQL aislado verificar el audio OGG, sus límites, una lectura por herramienta y el rechazo de adjuntos ajenos sin almacenar contenido en auditoría.",
+    "Verificar la salud, versión, descubrimiento OAuth y rechazo de MCP sin autorización. Para probar comprensión real, confirmar con el remitente una frase que solo se oiga en una nota autorizada."
+  ],
+  "recovery": "Con autorización independiente, volver a las imágenes anteriores de frontend, backend y mcp-file-egress. Conservar sesiones, archivos, suscripciones y registros. Las versiones previas admiten los registros existentes y vuelven a agrupar las nuevas lecturas de herramientas bajo tools/call."
+}

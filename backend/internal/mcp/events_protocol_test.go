@@ -241,6 +241,36 @@ func TestMCPEventConnectionReferenceIsPerAuthorizedResponse(t *testing.T) {
 	}
 }
 
+func TestMCPEventVoiceInstructionsAcrossProfiles(t *testing.T) {
+	for _, p := range []*MCPPrincipal{{}, {EventRepliesOnly: true}, {EventRepliesOnly: true, Notices: true}} {
+		state := &repository.MCPEventConsentState{BaseScope: mcpOAuthSendScope, Connected: true, Consented: true}
+		for _, method := range []string{"initialize", "server/discover"} {
+			result := map[string]any{}
+			applyMCPEventMetadata(result, method, p, state)
+			guidance, _ := result["instructions"].(string)
+			for _, want := range []string{"aunque el texto esté vacío", "get_assistant_event_attachment", "eventId como event_id y el attachment_id", "get_assistant_event_message", "ni envíes el audio a otros servicios", "Solo si no puedes abrirlo o entenderlo"} {
+				if !strings.Contains(guidance, want) {
+					t.Fatalf("%s missing voice guidance %q", method, want)
+				}
+			}
+			if strings.Contains(guidance, "Astra") || strings.Contains(guidance, "Whisper") {
+				t.Fatal("voice guidance must not require a specific model or transcription service")
+			}
+		}
+		result := map[string]any{"tools": []any{}}
+		applyMCPEventMetadata(result, "tools/list", p, state)
+		descriptions := map[string]string{}
+		for _, raw := range result["tools"].([]any) {
+			tool := raw.(map[string]any)
+			descriptions[tool["name"].(string)] = tool["description"].(string)
+		}
+		if !strings.Contains(descriptions["get_assistant_event_message"], "get_assistant_event_attachment") ||
+			!strings.Contains(descriptions["get_assistant_event_attachment"], "escuchar el audio") {
+			t.Fatal("tool discovery did not distinguish message references from playable attachments")
+		}
+	}
+}
+
 func TestMCPEventMetadataPreservesJSONAndSSEEnvelopes(t *testing.T) {
 	for _, test := range []struct{ contentType, body string }{
 		{"application/json", `{"jsonrpc":"2.0","id":"metadata","result":{"capabilities":{"tools":{}}}}`},

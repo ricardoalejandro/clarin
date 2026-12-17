@@ -192,7 +192,15 @@ Al guardar o editar la conexión, usa **Copiar mensaje** para integrar el direct
 
 En este modo, Clarín resuelve el chat y agrega automáticamente la cita en grupos. Rechaza un `chat_id`, un `recipient_phone` o una cita diferente como destino. La entrega de `whatsapp.assistant.message.received` señala los mensajes grupales con `is_group`. El teléfono y el ID del autor sirven para identificarlo. La autorización de cada respuesta depende del evento original, la cuenta, la sesión y el estado vigente de la línea.
 
-Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo sin avisos se sigue respondiendo al `chat_id` de la conversación. Conserva las notas de voz originales sin transcribirlas ni enviarlas a servicios externos.
+Para recuperar texto o archivos del evento usa `get_assistant_event_message` con `event_id` y `get_assistant_event_attachment` con `event_id` y `attachment_id`. Estas herramientas requieren `mcp:send` y `mcp:events`. En el modo personal de envío directo sin avisos se sigue respondiendo al `chat_id` de la conversación.
+
+### Notas de voz
+
+Si el evento ya incluye la referencia de un audio disponible, usa directamente `get_assistant_event_attachment` en esa conexión con el `eventId` como `event_id` y el `attachment_id` del audio. Si falta la referencia, recupérala con `get_assistant_event_message`. El texto de una nota de voz puede llegar vacío. Intenta escuchar el original y atiende la solicitud dentro de los permisos concedidos. No inventes palabras ni compartas el archivo con otros servicios. Si no puedes abrirlo o entenderlo, pide solo la aclaración necesaria por escrito.
+
+La regla se publica en `initialize`, `server/discover`, el catálogo de herramientas y el mensaje de activación de cuentas personales y de equipo. Las conexiones existentes la reciben cuando el cliente vuelve a consultar los metadatos. No se modifican credenciales ni suscripciones. Clarín conserva el original sin generar transcripciones ni seleccionar un modelo.
+
+En la auditoría, `event_content_read` distingue `get_assistant_event_message` (referencias), `get_assistant_event_attachment` (original) y `resources/read` (recurso). Las lecturas previas registradas como `tools/call` siguen siendo ambiguas. La auditoría no incluye el contenido del mensaje, el archivo ni los identificadores del evento y del adjunto. Una lectura correcta no demuestra que Dot haya entendido las palabras.
 
 ### Entrega, lectura y avances
 
@@ -245,7 +253,7 @@ El evento `whatsapp.assistant.message.received` contiene texto, citas y referenc
 
 MCP Events limita cada webhook a 256 KiB y recomienda ofrecer una herramienta de lectura para contenido grande. El soporte de un tipo binario en el estándar MCP no demuestra que Dot pueda interpretarlo. [Guía oficial de MCP Events](https://developers.openai.com/plugins/build/mcp-events)
 
-La prueba con un Dot real comprobó interpretación de texto, imagen PNG, PDF, DOCX y un MP4 pequeño de escena simple. El OGG original se recuperó y se conservó, pero el modelo de esa sesión indicó que no admitía entrada de audio: su voz no se interpretó. La decisión actual es conservar el audio original sin transcripción, conversión ni servicios de pago. Dot debe comunicar esa limitación en su respuesta y no atribuir palabras al archivo.
+En la primera prueba con Dot se comprobaron texto, imagen PNG, PDF, DOCX y una escena simple en MP4. Esa sesión recuperó el OGG pero no pudo interpretar la voz. En una prueba posterior con una nota real de WhatsApp el remitente confirmó que Dot entendió la solicitud. La capacidad puede variar entre ejecuciones. Para comprobarla usa una frase conocida que solo se oiga en la nota y contrasta la respuesta con ella.
 
 El límite del servidor es 32 MiB por original. La prueba de ChatGPT utilizó archivos pequeños; ese límite no garantiza que el cliente admita o interprete cualquier archivo de 32 MiB, ni todo documento, audio o video del mismo formato. La aceptación de los seis eventos y la recuperación de sus archivos se registran por separado de las cinco interpretaciones comprobadas. Los tamaños y el alcance de la prueba figuran en el [registro de compatibilidad con Dot](qa/mcp-events-dot-compatibility.md).
 
