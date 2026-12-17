@@ -198,7 +198,11 @@ Para recuperar texto o archivos del evento usa `get_assistant_event_message` con
 
 En la línea de WhatsApp Web con una suscripción activa, la confirmación de entrega de WhatsMeow se activa para toda la sesión. La lectura automática se limita al mensaje autorizado que el receptor aceptó o comenzó a atender. Su visibilidad depende de la privacidad de WhatsApp. Las consultas al historial siguen siendo de lectura local.
 
-Al iniciar el envío a Dot, Clarín mantiene el indicador de escritura en segundo plano. Para responder, pasa `task_status` como argumento de `send_chat_message`. En el modo personal directo asocia la respuesta con `chat_id` y `task_event_id` igual al `eventId`. En el modo de solo respuestas basta el `event_id`. Usa una clave de idempotencia por envío y repite la misma clave y argumentos ante una respuesta perdida.
+Al iniciar el envío a Dot, Clarín solicita a WhatsApp el indicador de escritura y lo renueva cada tres segundos mientras haya actividad. En chats privados usa el identificador interno del contacto (LID) si la sesión actual del dispositivo lo ha verificado. En otro caso mantiene el destino original. Los grupos y los acuses de lectura conservan el chat de origen. La señal de pausa se dirige al último destino de escritura. Esto no envía mensajes adicionales ni cambia el estado global de la línea.
+
+Para verificar la visibilidad en WhatsApp Web, observa los tres puntos bajo el último mensaje y «escribiendo…» en la lista lateral durante una solicitud autorizada. Comprueba que desaparezcan al llegar la respuesta final si no quedan otras tareas. El encabezado puede permanecer igual. WhatsApp no confirma que haya mostrado la animación.
+
+Para responder, pasa `task_status` como argumento de `send_chat_message`. En el modo personal directo asocia la respuesta con `chat_id` y `task_event_id` igual al `eventId`. En el modo de solo respuestas basta el `event_id`. Usa una clave de idempotencia por envío y repite la misma clave y argumentos ante una respuesta perdida.
 
 | Estado | Cuándo usarlo |
 | --- | --- |

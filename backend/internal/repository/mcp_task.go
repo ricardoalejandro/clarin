@@ -56,6 +56,7 @@ type DotActivity struct {
 	DotChat
 	Outbox, Message     uuid.UUID
 	ProviderID          string
+	PresenceJID         string // Native typing target only. Receipts keep the incoming chat JID.
 	Updated             time.Time
 	Typing, ReadPending bool
 }
@@ -73,18 +74,26 @@ func (r *MCPRepository) DotActivities(ctx context.Context) ([]DotActivity, error
 	if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM mcp_event_outbox WHERE `+dotRecentActivity+`)`).Scan(&pending); err != nil || !pending {
 		return nil, err
 	}
+	// WhatsMeow sends chat state to the literal JID. Match the reply's LID
+	// only when this exact session proves the PN pair. A group JID can
+	// never match a phone, even when its author has a known LID.
 	rows, err := r.db.Query(ctx, `WITH recent AS MATERIALIZED (
 		SELECT * FROM mcp_event_outbox WHERE `+dotRecentActivity+`
 	) SELECT g.account_id,g.device_id,ch.id,g.session_fingerprint,ch.jid,o.id,m.id,m.message_id,COALESCE(o.task_updated_at,o.lease_until),
 	        COALESCE(o.task_status,'processing') IN ('processing','progress'),
-	        o.task_read_at IS NULL AND (o.status='delivered' OR o.task_status IS NOT NULL)
-	   FROM recent o `+mcpEventMessageJoins+` WHERE `+mcpEventMessageEligible)
+	        o.task_read_at IS NULL AND (o.status='delivered' OR o.task_status IS NOT NULL),
+	        COALESCE(peer.lid_jid,ch.jid)
+	   FROM recent o `+mcpEventMessageJoins+`
+	   LEFT JOIN whatsapp_peer_identity_aliases peer ON peer.account_id=scope.account_id
+	        AND peer.device_id=scope.device_id AND peer.session_generation=scope.session_generation
+	        AND peer.pn_jid=ch.jid
+	   WHERE `+mcpEventMessageEligible)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (DotActivity, error) {
 		var a DotActivity
-		err := row.Scan(&a.Account, &a.Device, &a.Chat, &a.Fingerprint, &a.JID, &a.Outbox, &a.Message, &a.ProviderID, &a.Updated, &a.Typing, &a.ReadPending)
+		err := row.Scan(&a.Account, &a.Device, &a.Chat, &a.Fingerprint, &a.JID, &a.Outbox, &a.Message, &a.ProviderID, &a.Updated, &a.Typing, &a.ReadPending, &a.PresenceJID)
 		return a, err
 	})
 }
