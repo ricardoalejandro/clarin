@@ -464,6 +464,30 @@ it('rechecks Dot even when the status is unchanged and recovers from a failed re
   expect(fixture.writes).toEqual([])
 })
 
+it('reconciles a mismatched subscription on return, failed refresh and recovery without writes', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
+  fixture.connection.chatgpt_connected = true
+  fixture.connection.events_status = 'pending'
+  fixture.connection.events_check = {state:'session_mismatch', checked_at:'2026-12-17T18:00:00Z'}
+  fireEvent(document, new Event('visibilitychange'))
+  expect(await card.findByText('Suscripción en otra sesión')).toBeVisible()
+  expect(card.getByText('ChatGPT conectado')).toBeVisible()
+  expect(card.queryByText(/Hola, Dot|Suscripción activa/)).toBeNull()
+  const check = card.getByRole('button',{name:'Comprobar suscripción'})
+  fixture.unavailable = true
+  fireEvent.click(check)
+  expect(await card.findByText('Sin verificar')).toBeVisible()
+  expect(card.queryByText('Reconectar')).toBeNull()
+  fixture.unavailable = false
+  fixture.connection.events_check = {state:'active', checked_at:'2026-12-17T18:01:00Z'}
+  fireEvent.click(check)
+  expect(await card.findByText('Activo')).toBeVisible()
+  expect(card.getByText(/Hola, Dot/)).toBeVisible()
+  expect(card.queryByText(/sesión anterior|Suscripción en otra sesión/)).toBeNull()
+  expect(fixture.writes).toEqual([])
+})
+
 it('rereads Dot at the server deadline, follows a renewal and explains expiry without changing access', async () => {
   const {fixture, card} = await existingAssistant(['+12025550112'])
   fireEvent.click(card.getByRole('button',{name:'Probar Dot'}))
@@ -490,10 +514,10 @@ it('rereads Dot at the server deadline, follows a renewal and explains expiry wi
   expect(fixture.writes).toEqual([])
 })
 
-it('defers automatic expiry checks until editing ends and stops after a failed read', async () => {
+it.each(['offline', 'session_mismatch'] as const)('defers %s expiry checks until editing ends and stops after a failed read', async state => {
   const {fixture, card} = await existingAssistant(['+12025550112'])
   vi.useFakeTimers()
-  fixture.connection.events_check = {state:'offline', checked_at:'2026-12-14T04:57:20Z', expires_at:'2026-12-14T04:57:23Z'}
+  fixture.connection.events_check = {state, checked_at:'2026-12-14T04:57:20Z', expires_at:'2026-12-14T04:57:23Z'}
   await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Actualizar'})) })
   fireEvent.click(card.getByRole('button',{name:'Editar'}))
   const count = vi.mocked(fetch).mock.calls.length

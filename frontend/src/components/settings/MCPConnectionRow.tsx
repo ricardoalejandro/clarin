@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
-import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, Users } from 'lucide-react'
+import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, TriangleAlert, Users } from 'lucide-react'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionSender, eventDeliveryErrorLabel, eventPhones,
   dotLabel, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
@@ -50,7 +50,8 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const guide = action === 'created' || action === 'guide'
   const lineConnected = senderListAvailable ? !!sender : undefined
   const warnLine = active && (!sender || ['offline', 'unavailable'].includes(c.events_check?.state ?? '')) && (!!phone || c.allow_send)
-  const Identity = c.events_enabled ? MessageCircle : Link2
+  const mismatch = active && c.events_enabled && c.events_check?.state === 'session_mismatch'
+  const Identity = mismatch ? TriangleAlert : c.events_enabled ? MessageCircle : Link2
   const toggle = (next: ConnectionAction) => onOpen(next === action ? undefined : next)
   useEffect(() => {
     if (previous.current && !action && !locked) {
@@ -77,14 +78,14 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
     {action === 'created' && <div className="px-4 pt-4"><Progress step={4}/></div>}
     <div className="grid min-w-0 items-center gap-x-3 gap-y-2 px-3 py-4 [@container(min-width:500px)]:px-5 [@container(min-width:730px)]:grid-cols-[minmax(0,1fr)_auto]">
       <div className="flex min-w-0 items-start gap-3">
-        <span className={'hidden h-10 w-10 shrink-0 place-items-center rounded-xl [@container(min-width:410px)]:grid ' + (c.events_enabled && active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
+        <span className={'hidden h-10 w-10 shrink-0 place-items-center rounded-xl [@container(min-width:410px)]:grid ' + (mismatch ? 'bg-amber-50 text-amber-800' : c.events_enabled && active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
           <Identity size={20} aria-hidden />
         </span>
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <h3 id={labelId} className="min-w-0 text-base font-semibold text-slate-950"><bdi>{c.name}</bdi></h3>
-            <span className={'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ' + (session ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-700')}>
-              {session && <CircleCheck size={13} aria-hidden />}
+            <span className={'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ' + (session && !mismatch ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-700')}>
+              {session && !mismatch && <CircleCheck size={13} aria-hidden />}
               {active ? session ? 'ChatGPT conectado' : 'Sin sesión de ChatGPT' : stateLabels[c.status] || 'No disponible'}
             </span>
           </div>

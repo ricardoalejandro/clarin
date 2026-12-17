@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionFilePolicy, connectionScopes, accessProfile, eventPhones, eventDraftPhones, usesSharedDot, connectionSender,
-  editedClientPayload, eventDeliveryErrorLabel, eventSettingsPayload, eventSettingsProblem, filePolicyPayload,
+  dotLabel, editedClientPayload, eventDeliveryErrorLabel, eventSettingsPayload, eventSettingsProblem, filePolicyPayload,
   mcpRequest, newClientPayload, normalizedEventPhone, senderPayload, type Access, type Connection,
 } from './accountMCP'
 
@@ -229,6 +229,11 @@ describe('account-scoped MCP', () => {
     expect(connectionEventStatus({...original,events_enabled:true,events_status:'active'})).toBe('active')
     expect(connectionEventStatus({...original,events_enabled:true,events_status:'error'})).toBe('error')
     expect(connectionEventStatus({...original,events_enabled:true,events_status:'active',status:'blocked'})).toBe('error')
+    const mismatch: Connection = {...original,events_enabled:true,events_status:'active',chatgpt_connected:true,
+      events_check:{state:'session_mismatch',checked_at:'2026-12-17T18:00:00Z'}}
+    expect(connectionEventStatus(mismatch)).toBe('pending')
+    expect(dotLabel(mismatch)).toBe('Suscripción en otra sesión')
+    expect(dotLabel({...mismatch,events_enabled:false})).toBe('Desactivado')
     expect(eventDeliveryErrorLabel('timeout')).toContain('tiempo')
     expect(eventDeliveryErrorLabel('challenge_failed')).toContain('verificar')
     expect(eventDeliveryErrorLabel('https://private.example/callback?secret=hidden')).not.toContain('hidden')

@@ -1,20 +1,31 @@
 package repository
 
 import (
+	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
 )
 
 // The administrative snapshot uses the same effective grants as authentication
 // and delivery. A client can have several sessions, including older sessions
 // outside the recent history. Only the exact subscribed grant proves linkage.
-const mcpConnectionChecksSQL = `
+// A refresh changes last_seen_at, never first_seen_at. A delayed exchange
+// can start a session after its successor. In that case the code consumption
+// and session creation share the same transaction timestamp. Use this only
+// to exclude a known older approval from the diagnostic. A grant without a
+// retained code still has its own creation time. Authorization uses the views.
+const mcpConnectionCheckProjectionSQL = `
 WITH permissions AS (
-	SELECT account_id, client_id, user_id, session_id, events_revision, device_status
-	FROM mcp_authorized_event_grants WHERE account_id=$1
+	SELECT g.account_id, g.client_id, g.user_id, g.session_id, g.events_revision,
+	       g.device_status, g.device_id, g.epoch_id, auth.first_seen_at
+	FROM mcp_authorized_event_grants g
+	JOIN mcp_sessions auth ON auth.id=g.session_id AND auth.client_id=g.client_id AND auth.user_id=g.user_id
+	WHERE g.account_id=$1
 ), subscriptions AS (
-	SELECT DISTINCT ON (s.client_id) s.id, s.account_id, s.client_id, s.session_id,
+	SELECT DISTINCT ON (s.client_id) s.id, s.account_id, s.client_id, s.user_id, s.session_id,
+	       s.created_at, g.first_seen_at, g.device_id, g.epoch_id,
 	       s.events_revision, s.status, s.expires_at, s.last_delivered_at,
 	       g.session_id IS NOT NULL AS authorized, COALESCE(g.device_status='connected',false) AS online,
 	       CASE WHEN s.last_error IN ('timeout','connection_refused','database_error','database_timeout','database_cancelled','tls_error','http_4xx','http_5xx',
@@ -25,7 +36,20 @@ WITH permissions AS (
 	ORDER BY s.client_id, s.events_revision DESC, (s.status='active') DESC, s.updated_at DESC, s.id
 )
 SELECT c.*, base.client_id IS NOT NULL, NOW(), d.id IS NOT NULL AND d.status IS DISTINCT FROM 'logged_out',
-       consent.client_id IS NOT NULL, sub.events_revision, COALESCE(sub.status,''),
+       consent.client_id IS NOT NULL, sub.events_revision,
+       CASE WHEN sub.status='active' AND sub.expires_at>NOW() AND sub.online AND EXISTS (
+         SELECT FROM permissions newer
+         WHERE newer.account_id=sub.account_id AND newer.client_id=sub.client_id AND newer.user_id=sub.user_id
+           AND newer.events_revision=sub.events_revision AND newer.device_id=sub.device_id AND newer.epoch_id=sub.epoch_id
+           AND newer.first_seen_at>sub.first_seen_at
+           AND NOT EXISTS (
+             SELECT FROM mcp_oauth_codes code JOIN mcp_event_code_grants ec ON ec.code_id=code.id
+             WHERE code.client_id=newer.client_id AND code.user_id=newer.user_id
+               AND ec.account_id=newer.account_id AND ec.client_id=newer.client_id AND ec.user_id=newer.user_id
+               AND ec.events_revision=newer.events_revision AND ec.device_id=newer.device_id AND ec.epoch_id=newer.epoch_id
+               AND code.consumed_at=newer.first_seen_at AND code.created_at<GREATEST(sub.first_seen_at,sub.created_at)
+           )
+       ) THEN 'session_mismatch' ELSE COALESCE(sub.status,'') END,
        COALESCE(sub.authorized,false), COALESCE(sub.online,false), sub.expires_at,
        CASE WHEN sub.last_delivered_at IS NOT NULL AND EXISTS (
          SELECT FROM mcp_event_outbox o WHERE o.account_id=c.account_id AND o.subscription_id=sub.id
@@ -40,8 +64,14 @@ LEFT JOIN (SELECT DISTINCT account_id,client_id FROM permissions) consent
 LEFT JOIN mcp_selected_chat_lines line
   ON line.account_id=c.account_id AND line.client_id=c.id AND line.device_id=c.sender_device_id
 LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=line.device_id
-LEFT JOIN subscriptions sub ON sub.account_id=c.account_id AND sub.client_id=c.id
-ORDER BY c.created_at DESC,c.id`
+LEFT JOIN subscriptions sub ON sub.account_id=c.account_id AND sub.client_id=c.id`
+
+const mcpConnectionChecksSQL = mcpConnectionCheckProjectionSQL + ` ORDER BY c.created_at DESC,c.id`
+
+func (r *MCPRepository) GetMessagingClientWithCheck(ctx context.Context, account, id uuid.UUID) (*domain.MCPClient, error) {
+	row := r.db.QueryRow(ctx, mcpConnectionCheckProjectionSQL+` WHERE c.id=$3`, account, MCPAssistantMessageEvent, id)
+	return scanMCPClientWithCheck(row, &mcpConnectionEvidence{})
+}
 
 type mcpConnectionEvidence struct {
 	checkedAt                  time.Time
@@ -67,7 +97,7 @@ func (e mcpConnectionEvidence) apply(c *domain.MCPClient) {
 		check.State = "changed"
 	case !e.permission:
 		check.State = "permission"
-	case !e.authorized || e.revision == nil || e.expiresAt == nil || (e.status != "active" && e.status != "error"):
+	case !e.authorized || e.revision == nil || e.expiresAt == nil || (e.status != "active" && e.status != "error" && e.status != "session_mismatch"):
 		check.State = "missing"
 	default:
 		check.ExpiresAt, check.LastDeliveredAt = e.expiresAt, e.lastDeliveredAt
@@ -78,6 +108,9 @@ func (e mcpConnectionEvidence) apply(c *domain.MCPClient) {
 			check.State, c.EventsStatus, c.EventsLastError = "error", "error", e.deliveryError
 		case !e.online:
 			check.State = "offline"
+		case e.status == "session_mismatch":
+			// The lease is real, but its deliveries belong to the earlier session.
+			check.State, check.LastDeliveredAt = "session_mismatch", nil
 		default:
 			check.State, c.EventsStatus = "active", "active"
 		}

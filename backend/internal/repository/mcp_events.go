@@ -207,16 +207,16 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 	return err
 }
 
-// CreateMCPEventCodeGrantTx captures the consent revision inside code creation.
+// createMCPEventCodeGrantTx captures the consent revision inside code creation.
 // It never grants history and cannot be retrofitted to an existing session.
-func CreateMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID, actor MCPChatActor, revision int64) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity,include_member_services)
-	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_replies_only,true,true
+func createMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID, actor MCPChatActor, revision int64, binding []byte) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity,include_member_services,reconnect_binding)
+	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_replies_only,true,true,$6
 	 FROM mcp_oauth_codes oc JOIN mcp_clients c ON c.id=oc.client_id
 	 JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=oc.user_id
 	 JOIN mcp_verified_chat_lines line ON line.account_id=c.account_id AND line.device_id=c.sender_device_id AND line.epoch_id=c.sender_epoch_id AND line.owner_id=c.sender_owner_id AND line.phone=c.sender_phone
 	 WHERE oc.id=$1 AND c.account_id=$2 AND c.id=$3 AND oc.user_id=$4 AND c.status='active' AND c.events_enabled
-	 AND c.events_revision=$5 AND line.device_status='connected' AND 'mcp:send'=ANY(string_to_array(oc.scope,' '))`, codeID, actor.Account, actor.Client, actor.User, revision)
+	 AND c.events_revision=$5 AND line.device_status='connected' AND 'mcp:send'=ANY(string_to_array(oc.scope,' '))`, codeID, actor.Account, actor.Client, actor.User, revision, binding)
 	if err != nil {
 		return err
 	}

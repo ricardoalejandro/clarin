@@ -193,25 +193,30 @@ func (s *Server) handleMessagingSenders(c *fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"success": true, "senders": available})
 }
+
+// The pool may already have lost a transport still marked connected in
+// storage. A local check can downgrade readiness but cannot grant access.
+func (s *Server) checkLiveMessagingSender(account uuid.UUID, client *domain.MCPClient) {
+	if client.EventsCheck == nil || client.EventsCheck.State != "active" {
+		return
+	}
+	device := client.SenderDeviceID
+	if device != nil && s.liveMessagingSender(*device) {
+		if status, _ := s.pool.DeviceConnectionState(account, *device); status == domain.DeviceStatusConnected {
+			return
+		}
+	}
+	client.EventsCheck.State, client.EventsStatus = "offline", "pending"
+}
+
 func (s *Server) handleMessagingClients(c *fiber.Ctx) error {
 	account := messagingAccount(c)
 	x, err := s.repos.MCP.ListMessagingClients(c.Context(), account)
 	if err != nil {
 		return mcpDBFailure(c, err)
 	}
-	// The pool may already have lost a transport still marked connected in
-	// storage. A local check can downgrade readiness but cannot grant access.
 	for _, client := range x {
-		if client.EventsCheck == nil || client.EventsCheck.State != "active" {
-			continue
-		}
-		device := client.SenderDeviceID
-		if device != nil && s.liveMessagingSender(*device) {
-			if status, _ := s.pool.DeviceConnectionState(account, *device); status == domain.DeviceStatusConnected {
-				continue
-			}
-		}
-		client.EventsCheck.State, client.EventsStatus = "offline", "pending"
+		s.checkLiveMessagingSender(account, client)
 	}
 	defaults := []string{}
 	if s.cfg != nil {
@@ -228,10 +233,12 @@ func (s *Server) handleMessagingClient(c *fiber.Ctx) error {
 	if err != nil {
 		return mcpFail(c, 404, "Conexión no encontrada.")
 	}
-	x, err := s.repos.MCP.GetMessagingClient(c.Context(), messagingAccount(c), id)
+	account := messagingAccount(c)
+	x, err := s.repos.MCP.GetMessagingClientWithCheck(c.Context(), account, id)
 	if err != nil {
 		return mcpDBFailure(c, err)
 	}
+	s.checkLiveMessagingSender(account, x)
 	return c.JSON(fiber.Map{"success": true, "client": x})
 }
 func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {

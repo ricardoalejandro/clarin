@@ -179,6 +179,14 @@ func TestVersionedPostgres(t *testing.T) {
         AND NOT EXISTS (SELECT FROM schema_migrations WHERE id='202612170001_mcp_member_email')
         AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=202612170001)`)
 	exec(`ALTER TABLE mcp_event_session_grants DROP COLUMN include_member_services`)
+	exec(`ALTER TABLE mcp_event_code_grants ADD COLUMN reconnect_binding text`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("accepted an incompatible subscription binding")
+	}
+	check(`SELECT EXISTS (SELECT FROM schema_migrations WHERE id='202612170003_mcp_task_status')
+        AND NOT EXISTS (SELECT FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect')
+        AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=202612170004)`)
+	exec(`ALTER TABLE mcp_event_code_grants DROP COLUMN reconnect_binding`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -197,6 +205,14 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170003_mcp_task_status'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170003 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170004 AND is_applied`)
+	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)
+	exec(`ALTER TABLE mcp_event_code_grants ALTER COLUMN reconnect_binding SET DEFAULT ''::bytea`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("implicit subscription binding accepted")
+	}
+	exec(`ALTER TABLE mcp_event_code_grants ALTER COLUMN reconnect_binding DROP DEFAULT`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(task_status IS NULL AND task_updated_at IS NULL AND task_read_at IS NULL)
         FROM mcp_event_outbox`)
 	exec(`DROP INDEX mcp_dot_activity;
@@ -220,7 +236,7 @@ func TestVersionedPostgres(t *testing.T) {
 	t.Run("previous release startup", func(t *testing.T) {
 		var prior []MigrationInfo
 		for _, m := range before {
-			if m.version < 202612170001 {
+			if m.version < 202612170004 {
 				prior = append(prior, m)
 			}
 		}

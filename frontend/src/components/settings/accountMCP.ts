@@ -1,7 +1,7 @@
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 
 export interface DotCheck {
-  state: 'active' | 'offline' | 'expired' | 'permission' | 'unavailable' | 'error' | 'missing' | 'changed'
+  state: 'active' | 'offline' | 'expired' | 'permission' | 'unavailable' | 'error' | 'missing' | 'changed' | 'session_mismatch'
   checked_at: string
   expires_at?: string
   last_delivered_at?: string
@@ -12,6 +12,7 @@ type Member = { phone: string; name: string; email?: string }
 
 export interface Connection extends NoticePermissions {
   chatgpt_connected?: boolean
+  dot_connection_ref?: string
   events_check?: DotCheck
   id: string; name: string; status: string; allow_send: boolean; oauth_redirect_uri: string; oauth_client_id?: string
   send_only?: boolean
@@ -234,7 +235,7 @@ export function connectionEventStatus(connection: Connection): keyof typeof even
 const dotLabels: Record<DotCheck['state'], string> = {
   active: 'Activo', offline: 'Vinculado · WhatsApp desconectado', unavailable: 'Revisar línea',
   expired: 'Suscripción vencida', permission: 'Revisar permiso', missing: 'Sin suscripción',
-  changed: 'Revisar cambios', error: 'Error',
+  changed: 'Revisar cambios', error: 'Error', session_mismatch: 'Suscripción en otra sesión',
 }
 
 export function dotLabel(connection: Connection, lineConnected?: boolean) {

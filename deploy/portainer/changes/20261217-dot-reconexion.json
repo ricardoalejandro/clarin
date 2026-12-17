@@ -1,0 +1,15 @@
+{
+  "summary": "Al reconectar, el titular puede aplicar los permisos actuales al mismo Dot en una sola confirmación. El panel detecta suscripciones en otra sesión y la guía identifica la conexión aunque los nombres difieran.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "expand",
+  "migrations": ["202612170004_mcp_dot_reconnect"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Comprobar la columna opcional de los códigos de eventos, ambas bitácoras de migración y la conservación de autorizaciones anteriores.",
+    "Probar autorización con perfiles y cambios de avisos, canje tardío, aislamiento por cuenta, entrega, lectura y respuesta única con un proveedor sintético.",
+    "Verificar la referencia del complemento, el panel en estado pendiente y recuperado, versión, salud, descubrimiento OAuth y 401 de MCP sin autorización. Un vínculo anterior desalineado requiere la confirmación del titular."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización independiente, volver a las tres imágenes anteriores conservando datos, sesiones, suscripciones y la columna opcional. No ejecutar Down. La versión previa conserva la vinculación existente pero carece de la confirmación de cambios de permisos."
+}

@@ -55,6 +55,23 @@ describe('ChatGPT session groups', () => {
     expect(sessions.map(row => row.id)).toEqual(['first', 'dot-session', 'x', 'y', 'past'])
   })
 
+  it('marks only the subscribed session of the affected connection and clears the warning after recovery', () => {
+    const props = {
+      clients, locked: false, onClose: vi.fn(),
+      sessions: [{...initial, dot_subscription:true}, dot, {...dot, id:'new', dot_subscription:false}],
+    }
+    const view = render(<MCPSessions {...props} clients={[clients[0], {...clients[1],
+      events_check:{state:'session_mismatch',checked_at:'2026-12-17T18:00:00Z'}}]} />)
+    expand('Sesiones de ChatGPT')
+    const group = expand('Asistente')
+    expect(group.getByText('Usada por Dot · Sesión anterior')).toBeVisible()
+    expect(expand('Consultas').getByText('Usada por Dot')).toBeVisible()
+    view.rerender(<MCPSessions {...props} />)
+    expect(group.getByText('Usada por Dot')).toBeVisible()
+    expect(group.queryByText(/Sesión anterior/)).toBeNull()
+    expect(props.onClose).not.toHaveBeenCalled()
+  })
+
   it('distinguishes true expiration, revocation and temporary permission loss without inferring dates', () => {
     const sessions = [
       { ...initial, status: 'inactive' },

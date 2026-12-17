@@ -164,6 +164,10 @@ If a task touches multiple areas, read all matching skills before editing.
 
 ## MCP Rules
 
+- Keep the Dot subscription aligned with the session that receives its tools. Full browser consent for an existing verified Dot must bind the current destination, owner and permissions through code exchange. Transfer it atomically for future events or reject a stale handoff without issuing a detached session. Never upgrade old grants, transfer on refresh, replay previous events, or retire independent sessions.
+- For OAuth, event, notice and profile changes, run the PostgreSQL and HTTP reconnect regressions in [the messaging guide](docs/mcp-mensajeria.md#regresión-de-reconexión). Include a pre-profile subscription with an obsolete notice revision. Verify same-session delivery, read and reply, display mismatches in settings and preserve OAuth state through login, consent and the proxy. An OAuth success and an active subscription in isolation cannot prove this.
+- ChatGPT plugin names and Clarín connection names are independent. Match Dot by its connection reference, never by a guessed name. A reference is a routing hint and grants no access.
+
 - Follow the [messaging MCP guide](docs/mcp-mensajeria.md). WhatsApp Web messaging is the sole external MCP capability. Eros operates without MCP tools.
 - Each connection belongs to one account and is managed from Configuración → Conexiones MCP by an active administrator of that account. Do not grant access based only on global administration, legacy account keys or `mcp_enabled`.
 - Use Streamable HTTP on `/mcp`. Remove legacy SSE, Eros endpoints, static bearers and global account selectors. Preserve account API Keys and WhatsApp device sessions for their independent uses.

@@ -21,7 +21,7 @@ function ending(phone?: string) {
   return number ? ' (··· ' + number.slice(-3) + ')' : ''
 }
 
-function CopyPrompt({ prompt }: { prompt: string }) {
+function CopyPrompt({ prompt, recovery = false }: { prompt: string; recovery?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const preview = useId()
   const [copy, setCopy] = useState<'idle' | 'busy' | 'done' | 'failed'>('idle')
@@ -44,8 +44,10 @@ function CopyPrompt({ prompt }: { prompt: string }) {
 
   return <div className="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
     <div className="min-w-0 flex-[1_1_16rem]">
-      <p className="font-semibold text-slate-900">Instrucciones para Dot</p>
-      <p className="text-[13px] text-slate-600">Incluyen permisos, nombres, números y correos guardados. Pégalas en tu conversación con Dot.</p>
+      <p className="font-semibold text-slate-900">{recovery ? 'Mensaje para renovar la suscripción' : 'Instrucciones para Dot'}</p>
+      <p className="text-[13px] text-slate-600">{recovery
+        ? 'Pégalo en el mismo Dot con la conexión actual. El mensaje omite los datos del equipo.'
+        : 'Incluyen permisos, nombres, números y correos guardados. Pégalas en tu conversación con Dot.'}</p>
     </div>
     <button type="button" disabled={copy === 'busy'} onClick={copyPrompt}
       className={primary + action}>
@@ -80,20 +82,22 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
   const subscribed = status === 'active'
   const evidence = connection.events_check
   const reason = evidence?.state
+  const mismatch = reason === 'session_mismatch'
   const offline = reason === 'offline' || lineConnected === false
   const failed = checkResult === 'failed'
   const ready = !failed && subscribed && !offline
-  const warning = failed || offline || status === 'error' || reason === 'unavailable'
+  const warning = failed || offline || mismatch || status === 'error' || reason === 'unavailable'
   const Icon = ready ? CircleCheck : warning ? TriangleAlert : MessageCircle
   const needsSetup = !failed && !subscribed && !offline && reason !== 'unavailable' &&
     ((!evidence && status === 'pending') || ['missing', 'permission', 'expired', 'changed', 'error'].includes(reason ?? ''))
-  const prompt = (ready || needsSetup) && !refreshing && phones.length > 0
-    ? <CopyPrompt key={[connection.id, connection.events_revision, connection.notice_revision, connection.notice_members_revision].join('-')}
-        prompt={dotInstructions(connection)} />
+  const prompt = !refreshing && !failed && !offline && (mismatch || ((ready || needsSetup) && phones.length > 0))
+    ? <CopyPrompt key={[connection.id, connection.events_revision, connection.notice_revision, connection.notice_members_revision, mismatch].join('-')}
+        prompt={dotInstructions(connection)} recovery={mismatch} />
     : null
   const headline = failed ? 'No se pudo comprobar la suscripción'
     : ready ? 'Suscripción activa · Prueba tu WhatsApp'
     : subscribed ? 'Dot sigue vinculado'
+    : mismatch ? 'Dot sigue suscrito con una sesión anterior'
     : reason === 'expired' ? 'Renueva la suscripción de Dot'
     : warning ? 'Revisa la conexión de Dot' : 'Recepción de mensajes en Dot'
   const checked = checkResult && !failed && !refreshing && checkResult !== 'checking'
@@ -105,10 +109,17 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
       {headline}
     </h4>
     {failed ? <p role="alert">No pudimos actualizar los datos. Vuelve a intentarlo antes de cambiar tu conexión.</p> : <>
-      {session === false && !subscribed && <p className="text-amber-900">No hay una sesión activa de ChatGPT. Vincula esta conexión y autoriza el acceso para que Dot pueda responder.</p>}
+      {session === false && !subscribed && !mismatch && <p className="text-amber-900">No hay una sesión activa de ChatGPT. Vincula esta conexión y autoriza el acceso para que Dot pueda responder.</p>}
       {reason === 'unavailable' ? <p>La línea elegida ya no está disponible. Revisa el dispositivo y selecciona su línea en Editar.</p>
         : offline && <p className="text-amber-900">La línea del asistente está desconectada. Vuelve a conectarla en Dispositivos y comprueba el estado aquí.</p>}
       {status === 'error' && <p className="text-amber-900">{eventDeliveryErrorLabel(connection.events_last_error)}</p>}
+      {mismatch && !offline && <>
+        <p className="rounded-xl bg-amber-50 p-3 text-amber-950">ChatGPT tiene una autorización más reciente. Con esa sesión, Dot no puede abrir los mensajes que llegan a la anterior.</p>
+        <p>En <PluginsLink />, abre el complemento vinculado a «<bdi>{connection.name}</bdi>» de Clarín. En ChatGPT puede tener otro nombre. Pulsa <strong>Reconectar</strong> una sola vez. Revisa los permisos y confirma con <strong>Autorizar y actualizar Dot</strong> para conservar el mismo destino.</p>
+        <p>Si prefieres usar la sesión actual, pide al mismo Dot que vuelva a suscribirse con este mensaje.</p>
+        {prompt}
+        <p>Después, pulsa <strong>Comprobar suscripción</strong>. Cuando figure como activa, prueba con un mensaje nuevo de WhatsApp.</p>
+      </>}
       {needsSetup && <>
         {reason === 'permission' && session !== false && <p>Falta el permiso para recibir mensajes en Dot. Revisa los permisos en ChatGPT y autoriza la recepción.</p>}
         {reason === 'changed' && <p>La autorización anterior corresponde a otra configuración. Acepta los cambios en ChatGPT para recibir mensajes con los permisos actuales.</p>}
@@ -121,23 +132,23 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
       {ready && <p>
         {multi ? 'Desde cualquiera de los ' + phones.length + ' números autorizados' : 'Desde tu número autorizado' + ending(phones[0])}, escribe <strong>«Hola, Dot. ¿Me recibes?»</strong> al WhatsApp del asistente{ending(connection.sender_phone || connection.line_phone)}. Comprueba si llega la respuesta en ese mismo chat.
       </p>}
-      {notices && <p className="rounded-xl bg-emerald-50 p-3 text-[13px] text-emerald-950">Para usar avisos privados, actualiza la conexión en ChatGPT y autoriza <code>mcp:send:authorized_outbound</code>. La comprobación de la suscripción solo verifica la recepción.</p>}
+      {notices && !mismatch && <p className="rounded-xl bg-emerald-50 p-3 text-[13px] text-emerald-950">Para usar avisos privados, actualiza la conexión en ChatGPT y autoriza <code>mcp:send:authorized_outbound</code>. La comprobación de la suscripción solo verifica la recepción.</p>}
       {ready && prompt}
       {needsSetup && <ol className="list-decimal space-y-3 pl-5 marker:font-semibold marker:text-emerald-800">
-        {(!session || reason === 'permission' || reason === 'changed') && <li>En <PluginsLink />, abre la conexión «<bdi>{connection.name}</bdi>» y pulsa <strong>Actualizar</strong>.</li>}
+        {(!session || reason === 'permission' || reason === 'changed') && <li>En <PluginsLink />, abre el complemento vinculado a «<bdi>{connection.name}</bdi>» de Clarín y pulsa <strong>Actualizar</strong>. En ChatGPT puede tener otro nombre.</li>}
         <li>Abre tu Dot, selecciona esa conexión y pega este mensaje tal como está.{multi && ' Basta con enviarlo una vez para toda la lista.'}
           {prompt}
         </li>
         <li>Revisa la cuenta y los permisos en Clarín. Pulsa <strong>Autorizar conexión</strong> cuando se te solicite y comprueba aquí la suscripción.</li>
       </ol>}
       {(ready || needsSetup) && groupMentions && <p><strong>Para probarlo en un grupo habilitado</strong>, usa un número autorizado. Escribe @, selecciona al asistente en la lista de WhatsApp y envía tu pregunta. La respuesta citará tu mensaje en ese mismo grupo. Todos los miembros podrán verla.</p>}
-      {(ready || needsSetup) && <p className="text-[13px] text-slate-600">Actualiza el complemento en ChatGPT para usar las herramientas nuevas. Si vinculaste a Dot antes de añadir los perfiles, vuelve a autorizarlo y suscribirlo para que reciba el nombre y el correo con cada mensaje.</p>}
+      {(ready || needsSetup) && <p className="text-[13px] text-slate-600">Actualiza el complemento en ChatGPT para usar las herramientas nuevas. Si vinculaste a Dot antes de añadir los perfiles, revisa los permisos al reconectar y confirma en Clarín si quieres compartir los nombres y correos con el Dot ya suscrito.</p>}
     </>}
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       {checked && <div role="status" className="basis-full rounded-xl border border-slate-200 bg-white p-3 text-[13px]">
         <p className="font-semibold text-slate-900">Comprobado el {localTime(evidence?.checked_at) || localTime(checkResult)} · {!evidence && status === 'pending' ? 'Suscripción sin confirmar' : dotLabel(connection, lineConnected)}</p>
         {subscribed && expires && <p>Vigente hasta el {expires}.</p>}
-        {delivered && <p>ChatGPT aceptó la última notificación registrada el {delivered}. Esto no confirma que Dot haya respondido.</p>}
+        {delivered && !mismatch && <p>ChatGPT aceptó la última notificación registrada el {delivered}. Esto no confirma que Dot haya respondido.</p>}
         <p>Se consultó el registro de Clarín. La comprobación no envía mensajes ni ejecuta tu Dot.</p>
       </div>}
       {onRefresh && <button type="button" onClick={onRefresh} disabled={refreshing}
@@ -145,14 +156,14 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
         <RefreshCw aria-hidden className={'h-4 w-4 shrink-0 ' + (refreshing ? 'motion-safe:animate-spin' : '')} />
         {refreshing ? 'Comprobando…' : 'Comprobar suscripción'}
       </button>}
-      <details className="min-w-0 sm:ml-auto">
+      {!mismatch && <details className="min-w-0 sm:ml-auto">
         <summary className="min-h-11 cursor-pointer rounded-md py-3 font-medium text-emerald-800 focus-visible:outline-2 focus-visible:outline-emerald-700">{subscribed ? '¿No recibes la respuesta?' : '¿Sigue pendiente?'}</summary>
         <div className="max-w-prose space-y-2 pb-1">
           <p>Usa un número autorizado y envía un mensaje nuevo. {groupMentions ? 'En grupos, selecciona la mención en WhatsApp. Escribir el nombre como texto no basta.' : 'Solo se reciben mensajes de chats individuales.'}</p>
           <p>Tu Dot debe admitir suscripciones (MCP Events). Si cambiaste la lista, las menciones o el estado de recepción, acepta el permiso de recepción <code>mcp:events</code> junto con el de envío y vuelve a pedir la suscripción.</p>
           <p>Solo un Dot puede recibir mensajes por conexión. Para cambiarlo, detén la suscripción anterior en ChatGPT.</p>
         </div>
-      </details>
+      </details>}
     </div>
   </section>
 }
