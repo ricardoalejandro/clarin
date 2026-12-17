@@ -268,7 +268,7 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 	}
 	t.Run("progress and silent status use the original event", func(t *testing.T) {
 		event := incoming(0, "Preparar informe")
-		active := make(map[repository.DotChat]dotPresence)
+		active := make(map[dotPresenceTarget]time.Time)
 		pn := strings.TrimPrefix(members[0].Phone, "+") + "@s.whatsapp.net"
 		const lid = "45678900123@lid"
 		generation, err := repos.Chat.EnsureWhatsAppIdentitySession(ctx, h.account, h.device, h.epoch.String())
