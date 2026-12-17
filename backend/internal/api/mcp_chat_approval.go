@@ -13,6 +13,10 @@ import (
 	"github.com/naperu/clarin/internal/whatsapp"
 )
 
+func (s *Server) DotReadCommitted(account, chat uuid.UUID) {
+	s.invalidateChatCaches(account, &chat)
+}
+
 type mcpManualDevice func(context.Context, uuid.UUID, uuid.UUID) (*domain.Device, error)
 type mcpSendText func(context.Context, uuid.UUID, string, string, *repository.MCPChatQuote) (*domain.Message, error)
 type mcpPrepareGroup func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, []domain.MessageMention, bool) (context.Context, error)
@@ -186,7 +190,7 @@ func (s *Server) sendMCPChatFileVia(ctx context.Context, p repository.MCPChatAct
 	}
 	// Persist an indeterminate or accepted delivery even after disconnection.
 	// The committed admission itself prevents replay if this final update fails.
-	finish, done := context.WithTimeout(context.Background(), 5*time.Second)
+	finish, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer done()
 	result, err := s.repos.MCPFinishSend(finish, p, id, message)
 	if message != nil {

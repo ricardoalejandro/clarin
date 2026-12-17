@@ -101,6 +101,12 @@ func TestMCPEventReconnectRequiresEquivalentConsent(t *testing.T) {
 	// A grant without permission to disclose sender identity is different.
 	phoneEventSession(t, f, line, client, true)
 	assertUnchanged()
+	// A previous release disclosed the phone but never the member profile.
+	// The existing callback cannot silently gain the newly authorized fields.
+	f.exec(t, `UPDATE mcp_event_session_grants SET include_member_services=false WHERE session_id=$1`, old.actor.Session)
+	phoneEventSession(t, f, line, client, false)
+	assertUnchanged()
+	f.exec(t, `UPDATE mcp_event_session_grants SET include_member_services=true WHERE session_id=$1`, old.actor.Session)
 	other := line
 	other.actor.User = uuid.New()
 	f.exec(t, `INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,$3,$4,'unused')`,

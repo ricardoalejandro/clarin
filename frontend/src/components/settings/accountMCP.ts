@@ -8,7 +8,7 @@ export interface DotCheck {
 }
 
 type NoticePermissions = { notice_proactive?: boolean; notice_delegated?: boolean; notice_team?: boolean }
-type Member = { phone: string; name: string }
+type Member = { phone: string; name: string; email?: string }
 
 export interface Connection extends NoticePermissions {
   chatgpt_connected?: boolean
@@ -73,7 +73,7 @@ export function senderPayload(access: Access, senders: Sender[]) {
 export const MAX_DOT_PHONES = 20
 export type EventSettingsDraft = NoticePermissions & {
   enabled: boolean; phones: string[]; pending?: string; groupMentions?: boolean
-  names?: string[]; pendingName?: string; consent?: boolean
+  names?: string[]; pendingName?: string; emails?: string[]; pendingEmail?: string; consent?: boolean
 }
 
 export function noticesEnabled(value: NoticePermissions) {
@@ -103,8 +103,12 @@ export function connectionEventSettings(connection?: Connection): EventSettingsD
   const phones = connection ? eventPhones(connection) : []
   const draft = { enabled: connection?.events_enabled === true, phones, groupMentions: !!connection?.events_group_mentions }
   if (!connection || (!connection.notice_members?.length && !noticesEnabled(connection))) return draft
-  const names = new Map(connection.notice_members?.map(m => [m.phone, m.name]))
-  return { ...draft, ...noticePermissions(connection), names: phones.map(phone => names.get(phone) ?? ''), consent: noticesEnabled(connection) }
+  const members = new Map(connection.notice_members?.map(member => [member.phone, member]))
+  return {
+    ...draft, ...noticePermissions(connection), consent: noticesEnabled(connection),
+    names: phones.map(phone => members.get(phone)?.name ?? ''),
+    emails: phones.map(phone => members.get(phone)?.email ?? ''),
+  }
 }
 
 export function normalizedEventPhone(value: string) {
@@ -143,20 +147,31 @@ export function eventPhoneProblem(settings: EventSettingsDraft, access: Access, 
 
 export function eventDraftMembers(settings: EventSettingsDraft): Member[] {
   return eventDraftPhones(settings).map((phone, index) => {
-    const name = index === settings.phones.length ? settings.pendingName : settings.names?.[index]
-    return { phone, name: (name ?? '').normalize('NFC').trim().replace(/\s+/g, ' ') }
+    const pending = index === settings.phones.length
+    const name = pending ? settings.pendingName : settings.names?.[index]
+    const email = (pending ? settings.pendingEmail : settings.emails?.[index])?.trim()
+    return { phone, name: (name ?? '').normalize('NFC').trim().replace(/\s+/g, ' '), ...(email ? { email } : {}) }
   })
+}
+
+function validMemberEmail(email: string) {
+  if (new TextEncoder().encode(email).length > 254 || /[\p{Cc}\p{Cf}\s<>\[\],;:()"\\]/u.test(email)) return false
+  return /^[^.@]+(?:\.[^.@]+)*@[^.@]+(?:\.[^.@]+)+$/.test(email)
 }
 
 export function noticeProblem(settings: EventSettingsDraft) {
   if (!settings.enabled) return null
   const members = eventDraftMembers(settings)
-  if (settings.pendingName?.trim() && members.length !== settings.phones.length + 1) {
-    return 'Indica un solo número para ese nombre o borra el nombre para pegar varios números.'
+  if ((settings.pendingName?.trim() || settings.pendingEmail?.trim()) && members.length !== settings.phones.length + 1) {
+    return 'Indica un solo número para ese nombre o correo. Para pegar varios números, deja ambos campos vacíos.'
   }
   const seen = new Set<string>()
   for (const [index, member] of members.entries()) {
-    const name = member.name
+    const { name, email } = member
+    if (email && !name) return 'Escribe el nombre del integrante ' + (index + 1) + ' para asociar su correo.'
+    if (email && !validMemberEmail(email)) {
+      return 'Revisa el correo del integrante ' + (index + 1) + '. Usa una dirección como nombre@ejemplo.com.'
+    }
     if (!name && !noticesEnabled(settings)) continue
     if (!name) return 'Para enviar avisos, escribe el nombre de cada integrante. Si pegaste varios números, pulsa Añadir número.'
     if (!/^\p{L}[\p{L}\p{M}\p{N} .'’\-]{0,59}$/u.test(name)) return `Revisa el nombre del integrante ${index + 1}. Debe comenzar por una letra y tener hasta 60 caracteres.`
@@ -306,7 +321,10 @@ export function editedClientPayload(original: Connection, draft: Access, senders
   const notices = memberSettings(events)
   if (noticeProblem(events)) return null
   if (noticePermissionsChanged(beforeNotices, notices) || JSON.stringify(beforeNotices.notice_members) !== JSON.stringify(notices.notice_members)) {
-    change = { ...change, ...notices, notice_revision: original.notice_revision, notice_members_revision: original.notice_members_revision }
+    // Older clients omit this field. Only an explicit empty string clears a saved address.
+    const savedEmails = new Set(beforeNotices.notice_members.filter(m => m.email).map(m => m.phone))
+    const notice_members = notices.notice_members.map(m => !m.email && savedEmails.has(m.phone) ? { ...m, email: '' } : m)
+    change = { ...change, ...notices, notice_members, notice_revision: original.notice_revision, notice_members_revision: original.notice_members_revision }
   }
   const listChanged = events.enabled && JSON.stringify(eventDraftPhones(beforeEvents).sort()) !== JSON.stringify(eventDraftPhones(events).sort())
   const mentionsChanged = events.enabled && !!beforeEvents.groupMentions !== !!events.groupMentions

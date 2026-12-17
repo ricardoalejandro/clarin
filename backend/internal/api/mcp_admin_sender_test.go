@@ -126,7 +126,7 @@ func TestMessagingMultipleEventSettingsPatch(t *testing.T) {
 func TestMessagingNoticeSettingsPatch(t *testing.T) {
 	var cfg messagingSenderConfig
 	if err := json.Unmarshal([]byte(`{
-		"notice_members":[{"phone":"+12025550100","name":"Eva"}],
+		"notice_members":[{"phone":"+12025550100","name":"Eva","email":"eva@example.org"}],
 		"notice_team":false, "notice_proactive":true, "notice_consent":true,
 		"notice_revision":4, "notice_members_revision":6
 	}`), &cfg); err != nil {
@@ -139,7 +139,10 @@ func TestMessagingNoticeSettingsPatch(t *testing.T) {
 		got.NoticeMembers == nil || len(*got.NoticeMembers) != 1 || (*got.NoticeMembers)[0].Name != "Eva" {
 		t.Fatal("lost an explicit permission, member or revision", err)
 	}
-	for _, bad := range []string{`null`, `{}`, `[{"name":"Eva","phone":"+12025550100","id":"overwrite"}]`} {
+	if email := (*got.NoticeMembers)[0].Email; email == nil || *email != "eva@example.org" {
+		t.Fatal("member email missing from edit")
+	}
+	for _, bad := range []string{`null`, `{}`, `[{"name":"Eva","phone":"+12025550100","id":"overwrite"}]`, `[{"name":"Eva","phone":"+12025550100","email":true}]`} {
 		if _, err = (messagingSenderConfig{NoticeMembers: json.RawMessage(bad)}).settings(); err == nil {
 			t.Error("accepted a malformed or identity-bearing directory")
 		}

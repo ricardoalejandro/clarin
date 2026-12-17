@@ -146,7 +146,8 @@ it('keeps a new read-only connection opted out and requires a verified line befo
   back()
   fireEvent.click(screen.getByRole('radio',{name:'Hablar con Dot por WhatsApp'}))
   fireEvent.click(screen.getByText('¿Qué le escribo a Dot?'))
-  expect(screen.getByRole('button',{name:'Copiar mensaje'})).toBeVisible()
+  expect(screen.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
+  expect(screen.getByText(/Después de guardar la conexión/)).toBeVisible()
   next()
   expect(screen.getByRole('button',{name:'Continuar'})).toBeDisabled()
   fireEvent.change(screen.getByLabelText('WhatsApp del asistente'),{target:{value:sender.epoch_id}})
@@ -348,6 +349,20 @@ it.each(['remove', 'disable'])('requires consent before restoring direct sending
     : { events_revision:3, events_enabled:false }])
 })
 
+it('offers the revised Dot instructions after a profile-only edit without changing the authorized numbers', async () => {
+  const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  fireEvent.change(form.getByLabelText('Nombre del integrante 2'), {target:{value:'María'}})
+  fireEvent.change(form.getByLabelText('Correo del integrante 2'), {target:{value:'maria@example.org'}})
+  expect(card.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
+  fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
+  fireEvent.click(await card.findByRole('button',{name:'Ver mensaje'}))
+  expect(card.getByText(/DIRECTORIO GUARDADO/)).toHaveTextContent(/12025550112.*María.*maria@example.org/)
+  expect(fixture.writes).toHaveLength(1)
+  expect(fixture.writes[0]).not.toHaveProperty('events_authorized_phones')
+})
+
 it('renews changes inside a shared list without expanding permissions and prevents edits until a failed refresh recovers', async () => {
   const {card,fixture} = await existingAssistant(['+12025550111', '+12025550112'])
   fireEvent.click(card.getByRole('button',{name:'Editar'}))
@@ -357,6 +372,7 @@ it('renews changes inside a shared list without expanding permissions and preven
   fixture.unavailable = true
   fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
   expect(await screen.findByText(/última información disponible/)).toHaveAttribute('role', 'alert')
+  expect(card.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
   expect(card.getByRole('button',{name:'Comprobar suscripción'})).toBeEnabled()
   expect(card.queryByText(/Hola, Dot/)).toBeNull()
   expect(card.getByRole('button',{name:'Editar'})).toBeDisabled()
@@ -400,6 +416,7 @@ it('enables group mentions with only one authorized number after confirming the 
   fireEvent.click(form.getByRole('button',{name:'Guardar cambios'}))
   expect(await card.findByText('Menciones en grupos')).toBeVisible()
   expect(card.getByText('Solo respuestas en el chat de origen')).toBeVisible()
+  fireEvent.click(card.getByRole('button', {name:'Ver mensaje'}))
   expect(card.getByText(/Responde en el mismo grupo citando el mensaje/)).toBeVisible()
   expect(fixture.writes).toEqual([{
     events_revision:3, events_group_mentions:true,

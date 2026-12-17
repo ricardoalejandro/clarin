@@ -191,6 +191,25 @@ describe('account-scoped MCP', () => {
       events_enabled: false, notice_proactive: false, notice_members: [], notice_revision: 3, notice_members_revision: 10,
     })
   })
+  it('matches saved emails by phone and sends explicit clearing only for removed addresses', () => {
+    const original: Connection = {
+      id: 'dot', name: 'Prueba', oauth_redirect_uri: redirect, status: 'active', allow_send: true, send_only: true,
+      events_enabled: true, sender_epoch_id: first.epoch_id, events_authorized_phones: [second.phone, '+12025550199'],
+      notice_members: [{ name: 'Ana', phone: '+12025550199', email: 'ana@example.org' }, { name: 'Eva', phone: second.phone }],
+      events_revision: 7, notice_revision: 3, notice_members_revision: 10,
+    }
+    const draft = connectionEventSettings(original)
+    expect(draft.emails).toEqual(['', 'ana@example.org'])
+    const edit = (emails: string[]) => editedClientPayload(original, connectionAccess(original), senders, policy, { ...draft, emails })
+    expect(edit(['', 'ana@example.org'])).toBeNull()
+    for (const email of ['ana@', 'ana..ruiz@example.org', 'a\u202e@example.org', 'a@exam\nple.org', 'a@[127.0.0.1]', 'á'.repeat(128) + '@x.org']) {
+      expect(edit(['', email])).toBeNull()
+    }
+    expect(edit(['', ''])).toMatchObject({
+      notice_members: [{ phone: second.phone, name: 'Eva' }, { phone: '+12025550199', name: 'Ana', email: '' }],
+      events_revision: 7, notice_revision: 3, notice_members_revision: 10,
+    })
+  })
   it('requires unique valid member names and consent for each private notice permission', () => {
     const access = send(first.epoch_id)
     for (const key of ['notice_proactive', 'notice_delegated', 'notice_team']) {

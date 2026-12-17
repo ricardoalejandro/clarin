@@ -22,7 +22,8 @@ func mcpFail(c *fiber.Ctx, status int, msg string) error {
 }
 func mcpDBFailure(c *fiber.Ctx, err error) error {
 	if errors.Is(err, repository.ErrMCPClientSettings) || errors.Is(err, domain.ErrMCPNoticeMembers) ||
-		errors.Is(err, domain.ErrMCPNoticeConsent) || errors.Is(err, domain.ErrMCPNoticeName) || errors.Is(err, domain.ErrMCPNoticeProfile) {
+		errors.Is(err, domain.ErrMCPNoticeConsent) || errors.Is(err, domain.ErrMCPNoticeName) || errors.Is(err, domain.ErrMCPNoticeProfile) ||
+		errors.Is(err, domain.ErrMCPNoticeEmail) {
 		return mcpFail(c, 400, err.Error())
 	}
 	if errors.Is(err, repository.ErrMCPEventSettingsConflict) {

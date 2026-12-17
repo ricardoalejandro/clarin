@@ -36,6 +36,7 @@ func TestNoticeOAuthDisclosure(t *testing.T) {
 		for phrase, want := range map[string]bool{
 			"sin pedir confirmación":               tc.proactive,
 			"a otra persona":                       tc.delegated,
+			"recordatorios privados para sí mismo": tc.delegated,
 			"incluido el solicitante":              tc.team,
 			"confirmará cada encargo por WhatsApp": tc.delegated || tc.team,
 			"cualquier integrante podrá cancelar":  tc.delegated || tc.team,

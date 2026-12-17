@@ -302,6 +302,7 @@ test('walks through Dot without granting history and keeps the subscription pend
   await page.getByRole('button',{name:'Crear conexión'}).click()
   await expect(page.getByText('mcp:send mcp:events',{exact:true})).toBeVisible()
   await expect(page.getByText('Por comprobar',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Ver mensaje'}).click()
   await expect(page.getByText(/suscríbete a los mensajes nuevos/)).toBeVisible()
   expect(fixture.changes).toEqual([{method:'POST',body:{...creationDefaults,...directPayload(first),name:'Asistente',oauth_redirect_uri:'https://chatgpt.com/connector/oauth/ejemplo',send_only:true,events_enabled:true,events_authorized_phones:['+12025550199']}}])
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth',await page.evaluate(() => document.documentElement.clientWidth))
@@ -336,6 +337,7 @@ test('stages private notices, verifies consent, and edits the same member list w
   await page.getByLabel('Nombre del integrante 2').fill('Ána')
   await expect(page.getByText(/Hay nombres repetidos/)).toBeVisible()
   await page.getByLabel('Nombre del integrante 2').fill('Ana Ruiz')
+  await page.getByLabel('Correo del integrante 2').fill('ana@example.org')
   await expect(page.getByRole('button',{name:'Continuar'})).toBeDisabled()
   const consent = page.getByRole('checkbox',{name:/Confirmo que los integrantes/})
   await consent.check()
@@ -351,15 +353,22 @@ test('stages private notices, verifies consent, and edits the same member list w
   const row = page.getByRole('article',{name:'ChatGPT QA'})
   await expect(row.getByText('Respuestas y avisos privados')).toBeVisible()
   await expect(row.getByText('mcp:send mcp:events mcp:send:authorized_outbound',{exact:true})).toBeVisible()
-  await expect(row.getByText(/send_authorized_whatsapp_message/)).not.toContainText('Ana Ruiz')
+  await expect(row.getByText(/ana@example.org/)).toHaveCount(0)
+  await row.getByRole('button',{name:'Ver mensaje'}).click()
+  const instructions = row.getByText(/send_authorized_whatsapp_message/)
+  await expect(instructions).toContainText('Ana Ruiz')
+  await expect(instructions).toContainText('ana@example.org')
+  await expect(instructions).toContainText('self=true')
+  await expectPanelFits(page)
   expect(fixture.changes).toEqual([{method:'POST', body:{
     ...creationDefaults,...directPayload(first),name:'ChatGPT QA',oauth_redirect_uri:redirect,send_only:true,events_enabled:true,
     events_authorized_phones:authorized.slice(0,2), notice_proactive:true, notice_delegated:true, notice_team:true, notice_consent:true,
-    notice_members:[{phone:authorized[0],name:'Ana'}, {phone:authorized[1],name:'Ana Ruiz'}],
+    notice_members:[{phone:authorized[0],name:'Ana'}, {phone:authorized[1],name:'Ana Ruiz',email:'ana@example.org'}],
   }}])
   await page.setViewportSize({width:375,height:812})
   await row.getByRole('button',{name:'Editar'}).click()
   await expect(row.getByLabel('Nombre del integrante 2')).toHaveValue('Ana Ruiz')
+  await expect(row.getByLabel('Correo del integrante 2')).toHaveValue('ana@example.org')
   await row.getByRole('button',{name:'Quitar ' + authorized[0]}).click()
   await expect(row.getByRole('checkbox',{name:'Consultar chats'})).toHaveCount(0)
   await expect(row.getByText(/podrá iniciar envíos a otros destinatarios/)).toHaveCount(0)
@@ -367,7 +376,7 @@ test('stages private notices, verifies consent, and edits the same member list w
   await row.getByRole('button',{name:'Guardar cambios'}).click()
   await expect(row.getByText('1 de 20 números autorizados')).toBeVisible()
   expect(fixture.changes[1].body).toMatchObject({
-    events_authorized_phones:[authorized[1]],notice_members:[{phone:authorized[1],name:'Ana Ruiz'}],notice_consent:true,
+    events_authorized_phones:[authorized[1]],notice_members:[{phone:authorized[1],name:'Ana Ruiz',email:'ana@example.org'}],notice_consent:true,
     events_revision:2, notice_revision:3, notice_members_revision:4,
   })
   await row.getByRole('button',{name:'Editar'}).click()
@@ -409,6 +418,7 @@ test('adds 20 numbers on mobile and rejects the entire 21-number draft without g
   const row = page.getByRole('article',{name:'ChatGPT QA'})
   await expect(row.getByText('20 de 20 números autorizados')).toBeVisible()
   await expect(row.getByText('Solo respuestas en el chat de origen')).toBeVisible()
+  await row.getByRole('button',{name:'Ver mensaje'}).click()
   await expect(row.getByText(/event_id.*como único destino/)).toBeVisible()
   await expect(row.getByText(authorized[0],{exact:true})).toHaveCount(0)
   await expectPanelFits(page)
@@ -435,6 +445,7 @@ test('keeps one group-enabled sender in reply-only mode and explains real mentio
   const row = page.getByRole('article',{name:'ChatGPT QA'})
   await expect(row.getByText('Menciones en grupos',{exact:true})).toBeVisible()
   await expect(row.getByText('mcp:send mcp:events',{exact:true})).toBeVisible()
+  await row.getByRole('button',{name:'Ver mensaje'}).click()
   await expect(row.getByText(/Responde en el mismo grupo citando el mensaje/)).toBeVisible()
   await expect(row.getByText(/Escribe @, selecciona al asistente/)).toBeVisible()
   await expect(row.getByText('Sin sesión de ChatGPT')).toBeVisible()

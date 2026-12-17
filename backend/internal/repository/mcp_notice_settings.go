@@ -84,10 +84,36 @@ func (s MCPClientSettings) applyNoticeSettings(current domain.MCPClient, on, sen
 	}
 	var err error
 	current.NoticeMembers, err = domain.NormalizeMCPNoticeMembers(members, phones, current.NoticesEnabled())
-	if err == nil && noticeAudienceExpanded(previous, current) && (s.NoticeConsent == nil || !*s.NoticeConsent) {
+	if err != nil {
+		return current, err
+	}
+	if noticeAudienceExpanded(previous, current) && (s.NoticeConsent == nil || !*s.NoticeConsent) {
 		return current, domain.ErrMCPNoticeConsent
 	}
-	return current, err
+	// Preserve email on edits by older clients. Only the same authorized
+	// number in this connection can inherit an address, never a matching name.
+	saved := make(map[string]*string, len(previous.NoticeMembers))
+	for _, member := range previous.NoticeMembers {
+		saved[member.Phone] = member.Email
+	}
+	for i, member := range current.NoticeMembers {
+		if member.Email == nil {
+			current.NoticeMembers[i].Email = saved[member.Phone]
+		} else if *member.Email == "" {
+			current.NoticeMembers[i].Email = nil
+		}
+	}
+	return current, nil
+}
+
+func sameNoticeMember(a, b domain.MCPNoticeMember) bool {
+	if a.Name != b.Name || a.Phone != b.Phone {
+		return false
+	}
+	if a.Email == nil || b.Email == nil {
+		return a.Email == b.Email
+	}
+	return *a.Email == *b.Email
 }
 
 // The caller holds the connection row lock. Preserve recipient IDs on edits
@@ -95,8 +121,12 @@ func (s MCPClientSettings) applyNoticeSettings(current domain.MCPClient, on, sen
 func replaceMCPNoticeMembersTx(ctx context.Context, tx pgx.Tx, account, client, user uuid.UUID, previous, next domain.MCPClient) error {
 	members := next.NoticeMembers
 	phones, names := make([]string, len(members)), make([]string, len(members))
+	emails := make([]string, len(members))
 	for i, m := range members {
 		phones[i], names[i] = m.Phone, m.Name
+		if m.Email != nil {
+			emails[i] = *m.Email
+		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM mcp_notice_members
 		WHERE account_id=$1 AND client_id=$2 AND phone<>ALL($3::text[])`, account, client, phones); err != nil {
@@ -105,18 +135,18 @@ func replaceMCPNoticeMembersTx(ctx context.Context, tx pgx.Tx, account, client, 
 	// Preserve the original evidence when changing a label or reducing
 	// permissions. New and expanded grants require the admin's attestation.
 	_, err := tx.Exec(ctx, `INSERT INTO mcp_notice_members AS old
-		(account_id,client_id,phone,name,consent_purposes,consented_by,consented_at)
-		SELECT $1,$2,m.phone,m.name,$5::text[],
+		(account_id,client_id,phone,name,email,consent_purposes,consented_by,consented_at)
+		SELECT $1,$2,m.phone,m.name,NULLIF(m.email,''),$5::text[],
 			CASE WHEN cardinality($5::text[])>0 THEN $6::uuid END,
 			CASE WHEN cardinality($5::text[])>0 THEN NOW() END
-		FROM unnest($3::text[],$4::text[]) AS m(phone,name)
+		FROM unnest($3::text[],$4::text[],$8::text[]) AS m(phone,name,email)
 		ON CONFLICT (account_id,client_id,phone) DO UPDATE SET
-			name=EXCLUDED.name,
+			name=EXCLUDED.name, email=EXCLUDED.email,
 			consent_purposes=CASE WHEN $7::boolean THEN EXCLUDED.consent_purposes ELSE
 				ARRAY(SELECT purpose FROM unnest(old.consent_purposes) AS x(purpose) WHERE purpose=ANY($5::text[])) END,
 			consented_by=CASE WHEN $7::boolean OR cardinality($5::text[])=0 THEN EXCLUDED.consented_by ELSE old.consented_by END,
 			consented_at=CASE WHEN $7::boolean OR cardinality($5::text[])=0 THEN EXCLUDED.consented_at ELSE old.consented_at END
-		WHERE (old.name,old.consent_purposes) IS DISTINCT FROM (EXCLUDED.name,EXCLUDED.consent_purposes)`,
-		account, client, phones, names, noticePurposes(next), user, noticePurposesExpanded(previous, next))
+		WHERE (old.name,old.email,old.consent_purposes) IS DISTINCT FROM (EXCLUDED.name,EXCLUDED.email,EXCLUDED.consent_purposes)`,
+		account, client, phones, names, noticePurposes(next), user, noticePurposesExpanded(previous, next), emails)
 	return err
 }

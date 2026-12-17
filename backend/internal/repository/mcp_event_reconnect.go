@@ -32,7 +32,7 @@ func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeI
 	var previous uuid.UUID
 	err := tx.QueryRow(ctx, `WITH eligible AS MATERIALIZED (
 		SELECT g.session_id,g.events_revision,g.device_id,g.epoch_id,g.owner_id,g.session_fingerprint,
-		       e.include_sender_identity,auth.scope,auth.first_seen_at,
+		       e.include_sender_identity,e.include_member_services,auth.scope,auth.first_seen_at,
 		       EXISTS(SELECT FROM mcp_notice_grants n JOIN mcp_clients c
 		              ON c.id=n.client_id AND c.account_id=n.account_id AND c.notice_revision=n.notice_revision
 		              WHERE n.account_id=g.account_id AND n.client_id=g.client_id
@@ -56,6 +56,7 @@ func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeI
 	  AND prior.first_seen_at<=code.created_at AND s.created_at<=code.created_at
 	  AND prior.first_seen_at<fresh.first_seen_at AND prior.scope=fresh.scope
 	  AND prior.include_sender_identity=fresh.include_sender_identity AND prior.notices=fresh.notices
+	  AND prior.include_member_services=fresh.include_member_services
 	  AND prior.device_id=fresh.device_id AND prior.epoch_id=fresh.epoch_id
 	  AND prior.owner_id=fresh.owner_id AND prior.session_fingerprint=fresh.session_fingerprint
 	RETURNING s.id,prior.session_id`,

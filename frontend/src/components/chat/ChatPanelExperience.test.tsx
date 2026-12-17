@@ -299,6 +299,28 @@ describe('ChatPanel experience invariants', () => {
     expect(gif.getAttribute('src')).toBe('/qa-gif.mp4')
     expect(editor).toHaveValue('Borrador al volver')
   })
+  it('retries a failed WhatsApp receipt once while keeping the successful local read', async () => {
+    const incoming = { ...message, is_from_me: false, body: 'Consulta visible' }
+    const receipts: string[][] = []
+    const localReads = vi.fn()
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/chats/chat-1') return Promise.resolve(jsonResponse({ success: true, chat: { ...chat, unread_count: 1 }, device: device('connected') }))
+      if (url.includes('/messages?')) return Promise.resolve(jsonResponse({ success: true, messages: [incoming] }))
+      if (url.endsWith('/read-receipt')) {
+        receipts.push(JSON.parse(String(init?.body)).message_ids)
+        return Promise.resolve(jsonResponse({ success: false }, false, 503))
+      }
+      if (url.endsWith('/read')) return Promise.resolve(jsonResponse({ success: true, unread_count: 0 }))
+      return Promise.resolve(jsonResponse({ success: true, stickers: [], quick_replies: [] }))
+    }))
+    render(<ChatPanel chatId={chat.id} initialChat={{ ...chat, unread_count: 1 }} onRead={localReads} />)
+    await waitFor(() => expect(localReads).toHaveBeenCalledOnce())
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(receipts).toEqual([[incoming.message_id], [incoming.message_id]])
+    expect(localReads).toHaveBeenCalledOnce()
+  })
   it('marks the outgoing canonical boundary and preserves pending attention beyond the latest history window', async () => {
     const onRead = vi.fn()
     const fetchMock = vi.fn((input: RequestInfo | URL) => {

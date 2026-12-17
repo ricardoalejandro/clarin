@@ -4,7 +4,6 @@ import {
   connectionEventSettings, connectionFilePolicy, eventAccess, eventDraftPhones, eventSettingsProblem, filePolicyPayload,
   eventDraftMembers, newClientPayload, noticesEnabled, noticeSummary, profileLabels, senderPayload, usesSharedDot, validMCPRedirect, type Access, type ConnectionGoal, type Sender,
 } from './accountMCP'
-import { DotPrompt } from './DotActivationGuide'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
 import { GoalPicker, Progress, RegisterFields, primary, secondary } from './MCPSetup'
 
@@ -64,10 +63,7 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
           <p className="flex gap-2"><Info aria-hidden size={16} className="mt-0.5 shrink-0"/>Necesitas una línea para el asistente y un Dot de ChatGPT que admita suscripciones. Cada persona le escribirá desde su propio WhatsApp.</p>
           <details>
             <summary className="min-h-11 cursor-pointer py-3 font-semibold text-emerald-800">¿Qué le escribo a Dot?</summary>
-            <div className="pb-3">
-              <p>Una vez que autorices la conexión, selecciónala en tu Dot y envíale este mensaje. Podrás comprobar la suscripción en Clarín.</p>
-              <DotPrompt settings={events}/>
-            </div>
+            <p className="pb-3">Después de guardar la conexión, podrás copiar el mensaje con los integrantes y permisos elegidos. Pégalo en Dot y comprueba la suscripción en Clarín.</p>
           </details>
         </div>}
       </>}
@@ -95,11 +91,11 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
           {line && <p>{line.name} · {line.phone}</p>}
           {dot && <p>Dot recibirá mensajes nuevos de {phones.length > 1 ? `estos ${phones.length} números` : 'este número'}.</p>}
           {dot && <ul className="tabular-nums [overflow-wrap:anywhere]">
-            {eventDraftMembers(events).map(({ phone, name }) => <li key={phone}>{name && <bdi>{name} · </bdi>}{phone}</li>)}
+            {eventDraftMembers(events).map(({ phone, name, email }) => <li key={phone}>{name && <bdi>{name} · </bdi>}{phone}{email && <bdi> · {email}</bdi>}</li>)}
           </ul>}
           {notices && <p className="font-medium">Permisos de avisos · {noticeSummary(events)}</p>}
           {events.groupMentions && <p>También responderá a menciones de la lista en grupos habilitados. Todo el grupo podrá ver la respuesta.</p>}
-          {multi && <p>Todos usarán el mismo Dot. Evita incluir datos privados en su memoria o en sus instrucciones.</p>}
+          {multi && <p>Todos usarán el mismo Dot y podrán compartir información de trabajo del equipo. Las instrucciones incluirán el directorio de integrantes.</p>}
           {sending && !multi && <p>ChatGPT podrá enviar mensajes directamente desde esta línea.</p>}
           {policy.mode === 'trusted' && <p className="font-medium text-amber-900">Se admitirán archivos de cualquier dominio HTTPS público.</p>}
           {!canProceed && <p role="alert" className="text-amber-900">La línea ya no está disponible. Vuelve al paso anterior para elegir otra.</p>}

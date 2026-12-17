@@ -60,6 +60,7 @@ func noticeTestSession(t *testing.T, ctx context.Context, h *dotCompatibilityHar
 
 type noticeTestReceipt struct {
 	ID      string `json:"notice_id"`
+	Self    bool
 	Code    string
 	Preview string
 	Hint    string `json:"confirmation_hint"`
@@ -235,10 +236,82 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 	}
 	call(noticeRecipientsTool, args{}, true)
 	token = noticeTestSession(t, ctx, h, client.ID, true)
+	t.Run("assistant instructions and status metadata", func(t *testing.T) {
+		for _, method := range []string{"initialize", "tools/list"} {
+			params := args{}
+			if method == "initialize" {
+				params = args{"protocolVersion": "2025-06-18", "capabilities": args{}, "clientInfo": args{"name": "QA", "version": "1"}}
+			}
+			body, _ := json.Marshal(args{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+			req := httptest.NewRequest(http.MethodPost, mcpResourceURI, bytes.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			bodyText := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(bodyText, dotTaskTool) || !strings.Contains(bodyText, "task_status") {
+				t.Fatalf("missing task metadata for %s (HTTP %d)", method, rec.Code)
+			}
+			if method == "initialize" && (!strings.Contains(bodyText, "sender_email") || !strings.Contains(bodyText, "self=true")) {
+				t.Fatal("missing member guidance")
+			}
+			if method == "tools/list" && strings.Contains(bodyText, "task_event_id") {
+				t.Fatal("private routing parameter exposed to shared assistant")
+			}
+		}
+	})
 	ids := map[string]string{}
 	for _, m := range call(noticeRecipientsTool, args{}, false).Recipients {
 		ids[m.Name] = m.ID
 	}
+	t.Run("progress and silent status use the original event", func(t *testing.T) {
+		event := incoming(0, "Preparar informe")
+		active := make(map[repository.DotChat]time.Time)
+		var signals []string
+		h.server.SendDotSignal = func(_ context.Context, account, device uuid.UUID, fingerprint, jid, message string, typing bool) error {
+			if account != h.account || device != h.device || fingerprint != h.epoch.String() || jid != strings.TrimPrefix(members[0].Phone, "+")+"@s.whatsapp.net" {
+				t.Error("wrong chat for typing or receipt")
+			}
+			switch {
+			case message != "":
+				signals = append(signals, "read")
+			case typing:
+				signals = append(signals, "typing")
+			default:
+				signals = append(signals, "paused")
+			}
+			return nil
+		}
+		defer func() { h.server.SendDotSignal = nil }()
+		call(dotTaskTool, args{"event_id": event, "task_status": "processing"}, false)
+		h.server.refreshDotActivity(ctx, active, false)
+		if strings.Join(signals, ",") != "typing,read" {
+			t.Fatalf("initial signals %v", signals)
+		}
+		args1 := args{"event_id": event, "body": "Avance", "task_status": "progress", "idempotency_key": uuid.New()}
+		call("send_chat_message", args1, false)
+		call("send_chat_message", args1, false)
+		h.server.refreshDotActivity(ctx, active, false)
+		if len(active) != 1 || strings.Join(signals, ",") != "typing,read,typing" {
+			t.Fatalf("progress did not resume typing: %v", signals)
+		}
+		// An independent notice can arrive while this very chat awaits a result.
+		n := call(prepareNoticeTool, args{"recipient_id": ids["Ana"], "purpose": "work_suggestion", "body": "Revisar la agenda.", "idempotency_key": uuid.New()}, false)
+		sent := call(sendNoticeTool, args{"notice_id": n.ID}, false)
+		h.server.refreshDotActivity(ctx, active, true)
+		if len(sent.Recipients) != 1 || sent.Recipients[0].Status != "provider_accepted" || len(active) != 1 || signals[len(signals)-1] != "typing" {
+			t.Fatal("notification blocked or interrupted the live task")
+		}
+		call("send_chat_message", args{"event_id": event, "body": "Final", "task_status": "completed", "idempotency_key": uuid.New()}, false)
+		call(dotTaskTool, args{"event_id": event, "task_status": "processing"}, false)
+		h.server.refreshDotActivity(ctx, active, false)
+		if len(active) != 0 || signals[len(signals)-1] != "paused" {
+			t.Fatal("late update restarted the task")
+		}
+		call(dotTaskTool, args{"event_id": event, "task_status": "other"}, true)
+	})
 	bruno, celia := ids["Bruno"], ids["Celia"]
 	if len(ids) != 3 || bruno == "" || celia == "" {
 		t.Fatal("incomplete private directory")
@@ -414,6 +487,52 @@ func TestNoticeWorkflowHTTP(t *testing.T) {
 	call(cancelNoticeTool, args{"notice_id": cancelled.ID, "event_id": incoming(1, "CANCELAR "+cancelled.Code)}, false)
 	exec(`UPDATE mcp_notices SET send_at=clock_timestamp() WHERE account_id=$1 AND id=$2`, h.account, cancelled.ID)
 	call(sendNoticeTool, args{"notice_id": cancelled.ID}, true)
+
+	// A personal reminder is a one-use private request, independent of any
+	// delegated preview. Dot keeps the schedule and only needs the notice ID.
+	self := args{"purpose": "reminder", "self": true, "body": "Tomar agua", "idempotency_key": uuid.New(),
+		"event_id": incoming(1, "Recuérdame tomar agua en cinco minutos"), "send_at": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339)}
+	exec(`UPDATE mcp_event_session_grants SET include_member_services=false WHERE account_id=$1 AND client_id=$2`, h.account, client.ID)
+	call(prepareNoticeTool, self, true)
+	exec(`UPDATE mcp_event_session_grants SET include_member_services=true WHERE account_id=$1 AND client_id=$2`, h.account, client.ID)
+	if !call(noticeRecipientsTool, args{}, false).Self {
+		t.Fatal("missing personal reminder capability")
+	}
+	personal := call(prepareNoticeTool, self, false)
+	if !personal.Self || personal.Status != "ready" || personal.Hint != "" || personal.Preview != "" ||
+		len(personal.Recipients) != 1 || personal.Recipients[0].ID != bruno || call(prepareNoticeTool, self, false).ID != personal.ID {
+		t.Fatal("personal reminder was not bound to its requester")
+	}
+	self["idempotency_key"] = uuid.New()
+	call(prepareNoticeTool, self, true) // a new key cannot replay the request
+	call(sendNoticeTool, args{"notice_id": personal.ID}, true)
+	for who := range 2 {
+		notices := call(listNoticesTool, args{"event_id": incoming(who, "Mis recordatorios")}, false)
+		found := false
+		for _, item := range notices.Notices {
+			found = found || item.ID == personal.ID
+		}
+		if found != (who == 1) {
+			t.Fatal("personal reminder directory mixed up team members")
+		}
+	}
+	call(cancelNoticeTool, args{"notice_id": personal.ID, "event_id": incoming(0, "CANCELAR "+personal.Code)}, true)
+	exec(`UPDATE mcp_notices SET send_at=clock_timestamp() WHERE account_id=$1 AND id=$2`, h.account, personal.ID)
+	delivered := dispatch(personal)
+	if len(delivered.Recipients) != 1 || delivered.Recipients[0].Status != "provider_accepted" || delivered.Recipients[0].ID != bruno {
+		t.Fatal("personal reminder not delivered to Bruno")
+	}
+	var correct bool
+	if err := h.db.QueryRow(ctx, `SELECT chat_id=$3 AND body=$4 FROM messages WHERE account_id=$1 AND send_operation_id=$2`,
+		h.account, delivered.Recipients[0].Operation, h.outsiderChat, "Dot · Recordatorio\n\nTomar agua").Scan(&correct); err != nil || !correct {
+		t.Fatal("incorrect chat or attribution for the reminder", err)
+	}
+	self["event_id"] = incoming(0, "Recuérdame tomar agua en cinco minutos")
+	another := call(prepareNoticeTool, self, false)
+	call(cancelNoticeTool, args{"notice_id": another.ID, "event_id": incoming(0, "CANCELAR "+another.Code)}, false)
+	if call(noticeStatusTool, args{"notice_id": another.ID}, false).Status != "cancelled" {
+		t.Fatal("requester could not cancel the personal reminder")
+	}
 
 	// Dot retained only the notice ID. Reauthorizing after a membership
 	// change must not add an unconfirmed person or revive a removed one.

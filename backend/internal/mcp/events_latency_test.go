@@ -43,7 +43,8 @@ func checkCommitToWebhook(t *testing.T, withNotices bool) {
 		members := make([]domain.MCPNoticeMember, len(phones))
 		for i := range phones {
 			phones[i] = fmt.Sprintf("+120255501%02d", i+1)
-			members[i] = domain.MCPNoticeMember{Name: fmt.Sprintf("Integrante %d", i+1), Phone: phones[i]}
+			email := fmt.Sprintf("equipo%d@example.invalid", i+1)
+			members[i] = domain.MCPNoticeMember{Name: fmt.Sprintf("Integrante %d", i+1), Phone: phones[i], Email: &email}
 		}
 		yes := true
 		settings := repository.MCPClientSettings{EventsAuthorizedPhones: &phones, NoticeMembers: &members,
@@ -57,8 +58,8 @@ func checkCommitToWebhook(t *testing.T, withNotices bool) {
 		VALUES($1::uuid,$2,$3,$1::uuid::text,'mcp:send',NOW()+INTERVAL '1 hour')`, actor.Session, actor.Client, actor.User); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.db.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id)
-		SELECT $1,account_id,id,$2,events_revision,sender_device_id,sender_epoch_id FROM mcp_clients WHERE id=$3 AND account_id=$4`,
+	if _, err = h.db.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,include_sender_identity,include_member_services)
+		SELECT $1,account_id,id,$2,events_revision,sender_device_id,sender_epoch_id,true,true FROM mcp_clients WHERE id=$3 AND account_id=$4`,
 		actor.Session, actor.User, actor.Client, actor.Account); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +153,13 @@ func measureInboundMessages(t *testing.T, parent context.Context, h *dotCompatib
 		}
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	})
+	// Include the active receipt/typing worker in both latency scenarios.
+	h.server.SendDotSignal = func(context.Context, uuid.UUID, uuid.UUID, string, string, string, bool) error { return nil }
+	signalsDone := make(chan struct{})
+	go func() {
+		defer close(signalsDone)
+		h.server.runDotActivity(ctx)
+	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -160,6 +168,7 @@ func measureInboundMessages(t *testing.T, parent context.Context, h *dotCompatib
 	defer func() {
 		cancel()
 		<-done
+		<-signalsDone
 	}()
 	live := repository.WithMCPEventIncoming(repository.WithCompanionSession(ctx, h.epoch.String()))
 	send := func() (uuid.UUID, time.Time) {

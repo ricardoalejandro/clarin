@@ -27,7 +27,8 @@ func (n *noticeDispatch) validate(ctx context.Context, db mcpSendQueryer, p MCPC
 	if n.owner != nil {
 		return n.validateOwner(ctx, db, p, lock)
 	}
-	q := `SELECT x.purpose,x.requester_id,x.requester_name,x.body,m.name` + noticeGrant + `
+	q := `SELECT x.purpose,x.requester_id,x.requester_name,x.body,m.name,
+ COALESCE(x.request_message=x.confirmation_message,false)` + noticeMemberGrant + `
  JOIN mcp_notices x ON x.account_id=c.account_id AND x.client_id=c.id AND x.notice_revision=c.notice_revision AND x.user_id=g.user_id
  JOIN mcp_notice_recipients r ON r.account_id=c.account_id AND r.client_id=c.id AND r.notice_id=x.id
  JOIN mcp_notice_members m ON m.account_id=c.account_id AND m.client_id=c.id AND m.id=r.recipient_id
@@ -35,15 +36,18 @@ func (n *noticeDispatch) validate(ctx context.Context, db mcpSendQueryer, p MCPC
  AND m.phone=ANY(c.events_authorized_phones) AND m.name=r.name
  AND (CASE WHEN x.team THEN 'team' WHEN x.requester_id IS NULL THEN 'proactive' ELSE 'delegated' END)=ANY(m.consent_purposes)
  AND x.confirmed_at IS NOT NULL AND x.cancelled_at IS NULL AND x.send_at<=clock_timestamp()
+ AND (x.request_message IS DISTINCT FROM x.confirmation_message OR x.requester_id IS NULL
+   OR (e.include_member_services AND NOT x.team AND x.purpose='reminder' AND x.requester_id=r.recipient_id))
  AND CASE WHEN x.team THEN c.notice_team WHEN x.requester_id IS NULL THEN c.notice_proactive ELSE c.notice_delegated END
  AND (x.requester_id IS NULL OR EXISTS (SELECT FROM mcp_notice_members src WHERE src.account_id=c.account_id
    AND src.client_id=c.id AND src.id=x.requester_id AND src.name=x.requester_name AND src.phone=ANY(c.events_authorized_phones)))`
 	if lock {
-		q += " FOR SHARE OF c,a,x,r,m"
+		q += " FOR SHARE OF c,a,e,x,r,m"
 	}
 	var saved NoticeResult
 	var name string
-	err := db.QueryRow(ctx, q, p.Account, p.Client, p.User, p.Session, n.NoticeID, n.RecipientID, n.Key, n.Phone).Scan(&saved.Purpose, &saved.requester, &saved.Author, &saved.body, &name)
+	err := db.QueryRow(ctx, q, p.Account, p.Client, p.User, p.Session, n.NoticeID, n.RecipientID, n.Key, n.Phone).
+		Scan(&saved.Purpose, &saved.requester, &saved.Author, &saved.body, &name, &saved.Self)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && saved.message(name) != n.Body {
 		return errNoticeDenied
 	}
@@ -53,12 +57,13 @@ func (n *noticeDispatch) validate(ctx context.Context, db mcpSendQueryer, p MCPC
 func readNotice(ctx context.Context, tx pgx.Tx, p MCPChatActor, id uuid.UUID, d NoticeDirectory) (*NoticeResult, error) {
 	n := &NoticeResult{ID: id}
 	err := tx.QueryRow(ctx, `SELECT code,purpose,requester_id,requester_name,team,body,created_at,send_at,
+ COALESCE(request_message=confirmation_message,false),
  CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled'
  WHEN confirmed_at IS NOT NULL THEN 'ready'
  WHEN created_at<clock_timestamp()-interval '30 minutes' THEN 'expired'
  ELSE 'pending_confirmation' END
  FROM mcp_notices WHERE account_id=$1 AND client_id=$2 AND user_id=$3 AND id=$4 AND notice_revision=$5`, p.Account, p.Client, p.User, id, d.revision).
-		Scan(&n.Code, &n.Purpose, &n.requester, &n.Author, &n.Team, &n.body, &n.created, &n.SendAt, &n.Status)
+		Scan(&n.Code, &n.Purpose, &n.requester, &n.Author, &n.Team, &n.body, &n.created, &n.SendAt, &n.Self, &n.Status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNoticeDenied
 	}
@@ -113,6 +118,9 @@ func readNotice(ctx context.Context, tx pgx.Tx, p MCPChatActor, id uuid.UUID, d 
 	if len(n.Recipients) == 0 {
 		return nil, errNoticeDenied
 	}
+	if n.Self && (n.requester == nil || n.Team || n.Purpose != "reminder" || len(n.Recipients) != 1 || n.Recipients[0].ID != *n.requester) {
+		return nil, errNoticeDenied
+	}
 	if claimed == len(n.Recipients) {
 		n.Status = "dispatched"
 	} else if claimed > 0 && n.Status == "ready" {
@@ -157,17 +165,19 @@ func (r *Repositories) ListNotices(ctx context.Context, p MCPChatActor, event st
 	if err != nil {
 		return nil, err
 	}
-	if _, err = privateNoticeEvent(ctx, tx, p, event); err != nil {
+	ev, err := privateNoticeEvent(ctx, tx, p, event)
+	if err != nil {
 		return nil, err
 	}
 	// Give teammates the cancellation code without exposing anyone else's text.
 	rows, err := tx.Query(ctx, `SELECT n.id,n.code,n.send_at,n.requester_name,array_agg(r.name ORDER BY r.name),n.confirmed_at IS NOT NULL
  FROM mcp_notices n JOIN mcp_notice_recipients r ON r.account_id=n.account_id AND r.client_id=n.client_id AND r.notice_id=n.id
  WHERE n.account_id=$1 AND n.client_id=$2 AND n.user_id=$3 AND n.notice_revision=$4 AND n.cancelled_at IS NULL
+ AND (n.confirmation_message IS NULL OR n.confirmation_message<>n.request_message OR n.requester_id=$5)
  AND (n.confirmed_at IS NOT NULL OR n.created_at>=clock_timestamp()-interval '30 minutes')
  AND NOT EXISTS(SELECT FROM mcp_direct_sends a WHERE a.account_id=n.account_id AND a.client_id=n.client_id
  AND a.notice_id=n.id AND a.notice_recipient_id=r.recipient_id)
- GROUP BY n.account_id,n.client_id,n.id ORDER BY n.send_at,n.id LIMIT 100`, p.Account, p.Client, p.User, d.revision)
+ GROUP BY n.account_id,n.client_id,n.id ORDER BY n.send_at,n.id LIMIT 100`, p.Account, p.Client, p.User, d.revision, ev.member)
 	if err != nil {
 		return nil, err
 	}

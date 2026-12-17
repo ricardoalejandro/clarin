@@ -23,6 +23,8 @@ type NoticeInput struct {
 	Purpose, Body string
 	Key           uuid.UUID
 	SendAt        *time.Time
+	// Omit false so retries of earlier delegated notices keep their request hash.
+	Self bool `json:",omitempty"`
 }
 
 type NoticeRecipient struct {
@@ -41,6 +43,7 @@ type NoticeResult struct {
 	Status           string            `json:"status"`
 	SendAt           time.Time         `json:"send_at"`
 	Team             bool              `json:"team"`
+	Self             bool              `json:"self,omitempty"`
 	Author           string            `json:"author"`
 	Preview          string            `json:"preview,omitempty"`
 	ConfirmationHint string            `json:"confirmation_hint,omitempty"`
@@ -54,6 +57,7 @@ type NoticeDirectory struct {
 	Recipients []NoticeRecipient `json:"recipients"`
 	Proactive  bool              `json:"proactive"`
 	Delegated  bool              `json:"delegated"`
+	Self       bool              `json:"self"`
 	Team       bool              `json:"team"`
 	revision   int64
 }
@@ -66,6 +70,9 @@ const noticeGrant = ` FROM mcp_clients c
  JOIN mcp_notice_grants a ON a.account_id=c.account_id AND a.client_id=c.id AND a.notice_revision=c.notice_revision
  JOIN mcp_authorized_event_grants g ON g.account_id=c.account_id AND g.client_id=c.id
  AND g.user_id=a.user_id AND g.session_id=a.session_id `
+const noticeMemberGrant = noticeGrant + `
+ JOIN mcp_event_session_grants e ON e.session_id=g.session_id AND e.account_id=g.account_id
+ AND e.client_id=g.client_id AND e.user_id=g.user_id AND e.events_revision=g.events_revision AND e.revoked_at IS NULL `
 const noticeScope = ` c.account_id=$1 AND c.id=$2 AND a.user_id=$3 AND a.session_id=$4
  AND c.events_replies_only AND c.send_only AND (c.notice_proactive OR c.notice_delegated OR c.notice_team) `
 
@@ -73,8 +80,9 @@ func noticeAuthority(ctx context.Context, tx pgx.Tx, p MCPChatActor) (NoticeDire
 	var d NoticeDirectory
 	var count int
 	err := tx.QueryRow(ctx, `SELECT c.notice_revision,c.notice_proactive,c.notice_delegated,c.notice_team,
- cardinality(c.events_authorized_phones)`+noticeGrant+` WHERE `+noticeScope+` FOR SHARE OF c,a`, p.Account, p.Client, p.User, p.Session).
-		Scan(&d.revision, &d.Proactive, &d.Delegated, &d.Team, &count)
+ c.notice_delegated AND e.include_member_services,cardinality(c.events_authorized_phones)`+noticeMemberGrant+`
+ WHERE `+noticeScope+` FOR SHARE OF c,a,e`, p.Account, p.Client, p.User, p.Session).
+		Scan(&d.revision, &d.Proactive, &d.Delegated, &d.Team, &d.Self, &count)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, errNoticeDenied
 	}
@@ -142,9 +150,20 @@ func privateNoticeEvent(ctx context.Context, tx pgx.Tx, p MCPChatActor, id strin
 	return ev, err
 }
 
+// Self reminders must never accept a caller-selected recipient or an immediate send.
+func (in NoticeInput) ValidAudience() bool {
+	if in.Self {
+		return !in.Team && in.RecipientID == uuid.Nil && in.Purpose == "reminder" && in.EventID != "" && in.SendAt != nil
+	}
+	return in.Team != (in.RecipientID != uuid.Nil)
+}
+
 func (d NoticeDirectory) permits(in NoticeInput) bool {
-	if in.Key == uuid.Nil || in.Team == (in.RecipientID != uuid.Nil) || strings.TrimSpace(in.Body) == "" || !utf8.ValidString(in.Body) || utf8.RuneCountInString(in.Body) > 3000 || strings.ContainsRune(in.Body, 0) {
+	if in.Key == uuid.Nil || !in.ValidAudience() || strings.TrimSpace(in.Body) == "" || !utf8.ValidString(in.Body) || utf8.RuneCountInString(in.Body) > 3000 || strings.ContainsRune(in.Body, 0) {
 		return false
+	}
+	if in.Self {
+		return d.Delegated && d.Self
 	}
 	switch in.Purpose {
 	case "test", "work_suggestion":
@@ -156,6 +175,9 @@ func (d NoticeDirectory) permits(in NoticeInput) bool {
 }
 
 func (n NoticeResult) message(name string) string {
+	if n.Self {
+		return "Dot · Recordatorio\n\n" + n.body
+	}
 	if n.Purpose == "test" {
 		return n.body
 	}
@@ -199,6 +221,9 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 	if err != nil {
 		return nil, err
 	}
+	if in.Self && !d.Self {
+		return nil, &MCPSendUnavailable{"Para recordatorios personales, activa los encargos individuales y vuelve a autorizar la conexión con los permisos actualizados."}
+	}
 	if !d.permits(in) {
 		return nil, errNoticeDenied
 	}
@@ -207,7 +232,8 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 		return nil, err
 	}
 	digest := sha256.Sum256(payload)
-	var src, request *uuid.UUID
+	var src, request, confirmation *uuid.UUID
+	recipient := in.RecipientID
 	name := "Dot"
 	if in.EventID != "" {
 		ev, e := privateNoticeEvent(ctx, tx, p, in.EventID)
@@ -215,6 +241,13 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 			return nil, e
 		}
 		src, request, name = &ev.member, &ev.message, ev.name
+		if in.Self {
+			// Only the verified requester can receive this scheduled message.
+			// The private request is the one-use authorization. All other
+			// delegated notices require a distinct reply to the preview.
+			recipient = ev.member
+			confirmation = request
+		}
 	}
 	var id uuid.UUID
 	var hash []byte
@@ -236,7 +269,7 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 		var ids []uuid.UUID
 		var contacts []string
 		for _, v := range d.Recipients {
-			if in.Team || v.ID == in.RecipientID {
+			if in.Team || v.ID == recipient {
 				ids = append(ids, v.ID)
 				contacts = append(contacts, strings.TrimPrefix(v.phone, "+")+"@s.whatsapp.net")
 			}
@@ -252,9 +285,14 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 			return nil, &MCPSendUnavailable{"Hay un destinatario con la opción No contactar. No se ha preparado ningún envío."}
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO mcp_notices(account_id,client_id,user_id,notice_revision,request_key,request_hash,purpose,requester_id,
- requester_name,team,body,send_at,request_message,confirmed_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::timestamptz,now()),$13,CASE WHEN $8::uuid IS NULL THEN now() END)
- RETURNING id`, p.Account, p.Client, p.User, d.revision, in.Key, digest[:], in.Purpose, src, name, in.Team, in.Body, in.SendAt, request).Scan(&id)
+ requester_name,team,body,send_at,request_message,confirmation_message,confirmed_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::timestamptz,now()),$13,$14,
+ CASE WHEN $8::uuid IS NULL OR $14::uuid IS NOT NULL THEN clock_timestamp() END)
+ ON CONFLICT (account_id,client_id,confirmation_message) DO NOTHING
+ RETURNING id`, p.Account, p.Client, p.User, d.revision, in.Key, digest[:], in.Purpose, src, name, in.Team, in.Body, in.SendAt, request, confirmation).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, &MCPSendUnavailable{"Este mensaje ya autorizó un aviso. Reutiliza la clave original para recuperarlo."}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +309,9 @@ func (r *Repositories) PrepareNotice(ctx context.Context, p MCPChatActor, in Not
 	if err != nil {
 		return nil, err
 	}
-	n.Preview = n.previewText()
+	if !n.Self {
+		n.Preview = n.previewText()
+	}
 	if n.Status == "pending_confirmation" {
 		n.ConfirmationHint = "Envía preview sin cambios al solicitante. Cuando responda sí, OK, bien, continúa, bien continúa o listo, llama a confirm_whatsapp_notice con notice_id y el event_id de su respuesta. No pidas código ni aprobación de otra persona. Si hay varios avisos, pide que responda citando la vista previa."
 	}
@@ -315,10 +355,13 @@ func (r *Repositories) changeNotice(ctx context.Context, p MCPChatActor, id uuid
 		return nil, ErrMCPEventUnauthorized
 	}
 	if cancel {
+		if n.Self && *n.requester != ev.member {
+			return nil, ErrMCPEventUnauthorized
+		}
 		if !strings.EqualFold(strings.TrimSpace(ev.body), "CANCELAR "+n.Code) {
 			return nil, ErrMCPEventUnauthorized
 		}
-		// All current members can stop unclaimed sends, including someone else's.
+		// Any member can still stop an unclaimed delegated or team notice.
 		if n.Status == "cancelled" {
 			return n, nil
 		}

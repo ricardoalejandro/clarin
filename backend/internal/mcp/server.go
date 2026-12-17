@@ -24,6 +24,9 @@ import (
 // MCPServer wraps the MCP SDK server and Clarin repositories.
 // Each HTTP request is authorized by a single-account OAuth grant.
 type MCPServer struct {
+	SendDotSignal           func(ctx context.Context, accountID, deviceID uuid.UUID, fingerprint, jid, messageID string, composing bool) error
+	dotChanged              chan struct{}
+	DotReadCommitted        func(account, chat uuid.UUID)
 	GroupsEnabledForAccount func(uuid.UUID) bool
 	ResolveSendPhone        func(context.Context, repository.MCPChatActor, string, uuid.UUID) (uuid.UUID, error)
 	SendChat                func(context.Context, repository.MCPChatActor, uuid.UUID, uuid.UUID, string, bool, ...uuid.UUID) (*repository.MCPSendResult, error)
@@ -36,6 +39,9 @@ type MCPServer struct {
 	nextRatePrune           time.Time
 	rateByIP                map[string]*mcpRateWindow
 }
+
+// A session can read events and check results alongside its outbound calls.
+const mcpSessionRequestsPerMinute = 600
 
 type mcpRateWindow struct {
 	count   int
@@ -58,10 +64,11 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 		buildVersion = "dev"
 	}
 	s := &MCPServer{
-		repos:     repos,
-		services:  services,
-		jwtSecret: jwtSecret,
-		rateByIP:  make(map[string]*mcpRateWindow),
+		dotChanged: make(chan struct{}, 1),
+		repos:      repos,
+		services:   services,
+		jwtSecret:  jwtSecret,
+		rateByIP:   make(map[string]*mcpRateWindow),
 	}
 
 	// The SDK hides unauthorized tools at both discovery and dispatch. Calls
@@ -130,7 +137,7 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 			http.Error(w, "OAuth authorization unavailable", 401)
 			return
 		}
-		if !s.allowMCPRate("grant:"+g.SessionID.String(), 120) {
+		if !s.allowMCPRate("grant:"+g.SessionID.String(), mcpSessionRequestsPerMinute) {
 			http.Error(w, "Too many requests", 429)
 			return
 		}

@@ -118,6 +118,26 @@ func TestNoticePreparationContracts(t *testing.T) {
 	if err != nil || !team.Team || team.RecipientID != uuid.Nil || team.SendAt == nil || team.SendAt.UTC().Hour() != 20 {
 		t.Fatal("incorrect team or Lima date", err)
 	}
+	personal := map[string]any{"self": true, "send_at": "2027-02-13T15:00:00-05:00"}
+	self, err := prepare(personal, "recipient_id")
+	if err != nil || !self.Self || self.RecipientID != uuid.Nil || self.EventID != event || self.SendAt == nil {
+		t.Fatal("personal reminder lost its private source", err)
+	}
+	if _, err := prepare(personal); err == nil {
+		t.Fatal("explicit recipient accepted with self")
+	}
+	for _, bad := range []map[string]any{{"self": "true"}, {"team": true}, {"purpose": "team_notice"}, {"purpose": "work_suggestion"}} {
+		args := maps.Clone(personal)
+		maps.Copy(args, bad)
+		if _, err := prepare(args, "recipient_id"); err == nil {
+			t.Error("accepted malformed personal reminder", bad)
+		}
+	}
+	for _, omitted := range []string{"event_id", "send_at"} {
+		if _, err := prepare(personal, "recipient_id", omitted); err == nil {
+			t.Error("accepted personal reminder without", omitted)
+		}
+	}
 	for _, purpose := range []string{"test", "work_suggestion"} {
 		dot, err := prepare(map[string]any{"purpose": purpose, "body": "Test de prueba"}, "event_id")
 		if err != nil || dot.EventID != "" || dot.Team {

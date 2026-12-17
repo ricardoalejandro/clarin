@@ -34,8 +34,8 @@ function Permissions({ access, onChange }: { access: Access; onChange: (value: A
   </fieldset>
 }
 
-export function AccessFields({ access, senders, senderListAvailable, onChange, editing, dot, multi }: {
-  access: Access; senders: Sender[]; senderListAvailable: boolean; onChange: (value: Access) => void; editing?: boolean; dot?: boolean; multi?: boolean
+export function AccessFields({ access, senders, senderListAvailable, onChange, dot, multi }: {
+  access: Access; senders: Sender[]; senderListAvailable: boolean; onChange: (value: Access) => void; dot?: boolean; multi?: boolean
 }) {
   const current = senders.some(s => s.epoch_id === access.epoch)
   const send = access.profile === 'send_only' || access.profile === 'read_send'
@@ -57,10 +57,11 @@ export function AccessFields({ access, senders, senderListAvailable, onChange, e
       </div>}
       {missingLine && senders.length > 0 && <p className="text-[13px] text-amber-800">La línea anterior ya no está disponible. Selecciona la línea que quieres utilizar.</p>}
       {!dot && !multi && access.profile === 'send_only' && <p className="text-[13px] text-slate-600">ChatGPT puede consultar la línea y el estado de sus envíos, sin leer el historial.</p>}
-      {send && senders.length > 0 && !multi && <p className="text-[13px] text-slate-600">
-        {dot ? 'Aquí llegarán los mensajes para Dot. ' : ''}Los envíos son directos. La cuenta admite hasta 50 por minuto entre todas las conexiones.
+      {send && senders.length > 0 && <p className="text-[13px] text-slate-600">
+        {dot && !multi && 'Aquí llegarán los mensajes para Dot. '}
+        {multi ? 'Las respuestas de Dot se envían al chat de origen. ' : 'Los envíos son directos. '}
+        La cuenta admite hasta 200 envíos MCP en 60 segundos entre todas las conexiones.
       </p>}
-      {editing && multi && <p className="text-[13px] text-slate-600">Las respuestas de Dot se envían al chat de origen.</p>}
     </div>}
   </>
 }
@@ -74,22 +75,24 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
   const problem = eventPhoneProblem(settings, access, senders)
   const notices = noticesEnabled(settings)
   const names = settings.phones.map((_, i) => settings.names?.[i] || '')
+  const emails = settings.phones.map((_, i) => settings.emails?.[i] || '')
   const pending = settings.pending ?? ''
   const phones = eventDraftPhones(settings)
   const hasEntry = pending.trim().length > 0
   const canAdd = !locked && hasEntry && !problem && phones.length > settings.phones.length &&
-    (!settings.pendingName?.trim() || phones.length === settings.phones.length + 1)
+    ((!settings.pendingName?.trim() && !settings.pendingEmail?.trim()) || phones.length === settings.phones.length + 1)
   const full = settings.phones.length >= MAX_DOT_PHONES
   function add() {
     if (!canAdd) return
-    onChange({ ...settings, phones, names: eventDraftMembers(settings).map(m => m.name), pending: '', pendingName: '' })
+    const members = eventDraftMembers(settings)
+    onChange({ ...settings, phones, names: members.map(m => m.name), emails: members.map(m => m.email ?? ''),
+      pending: '', pendingName: '', pendingEmail: '' })
     input.current?.focus()
   }
-  function updateMember(index: number, phone: string, name: string) {
-    const phones = [...settings.phones]
-    phones[index] = phone
-    names[index] = name
-    onChange({ ...settings, names, phones, consent: false })
+  function updateMember(index: number, field: 'phones' | 'names' | 'emails', value: string) {
+    const values = [...(settings[field] ?? [])]
+    values[index] = value
+    onChange({ ...settings, [field]: values, consent: false })
   }
   return <fieldset className="min-w-0 space-y-2 border-t border-slate-200 pt-3" disabled={locked}>
     <legend className="pr-2 text-sm font-semibold text-slate-900">{required ? '¿Quién puede escribirle a Dot?' : 'Dot en WhatsApp'}</legend>
@@ -103,9 +106,7 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
       <p>{!settings.enabled && !canEnable
         ? 'Marca «Enviar mensajes» y elige una línea conectada para que Dot pueda responder.'
         : 'Solo los números de esta lista podrán hablar con Dot. La línea del asistente debe ser diferente.'}</p>
-      {settings.enabled && <p>Con cada mensaje, Dot recibirá el número verificado y un identificador de quien lo envió. {notices
-        ? 'Para los avisos, Dot podrá consultar los nombres del equipo sin ver el directorio de teléfonos.'
-        : 'No se comparte la lista de números autorizados.'}</p>}
+      {settings.enabled && <p>Con cada mensaje, Dot recibirá el número verificado y un identificador de quien lo envió. Si los registras, también recibirá su nombre y correo. Al guardar podrás copiar las instrucciones con los datos de toda la lista.</p>}
     </div>
     {settings.enabled && <>
       <div className="flex flex-wrap items-center justify-between gap-1">
@@ -137,6 +138,12 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); add() } }}
             onChange={e => onChange({ ...settings, pendingName: e.target.value, consent: false })} />
         </label>
+        <label className="min-w-0 flex-[1_1_13rem] text-[13px]">Correo electrónico (opcional)
+          <input className={field + ' disabled:bg-slate-100'} type="email" autoComplete="off" placeholder="nombre@ejemplo.com"
+            value={settings.pendingEmail ?? ''} disabled={full} maxLength={254}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); add() } }}
+            onChange={e => onChange({ ...settings, pendingEmail: e.target.value, consent: false })} />
+        </label>
         <button type="button" className={secondary} disabled={!canAdd} onClick={add}><Plus aria-hidden size={15}/> Añadir número</button>
       </div>
       <p id={phoneHelpId} aria-live="polite" className={'text-[13px] ' + (problem && (hasEntry || settings.phones.length) ? 'text-amber-900' : 'text-slate-600')}>
@@ -147,13 +154,16 @@ export function EventSettingsFields({ settings, access, senders, onChange, locke
         {settings.phones.map((phone, index) => <li key={index} className="flex items-center gap-1 p-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
             <input className={field + ' !mt-0 flex-[1_1_11rem] tabular-nums'} type="tel" autoComplete="off" aria-label={'WhatsApp del integrante ' + (index + 1)}
-              value={phone} onChange={e => updateMember(index, e.target.value, names[index])}/>
+              value={phone} onChange={e => updateMember(index, 'phones', e.target.value)}/>
             <input className={field + ' !mt-0 flex-[1_1_10rem]'} autoComplete="off" aria-label={'Nombre del integrante ' + (index + 1)}
-              placeholder={notices ? 'Nombre' : 'Nombre opcional'} value={names[index]} onChange={e => updateMember(index, phone, e.target.value)}/>
+              placeholder={notices ? 'Nombre' : 'Nombre opcional'} value={names[index]} onChange={e => updateMember(index, 'names', e.target.value)}/>
+            <input className={field + ' !mt-0 flex-[1_1_13rem]'} type="email" autoComplete="off" aria-label={'Correo del integrante ' + (index + 1)}
+              placeholder="Correo opcional" maxLength={254} value={emails[index]} onChange={e => updateMember(index, 'emails', e.target.value)}/>
           </div>
           <button className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-500 hover:bg-rose-50 hover:text-rose-700" type="button"
             aria-label={'Quitar ' + phone} onClick={() => {
-              onChange({ ...settings, phones: settings.phones.filter((_, i) => i !== index), names: names.filter((_, i) => i !== index) })
+              onChange({ ...settings, phones: settings.phones.filter((_, i) => i !== index),
+                names: names.filter((_, i) => i !== index), emails: emails.filter((_, i) => i !== index) })
               requestAnimationFrame(() => input.current?.focus())
             }}><X size={16} aria-hidden/></button>
         </li>)}

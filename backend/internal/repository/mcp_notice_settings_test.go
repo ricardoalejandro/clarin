@@ -102,9 +102,31 @@ func TestMCPNoticeSettingsIntegration(t *testing.T) {
 		}
 	}
 	checkConsent([]string{"proactive", "team"})
+	email := "eva+agenda@example.org"
+	withEmail := slices.Clone(members)
+	withEmail[0].Email = &email
+	if err := patch(MCPClientSettings{NoticeMembers: &withEmail, NoticeMembersRevision: &first.NoticeMembersRevision}); err != nil {
+		t.Fatal(err)
+	}
+	saved := get()
+	if !slices.EqualFunc(saved.NoticeMembers, withEmail, sameNoticeMember) || saved.NoticeMembersRevision != first.NoticeMembersRevision+1 {
+		t.Fatal("email edit lost or associated with another number")
+	}
+	if err := patch(MCPClientSettings{NoticeMembers: &withEmail, NoticeMembersRevision: &saved.NoticeMembersRevision}); err != nil || get().NoticeMembersRevision != saved.NoticeMembersRevision {
+		t.Fatal("same address changed directory version", err)
+	}
 	renamed := slices.Clone(members)
 	renamed[0].Name = "Eva R."
-	if err := patch(MCPClientSettings{NoticeMembers: &renamed, NoticeMembersRevision: &first.NoticeMembersRevision}); err != nil {
+	if err := patch(MCPClientSettings{NoticeMembers: &renamed, NoticeMembersRevision: &saved.NoticeMembersRevision}); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got.NoticeMembers[0].Email == nil || *got.NoticeMembers[0].Email != email {
+		t.Fatal("legacy rename discarded email")
+	}
+	clear := slices.Clone(renamed)
+	empty := ""
+	clear[0].Email = &empty
+	if err := patch(MCPClientSettings{NoticeMembers: &clear}); err != nil {
 		t.Fatal(err)
 	}
 	if err := patch(MCPClientSettings{NoticeMembers: &members, NoticeMembersRevision: &first.NoticeMembersRevision}); !errors.Is(err, ErrMCPEventSettingsConflict) {

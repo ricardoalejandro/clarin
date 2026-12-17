@@ -22,7 +22,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('guides activation without transmitting the connection, personal data or untrusted names to Dot', async () => {
+it('copies the saved directory on request without OAuth metadata or the connection name', async () => {
   const write = vi.fn().mockResolvedValue(undefined)
   mockCopy(write)
   const refresh = vi.fn()
@@ -32,9 +32,14 @@ it('guides activation without transmitting the connection, personal data or untr
   expect(screen.getByText(/No se ha podido confirmar la suscripción de Dot/)).toBeInTheDocument()
   expect(screen.getByText(assistant.name)).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /Complementos de ChatGPT/ })).toHaveAttribute('href', 'https://chatgpt.com/plugins')
+  expect(screen.queryByText(/1202555/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Ver mensaje' }))
   const message = screen.getByText(/suscríbete a los mensajes nuevos/).textContent
   expect(message).toContain('solo en ese mismo chat')
-  expect(message).not.toMatch(/1202555|private-|Mi asistente|https:/)
+  expect(message).toContain(assistant.events_authorized_phone)
+  expect(message).toContain('task_event_id')
+  expect(message).toContain('task_status=completed y el evento asociado')
+  expect(message).not.toMatch(/12025550101|private-|Mi asistente|https:/)
   fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
   expect(await screen.findByText('Mensaje copiado')).toBeInTheDocument()
   expect(write).toHaveBeenCalledExactlyOnceWith(message)
@@ -49,7 +54,7 @@ it('guides activation without transmitting the connection, personal data or untr
   expect(screen.getByText(/Suscripción activa/)).toBeInTheDocument()
   expect(screen.getByText(/Hola, Dot/).parentElement).toHaveTextContent(/··· 199.*··· 101/)
   expect(screen.queryByText(/1202555/)).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Copiar mensaje' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Copiar mensaje' })).toBeEnabled()
 })
 
 it('offers manual copying when clipboard access fails and ignores late results across revisions', async () => {
@@ -104,13 +109,15 @@ it('copies one subscription for the entire list and directs replies only to each
   fireEvent.click(screen.getByRole('button', { name: 'Copiar mensaje' }))
   await screen.findByText('Mensaje copiado')
   const text = write.mock.calls[0][0]
-  expect(text).toMatch(/números autorizados.*por separado.*send_chat_message.*eventId.*event_id.*único destino.*sin chat_id ni recipient_phone/)
-  expect(text).not.toMatch(/1202555|private-|No incluir|https:/)
+  expect(text.replace(/\s+/g, ' ')).toMatch(/números autorizados.*por separado.*send_chat_message.*eventId.*event_id.*único destino.*sin chat_id ni recipient_phone/)
+  expect(text).toContain('+12025550121')
+  expect(text).toContain('+12025550122')
+  expect(text).not.toMatch(/12025550199|private-|No incluir|https:|task_event_id/)
   rerender(<DotActivationGuide connection={{ ...connection, events_status: 'active' }} session={false} />)
   expect(screen.queryByText(/No hay una sesión activa de ChatGPT/)).toBeNull()
   expect(screen.getByText(/Hola, Dot/).parentElement).toHaveTextContent(/2 números autorizados.*··· 101/)
   expect(screen.queryByText(/1202555|··· 121|··· 122|··· 199/)).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Copiar mensaje' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Copiar mensaje' })).toBeEnabled()
   expect(write).toHaveBeenCalledTimes(1)
 })
 
@@ -125,12 +132,15 @@ it.each(['notice_team', 'notice_delegated'] as const)('keeps %s confirmation pri
   const text = write.mock.calls[0][0]
   expect(text).toMatch(/WhatsApp privado.*preview sin cambios.*send_chat_message.*event_id del solicitante/)
   expect(text).toContain('Cada solicitante, incluido el titular, confirma su propio encargo en ese chat.')
+  expect(text).toMatch(/se intercaló otro mensaje.*cite la vista previa/)
   expect(text).toContain('«sí», «ok», «bien», «continúa», «bien, continúa» o «listo», sin distinguir mayúsculas ni tildes')
   expect(text).toContain('No pidas código ni autorización de un administrador.')
-  expect(text).toMatch(/varias vistas previas pendientes.*cite la correspondiente.*confirm_whatsapp_notice.*notice_id.*nuevo event_id de su respuesta/)
+  expect(text).toMatch(/varias vistas previas pendientes.*cite la vista previa correspondiente.*confirm_whatsapp_notice.*notice_id.*nuevo event_id de su respuesta/)
   expect(text.includes('Todo el equipo incluye al solicitante')).toBe(permission === 'notice_team')
   expect(text).toMatch(/gestionas la agenda.*list_whatsapp_notices.*CANCELAR con el código.*cancel_whatsapp_notice.*send_authorized_whatsapp_message/)
-  expect(text).not.toMatch(/CONFIRMAR|1202555|Nombre privado|iniciativa propia/)
+  expect(text).toContain('Nombre privado')
+  expect(text.includes('self=true')).toBe(permission === 'notice_delegated')
+  expect(text).not.toMatch(/CONFIRMAR|iniciativa propia/)
 })
 
 it('protects group replies with one authorized phone and explains how to make a real mention', async () => {
@@ -141,13 +151,42 @@ it('protects group replies with one authorized phone and explains how to make a 
   fireEvent.click(screen.getByRole('button',{name:'Copiar mensaje'}))
   await screen.findByText('Mensaje copiado')
   const text = write.mock.calls[0][0]
-  expect(text).toMatch(/menciones al asistente de un número autorizado.*mismo grupo citando.*event_id/)
-  expect(text).not.toMatch(/1202555|private-|Mi asistente|https:/)
+  expect(text.replace(/\s+/g, ' ')).toMatch(/menciones al asistente de un número autorizado.*mismo grupo citando.*event_id/)
+  expect(text).not.toMatch(/private-|Mi asistente|https:/)
   rerender(<DotActivationGuide connection={{...connection,events_status:'active'}}/>)
   expect(screen.getByText(/Escribe @, selecciona/)).toHaveTextContent(/mismo grupo.*Todos los miembros podrán verla/)
   fireEvent.click(screen.getByText('¿No recibes la respuesta?'))
   expect(screen.getByText(/Escribir el nombre como texto no basta/)).toBeVisible()
   expect(screen.queryByText(/Los grupos y el historial quedan fuera/)).toBeNull()
+})
+
+it('regenerates the prompt from the authorized saved members and current grants after an edit', async () => {
+  const write = vi.fn().mockResolvedValue(undefined)
+  mockCopy(write)
+  const saved: Connection = {
+    ...assistant, events_status: 'active', notice_proactive: true, notice_members_revision: 4,
+    events_authorized_phones: ['+12025550111', '+12025550112'],
+    notice_members: [
+      {phone: '+12025550112', name: 'Ana', email: 'ana@example.org'},
+      {phone: '+12025550111', name: 'Eva'},
+      {phone: '+12025550113', name: 'Baja', email: 'retirada@example.org'},
+    ],
+  }
+  const { rerender } = render(<DotActivationGuide connection={saved}/>)
+  fireEvent.click(screen.getByRole('button', {name: 'Copiar mensaje'}))
+  await screen.findByText('Mensaje copiado')
+  const prompt = write.mock.calls[0][0]
+  expect(prompt).toContain('Sustituye las reglas anteriores')
+  expect(prompt).toContain('work_suggestion')
+  expect(prompt).toContain('task_status')
+  expect(prompt).toContain('waiting_user')
+  expect(prompt).toContain('Incluye siempre a quien lo pidió')
+  expect(prompt).not.toMatch(/retirada|12025550113|self=true/)
+  expect(JSON.parse(prompt.split('\n').at(-1))).toEqual([saved.notice_members![1], saved.notice_members![0]])
+  rerender(<DotActivationGuide connection={{...saved, notice_members_revision: 5, notice_members: [saved.notice_members![1]], notice_proactive: false}}/>)
+  fireEvent.click(screen.getByRole('button', {name: 'Copiar mensaje'}))
+  await screen.findByText('Mensaje copiado')
+  expect(write.mock.calls[1][0]).not.toMatch(/ana@example.org|work_suggestion/)
 })
 
 it.each([

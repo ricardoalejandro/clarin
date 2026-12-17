@@ -61,6 +61,12 @@ func phoneEventSession(t *testing.T, f timeQueryFixture, line timeQueryLine, cli
 func TestMCPEventsSenderIdentityRequiresNewConsent(t *testing.T) {
 	f := newTimeQueryFixture(t)
 	line := eventTestLine(t, f)
+	email := "ana@example.org"
+	members := []domain.MCPNoticeMember{{Name: "Ana", Phone: "+51900000001", Email: &email}}
+	if err := f.repos.MCP.ChangeMessagingClient(f.ctx, line.actor.Account, line.actor.User, line.actor.Client,
+		"", "", nil, MCPClientSettings{NoticeMembers: &members}); err != nil {
+		t.Fatal(err)
+	}
 	client, err := f.repos.MCP.GetMessagingClient(f.ctx, line.actor.Account, line.actor.Client)
 	if err != nil {
 		t.Fatal(err)
@@ -81,17 +87,26 @@ func TestMCPEventsSenderIdentityRequiresNewConsent(t *testing.T) {
 		if err != nil || len(claims) != 1 {
 			t.Fatal("missing delivery after rotation", err)
 		}
-		wantPhone := "+51900000001"
+		wantPhone, wantName, wantEmail := members[0].Phone, members[0].Name, email
 		if legacy {
-			wantPhone = ""
+			wantPhone, wantName, wantEmail = "", "", ""
 		}
 		callback, err := f.repos.MCP.GetMCPEventPayload(f.ctx, claims[0].ID, claims[0].LeaseID)
-		if err != nil || callback.SenderPhone != wantPhone {
+		if err != nil || callback.SenderPhone != wantPhone || callback.SenderName != wantName || callback.SenderEmail != wantEmail {
 			t.Fatal("callback ignored sender identity consent", err)
 		}
 		message, err := f.repos.MCP.GetMCPEventMessage(f.ctx, authorized.actor, claims[0].EventID)
-		if err != nil || message.SenderPhone != wantPhone {
+		if err != nil || message.SenderPhone != wantPhone || message.SenderName != wantName || message.SenderEmail != wantEmail {
 			t.Fatal("event read ignored sender identity consent", err)
+		}
+		if !legacy {
+			// The preceding release disclosed the verified phone only.
+			f.exec(t, `UPDATE mcp_event_session_grants SET include_member_services=false WHERE session_id=$1 AND account_id=$2`,
+				authorized.actor.Session, authorized.actor.Account)
+			message, err = f.repos.MCP.GetMCPEventMessage(f.ctx, authorized.actor, claims[0].EventID)
+			if err != nil || message.SenderPhone != wantPhone || message.SenderName != "" || message.SenderEmail != "" {
+				t.Fatal("old phone-only grant acquired profile access", err)
+			}
 		}
 		if err := f.repos.MCP.UnsubscribeMCPEventSubscription(f.ctx, authorized.actor, sub.ID); err != nil {
 			t.Fatal(err)
@@ -147,7 +162,12 @@ func TestMCPEventsPhoneSetAdmissionAndRevocation(t *testing.T) {
 	if c := get(); c.EventsRevision != single.EventsRevision || c.EventsStatus != "active" {
 		t.Fatal("failed mutation affected existing consent")
 	}
-	if err := update(MCPClientSettings{EventsAuthorizedPhones: &numbers, EventsRevision: &single.EventsRevision}); err != nil {
+	profiles := make([]domain.MCPNoticeMember, len(numbers))
+	for i, phone := range numbers {
+		email := fmt.Sprintf("miembro%d@example.org", i)
+		profiles[i] = domain.MCPNoticeMember{Name: fmt.Sprintf("Miembro %d", i), Phone: phone, Email: &email}
+	}
+	if err := update(MCPClientSettings{EventsAuthorizedPhones: &numbers, EventsRevision: &single.EventsRevision, NoticeMembers: &profiles}); err != nil {
 		t.Fatal(err)
 	}
 	shared := get()
@@ -228,6 +248,12 @@ func TestMCPEventsPhoneSetAdmissionAndRevocation(t *testing.T) {
 	if err != nil || first.ChatID == second.ChatID || first.SenderPhone == second.SenderPhone ||
 		!slices.Contains(numbers, first.SenderPhone) || !slices.Contains(numbers, second.SenderPhone) {
 		t.Fatal("mixed chat payloads", err)
+	}
+	for _, event := range []*MCPEventPayload{first, second} {
+		expected := profiles[slices.Index(numbers, event.SenderPhone)]
+		if event.SenderEmail != *expected.Email || event.SenderName != expected.Name {
+			t.Fatal("event disclosed another member's profile")
+		}
 	}
 	// A previous binary omits event_reply_id. It must never gain free sending.
 	if _, err := f.db.Exec(f.ctx, `INSERT INTO mcp_direct_sends(id,account_id,client_id,user_id,session_id,idempotency_key,request_hash,chat_id,device_id,sender_epoch_id,sender_revision,reserved_at,state)

@@ -58,6 +58,8 @@ type MCPEventAttachment struct {
 
 type MCPEventPayload struct {
 	SenderPhone string               `json:"-"`
+	SenderName  string               `json:"-"`
+	SenderEmail string               `json:"-"`
 	Group       bool                 `json:"is_group,omitempty"`
 	ChatID      uuid.UUID            `json:"chat_id"`
 	MessageID   uuid.UUID            `json:"message_id"`
@@ -163,7 +165,7 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 	if err != nil {
 		return err
 	}
-	membersChanged := !slices.Equal(current.NoticeMembers, notices.NoticeMembers)
+	membersChanged := !slices.EqualFunc(current.NoticeMembers, notices.NoticeMembers, sameNoticeMember)
 	legacy := ""
 	if len(phones) > 0 {
 		legacy = phones[0]
@@ -208,8 +210,8 @@ func setMCPEventSettingsTx(ctx context.Context, tx pgx.Tx, account, client, user
 // CreateMCPEventCodeGrantTx captures the consent revision inside code creation.
 // It never grants history and cannot be retrofitted to an existing session.
 func CreateMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID uuid.UUID, actor MCPChatActor, revision int64) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity)
-	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_replies_only,true
+	tag, err := tx.Exec(ctx, `INSERT INTO mcp_event_code_grants(code_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,event_replies_only,include_sender_identity,include_member_services)
+	 SELECT oc.id,c.account_id,c.id,oc.user_id,c.events_revision,line.device_id,line.epoch_id,c.events_replies_only,true,true
 	 FROM mcp_oauth_codes oc JOIN mcp_clients c ON c.id=oc.client_id
 	 JOIN mcp_chat_account_admins a ON a.account_id=c.account_id AND a.user_id=oc.user_id
 	 JOIN mcp_verified_chat_lines line ON line.account_id=c.account_id AND line.device_id=c.sender_device_id AND line.epoch_id=c.sender_epoch_id AND line.owner_id=c.sender_owner_id AND line.phone=c.sender_phone
@@ -228,9 +230,10 @@ func ExchangeMCPEventCodeGrantTx(ctx context.Context, tx pgx.Tx, codeID, session
 	// A revoked code grant is retained as a revoked session snapshot. It must
 	// never inherit a newer client configuration during refresh. Identity
 	// disclosure belongs to the actual approval, including pre-upgrade codes.
-	_, err := tx.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,include_sender_identity,revoked_at)
+	_, err := tx.Exec(ctx, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,include_sender_identity,include_member_services,revoked_at)
 	 SELECT s.id,g.account_id,g.client_id,g.user_id,g.events_revision,g.device_id,g.epoch_id,
 	 g.include_sender_identity AND g.revoked_at IS NULL AND c.events_enabled AND g.events_revision=c.events_revision,
+	 g.include_member_services AND g.include_sender_identity AND g.revoked_at IS NULL AND c.events_enabled AND g.events_revision=c.events_revision,
 	 CASE WHEN g.revoked_at IS NULL AND c.events_enabled AND g.events_revision=c.events_revision THEN NULL ELSE COALESCE(g.revoked_at,NOW()) END
 	 FROM mcp_event_code_grants g JOIN mcp_clients c ON c.id=g.client_id AND c.account_id=g.account_id
 	 JOIN mcp_sessions s ON s.id=$2 AND s.client_id=g.client_id AND s.user_id=g.user_id WHERE g.code_id=$1`, codeID, sessionID)
@@ -527,17 +530,21 @@ func (r *MCPRepository) GetMCPEventPayload(ctx context.Context, id uuid.UUID, le
 	var size int64
 	var mediaDeleted bool
 	err := r.db.QueryRow(ctx, `SELECT ch.id,m.id,ch.jid LIKE '%@g.us',
-     CASE WHEN EXISTS(SELECT FROM mcp_event_session_grants eg
-         WHERE eg.session_id=g.session_id AND eg.account_id=g.account_id AND eg.client_id=g.client_id
-           AND eg.user_id=g.user_id AND eg.events_revision=g.events_revision AND eg.revoked_at IS NULL AND eg.include_sender_identity)
-       THEN '+'||split_part(`+mcpEventSenderPN+`,'@',1) ELSE '' END,m.timestamp,COALESCE(m.message_type,'text'),COALESCE(m.body,''),m.media_asset_id,COALESCE(m.media_mimetype,''),COALESCE(m.media_filename,''),COALESCE(m.media_size,0),COALESCE(m.media_deleted,false),
+     CASE WHEN eg.include_sender_identity THEN '+'||split_part(`+mcpEventSenderPN+`,'@',1) ELSE '' END,
+     COALESCE(member.name,''),COALESCE(member.email,''),m.timestamp,COALESCE(m.message_type,'text'),COALESCE(m.body,''),m.media_asset_id,COALESCE(m.media_mimetype,''),COALESCE(m.media_filename,''),COALESCE(m.media_size,0),COALESCE(m.media_deleted,false),
 	 (SELECT jsonb_build_object('id',q.id,'author',CASE WHEN q.is_from_me THEN 'Clarín' ELSE 'Usuario autorizado' END,'body',COALESCE(q.body,''),'type',COALESCE(q.message_type,'text'))
 	  FROM messages q WHERE ch.jid NOT LIKE '%@g.us' AND q.account_id=m.account_id AND q.chat_id=m.chat_id AND q.message_id=m.quoted_message_id
 	  AND NOT mcp_chat_message_hidden(q.account_id,q.id,q.is_revoked,q.is_view_once,q.mcp_hide_after)
 	  AND (m.quoted_is_from_me IS NULL OR m.quoted_is_from_me=q.is_from_me)
 	  AND (NULLIF(m.quoted_sender,'') IS NULL OR m.quoted_sender=q.from_jid) LIMIT 1)
-	 FROM mcp_event_outbox o `+mcpEventMessageJoins+` WHERE o.id=$1 AND `+mcpEventMessageEligible+`
-	 AND ($2::uuid IS NULL OR (o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()))`, id, lease).Scan(&p.ChatID, &p.MessageID, &p.Group, &p.SenderPhone, &p.Timestamp, &p.Type, &p.Text, &attachment, &mime, &name, &size, &mediaDeleted, &p.ReplyTo)
+	 FROM mcp_event_outbox o `+mcpEventMessageJoins+`
+	 JOIN mcp_event_session_grants eg ON eg.session_id=g.session_id AND eg.account_id=g.account_id
+	     AND eg.client_id=g.client_id AND eg.user_id=g.user_id AND eg.events_revision=g.events_revision AND eg.revoked_at IS NULL
+	 LEFT JOIN mcp_notice_members member ON eg.include_sender_identity AND eg.include_member_services
+	     AND member.account_id=g.account_id AND member.client_id=g.client_id AND member.phone='+'||split_part(`+mcpEventSenderPN+`,'@',1)
+	 WHERE o.id=$1 AND `+mcpEventMessageEligible+`
+	 AND ($2::uuid IS NULL OR (o.status='sending' AND o.lease_id=$2 AND o.lease_until>NOW()))`, id, lease).Scan(&p.ChatID, &p.MessageID, &p.Group, &p.SenderPhone, &p.SenderName, &p.SenderEmail,
+		&p.Timestamp, &p.Type, &p.Text, &attachment, &mime, &name, &size, &mediaDeleted, &p.ReplyTo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Only a worker holding the current, unexpired lease can distinguish a
 		// transient read failure. The line may already have reconnected between
@@ -635,7 +642,12 @@ func (r *MCPRepository) FinishMCPEventDelivery(ctx context.Context, id, leaseID 
 	}
 	// Exhausted local read failures retire this event only. They say nothing
 	// about the remote subscription and must not cancel unrelated queued work.
-	_, err := r.db.Exec(ctx, `WITH finished AS(UPDATE mcp_event_outbox SET status=$3,last_error=$4,next_attempt_at=$5,lease_until=NULL,lease_id=NULL,delivered_at=CASE WHEN $3='delivered' THEN NOW() ELSE delivered_at END WHERE id=$1 AND lease_id=$2 AND status='sending' RETURNING subscription_id)
+	// A response may have arrived during the HTTP request. Never reopen it.
+	_, err := r.db.Exec(ctx, `WITH finished AS(UPDATE mcp_event_outbox SET status=$3,last_error=$4,next_attempt_at=$5,lease_until=NULL,lease_id=NULL,
+     delivered_at=CASE WHEN $3='delivered' THEN NOW() ELSE delivered_at END,
+     task_status=CASE WHEN $3='delivered' THEN COALESCE(task_status,'processing') ELSE task_status END,
+     task_updated_at=CASE WHEN $3='delivered' THEN COALESCE(task_updated_at,NOW()) ELSE task_updated_at END
+     WHERE id=$1 AND lease_id=$2 AND status='sending' RETURNING subscription_id)
 	 UPDATE mcp_event_subscriptions s SET last_delivered_at=CASE WHEN $3='delivered' THEN NOW() ELSE last_delivered_at END,last_error=$4,updated_at=NOW(),status=CASE WHEN $3='failed'
      AND $4 NOT IN ('database_error','database_timeout','database_cancelled') THEN 'error' ELSE status END FROM finished WHERE s.id=finished.subscription_id`, id, leaseID, status, lastError, nextAttempt)
 	return err
