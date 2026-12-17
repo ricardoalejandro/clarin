@@ -4,15 +4,15 @@ import type { Connection, Session } from './accountMCP'
 import { secondary } from './MCPSetup'
 
 type Props = {
-  clients: Pick<Connection, 'id' | 'name'>[]
+  clients: Pick<Connection, 'id' | 'name' | 'events_check'>[]
   sessions: Session[]
   locked: boolean
   onClose: (sessionId: string) => void
 }
-type SessionGroup = { key: string; name: string; rows: Session[]; active: number }
+type SessionGroup = { key: string; name: string; rows: Session[]; active: number; mismatch: boolean }
 
 export function groupSessions(clients: Props['clients'], sessions: Session[]) {
-  const names = new Map(clients.map(client => [client.id, client.name]))
+  const byID = new Map(clients.map(client => [client.id, client]))
   const open = new Map<string, SessionGroup>()
   const history = new Map<string, SessionGroup>()
   let active = 0
@@ -23,8 +23,9 @@ export function groupSessions(clients: Props['clients'], sessions: Session[]) {
   for (const session of sessions) {
     const key = session.client_id || 'unknown:' + session.id
     const groups = session.status === 'active' || session.status === 'inactive' ? open : history
-    const name = names.get(key) || session.client_name || 'Conexión sin nombre'
-    const group: SessionGroup = groups.get(key) ?? { key, name, rows: [], active: 0 }
+    const client = byID.get(key)
+    const name = client?.name || session.client_name || 'Conexión sin nombre'
+    const group: SessionGroup = groups.get(key) ?? { key, name, rows: [], active: 0, mismatch: client?.events_check?.state === 'session_mismatch' }
     if (session.status === 'active') {
       if (!session.client_id) clientsKnown = false
       group.active++
@@ -51,8 +52,8 @@ const pastLabels: Record<string, string> = {
   expired: 'Caducada', revoked: 'Revocada', closed: 'Cerrada', blocked: 'Bloqueada',
 }
 
-function ActiveSession({ session, locked, onClose, confirm, onConfirm }: Pick<Props, 'locked' | 'onClose'> & {
-  session: Session; confirm: boolean; onConfirm: (id: string) => void
+function ActiveSession({ session, mismatch, locked, onClose, confirm, onConfirm }: Pick<Props, 'locked' | 'onClose'> & {
+  session: Session; mismatch: boolean; confirm: boolean; onConfirm: (id: string) => void
 }) {
   const description = useId()
   const dot = session.dot_subscription === true
@@ -65,8 +66,9 @@ function ActiveSession({ session, locked, onClose, confirm, onConfirm }: Pick<Pr
       }
     }}>
     <div id={description} className="flex min-w-0 flex-[1_1_15rem] flex-col gap-0.5 text-xs text-slate-600">
-      {dot && <span className="inline-flex w-fit items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">
-        <MessageCircle aria-hidden size={13}/>Usada por Dot
+      {dot && <span className={'inline-flex w-fit max-w-full items-center gap-1 rounded-full px-2 py-0.5 font-medium ' +
+        (mismatch ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800')}>
+        <MessageCircle aria-hidden size={13} className="shrink-0"/>Usada por Dot{mismatch && ' · Sesión anterior'}
       </span>}
       {session.status === 'inactive' && <span className="font-medium text-amber-800">Sin permiso de acceso</span>}
       <SessionDate label="Última actividad" value={session.last_seen_at} />
@@ -112,7 +114,7 @@ export function MCPSessions({ clients, sessions, locked, onClose }: Props) {
           <span className="shrink-0 text-xs text-slate-600">{group.active ? count(group.active) : 'Sin permiso'}</span>
         </summary>
         <ul className="mx-3 divide-y divide-slate-100 border-t border-slate-100">
-          {group.rows.map(row => <ActiveSession key={row.id} session={row} locked={locked || !row.id} onClose={onClose}
+          {group.rows.map(row => <ActiveSession key={row.id} session={row} mismatch={group.mismatch} locked={locked || !row.id} onClose={onClose}
             confirm={!!confirming && confirming === row.id} onConfirm={setConfirming} />)}
         </ul>
       </details>)}

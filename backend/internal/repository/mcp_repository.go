@@ -66,6 +66,9 @@ func scanMCPClientWithCheck(row pgx.Row, check *mcpConnectionEvidence) (*domain.
 	c.ClientKind = domain.MCPClientKindChatGPT
 	c.ScopeType = "account"
 	c.OAuthClientID = c.ID.String()
+	if c.EventsEnabled {
+		c.DotConnectionRef = domain.DotConnectionRef(c.AccountID, c.ID)
+	}
 	return &c, err
 }
 
@@ -315,7 +318,7 @@ func (r *MCPRepository) CreateMessagingCode(ctx context.Context, code *domain.MC
 		if !strings.Contains(code.Scope, "mcp:send") {
 			return ErrMCPClientSettings
 		}
-		if err = CreateMCPEventCodeGrantTx(ctx, tx, code.ID, MCPChatActor{Account: account, Client: code.ClientID, User: code.UserID}, eventRevision[0]); err != nil {
+		if err = createMCPEventCodeGrantTx(ctx, tx, code.ID, MCPChatActor{Account: account, Client: code.ClientID, User: code.UserID}, eventRevision[0], code.ReconnectBinding); err != nil {
 			return err
 		}
 	}
@@ -368,13 +371,17 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 		return nil, err
 	}
 	var codeID uuid.UUID
+	var reconnectBound bool
 	if p.RefreshHash == "" {
 		err = tx.QueryRow(ctx, `UPDATE mcp_oauth_codes oc SET consumed_at=NOW() FROM mcp_chat_account_admins a,mcp_clients c
 		WHERE oc.client_id=c.id AND c.id=$1 AND oc.code_hash=$2 AND oc.redirect_uri=$3 AND c.oauth_redirect_uri=oc.redirect_uri AND oc.resource=$4
 		AND oc.code_challenge=$5 AND oc.code_challenge_method='S256' AND oc.expires_at>NOW() AND oc.consumed_at IS NULL AND oc.consent_hash IS NOT NULL
 		AND a.account_id=c.account_id AND a.user_id=oc.user_id AND ((NOT c.send_only AND oc.scope='mcp:read') OR
 		 (c.sender_device_id IS NOT NULL AND (oc.scope='mcp:send' OR (NOT c.send_only AND oc.scope='mcp:read mcp:send'))))
-		RETURNING oc.id,oc.user_id,oc.scope`, p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&codeID, &g.UserID, &g.Scope)
+		RETURNING oc.id,oc.user_id,oc.scope,EXISTS(SELECT FROM mcp_event_code_grants e
+		 WHERE e.code_id=oc.id AND e.account_id=c.account_id AND e.client_id=c.id
+		   AND e.user_id=oc.user_id AND e.reconnect_binding IS NOT NULL)`,
+			p.ClientID, p.CodeHash, p.RedirectURI, p.Resource, p.Challenge).Scan(&codeID, &g.UserID, &g.Scope, &reconnectBound)
 		if err != nil {
 			return nil, err
 		}
@@ -440,8 +447,11 @@ func (r *MCPRepository) ExchangeMessagingTokens(ctx context.Context, p MCPTokenE
 	}
 	// Only explicit consent can move a live subscription. A refresh may be
 	// issued by an older session long after ChatGPT has reconnected.
+	if reconnectBound && !g.EventsAuthorized {
+		return nil, pgx.ErrNoRows
+	}
 	if p.RefreshHash == "" && g.EventsAuthorized {
-		if err = reconnectMCPEventsTx(ctx, tx, g, codeID); err != nil {
+		if err = reconnectMCPEventsTx(ctx, tx, g, codeID, reconnectBound); err != nil {
 			return nil, err
 		}
 	}

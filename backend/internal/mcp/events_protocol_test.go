@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 )
 
@@ -187,6 +188,56 @@ func TestMCPEventDeliveryResponseAndRetryPolicy(t *testing.T) {
 	}
 	if mcpEventRetryDelay(1) != 5*time.Second || mcpEventRetryDelay(2) != 10*time.Second || mcpEventRetryDelay(1000000) != 5*time.Minute {
 		t.Fatal("retry backoff is not bounded")
+	}
+}
+
+func TestMCPEventConnectionReferenceIsPerAuthorizedResponse(t *testing.T) {
+	a := MCPPrincipal{AccountID: uuid.New(), ClientID: uuid.New(), UserID: uuid.New(), SessionID: uuid.New(), GrantedScopes: []string{"mcp:send"}}
+	b := a
+	b.ClientID, b.SessionID = uuid.New(), uuid.New()
+	refA := domain.DotConnectionRef(a.AccountID, a.ClientID)
+	refB := domain.DotConnectionRef(b.AccountID, b.ClientID)
+	if refA == "" || refB == "" || refA == refB {
+		t.Fatal("distinct clients require distinct references")
+	}
+
+	// Reuse the same SDK response across clients and an incremental consent.
+	base := []byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"send_chat_message","description":"original"}]}}`)
+	for _, method := range []string{"initialize", "server/discover", "tools/list"} {
+		for _, tc := range []struct {
+			principal *MCPPrincipal
+			expected  string
+		}{{&a, refA}, {&b, refB}, {&a, ""}, {&a, refA}} {
+			state := &repository.MCPEventConsentState{BaseScope: mcpOAuthSendScope, Connected: true, Consented: tc.expected != ""}
+			output, changed := rewriteMCPEventMetadata(base, "application/json", func(result map[string]any) {
+				applyMCPEventMetadata(result, method, tc.principal, state)
+			})
+			var response struct {
+				Result struct {
+					Instructions string
+					Tools        []struct{ Name, Description string }
+				}
+			}
+			if !changed || json.Unmarshal(output, &response) != nil || len(response.Result.Tools) == 0 || response.Result.Tools[0].Description != "original" {
+				t.Fatal("modified unrelated SDK metadata")
+			}
+			text := response.Result.Instructions
+			if method == "tools/list" {
+				for _, tool := range response.Result.Tools {
+					if tool.Name == dotTaskTool {
+						text = tool.Description
+					}
+				}
+			}
+			if text == "" || (tc.expected != "" && !strings.HasPrefix(text, "Referencia de conexión de Clarín "+tc.expected+". ")) {
+				t.Fatalf("%s returned the wrong Dot connection reference", method)
+			}
+			for _, value := range []string{refA, refB, a.AccountID.String(), a.ClientID.String(), b.ClientID.String(), a.UserID.String(), tc.principal.SessionID.String()} {
+				if bytes.Contains(output, []byte(value)) != (value == tc.expected) {
+					t.Fatalf("%s exposed another identity or missed the selected connection", method)
+				}
+			}
+		}
 	}
 }
 

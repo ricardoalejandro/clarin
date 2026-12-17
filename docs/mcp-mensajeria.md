@@ -162,15 +162,27 @@ Si hay una entrega confirmada para la suscripción actual, se muestra la fecha d
 
 ### Reconectar sin duplicar la suscripción
 
-En ChatGPT, elige **Reconectar** en el complemento existente y autoriza la recepción de eventos con la misma cuenta, usuario y permisos. Al canjear el código, Clarín vincula la suscripción activa a la nueva sesión si la línea sigue conectada y coincide la autorización anterior. El destino verificado, las claves y el vencimiento se conservan. No hace falta crear otra conexión. Una renovación automática de credenciales conserva su sesión y no cambia este vínculo.
+En ChatGPT, elige **Reconectar** en el complemento existente. Si tu Dot sigue suscrito y la línea está conectada, revisa los permisos y pulsa **Autorizar y actualizar Dot** en Clarín. Esa confirmación aplica al mismo Dot los permisos mostrados, incluso si ahora incluyen perfiles o cambió la configuración de avisos. Se conservan el destino verificado, las claves y el vencimiento. Una renovación automática de credenciales conserva su sesión y no cambia este vínculo.
 
 Solo se entregan a la nueva sesión los mensajes que lleguen después del cambio. Los eventos de la sesión anterior que aún estén en cola se cancelan. Una notificación que ya salió puede llegar a ChatGPT, pero la sesión nueva no podrá abrirla. Los avisos encargados al equipo y sus destinatarios siguen sus propias reglas.
 
-Si el problema existía antes de esta actualización, reconecta una vez con la línea conectada y los mismos permisos. Comprueba en **Configuración → Conexiones MCP → Sesiones de ChatGPT** qué sesión figura como **Usada por Dot** y prueba con un mensaje nuevo. Si la suscripción venció o se revocó, o si cambiaste la línea, los permisos o los integrantes, sigue las instrucciones de activación y solicita la suscripción desde la sesión autorizada. No compartas códigos ni direcciones de retorno.
+Si la tarjeta indica **Suscripción en otra sesión**, basta con reconectar una vez y confirmar la actualización del Dot existente. Si la suscripción venció, se revocó o cambió la línea, sigue la guía de activación para suscribir el mismo Dot desde la sesión autorizada. Comprueba el resultado con un mensaje nuevo. No compartas códigos ni direcciones de retorno.
 
 En la auditoría, `events_session_transferred` identifica un cambio de sesión conservando la suscripción y `events_subscribed` indica una suscripción o renovación aceptada. Una lectura denegada puede dejar `event_content_read_denied`. La causa `subscription_other_session` indica que la suscripción activa corresponde a otra sesión del mismo usuario. No confirma que el identificador del evento solicitado fuera válido.
 
+### Regresión de reconexión
+
+Desde `backend`, usa un PostgreSQL 16 desechable para `MCP_TEST_DATABASE_URL` y la base aislada `clarin_migration_test` para `CLARIN_MIGRATION_TEST_DATABASE_URL`. Inyecta ambas variables en privado. El proveedor y el destino de pruebas son sintéticos.
+
+```sh
+go test -mod=readonly -count=1 -v ./pkg/database ./internal/repository ./internal/mcp -run '^Test(Versioned.*|MCPMessagingConnection.*|MCPConnectionEvidence.*|MCPEventReconnect.*|MCPEventOAuthReconnectHTTP|OAuthCallbackState.*)$'
+```
+
+Comprueba que los casos de PostgreSQL se ejecutan sin omisiones. Reproduce la actualización desde una suscripción sin perfiles y con permisos de avisos desactualizados. Exige que un mensaje nuevo llegue, se lea y reciba una sola respuesta desde la misma sesión. Comprueba que otra cuenta, una credencial renovada, un permiso parcial y un código tardío no puedan desplazarla ni leer eventos previos. Un cambio del destino, de la clave de entrega o de la sesión titular invalida la confirmación pendiente. Verifica el retorno OAuth y que el panel refleje el desfase y su recuperación.
+
 ### Instrucciones para Dot
+
+El nombre del complemento en ChatGPT puede ser distinto del nombre guardado en Clarín. La guía utiliza una referencia de conexión para reconocerlo. Si no hay una coincidencia única, evita enviar mensajes o cambiar suscripciones hasta confirmar qué complemento corresponde.
 
 Al guardar o editar la conexión, usa **Copiar mensaje** para integrar el directorio vigente, los permisos y las instrucciones de trabajo. Una nueva versión sustituye las reglas incompatibles de esa conexión. Revisa las tareas ante altas y bajas. Clarín también ofrece instrucciones en el inicio de MCP. El titular debe verificar con Dot qué suscripción, tareas y aplicaciones quedaron disponibles. El calendario y el correo requieren sus propias conexiones.
 

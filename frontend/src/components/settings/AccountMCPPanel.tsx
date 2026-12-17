@@ -105,7 +105,7 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     for (const client of data.clients) {
       const check = client.events_check
       if (client.status !== 'active' || !client.events_enabled || !check?.expires_at ||
-        (check.state !== 'active' && check.state !== 'offline')) continue
+        !['active', 'offline', 'session_mismatch'].includes(check.state)) continue
       const end = Date.parse(check.expires_at)
       const remaining = end - Date.parse(check.checked_at)
       if (end > lastExpiry.current && end < expiry && remaining > 0 && remaining <= 86_401_000) {

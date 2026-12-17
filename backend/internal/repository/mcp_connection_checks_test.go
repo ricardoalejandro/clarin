@@ -2,11 +2,13 @@ package repository
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 )
 
@@ -20,6 +22,7 @@ func TestMCPConnectionEvidence(t *testing.T) {
 		dates         bool
 	}{
 		{"active", "active", func(*mcpConnectionEvidence) {}, true},
+		{"session_mismatch", "pending", func(e *mcpConnectionEvidence) { e.status = "session_mismatch" }, true},
 		{"offline", "pending", func(e *mcpConnectionEvidence) { e.online = false }, true},
 		{"expired", "pending", func(e *mcpConnectionEvidence) { e.expiresAt = &now }, true},
 		{"permission", "pending", func(e *mcpConnectionEvidence) { e.permission = false }, false},
@@ -37,7 +40,7 @@ func TestMCPConnectionEvidence(t *testing.T) {
 			e.apply(c)
 			if c.EventsCheck == nil || c.EventsCheck.State != tc.state || c.EventsStatus != tc.legacy ||
 				!c.EventsCheck.CheckedAt.Equal(now) || (c.EventsCheck.ExpiresAt != nil) != tc.dates ||
-				(c.EventsCheck.LastDeliveredAt != nil) != tc.dates {
+				(c.EventsCheck.LastDeliveredAt != nil) != (tc.dates && tc.state != "session_mismatch") {
 				t.Fatalf("unexpected check %+v, legacy %q", c.EventsCheck, c.EventsStatus)
 			}
 		})
@@ -50,6 +53,9 @@ func TestMCPMessagingConnectionChecks(t *testing.T) {
 	a, repo := line.actor, f.repos.MCP
 	other := f.line(t, &line, "51900000009")
 	foreign := f.line(t, nil, "51900000008")
+	if _, err := repo.GetMessagingClientWithCheck(f.ctx, foreign.actor.Account, a.Client); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("connection check crossed the account boundary", err)
+	}
 
 	checkClient := func(want string, connected bool) *domain.MCPClient {
 		t.Helper()
@@ -64,12 +70,15 @@ func TestMCPMessagingConnectionChecks(t *testing.T) {
 			}
 			switch c.ID {
 			case a.Client:
+				if c.DotConnectionRef == "" || c.DotConnectionRef != domain.DotConnectionRef(a.Account, a.Client) {
+					t.Fatal("the dashboard must match the authorized plugin reference")
+				}
 				if *c.ChatGPTConnected != connected || c.EventsCheck == nil || c.EventsCheck.CheckedAt.IsZero() || c.EventsCheck.State != want {
 					t.Fatalf("expected %s, connected %v, got %+v, connected %v", want, connected, c.EventsCheck, *c.ChatGPTConnected)
 				}
 				result = c
 			case other.actor.Client:
-				if !*c.ChatGPTConnected || c.EventsCheck != nil || c.EventsStatus != "disabled" {
+				if !*c.ChatGPTConnected || c.EventsCheck != nil || c.EventsStatus != "disabled" || c.DotConnectionRef != "" {
 					t.Fatal("read-only client should not inherit another client's subscription")
 				}
 			default:
@@ -78,6 +87,11 @@ func TestMCPMessagingConnectionChecks(t *testing.T) {
 		}
 		if result == nil {
 			t.Fatal("missing client")
+		}
+		detail, err := repo.GetMessagingClientWithCheck(f.ctx, a.Account, a.Client)
+		if err != nil || detail.EventsCheck == nil || detail.EventsCheck.State != want || detail.EventsStatus != result.EventsStatus || detail.DotConnectionRef != result.DotConnectionRef ||
+			(detail.EventsCheck.LastDeliveredAt != nil) != (result.EventsCheck.LastDeliveredAt != nil) {
+			t.Fatal("connection detail disagrees with the dashboard", err)
 		}
 		raw, err := json.Marshal(clients)
 		if err != nil {
@@ -169,10 +183,23 @@ func TestMCPMessagingConnectionChecks(t *testing.T) {
 	next.actor.Session = uuid.New()
 	f.exec(t, `INSERT INTO mcp_sessions(id,client_id,user_id,session_key_hash,scope,expires_at)
 		VALUES($1,$2,$3,gen_random_uuid()::text,'mcp:send',NOW()+interval '1 hour')`, next.actor.Session, a.Client, a.User)
-	f.exec(t, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id)
-		SELECT $1,account_id,client_id,user_id,events_revision,device_id,epoch_id FROM mcp_event_session_grants WHERE session_id=$2`,
+	checkClient("active", true) // Base OAuth without events cannot displace Dot.
+	f.exec(t, `INSERT INTO mcp_event_session_grants(session_id,account_id,client_id,user_id,events_revision,device_id,epoch_id,include_sender_identity,include_member_services)
+		SELECT $1,account_id,client_id,user_id,events_revision,device_id,epoch_id,true,true FROM mcp_event_session_grants WHERE session_id=$2`,
 		next.actor.Session, a.Session)
+	mismatch := checkClient("session_mismatch", true)
+	if mismatch.EventsStatus != "pending" || mismatch.EventsCheck.ExpiresAt == nil || mismatch.EventsCheck.LastDeliveredAt != nil {
+		t.Fatal("a previous delivery made the new session appear ready")
+	}
+	checkSession(a.Session, "active", true)
 	checkSession(next.actor.Session, "active", false)
+	f.exec(t, `UPDATE mcp_sessions SET expires_at=NOW()-interval '1 minute' WHERE id=$1`, next.actor.Session)
+	checkClient("active", true)
+	f.exec(t, `UPDATE mcp_sessions SET expires_at=NOW()+interval '1 hour' WHERE id=$1`, next.actor.Session)
+	f.exec(t, `UPDATE mcp_event_session_grants SET revoked_at=NOW() WHERE session_id=$1`, next.actor.Session)
+	checkClient("active", true)
+	f.exec(t, `UPDATE mcp_event_session_grants SET revoked_at=NULL WHERE session_id=$1`, next.actor.Session)
+	checkClient("session_mismatch", true)
 	f.exec(t, `UPDATE mcp_event_session_grants SET revoked_at=NOW() WHERE session_id=$1`, a.Session)
 	checkClient("missing", true)
 	checkSession(a.Session, "active", false)
@@ -224,4 +251,62 @@ func TestMCPMessagingConnectionChecks(t *testing.T) {
 	}
 	f.exec(t, `UPDATE whatsapp_device_owner_epochs SET ended_at=NOW() WHERE id=$1`, line.epoch)
 	checkClient("unavailable", true)
+}
+
+func TestMCPMessagingConnectionGrantOrder(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	line := eventTestLine(t, f)
+	a, repo := line.actor, f.repos.MCP
+	client, err := repo.GetMessagingClient(f.ctx, a.Account, a.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		c, err := repo.GetMessagingClientWithCheck(f.ctx, a.Account, a.Client)
+		if err != nil || c.EventsCheck == nil || c.EventsCheck.State != want {
+			t.Fatalf("expected connection state %s, err=%v", want, err)
+		}
+	}
+
+	// This code was approved before the subscription existed but exchanged
+	// after a newer consent. Its session must not make the current owner stale.
+	code := &domain.MCPOAuthCode{ID: uuid.New(), CodeHash: uuid.NewString(), ClientID: a.Client, UserID: a.User,
+		RedirectURI: client.OAuthRedirectURI, CodeChallenge: uuid.NewString(), Resource: "https://example.invalid/mcp",
+		Scope: "mcp:send", ExpiresAt: time.Now().Add(time.Minute)}
+	if err = repo.CreateMessagingCode(f.ctx, code, uuid.NewString(), client.SenderRevision, client.EventsRevision); err != nil {
+		t.Fatal(err)
+	}
+	owner, pair := phoneEventSession(t, f, line, client, false)
+	sub := eventTestSubscribe(t, f, owner, "sub-grant-order")
+	delayed, err := repo.ExchangeMessagingTokens(f.ctx, MCPTokenExchange{ClientID: a.Client, CodeHash: code.CodeHash,
+		Resource: code.Resource, Challenge: code.CodeChallenge, RedirectURI: code.RedirectURI, AccessHash: uuid.NewString(),
+		NextRefreshHash: uuid.NewString(), AccessUntil: time.Now().Add(time.Hour), RefreshUntil: time.Now().Add(2 * time.Hour)})
+	if err != nil || !delayed.EventsAuthorized || delayed.SessionID == owner.actor.Session {
+		t.Fatal("expected the delayed grant on a separate session", err)
+	}
+	check("active")
+
+	other := line
+	other.actor.User = uuid.New()
+	f.exec(t, `INSERT INTO users(id,account_id,username,email,password_hash) VALUES($1,$2,$3,$4,'unused')`,
+		other.actor.User, a.Account, other.actor.User.String(), other.actor.User.String()+"@example.invalid")
+	f.exec(t, `INSERT INTO user_accounts(user_id,account_id,role) VALUES($1,$2,'admin')`, other.actor.User, a.Account)
+	phoneEventSession(t, f, other, client, false)
+	check("active")
+
+	// The older authorization predates member profiles. A code with no
+	// explicit subscription transfer cannot silently expand the destination.
+	f.exec(t, `UPDATE mcp_event_session_grants SET include_member_services=false WHERE session_id=$1`, owner.actor.Session)
+	next, _ := phoneEventSession(t, f, line, client, false)
+	check("session_mismatch")
+	pair.CodeHash, pair.RefreshHash = "", pair.NextRefreshHash
+	pair.NextRefreshHash, pair.AccessHash = uuid.NewString(), uuid.NewString()
+	refreshed, err := repo.ExchangeMessagingTokens(f.ctx, pair)
+	if err != nil || refreshed.SessionID != owner.actor.Session {
+		t.Fatal("refresh changed the owner", err)
+	}
+	check("session_mismatch")
+	eventTestSubscribe(t, f, next, sub.ID)
+	check("active")
 }

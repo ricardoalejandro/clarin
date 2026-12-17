@@ -21,14 +21,18 @@ import (
 // Use the browser consent flow twice after the initial subscription. Only the
 // browser login, callback verification and WhatsApp provider are synthetic.
 func TestMCPEventOAuthReconnectHTTP(t *testing.T) {
-	testMCPEventReconnect(t, false)
+	testMCPEventReconnect(t, false, false)
 }
 
 func TestMCPEventReconnectWithNoticesHTTP(t *testing.T) {
-	testMCPEventReconnect(t, true)
+	testMCPEventReconnect(t, true, false)
 }
 
-func testMCPEventReconnect(t *testing.T, withNotices bool) {
+func TestMCPEventReconnectAfterProfileAndNoticeUpgradeHTTP(t *testing.T) {
+	testMCPEventReconnect(t, true, true)
+}
+
+func testMCPEventReconnect(t *testing.T, withNotices, upgrade bool) {
 	t.Helper()
 	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 		t.Skip("requires disposable PostgreSQL")
@@ -95,6 +99,7 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 		pair.session = g.SessionID
 		return pair
 	}
+	var subscribed bool
 	authorize := func(want string) url.Values {
 		t.Helper()
 		verifier := uuid.NewString() + uuid.NewString()
@@ -103,6 +108,9 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 			"scope": {want}, "state": {state}, "resource": {h.origin + "/mcp"}, "code_challenge_method": {"S256"}, "code_challenge": {pkceChallenge(verifier)}}
 		path := "/oauth/authorize?" + query.Encode()
 		page := form(http.MethodGet, path, nil, http.StatusOK)
+		if strings.Contains(page.Body.String(), "Autorizar y actualizar Dot") != (subscribed && want == scope) {
+			t.Fatal("consent did not describe the exact subscription handoff")
+		}
 		proof := regexp.MustCompile(`name="consent" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
 		if len(proof) != 2 {
 			t.Fatal("missing browser consent")
@@ -166,7 +174,12 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 	// Rotate once while A owns the subscription. Both protected keys must
 	// survive the handoff, without another subscription or a new deadline.
 	current := strings.Replace(eventTestSecret, "AAEC", "BAEC", 1)
+	var beforeRotation url.Values
 	for _, secret := range []string{eventTestSecret, current} {
+		if secret == current {
+			subscribed = true
+			beforeRotation = authorize(scope)
+		}
 		delivery["secret"] = secret
 		cache := hashKey(h.server.jwtSecret + "\x00" + a.session.String() + "\x00" + id + "\x00" + secret)
 		mcpEventVerifiedCallbacks.Lock()
@@ -199,6 +212,12 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 		return v
 	}
 	original := snapshot(a)
+	beforeRotation.Set("client_id", client.ID.String())
+	beforeRotation.Set("resource", h.origin+"/mcp")
+	stale := form(http.MethodPost, "/oauth/token", beforeRotation, http.StatusBadRequest)
+	if !strings.Contains(stale.Body.String(), "invalid_grant") || snapshot(a) != original {
+		t.Fatal("an approval from before key rotation was accepted or changed the subscription")
+	}
 	if !sameMCPEventSecret(h.server.jwtSecret, id, original.active, current) || !sameMCPEventSecret(h.server.jwtSecret, id, original.previous, eventTestSecret) {
 		t.Fatal("synthetic key rotation failed")
 	}
@@ -239,9 +258,39 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 	}
 	first := incoming(a, "first")
 	read(a, first, "first")
+	if upgrade {
+		// Reproduce a pre-profile subscription and two subsequent edits of
+		// notice policy. The event grant and WhatsApp line are unchanged.
+		if _, err := h.db.Exec(ctx, `UPDATE mcp_event_session_grants SET include_member_services=false
+			WHERE account_id=$1 AND client_id=$2 AND session_id=$3`, h.account, client.ID, a.session); err != nil {
+			t.Fatal(err)
+		}
+		for _, enabled := range []bool{false, true} {
+			if _, err := h.db.Exec(ctx, `UPDATE mcp_clients SET notice_team=$3 WHERE account_id=$1 AND id=$2`,
+				h.account, client.ID, enabled); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	b := consent(scope)
 	if b.session == a.session || snapshot(b) != original {
 		t.Fatal("first reconnect changed the lease")
+	}
+	if upgrade {
+		var correct bool
+		err := h.db.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(
+			e.include_member_services=(e.session_id=$3) AND (ng.notice_revision=c.notice_revision)=(e.session_id=$3))
+			FROM mcp_event_session_grants e JOIN mcp_notice_grants ng USING(account_id,client_id,user_id,session_id)
+			JOIN mcp_clients c ON c.account_id=e.account_id AND c.id=e.client_id
+			WHERE e.account_id=$1 AND e.client_id=$2 AND e.session_id IN ($3,$4)`,
+			h.account, client.ID, b.session, a.session).Scan(&correct)
+		if err != nil || !correct {
+			t.Fatal("new consent was lost or applied retroactively", err)
+		}
+		check, err := repos.MCP.GetMessagingClientWithCheck(ctx, h.account, client.ID)
+		if err != nil || check.EventsCheck == nil || check.EventsCheck.State != "active" || check.DotConnectionRef != domain.DotConnectionRef(h.account, client.ID) {
+			t.Fatal("subscription did not reconcile after the permission upgrade")
+		}
 	}
 	read(b, first, "")
 	second := incoming(b, "second")
@@ -253,9 +302,16 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 	}
 	read(c, first, "")
 	read(c, second, "")
-	late := exchange(delayed, scope)
-	if late.session == c.session || snapshot(c) != original {
-		t.Fatal("a delayed code exchange took over a newer authorization")
+	delayed.Set("client_id", client.ID.String())
+	delayed.Set("resource", h.origin+"/mcp")
+	late := form(http.MethodPost, "/oauth/token", delayed, http.StatusBadRequest)
+	var unchanged bool
+	err = h.db.QueryRow(ctx, `SELECT consumed_at IS NULL AND
+		(SELECT count(*) FROM mcp_sessions WHERE client_id=$1)=3
+		FROM mcp_oauth_codes WHERE client_id=$1 AND code_hash=$2`,
+		client.ID, hashKey(delayed.Get("code"))).Scan(&unchanged)
+	if err != nil || !unchanged || !strings.Contains(late.Body.String(), "invalid_grant") || snapshot(c) != original {
+		t.Fatal("a delayed approval created a detached session or took over another authorization", err)
 	}
 	rpc(c, "tools/call", params{"name": "get_chat_history", "arguments": params{"chat_id": h.chat}}, true)
 
@@ -269,7 +325,9 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 		}
 		return next
 	}
-	a = refresh(a)
+	if !upgrade {
+		a = refresh(a)
+	}
 	c = refresh(c)
 	if withNotices {
 		consent(events)
@@ -284,7 +342,6 @@ func testMCPEventReconnect(t *testing.T, withNotices bool) {
 	latest := incoming(c, "latest")
 	read(a, latest, "")
 	read(b, latest, "")
-	read(late, latest, "")
 	read(base, latest, "")
 	read(c, latest, "latest")
 

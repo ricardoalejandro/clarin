@@ -8,14 +8,43 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Pin the destination shown at browser consent. Never return the callback or
+// its protected key to the browser. A normal lease extension or delivery may
+// change timestamps, but a key rotation or change of owner invalidates consent.
+const dotReconnectBinding = `sha256(convert_to(jsonb_build_array(
+	s.account_id,s.client_id,s.user_id,s.session_id,s.id,s.event_name,s.events_revision,
+	s.callback_url,s.secret_ciphertext,c.sender_revision,c.notice_revision,c.notice_members_revision
+)::text,'UTF8'))`
+
+// DotReconnectBinding is evaluated separately on GET and POST. The signed
+// browser proof binds both reads to the same destination and permissions.
+func (r *MCPRepository) DotReconnectBinding(ctx context.Context, account, client, user uuid.UUID, scope string) ([]byte, error) {
+	var binding []byte
+	err := r.db.QueryRow(ctx, `SELECT `+dotReconnectBinding+`
+		FROM mcp_event_subscriptions s
+		JOIN mcp_clients c ON c.account_id=s.account_id AND c.id=s.client_id AND c.events_revision=s.events_revision
+		JOIN mcp_active_event_grants g ON g.account_id=s.account_id AND g.client_id=s.client_id
+		 AND g.user_id=s.user_id AND g.session_id=s.session_id AND g.events_revision=s.events_revision
+		JOIN mcp_sessions a ON a.id=g.session_id AND a.client_id=g.client_id AND a.user_id=g.user_id
+		WHERE s.account_id=$1 AND s.client_id=$2 AND s.user_id=$3 AND s.event_name=$4
+		  AND a.scope=$5 AND a.expires_at>clock_timestamp()
+		  AND s.status='active' AND s.expires_at>clock_timestamp()`,
+		account, client, user, MCPAssistantMessageEvent, scope).Scan(&binding)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return binding, err
+}
+
 // ExchangeMessagingTokens holds the client row lock, shared by event enqueue
 // and exclusive for OAuth, settings, subscribe and unsubscribe. A fresh grant
 // must match the subscriber's live authority, including identity disclosure.
 // Neither the verified callback nor its key, expiry or event history moves to
-// another destination. A different permission set needs explicit subscription.
+// another destination. New permissions require explicit confirmation of the
+// existing Dot in the browser, recorded on this exact, single-use code.
 // A delayed code exchange must not replace a subscription or session that
 // did not yet exist when that authorization code was issued.
-func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeID uuid.UUID) error {
+func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeID uuid.UUID, bound bool) error {
 	// FinishMCPEventDelivery locks the outbox before the subscription.
 	// Wait for any in-flight acknowledgements in the same order, then check
 	// eligibility with a fresh snapshot. No events can enqueue under the
@@ -48,6 +77,9 @@ func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeI
 	)
 	UPDATE mcp_event_subscriptions s SET session_id=$4,updated_at=clock_timestamp()
 	FROM eligible prior,eligible fresh,mcp_oauth_codes code
+	JOIN mcp_event_code_grants approval ON approval.code_id=code.id
+	 AND approval.client_id=code.client_id AND approval.user_id=code.user_id
+	JOIN mcp_clients c ON c.id=code.client_id AND c.account_id=approval.account_id
 	WHERE s.account_id=$1 AND s.client_id=$2 AND s.user_id=$3 AND s.event_name=$5
 	  AND prior.session_id=s.session_id AND prior.events_revision=s.events_revision
 	  AND fresh.session_id=$4 AND fresh.events_revision=s.events_revision
@@ -55,13 +87,24 @@ func reconnectMCPEventsTx(ctx context.Context, tx pgx.Tx, grant *MCPGrant, codeI
 	  AND s.status='active' AND s.expires_at>clock_timestamp()
 	  AND prior.first_seen_at<=code.created_at AND s.created_at<=code.created_at
 	  AND prior.first_seen_at<fresh.first_seen_at AND prior.scope=fresh.scope
-	  AND prior.include_sender_identity=fresh.include_sender_identity AND prior.notices=fresh.notices
-	  AND prior.include_member_services=fresh.include_member_services
+	  AND approval.account_id=s.account_id AND approval.revoked_at IS NULL
+	  AND ((approval.reconnect_binding IS NULL
+	        AND prior.include_sender_identity=fresh.include_sender_identity
+	        AND prior.notices=fresh.notices AND prior.include_member_services=fresh.include_member_services)
+	    OR (approval.reconnect_binding=`+dotReconnectBinding+`
+	        AND fresh.include_sender_identity AND fresh.include_member_services
+	        AND ((code.notice_revision IS NULL AND NOT prior.notices AND NOT fresh.notices)
+	          OR (code.notice_revision=c.notice_revision AND fresh.notices))))
 	  AND prior.device_id=fresh.device_id AND prior.epoch_id=fresh.epoch_id
 	  AND prior.owner_id=fresh.owner_id AND prior.session_fingerprint=fresh.session_fingerprint
 	RETURNING s.id,prior.session_id`,
 		grant.AccountID, grant.ClientID, grant.UserID, grant.SessionID, MCPAssistantMessageEvent, codeID).Scan(&id, &previous)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Never issue a usable but detached session after the user chose
+		// "Autorizar y actualizar Dot". Roll back the whole token exchange.
+		if bound {
+			return pgx.ErrNoRows
+		}
 		return nil
 	}
 	if err != nil {

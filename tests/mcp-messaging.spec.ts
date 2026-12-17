@@ -550,6 +550,42 @@ test('keeps connection rows compact, scopes help to one assistant and restores k
   expect(fixture.changes).toEqual([])
 })
 
+test('distinguishes another Dot session from active ChatGPT access and recovers without a write', async ({page}) => {
+  const fixture = await setup(page)
+  fixture.linked = true
+  fixture.client = {
+    id:clientID, name:'Asistente QA', status:'active', oauth_redirect_uri:redirect, ...directPayload(first),
+    sender_phone:first.phone, events_enabled:true, events_authorized_phones:[authorized[0]], events_status:'pending',
+    chatgpt_connected:true, events_check:{state:'session_mismatch', checked_at:'2026-12-17T18:00:00Z'},
+  }
+  await openSettings(page)
+  const row = page.getByRole('article',{name:'Asistente QA'})
+  await expect(row.getByText('ChatGPT conectado')).toBeVisible()
+  await expect(row.getByText('Suscripción en otra sesión',{exact:true})).toBeVisible()
+  await expect(row.getByRole('button',{name:'Probar Dot'})).toHaveCount(0)
+  await row.getByRole('button',{name:'Revisar Dot'}).press('Enter')
+  const guide = row.getByRole('region',{name:'Guía de Dot'})
+  await expect(guide.getByRole('heading',{name:/sesión anterior/})).toBeVisible()
+  await expect(guide.getByText('Autorizar y actualizar Dot')).toBeVisible()
+  await expect(guide.getByText(/Hola, Dot|Suscripción activa/)).toHaveCount(0)
+  await guide.getByRole('button',{name:'Ver mensaje'}).press('Enter')
+  await expect(guide.getByText(/Vuelve a suscribirte desde la sesión actual/)).toContainText('el mismo destino')
+  await expect(guide).not.toContainText(authorized[0])
+  for (const width of [320,375,768,1024,1280,1440]) {
+    await page.setViewportSize({width,height:800})
+    await expectPanelFits(page)
+  }
+  fixture.client.events_status = 'active'
+  fixture.client.events_check = {state:'active', checked_at:'2026-12-17T18:01:00Z'}
+  await guide.getByRole('button',{name:'Comprobar suscripción'}).click()
+  await expect(guide.getByRole('status')).toContainText('Activo')
+  await expect(guide.getByText(/Hola, Dot/)).toBeVisible()
+  await expect(guide.getByRole('button',{name:'Ver mensaje'})).toHaveAttribute('aria-expanded','false')
+  await guide.getByRole('button',{name:'Comprobar suscripción'}).press('Escape')
+  await expect(row.getByRole('button',{name:'Probar Dot'})).toBeFocused()
+  expect(fixture.changes).toEqual([])
+})
+
 test('shows an existing Dot while WhatsApp is offline and verifies the server state without writing', async ({page}) => {
   await page.setViewportSize({width:360,height:768})
   const fixture = await setup(page)

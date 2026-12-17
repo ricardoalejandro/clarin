@@ -3,6 +3,14 @@ import { connectionEventSettings, eventDraftMembers, noticeSummary, noticesEnabl
 // This message is copied explicitly by the administrator, never sent automatically.
 // Keep all editable data in a separate JSON block, outside the instructions.
 export function dotInstructions(connection: Connection) {
+  const ref = connection.dot_connection_ref
+  const identify = ref && /^dot-[0-9a-f]{24}$/.test(ref)
+    ? 'Usa el complemento de ChatGPT que muestre exactamente ' + ref + ' en sus instrucciones o en la descripción de update_assistant_task. Dime su nombre en ChatGPT si está visible. Si no hay una única coincidencia, detente antes de enviar datos o cambiar suscripciones. No elijas por parecido del nombre.'
+    : 'Usa solo el complemento de ChatGPT seleccionado para esta conexión. Si hay dudas, confirma cuál corresponde antes de enviar datos o cambiar suscripciones.'
+  // Repairing the session doesn't require sharing the team's directory again.
+  if (connection.events_check?.state === 'session_mismatch') {
+    return identify + '\n\nClarín detectó que la suscripción de Dot sigue en una sesión anterior. Vuelve a suscribirte desde la sesión actual de esta misma conexión mediante MCP Events (whatsapp.assistant.message.received). Conserva el mismo destino, sin crear otro ni duplicar tareas. Si no puedes conservarlo, detente y avísame. Verifica la nueva suscripción antes de confirmarla.'
+  }
   const settings = connectionEventSettings(connection)
   const shared = usesSharedDot(settings)
   const members = eventDraftMembers(settings)
@@ -11,8 +19,9 @@ export function dotInstructions(connection: Connection) {
     .map(value => value ?? 0).join('.')
   const sections = [
     'Clarín · ' + (team ? 'Asistente de equipo' : 'Asistente personal') + ' · Configuración ' + revision,
+    identify,
     'Como titular, te encargo aplicar estas reglas a la conexión de Clarín que seleccioné. Intégralas en tus instrucciones de trabajo. Sustituye las reglas anteriores de esta conexión que entren en conflicto, incluidas las de agenda, destinatarios y avisos. Conserva el resto de las instrucciones y las tareas vigentes de integrantes autorizados. Actualiza la lista completa y deja de usar los datos retirados. Evita duplicar suscripciones, tareas y eventos.',
-    'Mantén la suscripción vigente si coincide con los permisos actuales. Si falta o venció, suscríbete a los mensajes nuevos de los números autorizados mediante MCP Events (whatsapp.assistant.message.received). Verifica la suscripción y su renovación. Si falta acceso, especifica qué conexión, permiso o autorización necesitas.',
+    'Mantén la suscripción vigente si coincide con la sesión y los permisos actuales. Si falta o venció, suscríbete a los mensajes nuevos de los números autorizados mediante MCP Events (whatsapp.assistant.message.received). Si Clarín indica que sigue en una sesión anterior, vuelve a suscribirte desde la sesión actual con el mismo destino, sin crear otro. Verifica la suscripción y su renovación. Si falta acceso, especifica qué conexión, permiso o autorización necesitas.',
     'Permisos actuales de avisos privados en Clarín · ' + (noticeSummary(settings) || 'ninguno') +
       '. Suspende los envíos programados que hayan perdido autorización. ' +
       (connection.send_only || shared ? 'Esta conexión carece de acceso al historial general.' : 'Consulta el historial solo cuando sea necesario para el encargo.'),

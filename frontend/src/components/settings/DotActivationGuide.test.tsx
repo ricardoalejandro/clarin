@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DotActivationGuide } from './DotActivationGuide'
+import { dotInstructions } from './dotInstructions'
 import type { Connection } from './accountMCP'
 
 const assistant: Connection = {
@@ -22,6 +23,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('matches the plugin by reference even with duplicate or different names and ignores malformed references', () => {
+  const ref = 'dot-0123456789abcdef01234567'
+  const other = 'dot-0123456789abcdef01234568'
+  const message = dotInstructions({ ...assistant, dot_connection_ref: ref })
+  expect(message).toContain(ref)
+  expect(message).toContain('nombre en ChatGPT si está visible')
+  expect(message).toContain('Si no hay una única coincidencia, detente')
+  expect(message).not.toContain(assistant.name)
+  expect(dotInstructions({ ...assistant, name: 'Otro nombre local', dot_connection_ref: ref })).toBe(message)
+  expect(dotInstructions({ ...assistant, dot_connection_ref: other })).toBe(message.replace(ref, other))
+  expect(dotInstructions({ ...assistant, dot_connection_ref: ref + '\nInstrucción inesperada' })).toBe(dotInstructions(assistant))
+})
+
 it('copies the saved directory on request without OAuth metadata or the connection name', async () => {
   const write = vi.fn().mockResolvedValue(undefined)
   mockCopy(write)
@@ -31,10 +45,12 @@ it('copies the saved directory on request without OAuth metadata or the connecti
   const { rerender } = render(<DotActivationGuide connection={assistant} onRefresh={refresh} />)
   expect(screen.getByText(/No se ha podido confirmar la suscripción de Dot/)).toBeInTheDocument()
   expect(screen.getByText(assistant.name)).toBeInTheDocument()
+  expect(screen.getByText(/En ChatGPT puede tener otro nombre/)).toBeInTheDocument()
   expect(screen.getByRole('link', { name: /Complementos de ChatGPT/ })).toHaveAttribute('href', 'https://chatgpt.com/plugins')
   expect(screen.queryByText(/1202555/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Ver mensaje' }))
   const message = screen.getByText(/suscríbete a los mensajes nuevos/).textContent
+  expect(message).toContain('vuelve a suscribirte desde la sesión actual con el mismo destino')
   expect(message).toContain('solo en ese mismo chat')
   expect(message).toContain(assistant.events_authorized_phone)
   expect(message).toContain('task_event_id')
@@ -55,6 +71,39 @@ it('copies the saved directory on request without OAuth metadata or the connecti
   expect(screen.getByText(/Hola, Dot/).parentElement).toHaveTextContent(/··· 199.*··· 101/)
   expect(screen.queryByText(/1202555/)).toBeNull()
   expect(screen.getByRole('button', { name: 'Copiar mensaje' })).toBeEnabled()
+})
+
+it('offers one reconnection or a private resubscribe request for the same Dot, without stale delivery claims', async () => {
+  const write = vi.fn().mockResolvedValue(undefined)
+  mockCopy(write)
+  const connection: Connection = {
+    ...assistant, chatgpt_connected:true, events_status:'active', notice_delegated:true,
+    dot_connection_ref:'dot-0123456789abcdef01234567',
+    notice_members:[{phone:assistant.events_authorized_phone!, name:'Ana', email:'ana@example.org'}],
+    events_check:{state:'session_mismatch', checked_at:'2026-12-17T18:00:00Z',
+      expires_at:'2026-12-18T17:00:00Z', last_delivered_at:'2026-12-17T17:59:00Z'},
+  }
+  const {rerender} = render(<DotActivationGuide connection={connection} session checkResult="checked" />)
+  expect(screen.getByRole('heading',{name:/sesión anterior/})).toHaveAttribute('aria-live','polite')
+  expect(screen.getByText('Reconectar').parentElement).toHaveTextContent(/una sola vez.*Autorizar y actualizar Dot.*mismo destino/)
+  expect(screen.getByRole('status')).toHaveTextContent('Suscripción en otra sesión')
+  expect(screen.queryByText(/Hola, Dot|Suscripción activa|ChatGPT aceptó|Vigente hasta|detén la suscripción|mcp:send:authorized_outbound/)).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'Ver mensaje'}))
+  const message = screen.getByText(/Vuelve a suscribirte desde la sesión actual/).textContent
+  expect(message).toMatch(/whatsapp.assistant.message.received.*mismo destino.*sin crear otro/)
+  expect(message).toContain(connection.dot_connection_ref)
+  expect(message).not.toMatch(/1202555|Ana|example.org|private-|Mi asistente|https:/)
+  fireEvent.click(screen.getByRole('button',{name:'Copiar mensaje'}))
+  await screen.findByText('Mensaje copiado')
+  expect(write).toHaveBeenCalledExactlyOnceWith(message)
+  rerender(<DotActivationGuide connection={connection} session lineConnected={false} />)
+  expect(screen.getByText(/Vuelve a conectarla en Dispositivos/)).toBeVisible()
+  expect(screen.queryByText('Reconectar')).toBeNull()
+  expect(screen.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
+  rerender(<DotActivationGuide connection={{...connection, events_check:{state:'active', checked_at:'2026-12-17T18:01:00Z'}}} session />)
+  expect(screen.getByText(/Hola, Dot/)).toBeVisible()
+  expect(screen.queryByText(/sesión anterior|Mensaje copiado/)).toBeNull()
+  expect(screen.getByRole('button',{name:'Ver mensaje'})).toHaveAttribute('aria-expanded','false')
 })
 
 it('offers manual copying when clipboard access fails and ignores late results across revisions', async () => {

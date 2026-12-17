@@ -291,19 +291,7 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		if capture.status >= 200 && capture.status < 300 {
 			if principal, discovery, err := s.eventDiscovery(r.Context(), false); err == nil {
 				updated, changed := rewriteMCPEventMetadata(capture.body.Bytes(), capture.header.Get("Content-Type"), func(result map[string]any) {
-					if request.Method == "initialize" || request.Method == "server/discover" {
-						capabilities, _ := result["capabilities"].(map[string]any)
-						if capabilities == nil {
-							capabilities = make(map[string]any)
-							result["capabilities"] = capabilities
-						}
-						capabilities["events"] = map[string]any{}
-						result["instructions"] = dotInstructions(principal)
-						capabilities["resources"] = map[string]any{}
-					} else if request.Method == "tools/list" {
-						tools, _ := result["tools"].([]any)
-						result["tools"] = dotTools(tools, principal, strings.Fields(discovery.BaseScope))
-					}
+					applyMCPEventMetadata(result, request.Method, principal, discovery)
 				})
 				if changed {
 					capture.body.Reset()
@@ -323,6 +311,41 @@ func (s *MCPServer) eventsHTTPHandler(next http.Handler) http.Handler {
 		w.WriteHeader(capture.status)
 		_, _ = w.Write(capture.body.Bytes())
 	})
+}
+
+// The SDK's catalog is shared. Personalize only the decoded response after
+// checking the current event grant. Discovery alone does not identify a Dot.
+func applyMCPEventMetadata(result map[string]any, method string, principal *MCPPrincipal, discovery *repository.MCPEventConsentState) {
+	prefix := ""
+	if discovery.Consented {
+		if ref := domain.DotConnectionRef(principal.AccountID, principal.ClientID); ref != "" {
+			prefix = "Referencia de conexión de Clarín " + ref + ". "
+		}
+	}
+	switch method {
+	case "initialize", "server/discover":
+		capabilities, _ := result["capabilities"].(map[string]any)
+		if capabilities == nil {
+			capabilities = make(map[string]any)
+			result["capabilities"] = capabilities
+		}
+		capabilities["events"] = map[string]any{}
+		capabilities["resources"] = map[string]any{}
+		result["instructions"] = prefix + dotInstructions(principal)
+	case "tools/list":
+		tools, _ := result["tools"].([]any)
+		tools = dotTools(tools, principal, strings.Fields(discovery.BaseScope))
+		result["tools"] = tools
+		if prefix != "" {
+			for _, raw := range tools {
+				tool, _ := raw.(map[string]any)
+				if tool["name"] == dotTaskTool {
+					description, _ := tool["description"].(string)
+					tool["description"] = prefix + description
+				}
+			}
+		}
+	}
 }
 
 // Metadata normally uses the SDK's JSON response. Preserve its SSE framing as

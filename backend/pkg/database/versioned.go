@@ -278,6 +278,11 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612170004_mcp_dot_reconnect": `SELECT EXISTS (
+        SELECT FROM pg_attribute WHERE attrelid='mcp_event_code_grants'::regclass
+          AND attname='reconnect_binding' AND atttypid='bytea'::regtype
+          AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped
+    )`,
 	"202612170003_mcp_task_status": `SELECT (
         SELECT count(*)=3 FROM pg_attribute WHERE attrelid='mcp_event_outbox'::regclass
           AND NOT attnotnull AND NOT atthasdef AND NOT attisdropped AND
