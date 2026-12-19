@@ -126,6 +126,33 @@ describe('conversation search', () => {
     expect(screen.getByText('Texto 300')).toBeVisible()
   })
 
+  it('restores the bottom against the committed transcript when the last query has no matches', async () => {
+    await mount(url => {
+      if (url.pathname.includes('/context')) return response({ messages: [message(3)] })
+      if (url.searchParams.get('q') === 'nada') return response({ messages: [], total: 0 })
+      return response({ messages: [message(3)], total: 1, history_offset: -1 })
+    })
+    const viewport = document.querySelector<HTMLElement>('[data-chat-messages-viewport]')!
+    Object.defineProperties(viewport, {
+      clientHeight: { get: () => document.querySelector('[role=search]') ? 547 : 600 },
+      scrollHeight: { value: 1200 },
+    })
+    viewport.scrollTop = 600
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const y = this.hasAttribute('data-chat-message-id') ? 600 - viewport.scrollTop : 0
+      return { top: y, bottom: y + 80 } as DOMRect
+    })
+    const { type } = openSearch()
+    type('Texto')
+    await advance(550)
+    expect(screen.getByText('Texto 3')).toBeVisible()
+    viewport.scrollTop = 0
+    type('nada')
+    await advance(500)
+    expect(screen.getByText('Texto 300')).toBeVisible()
+    expect(viewport.scrollTop).toBe(653)
+  })
+
   it('requests the next batch only at the page boundary and keeps reverse navigation local', async () => {
     const requests = await mount(url => {
       if (url.pathname.includes('/context')) return response({ messages: rows(10, 21) })

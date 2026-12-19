@@ -1175,23 +1175,25 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     })
   }, [])
 
+  const [searchRestoreSequence, setSearchRestoreSequence] = useState(0)
   const restoreSearchConversation = useCallback(() => {
     setSearchWindowMessages(null)
     setQuotedContextActive(false)
     setActiveSearchMessageId('')
+    setSearchRestoreSequence(searchRequestSequenceRef.current)
+  }, [])
+  useLayoutEffect(() => {
+    // A frame scheduled from the fetch can run before React replaces the
+    // search context. Measure the actual conversation after that commit.
+    if (!searchOpenRef.current || searchRequestSequenceRef.current !== searchRestoreSequence) return
     const anchor = returnAnchorRef.current
-    const sequence = searchRequestSequenceRef.current
-    requestAnimationFrame(() => {
-      if (!searchOpenRef.current || searchRequestSequenceRef.current !== sequence) return
-      // The search bar shrinks the viewport. If we started at the bottom,
-      // keep that same last message in view even when new messages arrive.
-      const viewport = messagesContainerRef.current
-      const originalHeight = searchBottomHeightRef.current
-      restoreHistoryPosition(anchor && originalHeight && viewport
-        ? { ...anchor, offset: anchor.offset + viewport.clientHeight - originalHeight }
-        : anchor)
-    })
-  }, [restoreHistoryPosition])
+    const viewport = messagesContainerRef.current
+    const originalHeight = searchBottomHeightRef.current
+    restoreHistoryPosition(anchor && originalHeight && viewport
+      ? { ...anchor, offset: anchor.offset + viewport.clientHeight - originalHeight }
+      : anchor)
+  }, [searchRestoreSequence, restoreHistoryPosition])
+
   const revealSearchMessage = useCallback(async (
     targetChatId: string, message: Message, historyOffset: number, cached: boolean,
     signal: AbortSignal, isCurrent: () => boolean,
