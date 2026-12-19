@@ -64,7 +64,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,data})) }
+  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:'account-qa',data})) }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -269,4 +269,88 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
     await expect(photo).toHaveCount(0)
   }
   expect(previews).toBe(1)
+})
+
+test('one remote search highlights accents and jumps to a message without sending read receipts', async ({ page }) => {
+  const qa = await fixture(page)
+  const msg = {
+    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: 'account-qa', device_id: device.id,
+    timestamp: now, is_from_me: false, status: 'delivered', is_read: false,
+    body: 'Nélida, quería reservar dos plazas', message_type: 'text',
+  }
+  let messages = 0, read = 0
+  page.on('request', req => {
+    if (['/api/chats/chat-3/read', '/api/messages/read-receipt'].includes(new URL(req.url()).pathname)) read++
+  })
+  await page.route('**/chats/messages/search?*', async route => {
+    messages++
+    await route.fulfill({ json: { success: true, messages: [{ ...msg, snippet: msg.body, name: 'Contacto QA 3' }] } })
+  })
+  await page.route('**/chats/contacts/search?*', route => route.fulfill({ json: {
+    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: 'account-qa' }], has_more: false,
+  } }))
+  await page.route('**/old-row/context?*', route => route.fulfill({ json: {
+    success: true, messages: [msg], target: msg, history_offset: 0, page_offset: 0,
+  } }))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(baseURL + '/dashboard/chats')
+  await page.getByLabel('Buscar chats', { exact: true }).pressSequentially('nelida', { delay: 32 })
+  const result = page.getByRole('button').filter({ hasText: 'reservar dos plazas' })
+  await expect(result).toBeVisible()
+  await expect(page.getByRole('button').filter({ hasText: 'Gómez' })).toBeVisible()
+  expect(await page.locator('mark').filter({ hasText: 'Nélida' }).count()).toBeGreaterThanOrEqual(2)
+  await result.click()
+  await expect(page.locator('[data-chat-message-id="old-row"]')).toBeInViewport()
+  await expect(page.getByText('Mensaje encontrado', { exact: true })).toBeVisible()
+  await page.waitForTimeout(550)
+  expect(messages).toBe(1)
+  expect(read).toBe(0)
+  expect(qa.sends).toHaveLength(0)
+})
+
+test('team count follows real-time changes and loads offline users and reports only on demand', async ({ page }) => {
+  const qa = await fixture(page)
+  const stamp = new Date().toISOString()
+  const member = { name: 'Asesor de prueba', user_id: 'advisor-2', last_activity_at: stamp, connected_at: stamp }
+  const snapshot = {
+    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    revision: 1, can_report: true,
+  }
+  const requested: string[] = []
+  await page.route('**/api/team-presence**', route => {
+    const url = new URL(route.request().url())
+    requested.push(url.pathname + url.search)
+    if (url.pathname.endsWith('/report')) {
+      const report = [{ ...member, connected_minutes: 125, active_minutes: 16 }]
+      return route.fulfill({ json: { ...snapshot, report, days: Number(url.searchParams.get('days')) } })
+    }
+    const offline = { name: 'Persona desconectada', user_id: 'one', last_activity_at: stamp, offline: true }
+    const members = url.searchParams.get('include_offline') === '1' ? [member, offline] : [member]
+    return route.fulfill({ json: { ...snapshot, members } })
+  })
+  await page.goto(baseURL + '/dashboard/chats')
+  const button = page.getByRole('button', { name: /Equipo · 1 conectado/ })
+  await expect(button).toBeVisible()
+  expect(requested).toEqual(['/api/team-presence'])
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Equipo' })
+  await expect(dialog.getByText('Asesor de prueba')).toBeVisible()
+  await expect(dialog.getByText('Sin conexión', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Persona desconectada')).toBeVisible()
+  expect(requested).toContain('/api/team-presence?include_offline=1')
+  expect(requested.some(path => path.includes('/report'))).toBe(false)
+  qa.signal('team_presence', { revision: 2, action: 'leave', member })
+  await expect(page.getByRole('button', { name: 'Equipo · 0 conectados' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Asesor de prueba se desconectó' })).toBeVisible()
+  await expect(dialog.getByText('Sin conexión', { exact: true })).toHaveCount(2)
+  qa.signal('team_presence', { revision: 3, action: 'enter', member })
+  await expect(button).toBeVisible()
+  await expect(dialog.getByText('En línea', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Últimos 7 días' }).click()
+  await expect(dialog.getByText('2 h 5 min', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('16 min', { exact: true })).toBeVisible()
+  expect(requested).toContain('/api/team-presence/report?days=7')
+  await dialog.getByRole('button', { name: 'Cerrar equipo' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(qa.sends).toHaveLength(0)
 })

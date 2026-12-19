@@ -142,7 +142,7 @@ func chatSnippet(source, key string) string {
 
 // SearchInboxMessages joins historical rows through the canonical chat before
 // applying the same account, line, group and view filters as the inbox.
-// Pagination precedes identity lookup; no COUNT or full-message hydration.
+// Pagination precedes identity lookup; no total count or full-message hydration.
 func (r *MessageRepository) SearchInboxMessages(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]ChatMessageHit, bool, error) {
 	hits := []ChatMessageHit{}
 	key := ChatSearchKey(filter.Search)
@@ -152,18 +152,33 @@ func (r *MessageRepository) SearchInboxMessages(ctx context.Context, accountID u
 	base, args := chatMembership(accountID, filter)
 	match := fmt.Sprintf(" AND "+messageSearchKeySQL+" LIKE $%d", len(args)+1)
 	args = append(args, "%"+key+"%")
+	boundary := ""
 	if cursor := filter.ListCursor; cursor != nil {
-		match += fmt.Sprintf(" AND (m.timestamp,m.id)<($%d::timestamptz,$%d::uuid)", len(args)+1, len(args)+2)
+		boundary = fmt.Sprintf(" AND (m.timestamp,m.id)<($%d::timestamptz,$%d::uuid)", len(args)+1, len(args)+2)
 		args = append(args, cursor.SortAt, cursor.ID)
 	}
 	limit := min(50, max(1, filter.Limit))
-	query := `WITH page AS MATERIALIZED (
-        SELECT m.id,c.id AS chat_id,m.timestamp FROM messages m
+	// Very common terms can make the trigram index recheck almost every
+	// message. Probe a bounded slice in index order first. Only a complete
+	// page (including the lookahead row) can skip the full indexed search.
+	// Both paths use the same filters, cursor, order and statement snapshot.
+	take := fmt.Sprint(limit + 1)
+	eligible := " WHERE m.account_id=$1 AND " + searchableMessageSQL + boundary
+	find := func(source string) string {
+		return `SELECT m.id,c.id AS chat_id,m.timestamp FROM ` + source + ` m
         JOIN chats source_chat ON source_chat.id=m.chat_id AND source_chat.account_id=m.account_id
         JOIN chats c ON c.id=COALESCE(source_chat.canonical_chat_id,source_chat.id) AND c.account_id=source_chat.account_id
-        ` + base + ` AND m.account_id=$1 AND ` + searchableMessageSQL + match + `
+        ` + base + ` AND m.account_id=$1 AND ` + searchableMessageSQL + boundary + match + `
         AND NOT EXISTS(SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
-        ORDER BY m.timestamp DESC,m.id DESC LIMIT ` + fmt.Sprint(limit+1) + `)
+        ORDER BY m.timestamp DESC,m.id DESC`
+	}
+	recent := `(SELECT m.id,m.account_id,m.chat_id,m.timestamp,m.body,m.media_filename,m.is_revoked,m.is_view_once
+	    FROM messages m` + eligible + ` ORDER BY m.timestamp DESC,m.id DESC LIMIT 256)`
+	query := `WITH candidates AS MATERIALIZED (` + find(recent) + ` LIMIT ` + take + `),
+	    page AS MATERIALIZED (
+	        SELECT * FROM candidates WHERE (SELECT count(*) FROM candidates)=` + take + `
+	        UNION ALL
+	        (` + find("messages") + ` LIMIT CASE WHEN (SELECT count(*) FROM candidates)=` + take + ` THEN 0 ELSE ` + take + ` END))
         SELECT p.id,p.chat_id,p.timestamp,c.device_id,coalesce(d.name,''),
            coalesce(nullif(g.subject,''),nullif(ct.custom_name,''),nullif(ct.name,''),nullif(c.name,''),
                CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN '+'||split_part(c.jid,'@',1) END,'Conversación'),
