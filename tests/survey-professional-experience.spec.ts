@@ -50,7 +50,9 @@ async function installAuthenticatedSurveyMocks(page: Page) {
       if (!requested || requested === 'Seguimiento profesional') return json(route, { available: requested === '', suggested_name: 'Seguimiento profesional · 2' })
       return json(route, { available: true, suggested_name: requested })
     }
-    if (path === `/api/survey-templates/${templateID}/instances` && request.method() === 'GET') return json(route, [])
+    if (path === `/api/survey-templates/${templateID}/applications` && request.method() === 'GET') {
+      return json(route, { items: [], counts: { current: 0, archived: 0 }, has_more: false })
+    }
     if (path === `/api/survey-templates/${templateID}/instances` && request.method() === 'POST') return json(route, {
       id: 'survey-instance-new', account_id: 'account-survey-qa', template_id: templateID, template_revision: 2,
       origin_type: 'standalone', origin_label: 'Aplicación independiente', name: request.postDataJSON()?.name,
@@ -71,21 +73,35 @@ test('persiste fichas, lista y compacta, y confirma antes de archivar', async ({
   await page.setViewportSize({ width: 1440, height: 760 })
   await page.goto(`${baseURL}/dashboard/surveys`, { waitUntil: 'domcontentloaded' })
 
-  await page.getByRole('button', { name: 'Lista' }).click()
+  const views = page.getByRole('group', { name: 'Vista del catálogo' })
+  const template = page.getByRole('article').filter({ hasText: 'Seguimiento profesional' })
+  const edit = template.getByRole('link', { name: 'Editar Seguimiento profesional' })
+  await views.getByRole('button', { name: 'Lista' }).click()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('clarin.surveys.catalog.view.v1'))).toBe('list')
-  await expect(page.getByText('Actualizada')).toBeVisible()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(views.getByRole('button', { name: 'Lista' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(template.getByText('Actuales', { exact: true })).toBeVisible()
+  await expect(edit).toHaveCount(1)
 
-  await page.getByRole('button', { name: 'Compacta' }).click()
-  await expect(page.getByRole('group', { name: 'Vista del catálogo' })).toBeVisible()
-  await expect(page.getByLabel('Acciones de Seguimiento profesional')).toBeVisible()
+  await views.getByRole('button', { name: 'Compacta' }).click()
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('clarin.surveys.catalog.view.v1'))).toBe('compact')
+  await expect(template.getByText('4 preguntas · 2 actuales · 0 archivadas · 8 respuestas')).toBeVisible()
+  await expect(edit).toHaveCount(1)
 
-  await page.getByRole('button', { name: 'Fichas' }).click()
-  await page.getByRole('button', { name: 'Archivar plantilla' }).click()
+  await views.getByRole('button', { name: 'Fichas' }).click()
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('clarin.surveys.catalog.view.v1'))).toBe('cards')
+  await expect(template.getByText('Preguntas', { exact: true })).toBeVisible()
+  await expect(edit).toHaveCount(1)
+  await template.getByRole('button', { name: 'Archivar plantilla' }).click()
   const dialog = page.getByRole('dialog', { name: 'Archivar plantilla' })
   await expect(dialog).toContainText('Se conservarán todos los datos y enlaces existentes')
   await expect(dialog).toContainText('8')
+  expect(mock.archived()).toBe(false)
   await dialog.getByRole('button', { name: 'Archivar' }).click()
   await expect.poll(mock.archived).toBe(true)
+  await expect(template).toHaveCount(0)
+  await page.getByRole('button', { name: 'Archivadas', exact: true }).click()
+  await expect(template.getByRole('button', { name: 'Restaurar plantilla' })).toBeVisible()
 })
 
 test('fuerza fichas en móvil aunque la preferencia persistida sea lista', async ({ page }) => {
@@ -93,8 +109,13 @@ test('fuerza fichas en móvil aunque la preferencia persistida sea lista', async
   await page.setViewportSize({ width: 375, height: 667 })
   await page.addInitScript(() => localStorage.setItem('clarin.surveys.catalog.view.v1', 'list'))
   await page.goto(`${baseURL}/dashboard/surveys`, { waitUntil: 'domcontentloaded' })
-  await expect(page.getByLabel('Editar Seguimiento profesional')).toBeVisible()
-  await expect(page.getByText('Preguntas')).toBeVisible()
+  const card = page.getByRole('article').filter({ hasText: 'Seguimiento profesional' })
+  const edit = card.getByRole('link', { name: 'Editar Seguimiento profesional' })
+  await expect(card.getByText('Preguntas', { exact: true })).toBeVisible()
+  await expect(edit).toHaveCount(1)
+  await expect(edit).toHaveAttribute('href', `/dashboard/surveys/${templateID}?mode=template`)
+  await expect(edit).toBeVisible()
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('clarin.surveys.catalog.view.v1'))).toBe('list')
 })
 
 test('mantiene guardado fijo, carga logo y refleja la pantalla final', async ({ page }, testInfo) => {
@@ -121,12 +142,14 @@ test('detecta un nombre de aplicación repetido a los 500 ms y ofrece el ordinal
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto(`${baseURL}/dashboard/surveys/${templateID}?mode=template`, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: 'Aplicaciones' }).click()
-  await page.getByRole('button', { name: 'Aplicar plantilla' }).click()
+  await page.getByRole('button', { name: 'Nueva aplicación' }).click()
   const dialog = page.getByRole('dialog', { name: 'Aplicación pública' })
   const name = dialog.getByLabel('Nombre de esta aplicación')
   await expect(name).toHaveValue('Seguimiento profesional · 2')
   await name.fill('Seguimiento profesional')
   await expect(dialog.getByRole('button', { name: /Usar “Seguimiento profesional · 2”/ })).toBeVisible({ timeout: 2_000 })
+  await expect(dialog.getByRole('button', { name: 'Crear aplicación' })).toBeDisabled()
   await dialog.getByRole('button', { name: /Usar “Seguimiento profesional · 2”/ }).click()
   await expect(name).toHaveValue('Seguimiento profesional · 2')
+  await expect(dialog.getByRole('button', { name: 'Crear aplicación' })).toBeEnabled()
 })

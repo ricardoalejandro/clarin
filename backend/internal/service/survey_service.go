@@ -248,6 +248,9 @@ func (svc *SurveyService) SaveQuestions(ctx context.Context, accountID, surveyID
 		if q.Title == "" {
 			return nil, errors.New("question title is required")
 		}
+		if err := normalizeSurveyDesign(i, q.Type, &questions[i].Config, q.LogicRules); err != nil {
+			return nil, err
+		}
 		questions[i].SurveyID = surveyID
 	}
 	questionIDs := make([]uuid.UUID, len(questions))
@@ -395,21 +398,23 @@ func (svc *SurveyService) GetPublicSurvey(ctx context.Context, slug string) (*do
 func (svc *SurveyService) SubmitResponse(ctx context.Context, resp *domain.SurveyResponse, answers []domain.SurveyAnswer) error {
 	questions, err := svc.repo.Survey.GetQuestions(ctx, resp.SurveyID)
 	if err != nil {
-		return err
+		return errors.New("No se pudo consultar la encuesta. Intenta nuevamente.")
 	}
-	if err := ValidateSurveyAnswers(questions, answers); err != nil {
+	answers, err = prepareSurveyAnswers(questions, answers)
+	if err != nil {
 		return err
 	}
 	if err := svc.repo.Survey.CreateResponse(ctx, resp, answers); err != nil {
-		if errors.Is(err, repository.ErrSurveyArchived) || errors.Is(err, repository.ErrSurveyNotAcceptingResponses) {
+		if errors.Is(err, repository.ErrSurveyArchived) || errors.Is(err, repository.ErrSurveyNotAcceptingResponses) || errors.Is(err, repository.ErrSurveySessionAlreadyAnswered) {
 			return err
 		}
-		if errors.Is(err, repository.ErrSurveyUploadInvalid) {
-			return errors.New("el archivo no pertenece a esta encuesta, pregunta o destinatario, o ya venció")
+		var invalidUpload *repository.SurveyAnswerUploadError
+		if errors.As(err, &invalidUpload) {
+			return &SurveyAnswerError{invalidUpload.QuestionID, "El archivo no está disponible. Vuelve a subirlo para continuar."}
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_survey_responses_recipient" {
-			return errors.New("esta encuesta ya fue respondida")
+			return repository.ErrSurveySessionAlreadyAnswered
 		}
 		return errors.New("no se pudo guardar la respuesta")
 	}

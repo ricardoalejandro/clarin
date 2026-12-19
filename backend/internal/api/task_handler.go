@@ -598,6 +598,11 @@ func (s *Server) handleGetTasks(c *fiber.Ctx) error {
 	userID := c.Locals("user_id").(uuid.UUID)
 
 	filters := taskQueryFilters(c)
+	filters["sort_by"], filters["sort_direction"] = c.Query("sort_by"), c.Query("sort_direction")
+	sort, sortErr := repository.ParseTaskSort(filters["sort_by"], filters["sort_direction"])
+	if sortErr != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Orden de tareas inválido"})
+	}
 	lifecycle := strings.ToLower(strings.TrimSpace(filters["lifecycle"]))
 	if lifecycle == "archive" {
 		lifecycle = domain.TaskLifecycleArchived
@@ -634,10 +639,13 @@ func (s *Server) handleGetTasks(c *fiber.Ctx) error {
 	}
 
 	limit, cursor, pageErr := parseTaskCursorPage(c.Query("limit", "50"), c.Query("cursor"))
-	if pageErr != nil {
+	if pageErr != nil || (cursor != nil && cursor.Sort != sort) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Paginación inválida"})
 	}
 	tasks, total, next, err := s.services.Task.GetByAccountForActorCursor(c.Context(), accountID, userID, filters, limit, cursor)
+	if errors.Is(err, repository.ErrTaskCursorStale) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "code": "task_cursor_stale", "error": "La lista cambió. Vuelve a cargar las tareas."})
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "Failed to fetch tasks"})
 	}
@@ -661,11 +669,16 @@ func parseTaskListPage(limitRaw, offsetRaw string) (int, int, error) {
 }
 
 type taskPageCursorPayload struct {
-	Version    int    `json:"v"`
-	StatusRank int    `json:"status_rank"`
-	SortOrder  int    `json:"sort_order"`
-	DueAtNano  *int64 `json:"due_at_nano,omitempty"`
-	ID         string `json:"id"`
+	SortBy        string     `json:"sort_by,omitempty"`
+	Direction     string     `json:"direction,omitempty"`
+	PriorityRank  int        `json:"priority_rank,omitempty"`
+	AnchorVersion int64      `json:"anchor_version,omitempty"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	Version       int        `json:"v"`
+	StatusRank    int        `json:"status_rank"`
+	SortOrder     int        `json:"sort_order"`
+	DueAtNano     *int64     `json:"due_at_nano,omitempty"`
+	ID            string     `json:"id"`
 }
 
 func encodeTaskPageCursor(cursor *repository.TaskPageCursor) (string, error) {
@@ -673,7 +686,15 @@ func encodeTaskPageCursor(cursor *repository.TaskPageCursor) (string, error) {
 		return "", nil
 	}
 	payload := taskPageCursorPayload{Version: 1, StatusRank: cursor.StatusRank, SortOrder: cursor.SortOrder, ID: cursor.ID.String()}
-	if cursor.DueAt != nil {
+	if cursor.Sort.By != "" {
+		payload.Version = 2
+		payload.SortBy, payload.Direction = cursor.Sort.By, cursor.Sort.Direction
+		payload.PriorityRank = cursor.PriorityRank
+		payload.AnchorVersion = cursor.AnchorVersion
+		if cursor.Sort.By == "due_at" {
+			payload.DueAt = cursor.DueAt
+		}
+	} else if cursor.DueAt != nil {
 		dueAtNano := cursor.DueAt.UTC().UnixNano()
 		payload.DueAtNano = &dueAtNano
 	}
@@ -701,11 +722,19 @@ func decodeTaskPageCursor(raw string) (*repository.TaskPageCursor, error) {
 		return nil, err
 	}
 	id, err := uuid.Parse(payload.ID)
-	if err != nil || id == uuid.Nil || payload.Version != 1 || payload.StatusRank < 0 || payload.StatusRank > 4 {
+	if err != nil || id == uuid.Nil || (payload.Version != 1 && payload.Version != 2) || payload.StatusRank < 0 || payload.StatusRank > 4 {
 		return nil, errors.New("invalid task cursor")
 	}
 	cursor := &repository.TaskPageCursor{StatusRank: payload.StatusRank, SortOrder: payload.SortOrder, ID: id}
-	if payload.DueAtNano != nil {
+	if payload.Version == 2 {
+		sort, err := repository.ParseTaskSort(payload.SortBy, payload.Direction)
+		if err != nil || sort.By == "" || payload.Direction == "" || payload.PriorityRank < 0 || payload.PriorityRank > 4 ||
+			(sort.By == "title" && payload.AnchorVersion < 1) {
+			return nil, errors.New("invalid sorted task cursor")
+		}
+		cursor.Sort, cursor.PriorityRank = sort, payload.PriorityRank
+		cursor.AnchorVersion, cursor.DueAt = payload.AnchorVersion, payload.DueAt
+	} else if payload.DueAtNano != nil {
 		dueAt := time.Unix(0, *payload.DueAtNano).UTC()
 		cursor.DueAt = &dueAt
 	}

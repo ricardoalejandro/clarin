@@ -26,6 +26,7 @@ import {
   TaskGroupDirection,
   TaskPriority,
   TaskSavedView,
+  TaskSort,
   TaskType,
   TaskViewMode,
   TaskWorkflowStatus,
@@ -56,6 +57,7 @@ type ScopeDescriptor = { type: 'all' | 'environment' | 'folder' | 'list'; id?: s
 
 interface Props {
   filters: TaskFilters
+  sort?: TaskSort
   statuses: TaskWorkflowStatus[]
   users: TaskAccountUser[]
   storageScope?: string
@@ -190,7 +192,7 @@ function FilterPanel({ filters, statuses, users, onChange, dateFields }: Omit<Pr
 function SavedViewsPanel({ views, loading, filters, scope, view, collapsedStatusIds, groupBy, groupDirection, collapsedGroupKeys, onReload, onApply, onError, onClose }: {
   views: TaskSavedView[]
   loading: boolean
-  filters: TaskFilters
+  filters: TaskSavedView['filters']
   scope: ScopeDescriptor
   view: TaskViewMode
   collapsedStatusIds: string[]
@@ -305,7 +307,7 @@ export function TaskFilterChips({ filters, statuses, users, onChange, onOpenFilt
   </div>
 }
 
-export default function TaskFilterToolbar({ filters, statuses, users, storageScope, scope, view, collapsedStatusIds, groupBy, groupDirection, collapsedGroupKeys, onChange, onApplyView, applyDefaultOnLoad, onDefaultLoadHandled, onError, showChips = true, compact = false, betweenControls }: Props) {
+export default function TaskFilterToolbar({ filters, sort, statuses, users, storageScope, scope, view, collapsedStatusIds, groupBy, groupDirection, collapsedGroupKeys, onChange, onApplyView, applyDefaultOnLoad, onDefaultLoadHandled, onError, showChips = true, compact = false, betweenControls }: Props) {
   const dateFields = useOperationalDateFields()
   const filterButtonRef = useRef<HTMLButtonElement>(null)
   const viewsButtonRef = useRef<HTMLButtonElement>(null)
@@ -326,7 +328,7 @@ export default function TaskFilterToolbar({ filters, statuses, users, storageSco
       if (applyDefaultOnLoad) {
         onDefaultLoadHandled()
         const defaultView = nextViews.find(saved => saved.is_default)
-        if (defaultView) onApplyView({ ...defaultView, filters: normalizeTaskFilters(defaultView.filters) })
+        if (defaultView) onApplyView(defaultView)
       }
     }
     else onError(result.error || 'No se pudieron cargar las vistas guardadas')
@@ -382,7 +384,7 @@ export default function TaskFilterToolbar({ filters, statuses, users, storageSco
     {showChips && chips.length > 4 && <button type="button" onClick={openFilters} className="rounded-lg bg-slate-100 px-2 py-1.5 text-[10px] font-bold text-slate-500">+{chips.length - 4}</button>}
 
     <TaskWorkWindowShell open={mode === 'filters'} storageKey="clarin:tasks:filter-window" storageScope={storageScope} title="Filtrar tareas" eyebrow="Clarin Work" description="Prepara varios criterios y aplícalos juntos sin recargar el trabajo por cada clic." icon={Filter} defaultWidth={760} defaultHeight={720} minWidth={520} minHeight={500} onRequestClose={closeFilters} dataAttribute="task-filter-window" footer={<div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => { dateFields.reset(); setFilterDraft({ ...EMPTY_TASK_FILTERS }) }} disabled={!taskFilterCount(filterDraft)} className="mr-auto rounded-xl px-3 py-2 text-sm font-semibold text-slate-500 transition hover:bg-white disabled:opacity-35">Limpiar borrador</button><button type="button" onClick={closeFilters} className="rounded-xl px-4 py-2 text-sm font-semibold text-slate-600 transition hover:bg-white">Cancelar</button><button type="button" onClick={applyFilters} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-black text-white shadow-lg shadow-emerald-600/15 transition hover:bg-emerald-700"><Check className="h-4 w-4" />Aplicar filtros ({taskFilterCount(filterDraft)})</button></div>}><FilterPanel filters={filterDraft} statuses={uniqueStatuses} users={users} dateFields={dateFields} onChange={setFilterDraft} /></TaskWorkWindowShell>
-    {mode === 'views' && typeof document !== 'undefined' && createPortal(<><button type="button" aria-label="Cerrar panel" onMouseDown={close} className="fixed inset-0 cursor-default bg-slate-950/30 backdrop-blur-[2px]" style={{ zIndex: TASK_OVERLAY_LAYERS.workspacePopover - 1 }} /><div role="dialog" aria-modal="true" aria-label="Vistas guardadas" style={{ ...style, zIndex: TASK_OVERLAY_LAYERS.workspacePopover }} className="fixed overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/25"><SavedViewsPanel views={views} loading={viewsLoading} filters={filters} scope={scope} view={view} collapsedStatusIds={collapsedStatusIds} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} onReload={loadViews} onApply={saved => { onApplyView({ ...saved, filters: normalizeTaskFilters(saved.filters) }); close() }} onError={onError} onClose={close} /></div></>, document.body)}
+    {mode === 'views' && typeof document !== 'undefined' && createPortal(<><button type="button" aria-label="Cerrar panel" onMouseDown={close} className="fixed inset-0 cursor-default bg-slate-950/30 backdrop-blur-[2px]" style={{ zIndex: TASK_OVERLAY_LAYERS.workspacePopover - 1 }} /><div role="dialog" aria-modal="true" aria-label="Vistas guardadas" style={{ ...style, zIndex: TASK_OVERLAY_LAYERS.workspacePopover }} className="fixed overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/25"><SavedViewsPanel views={views} loading={viewsLoading} filters={sort && sort.sort_by !== 'manual' ? { ...filters, ...sort } : filters} scope={scope} view={view} collapsedStatusIds={collapsedStatusIds} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} onReload={loadViews} onApply={saved => { onApplyView(saved); close() }} onError={onError} onClose={close} /></div></>, document.body)}
   </div>
 }
 

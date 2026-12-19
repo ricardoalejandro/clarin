@@ -7,7 +7,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from '@dnd-kit/utilities'
 import { Check, ChevronDown, CornerDownRight, GripVertical, Layers3, Loader2, MoreHorizontal, MoveRight, PencilLine, Plus, RotateCcw, Star, Trash2, X } from 'lucide-react'
 import { apiGet, apiPost, apiPut } from '@/lib/api'
-import { type Task, type TaskFolder, type TaskGroupBy, type TaskGroupDirection, type TaskList, type TaskWorkflowStatus } from '@/types/task'
+import { type Task, type TaskFolder, type TaskGroupBy, type TaskGroupDirection, type TaskList, type TaskSort, type TaskWorkflowStatus } from '@/types/task'
 import type { TaskAccountUser } from './TaskEditorModal'
 import { TaskStatusPicker } from './TaskPropertyPicker'
 import { TaskListPicker } from './TaskSelectPicker'
@@ -51,6 +51,7 @@ interface Props {
   users: TaskAccountUser[]
   groupBy: TaskGroupBy
   groupDirection: TaskGroupDirection
+  sortBy?: TaskSort['sort_by']
   collapsedGroupKeys: string[]
   scopeType: TaskListScopeType
   subtaskDisplayMode: TaskSubtaskDisplayMode
@@ -91,6 +92,17 @@ export function taskListRowMetadata(task: Task, density: ReturnType<typeof taskL
   }
   if (!editable) values.push('Solo lectura')
   return values.join(' · ')
+}
+
+export function taskListReorderError(sortBy: TaskSort['sort_by'], moving: Task[], before?: Task) {
+  if (sortBy === 'title' || sortBy === 'due_at') return 'Cambia a orden manual para reordenar las tareas.'
+  if (!before?.list_id || !moving.length || moving.some(task => task.list_id !== before.list_id)) {
+    return 'Solo puedes reordenar tareas de una misma lista.'
+  }
+  if (sortBy === 'priority' && moving.some(task => task.priority !== before.priority)) {
+    return 'Solo puedes reordenar tareas de la misma prioridad. Para ordenar libremente, cambia a orden manual.'
+  }
+  return null
 }
 
 function GroupDrop({ group, children }: { group: TaskListGroup; children: React.ReactNode }) {
@@ -423,7 +435,7 @@ function SubtaskRow({ task, allStatuses, density, active, pending, onOpen, onSta
   </div>
 }
 
-export default function TaskListView({ tasks, statuses, lists, folders, users, groupBy, groupDirection, collapsedGroupKeys, scopeType, subtaskDisplayMode, subtaskScope, subtaskRealtimeEvent, activeTaskId, onGroupingChange, onOpen, onStatus, onStar, onAddSubtask, onRenameTask, onCanonicalTasks, onHierarchyCounts, onOperation, onDragStateChange, onExternalDropTargetChange, onRefresh, onError }: Props) {
+export default function TaskListView({ tasks, statuses, lists, folders, users, groupBy, groupDirection, sortBy = 'manual', collapsedGroupKeys, scopeType, subtaskDisplayMode, subtaskScope, subtaskRealtimeEvent, activeTaskId, onGroupingChange, onOpen, onStatus, onStar, onAddSubtask, onRenameTask, onCanonicalTasks, onHierarchyCounts, onOperation, onDragStateChange, onExternalDropTargetChange, onRefresh, onError }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [localTasks, setLocalTasks] = useState(tasks)
@@ -561,10 +573,17 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
     return () => observer.disconnect()
   }, [])
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && selectedIDs.length) { setSelectedIDs([]); setSelectionAnchor('') } }
-    window.addEventListener('keydown', escape)
-    return () => window.removeEventListener('keydown', escape)
-  }, [selectedIDs.length])
+    // Capture before dnd-kit cancels at document level. A window bubble listener
+    // can be reattached by that same event and clear the pre-drag selection.
+    if (!selectedIDs.length || dragIDs.length) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      setSelectedIDs([])
+      setSelectionAnchor('')
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [selectedIDs.length, dragIDs.length])
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 520, tolerance: 8 } }),
@@ -572,8 +591,13 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
   )
   const density = taskListDensity(width)
   const showLocation = taskListShouldShowLocation(scopeType, groupBy)
-  const groups = useMemo(() => buildTaskListGroups(localTasks, groupBy, groupDirection, statuses, lists), [groupBy, groupDirection, lists, localTasks, statuses])
+  const autoSort = sortBy !== 'manual'
+  const groups = useMemo(() => buildTaskListGroups(localTasks, groupBy, groupDirection, statuses, lists, undefined, autoSort), [autoSort, groupBy, groupDirection, lists, localTasks, statuses])
   const selected = useMemo(() => new Set(selectedIDs), [selectedIDs])
+  const dragging = useMemo(() => {
+    const ids = new Set(dragIDs)
+    return localTasks.filter(task => ids.has(task.id))
+  }, [dragIDs, localTasks])
   const toggleSelection = (taskID: string, shift: boolean, orderedIDs: string[]) => {
     setSelectedIDs(current => {
       if (shift && selectionAnchor) {
@@ -678,7 +702,7 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
       const item = localTasks.find(task => task.id === taskID)
       return Boolean(item && !item.parent_task_id && canEditTask(item))
     })
-    if (!selected.has(id)) setSelectedIDs([id])
+    // Inserting the selection toolbar here moves the source row before dnd-kit measures it.
     setDragIDs(ids)
     dragPointerOriginRef.current = pointerFromTaskDragActivator(event.activatorEvent)
     onDragStateChange?.(true)
@@ -718,7 +742,13 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
     const group = groups.find(item => item.key === destinationKey)
     if (!group) return
     const sourceKey = String(event.active.data.current?.groupKey || '')
-    if (!overID.startsWith('group:') && overID !== String(event.active.id) && destinationKey === sourceKey && !ids.includes(overID)) {
+    if (destinationKey === sourceKey) {
+      if (overID.startsWith('group:') || ids.includes(overID)) return
+      const error = taskListReorderError(sortBy, dragging, group.tasks.find(task => task.id === overID))
+      if (error) {
+        onError(error)
+        return
+      }
       void reorder(ids, overID)
       return
     }
@@ -767,7 +797,23 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
   const editableLists = lists.filter(list => list.permissions?.can_edit === true)
   return <div ref={containerRef} className="min-h-0 space-y-2 pb-8">{selectedIDs.length > 0 && <div data-task-list-selection-toolbar className="sticky top-0 z-20 flex min-h-14 flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-white/95 px-3 py-1.5 shadow-lg shadow-emerald-950/5 backdrop-blur"><span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-black text-white">{selectedIDs.length}</span><span className="text-xs font-semibold text-slate-600">{selectedIDs.length === 1 ? 'tarea seleccionada' : 'tareas seleccionadas'}</span><div className="ml-auto flex items-center gap-1.5"><button onClick={() => setMoveDialog(true)} className="flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-bold text-slate-600 hover:border-emerald-300"><MoveRight className="h-4 w-4" />Mover</button>{selectedCanTrash && <button onClick={() => setTrashDialog(true)} className="flex min-h-11 items-center gap-1.5 rounded-xl border border-rose-200 px-3 text-xs font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-4 w-4" />Papelera</button>}<button onClick={() => { setSelectedIDs([]); setSelectionAnchor('') }} aria-label="Limpiar selección" className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button></div></div>}<div className="sr-only" aria-live="polite">{announcement}</div>
     {!tasks.length && <div className="flex min-h-64 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white text-center text-sm text-slate-400"><div><Layers3 className="mx-auto mb-2 h-6 w-6 text-slate-300" /><p>No hay tareas para esta vista.</p><p className="mt-1 text-xs">Puedes conservar o cambiar la agrupación antes de crear trabajo.</p></div></div>}
-    <DndContext sensors={sensors} onDragStart={startDrag} onDragMove={moveDrag} onDragEnd={endDrag} onDragCancel={resetDrag}><div className="space-y-1.5">{groups.map(group => { const collapsed = collapsedGroupKeys.includes(group.key); const ordered = group.tasks.map(task => task.id); return <GroupDrop key={group.key} group={group}><button type="button" aria-expanded={!collapsed} aria-controls={`task-list-group-${group.key}`} onClick={() => onGroupingChange(groupBy, groupDirection, collapsed ? collapsedGroupKeys.filter(key => key !== group.key) : [...collapsedGroupKeys, group.key])} className="flex min-h-10 w-full items-center gap-2 border-b border-slate-100 px-3 text-left [@media(pointer:coarse)]:min-h-11"><ChevronDown className={`h-4 w-4 text-slate-400 transition motion-reduce:transition-none ${collapsed ? '-rotate-90' : ''}`} /><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: group.color }} /><span className="text-xs font-black uppercase tracking-wider text-slate-600">{group.label}</span><span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">{group.tasks.length}</span></button><div inert={collapsed} id={`task-list-group-${group.key}`} role="region" aria-label={`Tareas en ${group.label}`} aria-hidden={collapsed} className={`grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none ${collapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}><div className="min-h-0 overflow-hidden"><SortableContext items={ordered} strategy={verticalListSortingStrategy}><div className="divide-y divide-slate-100">{group.tasks.map(task => { const expanded = Boolean(task.subtask_count) && taskSubtaskParentExpanded(subtaskState, task.id); const entry = subtaskState.cache[task.id] || { phase: 'idle', items: [] }; return <div key={task.id}><SortableRow task={task} groupKey={group.key} active={activeTaskId === task.id} selected={selected.has(task.id)} selectionMode={selectedIDs.length > 0} density={density} showLocation={showLocation} allStatuses={statuses} subtaskExpanded={expanded} onToggleSubtasks={() => toggleSubtasks(task.id)} onOpen={trigger => onOpen(task, trigger)} onSelect={shift => toggleSelection(task.id, shift, ordered)} onStatus={statusID => onStatus(task, statusID)} onStar={() => onStar(task)} onAddSubtask={trigger => onAddSubtask(task, trigger)} onRenameTask={onRenameTask} />{Boolean(task.subtask_count) && <div inert={!expanded} id={`task-subtasks-${task.id}`} role="region" aria-label={`Subtareas de ${task.title}`} aria-hidden={!expanded} className={`grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}><div className="min-h-0 overflow-hidden"><div data-task-subtask-group className="mb-2 rounded-xl border-y border-slate-200 bg-slate-50/80 py-1.5 shadow-inner shadow-slate-900/[0.02]">{entry.phase === 'loading' && !entry.items.length && <div role="status" className="flex min-h-12 items-center gap-2 px-4 text-xs font-semibold text-slate-400"><Loader2 className="h-4 w-4 animate-spin text-emerald-500" />Cargando subtareas…</div>}{entry.items.map(child => <SubtaskRow key={child.id} task={child} allStatuses={statuses} density={density} active={activeTaskId === child.id} pending={pendingChildIDs.includes(child.id)} onOpen={trigger => onOpen(child, trigger)} onStatus={statusID => void mutateSubtaskStatus(task, child, statusID)} onStar={() => onStar(child)} onRenameTask={onRenameTask} />)}{entry.phase === 'ready' && !entry.items.length && <p className="px-4 py-3 text-xs text-slate-400">Esta tarea ya no tiene subtareas activas.</p>}{entry.phase === 'error' && <div role="alert" className="flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-2 text-xs font-semibold text-rose-700"><span className="min-w-0 flex-1">{entry.error}</span><button type="button" onClick={() => queueSubtaskLoad(task.id, true)} className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-400"><RotateCcw className="h-3.5 w-3.5" />Reintentar</button></div>}</div></div></div>}</div> })}{!group.tasks.length && <p className="px-4 py-6 text-center text-xs text-slate-400">Suelta aquí para quitar la fecha, previa confirmación.</p>}</div></SortableContext></div></div></GroupDrop> })}</div><DragOverlay style={{ zIndex: TASK_OVERLAY_LAYERS.dragOverlay }}>{dragIDs.length > 0 && <div className="relative w-72"><div className="absolute inset-0 translate-x-2 translate-y-2 rotate-2 rounded-xl border border-emerald-200 bg-white/80" /><div className="relative rounded-xl border border-emerald-400 bg-white p-3 shadow-2xl"><div className="flex items-center gap-2"><GripVertical className="h-4 w-4 text-emerald-600" /><p className="truncate text-sm font-black text-slate-800">{localTasks.find(task => task.id === dragIDs[0])?.title}</p></div><p className="mt-1 text-[10px] font-bold text-emerald-700">{dragIDs.length} {dragIDs.length === 1 ? 'tarea' : 'tareas'}{externalDropTarget ? ` · ${externalDropTarget.label}` : ''}</p></div></div>}</DragOverlay></DndContext>
+    <DndContext sensors={sensors} onDragStart={startDrag} onDragMove={moveDrag} onDragEnd={endDrag} onDragCancel={resetDrag}><div className="space-y-1.5">{groups.map(group => { const collapsed = collapsedGroupKeys.includes(group.key); const ordered = group.tasks.map(task => task.id); return <GroupDrop key={group.key} group={group}><button type="button" aria-expanded={!collapsed} aria-controls={`task-list-group-${group.key}`} onClick={() => onGroupingChange(groupBy, groupDirection, collapsed ? collapsedGroupKeys.filter(key => key !== group.key) : [...collapsedGroupKeys, group.key])} className="flex min-h-10 w-full items-center gap-2 border-b border-slate-100 px-3 text-left [@media(pointer:coarse)]:min-h-11"><ChevronDown className={`h-4 w-4 text-slate-400 transition motion-reduce:transition-none ${collapsed ? '-rotate-90' : ''}`} /><i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: group.color }} /><span className="text-xs font-black uppercase tracking-wider text-slate-600">{group.label}</span><span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">{group.tasks.length}</span></button><div inert={collapsed} id={`task-list-group-${group.key}`} role="region" aria-label={`Tareas en ${group.label}`} aria-hidden={collapsed} className={`grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none ${collapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}><div className="min-h-0 overflow-hidden"><SortableContext items={ordered} strategy={args => taskListReorderError(sortBy, dragging, group.tasks[args.overIndex]) ? null : verticalListSortingStrategy(args)}><div className="divide-y divide-slate-100">{group.tasks.map(task => { const expanded = Boolean(task.subtask_count) && taskSubtaskParentExpanded(subtaskState, task.id); const entry = subtaskState.cache[task.id] || { phase: 'idle', items: [] }; return <div key={task.id}><SortableRow task={task} groupKey={group.key} active={activeTaskId === task.id} selected={selected.has(task.id)} selectionMode={selectedIDs.length > 0} density={density} showLocation={showLocation} allStatuses={statuses} subtaskExpanded={expanded} onToggleSubtasks={() => toggleSubtasks(task.id)} onOpen={trigger => onOpen(task, trigger)} onSelect={shift => toggleSelection(task.id, shift, ordered)} onStatus={statusID => onStatus(task, statusID)} onStar={() => onStar(task)} onAddSubtask={trigger => onAddSubtask(task, trigger)} onRenameTask={onRenameTask} />{Boolean(task.subtask_count) && <div inert={!expanded} id={`task-subtasks-${task.id}`} role="region" aria-label={`Subtareas de ${task.title}`} aria-hidden={!expanded} className={`grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}><div className="min-h-0 overflow-hidden"><div data-task-subtask-group className="mb-2 rounded-xl border-y border-slate-200 bg-slate-50/80 py-1.5 shadow-inner shadow-slate-900/[0.02]">{entry.phase === 'loading' && !entry.items.length && <div role="status" className="flex min-h-12 items-center gap-2 px-4 text-xs font-semibold text-slate-400"><Loader2 className="h-4 w-4 animate-spin text-emerald-500" />Cargando subtareas…</div>}{entry.items.map(child => <SubtaskRow key={child.id} task={child} allStatuses={statuses} density={density} active={activeTaskId === child.id} pending={pendingChildIDs.includes(child.id)} onOpen={trigger => onOpen(child, trigger)} onStatus={statusID => void mutateSubtaskStatus(task, child, statusID)} onStar={() => onStar(child)} onRenameTask={onRenameTask} />)}{entry.phase === 'ready' && !entry.items.length && <p className="px-4 py-3 text-xs text-slate-400">Esta tarea ya no tiene subtareas activas.</p>}{entry.phase === 'error' && <div role="alert" className="flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-2 text-xs font-semibold text-rose-700"><span className="min-w-0 flex-1">{entry.error}</span><button type="button" onClick={() => queueSubtaskLoad(task.id, true)} className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-400"><RotateCcw className="h-3.5 w-3.5" />Reintentar</button></div>}</div></div></div>}</div> })}{!group.tasks.length && <p className="px-4 py-6 text-center text-xs text-slate-400">Suelta aquí para quitar la fecha, previa confirmación.</p>}</div></SortableContext></div></div></GroupDrop> })}</div>
+      {typeof document !== 'undefined' && createPortal(
+        <DragOverlay style={{ zIndex: TASK_OVERLAY_LAYERS.dragOverlay, pointerEvents: 'none' }}>
+          {dragIDs.length > 0 && <div data-task-list-drag-overlay className="relative w-72">
+            <div className="absolute inset-0 translate-x-2 translate-y-2 rotate-2 rounded-xl border border-emerald-200 bg-white/80" />
+            <div className="relative rounded-xl border border-emerald-400 bg-white p-3 shadow-2xl">
+              <div className="flex items-center gap-2">
+                <GripVertical className="h-4 w-4 text-emerald-600" />
+                <p className="truncate text-sm font-black text-slate-800">{localTasks.find(task => task.id === dragIDs[0])?.title}</p>
+              </div>
+              <p className="mt-1 text-[10px] font-bold text-emerald-700">{dragIDs.length} {dragIDs.length === 1 ? 'tarea' : 'tareas'}{externalDropTarget ? ` · ${externalDropTarget.label}` : ''}</p>
+            </div>
+          </div>}
+        </DragOverlay>,
+        document.body,
+      )}
+    </DndContext>
     {moveDialog && createPortal(<div className="fixed inset-0 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm" style={{ zIndex: TASK_OVERLAY_LAYERS.confirmation }}><div role="dialog" aria-modal="true" className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl"><p className="text-[10px] font-black uppercase tracking-[.16em] text-emerald-600">Acción preparada</p><h2 className="mt-1 text-xl font-black text-slate-900">Mover {selectedIDs.length} tareas</h2><p className="mt-2 text-sm leading-6 text-slate-500">Elige el destino. Las subtareas acompañarán a sus tareas principales y los estados se remapearán por categoría. Nada cambiará hasta confirmar.</p><label className="mt-4 block text-xs font-bold text-slate-600">Lista destino<span className="mt-2 block"><TaskListPicker value={pendingListID} lists={editableLists} folders={folders} onChange={setPendingListID} /></span></label>{pendingListID && <div className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">Destino preparado: {lists.find(list => list.id === pendingListID)?.name}</div>}<div className="mt-6 flex justify-end gap-2"><button onClick={() => { setMoveDialog(false); setPendingListID('') }} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600">Cancelar</button><button disabled={!pendingListID || busy} onClick={() => void bulkMove()} className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40">{busy ? 'Moviendo…' : 'Confirmar movimiento'}</button></div></div></div>, document.body)}
     {trashDialog && createPortal(<div className="fixed inset-0 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm" style={{ zIndex: TASK_OVERLAY_LAYERS.confirmation }}><div role="alertdialog" aria-modal="true" className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl"><p className="text-[10px] font-black uppercase tracking-[.16em] text-rose-600">Acción masiva protegida</p><h2 className="mt-1 text-xl font-black text-slate-900">Mover a Papelera</h2><p className="mt-2 text-sm leading-6 text-slate-500">Se moverán {selectedIDs.length} tareas y sus subtareas. Podrás restaurarlas durante el plazo configurado; no se eliminarán permanentemente.</p><label className="mt-4 block text-xs font-bold text-slate-600">Escribe exactamente <strong>MOVER {selectedIDs.length} TAREAS</strong><input value={trashPhrase} onChange={event => setTrashPhrase(event.target.value)} className="mt-2 min-h-11 w-full rounded-xl border border-slate-200 px-3 outline-none focus:border-rose-400 focus:ring-4 focus:ring-rose-100" /></label><div className="mt-6 flex justify-end gap-2"><button onClick={() => { setTrashDialog(false); setTrashPhrase('') }} className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600">Cancelar</button><button disabled={trashPhrase !== `MOVER ${selectedIDs.length} TAREAS` || busy} onClick={() => void bulkTrash()} className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-black text-white disabled:opacity-40">{busy ? 'Moviendo…' : 'Mover a Papelera'}</button></div></div></div>, document.body)}
     {pendingFolderDrop && createPortal(<div className="fixed inset-0 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-sm" style={{ zIndex: TASK_OVERLAY_LAYERS.confirmation }} role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setPendingFolderDrop(null) }}><div role="dialog" aria-modal="true" aria-labelledby="task-list-folder-drop-title" className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl"><div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-[.16em] text-emerald-600">Elegir destino</p><h2 id="task-list-folder-drop-title" className="mt-1 text-lg font-black text-slate-900">{pendingFolderDrop.folder.name}</h2><p className="mt-1 text-sm text-slate-500">Cada tarea debe pertenecer a una lista concreta. Elige una dentro de esta carpeta.</p></div><button type="button" aria-label="Cerrar selección de lista" onClick={() => setPendingFolderDrop(null)} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button></div><div className="mt-4 space-y-2">{pendingFolderDrop.folder.lists.filter(list => list.permissions?.can_edit === true).map(list => <button key={list.id} type="button" onClick={() => { const ids = pendingFolderDrop.taskIDs; setPendingFolderDrop(null); void mutate(ids, { endpoint: 'move', listId: list.id }) }} className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 px-4 py-3 text-left transition hover:border-emerald-300 hover:bg-emerald-50"><span className="h-3 w-3 rounded-full" style={{ backgroundColor: list.color }} /><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-slate-700">{list.name}</span><span className="text-[10px] text-slate-400">{pendingFolderDrop.folder.name} / {list.name}</span></span></button>)}{!pendingFolderDrop.folder.lists.some(list => list.permissions?.can_edit === true) && <div className="rounded-2xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">No hay listas editables en esta carpeta.</div>}</div></div></div>, document.body)}

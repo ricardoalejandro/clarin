@@ -75,13 +75,34 @@ function emptyQuestion(type: QuestionType = 'short_text'): SurveyQuestion {
   };
 }
 
-function validateForwardLogicForEditor(questions: SurveyQuestion[]): string | null {
+function isChoice(question: SurveyQuestion) {
+  return question.type === 'single_choice' || question.type === 'multiple_choice';
+}
+
+function ruleOption(options: string[], value: string) {
+  if (!value.trim()) return '';
+  const matches = options.filter(option => option.trim() === value.trim());
+  return matches.length === 1 ? matches[0] : '';
+}
+
+function validateForwardLogicForEditor(questions: SurveyQuestion[]) {
   const positions = new Map(questions.map((question, index) => [question.id, index]));
   for (let sourceIndex = 0; sourceIndex < questions.length; sourceIndex += 1) {
-    for (const rule of questions[sourceIndex].logic_rules || []) {
+    const source = questions[sourceIndex];
+    const options = source.config.options || [];
+    if (isChoice(source)) {
+      const labels = options.map(option => option.trim());
+      if (labels.length < 2 || labels.includes('') || new Set(labels).size !== labels.length) {
+        return { sourceIndex, text: `La pregunta ${sourceIndex + 1} necesita al menos dos opciones distintas, sin opciones vacías ni repetidas.` };
+      }
+    }
+    for (const [index, rule] of (source.logic_rules || []).entries()) {
+      if (isChoice(source) && !ruleOption(options, rule.value)) {
+        return { sourceIndex, text: `Selecciona una opción vigente para la regla ${index + 1} de la pregunta ${sourceIndex + 1}.` };
+      }
       const targetIndex = positions.get(rule.jump_to);
       if (targetIndex === undefined || targetIndex <= sourceIndex) {
-        return `La lógica de la pregunta ${sourceIndex + 1} debe dirigir a una pregunta posterior.`;
+        return { sourceIndex, text: `La lógica de la pregunta ${sourceIndex + 1} debe dirigir a una pregunta posterior.` };
       }
     }
   }
@@ -233,7 +254,8 @@ function SurveyTemplateEditorPage({ templateId }: { templateId: string }) {
     }
     const logicError = validateForwardLogicForEditor(questions);
     if (logicError) {
-      setMessage({ type: 'error', text: logicError });
+      setSelectedQ(logicError.sourceIndex);
+      setMessage({ type: 'error', text: logicError.text });
       return;
     }
     setSaving(true);
@@ -685,7 +707,8 @@ function SurveyBuilderPage({ requestedTab }: { requestedTab?: Tab }) {
     }
     const logicError = validateForwardLogicForEditor(questions);
     if (logicError) {
-      setSaveMessage({ type: 'error', text: logicError });
+      setSelectedQ(logicError.sourceIndex);
+      setSaveMessage({ type: 'error', text: logicError.text });
       return;
     }
     setSaving(true);
@@ -1180,7 +1203,7 @@ function BuilderTab({
               <QuestionConfig question={current} idx={selectedQ} updateQuestion={updateQuestion} />
 
               {/* Logic rules */}
-              {(current.type === 'single_choice' || current.type === 'rating') && allQuestions.length > 1 && (
+              {((isChoice(current) || current.type === 'rating') && allQuestions.length > 1 || current.logic_rules?.length > 0) && (
                 <LogicRulesEditor question={current} idx={selectedQ} updateQuestion={updateQuestion} allQuestions={allQuestions} />
               )}
             </div>
@@ -1195,7 +1218,11 @@ function BuilderTab({
   );
 }
 
-function QuestionConfig({ question, idx, updateQuestion }: { question: SurveyQuestion; idx: number; updateQuestion: (i: number, u: Partial<SurveyQuestion>) => void }) {
+// Keep scores by position while editing. Two labels may temporarily match
+// while typing, so a map keyed by label alone would lose the original score.
+type QuestionDraft = SurveyQuestion & { draftScores?: number[] };
+
+function QuestionConfig({ question, idx, updateQuestion }: { question: QuestionDraft; idx: number; updateQuestion: (i: number, u: Partial<SurveyQuestion>) => void }) {
   const config = question.config || {};
 
   const updateConfig = (updates: Partial<SurveyQuestionConfig>) => {
@@ -1206,6 +1233,17 @@ function QuestionConfig({ question, idx, updateQuestion }: { question: SurveyQue
     case 'single_choice':
     case 'multiple_choice': {
       const options = config.options || [];
+      const updateOptions = (next: string[], removed?: number) => {
+        const measurement = config.measurement;
+        const scores = measurement?.option_scores;
+        if (!measurement || !scores) return updateConfig({ options: next });
+        const previous = question.draftScores ?? options.map(option => scores[option] ?? scores[option.trim()] ?? 0);
+        const kept = previous.filter((_, index) => index !== removed);
+        const draftScores = next.map((_, index) => kept[index] ?? 0);
+        const option_scores = Object.fromEntries(next.map((label, index) => [label, draftScores[index]]));
+        const updates = { draftScores, config: { ...config, options: next, measurement: { ...measurement, option_scores } } };
+        updateQuestion(idx, updates);
+      };
       return (
         <div>
           <label className="block text-sm font-medium text-slate-700 mb-2">Opciones</label>
@@ -1214,19 +1252,20 @@ function QuestionConfig({ question, idx, updateQuestion }: { question: SurveyQue
               <div key={i} className="flex items-center gap-2">
                 <span className="w-4 h-4 rounded-full border-2 border-slate-300 flex-shrink-0" />
                 <input
+                  aria-label={`Opción ${i + 1}`}
                   value={opt}
                   onChange={(e) => {
                     const newOpts = [...options];
                     newOpts[i] = e.target.value;
-                    updateConfig({ options: newOpts });
+                    updateOptions(newOpts);
                   }}
                   className="flex-1 px-3 py-1.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                 />
-                <button onClick={() => updateConfig({ options: options.filter((_, j) => j !== i) })} className="p-1 text-slate-400 hover:text-red-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button aria-label={`Eliminar opción ${i + 1}`} onClick={() => updateOptions(options.filter((_, j) => j !== i), i)} className="p-1 text-slate-400 hover:text-red-500"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             ))}
             <button
-              onClick={() => updateConfig({ options: [...options, `Opción ${options.length + 1}`] })}
+              onClick={() => updateOptions([...options, `Opción ${options.length + 1}`])}
               className="text-sm text-emerald-600 hover:text-emerald-700 font-medium"
             >
               + Agregar opción
@@ -1308,7 +1347,7 @@ function LogicRulesEditor({ question, idx, updateQuestion, allQuestions }: {
   const forwardQuestions = allQuestions
     .map((candidate, index) => ({ candidate, index }))
     .filter(({ index }) => index > idx);
-  const hasOptions = question.type === 'single_choice' || question.type === 'multiple_choice';
+  const hasOptions = isChoice(question);
   const options = hasOptions ? (question.config.options || []) : [];
 
   const addRule = () => {
@@ -1343,7 +1382,10 @@ function LogicRulesEditor({ question, idx, updateQuestion, allQuestions }: {
         <p className="text-xs text-slate-400">No hay reglas. Las respuestas seguirán el orden normal.</p>
       ) : (
         <div className="space-y-2">
-          {rules.map((rule, ri) => (
+          {rules.map((rule, ri) => {
+            const option = ruleOption(options, rule.value);
+            const validTarget = forwardQuestions.some(({ candidate }) => candidate.id === rule.jump_to);
+            return (
             <div key={ri} className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2 text-xs">
               <span className="text-slate-500 flex-shrink-0">Si</span>
               <select value={rule.operator || 'eq'} onChange={(e) => updateRule(ri, { operator: e.target.value })} className="px-2 py-1 border border-slate-200 rounded text-xs bg-white">
@@ -1351,25 +1393,29 @@ function LogicRulesEditor({ question, idx, updateQuestion, allQuestions }: {
                   <option key={op.value} value={op.value}>{op.label}</option>
                 ))}
               </select>
-              {hasOptions && options.length > 0 ? (
-                <select value={rule.value} onChange={(e) => updateRule(ri, { value: e.target.value })} className="w-28 px-2 py-1 border border-slate-200 rounded text-xs bg-white">
-                  {options.map((opt: string) => (
-                    <option key={opt} value={opt}>{opt}</option>
+              {hasOptions ? (
+                <select aria-label={`Opción de la regla ${ri + 1}`} aria-invalid={!option} value={option} onChange={(e) => updateRule(ri, { value: e.target.value })} className="w-36 px-2 py-1 border border-slate-200 rounded text-xs bg-white aria-invalid:border-rose-500">
+                  {!option && <option value="" disabled>Elige una opción</option>}
+                  {options.filter(opt => opt.trim()).map((opt, index) => (
+                    <option key={index} value={opt}>{opt}</option>
                   ))}
                 </select>
               ) : (
                 <input value={rule.value} onChange={(e) => updateRule(ri, { value: e.target.value })} placeholder="valor" className="w-24 px-2 py-1 border border-slate-200 rounded text-xs" />
               )}
               <span className="text-slate-500 flex-shrink-0">→</span>
-              <select value={rule.jump_to} onChange={(e) => updateRule(ri, { jump_to: e.target.value })} className="min-w-36 flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs">
-                {!forwardQuestions.some(({ candidate }) => candidate.id === rule.jump_to) && <option value="">Selecciona una pregunta posterior</option>}
+              <select aria-label={`Destino de la regla ${ri + 1}`} aria-invalid={!validTarget} value={validTarget ? rule.jump_to : ''} onChange={(e) => updateRule(ri, { jump_to: e.target.value })} className="min-w-36 flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs aria-invalid:border-rose-500">
+                {!validTarget && <option value="" disabled>Selecciona una pregunta posterior</option>}
                 {forwardQuestions.map(({ candidate, index }) => (
                   <option key={candidate.id} value={candidate.id}>{index + 1}. {candidate.title || 'Sin título'}</option>
                 ))}
               </select>
-              <button onClick={() => removeRule(ri)} className="p-1 text-slate-400 hover:text-red-500"><Trash2 className="w-3 h-3" /></button>
+              <button aria-label={`Eliminar regla ${ri + 1}`} onClick={() => removeRule(ri)} className="p-1 text-slate-400 hover:text-red-500"><Trash2 className="w-3 h-3" /></button>
+              {hasOptions && !option && <p role="alert" className="w-full break-words text-rose-700">
+                {rule.value.trim() && <>Revisa la opción «{rule.value}». </>}Elige una opción vigente o elimina esta regla.
+              </p>}
             </div>
-          ))}
+          )})}
         </div>
       )}
     </div>

@@ -146,3 +146,72 @@ test('el formulario público respeta reducción de movimiento y no desborda los 
   await expect(page.getByRole('heading', { name: 'Cuéntanos tu experiencia' })).toBeVisible()
   await expect(longText).toHaveValue('Primera línea\nSegunda línea')
 })
+
+test('recupera el borrador y vuelve a la respuesta rechazada sin perder las demás', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 })
+  const url = baseURL + '/f/con-progreso'
+  const endpoint = '**/api/public/surveys/con-progreso'
+  const attempts: Array<{ respondent_token: string; answers: Array<{question_id: string; value: string}> }> = []
+  await page.route(endpoint, route => route.fulfill({ json: {
+    survey: { id: 'test', slug: 'con-progreso', branding: {}, thank_you_title: 'Registro correcto' },
+    questions: [
+      { id: 'one', title: 'Valoración', type: 'single_choice', required: true, config: { options: ['Buena ', 'Regular'] } },
+      { id: 'two', title: 'Temas', type: 'multiple_choice', required: false, config: { options: ['Taller', 'Charla'] } },
+      { id: 'three', title: 'Tu correo', type: 'email', required: true, config: {} },
+    ],
+  } }))
+  await page.route(endpoint + '/session', route => route.fulfill({ json: {} }))
+  await page.route(endpoint + '/submit', route => {
+    attempts.push(route.request().postDataJSON())
+    return attempts.length === 1
+      ? route.fulfill({ status: 400, json: { error: 'Revisa tu valoración.', question_id: 'one' } })
+      : route.fulfill({ status: 201, json: { success: true } })
+  })
+
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  const next = page.getByRole('button', { name: 'Siguiente', exact: true })
+  const send = page.getByRole('button', { name: 'Enviar', exact: true })
+  await page.getByText('Buena', { exact: true }).click()
+  await next.click()
+  await page.getByText('Charla').click()
+  await page.getByText('Charla').click()
+  await next.click()
+  const email = page.locator('input[type=email]')
+  await email.fill('incorrecto')
+  await send.click()
+  await expect(page.getByText(/Escribe un correo válido/)).toBeVisible()
+  expect(attempts.length).toEqual(0)
+  await email.fill('persona@example.org')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(email).toHaveValue('persona@example.org')
+  await page.getByLabel(/Guardar mis respuestas/).check()
+  await send.click()
+  await expect(page.getByText('Revisa tu valoración.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Valoración' })).toBeVisible()
+  expect(attempts[0].answers).toEqual([
+    { question_id: 'one', value: 'Buena ' }, { question_id: 'three', value: 'persona@example.org' },
+  ])
+  await page.getByText('Regular').click()
+  await next.click()
+  await next.click()
+  await expect(email).toHaveValue('persona@example.org')
+  await send.click()
+  await expect(page.getByRole('heading', { name: 'Registro correcto' })).toBeVisible()
+  expect(attempts[1].respondent_token).toEqual(attempts[0].respondent_token)
+  expect(await page.evaluate(() => [sessionStorage, localStorage].flatMap(s => Object.keys(s).filter(k => k.includes('con-progreso'))))).toEqual([])
+})
+
+test('las diez estrellas son accesibles en una pantalla pequeña', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.route('**/api/public/surveys/estrellas/session', route => route.fulfill({ json: {} }))
+  await page.route('**/api/public/surveys/estrellas', route => route.fulfill({ json: {
+    survey: { id: 'stars', slug: 'estrellas', branding: {} },
+    questions: [{ id: 'rating', title: 'Puntuación', type: 'rating', required: true, config: { max_rating: 10 } }],
+  } }))
+  await page.goto(baseURL + '/f/estrellas', { waitUntil: 'domcontentloaded' })
+  const stars = page.getByRole('button', { name: /de 10 estrellas/ })
+  await expect(stars).toHaveCount(10)
+  for (const star of await stars.all()) await expect(star).toBeInViewport({ ratio: 1 })
+  await stars.last().click()
+  await expect(stars.last()).toHaveAttribute('aria-pressed', 'true')
+})

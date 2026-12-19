@@ -48,6 +48,7 @@ export function buildTaskListGroups(
   statuses: TaskWorkflowStatus[],
   lists: TaskList[],
   now = new Date(),
+  autoSort = false,
 ): TaskListGroup[] {
   const statusMap = new Map(statuses.map(status => [status.id, status]))
   const listMap = new Map(lists.map(list => [list.id, list]))
@@ -56,6 +57,10 @@ export function buildTaskListGroups(
     : groupBy === 'priority'
       ? ['low', 'medium', 'high', 'urgent']
       : Array.from(new Set(tasks.map(task => taskListGroupKey(task, groupBy, now))))
+  // A new first task must not promote its column above the workflow's first status.
+  if (autoSort && groupBy === 'status') {
+    order.sort((left, right) => (statusMap.get(left)?.sort_order ?? Infinity) - (statusMap.get(right)?.sort_order ?? Infinity) || left.localeCompare(right))
+  }
   const groups = order.map((key): TaskListGroup => {
     const matching = tasks.filter(task => taskListGroupKey(task, groupBy, now) === key)
     if (groupBy === 'none') return { key, label: 'Todas las tareas', color: '#64748b', value: null, tasks: matching }

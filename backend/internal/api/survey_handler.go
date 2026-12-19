@@ -732,20 +732,30 @@ func (s *Server) handleSubmitSurveyResponse(c *fiber.Ctx) error {
 	}
 
 	if err := s.services.Survey.SubmitResponse(c.Context(), resp, req.Answers); err != nil {
-		if errors.Is(err, repository.ErrSurveyArchived) {
-			return surveyArchivedGone(c)
-		}
-		if errors.Is(err, repository.ErrSurveyNotAcceptingResponses) {
-			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Survey not found or not active"})
-		}
-		log.Printf("[SURVEY] Error submitting response for %s: %v", slug, err)
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return surveySubmissionError(c, err)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"success":     true,
 		"response_id": resp.ID,
 	})
+}
+
+func surveySubmissionError(c *fiber.Ctx, err error) error {
+	var invalid *service.SurveyAnswerError
+	switch {
+	case errors.As(err, &invalid):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": invalid.Message, "question_id": invalid.QuestionID})
+	case errors.Is(err, repository.ErrSurveySessionAlreadyAnswered):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "Esta encuesta ya fue respondida"})
+	case errors.Is(err, repository.ErrSurveyArchived):
+		return surveyArchivedGone(c)
+	case errors.Is(err, repository.ErrSurveyNotAcceptingResponses):
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Survey not found or not active"})
+	default:
+		log.Printf("[SURVEY] Error submitting response: %v", err)
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
 }
 
 func (s *Server) handleTrackSurveySession(c *fiber.Ctx) error {

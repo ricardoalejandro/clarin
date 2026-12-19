@@ -11,7 +11,7 @@ import { apiDelete, apiGet, apiPost, apiPut, subscribeWebSocket } from '@/lib/ap
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import {
-  TASK_PRIORITY_CONFIG, Task, TaskEnvironment, TaskFilters, TaskFolder, TaskGanttData, TaskGroupBy, TaskGroupDirection, TaskList, TaskSavedView,
+  TASK_PRIORITY_CONFIG, Task, TaskEnvironment, TaskFilters, TaskFolder, TaskGanttData, TaskGroupBy, TaskGroupDirection, TaskList, TaskSavedView, TaskSort,
   TaskLocationView, TaskLocationViewVisibilityMode, TaskLocationViewVisibilityPolicy, TaskTrashContainer, TaskTrashPolicy, TaskViewMode, TaskWorkflow, TaskWorkflowStatus, TaskWorkSummary,
 	WorkEvent, WorkEventOccurrence,
 } from '@/types/task'
@@ -22,6 +22,8 @@ import { taskDueDateOnlyValue } from './TaskDateRangePicker'
 import TaskFilterToolbar, { EMPTY_TASK_FILTERS, TaskFilterChips, normalizeTaskFilters, taskFilterCount } from './TaskFilters'
 import TaskGanttView from './TaskGanttView'
 import TaskListView from './TaskListView'
+import TaskSortControl from './TaskSortControl'
+import { appendTaskSort, MANUAL_SORT, normalizeTaskSort, readTaskSort, sortedTasks, taskSortKey } from './taskSorting'
 import TaskCalendarView from './TaskCalendarView'
 import {
   calendarOpenContextKey, calendarOpenRequestForContext, consumeCalendarOpenRequest,
@@ -678,6 +680,16 @@ export default function TaskWorkspace() {
   const canManageActiveEnvironment = taskContainerCanManageStructure(activeEnvironment) && !activeEnvironment?.archived_at
   const canManageActiveEnvironmentOnline = canManageActiveEnvironment && !isOffline
   const storageScope = `${currentAccountId || 'account'}:${currentUserId || 'user'}`
+  const [sortPreferences, setSortPreferences] = useState<Record<string, TaskSort>>({})
+  const sortScope = `${storageScope}:${activeEnvironmentId}`
+  const sortKey = taskSortKey(sortScope, view)
+  const sortableView = (view === 'list' || view === 'board') && !attentionOverdue && !myWorkActive && !['trash', 'archive', 'shared'].includes(scope.type)
+  const sort = useMemo(() => sortableView ? sortPreferences[sortKey] || readTaskSort(sortKey) : MANUAL_SORT, [sortKey, sortPreferences, sortableView])
+  const listRows = useMemo(() => view === 'list' ? sortedTasks(tasks, sort) : tasks, [sort, tasks, view])
+  const rememberSort = (key: string, next: TaskSort) => {
+    setSortPreferences(current => ({ ...current, [key]: next }))
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep the selection in memory. */ }
+  }
   const calendarOpenRequestContextKey = calendarOpenContextKey({ accountID: currentAccountId, userID: currentUserId, environmentID: activeEnvironmentId, scope })
   const activeCalendarOpenRequest = calendarOpenRequestForContext(calendarOpenRequest, calendarOpenRequestContextKey)
   const handleCalendarOpenRequestConsumed = useCallback((requestID: string) => {
@@ -1665,6 +1677,7 @@ export default function TaskWorkspace() {
       ? { ...EMPTY_TASK_FILTERS, due: 'overdue' as const }
       : taskQueryFiltersForLifecycle(filters, view, scope.type === 'archive' || scope.type === 'trash' ? scope.type : 'active')
     if (!attentionOverdue) appendTaskFilters(params, queryFilters)
+    appendTaskSort(params, sort)
     const queryKey = taskPageQueryKey(params)
     if (!attentionOverdue && !['trash', 'archive', 'shared'].includes(scope.type) && (view === 'calendar' || view === 'summary')) {
       let summarySucceeded = true
@@ -1812,7 +1825,7 @@ export default function TaskWorkspace() {
     loadedOnce.current = true
     setLoading(false)
     return refreshSucceeded
-  }, [activeEnvironmentId, attentionOverdue, currentUserId, environmentIndexReady, invalidateMissingTaskScope, markTaskStructuralRefresh, myWorkActive, scope, debouncedSearch, filters, view])
+  }, [activeEnvironmentId, attentionOverdue, currentUserId, environmentIndexReady, invalidateMissingTaskScope, markTaskStructuralRefresh, myWorkActive, scope, debouncedSearch, filters, sort, view])
 
   const applyEnvironmentRemoval = useCallback(async (environmentID: string) => {
     removedEnvironmentIDs.current.add(environmentID)
@@ -1864,6 +1877,7 @@ export default function TaskWorkspace() {
     const params = attentionOverdue ? overdueAttentionQuery(currentUserId) : scopeQuery(scope, activeEnvironmentId)
     if (!attentionOverdue && debouncedSearch) params.set('search', debouncedSearch)
     if (!attentionOverdue) appendTaskFilters(params, taskQueryFiltersForLifecycle(filters, view, scope.type === 'archive' || scope.type === 'trash' ? scope.type : 'active'))
+    appendTaskSort(params, sort)
     const queryKey = taskPageQueryKey(params)
     if (queryKey !== activeTaskQueryKeyRef.current) return
     taskMoreAbortRef.current?.abort()
@@ -1875,6 +1889,11 @@ export default function TaskWorkspace() {
     setTaskLoadMoreError('')
     const result = await apiGet<TaskPageResponse>(`/api/tasks?${taskPageParams(params, cursor)}`, { signal: controller.signal })
     if (sequence !== loadSequence.current || controller.signal.aborted || queryKey !== activeTaskQueryKeyRef.current) return
+    if (result.status === 409 && sort.sort_by === 'title') {
+      setTaskLoadingMore(false)
+      if (await loadTasks(false)) setNotice('La lista cambió. Actualizamos las tareas para que puedas continuar.')
+      return
+    }
     if (!result.success) {
       setTaskLoadMoreError(result.error || 'No se pudo cargar la siguiente página de tareas.')
       setTaskLoadingMore(false)
@@ -1906,7 +1925,7 @@ export default function TaskWorkspace() {
     taskNextCursorRef.current = nextCursor
     setTaskNextCursor(nextCursor)
     setTaskLoadingMore(false)
-  }, [activeEnvironmentId, attentionOverdue, currentUserId, debouncedSearch, filters, scope, taskLoadingMore, view])
+  }, [activeEnvironmentId, attentionOverdue, currentUserId, debouncedSearch, filters, loadTasks, scope, sort, taskLoadingMore, view])
 
   const reconcileQueuedRealtime = useCallback(() => {
     if (reconciliationTimer.current) clearTimeout(reconciliationTimer.current)
@@ -2803,6 +2822,10 @@ export default function TaskWorkspace() {
     }
     setCalendarOpenRequest(null)
     setFilters(normalizeTaskFilters(saved.filters))
+    if (saved.view_mode === 'list' || saved.view_mode === 'board') {
+      const environment = saved.scope_type === 'environment' ? saved.scope_id : activeEnvironmentId
+      rememberSort(taskSortKey(`${storageScope}:${environment}`, saved.view_mode), normalizeTaskSort(saved.filters))
+    }
     setView(saved.view_mode)
     setCollapsedStatusIds(saved.collapsed_status_ids || [])
     const savedGroupBy = saved.group_by || 'status'
@@ -2832,8 +2855,9 @@ export default function TaskWorkspace() {
 
 	const immersiveView = !globalAttention && (Boolean(activeLocationView) || (scope.type !== 'trash' && scope.type !== 'archive' && ['board', 'calendar', 'gantt'].includes(view)))
   const searchPending = search.trim() !== debouncedSearch
-  const chromeDensity = taskWorkspaceChromeDensity(workspaceWidth)
   const availableTaskWorkspaceWidth = Math.max(0, workspaceWidth - taskNavigationWidth)
+  const compactTools = taskWorkspaceChromeDensity(availableTaskWorkspaceWidth) === 'narrow'
+    || (availableTaskWorkspaceWidth >= 980 && availableTaskWorkspaceWidth < (searchOpen ? 1340 : 1140))
   const taskMutationFailure = contextualTaskMutationFailure(taskMutationFailures, selectedTaskId, latestTaskMutationFailureId)
   const setVisibleBoardTasks = useCallback((action: Task[] | ((current: Task[]) => Task[])) => {
     setTasks(current => {
@@ -2893,17 +2917,20 @@ export default function TaskWorkspace() {
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header data-task-workspace-header className="shrink-0 border-b border-slate-200 bg-white">
 						<div className="flex min-h-[52px] items-center gap-2 px-3 py-1 sm:px-5"><button onClick={() => setSidebarOpen(true)} aria-label="Abrir navegación de Clarin Work" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 lg:hidden"><Menu className="h-5 w-5" /></button><div className="min-w-0"><div className="flex items-center gap-1 text-[9px] leading-3 text-slate-400"><span>Clarin Work</span>{globalAttention ? <><ChevronRight className="h-3 w-3" /><span>Bandeja global</span></> : <>{activeEnvironment && <><ChevronRight className="h-3 w-3" /><span className="truncate">{activeEnvironment.name}</span></>}{activeFolder && <><ChevronRight className="h-3 w-3" /><span className="truncate">{activeFolder.name}</span></>}</>}</div><h1 className="truncate text-lg font-black leading-5 text-slate-900">{scopeName}</h1></div><div className="ml-auto flex items-center gap-1.5">{!globalAttention && !activeLocationView && scope.type !== 'trash' && !historicalReadOnly && <div className="relative flex h-11 rounded-2xl border border-emerald-500/20 bg-emerald-600 text-white shadow-sm"><button aria-label={view === 'calendar' ? 'Nuevo evento' : 'Nueva tarea'} disabled={!activeEnvironmentId || activeEnvironment?.permissions?.can_edit !== true} onClick={() => view === 'calendar' ? openEventCreate() : openCreate()} className="group flex min-w-0 items-center gap-2 rounded-l-2xl px-3 text-sm font-black transition hover:bg-emerald-700/30 focus:outline-none focus:ring-4 focus:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-35"><span className="flex h-6 w-6 items-center justify-center rounded-lg bg-white/15 ring-1 ring-white/20"><Plus className="h-4 w-4 transition motion-reduce:transition-none" /></span><span className="hidden sm:inline">{view === 'calendar' ? 'Nuevo evento' : 'Nueva tarea'}</span></button><button type="button" disabled={!activeEnvironmentId || activeEnvironment?.permissions?.can_edit !== true} aria-label="Más opciones de creación" aria-expanded={createMenuOpen} onClick={() => setCreateMenuOpen(value => !value)} className="flex w-10 items-center justify-center rounded-r-2xl border-l border-white/20 hover:bg-emerald-700/30 disabled:opacity-35"><ChevronDown className="h-4 w-4" /></button>{createMenuOpen && <><button type="button" aria-label="Cerrar opciones de creación" onClick={() => setCreateMenuOpen(false)} className="fixed inset-0 z-[109] cursor-default" /><div role="menu" className="absolute right-0 top-[calc(100%+8px)] z-[110] min-w-52 rounded-2xl border border-slate-200 bg-white p-1.5 text-slate-700 shadow-2xl"><button role="menuitem" onClick={() => { setCreateMenuOpen(false); if (view === 'calendar') openCreate(); else openEventCreate() }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-bold hover:bg-slate-50">{view === 'calendar' ? <ListTodo className="h-4 w-4 text-emerald-600" /> : <CalendarDays className="h-4 w-4 text-emerald-600" />}{view === 'calendar' ? 'Nueva tarea' : 'Nuevo evento'}</button></div></>}</div>}</div></div>
-        {!globalAttention && scope.type !== 'shared' && <div className={`flex min-w-0 items-center gap-2 px-3 pb-1.5 sm:px-5 ${workspaceWidth < 980 ? 'flex-wrap' : ''}`}>
-						{scope.type !== 'trash' && !historicalReadOnly && <div className={workspaceWidth < 980 ? 'min-w-0 basis-full' : 'min-w-0 flex-1'}><TaskLocationViewBar builtinView={view} activeLocationView={activeLocationView} locationViews={locationViews} availableWidth={workspaceWidth} locationLabel={scopeName} locationContextKey={locationViewMutationContextRef.current} scopeType={activeLocationScope?.type || 'list'} scopeID={activeLocationScope?.id || ''} parentAccessRevision={parentLocationAccessRevision} featureEnabled={locationViewsFeatureEnabled && Boolean(activeLocationScope)} canCreate={canCreateLocationView} canManageAccess={canManageLocationViewAccess} loading={locationViewsLoading} onSelectBuiltin={next => { void selectBuiltinView(next) }} onSelectLocation={next => { void selectLocationView(next) }} onCreate={createLocationView} onRename={renameLocationView} onDuplicate={duplicateLocationView} onTrash={trashLocationView} onPrepareAccessChange={prepareLocationViewAccessChange} onAccessChanged={reconcileLocationViewAccess} /></div>}
-          {!activeLocationView && <div className="ml-auto flex shrink-0 items-center gap-2">
-            <div className={`relative flex h-11 items-center overflow-hidden rounded-xl border transition-all duration-200 ${searchOpen ? `${workspaceWidth < 850 ? 'w-44' : 'w-64'} border-emerald-300 bg-white shadow-sm` : `w-11 ${search ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-white'}`}`}>
+        {!globalAttention && scope.type !== 'shared' && <div className={`flex min-w-0 items-center gap-2 px-3 pb-1.5 sm:px-5 ${availableTaskWorkspaceWidth < 980 ? 'flex-wrap' : ''}`}>
+						{scope.type !== 'trash' && !historicalReadOnly && <div className={availableTaskWorkspaceWidth < 980 ? 'min-w-0 basis-full' : 'min-w-0 flex-1'}><TaskLocationViewBar builtinView={view} activeLocationView={activeLocationView} locationViews={locationViews} availableWidth={availableTaskWorkspaceWidth} locationLabel={scopeName} locationContextKey={locationViewMutationContextRef.current} scopeType={activeLocationScope?.type || 'list'} scopeID={activeLocationScope?.id || ''} parentAccessRevision={parentLocationAccessRevision} featureEnabled={locationViewsFeatureEnabled && Boolean(activeLocationScope)} canCreate={canCreateLocationView} canManageAccess={canManageLocationViewAccess} loading={locationViewsLoading} onSelectBuiltin={next => { void selectBuiltinView(next) }} onSelectLocation={next => { void selectLocationView(next) }} onCreate={createLocationView} onRename={renameLocationView} onDuplicate={duplicateLocationView} onTrash={trashLocationView} onPrepareAccessChange={prepareLocationViewAccessChange} onAccessChanged={reconcileLocationViewAccess} /></div>}
+          {!activeLocationView && <div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
+            <div className={`relative flex h-11 min-w-11 items-center overflow-hidden rounded-xl border transition-all duration-200 ${searchOpen ? `${workspaceWidth < 850 ? 'w-44' : 'w-64'} border-emerald-300 bg-white shadow-sm` : `w-11 ${search ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 bg-white'}`}`}>
               <button type="button" aria-label="Buscar tareas" onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()) }} className="flex h-11 w-11 shrink-0 items-center justify-center text-slate-500"><Search className="h-4 w-4" /></button>
               <input ref={searchInputRef} id="task-search" value={search} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setSearchOpen(false); event.currentTarget.blur() } }} placeholder="Buscar tareas…" className="h-full min-w-0 flex-1 bg-transparent pr-1 text-sm text-slate-700 outline-none placeholder:text-slate-400" />
               {searchPending && <Loader2 data-task-search-pending className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-500" aria-label="Esperando para buscar" />}
               {search && <button type="button" aria-label="Limpiar búsqueda" onClick={() => { taskLoadAbortRef.current?.abort(); setSearch(''); setDebouncedSearch(''); setSearchOpen(false) }} className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-3.5 w-3.5" /></button>}
               {!searchOpen && search && <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-emerald-500" />}
             </div>
-						{scope.type !== 'trash' && !historicalReadOnly && structureReady && <TaskFilterToolbar filters={filters} statuses={allStatuses} users={users} scope={scope.type === 'all' ? { type: 'environment', id: activeEnvironmentId } : { type: scope.type, id: scope.id }} view={view} collapsedStatusIds={collapsedStatusIds} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} storageScope={storageScope} onChange={setFilters} onApplyView={applySavedView} applyDefaultOnLoad={!defaultViewLoadHandled.current} onDefaultLoadHandled={() => { defaultViewLoadHandled.current = true }} onError={setError} showChips={false} compact={chromeDensity === 'narrow'} betweenControls={view === 'list' ? <TaskViewCustomization groupBy={groupBy} direction={groupDirection} collapsedGroupKeys={collapsedGroupKeys} subtaskMode={subtaskDisplayMode} storageScope={storageScope} compact={chromeDensity === 'narrow'} onGrouping={updateListGrouping} onSubtasks={mode => { setSubtaskDisplayMode(mode); localStorage.setItem(taskSubtaskDisplayStorageKey(taskListSubtaskScope), mode) }} /> : undefined} />}
+						{scope.type !== 'trash' && !historicalReadOnly && structureReady && <TaskFilterToolbar filters={filters} statuses={allStatuses} users={users} scope={scope.type === 'all' ? { type: 'environment', id: activeEnvironmentId } : { type: scope.type, id: scope.id }} view={view} collapsedStatusIds={collapsedStatusIds} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} storageScope={storageScope} onChange={setFilters} onApplyView={applySavedView} applyDefaultOnLoad={!defaultViewLoadHandled.current} onDefaultLoadHandled={() => { defaultViewLoadHandled.current = true }} onError={setError} showChips={false} compact={compactTools} sort={sort} betweenControls={<>
+                {sortableView && <TaskSortControl value={sort} compact={compactTools} onChange={next => rememberSort(sortKey, next)} />}
+                {view === 'list' && <TaskViewCustomization groupBy={groupBy} direction={groupDirection} collapsedGroupKeys={collapsedGroupKeys} subtaskMode={subtaskDisplayMode} storageScope={storageScope} compact={compactTools} onGrouping={updateListGrouping} onSubtasks={mode => { setSubtaskDisplayMode(mode); localStorage.setItem(taskSubtaskDisplayStorageKey(taskListSubtaskScope), mode) }} />}
+              </>} />}
           </div>}
         </div>}
 					{!globalAttention && !activeLocationView && scope.type !== 'trash' && scope.type !== 'shared' && !historicalReadOnly && <TaskFilterChips filters={filters} statuses={allStatuses} users={users} onChange={setFilters} />}
@@ -2922,8 +2949,8 @@ export default function TaskWorkspace() {
           {!globalAttention && scope.type === 'trash' && <TrashView tasks={tasks} environmentId={activeEnvironmentId} onChanged={async () => { await Promise.all([loadTasks(false, true), loadHierarchy()]) }} onError={setError} onNotice={setNotice} />}
 						{!globalAttention && scope.type === 'archive' && <ArchiveView environment={activeEnvironment} folders={folders} rootLists={rootLists} tasks={tasks} onOpenTask={taskID => requestTaskDetail(taskID)} onOpenLocationView={locationView => { void (async () => { if (!await prepareTaskSurfacesForLocationView()) return; setActiveLocationView(locationView); updateWorkViewRoute(locationView.id) })() }} onChanged={async () => { const [structureRefreshed, tasksRefreshed] = await Promise.all([loadStructure(true), loadTasks(false, true), loadEnvironmentIndex()]); return taskRemovalRefreshResult(structureRefreshed, tasksRefreshed) }} onEnvironmentChanged={reconcileEnvironment} onEnvironmentRemoved={applyEnvironmentRemoval} onError={setError} />}
 						{!globalAttention && scope.type === 'shared' && <TaskSharedHub environmentId={activeEnvironmentId} refreshToken={sharedHubRevision} onOpenFolder={(id, name) => selectScope({ type: 'folder', id }, name)} onOpenList={(id, name) => selectScope({ type: 'list', id }, name)} onOpenTask={taskID => requestTaskDetail(taskID)} onOpenEvent={openSharedEvent} />}
-						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'list' && <TaskListView tasks={tasks} statuses={allStatuses} lists={lists} folders={folders} users={users} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} scopeType={scope.type} subtaskDisplayMode={subtaskDisplayMode} subtaskScope={taskListSubtaskScope} subtaskRealtimeEvent={subtaskRealtimeEvent} activeTaskId={selectedTaskId || undefined} onGroupingChange={updateListGrouping} onOpen={(task, trigger) => requestTaskDetail(task.id, trigger)} onStatus={(task,statusId) => void updateTask(task,{status_id:statusId})} onStar={task => void toggleStar(task)} onAddSubtask={task => { if (!canEditTask(task) || task.parent_task_id) return; setSubtaskParent(task); setEditingTask(null); setCreateStatusId(''); setCreateDraft(null); setEditorOpen(true) }} onRenameTask={async (task, title) => { const saved = await updateTask(task, { title }); if (!saved) throw new Error('No se pudo cambiar el nombre. Conservamos tu texto para reintentar.') }} onCanonicalTasks={reconcileCanonicalTasks} onHierarchyCounts={applyHierarchySnapshot} onOperation={handleBoardOperation} onDragStateChange={handleBoardDragState} onExternalDropTargetChange={setTaskDropTarget} onRefresh={async () => { await Promise.all([loadTasks(false), loadHierarchy()]) }} onError={setError} />}
-						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'board' && <TaskBoard tasks={tasks} statuses={boardStatuses} allStatuses={allStatuses} lists={scopedLists} allLists={lists} folders={folders} users={users} currentUserId={currentUserId} defaultListId={boardDefaultListId} showListName={scope.type !== 'list'} collapsedStatusIds={collapsedStatusIds} activeTaskId={selectedTaskId || undefined} onCollapsedStatusIdsChange={setCollapsedStatusIds} onTasksChange={setVisibleBoardTasks} onCanonicalTask={reconcileCanonicalTask} onCanonicalTasks={reconcileCanonicalTasks} onHierarchyCounts={applyHierarchySnapshot} onOperation={handleBoardOperation} onTaskCreated={revealCreatedTask} recentlyCreatedTaskId={recentlyCreatedTaskId} onDragStateChange={handleBoardDragState} onExternalDropTargetChange={setTaskDropTarget} onOpen={(task, trigger) => requestTaskDetail(task.id, trigger)} onEdit={task => { if (!canEditTask(task)) return; setSubtaskParent(null); setEditingTask(task); setEditorOpen(true) }} onCreateSubtask={task => { if (!canEditTask(task)) return; setSubtaskParent(task); setEditingTask(null); setCreateStatusId(''); setCreateDraft(null); setEditorOpen(true) }} onCreateFull={openCreate} onConfigureStatuses={openStructureConfiguration} onStar={toggleStar} onQuickUpdate={updateTask} onRefresh={async () => { await Promise.all([loadTasks(false), loadHierarchy()]) }} onError={setError} canCreate={Boolean(activeEnvironmentId && activeEnvironment?.permissions?.can_edit === true)} canManageStructure={canManageActiveEnvironmentOnline} />}
+						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'list' && <TaskListView tasks={listRows} sortBy={sort.sort_by} statuses={allStatuses} lists={lists} folders={folders} users={users} groupBy={groupBy} groupDirection={groupDirection} collapsedGroupKeys={collapsedGroupKeys} scopeType={scope.type} subtaskDisplayMode={subtaskDisplayMode} subtaskScope={taskListSubtaskScope} subtaskRealtimeEvent={subtaskRealtimeEvent} activeTaskId={selectedTaskId || undefined} onGroupingChange={updateListGrouping} onOpen={(task, trigger) => requestTaskDetail(task.id, trigger)} onStatus={(task,statusId) => void updateTask(task,{status_id:statusId})} onStar={task => void toggleStar(task)} onAddSubtask={task => { if (!canEditTask(task) || task.parent_task_id) return; setSubtaskParent(task); setEditingTask(null); setCreateStatusId(''); setCreateDraft(null); setEditorOpen(true) }} onRenameTask={async (task, title) => { const saved = await updateTask(task, { title }); if (!saved) throw new Error('No se pudo cambiar el nombre. Conservamos tu texto para reintentar.') }} onCanonicalTasks={reconcileCanonicalTasks} onHierarchyCounts={applyHierarchySnapshot} onOperation={handleBoardOperation} onDragStateChange={handleBoardDragState} onExternalDropTargetChange={setTaskDropTarget} onRefresh={async () => { await Promise.all([loadTasks(false), loadHierarchy()]) }} onError={setError} />}
+						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'board' && <TaskBoard tasks={tasks} sort={sort} statuses={boardStatuses} allStatuses={allStatuses} lists={scopedLists} allLists={lists} folders={folders} users={users} currentUserId={currentUserId} defaultListId={boardDefaultListId} showListName={scope.type !== 'list'} collapsedStatusIds={collapsedStatusIds} activeTaskId={selectedTaskId || undefined} onCollapsedStatusIdsChange={setCollapsedStatusIds} onTasksChange={setVisibleBoardTasks} onCanonicalTask={reconcileCanonicalTask} onCanonicalTasks={reconcileCanonicalTasks} onHierarchyCounts={applyHierarchySnapshot} onOperation={handleBoardOperation} onTaskCreated={revealCreatedTask} recentlyCreatedTaskId={recentlyCreatedTaskId} onDragStateChange={handleBoardDragState} onExternalDropTargetChange={setTaskDropTarget} onOpen={(task, trigger) => requestTaskDetail(task.id, trigger)} onEdit={task => { if (!canEditTask(task)) return; setSubtaskParent(null); setEditingTask(task); setEditorOpen(true) }} onCreateSubtask={task => { if (!canEditTask(task)) return; setSubtaskParent(task); setEditingTask(null); setCreateStatusId(''); setCreateDraft(null); setEditorOpen(true) }} onCreateFull={openCreate} onConfigureStatuses={openStructureConfiguration} onStar={toggleStar} onQuickUpdate={updateTask} onRefresh={async () => { await Promise.all([loadTasks(false), loadHierarchy()]) }} onError={setError} canCreate={Boolean(activeEnvironmentId && activeEnvironment?.permissions?.can_edit === true)} canManageStructure={canManageActiveEnvironmentOnline} />}
 						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'calendar' && <TaskCalendarView search={debouncedSearch} filters={filters} lists={editorLists} folders={folders} statuses={allStatuses} users={users} currentUserID={currentUserId} environmentID={activeEnvironmentId} scopeFolderID={scope.type === 'folder' ? scope.id : undefined} scopeListID={scope.type === 'list' ? scope.id : undefined} storageScope={storageScope} openRequest={activeCalendarOpenRequest} openRequestContextKey={calendarOpenRequestContextKey} onOpenRequestConsumed={handleCalendarOpenRequestConsumed} activeTaskId={selectedTaskId || undefined} taskProjection={taskProjection} onOpenTaskDetail={(task, trigger) => requestTaskDetail(task.id, trigger)} onEditTask={task => { if (!canEditTask(task)) return; setSubtaskParent(null); setCreateDraft(null); setEditingTask(task); setEditorOpen(true) }} onCreated={revealCreatedTask} onOperation={handleBoardOperation} onMore={openCreate} canCreate={Boolean(activeEnvironmentId && activeEnvironment?.permissions?.can_edit === true)} />}
 						{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'gantt' && <TaskGanttView data={gantt} activeTaskId={selectedTaskId || undefined} taskProjection={taskProjection} onOpen={(task, trigger) => requestTaskDetail(task.id, trigger)} onMove={moveGantt} />}
 							{!globalAttention && scope.type !== 'trash' && scope.type !== 'archive' && scope.type !== 'shared' && view === 'summary' && <TaskSummaryView summary={summary} />}

@@ -310,6 +310,56 @@ func validSurveyQuestionType(questionType string) bool {
 	}
 }
 
+// Normalize only editable designs. Published applications keep their original
+// option labels, including the keys used by their measurement snapshots.
+func normalizeSurveyDesign(index int, kind string, config *domain.SurveyQuestionConfig, rules []domain.SurveyLogicRule) error {
+	choice := kind == "single_choice" || kind == "multiple_choice"
+	var options map[string]bool
+	if choice {
+		if len(config.Options) < 2 {
+			return fmt.Errorf("la pregunta %d necesita al menos dos opciones", index+1)
+		}
+		options = make(map[string]bool, len(config.Options))
+		for i, raw := range config.Options {
+			option := strings.TrimSpace(raw)
+			if option == "" {
+				return fmt.Errorf("la pregunta %d contiene una opción vacía", index+1)
+			}
+			if options[option] {
+				return fmt.Errorf("la pregunta %d contiene opciones duplicadas", index+1)
+			}
+			options[option] = true
+			config.Options[i] = option
+		}
+		if measurement := config.Measurement; measurement != nil && measurement.OptionScores != nil {
+			scores := make(map[string]float64, len(measurement.OptionScores))
+			for raw, score := range measurement.OptionScores {
+				option := strings.TrimSpace(raw)
+				if _, duplicate := scores[option]; duplicate || !options[option] {
+					return fmt.Errorf("revisa los puntajes de las opciones de la pregunta %d", index+1)
+				}
+				scores[option] = score
+			}
+			measurement.OptionScores = scores
+		}
+	}
+	for i := range rules {
+		rule := &rules[i]
+		if choice {
+			rule.Value = strings.TrimSpace(rule.Value)
+			if !options[rule.Value] {
+				return fmt.Errorf("la regla %d de la pregunta %d debe usar una opción vigente", i+1, index+1)
+			}
+		}
+		if rule.Operator == "gt" || rule.Operator == "lt" {
+			if _, ok := domain.SurveyNumber(rule.Value); !ok {
+				return fmt.Errorf("la regla %d de la pregunta %d necesita un valor numérico", i+1, index+1)
+			}
+		}
+	}
+	return nil
+}
+
 func validateTemplateQuestions(questions []domain.SurveyTemplateQuestion) error {
 	for i := range questions {
 		q := &questions[i]
@@ -326,21 +376,8 @@ func validateTemplateQuestions(questions []domain.SurveyTemplateQuestion) error 
 		if len([]rune(q.Title)) > 500 {
 			return fmt.Errorf("el título de la pregunta %d es demasiado largo", i+1)
 		}
-		if q.Type == "single_choice" || q.Type == "multiple_choice" {
-			if len(q.Config.Options) < 2 {
-				return fmt.Errorf("la pregunta %d necesita al menos dos opciones", i+1)
-			}
-			seen := map[string]struct{}{}
-			for _, raw := range q.Config.Options {
-				option := strings.TrimSpace(raw)
-				if option == "" {
-					return fmt.Errorf("la pregunta %d contiene una opción vacía", i+1)
-				}
-				if _, duplicate := seen[option]; duplicate {
-					return fmt.Errorf("la pregunta %d contiene opciones duplicadas", i+1)
-				}
-				seen[option] = struct{}{}
-			}
+		if err := normalizeSurveyDesign(i, q.Type, &q.Config, q.LogicRules); err != nil {
+			return err
 		}
 		if q.Type == "rating" && (q.Config.MaxRating < 2 || q.Config.MaxRating > 10) {
 			return fmt.Errorf("la calificación de la pregunta %d debe estar entre 2 y 10", i+1)
@@ -607,120 +644,136 @@ func (s *SurveyTemplateService) ResolveRecipient(ctx context.Context, surveyID u
 	return recipient, nil
 }
 
-// ValidateSurveyAnswers treats the published instance snapshot as canonical.
-// It rejects foreign IDs, duplicates, missing required answers and invalid
-// option/range payloads before the repository starts its transaction.
+// SurveyAnswerError identifies a question in the published application. Never
+// attach untrusted question IDs or the respondent's answer to a public error.
+type SurveyAnswerError struct {
+	QuestionID uuid.UUID
+	Message    string
+}
+
+func (e *SurveyAnswerError) Error() string { return e.Message }
+
 func ValidateSurveyAnswers(questions []*domain.SurveyQuestion, answers []domain.SurveyAnswer) error {
-	byID := make(map[uuid.UUID]*domain.SurveyQuestion, len(questions))
-	for _, q := range questions {
-		byID[q.ID] = q
-	}
-	seen := make(map[uuid.UUID]domain.SurveyAnswer, len(answers))
-	for _, answer := range answers {
-		q, ok := byID[answer.QuestionID]
-		if !ok {
-			return errors.New("una respuesta no pertenece a esta encuesta")
-		}
-		if _, duplicate := seen[answer.QuestionID]; duplicate {
-			return errors.New("una pregunta fue respondida más de una vez")
-		}
-		if len(answer.Value) > 20000 {
-			return errors.New("una respuesta excede el tamaño permitido")
-		}
-		if q.Type != "file_upload" && (answer.FileURL != "" || answer.UploadID != nil) {
-			return errors.New("se recibió un archivo para una pregunta incompatible")
-		}
-		if q.Type == "file_upload" && strings.TrimSpace(answer.FileURL) != "" {
-			return errors.New("la referencia del archivo debe provenir de una carga válida")
-		}
-		if err := validateSurveyAnswerValue(q, answer); err != nil {
-			return err
-		}
-		seen[answer.QuestionID] = answer
-	}
+	_, err := prepareSurveyAnswers(questions, answers)
+	return err
+}
+
+// Resolve choice labels against the frozen application, then follow the same
+// forward jumps as the public form. Only reached answers enter the transaction.
+func prepareSurveyAnswers(questions []*domain.SurveyQuestion, answers []domain.SurveyAnswer) ([]domain.SurveyAnswer, error) {
+	positions := make(map[uuid.UUID]int, len(questions))
 	questionIDs := make([]uuid.UUID, len(questions))
 	rules := make([][]domain.SurveyLogicRule, len(questions))
 	for i, q := range questions {
+		positions[q.ID] = i
 		questionIDs[i] = q.ID
 		rules[i] = q.LogicRules
 	}
 	if err := validateForwardSurveyLogic(questionIDs, rules); err != nil {
-		return err
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]domain.SurveyAnswer, len(answers))
+	for _, answer := range answers {
+		if _, ok := positions[answer.QuestionID]; !ok {
+			return nil, errors.New("una respuesta no pertenece a esta encuesta")
+		}
+		if _, duplicate := seen[answer.QuestionID]; duplicate {
+			return nil, &SurveyAnswerError{answer.QuestionID, "Una pregunta fue respondida más de una vez."}
+		}
+		seen[answer.QuestionID] = answer
 	}
 
-	positions := make(map[uuid.UUID]int, len(questions))
-	for index, q := range questions {
-		positions[q.ID] = index
-	}
-	// Required questions are validated only along the route that the submitted
-	// answers actually make reachable. A forward jump may legitimately skip a
-	// required question that the respondent never saw.
+	prepared := make([]domain.SurveyAnswer, 0, len(answers))
 	for index := 0; index < len(questions); {
 		q := questions[index]
 		answer, answered := seen[q.ID]
-		if q.Required && (!answered || (strings.TrimSpace(answer.Value) == "" && answer.UploadID == nil)) {
-			return fmt.Errorf("la pregunta %q es obligatoria", q.Title)
+		if answered {
+			if err := normalizeSurveyAnswer(q, &answer); err != nil {
+				return nil, &SurveyAnswerError{q.ID, err.Error()}
+			}
 		}
-		nextIndex := index + 1
+		if q.Required && strings.TrimSpace(answer.Value) == "" && answer.UploadID == nil {
+			return nil, &SurveyAnswerError{q.ID, fmt.Sprintf("La pregunta %q es obligatoria.", q.Title)}
+		}
+		if answer.Value != "" || answer.UploadID != nil {
+			prepared = append(prepared, answer)
+		}
+		index++
 		for _, rule := range q.LogicRules {
-			if surveyLogicRuleMatches(rule, answer.Value) {
-				nextIndex = positions[rule.JumpTo]
+			if rule.Matches(q.Type, answer.Value) {
+				index = positions[rule.JumpTo]
 				break
 			}
 		}
-		index = nextIndex
 	}
-	return nil
+	return prepared, nil
 }
 
-func surveyLogicRuleMatches(rule domain.SurveyLogicRule, value string) bool {
-	switch rule.Operator {
-	case "", "eq":
-		return value == rule.Value
-	case "neq":
-		return value != rule.Value
-	case "contains":
-		return strings.Contains(value, rule.Value)
-	case "gt", "lt":
-		actual, actualErr := strconv.ParseFloat(value, 64)
-		expected, expectedErr := strconv.ParseFloat(rule.Value, 64)
-		if actualErr != nil || expectedErr != nil {
-			return false
-		}
-		if rule.Operator == "gt" {
-			return actual > expected
-		}
-		return actual < expected
-	default:
-		return false
+// Prefer the exact published label (including whitespace) for scores and
+// historical counts. Fall back to a trimmed match only when unambiguous.
+func publishedChoice(options []string, raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", false
 	}
+	var matched string
+	count := 0
+	for _, option := range options {
+		if option == raw {
+			return option, true
+		}
+		if strings.TrimSpace(option) == value {
+			matched = option
+			count++
+		}
+	}
+	return matched, count == 1
 }
 
-func validateSurveyAnswerValue(q *domain.SurveyQuestion, answer domain.SurveyAnswer) error {
+func normalizeSurveyAnswer(q *domain.SurveyQuestion, answer *domain.SurveyAnswer) error {
+	if len(answer.Value) > 20000 {
+		return errors.New("La respuesta excede el tamaño permitido.")
+	}
+	if answer.FileURL != "" || (answer.UploadID != nil && q.Type != "file_upload") {
+		return errors.New("Elige un archivo válido para esta pregunta.")
+	}
 	value := strings.TrimSpace(answer.Value)
 	if value == "" && answer.UploadID == nil {
+		if q.Type == "multiple_choice" || q.Type == "single_choice" {
+			answer.Value = ""
+		}
 		return nil
 	}
 	switch q.Type {
 	case "single_choice":
-		if !containsString(q.Config.Options, value) {
-			return fmt.Errorf("respuesta inválida para %q", q.Title)
+		option, ok := publishedChoice(q.Config.Options, answer.Value)
+		if !ok {
+			return fmt.Errorf("Elige una opción válida para %q.", q.Title)
 		}
+		answer.Value = option
 	case "multiple_choice":
 		var selected []string
-		if err := json.Unmarshal([]byte(value), &selected); err != nil || len(selected) == 0 {
-			return fmt.Errorf("respuesta inválida para %q", q.Title)
+		if err := json.Unmarshal([]byte(value), &selected); err != nil || selected == nil {
+			return fmt.Errorf("Revisa las opciones de %q.", q.Title)
 		}
-		seen := map[string]struct{}{}
-		for _, option := range selected {
-			if !containsString(q.Config.Options, option) {
-				return fmt.Errorf("respuesta inválida para %q", q.Title)
-			}
-			if _, duplicate := seen[option]; duplicate {
-				return fmt.Errorf("respuesta duplicada para %q", q.Title)
-			}
-			seen[option] = struct{}{}
+		if len(selected) == 0 {
+			answer.Value = ""
+			return nil
 		}
+		seen := make(map[string]bool, len(selected))
+		for i, raw := range selected {
+			option, ok := publishedChoice(q.Config.Options, raw)
+			if !ok || seen[option] {
+				return fmt.Errorf("Revisa las opciones de %q.", q.Title)
+			}
+			seen[option] = true
+			selected[i] = option
+		}
+		encoded, err := json.Marshal(selected)
+		if err != nil || len(encoded) > 20000 {
+			return errors.New("La respuesta excede el tamaño permitido.")
+		}
+		answer.Value = string(encoded)
 	case "rating":
 		valueInt, err := strconv.Atoi(value)
 		maxRating := q.Config.MaxRating
@@ -753,13 +806,4 @@ func validateSurveyAnswerValue(q *domain.SurveyQuestion, answer domain.SurveyAns
 		}
 	}
 	return nil
-}
-
-func containsString(values []string, expected string) bool {
-	for _, value := range values {
-		if value == expected {
-			return true
-		}
-	}
-	return false
 }

@@ -24,10 +24,13 @@ type TaskRepository struct {
 // It mirrors the complete SQL ordering so concurrent inserts do not shift an
 // already-issued page boundary as offset pagination would.
 type TaskPageCursor struct {
-	StatusRank int
-	SortOrder  int
-	DueAt      *time.Time
-	ID         uuid.UUID
+	Sort          TaskSort
+	PriorityRank  int
+	AnchorVersion int64
+	StatusRank    int
+	SortOrder     int
+	DueAt         *time.Time
+	ID            uuid.UUID
 }
 
 type taskListQuerier interface {
@@ -1189,47 +1192,44 @@ func taskCollectionPredicate(accountID uuid.UUID, filters map[string]string) (st
 }
 
 func (r *TaskRepository) getByAccount(ctx context.Context, accountID uuid.UUID, filters map[string]string, limit, offset int, cursor *TaskPageCursor) ([]*domain.Task, int, error) {
-	whereClause, args := taskCollectionPredicate(accountID, filters)
-	idx := len(args) + 1
-
-	// Count
-	var total int
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM tasks t %s WHERE %s", taskJoins, whereClause)
-	if err := r.db.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+	sort, err := ParseTaskSort(filters["sort_by"], filters["sort_direction"])
+	if err != nil {
 		return nil, 0, err
 	}
-
-	if cursor != nil {
-		statusRankSQL := "CASE t.status WHEN 'overdue' THEN 0 WHEN 'pending' THEN 1 WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 4 END"
-		cursorParts := []string{
-			fmt.Sprintf("%s > $%d", statusRankSQL, idx),
-			fmt.Sprintf("(%s = $%d AND t.sort_order > $%d)", statusRankSQL, idx, idx+1),
+	if cursor != nil && cursor.Sort != sort {
+		return nil, 0, ErrTaskCursorStale
+	}
+	whereClause, args := taskCollectionPredicate(accountID, filters)
+	var total int
+	var titleKey string
+	if cursor != nil && sort.By == "title" {
+		// Titles can be sensitive or arbitrarily long. Resolve the anchor in
+		// the existing actor-filtered count instead of sending it in the URL.
+		var anchor *string
+		countSQL := fmt.Sprintf(`SELECT COUNT(*), MAX(%s) FILTER (WHERE t.id=$%d AND COALESCE(t.version,1)=$%d)
+			FROM tasks t %s WHERE %s`, taskTitleKeySQL, len(args)+1, len(args)+2, taskJoins, whereClause)
+		if err := r.db.QueryRow(ctx, countSQL, append(args, cursor.ID, cursor.AnchorVersion)...).Scan(&total, &anchor); err != nil {
+			return nil, 0, err
 		}
-		args = append(args, cursor.StatusRank, cursor.SortOrder)
-		if cursor.DueAt == nil {
-			cursorParts = append(cursorParts, fmt.Sprintf("(%s = $%d AND t.sort_order = $%d AND t.due_at IS NULL AND t.id > $%d)", statusRankSQL, idx, idx+1, idx+2))
-			args = append(args, cursor.ID)
-			idx += 3
-		} else {
-			cursorParts = append(cursorParts, fmt.Sprintf("(%s = $%d AND t.sort_order = $%d AND (t.due_at > $%d::timestamptz OR t.due_at IS NULL OR (t.due_at = $%d::timestamptz AND t.id > $%d)))", statusRankSQL, idx, idx+1, idx+2, idx+2, idx+3))
-			args = append(args, cursor.DueAt.UTC(), cursor.ID)
-			idx += 4
+		if anchor == nil {
+			return nil, 0, ErrTaskCursorStale
 		}
-		whereClause += " AND (" + strings.Join(cursorParts, " OR ") + ")"
+		titleKey = *anchor
+	} else {
+		countSQL := fmt.Sprintf("SELECT COUNT(*) FROM tasks t %s WHERE %s", taskJoins, whereClause)
+		if err := r.db.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
-	// Fetch
+	order, whereClause, args := taskPageOrder(sort, cursor, titleKey, whereClause, args)
 	fetchSQL := fmt.Sprintf(`
 		SELECT %s
 		FROM tasks t %s
 		WHERE %s
-		ORDER BY
-			CASE t.status WHEN 'overdue' THEN 0 WHEN 'pending' THEN 1 WHEN 'completed' THEN 2 WHEN 'cancelled' THEN 3 ELSE 4 END,
-			t.sort_order ASC,
-			t.due_at ASC NULLS LAST,
-			t.id ASC
+		ORDER BY %s
 		LIMIT $%d OFFSET $%d
-	`, taskSelectFields, taskJoins, whereClause, idx, idx+1)
+	`, taskSelectFields, taskJoins, whereClause, order, len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.db.Query(ctx, fetchSQL, args...)
@@ -1293,7 +1293,8 @@ func (r *TaskRepository) GetByAccountForActorCursor(ctx context.Context, account
 	var next *TaskPageCursor
 	if len(tasks) > limit {
 		tasks = tasks[:limit]
-		next = TaskCursorFromTask(tasks[len(tasks)-1])
+		sort, _ := ParseTaskSort(filters["sort_by"], filters["sort_direction"])
+		next = taskCursorForSort(tasks[len(tasks)-1], sort)
 	}
 	return tasks, total, next, nil
 }
