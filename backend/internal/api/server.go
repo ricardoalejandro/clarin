@@ -595,9 +595,11 @@ func (s *Server) setupRoutes() {
 	chatAPI.Post("/messages/send", s.messageActorMiddleware, s.handleSendWhatsAppCloudMessage)
 
 	// Message routes
+	// A receipt lookup must never run group preparation or contact WhatsApp.
+	protected.Get("/messages/operations/:id", s.requirePermission(domain.PermChats), s.handleManualSendOutcome)
+	protected.Post("/messages/send", s.requirePermission(domain.PermChats), s.prepareManualSend, s.groupRequestMiddleware, s.messageActorMiddleware, s.authorizeManualSend, s.handleSendMessage)
+	protected.Post("/messages/send-contact", s.requirePermission(domain.PermChats), s.prepareManualSend, s.groupRequestMiddleware, s.messageActorMiddleware, s.authorizeManualSend, s.handleSendContact)
 	messages := protected.Group("/messages", s.requirePermission(domain.PermChats), s.groupRequestMiddleware)
-	messages.Post("/send", s.messageActorMiddleware, s.handleSendMessage)
-	messages.Post("/send-contact", s.messageActorMiddleware, s.handleSendContact)
 	messages.Post("/forward/batch", s.handleForwardBatch)
 	messages.Get("/forward/batch/:id", s.handleGetForwardBatch)
 	messages.Post("/forward", s.handleForwardMessage)
@@ -631,7 +633,7 @@ func (s *Server) setupRoutes() {
 	// Media routes (upload requires auth)
 	media := protected.Group("/media")
 	media.Get("/upload-url", s.handleGetUploadURL)
-	media.Post("/upload", s.handleDirectUpload)
+	media.Post("/upload", s.verifyManualUploadActor, s.handleDirectUpload)
 
 	// Lead routes
 	leads := protected.Group("/leads", s.requirePermission(domain.PermLeads))
@@ -3806,30 +3808,71 @@ func (s *Server) handleRequestHistorySync(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	chatID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid chat ID"})
+		return c.Status(400).JSON(fiber.Map{"success": false, "error": "La conversación no es válida."})
 	}
 
-	// Get the chat to find its JID and device
 	chat, err := s.services.Chat.GetByID(c.Context(), chatID)
-	if err != nil || chat == nil || chat.AccountID != accountID {
-		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Chat not found"})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo comprobar la conversación."})
+	}
+	if chat == nil || chat.AccountID != accountID {
+		return c.Status(404).JSON(fiber.Map{"success": false, "error": "No se encontró la conversación."})
 	}
 
 	if chat.DeviceID == nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Chat has no associated device"})
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "La conversación no tiene un dispositivo asociado."})
+	}
+	device, err := s.services.Device.GetByID(c.Context(), *chat.DeviceID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo comprobar el dispositivo."})
+	}
+	if device == nil || device.AccountID != accountID {
+		return c.Status(404).JSON(fiber.Map{"success": false, "error": "No se encontró el dispositivo."})
+	}
+	if getDeviceProvider(device) != domain.DeviceProviderWhatsAppWeb {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Solo se puede recuperar el historial desde WhatsApp Web."})
+	}
+	if device.Status == nil || *device.Status != domain.DeviceStatusConnected || device.DeletionOperationID != nil {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Vuelve a conectar el dispositivo de WhatsApp para recuperar el historial."})
+	}
+	if !device.ReceiveMessages {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Activa la recepción de mensajes del dispositivo para recuperar el historial."})
+	}
+	var expected struct {
+		DeviceID uuid.UUID `json:"device_id"`
+	}
+	if len(c.Body()) > 0 && (c.BodyParser(&expected) != nil || expected.DeviceID != device.ID) {
+		return &chatBindingError{}
+	}
+	if chat.BindingState == "pending" || chat.BindingState == "conflict" {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Comprueba la conexión del dispositivo con esta conversación."})
+	}
+	if err := s.validatePreparedChat(c, accountID, device.ID, chat.JID); err != nil {
+		return err
 	}
 
-	if err := s.services.Chat.RequestHistorySync(c.Context(), accountID, *chat.DeviceID, chatID, chat.JID); err != nil {
+	requestID := uuid.New()
+	if err := s.services.Chat.RequestHistorySync(c.Context(), accountID, device.ID, chat.ID, requestID, chat.JID); err != nil {
 		if errors.Is(err, whatsapp.ErrHistorySyncInProgress) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "Ya hay una recuperación en curso para este dispositivo"})
 		}
 		if errors.Is(err, whatsapp.ErrHistorySyncReceiveDisabled) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "Activa la recepción de mensajes del dispositivo para recuperar el historial"})
 		}
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		if errors.Is(err, whatsapp.ErrDeviceDisconnected) || errors.Is(err, whatsapp.ErrDeviceLifecycleBusy) {
+			return c.Status(409).JSON(fiber.Map{"success": false, "error": "Comprueba la conexión del dispositivo de WhatsApp e inténtalo de nuevo."})
+		}
+		if errors.Is(err, repository.ErrChatBindingChanged) {
+			return &chatBindingError{}
+		}
+		return c.Status(502).JSON(fiber.Map{"success": false, "error": "No se pudo solicitar el historial a WhatsApp. Comprueba el teléfono e inténtalo de nuevo."})
 	}
 
-	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"success": true, "message": "WhatsApp está recuperando los mensajes anteriores"})
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{
+		"success": true, "message": "Solicitud enviada. Esperando la respuesta de WhatsApp…",
+		"chat_id": chat.ID, "device_id": device.ID, "request_id": requestID,
+		"timeout_seconds": int(whatsapp.HistoryPageTimeout.Seconds()),
+	})
 }
 
 func (s *Server) handleDeleteChatsBatch(c *fiber.Ctx) error {
@@ -3925,15 +3968,6 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid device ID"})
 	}
-	if _, err := s.requireManualDeviceForAccount(c.Context(), accountID, deviceID); err != nil {
-		if e, ok := err.(*fiber.Error); ok {
-			return c.Status(e.Code).JSON(fiber.Map{"success": false, "error": e.Message})
-		}
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-	}
-	if err := s.validatePreparedChat(c, accountID, deviceID, req.To); err != nil {
-		return err
-	}
 	if err := s.ensureOutboundContactAllowed(c.Context(), accountID, req.To); err != nil {
 		if apiErr, ok := err.(*fiber.Error); ok {
 			return c.Status(apiErr.Code).JSON(fiber.Map{"success": false, "error": apiErr.Message, "code": "do_not_contact"})
@@ -4018,7 +4052,7 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 		s.invalidateChatCaches(accountID, nil)
 	}
 
-	return c.JSON(fiber.Map{"success": true, "message": message})
+	return manualSendSuccess(c, message)
 }
 
 func (s *Server) validateAccountStickerMedia(ctx context.Context, accountID uuid.UUID, mediaURL string) (string, error) {
@@ -4156,9 +4190,6 @@ func (s *Server) handleSendContact(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid device ID"})
 	}
-	if dev, _ := s.services.Device.GetByID(c.Context(), deviceID); dev == nil || dev.AccountID != accountID {
-		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
-	}
 	if err := s.ensureOutboundContactAllowed(c.Context(), accountID, req.To); err != nil {
 		if apiErr, ok := err.(*fiber.Error); ok {
 			return c.Status(apiErr.Code).JSON(fiber.Map{"success": false, "error": apiErr.Message, "code": "do_not_contact"})
@@ -4180,7 +4211,7 @@ func (s *Server) handleSendContact(c *fiber.Ctx) error {
 		s.invalidateChatCaches(accountID, nil)
 	}
 
-	return c.JSON(fiber.Map{"success": true, "message": message})
+	return manualSendSuccess(c, message)
 }
 
 // Compatibility accepts one known-original source only. Old clients cannot

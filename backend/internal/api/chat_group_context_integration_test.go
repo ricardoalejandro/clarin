@@ -78,7 +78,14 @@ func TestChatGroupContextIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{repos: repos, services: service.NewServices(repos, nil, nil)}
-	app := fiber.New()
+	// Match the server's JSON handling of Fiber errors, including the 404
+	// returned before resolving a message in a foreign account.
+	app := fiber.New(fiber.Config{ErrorHandler: func(c *fiber.Ctx, err error) error {
+		if e, ok := err.(*fiber.Error); ok {
+			return c.Status(e.Code).JSON(fiber.Map{"success": false, "error": e.Message})
+		}
+		return fiber.DefaultErrorHandler(c, err)
+	}})
 	app.Use(func(c *fiber.Ctx) error {
 		actorAccount := account
 		if c.Get("X-Test-Foreign-Account") == "1" {
@@ -115,6 +122,9 @@ func TestChatGroupContextIntegration(t *testing.T) {
 		}
 		if wantStatus == http.StatusOK && !body.Success {
 			t.Fatal("read did not succeed")
+		}
+		if wantStatus == http.StatusNotFound && (body.Success || body.Target != nil || len(body.Messages) != 0) {
+			t.Fatal("not-found response included message data")
 		}
 		return body
 	}

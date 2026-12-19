@@ -7,6 +7,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -48,11 +49,14 @@ func (p *DevicePool) queueHistoryNotification(d *DeviceInstance, msg *events.Mes
 	var target *onDemandSyncTarget
 	if notif.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND {
 		p.mu.RLock()
-		if current := p.onDemandSyncTargets[d.ID]; current != nil {
+		if current := p.onDemandSyncTargets[d.ID]; current.accepts(notif) {
 			snapshot := *current
 			target = &snapshot
 		}
 		p.mu.RUnlock()
+		if target == nil {
+			return true
+		}
 	}
 	p.enqueueHistoryNotification(d, historyNotification{epoch, notif, target})
 	return true
@@ -139,7 +143,8 @@ func (p *DevicePool) processNotification(d *DeviceInstance, next historyNotifica
 	onDemand := n.GetSyncType() == waE2E.HistorySyncType_ON_DEMAND
 	p.withHistoryWork(context.Background(), d, next.epoch, onDemand, func(work context.Context) {
 		if onDemand {
-			if !target.matches(p.historyTarget(work, d)) {
+			current := p.historyTarget(work, d)
+			if !target.matches(current) || target.Anchor != current.Anchor || !current.accepts(n) {
 				return
 			}
 			work = context.WithValue(work, historyExpectedTargetKey{}, target)
@@ -152,6 +157,10 @@ func (p *DevicePool) processNotification(d *DeviceInstance, next historyNotifica
 			if work.Err() == nil {
 				log.Printf("[HistorySync] download unavailable device=%s", d.ID)
 			}
+			return
+		}
+		if onDemand != (payload.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND) {
+			p.interruptHistoryTarget(target, errHistoryInterrupted.Error())
 			return
 		}
 		if !p.handleHistorySync(work, d, payload) {

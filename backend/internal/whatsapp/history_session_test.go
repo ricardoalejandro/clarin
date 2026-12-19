@@ -120,7 +120,7 @@ func TestHistoryContinuationCannotReviveOrCompleteAnotherRequest(t *testing.T) {
 		t.Fatal("session inherited a previous reservation")
 	}
 	active.RequestID = uuid.New()
-	pool.completeHistoryPage(ctx, snapshot, nil, 42, 0, 0, 0)
+	pool.finishHistoryPage(ctx, snapshot, nil, 42, 0, 0, 0, true)
 	if pool.removeHistoryTarget(snapshot) || active.Saved != 0 {
 		t.Fatal("stale page modified another request")
 	}
@@ -128,7 +128,7 @@ func TestHistoryContinuationCannotReviveOrCompleteAnotherRequest(t *testing.T) {
 	if !pool.removeHistoryTarget(current) || pool.removeHistoryTarget(current) {
 		t.Fatal("reservation must be removed exactly once")
 	}
-	pool.completeHistoryPage(ctx, current, nil, 42, 0, 0, 0)
+	pool.finishHistoryPage(ctx, current, nil, 42, 0, 0, 0, true)
 	if pool.historyTarget(ctx, instance) != nil {
 		t.Fatal("removed reservation recreated by delayed response")
 	}

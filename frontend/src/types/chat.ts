@@ -40,6 +40,7 @@ export interface Device {
   id: string
   name: string
   phone?: string
+  receive_messages?: boolean
   status: string
   provider?: 'whatsapp_web' | 'whatsapp_cloud_api'
   runtime_capabilities?: DeviceRuntimeCapabilities
@@ -101,7 +102,7 @@ export interface Message {
   media_unavailable_reason?: 'group_media_too_large'
   mentions?: ChatMention[]
   quoted_sender_name?: string
-  send_phase?: 'uploading' | 'sending' | 'uncertain'
+  send_phase?: 'queued' | 'uploading' | 'sending' | 'uncertain'
   sender?: { user_id?: string; name?: string; origin: string }
   id: string
   device_id?: string | null

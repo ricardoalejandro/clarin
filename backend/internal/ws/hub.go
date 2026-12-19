@@ -30,6 +30,7 @@ const (
 const (
 	EventNewMessage                 = "new_message"
 	EventMessageSent                = "message_sent"
+	EventMessageSendAck             = "message_send_ack"
 	EventMessageStatus              = "message_status"
 	EventDeviceStatus               = "device_status"
 	EventQRCode                     = "qr_code"
@@ -117,6 +118,14 @@ func clientCanReceive(client *Client, msg *Message) bool {
 		return false
 	}
 	required := msg.RequiredPermission
+	// Receipt IDs identify one user's pending send. Never broadcast an
+	// accidentally unscoped receipt, even to an account administrator.
+	if msg.Event == EventMessageSendAck {
+		if msg.AccountID != client.AccountID.String() || len(msg.TargetUserIDs) != 1 || msg.TargetUserIDs[0] == uuid.Nil {
+			return false
+		}
+		required = domain.PermChats
+	}
 	// WhatsApp status payloads contain message text/caption and are always part
 	// of Chats, even if a future emitter forgets to annotate the event.
 	if msg.Event == EventWhatsAppStatus {

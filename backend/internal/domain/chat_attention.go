@@ -22,6 +22,8 @@ type MessageSendContext struct {
 	// can prove delivery even if the local insert or HTTP response is lost.
 	RecordProviderAttempt func(context.Context, uuid.UUID, string) error
 	DeviceSessionFingerprint string
+	// For the private sender receipt, after commit and before the shared event.
+	OnPersisted func(*Message)
 	// When present, check a short-lived external grant immediately before each provider attempt.
 	BeforeProviderSend func(context.Context) error
 	AccountID          uuid.UUID

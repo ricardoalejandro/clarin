@@ -1916,11 +1916,18 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		argNum++
 	}
 
-	// Unread filter
+	// Keep the two membership sets independent of the candidate row. Postgres
+	// can hash them once, skipping the message scan entirely for unlinked chats.
 	if filter.UnreadOnly {
-		baseQuery += ` AND CASE WHEN EXISTS(SELECT 1 FROM chats aliases WHERE aliases.account_id=c.account_id AND aliases.canonical_chat_id=c.id)
- THEN EXISTS(SELECT 1 FROM messages m JOIN chats source ON source.account_id=m.account_id AND source.id=m.chat_id WHERE m.account_id=c.account_id AND COALESCE(source.canonical_chat_id,source.id)=c.id AND NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id))
- ELSE c.unread_count>0 END`
+		baseQuery += ` AND CASE WHEN c.id IN (
+			SELECT aliases.canonical_chat_id FROM chats aliases
+			WHERE aliases.account_id=$1 AND aliases.canonical_chat_id IS NOT NULL
+		) THEN c.id IN (
+			SELECT COALESCE(source.canonical_chat_id,source.id)
+			FROM messages m JOIN chats source ON source.account_id=m.account_id AND source.id=m.chat_id
+			WHERE m.account_id=$1 AND NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE)
+			  AND NOT EXISTS (SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
+		) ELSE c.unread_count>0 END`
 	}
 
 	if filter.PendingOnly {
@@ -2370,8 +2377,18 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 			return err
 		}
 		// The provider echo can win the INSERT race. Attach verified attribution to that same message.
+		var manualDevice *uuid.UUID
+		if send, ok := domain.MessageSendContextFrom(ctx); ok && send.DeviceSessionFingerprint != "" &&
+			(send.Sender.Origin == "manual" || send.Sender.Origin == "quick_reply") {
+			if msg.DeviceID == nil {
+				return ErrChatBindingChanged
+			}
+			manualDevice = msg.DeviceID
+		}
 		err = tx.QueryRow(ctx, `UPDATE messages SET sender=$4,send_operation_id=$5 WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
-		 AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
+		 AND ($6::uuid IS NULL OR (is_from_me AND device_id=$6::uuid AND provider='whatsapp_web'
+		   AND (send_operation_id IS NULL OR send_operation_id=$5::uuid)))
+		 AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID, manualDevice).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
 		if err != nil {
 			return err
 		}

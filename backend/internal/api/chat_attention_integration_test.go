@@ -272,6 +272,9 @@ func TestChatAttentionIntegration(t *testing.T) {
 	if code, _ = request(payload); code != 200 || calls != 1 {
 		t.Fatal("matching provider echo was not recovered without a resend")
 	}
+	t.Run("manual ledger", func(t *testing.T) {
+		testManualSendLedger(t, s, chat, actor, other, device, *out)
+	})
 	// Legacy and ordered quick replies round-trip without converting the caption to text.
 	asset, e := repos.MediaAsset.Upsert(ctx, repository.MediaAssetUpsert{AccountID: account, ContentHash: "chat-qa", ObjectKey: account.String() + "/qa.png", MediaType: "image", ContentType: "image/png", Filename: "qa.png", SizeBytes: 1})
 	if e != nil {

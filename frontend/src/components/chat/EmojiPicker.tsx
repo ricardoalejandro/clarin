@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback, useId } from 'react'
+import { useState, useRef, useEffect, useCallback, useId, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Smile } from 'lucide-react'
 import dynamic from 'next/dynamic'
@@ -17,6 +17,8 @@ const Picker = dynamic(() => import('./LocalizedEmojiPicker'), {
 
 interface EmojiPickerProps {
   onEmojiSelect: (emoji: string) => void
+  children?: ReactNode
+  label?: string
   buttonClassName?: string
   isOpen?: boolean
   onToggle?: () => void
@@ -28,6 +30,7 @@ interface EmojiPickerContentProps {
   width: number | string
   height: number | string
   searchPlaceholder?: string
+  preferNative?: boolean
 }
 
 export function EmojiPickerContent({
@@ -35,11 +38,13 @@ export function EmojiPickerContent({
   width,
   height,
   searchPlaceholder = 'Buscar emoji...',
+  preferNative,
 }: EmojiPickerContentProps) {
   return (
     <Picker
       onEmojiClick={(emojiData: { emoji: string }) => onEmojiSelect(emojiData.emoji)}
       searchPlaceHolder={searchPlaceholder}
+      preferNative={preferNative}
       width={width}
       height={height}
       previewConfig={{ showPreview: false }}
@@ -48,7 +53,7 @@ export function EmojiPickerContent({
   )
 }
 
-export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: controlledOpen, onToggle, portalTarget }: EmojiPickerProps) {
+export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: controlledOpen, onToggle, portalTarget, children, label = 'emojis' }: EmojiPickerProps) {
   const [internalOpen, setInternalOpen] = useState(false)
   const overlayId = useId()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -91,7 +96,11 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node) && !popupRef.current?.contains(event.target as Node)) {
-        if (isOpen) close()
+        if (isOpen) {
+          // Keep focus on what the user clicked (e.g. the composer or search).
+          wasOpenRef.current = false
+          close()
+        }
       }
     }
     const handleKey = (e: KeyboardEvent) => {
@@ -118,6 +127,7 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
     }
     wasOpenRef.current = true
     updatePosition()
+    popupRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
     const visualViewport = window.visualViewport
     window.addEventListener('resize', updatePosition)
     window.addEventListener('scroll', updatePosition, true)
@@ -138,8 +148,8 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
         type="button"
         onClick={toggle}
         className={buttonClassName || "p-2 hover:bg-gray-100 rounded-lg transition-colors"}
-        title="Emojis"
-        aria-label="Abrir selector de emojis"
+        title={label.charAt(0).toUpperCase() + label.slice(1)}
+        aria-label={`Abrir selector de ${label}`}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
       >
@@ -147,12 +157,12 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
       </button>
 
       {isOpen && typeof document !== 'undefined' && createPortal(
-        <div data-chat-overlay="emoji-picker" ref={popupRef} role="dialog" aria-label="Selector de emojis" className="pointer-events-auto fixed overflow-hidden rounded-xl shadow-2xl" style={{ top: position.top, left: position.left, width: position.width, height: position.height, zIndex: OPERATIONAL_OVERLAY_LAYERS.picker }}>
-          <EmojiPickerContent
+        <div data-chat-overlay="emoji-picker" ref={popupRef} role="dialog" aria-label={`Selector de ${label}`} className="pointer-events-auto fixed overflow-hidden rounded-xl shadow-2xl" style={{ top: position.top, left: position.left, width: position.width, height: position.height, zIndex: OPERATIONAL_OVERLAY_LAYERS.picker }}>
+          {children ?? <EmojiPickerContent
             onEmojiSelect={onEmojiSelect}
             width={position.width}
             height={position.height}
-          />
+          />}
         </div>,
         resolvedPortalTarget || document.body,
       )}

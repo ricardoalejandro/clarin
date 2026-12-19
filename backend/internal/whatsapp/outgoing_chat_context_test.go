@@ -1,6 +1,8 @@
 package whatsapp
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -35,5 +37,29 @@ func TestOutgoingChatContextKeepsSelectedHistoryAndSender(t *testing.T) {
 	aliased.ID = pnChatID
 	if validOutgoingChatContext(send, &aliased, account, device, lid, "") {
 		t.Fatal("stale canonical replacement silently accepted")
+	}
+}
+
+func TestManualSendRechecksAuthorizationAtHandoff(t *testing.T) {
+	sessionRevoked := errors.New("session unavailable")
+	actor := domain.MessageSendContext{AccountID: uuid.New(), Sender: domain.MessageSender{Origin: "manual"}, BeforeProviderSend: func(context.Context) error { return sessionRevoked }}
+	pool := &DevicePool{}
+	for _, origin := range []string{"manual", "quick_reply"} {
+		actor.Sender.Origin = origin
+		if err := pool.validateManualHandoff(domain.WithMessageSendContext(context.Background(), actor), nil); !errors.Is(err, sessionRevoked) {
+			t.Fatal("invalidated browser session accepted")
+		}
+	}
+	actor.BeforeProviderSend = func(context.Context) error { return nil }
+	if err := pool.validateManualHandoff(domain.WithMessageSendContext(context.Background(), actor), nil); err == nil {
+		t.Fatal("unavailable line accepted")
+	}
+	revision := int64(4)
+	device := uuid.New()
+	actor.ChatID = uuid.New()
+	actor.BindingRevision = &revision
+	target := &domain.Chat{ID: actor.ChatID, AccountID: actor.AccountID, DeviceID: &device, JID: "qa", BindingRevision: 5}
+	if validOutgoingChatContext(actor, target, actor.AccountID, device, target.JID, "") {
+		t.Fatal("new binding silently accepted")
 	}
 }

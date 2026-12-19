@@ -4,6 +4,13 @@ import type { Chat, Device } from '@/types/chat'
 
 const websocket = vi.hoisted(() => ({ listeners: new Set<(data: unknown) => void>() }))
 
+vi.mock('./useChatSendActor', async () => {
+  const { getAuthScope } = await import('@/lib/authScope')
+  return {
+    useChatSendActor: () => ({ actor: { scope: getAuthScope(), userId: 'user', accountId: 'account' }, revalidate: vi.fn() }),
+    sendActorIsCurrent: (actor: { scope: string }) => actor.scope === getAuthScope(),
+  }
+})
 vi.mock('@/lib/api', () => ({
   subscribeWebSocket: vi.fn((listener: (data: unknown) => void) => {
     websocket.listeners.add(listener)

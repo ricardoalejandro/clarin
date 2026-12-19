@@ -17,6 +17,7 @@ import OfflineConnectionBannerV5 from '@/components/offline-v5/OfflineConnection
 import OfflineRuntimeIndicator from '@/components/offline-v5/OfflineRuntimeIndicator'
 import { offlineV5DashboardPathAllowed, runtimeNeedsOfflineUnlock } from '@/components/offline-v5/runtimeState'
 import { CHAT_CONVERSATION_ACTIVE_EVENT, ChatMobileChromeProvider } from '@/components/chat/ChatMobileChromeContext'
+import { ChatInboxSession } from '@/components/chat/chatInboxSession'
 import {
   MobileAppBottomNavigation,
   MobileAppHeader,
@@ -25,7 +26,7 @@ import {
 } from '@/components/mobile-app/MobileAppChrome'
 import { PwaInstallExperience, PwaInstallMenuAction, PwaRuntimeProvider, usePwaRuntime } from '@/components/mobile-app/PwaRuntime'
 import { subscribeWebSocket, onServerVersionChange, initIdleTimeout, clearIdleTimeout, tryRefreshTokenOutcome, clearAuthState, isAuthIdleExpired, logoutFromBrowser, markAuthSessionDetected, markAuthTokenRefreshed, invalidateOfflineBeforeIdentityChange, getOnlineSessionNotice, subscribeOnlineSessionNotice, continueOnlineSession, retryOnlineSession } from '@/lib/api'
-import { dashboardSidebarHeaderState } from '@/lib/dashboardSidebarState'
+import { chatSidebarPreferenceKey, dashboardSidebarHeaderState, readChatSidebarCollapsed } from '@/lib/dashboardSidebarState'
 import {
   DashboardFocusEnterButton,
   DashboardFocusProvider,
@@ -170,7 +171,14 @@ function DashboardLayoutContent({
   const { ready: pwaReady, mobileApp: mobileAppMode } = usePwaRuntime()
   const sessionNotice = useSyncExternalStore(subscribeOnlineSessionNotice, getOnlineSessionNotice, () => 'none' as const)
   const sessionBlocked = !isOffline && (sessionNotice === 'checking' || sessionNotice === 'unavailable')
-  const [user, setUser] = useState<User | null>(null)
+  const [identity, setIdentity] = useState<{ user: User; scope: string; sessionScope?: string } | null>(null)
+  const user = identity?.user ?? null
+  // Bind the owner to the generation that actually passed /me. A render after
+  // another tab changes accounts must never re-label an old owner as current.
+  const chatOwner = useMemo(() => identity && ({
+    id: identity.user.id, account_id: identity.user.account_id,
+    scope: identity.scope, sessionScope: identity.sessionScope,
+  }), [identity])
   const leadPolicy = useAccountLeadPolicy(user?.account_id, isOffline)
   const [accountCount, setAccountCount] = useState(1)
   const [startup, setStartup] = useState<'checking' | 'ready' | 'unavailable'>('checking')
@@ -178,7 +186,19 @@ function DashboardLayoutContent({
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const utilitiesWorkspace = useUtilitiesWorkspacePreferences(user?.id, user?.account_id)
-  const effectiveSidebarCollapsed = effectiveUtilitiesNavigation(isUtilitiesPath(pathname), sidebarCollapsed, utilitiesWorkspace.preferences)
+  const chatsSidebarKey = chatSidebarPreferenceKey(user?.account_id, user?.id)
+  const [chatSidebarCollapsed, setChatSidebarCollapsed] = useState(true)
+  const effectiveSidebarCollapsed = pathname === '/dashboard/chats'
+    ? chatSidebarCollapsed
+    : effectiveUtilitiesNavigation(isUtilitiesPath(pathname), sidebarCollapsed, utilitiesWorkspace.preferences)
+  useLayoutEffect(() => {
+    setChatSidebarCollapsed(readChatSidebarCollapsed(chatsSidebarKey))
+    const sync = (event: StorageEvent) => {
+      if (event.key === chatsSidebarKey || event.key === null) setChatSidebarCollapsed(readChatSidebarCollapsed(chatsSidebarKey))
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [chatsSidebarKey])
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [serverVersion, setServerVersion] = useState<string | null>(null)
   const { changelog, open: loadChangelog, close: closeChangelog } = useChangelog(isOffline)
@@ -335,6 +355,14 @@ function DashboardLayoutContent({
   }, [])
 
   const toggleSidebarCollapsed = () => {
+    if (pathname === '/dashboard/chats') {
+      const next = !chatSidebarCollapsed
+      setChatSidebarCollapsed(next)
+      try {
+        if (chatsSidebarKey) localStorage.setItem(chatsSidebarKey, String(next))
+      } catch { /* Keep the current choice in memory if storage is unavailable. */ }
+      return
+    }
     if (isUtilitiesPath(pathname)) {
       utilitiesWorkspace.updatePreferences({ navigationCollapsed: !effectiveSidebarCollapsed })
       return
@@ -425,7 +453,7 @@ function DashboardLayoutContent({
           localStorage.setItem('kommo_enabled', String(data.user.kommo_enabled || false))
           if (isOffline) clearIdleTimeout()
           else initIdleTimeout()
-          setUser(data.user)
+          setIdentity({ user: data.user, scope, sessionScope: data.session?.scope })
           setAccountCount(Math.max(1, Number(data.account_count) || 1))
           clearTimeout(deadline)
           setStartup('ready')
@@ -554,9 +582,9 @@ function DashboardLayoutContent({
       if (getAuthScope() !== transitionScope) return 'La sesión cambió durante la operación. Revisa la cuenta actual.'
       if (data.success) {
         markAuthTokenRefreshed(data.session)
-        completeAuthIdentityChange()
+        const scope = completeAuthIdentityChange()
         localStorage.setItem('kommo_enabled', String(data.user.kommo_enabled || false))
-        setUser(data.user)
+        setIdentity({ user: data.user, scope, sessionScope: data.session?.scope })
         window.location.href = '/dashboard'
         return null
       }
@@ -740,6 +768,7 @@ function DashboardLayoutContent({
     <DashboardFocusProvider scopeKey={JSON.stringify([user.id, user.account_id, pathname])} enabled={!mobileAppMode}>
     <LeadPolicyProvider value={leadPolicy}>
     <NotificationProvider accountId={user.account_id} mobileAppMode={mobileAppMode}>
+    <ChatInboxSession.Provider value={chatOwner}>
     <ChatMobileChromeProvider value={chatMobileChromeContextValue}>
     {sessionBlocked && <OnlineSessionBlock checking={sessionNotice === 'checking'} />}
     {!isOffline && !sessionBlocked && sessionNotice !== 'none' && typeof document !== 'undefined' && createPortal(
@@ -1090,6 +1119,7 @@ function DashboardLayoutContent({
     {!mobileAppMode && !showChangelog && <PwaInstallExperience />}
 
     </ChatMobileChromeProvider>
+    </ChatInboxSession.Provider>
     </NotificationProvider>
     </LeadPolicyProvider>
     </DashboardFocusProvider>

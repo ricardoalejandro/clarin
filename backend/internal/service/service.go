@@ -1244,8 +1244,8 @@ func (s *ChatService) GetMessageHistoryOffset(ctx context.Context, accountID, ch
 	return s.repos.Message.GetHistoryOffset(ctx, accountID, chatID, messageID)
 }
 
-func (s *ChatService) RequestHistorySync(ctx context.Context, accountID, deviceID, chatID uuid.UUID, chatJID string) error {
-	return s.pool.RequestHistorySync(ctx, accountID, deviceID, chatID, chatJID)
+func (s *ChatService) RequestHistorySync(ctx context.Context, accountID, deviceID, chatID, requestID uuid.UUID, chatJID string) error {
+	return s.pool.RequestHistorySync(ctx, accountID, deviceID, chatID, requestID, chatJID)
 }
 
 func (s *ChatService) SendMessage(ctx context.Context, deviceID uuid.UUID, to, body string) (*domain.Message, error) {

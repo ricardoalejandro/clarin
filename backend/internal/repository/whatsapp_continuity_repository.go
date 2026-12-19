@@ -181,24 +181,22 @@ func (r *ChatRepository) ResolveCanonicalChatID(ctx context.Context, accountID, 
 	return id, err
 }
 func (r *ChatRepository) ConversationChatIDs(ctx context.Context, accountID, chatID uuid.UUID) ([]uuid.UUID, error) {
-	canonical, err := r.ResolveCanonicalChatID(ctx, accountID, chatID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.db.Query(ctx, `SELECT id FROM chats WHERE account_id=$1 AND (id=$2 OR canonical_chat_id=$2) ORDER BY id`, accountID, canonical)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err = rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+	_, ids, err := r.conversationScope(ctx, accountID, chatID)
+	return ids, err
+}
+
+// Resolve the root and its physical chats in one snapshot during reconnection.
+func (r *ChatRepository) conversationScope(ctx context.Context, accountID, chatID uuid.UUID) (uuid.UUID, []uuid.UUID, error) {
+	var root uuid.UUID
+	var ids []uuid.UUID
+	err := r.db.QueryRow(ctx, `SELECT root.id,ARRAY(
+		SELECT source.id FROM chats source
+		WHERE source.account_id=root.account_id AND (source.id=root.id OR source.canonical_chat_id=root.id)
+		ORDER BY source.id
+	) FROM chats requested JOIN chats root
+	  ON root.account_id=requested.account_id AND root.id=COALESCE(requested.canonical_chat_id,requested.id)
+	WHERE requested.account_id=$1 AND requested.id=$2`, accountID, chatID).Scan(&root, &ids)
+	return root, ids, err
 }
 
 func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.UUID, chats []*domain.Chat) error {

@@ -11,13 +11,7 @@ import (
 // Physical rows stay in their original chat. Only the authorized conversation
 // projection spans retired aliases; immutable forwarding fingerprints stay intact.
 func (r *MessageRepository) conversationScope(ctx context.Context, accountID, chatID uuid.UUID) (uuid.UUID, []uuid.UUID, error) {
-	repo := &ChatRepository{db: r.db}
-	canonical, err := repo.ResolveCanonicalChatID(ctx, accountID, chatID)
-	if err != nil {
-		return uuid.Nil, nil, err
-	}
-	ids, err := repo.ConversationChatIDs(ctx, accountID, canonical)
-	return canonical, ids, err
+	return (&ChatRepository{db: r.db}).conversationScope(ctx, accountID, chatID)
 }
 
 func (r *MessageRepository) conversationScopeByID(ctx context.Context, chatID uuid.UUID) (uuid.UUID, uuid.UUID, []uuid.UUID, error) {

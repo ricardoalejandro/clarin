@@ -7,12 +7,221 @@ vi.mock('@/components/chat/DeviceSelector',()=>({default:({onDeviceChange}:{onDe
 vi.mock('@/components/chat/NewChatModal',()=>({default:()=>null}));
 vi.mock('@/components/chat/OwnStatusesCenter',()=>({default:()=>null}));
 vi.mock('@/components/chat/ContactPanel',()=>({default:()=>null}));
-vi.mock('@/components/chat/ChatPanel',()=>({default:({chatId,suspended}:{chatId:string;suspended?:boolean})=><input data-testid="composer" data-chat={chatId} disabled={suspended} />}));
+vi.mock('@/components/chat/ChatPanel',()=>({default:({chatId,suspended,focusRequest}:{chatId:string;suspended?:boolean;focusRequest?:number})=><input data-testid="composer" data-chat={chatId} data-focus={focusRequest} disabled={suspended} />}));
 vi.mock('@tanstack/react-virtual',()=>({useVirtualizer:({count,getItemKey}:{count:number;getItemKey:(index:number)=>string})=>({getTotalSize:()=>count*80,getVirtualItems:()=>Array.from({length:count},(_,index)=>({index,key:getItemKey(index),start:index*80,size:80,end:(index+1)*80})),measureElement:vi.fn()})}));
 import ChatsPage from '@/app/dashboard/chats/page';
+import {beginAuthIdentityChange, completeAuthIdentityChange, getAuthScope} from '@/lib/authScope';
+import { ChatInboxSession } from './chatInboxSession'
 const chat={id:'chat-audit',name:'Nombre filtro QA',contact_name:'Nombre filtro QA',jid:'51999990001@s.whatsapp.net',device_id:'device-audit',last_message:'Audit',last_message_at:'2026-10-07T00:00:00Z',unread_count:0,state_version:1,needs_reply:false};
 function json(body:unknown){return {ok:true,status:200,json:()=>Promise.resolve(body)} as Response};
 function emit(event:string,data:unknown){socket.listeners.forEach(l=>l({event,data}))};
+describe('chat list search and selection', () => {
+  const ana = { ...chat, id: 'ana', device_id: 'a', name: 'Ana', contact_name: 'Ana' }
+  const bob = { ...chat, id: 'bob', device_id: 'b', name: 'Bob', contact_name: 'Bob' }
+  type Read = { params: URLSearchParams; signal?: AbortSignal | null; finish: (rows: (typeof chat & { account_id?: string })[], account?: string) => void }
+  const reads: Read[] = []
+  const tick = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+  const finish = async (index: number, rows: typeof chat[]) => { await act(async () => reads[index].finish(rows)) }
+  const input = () => screen.getByRole('textbox', { name: 'Buscar chats' })
+  const type = (value: string) => fireEvent.change(input(), { target: { value } })
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    completeAuthIdentityChange()
+    reads.length = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.invalid')
+      if (url.pathname === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'agent', account_id: 'local' } }))
+      if (url.pathname !== '/api/chats') return Promise.resolve(json({ success: true, devices: [{id:'a'}, {id:'b'}] }))
+      // Resolve even aborted reads to verify the stale-response guard.
+      return new Promise<Response>(resolve => reads.push({
+        params: url.searchParams, signal: init?.signal, finish: (rows, account_id) => resolve(json({success: true, account_id, chats: rows, total: rows.length})),
+      }))
+    }))
+    await act(async () => { render(<ChatsPage />) })
+  })
+  afterEach(() => { cleanup(); socket.listeners.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+  it('reuses the verified owner without another /me and hides the inbox if that identity expires', async () => {
+    cleanup()
+    reads.length = 0
+    vi.mocked(fetch).mockClear()
+    const owner = { id: 'agent', account_id: 'local', scope: getAuthScope(), sessionScope: 'session-a' }
+    const inbox = (value: typeof owner) => <ChatInboxSession.Provider value={value}><ChatsPage /></ChatInboxSession.Provider>
+    const view = render(inbox(owner))
+    await finish(0, [ana])
+    fireEvent.click(screen.getByRole('button', {name: 'Conversación con Ana'}))
+    expect(screen.getByTestId('composer')).toBeInTheDocument()
+    type('Bo')
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await act(async () => { completeAuthIdentityChange() })
+    expect(screen.getByText(/Cambió la sesión/)).toBeInTheDocument()
+    expect(screen.queryByTestId('composer')).toBeNull()
+    await finish(1, [bob])
+    expect(screen.queryByText('Bob')).toBeNull()
+    expect(reads).toHaveLength(2)
+    view.rerender(inbox({...owner, account_id: 'other', scope: getAuthScope(), sessionScope: 'session-b'}))
+    await act(async () => reads[2].finish([{ ...bob, account_id:'other' }], 'other'))
+    expect(screen.getByText('Bob')).toBeInTheDocument()
+    expect(screen.queryByText('Ana')).toBeNull()
+    expect(input()).toHaveValue('')
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === '/api/me')).toBe(false)
+  })
+
+  it.each(['envelope', 'row'])('rejects a different account in the %s before displaying or caching any list data', async source => {
+    await finish(0, [ana])
+    type('Bo')
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await act(async () => reads[1].finish(
+      [{ ...bob, account_id: source === 'row' ? 'foreign' : 'local' }],
+      source === 'envelope' ? 'foreign' : 'local',
+    ))
+    expect(screen.queryByText('Bob')).toBeNull()
+    expect(screen.getByText('No pudimos cargar los chats')).toBeInTheDocument()
+    type('')
+    expect(screen.queryByText('Ana')).toBeNull()
+    expect(screen.queryByText('Bob')).toBeNull()
+  })
+
+  it('rejects a line from another account and aborts the associated inbox load', async () => {
+    cleanup()
+    reads.length = 0
+    const previous = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => String(url) === '/api/devices'
+      ? Promise.resolve(json({success: true, devices: [{id: 'a', account_id: 'foreign'}]}))
+      : previous(url, init))
+    await act(async () => { render(<ChatsPage />) })
+    expect(reads[0].signal?.aborted).toBe(true)
+    await finish(0, [ana])
+    expect(screen.queryByText('Ana')).toBeNull()
+    expect(screen.getByText('No pudimos cargar los chats')).toBeInTheDocument()
+  })
+
+  it('ignores contradictory socket account IDs at every level, including pins and deletion', async () => {
+    await act(async () => reads[0].finish([{...ana, account_id: 'local'}], 'local'))
+    const current = { account_id: 'local', chat_id: ana.id }
+    const message = { ...current, id: 'm', body: 'Ajeno', timestamp: '2027-01-01T00:00:00Z' }
+    await act(async () => {
+      socket.listeners.forEach(listener => listener({ event: 'new_message', account_id: 'foreign', data: {...current, message} }))
+      emit('new_message', { ...current, account_id: 'foreign', message: {...message, id: 'm2'} })
+      emit('new_message', { ...current, message: {...message, id:'m3', account_id: 'foreign'} })
+      emit('chat_pin_updated', { ...current, account_id: 'foreign', is_pinned: true, pin_version: 42 })
+      emit('chat_deleted', { account_id:'foreign', all: true })
+    })
+    expect(screen.getByText('Ana')).toBeInTheDocument()
+    expect(screen.queryByText('Ajeno')).toBeNull()
+    expect(screen.queryByLabelText('Chat fijado para ti')).toBeNull()
+    await act(async () => emit('new_message', { ...current, message: { ...message, body: 'Propio' } }))
+    expect(screen.getByText('Propio')).toBeInTheDocument()
+  })
+
+  it('Enter during a changed query only searches and never opens an old result', async () => {
+    await finish(0, [ana, bob])
+    type('An')
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    await finish(1, [ana])
+    input().focus()
+    type('Bo')
+    fireEvent.keyDown(input(), { key: 'ArrowDown' })
+    expect(input()).toHaveFocus()
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(reads[2].params.get('search')).toBe('Bo')
+    expect(screen.queryByTestId('composer')).toBeNull()
+    expect(screen.queryByText('Ana')).toBeNull()
+  })
+
+  it('preserves the initial request when the search is cleared before it resolves', async () => {
+    type('An')
+    await tick(310)
+    fireEvent.click(screen.getByRole('button', {name: 'Limpiar búsqueda de chats'}))
+    expect(reads[0].signal?.aborted).toBe(false)
+    await finish(0, [ana, bob])
+    await tick(1200)
+    expect(reads).toHaveLength(1)
+    expect(screen.getByText('Ana')).toBeInTheDocument()
+    expect(screen.getByText('Bob')).toBeInTheDocument()
+  })
+
+  it('keeps the matching node between local and remote search and restores the list on Escape', async () => {
+    await finish(0, [ana, bob])
+    const row = screen.getByRole('button', {name: 'Conversación con Ana'})
+    type('An')
+    await tick(299)
+    expect(screen.getByText('Bob')).toBeInTheDocument()
+    await tick(1)
+    expect(screen.queryByText('Bob')).toBeNull()
+    expect(reads).toHaveLength(1)
+    await tick(150)
+    expect(reads[1].params.get('search')).toBe('An')
+    expect(screen.getByRole('button', {name: 'Conversación con Ana'})).toBe(row)
+    expect(document.querySelector('.animate-pulse')).toBeNull()
+    await finish(1, [ana])
+    expect(screen.getByRole('button', {name: 'Conversación con Ana'})).toBe(row)
+    fireEvent.keyDown(input(), { key: 'Escape' })
+    expect(screen.getByText('Bob')).toBeInTheDocument()
+    expect(input()).toHaveValue('')
+  })
+
+  it('cancels stale reads across Enter, device changes and account transitions', async () => {
+    await finish(0, [ana, bob])
+    type('An')
+    fireEvent.keyDown(input(), {key: 'Enter'})
+    type('Bo')
+    expect(reads[1].signal?.aborted).toBe(true)
+    fireEvent.keyDown(input(), {key: 'Enter'})
+    expect(reads[2].params.get('search')).toBe('Bo')
+    await finish(1, [ana])
+    expect(screen.queryByText('Ana')).toBeNull()
+    fireEvent.click(screen.getByRole('button', {name: 'Filtro A'}))
+    expect(reads[3].params.get('device_ids')).toBe('a')
+    await finish(2, [bob])
+    expect(screen.queryByText('Bob')).toBeNull()
+    await act(async () => { beginAuthIdentityChange() })
+    await act(async () => { completeAuthIdentityChange() })
+    expect(input()).toHaveValue('')
+    await finish(3, [ana])
+    await finish(4, [])
+    expect(screen.queryByText('Ana')).toBeNull()
+    expect(screen.queryByText('Bob')).toBeNull()
+  })
+
+  it('moves the keyboard from the search to a visible row and requests composer focus only on open', async () => {
+    await finish(0, [ana, bob])
+    type('a')
+    await tick(800)
+    expect(reads).toHaveLength(1)
+    fireEvent.keyDown(input(), {key: 'ArrowDown'})
+    const row = screen.getByRole('button', {name: 'Conversación con Ana'})
+    expect(row).toHaveFocus()
+    fireEvent.keyDown(row, {key: 'Enter'})
+    expect(screen.getByTestId('composer')).toHaveAttribute('data-focus', '1')
+    fireEvent.click(row)
+    expect(screen.getByTestId('composer')).toHaveAttribute('data-focus', '2')
+    fireEvent.click(screen.getByRole('button', {name: 'Acciones para Ana'}))
+    expect(screen.getByTestId('composer')).toHaveAttribute('data-focus', '2')
+  })
+
+  it('resets reaction criteria without changing the pending queue', async () => {
+    await finish(0, [ana])
+    fireEvent.click(screen.getByRole('button', {name: 'Pendientes'}))
+    await finish(1, [])
+    fireEvent.click(screen.getByRole('button', {name: 'Abrir filtros de chats'}))
+    expect(screen.queryByText('Solo no leídos')).toBeNull()
+    fireEvent.click(screen.getByRole('button', {name: 'Con reacción'}))
+    fireEvent.click(screen.getByRole('button', {name: 'Hoy'}))
+    fireEvent.click(screen.getByRole('button', {name: 'Aplicar'}))
+    expect(reads[2].params.get('pending_only')).toBe('true')
+    expect(reads[2].params.get('reaction_since')).toBe(new Date(new Date().setHours(0,0,0,0)).toISOString())
+    await finish(2, [])
+    fireEvent.click(screen.getByRole('button', {name: /Abrir filtros de chats/}))
+    fireEvent.click(screen.getByRole('button', {name: 'Limpiar'}))
+    fireEvent.click(screen.getByRole('button', {name: 'Aplicar'}))
+    expect(reads[3].params.has('has_reaction')).toBe(false)
+    expect(reads[3].params.get('pending_only')).toBe('true')
+    expect(screen.getByRole('button', {name: 'Pendientes'})).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
 describe('Chat list canonical membership',()=>{
  beforeEach(()=>{localStorage.clear();localStorage.setItem('token','synthetic-audit-token');socket.listeners.clear();vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockReturnValue({width:1440,height:900,top:0,bottom:900,left:0,right:1440,x:0,y:0,toJSON(){}})});
  afterEach(()=>{cleanup();vi.unstubAllGlobals();socket.listeners.clear()});
@@ -26,6 +235,7 @@ describe('Chat list canonical membership',()=>{
    const url=String(input);
    if(url==='/api/devices')return Promise.resolve(json({success:true,devices:[connected]}));
    if(url==='/api/chats/history-group'){reconciled=true;return Promise.resolve(json({success:true,chat:canonical,device:connected}))}
+   if(url==='/api/me')return Promise.resolve(json({success:true,user:{id:'user-audit',account_id:'account-audit'}}));
    if(url.startsWith('/api/chats?'))return Promise.resolve(json({success:true,chats:reconciled?[canonical]:[historic,duplicate],total:reconciled?1:2}));
    return Promise.resolve(json({success:true}));
   });

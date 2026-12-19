@@ -10,7 +10,8 @@ export type MobileComposerAccessoryTab = 'emoji' | 'sticker'
 interface MobileComposerAccessoryProps {
   activeTab: MobileComposerAccessoryTab
   ready: boolean
-  height: number
+  /** The mobile tray replaces the keyboard. In a popup the parent sets the height. */
+  height?: number
   canSendStickers: boolean
   onTabChange: (tab: MobileComposerAccessoryTab) => void
   onClose: () => void
@@ -44,17 +45,26 @@ function MobileComposerAccessory({
 }: MobileComposerAccessoryProps) {
   return (
     <section
-      id="mobile-composer-accessory"
-      data-testid="mobile-composer-accessory"
+      id={height === undefined ? undefined : 'mobile-composer-accessory'}
+      data-testid={height === undefined ? undefined : 'mobile-composer-accessory'}
       aria-label="Emojis y stickers"
       className="flex shrink-0 flex-col overflow-hidden border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]"
-      style={{ height }}
+      style={{ height: height ?? '100%' }}
     >
-      <div role="tablist" aria-label="Contenido para el mensaje" className="grid h-11 shrink-0 grid-cols-2 border-b border-slate-100 bg-slate-50 px-2">
+      <div role="tablist" aria-label="Contenido para el mensaje" className="grid h-11 shrink-0 grid-cols-2 border-b border-slate-100 bg-slate-50 px-2"
+        onKeyDown={event => {
+          if (!canSendStickers || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+          event.preventDefault()
+          const next = event.key === 'Home' ? 'emoji' : event.key === 'End' ? 'sticker' : activeTab === 'emoji' ? 'sticker' : 'emoji'
+          onTabChange(next)
+          event.currentTarget.querySelectorAll('button')[next === 'emoji' ? 0 : 1].focus()
+        }}
+      >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'emoji'}
+          tabIndex={activeTab === 'emoji' ? 0 : -1}
           onClick={() => onTabChange('emoji')}
           className={`relative flex min-h-11 items-center justify-center gap-2 px-3 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${activeTab === 'emoji' ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}
         >
@@ -66,6 +76,7 @@ function MobileComposerAccessory({
           type="button"
           role="tab"
           aria-selected={activeTab === 'sticker'}
+          tabIndex={activeTab === 'sticker' ? 0 : -1}
           onClick={() => onTabChange('sticker')}
           disabled={!canSendStickers}
           title={canSendStickers ? undefined : 'Stickers no disponibles para este dispositivo'}
@@ -85,7 +96,7 @@ function MobileComposerAccessory({
           </div>
         ) : activeTab === 'emoji' ? (
           <div role="region" aria-label="Selector de emojis" className="h-full overflow-hidden">
-            <EmojiPickerContent onEmojiSelect={onEmojiSelect} width="100%" height="100%" />
+            <EmojiPickerContent preferNative onEmojiSelect={onEmojiSelect} width="100%" height="100%" />
           </div>
         ) : (
           <StickerPicker

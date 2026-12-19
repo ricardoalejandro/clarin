@@ -246,10 +246,14 @@ func (r *MessageRepository) HydrateLinkPreviews(ctx context.Context, accountID, 
 			message.LinkPreviewMediaAssetID = nil
 		}
 	}
-	rows, err := r.db.Query(ctx, `SELECT m.id,m.link_preview,m.link_preview_media_asset_id,COALESCE(m.is_revoked,FALSE),COALESCE(m.is_view_once,FALSE),m.body,m.link_preview_version,
+	rows, err := r.db.Query(ctx, `WITH page AS MATERIALIZED (
+	 SELECT id,account_id,chat_id,link_preview,link_preview_media_asset_id,is_revoked,is_view_once,body,link_preview_version
+	 FROM messages WHERE account_id=$1 AND id=ANY($3::uuid[])
+ )
+ SELECT m.id,m.link_preview,m.link_preview_media_asset_id,COALESCE(m.is_revoked,FALSE),COALESCE(m.is_view_once,FALSE),m.body,m.link_preview_version,
  CASE WHEN a.status='active' AND a.content_hash LIKE 'link_preview:%' THEN a.object_key ELSE NULL END
- FROM messages m LEFT JOIN media_assets a ON a.account_id=m.account_id AND a.id=m.link_preview_media_asset_id
- WHERE m.account_id=$1 AND m.chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND (id=$2 OR canonical_chat_id=$2)) AND m.id=ANY($3::uuid[])`, accountID, chatID, ids)
+ FROM page m LEFT JOIN media_assets a ON a.account_id=m.account_id AND a.id=m.link_preview_media_asset_id
+ WHERE m.chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND (id=$2 OR canonical_chat_id=$2))`, accountID, chatID, ids)
 	if err != nil {
 		return err
 	}

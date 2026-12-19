@@ -8,14 +8,6 @@ const sampleReply = { id: '10000000-0000-4000-8000-000000000001', shortcut: 'bie
 async function fixture(page: Page) {
   page.on('pageerror', error => console.log('QA page error:', error.message))
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
-  // Dev webpack needs eval; this exception exists only in the intercepted QA document.
-  await page.route(baseURL + '/dashboard/**', async route => {
-    if (route.request().resourceType() !== 'document') return route.continue()
-    const response = await route.fetch()
-    const headers = response.headers()
-    if (headers['content-security-policy']) headers['content-security-policy'] = headers['content-security-policy'].replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' 'unsafe-eval'")
-    await route.fulfill({ response, headers })
-  })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
   const chats = [1, 2, 3].map(i => ({ id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
@@ -23,6 +15,7 @@ async function fixture(page: Page) {
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
   let failImage = true
+  const operationChecks: string[] = []
   await page.routeWebSocket('**/ws**', ws => { socket = ws; ws.onMessage(() => undefined) })
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url()), path = url.pathname, method = route.request().method()
@@ -47,12 +40,20 @@ async function fixture(page: Page) {
       if (path.endsWith('/attention')) { chat.unread_count = 0; chat.needs_reply = false; chat.waiting_since = null; chat.state_version++; emit(chat); return json({ success: true, chat_state: { ...chat, chat_id: chat.id } }) }
       return json({ success: true, chat, device })
     }
+    if (path.startsWith('/api/messages/operations/')) {
+      const operation = path.split('/').pop()!
+      if (method !== 'GET' || operation !== sends[1]?.client_operation_id) return json({ success: false }, 404)
+      operationChecks.push(operation)
+      return json({ success: true, operation_id: operation, state: 'failed' })
+    }
     if (path === '/api/messages/send') {
+      expect(route.request().headers()['x-chat-account-id']).toBe('account-qa')
+      expect(route.request().headers()['x-chat-user-id']).toBe('advisor-qa')
       sends.push(body)
       if (body.media_type === 'image' && failImage) { failImage = false; return json({ success: false, error: 'Fallo simulado del segundo bloque' }, 503) }
-      const message = { id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
+      const message = { account_id: 'account-qa', chat_id: body.chat_id, device_id: body.device_id, id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
       history.get(body.chat_id)!.push(message)
-      return json({ success: true, message })
+      return json({ success: true, operation_id: body.client_operation_id, message })
     }
     if (path.includes('/notifications')) return json({ success: true, notifications: [], unread_count: 0, total: 0 })
     return json({ success: true, contacts: [], tags: [], pipelines: [], stages: [], stickers: [], settings: {} })
@@ -63,7 +64,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, emit }
+  return { saved, sends, chats, emit, operationChecks }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -126,6 +127,7 @@ test.describe('Chats and quick replies', () => {
     await page.getByRole('button', { name: 'Enviar respuesta rápida preparada' }).click()
     await expect(page.getByRole('alert').filter({ hasText: 'Fallo simulado' })).toBeVisible()
     expect(qa.sends).toHaveLength(2)
+    expect(qa.operationChecks).toEqual([qa.sends[1].client_operation_id])
     expect(qa.chats[0].needs_reply).toBe(true)
     await page.getByRole('button', { name: 'Enviar respuesta rápida preparada' }).click()
     await expect.poll(() => qa.sends.length).toBe(4)
@@ -156,4 +158,47 @@ test.describe('Chats and quick replies', () => {
     await page.keyboard.press('Escape')
     await expect(info).toHaveCount(0)
   })
+})
+
+test('changing chats reuses the composer and paging through the virtual window preserves the reading position', async ({ page }) => {
+  test.setTimeout(90_000)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await fixture(page)
+  const offsets: number[] = []
+  await page.route('**/api/chats/chat-1/messages?*', async route => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+    offsets.push(offset)
+    const messages = Array.from({ length: 50 }, (_, i) => {
+      const n = offset + i
+      return {
+        id: 'row-' + n, chat_id: 'chat-1', device_id: device.id, message_id: 'wa-' + n,
+        body: 'Mensaje ' + n, is_from_me: true, is_read: true, status: 'read',
+        message_type: 'text', timestamp: new Date(Date.parse(now) - n * 1000).toISOString(),
+      }
+    }).reverse()
+    await route.fulfill({ json: { success: true, messages } })
+  })
+  await page.goto(baseURL + '/dashboard/chats')
+  const choose = (i: number) => page.locator('[data-chat-row-id="chat-' + i + '"]').click()
+  const viewport = page.locator('[data-chat-messages-viewport]')
+  const message = (i: number) => viewport.locator('[data-chat-message-id="row-' + i + '"]')
+  const editor = page.locator('[contenteditable="true"][role="textbox"]').last()
+  await choose(1)
+  await expect(message(0)).toBeInViewport()
+  await expect(editor).toBeFocused()
+  await page.keyboard.insertText('Borrador 1')
+  for (const offset of [50, 100, 150]) {
+    await viewport.evaluate(el => { el.scrollTop = 24 })
+    await expect.poll(() => offsets.at(-1)).toBe(offset)
+    await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(500)
+    await expect(message(offset - 1)).toBeInViewport()
+  }
+  expect(await viewport.locator('[data-chat-message-id]').count()).toBeLessThan(60)
+  await choose(2)
+  await expect(editor).toBeFocused()
+  await expect(editor).not.toContainText('Borrador 1')
+  await choose(1)
+  await expect(editor).toContainText('Borrador 1')
+  await expect(message(0)).toBeInViewport()
+  await expect.poll(() => offsets).toEqual([0, 50, 100, 150, 0])
 })

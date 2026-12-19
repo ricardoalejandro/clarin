@@ -255,6 +255,9 @@ func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 	instance := p.devices[deviceID]
 	delete(p.devices, deviceID)
 	target := p.onDemandSyncTargets[deviceID]
+	if target != nil {
+		target.stop()
+	}
 	delete(p.onDemandSyncTargets, deviceID)
 	p.mu.Unlock()
 	if instance != nil {
@@ -276,7 +279,7 @@ func (p *DevicePool) suspendDeletedDevice(deviceID, operationID uuid.UUID) {
 		}
 	}
 	if target != nil && p.hub != nil {
-		p.hub.TryBroadcast(&ws.Message{AccountID: target.AccountID.String(), RequiredPermission: domain.PermChats, Event: "history_sync_complete", Data: map[string]interface{}{"device_id": deviceID.String(), "chat_id": target.ChatID.String(), "request_id": target.RequestID.String(), "finished": true, "error": "El dispositivo se está eliminando."}})
+		p.hub.TryBroadcast(&ws.Message{AccountID: target.AccountID.String(), RequiredPermission: domain.PermChats, Event: ws.EventHistorySyncComplete, Data: target.event(true, "El dispositivo se está eliminando.")})
 	}
 }
 

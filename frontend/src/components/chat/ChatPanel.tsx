@@ -1,13 +1,13 @@
 'use client'
 
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useContext, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Send, Paperclip, Pin, PinOff, Users, MoreVertical, Search, Phone, Video,
   ArrowLeft, Smile, Image as ImageIcon, FileText, X,
   Mic, Trash2, Reply, Check, CheckCheck, Download,
   CornerUpRight, Play, Pause, AlertCircle, User, EyeOff, RefreshCw,
-  ChevronUp, ChevronDown, PanelRight, Camera, Copy, Info, Keyboard, Zap,
+  ChevronDown, PanelRight, Camera, Copy, Info, Keyboard, Zap,
 } from 'lucide-react'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
@@ -17,10 +17,14 @@ import { bindingRevision, chatDeletionIssue, continuityChatIds, parseChatContinu
 import { messageBelongsToChat } from './chatEventScope'
 import { chatSenderPhone, validatePinnedChatSender, type ChatSenderSession } from './chatSenderSession'
 import { mergeMessageForwarding, forwardActionIssue } from './messageForwarding'
-import { hasSameMessageIdentity, mergeCanonicalMessage, mergeCanonicalMessageProjection, mergeFetchedMessages, mergeMessageLinkPreview, orderChatMessages, reconcileOptimisticMessage } from './messageState'
+import { hasSameMessageIdentity, mergeCanonicalMessage, mergeCanonicalMessageProjection, mergeMessageLinkPreview, orderChatMessages, reconcileOptimisticMessage } from './messageState'
 import { updateEditedMessageProjection, updateLinkPreviewProjection, updateRevokedMessageProjection, type LinkPreviewUpdate } from './linkPreviewState'
+import { ConversationWindow, type ConversationWindowHandle } from './ConversationWindow'
+import { cacheConversation, canLoadHistoryPage, compactHistory, HISTORY_PAGE_SIZE, mergeRecentHistory, type CachedChatMessages } from './conversationHistory'
 import { chatReadError } from './chatReadError'
-import { textSendResult } from './chatTextSend'
+import { historyChanged, useHistoryRecovery } from './useHistoryRecovery'
+import { ChatSendQueue, sameSendTarget, type SendTarget } from './chatSendQueue'
+import { useChatSendActor, sendActorIsCurrent } from './useChatSendActor'
 import { applyDeviceDeletionResult, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import type { DeviceDeletionResult } from '@/types/chat'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
@@ -33,7 +37,8 @@ import ChatDocumentViewer from './ChatDocumentViewer'
 import MessageBubble from './MessageBubble'
 import { groupChatMessages } from './messageGrouping'
 import { latestReadBoundary, observedIncomingBoundary, mergeChatSnapshot, isConversationAtLatest, followConversationLatest, sendOnEnter, captureConversationAnchor, restoreConversationAnchor, type ConversationAnchor } from './chatExperience'
-import StickerPicker from './StickerPicker'
+import ConversationSearchBar from './ConversationSearchBar'
+import { mergeSearchWindow, rememberSearchPage, SEARCH_PAGE_SIZE, type ConversationSearchPage } from './conversationSearch'
 import EmojiPicker from './EmojiPicker'
 import ContactPanel, { type ContactPanelHandle } from './ContactPanel'
 import ConversationMenu from './ConversationMenu'
@@ -42,6 +47,7 @@ import GroupMentionInput from './GroupMentionInput'
 import { isGroupChat, groupWriteRestriction, groupReactionsUnavailable, chatAvatar } from '@/utils/chatGroups'
 import { hydrateMentions, serializeMentions, type MentionRange } from '@/utils/chatMentions'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
+import { ChatInboxSession, matchesInboxAccount } from './chatInboxSession'
 import { usePersonalChatPins } from './usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
 import ForwardMessageModal from './ForwardMessageModal'
@@ -72,7 +78,6 @@ import {
 import { getMessageReactionAvailability } from '@/utils/chatCapabilities'
 import { ChatMediaType, validateChatAttachment } from '@/utils/chatAttachments'
 import { chatMediaIdentity } from '@/utils/chatMediaUrl'
-import { isCanonicalMediaSendAck } from './chatMediaSendAck'
 import type { ChatDocumentDescriptor } from '@/utils/chatDocuments'
 import type { PendingQuickReplyAttachment, QuickReply, QuickReplyComposerDraft, QuickReplyPage, QuickReplyRealtimePayload } from '@/types/quick-reply'
 import {
@@ -91,11 +96,6 @@ import {
 } from '@/utils/quickReplies'
 import { useContainerWidth } from '../responsive/useContainerWidth'
 import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayPortal, useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
-
-type CachedChatMessages = {
-  messages: Message[]
-  hasMore: boolean
-}
 
 type AttachmentDraft = {
   mentions?: MentionRange[]
@@ -117,7 +117,6 @@ type RetryableMedia = {
   uploadedMediaUrl?: string
   uncertain?: boolean
   operationId: string
-  frozenPayload?: string
   attentionBoundary?: string
   quotedMessageId?: string
   quotedBody?: string
@@ -126,11 +125,12 @@ type RetryableMedia = {
   quotedIsFromMe?: boolean
 }
 
-const MEDIA_SEND_UNCERTAIN_MESSAGE = 'El resultado del adjunto está sin confirmar. Conservamos el archivo y la misma operación; no se enviará otra copia automáticamente.'
+const MEDIA_SEND_UNCERTAIN_MESSAGE = 'El resultado del adjunto está sin confirmar. Conservamos el archivo. No se enviará otra copia automáticamente.'
 
 const CONTINUITY_ACCEPTED_MESSAGE = 'El historial continúa con el mismo número verificado. Las operaciones anteriores no se enviarán automáticamente.'
 
 type ComposerFeedback = {
+  sendId?: string
   kind: 'error' | 'info'
   message: string
 }
@@ -155,31 +155,6 @@ function normalizeStickerUrls(value: unknown): string[] {
       .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
       .map(chatMediaIdentity),
   ))
-}
-
-function isCompatibleOptimisticMessage(message: Message, actualMessage: Message): boolean {
-  if (!message.is_from_me || !message.id.startsWith('optimistic-')) return false
-  if (message.status !== 'sending' && message.status !== 'sent') return false
-  if ((message.message_type || 'text') !== (actualMessage.message_type || 'text')) return false
-  if ((message.body || '') !== (actualMessage.body || '')) return false
-  if (message.media_filename && actualMessage.media_filename && message.media_filename !== actualMessage.media_filename) return false
-  return true
-}
-
-function findCompatibleOptimisticIndex(messages: Message[], actualMessage: Message): number {
-  const candidates = messages
-    .map((message, index) => ({ message, index }))
-    .filter(({ message }) => isCompatibleOptimisticMessage(message, actualMessage))
-  if (candidates.length === 0) return -1
-
-  const actualTimestamp = new Date(actualMessage.timestamp).getTime()
-  if (!Number.isFinite(actualTimestamp)) return candidates[candidates.length - 1].index
-
-  return candidates.reduce((closest, candidate) => {
-    const closestDistance = Math.abs(new Date(closest.message.timestamp).getTime() - actualTimestamp)
-    const candidateDistance = Math.abs(new Date(candidate.message.timestamp).getTime() - actualTimestamp)
-    return candidateDistance < closestDistance ? candidate : closest
-  }).index
 }
 
 function reactionQueueKey(chatId: string, messageId: string): string {
@@ -226,6 +201,7 @@ type ChatDetailsHandle = { canClose: () => boolean; hasDetails: () => boolean }
 type DeviceValidationState = 'validating' | 'ready' | 'error' | 'changed'
 
 export default function ChatPanel(props: ChatPanelProps) {
+  const owner = useContext(ChatInboxSession)
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   const [localPrivate, setLocalPrivate] = useState<{ source: string; sourceDevice?: string; scope: string; chat: Chat } | null>(null)
   const invoker = useRef<HTMLElement | null>(null)
@@ -282,7 +258,10 @@ export default function ChatPanel(props: ChatPanelProps) {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [privateOpen, closePrivate])
-  return <div className={'relative flex h-full min-h-0 min-w-0 flex-1 flex-col ' + (props.className || '')}>
+  // Embedded panels (Leads, Contacts, etc.) also own session-local caches.
+  if (isAuthIdentityChanging(scope) || (owner?.scope && scope !== owner.scope)) return null
+  if (owner && !matchesInboxAccount(owner.account_id, props.initialChat, props.device, privateChat)) return null
+  return <div key={JSON.stringify([scope, owner?.account_id, owner?.id])} className={'relative flex h-full min-h-0 min-w-0 flex-1 flex-col ' + (props.className || '')}>
     <ChatPanelSession {...props} className="" suspended={Boolean(props.suspended || privateOpen)} participantChatActive={privateOpen} onOpenGroupParticipantChat={openPrivate} />
     {privateOpen && privateChat && <section data-chat-overlay data-group-private-chat className="absolute inset-0 z-20 flex min-h-0 flex-col bg-white" aria-label="Conversación privada del integrante">
       <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-1"><button type="button" onClick={closePrivate} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"><ArrowLeft className="h-4 w-4" />Volver al integrante</button></div>
@@ -301,7 +280,13 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const continuityFocusRef = useRef(false)
   const senderDeviceRef = useRef(initialDeviceId || device?.id)
   const mutationLeases = useRef(new Set<AbortController>())
-  const cancelPreparedSends = useCallback(() => { senderEpochRef.current++; for (const lease of mutationLeases.current) lease.abort(); mutationLeases.current.clear() }, [])
+  const sendQueueRef = useRef<ChatSendQueue | null>(null)
+  const cancelPreparedSends = useCallback(() => {
+    senderEpochRef.current++
+    sendQueueRef.current?.cancel(target => target.chatId === activeChatIdRef.current)
+    for (const lease of mutationLeases.current) lease.abort()
+    mutationLeases.current.clear()
+  }, [])
   useEffect(() => () => cancelPreparedSends(), [cancelPreparedSends])
   const chatRequest = useCallback((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const method = (init?.method || 'GET').toUpperCase()
@@ -389,6 +374,12 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const ComposerInput = isGroupChat(chat) ? GroupMentionInput : WhatsAppTextInput
   const deviceUnavailable = Boolean(canonicalDevice && (isDeviceDeleting(canonicalDevice) || canonicalDevice.status !== 'connected' || deviceProvider !== 'whatsapp_web'))
   const effectiveReadOnly = Boolean(groupRestriction) || suspended || readOnly || activeDeviceValidationState !== 'ready' || !deviceId || deviceUnavailable
+  // The list can lend the editor a draft surface. Only confirmed server
+  // details can enable a send, presence, uploads or any other remote action.
+  const draftWhileValidating = Boolean(focusRequest && isActive && !readOnly && !groupRestriction
+    && activeDeviceValidationState === 'validating' && chatId && chat?.id === chatId && chat.device_id
+    && (!device || (device.id === chat.device_id && !isDeviceDeleting(device) && device.status === 'connected'
+      && device.provider !== 'whatsapp_cloud_api')))
   const canSendStickers = !effectiveReadOnly && (
     canonicalDevice?.runtime_capabilities?.can_send_sticker === true
   )
@@ -418,6 +409,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const [loadingMore, setLoadingMore] = useState(false)
   const [historyError, setHistoryError] = useState('')
   const [historyRetryMode, setHistoryRetryMode] = useState<'initial' | 'older'>('initial')
+  const olderRequest = useRef<AbortController | null>(null)
   const loadingMoreRef = useRef(false)
   const [hasMoreMessages, setHasMoreMessages] = useState(true)
   const [messageText, setMessageText] = useState('')
@@ -563,13 +555,15 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const lastTypingSentRef = useRef<number>(0)
   const typingPauseTimeoutRef = useRef<NodeJS.Timeout | null>(null)
 
-  // History sync
-  const [syncingHistory, setSyncingHistory] = useState(false)
-  const [historySyncFeedback, setHistorySyncFeedback] = useState<ComposerFeedback | null>(null)
+  const { syncingHistory, historySyncFeedback, recoverHistory, dismissHistory } = useHistoryRecovery(
+    `${chatId}:${deviceId}:${explicitSenderSession}:${suspended}`
+  )
+  const historyDisabled = effectiveReadOnly ? readOnlyReason : canonicalDevice?.receive_messages === false
+    ? 'Activa la recepción de mensajes del dispositivo para recuperar el historial.' : undefined
 
   const cacheMessages = useCallback((targetChatId: string | null | undefined, nextMessages: Message[], nextHasMore = hasMoreMessages) => {
     if (!targetChatId) return
-    messagesCacheRef.current.set(targetChatId, {
+    cacheConversation(messagesCacheRef.current, targetChatId, {
       messages: nextMessages,
       hasMore: nextHasMore
     })
@@ -577,6 +571,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
 
   const updateMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[]), targetChatId = chatId) => {
     setMessages(prev => {
+      if (targetChatId !== activeChatIdRef.current) return prev
       const nextMessages = orderChatMessages(typeof updater === 'function' ? updater(prev) : updater)
       cacheMessages(targetChatId, nextMessages)
       return nextMessages
@@ -594,6 +589,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const searchSessionRef = useRef(0)
   const searchRequestSequenceRef = useRef(0)
   const searchOpenRef = useRef(false)
+  const searchBottomHeightRef = useRef(0)
+  const searchPagesRef = useRef<ConversationSearchPage[]>([])
+  const searchWindowRef = useRef<Message[] | null>(null)
+  useLayoutEffect(() => { searchWindowRef.current = searchWindowMessages }, [searchWindowMessages])
   const inputRef = useRef<WhatsAppTextInputHandle>(null)
   const captionInputRef = useRef<WhatsAppTextInputHandle>(null)
   const quickReplyAnchorRef = useRef<HTMLDivElement>(null)
@@ -604,7 +603,11 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const optimisticIdRef = useRef(0)
   const previousChatIdRef = useRef<string | null>(chatId)
   const activeChatIdRef = useRef<string | null>(chatId)
-  useLayoutEffect(() => { activeChatIdRef.current = chatId }, [chatId])
+  useLayoutEffect(() => {
+    const previous = activeChatIdRef.current
+    if (previous && previous !== chatId) compactHistory(messagesCacheRef.current, previous)
+    activeChatIdRef.current = chatId
+  }, [chatId])
   const attachmentDraftRef = useRef<AttachmentDraft | null>(attachmentDraft)
   const attachmentSendingRef = useRef(false)
   const mediaRetryRef = useRef<Map<string, RetryableMedia>>(new Map())
@@ -615,7 +618,6 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const savedStickersRef = useRef<string[]>([])
   const savedStickersRequestRef = useRef<AbortController | null>(null)
   const savingStickerUrlsRef = useRef<Set<string>>(new Set())
-  const historySyncTimeoutRef = useRef<number | null>(null)
   const isActiveRef = useRef(isActive)
   const onReadRef = useRef(onRead)
   const readThroughRef = useRef(new Map<string, string>())
@@ -633,16 +635,69 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   }, [personalPins.project])
   const historyContextRef = useRef(false)
   historyContextRef.current = Boolean(searchWindowMessages || quotedContextActive || showSearch)
+  const historyWindow = useRef<ConversationWindowHandle>(null)
+  const pendingPrepend = useRef<ConversationAnchor | null>(null)
+  const navigationEpoch = useRef(0)
+  const restoringEpoch = useRef<number | null>(null)
+  const restoreHistoryPosition = useCallback((anchor: ConversationAnchor | null) => {
+    if (!anchor || anchor.chatId !== activeChatIdRef.current) return
+    const container = messagesContainerRef.current
+    const epoch = ++navigationEpoch.current
+    if (!container || !anchor.id || !historyWindow.current) {
+      restoreConversationAnchor(container, anchor, activeChatIdRef.current)
+      return
+    }
+    // The target may be outside the mounted rows. First reveal its estimate,
+    // then restore the actual offset after layout and image measurements.
+    restoringEpoch.current = epoch
+    const align = (attempt: number) => {
+      if (epoch !== navigationEpoch.current || container !== messagesContainerRef.current) return
+      const mounted = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]'))
+        .some(row => row.dataset.chatMessageId === anchor.id)
+      if (mounted && attempt === 1) {
+        // Finish measuring variable-height rows above the anchor before correcting the offset.
+        requestAnimationFrame(() => align(2))
+        return
+      }
+      if (!mounted && historyWindow.current && attempt < 4) {
+        historyWindow.current.reveal(anchor.id!, false)
+        requestAnimationFrame(() => align(attempt + 1))
+        return
+      }
+      restoreConversationAnchor(container, anchor, activeChatIdRef.current)
+      restoringEpoch.current = null
+    }
+    historyWindow.current.reveal(anchor.id, false)
+    requestAnimationFrame(() => align(1))
+  }, [])
+  useLayoutEffect(() => {
+    const anchor = pendingPrepend.current
+    if (!anchor) return
+    pendingPrepend.current = null
+    restoreHistoryPosition(anchor)
+  }, [messages, restoreHistoryPosition])
   const returnAnchorRef = useRef<ConversationAnchor | null>(null)
-  const textSendPayloadsRef = useRef(new Map<string, string>())
+  const { actor, revalidate: revalidateSendActor } = useChatSendActor(personalPins.scope)
+  const completedQuickOperations = useRef(new Set<string>())
   const sendingChatsRef = useRef(new Set<string>())
   const [attentionPending, setAttentionPending] = useState(false)
   const attentionPendingRef = useRef(false)
   const [nextPending, setNextPending] = useState(false)
   const nextPendingRef = useRef(false)
-  useEffect(() => {
-    if (focusRequest && isActive) requestAnimationFrame(() => { if (!suspendedRef.current) inputRef.current?.focus() })
-  }, [focusRequest, isActive])
+  const focusIntent = useRef<{ request: number; id: string; origin: Element | null; done: boolean } | null>(null)
+  useLayoutEffect(() => {
+    if (!focusRequest || !chatId || !isActive) return
+    if (focusIntent.current?.request !== focusRequest) {
+      focusIntent.current = { request: focusRequest, id: chatId, origin: document.activeElement, done: false }
+    }
+    const intent = focusIntent.current
+    if (intent.done || intent.id !== chatId || !inputRef.current || chat?.id !== chatId) return
+    intent.done = true
+    // A deliberate click in the search box while loading wins over autofocus.
+    if (document.activeElement !== intent.origin && document.activeElement !== document.body) return
+    if (window.matchMedia?.('(pointer: coarse)').matches) return
+    inputRef.current.focus()
+  }, [focusRequest, chatId, chat?.id, isActive, effectiveReadOnly, draftWhileValidating])
   const readInFlightRef = useRef(new Map<string, string>())
   // A local read can succeed while WhatsApp is temporarily unreachable. Keep
   // one retry for the same visible conversation and the same sender binding.
@@ -880,6 +935,18 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   }, [activePopup, compactActions, removeAccessoryHistoryMarker, setComposerAccessoryOpen])
 
   useEffect(() => {
+    if (!compactActions || !activePopup || suspended) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      closeMobileAccessory({ consumeHistory: false })
+    }
+    window.addEventListener('keydown', handleEscape, true)
+    return () => window.removeEventListener('keydown', handleEscape, true)
+  }, [activePopup, closeMobileAccessory, compactActions, suspended])
+
+  useEffect(() => {
     if (activePopup !== null || !restoreKeyboardAfterCloseRef.current) return
     restoreKeyboardAfterCloseRef.current = false
     focusMessageComposer()
@@ -935,10 +1002,14 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     setActiveSearchMessageId('')
     const anchor = returnAnchorRef.current
     returnAnchorRef.current = null
-    requestAnimationFrame(() => restoreConversationAnchor(messagesContainerRef.current, anchor, activeChatIdRef.current))
+    requestAnimationFrame(() => restoreHistoryPosition(anchor))
   }, [])
 
   const closeSearch = useCallback(() => {
+    quoteContextRequestRef.current?.abort()
+    quoteContextRequestRef.current = null
+    setQuoteNavigationLoading(false)
+    searchPagesRef.current = []
     searchSessionRef.current += 1
     searchOpenRef.current = false
     searchRequestRef.current?.abort()
@@ -955,7 +1026,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     setQuotedContextActive(false)
     const anchor = returnAnchorRef.current
     returnAnchorRef.current = null
-    requestAnimationFrame(() => restoreConversationAnchor(messagesContainerRef.current, anchor, activeChatIdRef.current))
+    requestAnimationFrame(() => restoreHistoryPosition(anchor))
   }, [])
 
   const openSearch = useCallback(() => {
@@ -963,7 +1034,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       setShowSearch(true)
       return
     }
-    if (chatId && !returnAnchorRef.current) returnAnchorRef.current = captureConversationAnchor(messagesContainerRef.current, chatId)
+    const viewport = messagesContainerRef.current
+    searchBottomHeightRef.current = !returnAnchorRef.current && viewport && isConversationAtLatest(viewport) ? viewport.clientHeight : 0
+    if (chatId && !returnAnchorRef.current) returnAnchorRef.current = captureConversationAnchor(viewport, chatId)
     searchSessionRef.current += 1
     searchOpenRef.current = true
     setShowSearch(true)
@@ -1086,65 +1159,90 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   }, [isActive, markDisplayedIncomingRead])
 
   const scrollMessageIntoView = useCallback((messageIdentity: string) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const container = messagesContainerRef.current
-      const element = container
-        ? Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]')).find(item => (
-            item.dataset.chatMessageId === messageIdentity || item.dataset.whatsappMessageId === messageIdentity
-          ))
-        : undefined
-      if (element && typeof element.scrollIntoView === 'function') {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
-    }))
+    const epoch = ++navigationEpoch.current
+    const target = activeChatIdRef.current
+    const current = () => epoch === navigationEpoch.current && target === activeChatIdRef.current
+    requestAnimationFrame(() => {
+      if (!current()) return
+      historyWindow.current?.reveal(messageIdentity, true)
+      requestAnimationFrame(() => {
+        if (!current()) return
+        const rows = messagesContainerRef.current?.querySelectorAll<HTMLElement>('[data-chat-message-id]')
+        const element = rows && Array.from(rows).find(item =>
+          item.dataset.chatMessageId === messageIdentity || item.dataset.whatsappMessageId === messageIdentity)
+        element?.scrollIntoView?.({ behavior: 'auto', block: 'center' })
+      })
+    })
   }, [])
 
-  const revealSearchMessage = useCallback(async (message: Message, historyOffset: number, controller: AbortController, session: number, requestSequence: number) => {
-    if (!chatId) return
-    const targetChatId = chatId
-    const isCurrentSearch = () => (
-      searchOpenRef.current
-      && searchSessionRef.current === session
-      && searchRequestSequenceRef.current === requestSequence
-      && searchRequestRef.current === controller
-      && !controller.signal.aborted
-    )
-    const canScrollToResult = () => (
-      searchOpenRef.current
-      && searchSessionRef.current === session
-      && searchRequestSequenceRef.current === requestSequence
-      && !controller.signal.aborted
-    )
-    if (!isCurrentSearch()) return
-    setActiveSearchMessageId(message.id)
-    const canonicalMessages = messagesCacheRef.current.get(targetChatId)?.messages || []
-    if (canonicalMessages.some(item => hasSameMessageIdentity(item, message))) {
-      updateMessages(previous => {
+  const restoreSearchConversation = useCallback(() => {
+    setSearchWindowMessages(null)
+    setQuotedContextActive(false)
+    setActiveSearchMessageId('')
+    const anchor = returnAnchorRef.current
+    const sequence = searchRequestSequenceRef.current
+    requestAnimationFrame(() => {
+      if (!searchOpenRef.current || searchRequestSequenceRef.current !== sequence) return
+      // The search bar shrinks the viewport. If we started at the bottom,
+      // keep that same last message in view even when new messages arrive.
+      const viewport = messagesContainerRef.current
+      const originalHeight = searchBottomHeightRef.current
+      restoreHistoryPosition(anchor && originalHeight && viewport
+        ? { ...anchor, offset: anchor.offset + viewport.clientHeight - originalHeight }
+        : anchor)
+    })
+  }, [restoreHistoryPosition])
+  const revealSearchMessage = useCallback(async (
+    targetChatId: string, message: Message, historyOffset: number, cached: boolean,
+    signal: AbortSignal, isCurrent: () => boolean,
+  ) => {
+    const inWindow = searchWindowRef.current?.find(item => hasSameMessageIdentity(item, message))
+    const inConversation = !inWindow && messagesCacheRef.current.get(targetChatId)?.messages
+      .find(item => hasSameMessageIdentity(item, message))
+    let match = message
+    if (inWindow) {
+      // The mounted projection already includes realtime changes and pending reactions.
+      match = inWindow
+    } else if (inConversation) {
+      if (cached) match = inConversation
+      else updateMessages(previous => {
         const [reconciled] = reconcileAuthoritativeMessages(targetChatId, [message], previous)
         return previous.map(item => hasSameMessageIdentity(item, message) ? reconciled : item)
       }, targetChatId)
       setSearchWindowMessages(null)
-    } else if (historyOffset >= 0) {
-      const token = localStorage.getItem('token')
-      const windowOffset = Math.max(0, historyOffset - 25)
-      const response = await chatRequest(`/api/chats/${targetChatId}/messages?limit=50&offset=${windowOffset}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!isCurrentSearch()) return
-      if (!response.ok || !data.success || !Array.isArray(data.messages)) throw new Error(data.error || 'No se pudo abrir el mensaje encontrado')
-      const rawMessages = data.messages as Message[]
-      setSearchWindowMessages(previous => reconcileAuthoritativeMessages(targetChatId, rawMessages, previous || []))
     } else {
-      // A safe fallback still exposes the matching message without contaminating
-      // the paginated conversation cache or its next offset.
-      setSearchWindowMessages(previous => reconcileAuthoritativeMessages(targetChatId, [message], previous || []))
+      // Batched searches do not have a history offset per row. Anchor those
+      // contexts by stable message ID, independent of new messages arriving.
+      const base = `/api/chats/${targetChatId}/messages`
+      const byId = `${base}/${encodeURIComponent(message.id)}/context?limit=50`
+      const load = async (url: string): Promise<Message[]> => {
+        const response = await chatRequest(url, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }, signal,
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok || !data.success || !Array.isArray(data.messages)) throw new Error('No se pudo abrir el mensaje encontrado.')
+        return data.messages
+      }
+      const useOffset = Number.isInteger(historyOffset) && historyOffset >= 0
+      let context = await load(useOffset ? `${base}?limit=50&offset=${Math.max(0, historyOffset - 25)}` : byId)
+      if (!isCurrent()) return
+      if (useOffset && !context.some(item => hasSameMessageIdentity(item, message))) {
+        context = await load(byId)
+        if (!isCurrent()) return
+      }
+      const target = context.find(item => hasSameMessageIdentity(item, message))
+      if (!target) throw new Error('El mensaje encontrado ya no está disponible.')
+      match = target
+      setSearchWindowMessages(previous => mergeSearchWindow(
+        previous, reconcileAuthoritativeMessages(targetChatId, context, previous || []), target,
+      ))
     }
+    setActiveSearchMessageId(match.id)
+    setSearchResult(previous => reconcileAuthoritativeMessages(targetChatId, [match], previous ? [previous] : [])[0])
     requestAnimationFrame(() => {
-      if (canScrollToResult()) scrollMessageIntoView(message.id)
+      if (isCurrent()) scrollMessageIntoView(match.id)
     })
-  }, [chatId, reconcileAuthoritativeMessages, scrollMessageIntoView, updateMessages])
+  }, [chatRequest, reconcileAuthoritativeMessages, scrollMessageIntoView, updateMessages])
 
   const revealQuotedMessage = useCallback(async (quotedMessageId: string) => {
     if (!chatId || !quotedMessageId) return
@@ -1203,76 +1301,91 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   }, [chatId, reconcileAuthoritativeMessages, scrollMessageIntoView])
 
   const fetchSearchResult = useCallback(async (query: string, index: number) => {
-    if (!chatId || query.length < 2 || !searchOpenRef.current) return
+    if (!chatId || Array.from(query).length < 2 || !searchOpenRef.current || suspendedRef.current) return
     searchRequestRef.current?.abort()
+    quoteContextRequestRef.current?.abort()
+    setQuoteNavigationLoading(false)
+    setQuotedContextActive(false)
     const controller = new AbortController()
     const session = searchSessionRef.current
     const requestSequence = ++searchRequestSequenceRef.current
+    const scope = getAuthScope()
     searchRequestRef.current = controller
-    const isCurrentSearch = () => (
-      searchOpenRef.current
-      && searchSessionRef.current === session
-      && searchRequestSequenceRef.current === requestSequence
-      && searchRequestRef.current === controller
-      && !controller.signal.aborted
+    const isCurrent = () => (
+      searchOpenRef.current && activeChatIdRef.current === chatId && !suspendedRef.current
+      && searchSessionRef.current === session && searchRequestSequenceRef.current === requestSequence
+      && getAuthScope() === scope && !isAuthIdentityChanging(scope) && !controller.signal.aborted
     )
     setSearchLoading(true)
     setSearchError('')
     try {
-      const token = localStorage.getItem('token')
-      const params = new URLSearchParams({ q: query, limit: '1', offset: String(index) })
-      const response = await chatRequest(`/api/chats/${chatId}/messages/search?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!isCurrentSearch()) return
-      if (!response.ok || !data.success) throw new Error(data.error || 'No se pudo buscar en la conversación')
-      const total = Number(data.total) || 0
-      const result = Array.isArray(data.messages) && data.messages[0]
-        ? data.messages[0] as Message
-        : undefined
-      setSearchTotal(total)
-      setSearchResultIndex(total > 0 ? Math.min(index, total - 1) : 0)
-      setSearchResult(previous => result
-        ? reconcileAuthoritativeMessages(chatId, [result], previous ? [previous] : [])[0]
-        : null)
-      if (result) await revealSearchMessage(result, Number(data.history_offset), controller, session, requestSequence)
-      else setActiveSearchMessageId('')
+      let page = searchPagesRef.current.find(row => index >= row.offset && index < row.offset + row.messages.length)
+      const cached = Boolean(page)
+      if (!page) {
+        const offset = Math.floor(index / SEARCH_PAGE_SIZE) * SEARCH_PAGE_SIZE
+        const params = new URLSearchParams({ q: query, limit: String(SEARCH_PAGE_SIZE), offset: String(offset) })
+        const response = await chatRequest(`/api/chats/${chatId}/messages/search?${params}`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+          signal: controller.signal,
+        })
+        const data = await response.json().catch(() => ({}))
+        if (!isCurrent()) return
+        if (!response.ok || !data.success || !Array.isArray(data.messages)) throw new Error('No se pudo buscar en la conversación.')
+        page = { offset, total: Number(data.total) || 0, messages: data.messages, historyOffset: Number(data.history_offset) }
+        searchPagesRef.current = rememberSearchPage(searchPagesRef.current, page)
+      }
+      const result = page.messages[index - page.offset]
+      if (!result || !page.total) {
+        setSearchTotal(0)
+        setSearchResult(null)
+        setSearchResultIndex(0)
+        restoreSearchConversation()
+        if (page.total > 0) {
+          searchPagesRef.current = []
+          setSearchError('Los resultados cambiaron. Vuelve a buscar.')
+        }
+        return
+      }
+      setSearchTotal(page.total)
+      setSearchResultIndex(index)
+      await revealSearchMessage(chatId, result, page.historyOffset, cached, controller.signal, isCurrent)
     } catch (error) {
-      if ((error as Error).name !== 'AbortError' && isCurrentSearch()) {
-        setSearchError((error as Error).message)
+      if ((error as Error).name !== 'AbortError' && isCurrent()) {
+        setSearchError(error instanceof TypeError ? 'No se pudo conectar. Revisa tu conexión.' : (error as Error).message)
         setSearchResult(null)
         setSearchTotal(0)
-        setActiveSearchMessageId('')
+        setSearchResultIndex(index)
+        searchPagesRef.current = []
+        restoreSearchConversation()
       }
     } finally {
       if (searchRequestRef.current === controller) {
         searchRequestRef.current = null
-        if (searchOpenRef.current && searchSessionRef.current === session) setSearchLoading(false)
+        if (isCurrent()) setSearchLoading(false)
       }
     }
-  }, [chatId, reconcileAuthoritativeMessages, revealSearchMessage])
+  }, [chatId, chatRequest, restoreSearchConversation, revealSearchMessage])
 
   useEffect(() => {
     if (!showSearch || suspended) return
     searchRequestSequenceRef.current += 1
     searchRequestRef.current?.abort()
     searchRequestRef.current = null
-    setSearchLoading(false)
+    searchPagesRef.current = []
+    setSearchError('')
     const query = searchQuery.trim()
-    if (query.length < 2) {
+    if (Array.from(query).length < 2) {
+      setSearchLoading(false)
       setSearchResult(null)
       setSearchTotal(0)
-      setSearchError('')
-      setActiveSearchMessageId('')
-      setSearchWindowMessages(null)
+      setSearchResultIndex(0)
+      restoreSearchConversation()
       return
     }
     setSearchLoading(true)
     const timer = window.setTimeout(() => void fetchSearchResult(query, 0), SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [fetchSearchResult, searchQuery, showSearch])
+  }, [fetchSearchResult, restoreSearchConversation, searchQuery, showSearch, suspended])
 
   useEffect(() => {
     quoteContextRequestRef.current?.abort()
@@ -1283,23 +1396,22 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   }, [chatId, closeSearch])
 
   useEffect(() => {
-    if (!showSearch) return
+    if (!showSearch || suspended || activePopup || showHeaderMenu || showQuickReply || showSelectionMenu) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       event.preventDefault()
       event.stopPropagation()
       closeSearch()
     }
     window.addEventListener('keydown', handleEscape, true)
     return () => window.removeEventListener('keydown', handleEscape, true)
-  }, [closeSearch, showSearch, suspended])
+  }, [activePopup, closeSearch, showHeaderMenu, showQuickReply, showSearch, showSelectionMenu, suspended])
 
   useEffect(() => () => {
     searchRequestRef.current?.abort()
     quoteContextRequestRef.current?.abort()
     chatDetailsRequestRef.current?.abort()
     deviceRefreshRequestRef.current?.abort()
-    if (historySyncTimeoutRef.current) window.clearTimeout(historySyncTimeoutRef.current)
   }, [])
 
   useEffect(() => {
@@ -1357,6 +1469,79 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       messages: orderChatMessages(updater(cached.messages)),
     })
   }, [updateMessages])
+
+  const onSendChange = useStableCallback<ConstructorParameters<typeof ChatSendQueue>[0]>((item, state, canonical, detail) => {
+    const { target, tempId } = item
+    if (!sendActorIsCurrent(target)) return
+    const media = mediaRetryRef.current.get(tempId)
+    if (state === 'confirmed' && canonical) {
+      if (item.quick) completedQuickOperations.current.add(item.operationId)
+      updateMessagesForChat(target.chatId, rows => reconcileOptimisticMessage(rows, tempId, canonical))
+      releaseRetryableMedia(tempId, canonical.media_url)
+    } else if (state === 'discarded') {
+      updateMessagesForChat(target.chatId, rows => rows.filter(row => row.id !== tempId))
+      releaseRetryableMedia(tempId)
+    } else {
+      const failed = state === 'failed' || state === 'cancelled'
+      const phase = state === 'queued' || state === 'uploading' || state === 'uncertain' || state === 'sending' ? state : undefined
+      if (media && phase === 'uncertain') media.uncertain = true
+      updateMessagesForChat(target.chatId, rows => rows.map(row => row.id === tempId ? {
+        ...row, status: failed ? 'failed' : 'sending', send_phase: phase,
+      } : row))
+    }
+    if (activeChatIdRef.current !== target.chatId) return
+    if (detail) setComposerFeedback({
+      kind: state === 'uncertain' ? 'info' : 'error',
+      message: state === 'uncertain' && media ? MEDIA_SEND_UNCERTAIN_MESSAGE : detail,
+      sendId: tempId,
+    })
+    else setComposerFeedback(previous => previous?.sendId === tempId ? null : previous)
+  })
+  if (!sendQueueRef.current) sendQueueRef.current = new ChatSendQueue(onSendChange)
+  const sendQueue = sendQueueRef.current
+  useLayoutEffect(() => {
+    const invalidate = () => sendQueue.cancel(target => !sendActorIsCurrent(target), true)
+    const unsubscribe = subscribeAuthScope(invalidate)
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!sendQueue.pending) return
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      unsubscribe()
+      sendQueue.cancel(() => true, true)
+    }
+  }, [sendQueue])
+  useLayoutEffect(() => {
+    if (!chatId) return
+    sendQueue.cancel(target => target.chatId === chatId && (
+      target.senderSession !== explicitSenderSession || Boolean(deviceId && target.deviceId !== deviceId)
+      || Boolean(canonicalDevice && deviceId && target.phone !== chatSenderPhone(canonicalDevice))
+      || Boolean(chat?.id === chatId && (chat.jid !== target.jid || (chat.account_id && target.accountId !== chat.account_id)
+        || chat.binding_state === 'conflict' || chat.binding_state === 'pending' || bindingRevision(chat) > target.revision))
+    ))
+  }, [sendQueue, chatId, explicitSenderSession, deviceId, canonicalDevice, chat])
+
+  const captureSendTarget = (count = 1): SendTarget | null => {
+    if (!chat || !chatId || activeChatIdRef.current !== chatId || chat.id !== chatId || !deviceId || effectiveReadOnly || suspendedRef.current) return null
+    if (!actor || !sendActorIsCurrent(actor) || (chat.account_id && chat.account_id !== actor.accountId)
+      || (chat.device_id && chat.device_id !== deviceId)) {
+      setComposerFeedback({ kind: 'error', message: 'No pudimos validar tu sesión para enviar. Conservamos tu borrador. Vuelve a intentarlo.' })
+      revalidateSendActor()
+      return null
+    }
+    const target = {
+      ...actor, chatId, deviceId, jid: chat.jid, phone: chatSenderPhone(canonicalDevice), senderSession: explicitSenderSession,
+      revision: bindingRevision(chat),
+    }
+    if (!sendQueue.canEnqueue(target, count)) {
+      setComposerFeedback({ kind: 'error', message: 'Revisa los envíos pendientes de este chat antes de continuar. Conservamos tu borrador.' })
+      return null
+    }
+    return target
+  }
 
   const applyMessageProjectionToChat = useCallback((targetChatId: string, patch: (projection: Message[]) => Message[], requestScope: string) => {
     const scopeIsCurrent = () => getAuthScope() === requestScope && !isAuthIdentityChanging(requestScope)
@@ -1566,35 +1751,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     // the child's value effect and erase an otherwise preserved draft.
   }, [chatId, sendPresence])
 
-  // Request history sync for current chat
-  const handleRequestHistorySync = useCallback(async () => {
-    if (suspendedRef.current) return
-    if (!chatId || syncingHistory || effectiveReadOnly) return
-    setSyncingHistory(true)
-    setHistorySyncFeedback({ kind: 'info', message: 'Solicitando a WhatsApp los mensajes anteriores…' })
-    if (historySyncTimeoutRef.current) window.clearTimeout(historySyncTimeoutRef.current)
-    try {
-      const token = localStorage.getItem('token')
-      const res = await chatRequest(`/api/chats/${chatId}/sync-history`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(data.error || 'No se pudo solicitar el historial.')
-      }
-      setHistorySyncFeedback({ kind: 'info', message: data.message || 'Solicitud enviada. WhatsApp avisará cuando termine.' })
-      historySyncTimeoutRef.current = window.setTimeout(() => {
-        setSyncingHistory(false)
-        setHistorySyncFeedback({ kind: 'info', message: 'La recuperación continúa en WhatsApp. Puedes seguir usando el chat.' })
-        historySyncTimeoutRef.current = null
-      }, 20000)
-    } catch (err) {
-      console.error('[HistorySync]', err)
-      setSyncingHistory(false)
-      setHistorySyncFeedback({ kind: 'error', message: err instanceof Error ? err.message : 'No se pudo solicitar el historial.' })
-    }
-  }, [chatId, effectiveReadOnly, syncingHistory])
+  const handleRequestHistorySync = () => {
+    if (suspendedRef.current || !chatId || !deviceId || historyDisabled) return
+    return recoverHistory({ chatId: chat?.id || chatId, deviceId, accountId: chat?.account_id }, chatRequest)
+  }
 
   const loadQuickReplies = useCallback(async ({ query, cursor = '', append = false }: { query: string; cursor?: string; append?: boolean }) => {
     quickReplyRequestRef.current?.abort()
@@ -1665,22 +1825,18 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     return () => window.clearTimeout(timer)
   }, [loadQuickReplies, quickReplyFilter, showQuickReply])
 
-  useEffect(() => {
-    if (initialChat && (!chatId || initialChat.id === chatId)) {
-        reconcileChatSnapshot(initialChat)
-        const cached = messagesCacheRef.current.get(initialChat.id)
-        if (cached) {
-          setMessages(cached.messages)
-          setHasMoreMessages(cached.hasMore)
-        } else {
-          setMessages([])
-          setHasMoreMessages(true)
-        }
-    }
+  useLayoutEffect(() => {
+    // Inbox badges and previews update independently. Never replay history
+    // or reset pagination when only the selected row metadata changed.
+    if (initialChat?.id === chatId && initialChat) reconcileChatSnapshot(initialChat)
   }, [initialChat, chatId, reconcileChatSnapshot])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeChatIdRef.current = chatId
+    navigationEpoch.current++
+    pendingPrepend.current = null
+    setContactTyping(null)
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current)
     setHistoryError('')
     chatDetailsRequestRef.current?.abort()
     chatDetailsRequestSequenceRef.current += 1
@@ -1690,22 +1846,17 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     setValidatedDeviceChatId(null)
     setValidatedSenderSession(explicitSenderSession)
     setDeviceValidationState(chatId ? 'validating' : 'ready')
-    if (historySyncTimeoutRef.current) {
-      window.clearTimeout(historySyncTimeoutRef.current)
-      historySyncTimeoutRef.current = null
-    }
-    setSyncingHistory(false)
-    setHistorySyncFeedback(null)
     if (!continuitySourceRef.current) { isNearBottomRef.current = true; setIsFollowingLatest(true); setPendingLatestMessages(0) }
     loadingMoreRef.current = false
     setLoadingMore(false)
     if (chatId) {
       const cached = messagesCacheRef.current.get(chatId)
       if (cached) {
+        if (!initialChat || initialChat.id !== chatId) setChat(null)
         setMessages(cached.messages)
         setHasMoreMessages(cached.hasMore)
-        if (continuityAnchorRef.current) { const anchor = continuityAnchorRef.current; continuityAnchorRef.current = null; requestAnimationFrame(() => restoreConversationAnchor(messagesContainerRef.current, anchor, chatId)) }
-        else requestAnimationFrame(scrollToBottom)
+        if (continuityAnchorRef.current) { const anchor = continuityAnchorRef.current; continuityAnchorRef.current = null; requestAnimationFrame(() => restoreHistoryPosition(anchor)) }
+        else scrollToBottom()
       } else {
         setChat(initialChat && initialChat.id === chatId ? initialChat : null)
         setMessages([])
@@ -1713,11 +1864,15 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       }
       fetchChatDetails(chatId)
     } else {
-        setChat(null)
-        setMessages([])
-        setHasMoreMessages(true)
+      setChat(null)
+      setMessages([])
+      setHasMoreMessages(true)
     }
-	return () => chatDetailsRequestRef.current?.abort()
+    return () => {
+      chatDetailsRequestRef.current?.abort()
+      olderRequest.current?.abort()
+      deviceRefreshRequestRef.current?.abort()
+    }
     // Read counters, previews and shared sender changes are not a new session.
     // A new chat or deliberate sender confirmation may replace its pinned sender.
     // Draft ownership remains chat-scoped and survives this revalidation.
@@ -1774,7 +1929,11 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
         || requestSequence !== deviceRefreshRequestSequenceRef.current
         || activeChatIdRef.current !== targetChatId
       ) return
-      if (!response.ok || !data.success) throw new Error('No se pudo validar el canal')
+      if (!response.ok || !data.success || !data.chat ||
+        (data.chat.account_id && pinnedSenderRef.current.accountId && data.chat.account_id !== pinnedSenderRef.current.accountId) ||
+        (data.chat.id !== targetChatId && !verifiedChatContinuity(data.chat, chatSnapshotRef.current))) {
+        throw new Error('No se pudo validar el canal')
+      }
       reconcileChatSnapshot(data.chat, data.chat_state)
       acceptCanonicalSender(data.device || null, data.chat)
       setValidatedDeviceChatId(targetChatId)
@@ -1793,12 +1952,31 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (!chatId) return
 
     const eventScope = getAuthScope()
+    let wasDisconnected = false
     const unsubscribe = subscribeWebSocket(
       (data: unknown) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const msg = data as any
         const eventType = msg.type || msg.event
         const payload = msg.data || msg.message
+        if (getAuthScope() !== eventScope || isAuthIdentityChanging(eventScope)) return
+        const owner = actor?.accountId || chatSnapshotRef.current?.account_id
+        if (owner && [msg.account_id, payload?.account_id, payload?.message?.account_id]
+          .some(account => account && account !== owner)) return
+        if (payload && sendQueue.pending) {
+          if (eventType === 'message_send_ack') sendQueue.acknowledge(payload)
+          else if (eventType === 'new_message' || eventType === 'message_sent') sendQueue.echo(payload.message || payload)
+          else if (eventType === 'message_status') sendQueue.receipt(payload.chat_id, payload.device_id, payload.message_ids, payload.status, payload.timestamp)
+          else if (eventType === 'chat_deleted') sendQueue.cancel(target => payload.all === true || payload.chat_ids?.includes(target.chatId))
+          else if (eventType === 'chat_sender_changed') sendQueue.cancel(target => payload.chat_id === target.chatId && payload.device_id !== target.deviceId)
+          else if (eventType === 'device_deletion' || (eventType === 'device_status' && payload.status !== 'connected')) {
+            sendQueue.cancel(target => payload.device_id === target.deviceId)
+          } else if (eventType === 'chat_continuity_reconciled') {
+            const continuity = parseChatContinuityEvent(payload)
+            if (continuity) sendQueue.cancel(target => continuity.binding_revision > target.revision
+              && (target.chatId === continuity.canonical_chat_id || continuity.alias_chat_ids.includes(target.chatId)))
+          }
+        }
 
         if (eventType === 'chat_deleted' && (payload?.all === true || Array.isArray(payload?.chat_ids) && payload.chat_ids.includes(chatId))) {
           activeChatIdRef.current = null
@@ -1885,24 +2063,6 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
             updateMessages(prev => {
               const realAlreadyExists = prev.some(message => hasSameMessageIdentity(message, actualMessage))
 
-              if (actualMessage.is_from_me) {
-                const optimisticIndex = findCompatibleOptimisticIndex(prev, actualMessage)
-                if (optimisticIndex >= 0) {
-                  const tempId = prev[optimisticIndex].id
-                  releaseRetryableMedia(tempId, actualMessage.media_url)
-                  return reconcileOptimisticMessage(prev, tempId, actualMessage)
-                }
-                if (realAlreadyExists) {
-                  return prev.map(message => {
-                    if (!hasSameMessageIdentity(message, actualMessage)) return message
-                    const pending = Boolean(reactionQueuesRef.current.get(reactionQueueKey(chatId, message.message_id))?.inFlight)
-                    return mergeCanonicalMessage(message, actualMessage, pending)
-                  })
-                }
-                // No optimistic message pending → safe to add (e.g. sent from another device)
-                return [...prev, actualMessage]
-              }
-
               if (realAlreadyExists) {
                 return prev.map(message => {
                   if (!hasSameMessageIdentity(message, actualMessage)) return message
@@ -1975,33 +2135,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
             }
           }
         } else if (eventType === 'history_sync_complete' && payload) {
-          const belongsToChat = payload.chat_id ? payload.chat_id === chatId : payload.device_id === deviceId
-          if (!belongsToChat) return
-          const finished = payload.finished !== false
-          if (historySyncTimeoutRef.current) {
-            window.clearTimeout(historySyncTimeoutRef.current)
-            historySyncTimeoutRef.current = null
-          }
-          if (!finished) {
-            historySyncTimeoutRef.current = window.setTimeout(() => {
-              setSyncingHistory(false)
-              setHistorySyncFeedback({ kind: 'info', message: 'WhatsApp continúa procesando la recuperación. Puedes seguir usando el chat.' })
-              historySyncTimeoutRef.current = null
-            }, 30000)
-          }
-          setSyncingHistory(!finished)
-          const saved = Number(payload.messages_saved ?? payload.saved ?? 0)
-          const hydrated = Number(payload.quotes_hydrated ?? 0)
-          if (payload.error) {
-            setHistorySyncFeedback({ kind: 'error', message: String(payload.error) })
-          } else if (!finished) {
-            setHistorySyncFeedback({ kind: 'info', message: `Se recuperaron ${saved} mensaje${saved === 1 ? '' : 's'}; WhatsApp continúa buscando mensajes anteriores…` })
-            fetchChatDetails()
-          } else if (saved > 0 || hydrated > 0) {
-            setHistorySyncFeedback({ kind: 'info', message: saved > 0 ? `Se recuperaron ${saved} mensaje${saved === 1 ? '' : 's'} anterior${saved === 1 ? '' : 'es'}.` : `Se actualizaron ${hydrated} respuesta${hydrated === 1 ? '' : 's'} del historial.` })
-            fetchChatDetails()
-          } else {
-            setHistorySyncFeedback({ kind: 'info', message: 'No se encontraron mensajes anteriores nuevos.' })
+          if (eventScope === getAuthScope() && historyChanged(payload, chat?.id || chatId, deviceId || chat?.device_id, chat?.account_id)) {
+            void fetchChatDetails()
           }
         } else if (eventType === 'message_reaction' && payload) {
           // Incoming reaction from contact or self echo
@@ -2049,17 +2184,20 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
         }
       },
       (send) => {
+        if (wasDisconnected && eventScope === getAuthScope()) sendQueue.recheck()
+        wasDisconnected = false
         send(JSON.stringify({
           event: 'subscribe_chat',
           data: { chat_id: chatId, device_id: deviceId }
         }))
-      }
+      },
+      () => { wasDisconnected = true },
     )
 
     return () => {
       unsubscribe()
     }
-  }, [chatId, deviceId, chat, canonicalDevice?.provider, markDisplayedIncomingRead, reconcileReactionSnapshotBaseline, updateReactionProjectionsForChat, applyCanonicalMessageToChat, applyMessageProjectionToChat])
+  }, [chatId, deviceId, chat, actor?.accountId, canonicalDevice?.provider, markDisplayedIncomingRead, reconcileReactionSnapshotBaseline, updateReactionProjectionsForChat, applyCanonicalMessageToChat, applyMessageProjectionToChat])
 
   const fetchChatDetails = async (targetChatId: string | null = chatId) => {
     if (!targetChatId) return
@@ -2067,75 +2205,88 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
 	const controller = new AbortController()
 	chatDetailsRequestRef.current = controller
 	const requestSequence = ++chatDetailsRequestSequenceRef.current
-    const hasCachedMessages = messagesCacheRef.current.has(targetChatId)
-    setLoading(!hasCachedMessages)
+    const baseline = messagesCacheRef.current.get(targetChatId)?.messages
+    const scope = getAuthScope()
+    const isCurrent = () => !controller.signal.aborted && requestSequence === chatDetailsRequestSequenceRef.current
+      && activeChatIdRef.current === targetChatId && getAuthScope() === scope && !isAuthIdentityChanging(scope)
+    setLoading(!baseline)
     setHistoryError('')
     setHistoryRetryMode('initial')
     const token = localStorage.getItem('token')
+    const options = { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }
     let deviceWasValidated = false
     try {
-      const res = await chatRequest(`/api/chats/${targetChatId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-		signal: controller.signal,
+      // Both resources have their own authenticated endpoint. Start together
+      // and settle rejection immediately, even if the other request is slow.
+      const details = chatRequest(`/api/chats/${targetChatId}`, options)
+      const recent = chatRequest(`/api/chats/${targetChatId}/messages?limit=${HISTORY_PAGE_SIZE}`, options)
+        .then(async res => ({ res, data: await res.json().catch(() => null) }))
+        .catch(() => null)
+      const res = await details
+      const data = await res.json().catch(() => null)
+      if (!isCurrent()) return
+      const expected = pinnedSenderRef.current
+      if (!res.ok || !data?.success || !data.chat
+        || (actor && !matchesInboxAccount(actor.accountId, data.chat, data.device))
+        || (expected.accountId && data.chat.account_id && expected.accountId !== data.chat.account_id)
+        || (data.chat.id !== targetChatId && !verifiedChatContinuity(data.chat, {
+          id: targetChatId, jid: expected.jid || data.chat.jid || '', account_id: expected.accountId,
+        }))) {
+        if ([401, 403, 404].includes(res.status) || res.ok) {
+          messagesCacheRef.current.delete(targetChatId)
+          setMessages([])
+          setChat(null)
+        }
+        throw new Error(chatReadError(data?.error, 'No se pudo validar la conversación.', res.status))
+      }
+      reconcileChatSnapshot(data.chat, data.chat_state)
+      acceptCanonicalSender(data.device || null, data.chat)
+      setValidatedDeviceChatId(targetChatId)
+      deviceWasValidated = true
+      const result = await recent
+      if (!isCurrent()) return
+      if (!result?.res.ok || !result.data?.success || !Array.isArray(result.data.messages)) {
+        if (result && [401, 403, 404].includes(result.res.status)) {
+          messagesCacheRef.current.delete(targetChatId)
+          setMessages([])
+          setDeviceValidationState('error')
+        }
+        throw new Error(chatReadError(result?.data?.error, 'No se pudo cargar el historial de mensajes.', result?.res.status))
+      }
+      const incoming = result.data.messages as Message[]
+      const allowedChats = continuityChatIds(data.chat)
+      const account = actor?.accountId || expected.accountId || data.chat.account_id
+      if (incoming.some(row => (row.account_id && account && row.account_id !== account)
+        || (row.chat_id && !allowedChats.has(row.chat_id)))) {
+        throw new Error('No se pudo verificar la cuenta del historial.')
+      }
+      const authoritative = reconcileAuthoritativeMessages(targetChatId, incoming)
+      const nextHasMore = authoritative.length >= HISTORY_PAGE_SIZE
+      setMessages(previous => {
+        if (!isCurrent()) return previous
+        const merged = mergeRecentHistory(previous, authoritative, baseline || [],
+          messageId => Boolean(reactionQueuesRef.current.get(reactionQueueKey(targetChatId, messageId))?.inFlight))
+        cacheMessages(targetChatId, merged, nextHasMore)
+        return merged
       })
-      const data = await res.json().catch(() => ({}))
-	  if (controller.signal.aborted || requestSequence !== chatDetailsRequestSequenceRef.current || activeChatIdRef.current !== targetChatId) return
-      if (res.ok && data.success) {
-        if (data.chat?.id !== targetChatId && !verifiedChatContinuity(data.chat, { id: targetChatId, jid: chatSnapshotRef.current?.jid || data.chat?.jid || '', account_id: chatSnapshotRef.current?.account_id })) throw new Error('La conversación cambió sin continuidad verificada.')
-        reconcileChatSnapshot(data.chat, data.chat_state)
-        acceptCanonicalSender(data.device || null, data.chat)
-        setValidatedDeviceChatId(targetChatId)
-        deviceWasValidated = true
-      } else {
+      setHasMoreMessages(nextHasMore)
+      if (isNearBottomRef.current) scrollToBottom()
+    } catch (error) {
+      if (!isCurrent()) return
+      setHistoryError(chatReadError(error, 'No se pudo cargar el historial de mensajes. Reintenta.'))
+      if (!deviceWasValidated) {
         setCanonicalDevice(null)
         setValidatedDeviceChatId(targetChatId)
         setDeviceValidationState('error')
       }
-
-      // Fetch messages from dedicated endpoint
-      const msgRes = await chatRequest(`/api/chats/${targetChatId}/messages?limit=50`, {
-		headers: { Authorization: `Bearer ${token}` },
-		signal: controller.signal,
-      })
-      const msgData = await msgRes.json().catch(() => null)
-	  if (controller.signal.aborted || requestSequence !== chatDetailsRequestSequenceRef.current || activeChatIdRef.current !== targetChatId) return
-      if (!msgRes.ok || !msgData?.success || !Array.isArray(msgData.messages)) throw new Error(chatReadError(msgData?.error, 'No se pudo cargar el historial de mensajes.', msgRes.status))
-      if (msgData.success && msgData.messages) {
-        const authoritativeMessages = reconcileAuthoritativeMessages(targetChatId, msgData.messages as Message[])
-        const nextHasMore = authoritativeMessages.length >= 50
-		setMessages(previous => {
-		  const merged = mergeFetchedMessages(
-          previous,
-          authoritativeMessages,
-          messageId => Boolean(reactionQueuesRef.current.get(reactionQueueKey(targetChatId, messageId))?.inFlight),
-        )
-		  cacheMessages(targetChatId, merged, nextHasMore)
-		  return merged
-		})
-        setHasMoreMessages(nextHasMore)
-        if (isNearBottomRef.current) scrollToBottom()
-		void markDisplayedIncomingRead(targetChatId, authoritativeMessages)
-
-      }
-    } catch (error) {
-	  if (!controller.signal.aborted) {
-        console.error('Failed to fetch chat', error)
-        if (activeChatIdRef.current === targetChatId) setHistoryError(chatReadError(error, 'No se pudo cargar el historial de mensajes. Reintenta.'))
-        if (!deviceWasValidated && activeChatIdRef.current === targetChatId) {
-          setCanonicalDevice(null)
-          setValidatedDeviceChatId(targetChatId)
-          setDeviceValidationState('error')
-        }
-      }
     } finally {
-	  if (chatDetailsRequestRef.current === controller) chatDetailsRequestRef.current = null
-	  if (!controller.signal.aborted && requestSequence === chatDetailsRequestSequenceRef.current && activeChatIdRef.current === targetChatId) {
-        setLoading(false)
-      }
+      if (chatDetailsRequestRef.current === controller) chatDetailsRequestRef.current = null
+      if (isCurrent()) setLoading(false)
     }
   }
 
   const scrollToBottom = () => {
+    if (!historyContextRef.current) navigationEpoch.current++
     const targetChatId = activeChatIdRef.current
     isNearBottomRef.current = true
     setIsFollowingLatest(true)
@@ -2152,51 +2303,57 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     const targetChatId = chatId
     const targetMessages = messagesCacheRef.current.get(targetChatId)?.messages || messages
     const offset = targetMessages.filter(message => !message.id.startsWith('optimistic-')).length
+    if (!canLoadHistoryPage(offset, Boolean(chatDetailsRequestRef.current), hasMoreMessages, historyContextRef.current)) return
+    const controller = new AbortController()
+    olderRequest.current?.abort()
+    olderRequest.current = controller
+    const scope = getAuthScope()
+    const current = () => activeChatIdRef.current === targetChatId && !controller.signal.aborted && getAuthScope() === scope
     loadingMoreRef.current = true
     setLoadingMore(true)
     setHistoryError('')
     setHistoryRetryMode('older')
     const token = localStorage.getItem('token')
     try {
-      const res = await chatRequest(`/api/chats/${targetChatId}/messages?limit=50&offset=${offset}`, {
+      const res = await chatRequest(`/api/chats/${targetChatId}/messages?limit=${HISTORY_PAGE_SIZE}&offset=${offset}`, {
+        signal: controller.signal,
         headers: { Authorization: `Bearer ${token}` }
       })
       const data = await res.json().catch(() => null)
-      if (activeChatIdRef.current !== targetChatId) return
+      if (!current()) return
       if (!res.ok || !data?.success || !Array.isArray(data.messages)) throw new Error(chatReadError(data?.error, 'No se pudieron cargar los mensajes anteriores.', res.status))
       if (data.success && data.messages) {
+        const snapshot = chatSnapshotRef.current
+        if (!snapshot) return
+        const allowedChats = continuityChatIds(snapshot)
+        if (data.messages.some((row: Message) => (row.account_id && snapshot.account_id && row.account_id !== snapshot.account_id)
+          || (row.chat_id && !allowedChats.has(row.chat_id)))) throw new Error('No se pudo verificar el historial anterior.')
         const authoritativeMessages = reconcileAuthoritativeMessages(targetChatId, data.messages as Message[])
         if (authoritativeMessages.length === 0) {
+          cacheMessages(targetChatId, messagesCacheRef.current.get(targetChatId)?.messages || targetMessages, false)
           setHasMoreMessages(false)
         } else {
-          // Preserve scroll position
-          const container = messagesContainerRef.current
-          const prevHeight = container?.scrollHeight || 0
-          const prevScrollTop = container?.scrollTop || 0
-          const nextHasMore = authoritativeMessages.length >= 50
-          updateMessages(prev => {
+          if (!isNearBottomRef.current && !historyContextRef.current) {
+            pendingPrepend.current = captureConversationAnchor(messagesContainerRef.current, targetChatId)
+          }
+          const nextHasMore = authoritativeMessages.length >= HISTORY_PAGE_SIZE
+          setMessages(prev => {
+            if (!current()) return prev
             const existingKeys = new Set(prev.flatMap(message => [message.id, message.message_id].filter(Boolean)))
             const olderMessages = authoritativeMessages.filter(message =>
               !existingKeys.has(message.id) && !existingKeys.has(message.message_id)
             )
-            const nextMessages = [...olderMessages, ...prev]
+            const nextMessages = [...orderChatMessages(olderMessages), ...prev]
             cacheMessages(targetChatId, nextMessages, nextHasMore)
             return nextMessages
-          }, targetChatId)
-          setHasMoreMessages(nextHasMore)
-          // Restore scroll position after prepending
-          requestAnimationFrame(() => {
-            if (container) {
-              container.scrollTop = prevScrollTop + container.scrollHeight - prevHeight
-            }
           })
+          setHasMoreMessages(nextHasMore)
         }
       }
     } catch (err) {
-      console.error('Failed to load older messages', err)
-      if (activeChatIdRef.current === targetChatId) setHistoryError(chatReadError(err, 'No se pudieron cargar los mensajes anteriores. Reintenta.'))
+      if (current()) setHistoryError(chatReadError(err, 'No se pudieron cargar los mensajes anteriores. Reintenta.'))
     } finally {
-      if (activeChatIdRef.current === targetChatId) {
+      if (current()) {
         loadingMoreRef.current = false
         setLoadingMore(false)
       }
@@ -2213,36 +2370,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (reachedBottom && chatId) void markDisplayedIncomingRead(chatId, messagesCacheRef.current.get(chatId)?.messages || messages)
     setIsFollowingLatest(current => current === nearBottom ? current : nearBottom)
     if (nearBottom) setPendingLatestMessages(0)
-    if (container.scrollTop < 80 && hasMoreMessages && !historyError && !loadingMore && !loadingMoreRef.current) {
+    if (restoringEpoch.current !== navigationEpoch.current && container.scrollTop < 80 && hasMoreMessages && !historyError && !loadingMore && !loadingMoreRef.current) {
       loadOlderMessages()
     }
-  }
-
-  const sendFrozenText = async (tempId: string, body: string, targetChatId: string, targetDeviceId: string, wasUncertain = false) => {
-    const scope = getAuthScope()
-    let result: ReturnType<typeof textSendResult>
-    try {
-      const response = await chatRequest('/api/messages/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
-        body,
-      })
-      result = textSendResult(response.status, await response.json().catch(() => null), targetChatId, targetDeviceId)
-    } catch {
-      result = textSendResult(0, null, targetChatId, targetDeviceId)
-    }
-    if (scope !== getAuthScope() || !textSendPayloadsRef.current.has(tempId)) return
-    if (result.state === 'confirmed') {
-      textSendPayloadsRef.current.delete(tempId)
-      const canonical = result.message
-      updateMessagesForChat(targetChatId, rows => reconcileOptimisticMessage(rows, tempId, canonical))
-      return
-    }
-    const uncertain = result.state === 'uncertain' || wasUncertain
-    updateMessagesForChat(targetChatId, rows => rows.map(row => row.id === tempId
-      ? { ...row, status: uncertain ? 'sending' : 'failed', send_phase: uncertain ? 'uncertain' : undefined }
-      : row))
-    if (activeChatIdRef.current === targetChatId) setComposerFeedback({ kind: uncertain ? 'info' : 'error', message: result.detail })
   }
 
   const handleSendMessage = async () => {
@@ -2259,24 +2389,14 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (activeMessageSendRef.current !== null || (chatId && sendingChatsRef.current.has(chatId))) return
 
     const targetChatId = chatId
-    const requestSequence = ++messageSendSequenceRef.current
-    activeMessageSendRef.current = requestSequence
-    if (targetChatId) sendingChatsRef.current.add(targetChatId)
-    setSendingMessage(true)
-
-    const finishMessageSend = () => {
-      if (targetChatId) sendingChatsRef.current.delete(targetChatId)
-      if (activeChatIdRef.current === targetChatId) setSendingMessage(false)
-      if (
-        activeChatIdRef.current !== targetChatId ||
-        activeMessageSendRef.current !== requestSequence
-      ) return
-      activeMessageSendRef.current = null
-      setSendingMessage(false)
-    }
-
-    // Handle edit mode
+    const target = captureSendTarget()
+    if (!target) return
+    // Edits keep their exclusive editor. Ordinary sends never lock the composer.
     if (editingMsg) {
+      const requestSequence = ++messageSendSequenceRef.current
+      activeMessageSendRef.current = requestSequence
+      sendingChatsRef.current.add(targetChatId)
+      setSendingMessage(true)
       const editScope = getAuthScope()
       const token = localStorage.getItem('token')
       let editSucceeded = false
@@ -2307,7 +2427,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
         console.error('Failed to edit message', err)
         setComposerFeedback({ kind: 'error', message: 'No se pudo conectar con WhatsApp para editar el mensaje.' })
       } finally {
-        finishMessageSend()
+        sendingChatsRef.current.delete(targetChatId)
+        if (activeMessageSendRef.current === requestSequence) activeMessageSendRef.current = null
+        if (activeChatIdRef.current === targetChatId) setSendingMessage(false)
       }
       if (!editSucceeded) return
       if (activeChatIdRef.current !== targetChatId) return
@@ -2359,8 +2481,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     scrollToBottom()
 
     const attentionBoundary = observedIncomingBoundary(messagesCacheRef.current.get(targetChatId!)?.messages || messages, chat)
+    const operationId = crypto.randomUUID()
     const frozenPayload = JSON.stringify({
-                client_operation_id: crypto.randomUUID(),
+                client_operation_id: operationId,
                 attention_through_message_id: attentionBoundary,
                 defer_attention: !attentionBoundary,
                 device_id: deviceId,
@@ -2374,184 +2497,53 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                 quoted_sender_name: replyingTo?.from_name,
                 quoted_is_from_me: Boolean(replyingTo?.is_from_me),
             })
-    textSendPayloadsRef.current.set(tempId, frozenPayload)
-    try {
-        await sendFrozenText(tempId, frozenPayload, targetChatId, deviceId)
-    } finally {
-        finishMessageSend()
-    }
+    void sendQueue.enqueue({ target, tempId, operationId, type: 'text', body: frozenPayload })
   }
 
-  const transmitRetryableMedia = async (
-    tempId: string,
-    media: RetryableMedia,
-    targetChatId: string,
-    targetChatJid: string,
-    targetDeviceId: string,
-  ): Promise<boolean> => {
-    const token = localStorage.getItem('token')
-    try {
-      let uploadedMediaUrl = media.uploadedMediaUrl
-      if (!uploadedMediaUrl) {
-        updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === tempId ? { ...message, send_phase: 'uploading' } : message))
-        const formData = new FormData()
-        formData.append('file', media.file)
-        formData.append('folder', 'uploads')
-
-        const uploadRes = await chatRequest('/api/media/upload', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-          body: formData,
-        })
-        const uploadData = await uploadRes.json().catch(() => ({}))
-        if (!uploadRes.ok || !uploadData.success) {
-          throw new Error(uploadData.error || 'Error al subir archivo')
-        }
-        uploadedMediaUrl = uploadData.proxy_url || uploadData.public_url
-        if (!uploadedMediaUrl) throw new Error('La subida no devolvió una URL válida')
-        media.uploadedMediaUrl = uploadedMediaUrl
-      }
-
-      media.frozenPayload ||= JSON.stringify({
-          client_operation_id: media.operationId,
-          attention_through_message_id: media.attentionBoundary,
-          defer_attention: !media.attentionBoundary,
-          device_id: targetDeviceId,
-          chat_id: targetChatId,
-          to: targetChatJid,
-          body: media.caption,
-          mentions: media.mentions,
-          media_url: uploadedMediaUrl,
-          media_type: media.type,
-          media_filename: media.file.name,
-          quoted_message_id: media.quotedMessageId,
-          quoted_body: media.quotedBody,
-          quoted_sender: media.quotedSender,
-          quoted_sender_name: media.quotedSenderName,
-          quoted_is_from_me: media.quotedIsFromMe,
-        })
-      updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === tempId ? { ...message, send_phase: 'sending' } : message))
-      const res = await chatRequest('/api/messages/send', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: media.frozenPayload,
-
-      })
-      const data = await res.json().catch(() => ({}))
-      // An authoritative echo may have confirmed the operation before HTTP finishes.
-      if (mediaRetryRef.current.get(tempId) !== media) return true
-      if ((res.ok && (data.success !== true || !isCanonicalMediaSendAck(data.message, { chatId: targetChatId, deviceId: targetDeviceId, mediaType: media.type, mediaUrl: uploadedMediaUrl }))) || data.code === 'send_outcome_pending') {
-        media.uncertain = true
-        updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === tempId && message.status === 'sending' ? { ...message, send_phase: 'uncertain' } : message))
-        if (activeChatIdRef.current === targetChatId) setComposerFeedback({ kind: 'info', message: MEDIA_SEND_UNCERTAIN_MESSAGE })
-        return false
-      }
-      if (!res.ok || !data.success) throw new Error(data.error || 'Error al enviar archivo')
-      updateMessagesForChat(targetChatId, prev => reconcileOptimisticMessage(prev, tempId, data.message as Message))
-      releaseRetryableMedia(tempId, data.message.media_url)
-      return true
-    } catch (err) {
-      if (mediaRetryRef.current.get(tempId) !== media) return true
-      console.error('[ChatMedia]', err)
-      updateMessagesForChat(targetChatId, prev => prev.map(message =>
-        message.id === tempId ? { ...message, status: 'failed' } : message
-      ))
-      if (activeChatIdRef.current === targetChatId) {
-        const detail = err instanceof Error && err.message.trim()
-          ? err.message.trim()
-          : 'No se pudo enviar el archivo'
-        setComposerFeedback({ kind: 'error', message: `${detail}. Puedes reintentarlo desde el mensaje.` })
-      }
-      return false
-    } finally {
-      sendingChatsRef.current.delete(targetChatId)
-      if (activeChatIdRef.current === targetChatId) setSendingMessage(false)
+  const prepareMedia = async (media: RetryableMedia, target: SendTarget, signal: AbortSignal, headers: Headers) => {
+    if (!media.uploadedMediaUrl) {
+      const formData = new FormData()
+      formData.append('file', media.file)
+      formData.append('folder', 'uploads')
+      const response = await fetch('/api/media/upload', { method: 'POST', headers, body: formData, signal })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data.success) throw new Error(data.error || 'Error al subir archivo')
+      media.uploadedMediaUrl = data.proxy_url || data.public_url
+      if (!media.uploadedMediaUrl) throw new Error('La subida no devolvió una URL válida')
     }
+    return JSON.stringify({
+      client_operation_id: media.operationId, attention_through_message_id: media.attentionBoundary,
+      defer_attention: !media.attentionBoundary, device_id: target.deviceId, chat_id: target.chatId, to: target.jid,
+      body: media.caption, mentions: media.mentions, media_url: media.uploadedMediaUrl,
+      media_type: media.type, media_filename: media.file.name,
+      quoted_message_id: media.quotedMessageId, quoted_body: media.quotedBody, quoted_sender: media.quotedSender,
+      quoted_sender_name: media.quotedSenderName, quoted_is_from_me: media.quotedIsFromMe,
+    })
   }
 
-  const handleRetrySend = async (failedMsg: Message) => {
-    if (suspendedRef.current) return
-    if (effectiveReadOnly || !chat || !deviceId || !chatId) return
-    const targetChatId = chatId
-    const targetChatJid = chat.jid
-    const targetDeviceId = deviceId
-
-    const frozenPayload = textSendPayloadsRef.current.get(failedMsg.id)
-    if (frozenPayload) {
-      if (sendingChatsRef.current.has(targetChatId)) return
-      sendingChatsRef.current.add(targetChatId)
-      setSendingMessage(true)
-      updateMessagesForChat(targetChatId, previous => previous.map(message => message.id === failedMsg.id ? { ...message, status: 'sending', send_phase: 'sending' } : message))
-      try {
-        await sendFrozenText(failedMsg.id, frozenPayload, targetChatId, targetDeviceId, failedMsg.send_phase === 'uncertain')
-      } finally {
-        sendingChatsRef.current.delete(targetChatId)
-        if (activeChatIdRef.current === targetChatId) setSendingMessage(false)
-      }
+  const handleRetrySend = (message: Message) => {
+    const target = captureSendTarget(0)
+    if (!target) return
+    if (quickReplyDraft?.items?.some(item => item.sendTempId === message.id)) {
+      void handleSendQuickReplyDraft()
       return
     }
-
-    const retryableMedia = mediaRetryRef.current.get(failedMsg.id)
-    if (retryableMedia) {
-      if (retryableMedia.uncertain) { setComposerFeedback({ kind: 'info', message: MEDIA_SEND_UNCERTAIN_MESSAGE }); return }
-      if (sendingChatsRef.current.has(targetChatId)) return
-      sendingChatsRef.current.add(targetChatId); setSendingMessage(true)
-      updateMessagesForChat(targetChatId, prev => prev.map(message => message.id === failedMsg.id ? { ...message, status: 'sending' } : message))
-      await transmitRetryableMedia(failedMsg.id, retryableMedia, targetChatId, targetChatJid, targetDeviceId)
-      return
-    }
-
-    const savedSticker = failedMsg.message_type === 'sticker' && Boolean(failedMsg.media_url)
-    if (failedMsg.message_type && failedMsg.message_type !== 'text' && !savedSticker) {
-      setComposerFeedback({ kind: 'error', message: 'El archivo original ya no está disponible. Vuelve a adjuntarlo.' })
-      return
-    }
-
-    updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === failedMsg.id ? { ...m, status: 'sending' } : m))
-
-    const token = localStorage.getItem('token')
-    try {
-      const res = await chatRequest('/api/messages/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          device_id: targetDeviceId,
-          chat_id: targetChatId,
-          to: targetChatJid,
-          body: failedMsg.body,
-          media_url: savedSticker ? failedMsg.media_url : undefined,
-          media_type: savedSticker ? 'sticker' : undefined,
-          quoted_message_id: failedMsg.quoted_message_id,
-          quoted_body: failedMsg.quoted_body,
-          quoted_sender: failedMsg.quoted_sender,
-          mentions: failedMsg.mentions,
-          quoted_is_from_me: failedMsg.quoted_is_from_me,
-        }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (res.ok && data.success && data.message) {
-        updateMessagesForChat(targetChatId, prev => reconcileOptimisticMessage(prev, failedMsg.id, data.message as Message))
-      } else {
-        throw new Error(data.error || 'Error al reenviar mensaje')
-      }
-    } catch (err) {
-      console.error('[ChatRetry]', err)
-      updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === failedMsg.id ? { ...m, status: 'failed' } : m))
-      if (activeChatIdRef.current === targetChatId) {
-        setComposerFeedback({ kind: 'error', message: 'No se pudo reenviar el mensaje.' })
-      }
-    }
+    if (!sendQueue.retry(target, message.id)) setComposerFeedback({ kind: 'info', message: 'No podemos volver a enviar este mensaje desde la línea actual. Comprueba el historial.' })
   }
 
+  const handleDiscardSend = (message: Message) => {
+    const target = captureSendTarget(0)
+    if (target) sendQueue.discard(target, message.id)
+  }
+
+  const currentSendTarget = useStableCallback(captureSendTarget)
   const handleSendMedia = async (file: File, mediaType: OutgoingMediaType, caption?: string, mentionRanges: MentionRange[] = []): Promise<boolean> => {
     if (suspendedRef.current) return false
     if (effectiveReadOnly || (mediaType === 'sticker' && !canSendStickers) || !chat || !deviceId || !chatId) return false
     const targetChatId = chatId
-    const targetChatJid = chat.jid
-    const targetDeviceId = deviceId
-    if (sendingChatsRef.current.has(targetChatId) || activeMessageSendRef.current !== null) return false
-    sendingChatsRef.current.add(targetChatId); setSendingMessage(true)
+    const target = captureSendTarget()
+    if (!target || sendingChatsRef.current.has(targetChatId) || activeMessageSendRef.current !== null) return false
+    const epoch = senderEpochRef.current
     const quote = replyingTo
     const attentionBoundary = observedIncomingBoundary(messagesCacheRef.current.get(targetChatId)?.messages || messages, chat)
 
@@ -2565,13 +2557,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       }
     }
 
-    if (suspendedRef.current) {
-      sendingChatsRef.current.delete(targetChatId)
-      if (activeChatIdRef.current === targetChatId) setSendingMessage(false)
-      return false
-    }
-
-    if (!mediaMountedRef.current || activeChatIdRef.current !== targetChatId) { sendingChatsRef.current.delete(targetChatId); return false }
+    if (suspendedRef.current || !mediaMountedRef.current || activeChatIdRef.current !== targetChatId ||
+      epoch !== senderEpochRef.current || !sendQueue.canEnqueue(target)) return false
+    const validated = currentSendTarget()
+    if (!validated || !sameSendTarget(target, validated)) return false
 
     const tempId = `optimistic-${++optimisticIdRef.current}`
     const previewUrl = URL.createObjectURL(fileToSend)
@@ -2620,7 +2609,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (quote) setReplyingTo(null)
     setActivePopup(null)
     scrollToBottom()
-    void transmitRetryableMedia(tempId, retryableMedia, targetChatId, targetChatJid, targetDeviceId)
+    void sendQueue.enqueue({
+      target, tempId, type: mediaType, operationId: retryableMedia.operationId,
+      prepare: (signal, headers) => prepareMedia(retryableMedia, target, signal, headers),
+    })
     return true
   }
 
@@ -2641,6 +2633,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (!quickReplyDraft || effectiveReadOnly || !chat || !deviceId || !chatId || activeMessageSendRef.current !== null || sendingChatsRef.current.has(chatId)) return
     if (!quickReplyDraft.items?.some(item => item.type === 'media' || item.text?.trim()) && !messageText.trim()) { setComposerFeedback({ kind: 'info', message: 'Añade un mensaje antes de enviar la respuesta rápida.' }); return }
     const targetChatId = chatId
+    const target = captureSendTarget()
+    if (!target) return
     const sequence = ++messageSendSequenceRef.current
     activeMessageSendRef.current = sequence
     sendingChatsRef.current.add(targetChatId)
@@ -2661,22 +2655,29 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
         const item = progress.items![index]
         if (item.sent) continue
         if (activeChatIdRef.current !== targetChatId) return
+        const currentTarget = currentSendTarget(0)
+        if (!currentTarget || !sameSendTarget(target, currentTarget)) throw new Error('Cambió la sesión de envío. Comprueba el historial antes de continuar.')
         const payload = item.payload!
+        if (payload.chat_id !== target.chatId || payload.device_id !== target.deviceId || payload.to !== target.jid || !sendActorIsCurrent(target)) {
+          throw new Error('Cambió la línea o el chat de esta respuesta. No se enviarán los bloques pendientes.')
+        }
         const tempId = item.sendTempId || `optimistic-${item.operationId}`
         progress = { ...progress, items: progress.items!.map(row => row.id === item.id ? { ...row, sendTempId: tempId } : row), error: undefined }
         publish(progress)
         const optimistic: Message = { id: tempId, message_id: tempId, is_from_me: true, is_read: false, status: 'sending', timestamp: new Date().toISOString(), body: String(payload.body || ''), mentions: payload.mentions as ChatMention[], message_type: String(payload.media_type || 'text'), media_url: payload.media_url as string, media_filename: payload.media_filename as string, quoted_message_id: payload.quoted_message_id as string, quoted_body: payload.quoted_body as string, quoted_sender: payload.quoted_sender as string, quoted_is_from_me: payload.quoted_is_from_me as boolean }
-        updateMessagesForChat(targetChatId, current => current.some(row => row.id === tempId) ? current.map(row => row.id === tempId ? optimistic : row) : [...current, optimistic])
-        const response = await chatRequest('/api/messages/send', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` }, body: JSON.stringify(payload) })
-        const data = await response.json().catch(() => ({}))
-        if (!response.ok || !data.success || !data.message) {
-          updateMessagesForChat(targetChatId, current => current.map(row => row.id === tempId ? { ...row, status: 'failed' } : row))
-          throw new Error(data.code === 'send_outcome_pending' ? 'Estamos verificando este envío. Reintenta para consultar su resultado; no se duplicará.' : data.error || 'El envío se detuvo. Reintenta para continuar desde este mensaje.')
+        let confirmed = completedQuickOperations.current.has(item.operationId)
+        if (!confirmed && item.sendTempId) {
+          confirmed = Boolean(await sendQueue.retry(target, tempId))
+        } else if (!confirmed) {
+          updateMessagesForChat(targetChatId, current => [...current, optimistic])
+          confirmed = await sendQueue.enqueue({ target, tempId, operationId: item.operationId, type: optimistic.message_type!, body: JSON.stringify(payload), quick: true })
         }
-        updateMessagesForChat(targetChatId, current => reconcileOptimisticMessage(current, tempId, data.message))
+        if (!confirmed) throw new Error('El envío se detuvo. Comprueba el mensaje pendiente antes de continuar.')
+        completedQuickOperations.current.delete(item.operationId)
         progress = { ...progress, items: progress.items!.map(row => row.id === item.id ? { ...row, sent: true } : row) }
         publish(progress)
       }
+      if (!sendActorIsCurrent(target) || activeChatIdRef.current !== targetChatId) return
       await acknowledgeAttention(targetChatId, progress.throughMessageId || '')
       publish(null)
       if (activeChatIdRef.current === targetChatId) { scrollToBottom(); requestAnimationFrame(() => { if (!suspendedRef.current) inputRef.current?.focus() }) }
@@ -2700,8 +2701,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       }
 
       const targetChatId = chatId
-      const targetChatJid = chat.jid
-      const targetDeviceId = deviceId
+      const target = captureSendTarget()
+      if (!target) return
       const quote = replyingTo
 
       const tempId = `optimistic-${++optimisticIdRef.current}`
@@ -2726,46 +2727,14 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       if (quote) setReplyingTo(null)
       if (activeChatIdRef.current === targetChatId) scrollToBottom()
 
-      const token = localStorage.getItem('token')
-      try {
-        const res = await chatRequest('/api/messages/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-              device_id: targetDeviceId,
-              chat_id: targetChatId,
-              to: targetChatJid,
-              media_url: stickerUrl,
-              media_type: 'sticker',
-              quoted_message_id: quote?.message_id || quote?.id,
-              quoted_body: quote?.body || quote?.media_filename,
-              quoted_sender: quote?.is_from_me ? 'Me' : (quote?.from_jid || quote?.from_name),
-              quoted_is_from_me: quote?.is_from_me,
-          })
-        })
-        const data = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data.error || 'Error al enviar sticker')
-        if (data.success) {
-          const realMsg = data.message
-          if (realMsg) {
-            updateMessagesForChat(targetChatId, prev => reconcileOptimisticMessage(prev, tempId, realMsg as Message))
-          } else {
-            updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === tempId ? { ...m, status: 'sent' } : m))
-          }
-        } else {
-          throw new Error(data.error || 'Error al enviar sticker')
-        }
-      } catch (err) {
-        console.error('[ChatSticker]', err)
-        updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m))
-        if (activeChatIdRef.current === targetChatId) {
-          setComposerFeedback({
-            kind: 'error',
-            message: err instanceof Error ? err.message : 'No se pudo enviar el sticker.',
-          })
-          void loadSavedStickers()
-        }
-      }
+      const operationId = crypto.randomUUID()
+      void sendQueue.enqueue({ target, tempId, operationId, type: 'sticker', body: JSON.stringify({
+        client_operation_id: operationId, device_id: target.deviceId, chat_id: targetChatId, to: target.jid,
+        media_url: stickerUrl, media_type: 'sticker', quoted_message_id: quote?.message_id || quote?.id,
+        quoted_body: quote?.body || quote?.media_filename,
+        quoted_sender: quote?.is_from_me ? 'Me' : (quote?.from_jid || quote?.from_name),
+        quoted_is_from_me: quote?.is_from_me,
+      }) })
   }
 
   const beginAttachmentDraft = (files: File[], forceDocument = false) => {
@@ -2827,11 +2796,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
     if (suspendedRef.current) return
     if (effectiveReadOnly || !chat || !deviceId || !chatId) return
     const targetChatId = chatId
-    const targetChatJid = chat.jid
-    const targetDeviceId = deviceId
+    const target = captureSendTarget(contacts.length)
+    if (!target) return
     setShowContactPicker(false)
     setShowAttachments(false)
-    const token = localStorage.getItem('token')
     for (const contact of contacts) {
       const tempId = `optimistic-${++optimisticIdRef.current}`
       const displayName = contact.name || contact.phone || 'Contacto'
@@ -2851,26 +2819,11 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       }
       updateMessagesForChat(targetChatId, prev => [...prev, optimisticMsg])
       if (activeChatIdRef.current === targetChatId) scrollToBottom()
-      try {
-        const res = await chatRequest('/api/messages/send-contact', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            device_id: targetDeviceId,
-            to: targetChatJid,
-            contact_name: displayName,
-            contact_phone: contact.phone,
-          })
-        })
-        const data = await res.json()
-        if (data.success && data.message) {
-          updateMessagesForChat(targetChatId, prev => reconcileOptimisticMessage(prev, tempId, data.message as Message))
-        } else {
-          updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m))
-        }
-      } catch {
-        updateMessagesForChat(targetChatId, prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m))
-      }
+      const operationId = crypto.randomUUID()
+      void sendQueue.enqueue({ target, tempId, operationId, type: 'contact', body: JSON.stringify({
+        client_operation_id: operationId, device_id: target.deviceId, chat_id: target.chatId, to: target.jid,
+        contact_name: displayName, contact_phone: contact.phone,
+      }) })
     }
   }
 
@@ -2911,6 +2864,10 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (sendOnEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode }, touchKeyboard)) {
        e.preventDefault()
+       if (draftWhileValidating) {
+         setComposerFeedback({ kind: 'info', message: 'Validando la línea. Tu borrador se conserva. Pulsa Enter al terminar la validación.' })
+         return
+       }
        handleSendMessage()
     }
   }
@@ -2919,6 +2876,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
      setMessageText(text)
      const command = extractQuickReplyCommand(text)
      if (command) {
+       if (activePopup) closeMobileAccessory({ consumeHistory: false })
+       setShowAttachments(false)
        setQuickReplyFilter(command.query)
        setShowQuickReply(true)
      } else if (showQuickReply) {
@@ -3243,6 +3202,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const openMessageDocument = useCallback((document: ChatDocumentDescriptor) => setViewDocument(document), [])
   const closeMessageDocument = useCallback(() => setViewDocument(null), [])
   const retryMessage = useStableCallback(handleRetrySend)
+  const discardSend = useStableCallback(handleDiscardSend)
   const revealQuotedMessageStable = useStableCallback(revealQuotedMessage)
   const beginReplyStable = useStableCallback(handleBeginReply)
   const beginForwardStable = useStableCallback(handleBeginForward)
@@ -3253,12 +3213,32 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
   const toggleSavedStickerStable = useStableCallback(handleToggleSavedSticker)
   const reactToMessageStable = useStableCallback(handleReactMessage)
   const sendStickerStable = useStableCallback(handleSendSticker)
-  const insertMobileEmoji = useCallback((emoji: string) => {
-    inputRef.current?.insertAtCaret(emoji, { restoreFocus: false })
-  }, [])
-  const closeMobileAccessoryWithoutHistory = useCallback(() => {
-    closeMobileAccessory({ consumeHistory: false })
-  }, [closeMobileAccessory])
+  const insertComposerEmoji = useCallback((emoji: string) => {
+    inputRef.current?.insertAtCaret(emoji, { restoreFocus: !compactActions })
+  }, [compactActions])
+  const closeComposerAccessory = useCallback(() => {
+    if (compactActions) closeMobileAccessory({ consumeHistory: false })
+    else setActivePopup(null)
+  }, [closeMobileAccessory, compactActions])
+  const composerAccessory = !effectiveReadOnly && activePopup && (
+    <MobileComposerAccessory
+      activeTab={canSendStickers ? activePopup : 'emoji'}
+      ready={!compactActions || mobileAccessoryReady}
+      height={compactActions ? mobileAccessoryHeight : undefined}
+      canSendStickers={canSendStickers}
+      onTabChange={openMobileAccessory}
+      onClose={closeComposerAccessory}
+      onEmojiSelect={insertComposerEmoji}
+      onStickerSelect={sendStickerStable}
+      savedStickers={savedStickers}
+      savedStickerUrls={savedStickerUrls}
+      savingStickerUrls={savingStickerUrls}
+      savedLoading={savedStickersLoading}
+      savedError={savedStickersError}
+      onToggleSavedSticker={toggleSavedStickerStable}
+      onRefreshSavedStickers={loadSavedStickers}
+    />
+  )
 
   if (!chat && loading) {
        return (
@@ -3359,7 +3339,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
 	                       <ConversationMenu anchor={headerMenuTriggerRef}>
                          <button type="button" role="menuitem" disabled={pinPending || personalPins.pending.has(chat.id)} onClick={() => { setShowHeaderMenu(false); if (onTogglePin) onTogglePin(); else void personalPins.toggle(chat); requestAnimationFrame(() => headerMenuTriggerRef.current?.focus()) }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40">{chat.is_pinned ? <PinOff className="h-4 w-4 text-slate-400" /> : <Pin className="h-4 w-4 text-slate-400" />}{chat.is_pinned ? 'Desfijar para mí' : 'Fijar para mí'}</button>
 	                         <button type="button" role="menuitem" onClick={() => { setShowContactInfo(true); setShowHeaderMenu(false) }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"><PanelRight className="h-4 w-4 text-slate-400" /> Ver detalles</button>
-	                         <button type="button" role="menuitem" onClick={() => { void handleRequestHistorySync(); setShowHeaderMenu(false) }} disabled={syncingHistory || effectiveReadOnly} title={effectiveReadOnly ? readOnlyReason : undefined} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"><RefreshCw className={`h-4 w-4 text-slate-400 ${syncingHistory ? 'animate-spin' : ''}`} /> {syncingHistory ? 'Recuperando historial…' : 'Recuperar mensajes anteriores'}</button>
+	                         <button type="button" role="menuitem" onClick={() => { void handleRequestHistorySync(); setShowHeaderMenu(false) }} disabled={syncingHistory || !!historyDisabled} title={historyDisabled} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"><RefreshCw className={`h-4 w-4 text-slate-400 ${syncingHistory ? 'motion-safe:animate-spin' : ''}`} /> {syncingHistory ? 'Recuperando historial…' : 'Recuperar mensajes anteriores'}</button>
 	                         {onRequestDelete && <><div className="my-1 border-t border-slate-100" /><button type="button" role="menuitem" disabled={Boolean(chatDeletionIssue(chat))} title={chatDeletionIssue(chat) || undefined} onClick={() => { setShowHeaderMenu(false); if (!chatDeletionIssue(chat)) onRequestDelete() }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"><Trash2 className="h-4 w-4" /> <span className="min-w-0"><span className="block">Eliminar del CRM</span>{chatDeletionIssue(chat) && <span className="block text-[10px] font-normal leading-4">{chatDeletionIssue(chat)}</span>}</span></button></>}
                        </ConversationMenu>
                      )}
@@ -3415,34 +3395,12 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
          )}
 
          {showSearch && (
-           <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2 shadow-sm" role="search">
-             <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 focus-within:border-emerald-400 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-100 md:flex-nowrap">
-               <div className="flex min-h-11 min-w-0 flex-1 basis-[calc(100%-3rem)] items-center gap-2 px-2 md:basis-auto">
-                 <Search className="h-4 w-4 shrink-0 text-slate-400" />
-                 <input autoFocus type="search" value={searchQuery} onChange={event => setSearchQuery(event.target.value)} placeholder="Buscar mensajes…" className="min-w-0 flex-1 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-400" aria-label="Texto a buscar" />
-               </div>
-               <div className="order-last flex min-h-11 w-full items-center justify-between border-t border-slate-200 px-1 pt-1 md:order-none md:w-auto md:gap-1 md:border-0 md:p-0">
-                 {searchLoading ? <span className="ml-2 h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-emerald-200 border-t-emerald-600" aria-label="Buscando" /> : (
-                   <span className="shrink-0 px-2 text-xs font-semibold tabular-nums text-slate-500" title={searchResult?.body || searchResult?.media_filename || undefined}>
-                     {searchQuery.trim().length < 2 ? '2+ caracteres' : searchTotal > 0 ? `${searchResultIndex + 1} de ${searchTotal}` : 'Sin resultados'}
-                   </span>
-                 )}
-                 <div className="flex items-center gap-1">
-                   <button type="button" onClick={() => void fetchSearchResult(searchQuery.trim(), searchResultIndex - 1)} disabled={searchLoading || searchResultIndex <= 0 || searchTotal === 0} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-30" aria-label="Resultado más reciente"><ChevronUp className="h-4 w-4" /></button>
-                   <button type="button" onClick={() => void fetchSearchResult(searchQuery.trim(), searchResultIndex + 1)} disabled={searchLoading || searchResultIndex + 1 >= searchTotal} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-30" aria-label="Resultado anterior"><ChevronDown className="h-4 w-4" /></button>
-                 </div>
-               </div>
-               <button type="button" onClick={closeSearch} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Cerrar búsqueda"><X className="h-4 w-4" /></button>
-	             </div>
-	             {searchError ? (
-	               <p className="mt-1.5 px-1 text-xs font-medium text-red-600" role="alert">{searchError}</p>
-	             ) : searchResult && !searchLoading ? (
-	               <p className="mt-1.5 truncate px-1 text-xs text-slate-500" title={searchResult.body || searchResult.media_filename || 'Mensaje multimedia'}>Coincidencia: {searchResult.body || searchResult.media_filename || 'Mensaje multimedia'}</p>
-	             ) : searchQuery.trim().length < 2 ? (
-	               <p className="mt-1.5 px-1 text-xs text-slate-400">Escribe al menos dos caracteres para buscar en todo el historial.</p>
-	             ) : null}
-	           </div>
-	         )}
+           <ConversationSearchBar
+             query={searchQuery} result={searchResult} index={searchResultIndex} total={searchTotal}
+             loading={searchLoading} error={searchError} onQuery={setSearchQuery} onClose={closeSearch}
+             onNavigate={index => void fetchSearchResult(searchQuery.trim(), index)}
+           />
+         )}
 
          {historyError && (
            <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-slate-50 pl-3 pr-1 text-xs text-slate-600">
@@ -3456,7 +3414,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
 	           <div role={historySyncFeedback.kind === 'error' ? 'alert' : 'status'} className={`flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs ${historySyncFeedback.kind === 'error' ? 'border-red-200 bg-red-50 text-red-700' : 'border-blue-200 bg-blue-50 text-blue-700'}`}>
 	             {syncingHistory ? <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" /> : historySyncFeedback.kind === 'error' ? <AlertCircle className="h-3.5 w-3.5 shrink-0" /> : <Check className="h-3.5 w-3.5 shrink-0" />}
 	             <span className="min-w-0 flex-1">{historySyncFeedback.message}</span>
-	             <button type="button" onClick={() => setHistorySyncFeedback(null)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current" aria-label="Cerrar aviso"><X className="h-3.5 w-3.5" /></button>
+	             <button type="button" onClick={dismissHistory} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current" aria-label="Cerrar aviso"><X className="h-3.5 w-3.5" /></button>
 	           </div>
 	         )}
 
@@ -3485,6 +3443,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                 onScroll={searchWindowMessages ? undefined : handleMessagesScroll}
                 className="relative flex-1 overflow-y-auto px-2 py-3 overscroll-contain sm:p-4"
                 style={{
+                  overflowAnchor: 'none',
                   backgroundColor: '#efeae2',
                   backgroundImage: "url('/whatsapp-chat-background.png')",
                   backgroundRepeat: 'repeat',
@@ -3504,7 +3463,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
 	                    </div>
 	                  )}
 	                  {!searchWindowMessages && loadingMore && (
-                    <div className="flex justify-center py-3">
+                    <div className="sticky top-0 z-10 flex h-0 justify-center">
                       <div className="animate-spin rounded-full h-5 w-5 border-2 border-emerald-200 border-t-emerald-600" />
                     </div>
                   )}
@@ -3519,7 +3478,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                       <p>Los mensajes nuevos de este grupo aparecerán aquí.</p>
                     </div>
                   )}
-                  {visibleMessages.map((msg, idx) => {
+                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} viewport={messagesContainerRef}>
+                    {(msg, idx) => {
                       // Date separator between different days
                       let showDateSep = false
                       const msgDate = new Date(msg.timestamp)
@@ -3560,7 +3520,8 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                                 onRecoverMedia={isGroupChat(chat) ? recoverMessageMedia : undefined}
 	                                onMediaClick={openMessageMedia}
 	                                onDocumentClick={openMessageDocument}
-	                                onRetry={effectiveReadOnly ? undefined : retryMessage}
+	                                onRetry={effectiveReadOnly || !sendQueue.canResolve(msg.id) ? undefined : retryMessage}
+                                    onDiscardSend={effectiveReadOnly || !sendQueue.canResolve(msg.id) || quickReplyDraft?.items?.some(item => item.sendTempId === msg.id) ? undefined : discardSend}
 	                                onReply={effectiveReadOnly ? undefined : beginReplyStable}
 	                                onQuotedMessageClick={revealQuotedMessageStable}
 	                                onForward={effectiveReadOnly ? undefined : beginForwardStable}
@@ -3579,19 +3540,26 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                               />
                           </div>
                       )
-                  })}
+                    }}
+                  </ConversationWindow>
                   </div>
              </div>
 
-             {!searchWindowMessages && !isFollowingLatest && (
+             {(showSearch || quotedContextActive || !isFollowingLatest) && (
                <button
                  type="button"
-                 onClick={scrollToBottom}
+                 onClick={() => {
+                   if (showSearch || quotedContextActive) {
+                     returnAnchorRef.current = null
+                     closeSearch()
+                   }
+                   scrollToBottom()
+                 }}
                  className="absolute bottom-3 right-3 z-20 inline-flex min-h-11 items-center gap-2 rounded-full border border-emerald-200 bg-white px-3 text-xs font-bold text-emerald-700 shadow-lg shadow-slate-900/10 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                 aria-label={pendingLatestMessages > 0 ? `Ir al final, ${pendingLatestMessages} mensaje${pendingLatestMessages === 1 ? '' : 's'} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final de la conversación'}
+                 aria-label={showSearch || quotedContextActive ? 'Salir e ir al final' : pendingLatestMessages > 0 ? `Ir al final, ${pendingLatestMessages} mensaje${pendingLatestMessages === 1 ? '' : 's'} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final de la conversación'}
                >
                  <ChevronDown className="h-4 w-4" />
-                 {pendingLatestMessages > 0 ? `${pendingLatestMessages} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final'}
+                 {showSearch || quotedContextActive ? 'Salir e ir al final' : pendingLatestMessages > 0 ? `${pendingLatestMessages} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final'}
                </button>
              )}
 
@@ -3742,7 +3710,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
          }}>Cambiar de borrador</button></div>}
          {/* Footer / Input */}
          {personalPins.error && <p role="alert" className="bg-rose-50 px-4 py-2 text-xs text-rose-700">{personalPins.error}</p>}
-         {effectiveReadOnly ? (
+         {effectiveReadOnly && !draftWhileValidating ? (
            <div className="flex shrink-0 items-center justify-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-3 text-center" role="status">
              {activeDeviceValidationState === 'validating'
                ? <RefreshCw className="h-4 w-4 animate-spin text-amber-600" aria-hidden />
@@ -3752,7 +3720,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
              </span>
            </div>
          ) : (
-         <div className="relative z-30 flex shrink-0 items-end gap-1 border-t border-slate-200 bg-slate-50 px-2 pt-2 sm:gap-2 sm:px-3" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
+         <div className="relative z-30 flex shrink-0 items-end gap-1 border-t border-slate-200 bg-slate-50 px-1 pt-1 sm:px-2" style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom))' }}>
               {(editingMsg || replyingTo || quickReplyDraft) && (
                 <div className="absolute bottom-full left-0 right-0 flex max-h-[min(55dvh,32rem)] flex-col overflow-y-auto border-t border-slate-200 bg-white/95 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
                   {editingMsg && (
@@ -3830,33 +3798,23 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
               <input type="file" ref={docFileInputRef} className="hidden" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar" onChange={e => handleFileSelect(e, 'document')} />
               <input type="file" ref={cameraInputRef} className="hidden" accept="image/*" capture="environment" onChange={e => handleFileSelect(e, 'media')} />
 
-              {!compactActions && <div className="flex shrink-0 gap-1 pb-0.5">
-                  <button type="button" onClick={() => { setActivePopup(null); setShowAttachments(value => !value) }} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Adjuntar archivo" aria-expanded={showAttachments}>
-                      <Paperclip className="w-6 h-6" />
+              {!compactActions && <div className="flex shrink-0 items-center">
+                  <button type="button" onClick={() => { setActivePopup(null); setShowQuickReply(false); setShowAttachments(value => !value) }} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Adjuntar archivo" aria-expanded={showAttachments}>
+                      <Paperclip className="h-5 w-5" />
                   </button>
                   <EmojiPicker
-                    onEmojiSelect={(emoji) => inputRef.current?.insertAtCaret(emoji)}
-                    isOpen={activePopup === 'emoji'}
-                    onToggle={() => setActivePopup(activePopup === 'emoji' ? null : 'emoji')}
-                    buttonClassName={`hidden h-11 w-11 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:inline-flex ${activePopup === 'emoji' ? 'bg-emerald-50 text-emerald-600' : 'text-slate-500 hover:bg-slate-100 hover:text-emerald-600'}`}
-                  />
-                  {canSendStickers ? <StickerPicker
-                      onStickerSelect={handleSendSticker}
-                      isOpen={activePopup === 'sticker'}
-                      onToggle={() => setActivePopup(activePopup === 'sticker' ? null : 'sticker')}
-                      savedStickers={savedStickers}
-                      savedStickerUrls={savedStickerUrls}
-                      savingStickerUrls={savingStickerUrls}
-                      savedLoading={savedStickersLoading}
-                      savedError={savedStickersError}
-                      onToggleSavedSticker={handleToggleSavedSticker}
-                      onRefreshSavedStickers={loadSavedStickers}
-                      triggerClassName="hidden sm:flex"
-                  /> : (
-                    <button type="button" disabled className="hidden h-11 w-11 cursor-not-allowed items-center justify-center rounded-xl text-slate-300 sm:inline-flex" aria-label="Stickers no disponibles para este dispositivo" title="Stickers no disponibles para este dispositivo">
-                      <Smile className="h-5 w-5" />
-                    </button>
-                  )}
+                    label="emojis y stickers"
+                    onEmojiSelect={insertComposerEmoji}
+                    isOpen={activePopup !== null}
+                    onToggle={() => {
+                      setShowAttachments(false)
+                      setShowQuickReply(false)
+                      setActivePopup(activePopup ? null : 'emoji')
+                    }}
+                    buttonClassName={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${activePopup ? 'bg-emerald-50 text-emerald-600' : 'text-slate-500 hover:bg-slate-100 hover:text-emerald-600'}`}
+                  >
+                    {composerAccessory}
+                  </EmojiPicker>
               </div>}
 
               {compactActions && (
@@ -3899,7 +3857,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                       ref={inputRef}
                       value={messageText}
                       onChange={handleMessageChange}
-                      placeholder="Escribe un mensaje…"
+                      placeholder={draftWhileValidating ? readOnlyReason : "Escribe un mensaje…"}
                       onKeyDown={handleKeyDown}
                       onPasteFiles={files => beginAttachmentDraft(files)}
                       disabled={Boolean(quickReplyDraft?.started) || Boolean(editingMsg && sendingMessage)}
@@ -3945,7 +3903,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
                   <button
                     type="button"
                     onClick={handleSendMessage}
-                    disabled={sendingMessage}
+                    disabled={effectiveReadOnly || sendingMessage}
                     className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-md transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:opacity-50"
                     aria-label={sendingMessage ? 'Enviando mensaje' : quickReplyDraft ? 'Enviar respuesta rápida preparada' : 'Enviar mensaje'}
                   >
@@ -3955,25 +3913,7 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
          </div>
          )}
 
-         {!effectiveReadOnly && compactActions && activePopup && (
-           <MobileComposerAccessory
-             activeTab={activePopup}
-             ready={mobileAccessoryReady}
-             height={mobileAccessoryHeight}
-             canSendStickers={canSendStickers}
-             onTabChange={openMobileAccessory}
-             onClose={closeMobileAccessoryWithoutHistory}
-             onEmojiSelect={insertMobileEmoji}
-             onStickerSelect={sendStickerStable}
-             savedStickers={savedStickers}
-             savedStickerUrls={savedStickerUrls}
-             savingStickerUrls={savingStickerUrls}
-             savedLoading={savedStickersLoading}
-             savedError={savedStickersError}
-             onToggleSavedSticker={toggleSavedStickerStable}
-             onRefreshSavedStickers={loadSavedStickers}
-           />
-         )}
+         {compactActions && composerAccessory}
 
          {/* Image Viewer */}
          {!suspended && viewImage && (

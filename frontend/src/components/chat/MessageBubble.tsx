@@ -55,6 +55,7 @@ interface MessageBubbleProps {
   onMediaClick?: (url: string, type: string) => void
   onDocumentClick?: (document: ChatDocumentDescriptor) => void
   onRetry?: (message: Message) => void
+  onDiscardSend?: (message: Message) => void
   onRecoverMedia?: (message: Message) => Promise<void>
   onReply?: (message: Message) => void
   onQuotedMessageClick?: (quotedMessageId: string) => void
@@ -89,7 +90,7 @@ const formatQuotedSender = (sender?: string, isFromMe?: boolean): string => {
   return sender.replace(/@s\.whatsapp\.net$/, '').replace(/@lid$/, '')
 }
 
-function MessageBubble({ message, contactName, isGroup = false, onMediaClick, onDocumentClick, onRetry, onRecoverMedia, onReply, onQuotedMessageClick, onForward, onDelete, onEdit, onInfo, onCopy, compactSelection = false, selected = false, onSelect, onToggleStickerFavorite, onReact, reactionUnavailableReason, savedStickerUrls, savingStickerUrls, groupedWithPrevious = false }: MessageBubbleProps) {
+function MessageBubble({ message, contactName, isGroup = false, onMediaClick, onDocumentClick, onRetry, onDiscardSend, onRecoverMedia, onReply, onQuotedMessageClick, onForward, onDelete, onEdit, onInfo, onCopy, compactSelection = false, selected = false, onSelect, onToggleStickerFavorite, onReact, reactionUnavailableReason, savedStickerUrls, savingStickerUrls, groupedWithPrevious = false }: MessageBubbleProps) {
   const [recoveringMedia, setRecoveringMedia] = useState(false)
   const [recoverMediaError, setRecoverMediaError] = useState('')
   const forwardedLabel = forwardingLabel(message.forwarding)
@@ -646,6 +647,7 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
     )
   }
 
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const renderStatus = () => {
     if (!message.is_from_me) return null
 
@@ -655,10 +657,10 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
       case 'delivered':
         return <CheckCheck className="w-4 h-4 text-gray-400" aria-label="Entregado" role="img" />
       case 'sending':
-        if (message.send_phase === 'uncertain' && message.message_type === 'text' && onRetry) {
-          return <button type="button" onClick={() => onRetry(message)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 focus-visible:ring-2 focus-visible:ring-amber-500" aria-label="Comprobar el estado del envío"><Clock className="h-4 w-4" aria-hidden />Sin confirmar · Comprobar</button>
+        if (message.send_phase === 'uncertain' && onRetry) {
+          return <button type="button" onClick={() => onRetry(message)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 focus-visible:ring-2 focus-visible:ring-amber-500" aria-label="Comprobar el estado del envío"><Clock className="h-4 w-4" aria-hidden /><span role="status">Sin confirmar</span> · Comprobar</button>
         }
-        return <span className="inline-flex items-center gap-1 text-[10px] text-slate-500" role="status"><Clock className={`w-4 h-4 text-gray-400 ${message.send_phase === 'uncertain' ? '' : 'animate-pulse motion-reduce:animate-none'}`} aria-hidden />{message.send_phase === 'uncertain' ? 'Sin confirmar' : message.send_phase === 'uploading' ? 'Subiendo archivo…' : 'Enviando…'}</span>
+        return <span className="inline-flex items-center gap-1 text-[10px] text-slate-500" role="status"><Clock className={`w-4 h-4 text-gray-400 ${message.send_phase === 'uncertain' ? '' : 'animate-pulse motion-reduce:animate-none'}`} aria-hidden />{message.send_phase === 'uncertain' ? 'Sin confirmar' : message.send_phase === 'queued' ? 'En cola' : message.send_phase === 'uploading' ? 'Subiendo archivo…' : 'Enviando…'}</span>
       case 'failed':
         return (
           onRetry ? <button type="button" onClick={() => onRetry(message)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-red-600 hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500" aria-label="No se envió el mensaje. Reintentar envío">
@@ -850,7 +852,7 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
         )}
 
         {/* Timestamp and status */}
-        <div className={`flex items-center justify-end gap-1 mt-0.5 ${
+        <div className={`flex flex-wrap items-center justify-end gap-1 mt-0.5 ${
           message.message_type === 'sticker'
             ? 'bg-black/30 rounded-full px-2 py-0.5 w-fit ml-auto'
             : isEmojiOnly
@@ -866,6 +868,13 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
             {formatTime(message.timestamp)}
           </span>
           {renderStatus()}
+          {onDiscardSend && (message.status === 'failed' || message.send_phase === 'uncertain') && (
+            confirmDiscard ? <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+              {message.send_phase === 'uncertain' && <span>Puede que WhatsApp ya lo haya enviado. Quitar de la cola no anula el envío.</span>}
+              <button type="button" className="min-h-11 rounded-lg px-2 font-medium text-red-700 hover:bg-red-50" onClick={() => onDiscardSend(message)}>Quitar de la cola y continuar</button>
+              <button type="button" className="min-h-11 rounded-lg px-2 text-slate-700 hover:bg-slate-100" onClick={() => setConfirmDiscard(false)}>Cancelar</button>
+            </span> : <button type="button" aria-label="Quitar de la cola" title="Quitar de la cola" className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={() => setConfirmDiscard(true)}><Trash2 className="h-4 w-4" /></button>
+          )}
         </div>
 
         {/* Reactions display */}

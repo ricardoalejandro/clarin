@@ -5,8 +5,9 @@ import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/
 import type { Chat, ChatPinState } from '@/types/chat'
 import { continuityChatIds } from './chatContinuity'
 import { applyChatPin, pinSnapshot } from '@/utils/chatPins'
+import { matchesInboxEvent } from './chatInboxSession'
 
-export function usePersonalChatPins(onChange: (state: ChatPinState, rollback?: boolean) => void) {
+export function usePersonalChatPins(onChange: (state: ChatPinState, rollback?: boolean) => void, account?: { current: string | undefined }) {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   const callback = useRef(onChange); callback.current = onChange
   const canonical = useRef(new Map<string, ChatPinState>())
@@ -33,11 +34,12 @@ export function usePersonalChatPins(onChange: (state: ChatPinState, rollback?: b
   useEffect(() => {
     active.current = true; setPending(new Set()); setError('')
     const unsubscribe = subscribeWebSocket((event: unknown) => {
+      if (account && !matchesInboxEvent(account.current, event)) return
       const data = event as { event?: string; data?: ChatPinState }
       if (data.event === 'chat_pin_updated' && data.data) accept(data.data)
     })
     return () => { active.current = false; unsubscribe(); for (const request of requests.current.values()) request.abort() }
-  }, [accept])
+  }, [accept, account])
   const project = useCallback((chat: Chat) => {
     if (!current()) return chat
     const state = canonical.current.get(chat.id)

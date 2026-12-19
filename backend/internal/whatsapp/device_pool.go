@@ -186,9 +186,16 @@ type onDemandSyncTarget struct {
 	ChatID       uuid.UUID
 	ChatJID      string
 	RequestID    uuid.UUID
-	StartedAt    time.Time
 	Saved        int
+	Hydrated     int
+	Repaired     int
 	Anchor       *types.MessageInfo
+	sameSecond   map[types.MessageID]bool
+	waiting      bool
+	processing   bool
+	providerID   types.MessageID
+	deadline     time.Time
+	timer        *time.Timer
 	generation   *workGeneration
 	stopWatching func() bool
 }
@@ -2030,16 +2037,22 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 	}
 	syncType := evt.Data.GetSyncType().String()
 	var target *onDemandSyncTarget
+	claimed := false
 	if syncType == "ON_DEMAND" {
 		target = p.historyTarget(work, instance)
 		// A queued response can become obsolete during download. Never
 		// apply it as generic history or complete a replacement request.
-		if target == nil {
+		if target == nil || !target.accepts(evt.Notification) {
 			return false
 		}
+		// Once a writer claims the page, cancellation still bounds its SQL
+		// work but final accounting belongs to the writer, not the timer.
+		var cancel context.CancelFunc
+		work, cancel = context.WithDeadline(work, target.deadline)
+		defer cancel()
 	}
 	defer func() {
-		if !completed && target != nil {
+		if !completed && target != nil && !claimed {
 			p.interruptHistoryTarget(target, errHistoryInterrupted.Error())
 		}
 	}()
@@ -2103,7 +2116,22 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 		return false
 	}
 
-	totalConversations := len(evt.Data.Conversations)
+	conversations := evt.Data.GetConversations()
+	var requestedChat *domain.Chat
+	if target != nil {
+		var err error
+		requestedChat, conversations, err = p.requestedHistoryChat(work, target, conversations)
+		if err != nil {
+			return false
+		}
+		if (len(evt.Data.GetConversations()) != 0 && requestedChat == nil) || !p.claimHistoryPage(target) {
+			// A delayed page for a different chat must not consume this request.
+			target = nil
+			return false
+		}
+		claimed = true
+	}
+	totalConversations := len(conversations)
 	log.Printf("[HistorySync] Received %d conversations for device %s (type=%s)", totalConversations, instance.ID, syncType)
 
 	totalSaved := 0
@@ -2127,8 +2155,13 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			_ = p.cache.DelPattern(cacheCtx, "chats:"+instance.AccountID.String()+":*")
 			_ = p.cache.DelPattern(cacheCtx, "messages:"+instance.AccountID.String()+":*")
 		}
+		// Publish only after invalidation. A later parse/write failure cannot
+		// roll back messages committed earlier in this same page.
+		if claimed {
+			p.finishHistoryPage(work, target, batchAnchors[target.ChatID], totalSaved, totalDuplicates, totalQuotesHydrated, totalContentHydrated, completed)
+		}
 	}()
-	for _, conv := range evt.Data.Conversations {
+	for _, conv := range conversations {
 		if work.Err() != nil {
 			return false
 		}
@@ -2178,10 +2211,16 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				return false
 			}
 			if hidden {
+				if target != nil {
+					return false
+				}
 				continue
 			}
 		}
-		chat, err := p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, "")
+		chat := requestedChat
+		if chat == nil {
+			chat, err = p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, "")
+		}
 		if err != nil {
 			if work.Err() != nil || target != nil {
 				return false
@@ -2218,7 +2257,8 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				continue
 			}
 
-			if old := batchAnchors[chat.ID]; old == nil || parsedEvt.Info.Timestamp.Before(old.Timestamp) {
+			if old := batchAnchors[chat.ID]; old == nil || parsedEvt.Info.Timestamp.Before(old.Timestamp) ||
+				(target != nil && parsedEvt.Info.Timestamp.Equal(old.Timestamp) && old.ID == target.Anchor.ID) {
 				anchor := parsedEvt.Info
 				if rawID := webMsg.GetKey().GetID(); rawID != "" {
 					anchor.ID = rawID
@@ -2275,7 +2315,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				continue
 			}
 
-			if strings.HasSuffix(strings.ToLower(chatJID), "@lid") {
+			if target == nil && strings.HasSuffix(strings.ToLower(chatJID), "@lid") {
 				resolvedChat, resolvedIdentity, resolveErr := p.getOrCreateMessageChat(ctx, instance, parsedEvt.Info.MessageSource, "")
 				if resolveErr == nil && resolvedChat != nil && !resolvedIdentity.JID.IsEmpty() {
 					chat = resolvedChat
@@ -2406,16 +2446,13 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 	if partial || totalParseErr > 0 {
 		return false
 	}
-	if target != nil {
-		p.completeHistoryPage(work, target, batchAnchors[target.ChatID], totalSaved, totalDuplicates, totalQuotesHydrated, totalContentHydrated)
-	}
 	return true
 }
 
 // RequestHistorySync sends an on-demand history sync request for a specific chat.
 // It finds the oldest message timestamp and requests messages before that point.
 // deviceID specifies which device to use (must be the device that owns the chat).
-func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID, deviceID uuid.UUID, chatID uuid.UUID, chatJID string) (err error) {
+func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID, deviceID, chatID, requestID uuid.UUID, chatJID string) (err error) {
 	if domain.IsGroupJID(chatJID) && !p.GroupsEnabledForAccount(accountID) {
 		return fmt.Errorf("los grupos todavía no están habilitados para esta cuenta")
 	}
@@ -2428,7 +2465,9 @@ func (p *DevicePool) RequestHistorySync(ctx context.Context, accountID uuid.UUID
 		return err
 	}
 	defer finish()
-	target, err := p.reserveHistoryTarget(ctx, instance, chatID, chatJID)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	target, err := p.reserveHistoryTarget(ctx, instance, chatID, requestID, chatJID)
 	if err != nil {
 		return err
 	}
@@ -3225,6 +3264,7 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 	if err := p.repos.Message.Create(ctx, message); err != nil {
 		return nil, domain.ErrSendOutcomePending
 	}
+	confirmManualSend(ctx, message)
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
 	// Update chat
@@ -3253,11 +3293,6 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
-	if send, ok := domain.MessageSendContextFrom(ctx); ok && send.RecordProviderAttempt != nil {
-		if err := send.RecordProviderAttempt(ctx, instance.ID, request.ID); err != nil {
-			return whatsmeow.SendResponse{}, jid, err
-		}
-	}
 	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.Sender.Origin == "mcp" {
 		return deliverMCPChatOnce(jid, func(lookup bool) (types.JID, error) { return p.mcpTransportTarget(ctx, instance, jid, lookup) },
 			func(to types.JID) error {
@@ -3272,8 +3307,13 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 				return instance.Client.SendMessage(ctx, to, msg, request)
 			})
 	}
-	if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+	if err := p.validateManualHandoff(ctx, instance); err != nil {
 		return whatsmeow.SendResponse{}, jid, err
+	}
+	if send, ok := domain.MessageSendContextFrom(ctx); ok && send.RecordProviderAttempt != nil {
+		if err := send.RecordProviderAttempt(ctx, instance.ID, request.ID); err != nil {
+			return whatsmeow.SendResponse{}, jid, err
+		}
 	}
 	resp, err := instance.Client.SendMessage(ctx, jid, msg, request)
 	if err == nil {
@@ -3294,9 +3334,16 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	if guardErr := p.ensureOutboundAllowed(ctx, instance, lidJID); guardErr != nil {
 		return resp, jid, guardErr
 	}
+	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.DeviceSessionFingerprint != "" {
+		// The original saved chat must still have the same sender and revision
+		// after the first attempt, even if transport now uses a verified LID.
+		if _, chatErr := p.outgoingChatContext(ctx, instance, jid); chatErr != nil {
+			return resp, jid, chatErr
+		}
+	}
 
 	log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
-	if authErr := domain.ValidateMessageSendAuthorization(ctx); authErr != nil {
+	if authErr := p.validateManualHandoff(ctx, instance); authErr != nil {
 		return resp, jid, authErr
 	}
 	lidResp, retryErr := instance.Client.SendMessage(ctx, lidJID, msg, request)
@@ -3437,6 +3484,7 @@ func (p *DevicePool) SendReplyMessage(ctx context.Context, deviceID uuid.UUID, t
 	if err := p.repos.Message.Create(ctx, message); err != nil {
 		return nil, domain.ErrSendOutcomePending
 	}
+	confirmManualSend(ctx, message)
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
 	// Update chat
@@ -3995,6 +4043,8 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 			if err := file.BeforeUpload(ctx); err != nil {
 				return nil, err
 			}
+		} else if err := p.validateManualHandoff(ctx, instance); err != nil {
+			return nil, err
 		}
 		uploaded, uploadErr = instance.Client.Upload(ctx, data, waMediaType)
 		if uploadErr == nil || mcpFile {
@@ -4180,6 +4230,7 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	if err := p.repos.Message.Create(ctx, message); err != nil {
 		return nil, domain.ErrSendOutcomePending
 	}
+	confirmManualSend(ctx, message)
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
 	lastMsg := caption
@@ -4311,6 +4362,7 @@ func (p *DevicePool) SendContactMessage(ctx context.Context, deviceID uuid.UUID,
 	if err := p.repos.Message.Create(ctx, dbMsg); err != nil {
 		return nil, domain.ErrSendOutcomePending
 	}
+	confirmManualSend(ctx, dbMsg)
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
 	// Broadcast via WebSocket

@@ -48,3 +48,26 @@ func TestUtilityBrowserPreflightAndVersionExposure(t *testing.T) {
 		}
 	}
 }
+
+func TestManualSendCORSPreflight(t *testing.T) {
+	app := fiber.New()
+	app.Use(cors.New(browserCORSConfig("https://clarin.test")))
+	headers := []string{"X-Chat-ID", "X-Chat-Binding-Revision", "X-Chat-Account-ID", "X-Chat-User-ID", "X-Chat-Session-Scope"}
+	req := httptest.NewRequest(http.MethodOptions, "/api/messages/send", nil)
+	req.Header.Set("Origin", "https://clarin.test")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", strings.Join(headers, ","))
+	res, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 204 {
+		t.Fatalf("preflight %d", res.StatusCode)
+	}
+	for _, header := range headers {
+		if !strings.Contains(strings.ToLower(res.Header.Get("Access-Control-Allow-Headers")), strings.ToLower(header)) {
+			t.Fatalf("missing %s", header)
+		}
+	}
+}

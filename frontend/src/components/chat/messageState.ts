@@ -69,13 +69,21 @@ export function mergeCanonicalMessageProjection(messages: Message[], canonical: 
 
 export function orderChatMessages(messages: Message[]): Message[] {
   const time = (value: string) => Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0
-  return [...messages].sort((left, right) => time(left.timestamp) - time(right.timestamp) || left.id.localeCompare(right.id))
+  // Server timestamps can postdate the next optimistic bubble. Preserve enqueue order
+  // until those messages also receive their canonical position.
+  return [...messages].sort((left, right) => {
+    const optimisticLeft = left.id.startsWith('optimistic-')
+    const optimisticRight = right.id.startsWith('optimistic-')
+    if (optimisticLeft || optimisticRight) return Number(optimisticLeft) - Number(optimisticRight)
+    return time(left.timestamp) - time(right.timestamp) || left.id.localeCompare(right.id)
+  })
 }
 
 export function reconcileOptimisticMessage(messages: Message[], tempId: string, realMessage: Message): Message[] {
   const optimistic = messages.find(message => message.id === tempId)
   const existing = messages.find(message => hasSameMessageIdentity(message, realMessage) && message.id !== tempId)
-  const canonical = mergeCanonicalMessage(existing || optimistic, { ...realMessage, is_from_me: true })
+  const local = existing && optimistic ? mergeCanonicalMessage(optimistic, existing) : existing || optimistic
+  const canonical = mergeCanonicalMessage(local, { ...realMessage, is_from_me: true, send_phase: undefined })
   const remaining = messages.filter(message => message.id !== tempId && !hasSameMessageIdentity(message, canonical))
   return orderChatMessages([...remaining, canonical])
 }
