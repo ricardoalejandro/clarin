@@ -19,10 +19,10 @@ const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 3
 const device = { id: 'device-1', name: 'Synthetic channel', status: 'connected', provider: 'whatsapp_web', receive_messages: true, phone: '', jid: '', qr_code: '', last_seen_at: '' }
 beforeEach(() => {
   // Native modal focus management is exercised by the browser suite.
-    Object.assign(HTMLDialogElement.prototype, {
-      showModal(this: HTMLDialogElement) { this.open = true },
-      close(this: HTMLDialogElement) { this.open = false },
-    })
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
   mocks.leadsEnabled = true
   mocks.params = new URLSearchParams('tab=devices')
   localStorage.clear()
@@ -307,7 +307,7 @@ describe('WhatsApp pairing', () => {
     expect(screen.getByText('Desconectado')).toBeVisible()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar conexión' }))
     expect(await within(dialog).findByRole('img')).toHaveAttribute('src', firstCode)
-    expect(screen.getByText('Desconectado')).toBeVisible()
+    expect(screen.getByText('Conectando…')).toBeVisible()
     expect(screen.queryByText('Pendiente de escaneo')).toBeNull()
     expect(request.mock.calls.filter(([, options]) => options?.method === 'POST').map(([url]) => url)).toEqual([
       '/api/devices', '/api/devices/device-1/connect', '/api/devices/device-1/connect',

@@ -23,7 +23,7 @@ vi.mock('./MessageBubble', () => ({
     </div>,
 }))
 
-const chat = (id: string): Chat => ({ id, jid: id + '@s.whatsapp.net', account_id: 'account', name: 'QA ' + id, device_id: 'device', unread_count: 0 })
+const chat = (id: string): Chat => ({ id, jid: id + '@s.whatsapp.net', account_id: 'account', name: 'QA ' + id, device_id: 'device', last_message: '', last_message_at: '', unread_count: 0 })
 const panel = (id = 'A') => <ChatPanel chatId={id} initialChat={chat(id)} />
 const photo = (i: number) => new File(['test'], 'foto-' + i + '.png', { type: 'image/png' })
 const response = (data: object, status = 200) => new Response(JSON.stringify(data), { status })
