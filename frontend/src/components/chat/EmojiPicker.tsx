@@ -104,16 +104,16 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
       }
     }
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !isOpen) return
+      if (e.key !== 'Escape' || !isOpen || e.isComposing || e.defaultPrevented) return
       e.preventDefault()
       e.stopPropagation()
       close()
     }
     document.addEventListener('mousedown', handleClickOutside)
-    document.addEventListener('keydown', handleKey)
+    document.addEventListener('keydown', handleKey, true)
     return () => {
       document.removeEventListener('mousedown', handleClickOutside)
-      document.removeEventListener('keydown', handleKey)
+      document.removeEventListener('keydown', handleKey, true)
     }
   }, [close, isOpen])
 

@@ -660,7 +660,7 @@ function ScopedChatsPage() {
   // Close panels on Escape
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       if (showMobileFilters) { setShowMobileFilters(false); return }
       if (deleteRequest || deleting || showNewChatModal || showOwnStatuses) return
       if (openRowMenuId) { closeRowMenu(true); return }
@@ -1502,7 +1502,7 @@ function ScopedChatsPage() {
         className={`min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white ${layoutMode === 'compact' && compactSurface !== 'list' ? 'hidden' : 'flex'}`}
         style={{ width: layoutMode === 'compact' ? '100%' : leftPanelWidth }}
       >
-         <div data-chat-list-header className="shrink-0 space-y-1 border-b border-slate-200/70 bg-white px-2.5 py-1.5">
+         <div data-chat-list-header className="shrink-0 space-y-1 border-b border-slate-200/70 bg-white px-2.5 py-1 sm:py-1.5">
             {!collapseMobileListToolbar && (selectionMode ? (
               <div className="flex h-11 items-center justify-between gap-2 sm:h-10">
                 <div className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => { setSelectionMode(false); setSelectedChats(new Set()) }} className="flex h-10 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Salir de selección"><X className="h-4 w-4" /></button><span className="text-xs font-semibold text-slate-700">{selectedChats.size} seleccionados</span></div>

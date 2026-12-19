@@ -3257,7 +3257,9 @@ function ChatPanelSession({ chatId, deviceId: initialDeviceId, device, initialCh
       )
   }
 
-  const visibleMessages = searchWindowMessages || messages
+  // The keyed window must never mount the outgoing history under the next
+  // conversation. Its own cached rows arrive in the same pre-paint update.
+  const visibleMessages = activeChatIdRef.current === chatId ? searchWindowMessages || messages : []
   const selectedReactionAvailability = selectedMessage
     ? getMessageReactionAvailability({
         message: selectedMessage,
