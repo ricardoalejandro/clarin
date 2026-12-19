@@ -54,3 +54,29 @@ func (p *DevicePool) outgoingMessageChat(ctx context.Context, instance *DeviceIn
 	}
 	return p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, original.ToNonAD().String(), "")
 }
+
+// A prepared upload can outlive a browser session or a WhatsApp reconnect.
+// Recheck both at the handoff, including transient upload retries.
+func (p *DevicePool) validateManualHandoff(ctx context.Context, instance *DeviceInstance) error {
+	actor, ok := domain.MessageSendContextFrom(ctx)
+	if !ok || actor.BeforeProviderSend == nil {
+		return nil
+	}
+	if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+		return err
+	}
+	if actor.Sender.Origin != "manual" && actor.Sender.Origin != "quick_reply" {
+		return nil
+	}
+	if instance == nil || instance.AccountID != actor.AccountID ||
+		p.requirePeerIdentitySession(instance, actor.DeviceSessionFingerprint) != nil || !instance.authenticated() {
+		return repository.ErrChatBindingChanged
+	}
+	return nil
+}
+
+func confirmManualSend(ctx context.Context, message *domain.Message) {
+	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.OnPersisted != nil {
+		actor.OnPersisted(message)
+	}
+}

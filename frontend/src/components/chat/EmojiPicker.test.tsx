@@ -10,7 +10,7 @@ vi.mock('./LocalizedEmojiPicker', () => ({
   ),
 }))
 
-import { EmojiPickerContent } from './EmojiPicker'
+import EmojiPicker, { EmojiPickerContent } from './EmojiPicker'
 
 describe('EmojiPickerContent', () => {
   it('keeps skin tones enabled and emits the exact selected Unicode sequence', async () => {
@@ -21,4 +21,23 @@ describe('EmojiPickerContent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Elegir 👋🏽' }))
     expect(onEmojiSelect).toHaveBeenCalledWith('👋🏽')
   })
+})
+
+it('dismisses only the picker on Escape, even if the conversation listener mounted first', () => {
+  const leaveChat = vi.fn()
+  document.addEventListener('keydown', leaveChat)
+  const { unmount } = render(<EmojiPicker onEmojiSelect={vi.fn()}><button>Ver stickers</button></EmojiPicker>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: /Abrir selector de emojis/ }))
+    const tabs = screen.getByText('Ver stickers')
+    fireEvent.keyDown(tabs, { key: 'Escape', isComposing: true })
+    expect(tabs).toBeInTheDocument()
+    leaveChat.mockClear()
+    fireEvent.keyDown(tabs, { key: 'Escape' })
+    expect(screen.queryByText('Ver stickers')).toBeNull()
+    expect(leaveChat).not.toHaveBeenCalled()
+  } finally {
+    document.removeEventListener('keydown', leaveChat)
+    unmount()
+  }
 })

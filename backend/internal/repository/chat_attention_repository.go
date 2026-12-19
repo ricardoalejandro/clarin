@@ -15,9 +15,13 @@ func (r *ChatRepository) State(ctx context.Context, accountID, chatID uuid.UUID)
  SELECT root.id,CASE WHEN (SELECT COUNT(*) FROM scope)>1 THEN (SELECT COUNT(*)::int FROM messages m WHERE m.account_id=$1 AND m.chat_id IN(SELECT id FROM scope) AND NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)) ELSE c.unread_count END,
  (SELECT MIN(waiting_since) FROM scope),(SELECT MIN(waiting_since) FROM scope) IS NOT NULL,(SELECT SUM(state_version)::bigint FROM scope),incoming.id,incoming.timestamp
  FROM root JOIN chats c ON c.account_id=$1 AND c.id=root.id LEFT JOIN LATERAL(
- SELECT m.id,m.timestamp FROM messages m WHERE m.account_id=$1 AND m.chat_id IN(SELECT id FROM scope) AND NOT m.is_from_me AND NOT COALESCE(m.is_revoked,FALSE)
- AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
- ORDER BY m.timestamp DESC,m.id DESC LIMIT 1) incoming ON TRUE`, accountID, chatID).Scan(&state.ChatID,
+   SELECT candidate.id,candidate.timestamp FROM scope s CROSS JOIN LATERAL (
+     SELECT m.id,m.timestamp FROM messages m WHERE m.account_id=$1 AND m.chat_id=s.id
+       AND NOT m.is_from_me AND NOT COALESCE(m.is_revoked,FALSE)
+       AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
+     ORDER BY m.timestamp DESC,m.id DESC LIMIT 1
+   ) candidate ORDER BY candidate.timestamp DESC,candidate.id DESC LIMIT 1
+ ) incoming ON TRUE`, accountID, chatID).Scan(&state.ChatID,
 		&state.UnreadCount, &state.WaitingSince, &state.NeedsReply, &state.Version, &state.LastIncomingMessageID, &state.LastIncomingAt)
 	return state, err
 }

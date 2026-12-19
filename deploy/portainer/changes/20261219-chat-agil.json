@@ -1,0 +1,16 @@
+{
+  "summary": "Chats abre en paralelo la conversación y el historial, reutiliza mensajes recientes de la sesión y mantiene el punto de lectura en historiales largos. Mejora la búsqueda, No leídos y la recuperación del historial. Los envíos manuales se ordenan por conversación y verifican la cuenta, el usuario, la sesión y la línea.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Alternar chats con latencia, escribir antes de que termine la carga y comprobar que cada borrador y sus mensajes pertenecen al chat seleccionado. Subir más de tres páginas, buscar dentro del historial y volver al punto de lectura.",
+    "Probar No leídos y Pendientes con dos cuentas y conversaciones enlazadas. Escribir varias letras seguidas, borrar y comprobar que se ignoran resultados de consultas anteriores.",
+    "Con líneas de prueba, enviar mensajes iguales, adjuntos y respuestas rápidas en dos chats. Cambiar de cuenta y desconectar una línea con envíos pendientes. Verificar orden, ausencia de cruces y consulta de estado sin reenvío automático.",
+    "Solicitar historial desde el menú del chat de prueba y comprobar el resultado, incluidos la ausencia de datos y el fallo parcial. Verificar salud, revisión de API e interfaz, registros y rechazo de MCP sin credenciales."
+  ],
+  "recovery": "Con autorización independiente, esperar a que terminen los envíos en curso y revisar los pendientes antes de recargar las pestañas. Restaurar juntas las imágenes anteriores de frontend, backend y mcp-file-egress. Conservar PostgreSQL, sesiones y archivos. El esquema no cambia. La versión anterior carece de la consulta de estado de operaciones nuevas. Conciliar las operaciones dudosas con el historial sin repetir envíos a ciegas."
+}

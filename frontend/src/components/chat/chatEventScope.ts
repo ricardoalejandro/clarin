@@ -3,6 +3,7 @@ type MessageScope = { chat_id?: unknown; device_id?: unknown; provider?: unknown
 
 /** Canonical chat IDs take precedence over legacy phone/JID projections. */
 export function messageBelongsToChat(scope: ChatEventScope, payload: MessageScope, message: MessageScope) {
+  if (payload.chat_id && message.chat_id && payload.chat_id !== message.chat_id) return false
   const canonicalId = payload.chat_id || message.chat_id
   if (canonicalId) return canonicalId === scope.chatId
   const deviceId = payload.device_id || message.device_id

@@ -1,6 +1,7 @@
 'use client'
 
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
+import { useHistoryRecovery } from '@/components/chat/useHistoryRecovery'
 
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
@@ -251,8 +252,9 @@ export default function LeadDetailPanel({
   const [expandedPipelineId, setExpandedPipelineId] = useState<string | null>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  // History sync
-  const [syncingHistory, setSyncingHistory] = useState(false)
+  const { syncingHistory, historySyncFeedback, recoverHistory } = useHistoryRecovery(
+    `${leadProp.id}:${lead.contact_id}:${lead.phone}:${readOnly}:${hideWhatsApp}`
+  )
 
   // Document generation
   const [showDocumentModal, setShowDocumentModal] = useState(false)
@@ -729,56 +731,6 @@ export default function LeadDetailPanel({
       if (data.success) onObservationChange?.(lead.id)
     } catch (err) {
       console.error('Failed to delete observation:', err)
-    }
-  }
-
-  const handleRequestHistorySync = async () => {
-    const cleanPhone = (lead.phone || '').replace(/[^0-9]/g, '')
-    if (syncingHistory || !cleanPhone) {
-      alert('Este registro no tiene un número válido para sincronizar historial')
-      return
-    }
-    setSyncingHistory(true)
-    try {
-      const token = localStorage.getItem('token')
-      // First, find or create the chat for this person's phone number.
-      const findRes = await fetch(`/api/chats/find-by-phone/${encodeURIComponent(cleanPhone)}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      const findData = await findRes.json()
-      let chatId = findData?.chat?.id
-      if (!chatId) {
-        const devicesRes = await fetch('/api/devices', {
-          headers: { Authorization: `Bearer ${token}` }
-        })
-        const devicesData = await devicesRes.json()
-        const connected = (devicesData.devices || []).filter((d: any) => d.status === 'connected')
-        if (connected.length === 1) {
-          const createRes = await fetch('/api/chats/new', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ device_id: connected[0].id, phone: cleanPhone }),
-          })
-          const createData = await createRes.json()
-          chatId = createData?.chat?.id
-        }
-      }
-      if (!chatId) {
-        alert('No encontré un chat para este número. Abre primero el chat con "Enviar WhatsApp" y vuelve a sincronizar.')
-        return
-      }
-      const res = await fetch(`/api/chats/${chatId}/sync-history`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}))
-        throw new Error(data.error || 'Error solicitando historial')
-      }
-    } catch (err: any) {
-      console.error('[HistorySync]', err)
-    } finally {
-      setTimeout(() => setSyncingHistory(false), 15000)
     }
   }
 
@@ -1577,15 +1529,23 @@ export default function LeadDetailPanel({
               Enviar WhatsApp
             </button>
           )}
-          {lead.phone && (
-            <button
-              onClick={handleRequestHistorySync}
-              disabled={syncingHistory}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2 border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-50 transition text-sm disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${syncingHistory ? 'animate-spin' : ''}`} />
-              {syncingHistory ? 'Sincronizando...' : 'Sincronizar Historial'}
-            </button>
+          {!hideWhatsApp && !readOnly && lead.phone && (
+            <>
+              <button
+                type="button"
+                onClick={() => void recoverHistory({ phone: lead.phone, contactId: lead.contact_id })}
+                disabled={syncingHistory}
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm text-slate-600 transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${syncingHistory ? 'motion-safe:animate-spin' : ''}`} />
+                {syncingHistory ? 'Recuperando historial…' : 'Recuperar mensajes anteriores'}
+              </button>
+              {historySyncFeedback && (
+                <p role={historySyncFeedback.kind === 'error' ? 'alert' : 'status'} className={`text-xs leading-5 ${historySyncFeedback.kind === 'error' ? 'text-red-700' : 'text-slate-600'}`}>
+                  {historySyncFeedback.message}
+                </p>
+              )}
+            </>
           )}
             </>
           )}

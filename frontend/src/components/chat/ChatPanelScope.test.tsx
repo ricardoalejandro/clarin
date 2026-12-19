@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ChatInboxSession } from './chatInboxSession'
 import type { Chat, Device } from '@/types/chat'
 
 const websocket = vi.hoisted(() => ({ listeners: new Set<(data: unknown) => void>() }))
 
 vi.mock('@/lib/api', () => ({
+  getOnlineSessionTiming: () => null,
   subscribeWebSocket: vi.fn((listener: (data: unknown) => void) => {
     websocket.listeners.add(listener)
     return () => { websocket.listeners.delete(listener) }
@@ -89,6 +91,32 @@ function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 400): Respon
 
 describe('ChatPanel channel scope and quote hydration', () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); websocket.listeners.clear() })
+  it('requests the exact chat and keeps the progress notice until its own socket result arrives', async () => {
+    const accepted = { chat_id: chat.id, device_id: chat.device_id, request_id: 'own-recovery', success: true }
+    const post = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/chats/chat-1/sync-history') {
+        post(init?.method, JSON.parse(String(init?.body)))
+        return jsonResponse(accepted, true, 202)
+      }
+      if (String(input) === '/api/chats/chat-1') return jsonResponse({ success: true, chat, device: device('connected') })
+      return jsonResponse({ success: true, messages: [], stickers: [], quick_replies: [] })
+    }))
+    render(<ChatPanel chatId={chat.id} deviceId={chat.device_id} device={device('connected')} initialChat={chat} />)
+    await screen.findByTestId('chat-composer')
+    fireEvent.click(screen.getByRole('button', { name: 'Acciones de la conversación' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Recuperar mensajes anteriores' }))
+    await screen.findByText(/Esperando la respuesta de WhatsApp/)
+    expect(post).toHaveBeenCalledWith('POST', { device_id: chat.device_id })
+    const emit = (request_id: string) => websocket.listeners.forEach(listener => listener({
+      event: 'history_sync_complete', data: { ...accepted, request_id, finished: true, messages_saved: 0 },
+    }))
+    await act(async () => emit('older-request'))
+    expect(screen.getByText(/Esperando la respuesta de WhatsApp/)).toBeVisible()
+    await act(async () => emit('own-recovery'))
+    expect(screen.getByText(/WhatsApp no devolvió mensajes anteriores nuevos/)).toBeVisible()
+  })
+
   it('ignores another channel message with the same contact JID when canonical chat_id differs', async () => {
     localStorage.setItem('token', 'synthetic-audit-token')
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -138,5 +166,68 @@ describe('ChatPanel channel scope and quote hydration', () => {
     hydrated = true
     await act(async () => { websocket.listeners.forEach(listener => listener({ event: 'history_sync_complete', data: { chat_id: 'chat-1', messages_saved: 0, quotes_hydrated: 1, finished: true } })) })
     await screen.findByText('Recovered quote')
+  })
+})
+
+describe('instant conversation switch', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); websocket.listeners.clear() })
+
+  it('does not mount a foreign embedded conversation under the current dashboard owner', () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    render(<ChatInboxSession.Provider value={{ id: 'agent', account_id: 'current' }}>
+      <ChatPanel chatId={chat.id} initialChat={{ ...chat, account_id: 'other' }} />
+    </ChatInboxSession.Provider>)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-chat-messages-viewport]')).toBeNull()
+  })
+
+  it('starts details and history in parallel, allows drafting, and never dispatches from an unverified line', async () => {
+    let finish!: (r: Response) => void
+    const details = new Promise<Response>(resolve => { finish = resolve })
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      requests.push(url)
+      return url === '/api/chats/chat-1' ? details : Promise.resolve(jsonResponse({ success: true, messages: [], quick_replies: [], stickers: [] }))
+    }))
+    render(<ChatPanel chatId={chat.id} deviceId="device-1" device={device('connected')} initialChat={chat} focusRequest={1} />)
+    expect(requests).toContain('/api/chats/chat-1')
+    expect(requests).toContain('/api/chats/chat-1/messages?limit=50')
+    const editor = screen.getByLabelText('Draft test editor')
+    expect(editor).toHaveFocus()
+    fireEvent.change(editor, { target: { value: 'Texto antes de confirmar' } })
+    const viewport = document.querySelector('[data-chat-messages-viewport]')!
+    fireEvent.scroll(viewport)
+    expect(screen.getByLabelText('Enviar mensaje')).toBeDisabled()
+    expect(requests.filter(u => u.includes('/messages?'))).toHaveLength(1)
+    await act(async () => finish(jsonResponse({ success: true, chat, device: device('connected') })))
+    expect(editor).toHaveValue('Texto antes de confirmar')
+    expect(editor).toHaveFocus()
+    expect(requests).not.toContain('/api/messages/send')
+  })
+
+  it('ignores a previous response after A → B and another account even for the same chat ID', async () => {
+    const a = { ...chat, account_id: 'own' }, b = { ...a, id: 'chat-2', name: 'Segunda' }
+    let finish!: (r: Response) => void
+    const old = new Promise<Response>(resolve => { finish = resolve })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/chats/chat-1') return old
+      if (url === '/api/chats/chat-2') return Promise.resolve(jsonResponse({ success: true, chat: b, device: device('connected') }))
+      return Promise.resolve(jsonResponse({ success: true, messages: [], quick_replies: [], stickers: [] }))
+    }))
+    const panel = (c: Chat, focus: number) => <ChatPanel chatId={c.id} initialChat={c} focusRequest={focus} device={device('connected')} deviceId="device-1" />
+    const view = render(panel(a, 1))
+    fireEvent.change(screen.getByLabelText('Draft test editor'), { target: { value: 'Solo en A' } })
+    view.rerender(panel(b, 2))
+    await act(async () => finish(jsonResponse({ success: true, chat: a, device: device('connected') })))
+    expect(screen.getByLabelText('Draft test editor')).toHaveValue('')
+    expect(screen.getByLabelText('Draft test editor')).toHaveFocus()
+    act(() => websocket.listeners.forEach(listener => listener({ event: 'new_message', account_id: 'other',
+      data: { chat_id: b.id, message: { id: 'bad', chat_id: b.id, message_id: 'bad', body: 'Ajeno' } } })))
+    expect(screen.queryByText('Ajeno')).toBeNull()
+    view.rerender(panel(a, 3))
+    await waitFor(() => expect(screen.getByLabelText('Draft test editor')).toHaveValue('Solo en A'))
   })
 })

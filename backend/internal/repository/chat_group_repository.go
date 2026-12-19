@@ -358,7 +358,15 @@ func (r *MessageRepository) HydrateMentions(ctx context.Context, accountID, chat
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT m.id,m.group_mentions,m.media_unavailable_reason,EXISTS(SELECT 1 FROM chat_group_media_recovery r WHERE r.account_id=m.account_id AND r.message_id=m.id) AND m.media_unavailable_reason='' AND m.media_url IS NULL AND NOT m.media_deleted AND NOT COALESCE(m.is_revoked,FALSE) FROM messages m WHERE m.account_id=$1 AND m.chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND (id=$2 OR canonical_chat_id=$2)) AND m.id=ANY($3::uuid[])`, accountID, chatID, ids)
+	// Bound the prepared plan by page IDs before resolving physical aliases.
+	rows, err := r.db.Query(ctx, `WITH page AS MATERIALIZED (
+		SELECT id,account_id,chat_id,group_mentions,media_unavailable_reason,media_url,media_deleted,is_revoked
+		FROM messages WHERE account_id=$1 AND id=ANY($3::uuid[])
+	)
+	SELECT m.id,m.group_mentions,m.media_unavailable_reason,
+		EXISTS(SELECT 1 FROM chat_group_media_recovery r WHERE r.account_id=m.account_id AND r.message_id=m.id)
+		AND m.media_unavailable_reason='' AND m.media_url IS NULL AND NOT m.media_deleted AND NOT COALESCE(m.is_revoked,FALSE)
+	FROM page m WHERE m.chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND (id=$2 OR canonical_chat_id=$2))`, accountID, chatID, ids)
 	if err != nil {
 		return err
 	}

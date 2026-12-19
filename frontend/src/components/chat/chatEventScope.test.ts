@@ -4,6 +4,7 @@ import { messageBelongsToChat } from './chatEventScope'
 const scope = { chatId: 'web-chat', jid: 'synthetic@test', deviceId: 'web-device', provider: 'whatsapp_web' }
 describe('chat realtime identity', () => {
   it('rejects another canonical channel even with the same JID', () => {
+    expect(messageBelongsToChat(scope, { chat_id: scope.chatId }, { chat_id: 'other' })).toBe(false)
     expect(messageBelongsToChat(scope, { chat_id: 'cloud-chat' }, { from_jid: scope.jid })).toBe(false)
     expect(messageBelongsToChat(scope, {}, { chat_id: 'cloud-chat', from_jid: scope.jid })).toBe(false)
     expect(messageBelongsToChat(scope, { chat_id: scope.chatId }, { device_id: 'historical-web-device' })).toBe(true)

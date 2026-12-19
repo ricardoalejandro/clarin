@@ -7,6 +7,13 @@ const websocket = vi.hoisted(() => ({ listeners: new Set<(data: unknown) => void
 const compression = vi.hoisted(() => ({ compress: vi.fn(async (file: File) => file) }))
 vi.mock('@/utils/imageCompression', () => ({ compressImageStandard: compression.compress }))
 
+vi.mock('./useChatSendActor', async () => {
+  const { getAuthScope } = await import('@/lib/authScope')
+  return {
+    useChatSendActor: () => ({ actor: { scope: getAuthScope(), userId: 'user', accountId: 'account' }, revalidate: vi.fn() }),
+    sendActorIsCurrent: (actor: { scope: string }) => actor.scope === getAuthScope(),
+  }
+})
 vi.mock('@/lib/api', () => ({
   subscribeWebSocket: vi.fn((listener: (data: unknown) => void) => {
     websocket.listeners.add(listener)
@@ -432,14 +439,15 @@ describe('ChatPanel experience invariants', () => {
       static revokeObjectURL = revoke
     })
     let finishSend!: (response: Response) => void
+    let operationId = ''
     const canonicalURL = '/api/media/file/account/viewer.jpg'
     const canonical = { ...message, id: 'sent-viewer', message_id: 'wa-viewer', body: '', message_type: 'image', media_filename: 'image.jpg', media_url: canonicalURL }
-    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url === '/api/chats/chat-1') return Promise.resolve(jsonResponse({ success: true, chat, device: device('connected') }))
       if (url.includes('/messages?')) return Promise.resolve(jsonResponse({ success: true, messages: [] }))
       if (url === '/api/media/upload') return Promise.resolve(jsonResponse({ success: true, proxy_url: canonicalURL }))
-      if (url === '/api/messages/send') return new Promise<Response>(resolve => { finishSend = resolve })
+      if (url === '/api/messages/send') { operationId = JSON.parse(String(init?.body)).client_operation_id; return new Promise<Response>(resolve => { finishSend = resolve }) }
       return Promise.resolve(jsonResponse({ success: true, stickers: [], quick_replies: [] }))
     }))
     const panel = render(<ChatPanel chatId={chat.id} initialChat={chat} />)
@@ -456,7 +464,12 @@ describe('ChatPanel experience invariants', () => {
     if (source === 'http') {
       await act(async () => finishSend(jsonResponse({ success: true, message: canonical })))
     } else {
-      await act(async () => { for (const listener of Array.from(websocket.listeners)) listener({ event: 'message_sent', data: { chat_id: chat.id, message: canonical } }) })
+      await act(async () => {
+        for (const listener of Array.from(websocket.listeners)) {
+          listener({ event: 'message_send_ack', data: { operation_id: operationId, user_id: 'user', account_id: 'account', device_id: chat.device_id, chat_id: chat.id, id: canonical.id, message_id: canonical.message_id } })
+          listener({ event: 'message_sent', data: { chat_id: chat.id, message: canonical } })
+        }
+      })
     }
     await waitFor(() => expect(viewer).toHaveAttribute('data-src', canonicalURL))
     expect(screen.getByRole('dialog', { name: 'Imagen simulada' })).toBe(viewer)
@@ -503,6 +516,86 @@ describe('ChatPanel experience invariants', () => {
     expect(JSON.parse(bodies[0]).client_operation_id).toBeTruthy()
     expect(editor).toHaveValue('Borrador mientras se envía el video')
   })
+  it('accepts a burst of Enter sends, keeps the next draft, and warns only while requests remain pending', async () => {
+    const pending: Array<{ body: string; operation: string; done: (response: Response) => void }> = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/chats/chat-1') return Promise.resolve(jsonResponse({ success: true, chat, device: device('connected') }))
+      if (url === '/api/messages/send') {
+        const request = JSON.parse(String(init?.body))
+        return new Promise<Response>(done => pending.push({ body: request.body, operation: request.client_operation_id, done }))
+      }
+      return Promise.resolve(jsonResponse({ success: true, messages: [], stickers: [], quick_replies: [] }))
+    }))
+    render(<ChatPanel chatId={chat.id} initialChat={chat} />)
+    const editor = await screen.findByRole('textbox', { name: 'Draft test editor' })
+    await waitFor(() => expect(editor).not.toBeDisabled())
+    for (const value of ['Uno', 'Uno', 'Tres']) {
+      fireEvent.change(editor, { target: { value } })
+      fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' })
+      expect(editor).toHaveValue('')
+      expect(editor).not.toBeDisabled()
+    }
+    expect(pending).toHaveLength(1)
+    expect(screen.getAllByTestId('message-bubble').map(row => row.dataset.sendPhase)).toEqual(['sending', 'queued', 'queued'])
+    fireEvent.change(editor, { target: { value: 'Cuarto borrador' } })
+    const leave = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(leave)
+    expect(leave.defaultPrevented).toBe(true)
+    for (let i = 0; i < 3; i++) {
+      const row = pending[i]
+      await act(async () => row.done(jsonResponse({ success: true, message: {
+        ...message, id: 'row-' + i, message_id: 'wa-' + i, body: row.body, timestamp: '2028-01-01T00:00:0' + i + 'Z',
+      } })))
+      expect(editor).toHaveValue('Cuarto borrador')
+      expect(screen.getAllByTestId('message-bubble')).toHaveLength(3)
+    }
+    expect(pending.map(request => request.body)).toEqual(['Uno', 'Uno', 'Tres'])
+    expect(new Set(pending.map(request => request.operation)).size).toBe(3)
+    expect(screen.getAllByTestId('message-bubble').map(row => row.dataset.messageId)).toEqual(['row-0', 'row-1', 'row-2'])
+    const complete = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(complete)
+    expect(complete.defaultPrevented).toBe(false)
+  })
+
+  it('keeps queued sends pinned to the original chat and drops pending work across an identity transition', async () => {
+    const other = { ...chat, id: 'other-chat', jid: 'other@s.whatsapp.net', device_id: 'other-device' }
+    const requests: Array<{ payload: Record<string, string>; signal?: AbortSignal | null; complete: (response: Response) => void }> = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/chats/chat-1') return Promise.resolve(jsonResponse({ success: true, chat, device: device('connected') }))
+      if (url === '/api/chats/other-chat') return Promise.resolve(jsonResponse({ success: true, chat: other, device: { ...device('connected'), id: other.device_id } }))
+      if (url === '/api/messages/send') {
+        return new Promise<Response>(complete => requests.push({ payload: JSON.parse(String(init?.body)), signal: init?.signal, complete }))
+      }
+      return Promise.resolve(jsonResponse({ success: true, messages: [], stickers: [], quick_replies: [] }))
+    }))
+    const panel = render(<ChatPanel chatId={chat.id} initialChat={chat} />)
+    const editor = await screen.findByRole('textbox', { name: 'Draft test editor' })
+    await waitFor(() => expect(editor).not.toBeDisabled())
+    for (const value of ['A1', 'A2', 'A3']) {
+      fireEvent.change(editor, { target: { value } })
+      fireEvent.keyDown(editor, { key: 'Enter' })
+    }
+    expect(requests).toHaveLength(1)
+    panel.rerender(<ChatPanel chatId={other.id} initialChat={other} />)
+    const otherEditor = await screen.findByRole('textbox', { name: 'Draft test editor' })
+    await waitFor(() => expect(otherEditor).not.toBeDisabled())
+    fireEvent.change(otherEditor, { target: { value: 'Borrador B' } })
+    await act(async () => requests[0].complete(jsonResponse({ success: true, message: { ...message, body: 'A1' } })))
+    expect(requests).toHaveLength(2)
+    expect(requests[1].payload).toMatchObject({ body: 'A2', chat_id: chat.id, device_id: chat.device_id, to: chat.jid })
+    expect(otherEditor).toHaveValue('Borrador B')
+    expect(screen.queryByText('A1')).not.toBeInTheDocument()
+    expect(screen.queryByText('A2')).not.toBeInTheDocument()
+    await act(async () => { beginAuthIdentityChange(); completeAuthIdentityChange() })
+    expect(requests[1].signal?.aborted).toBe(true)
+    await act(async () => requests[1].complete(jsonResponse({ success: true, message: { ...message, body: 'A2' } })))
+    expect(requests).toHaveLength(2)
+    expect(screen.queryByText('A2')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Borrador B')).not.toBeInTheDocument()
+  })
+
   it('leaves the next draft editable and retries the frozen idempotent payload without clearing it', async () => {
     let finish!: (response: Response) => void
     const bodies: string[] = []
@@ -813,7 +906,7 @@ describe('group media recovery canonical responses', () => {
       if (url.endsWith('/media/recover')) return recover(init)
       if (url === '/api/messages/react' && react) return react()
       if (url === `/api/chats/${chat.id}`) return Promise.resolve(jsonResponse({ success: true, chat, device: device('connected') }))
-      if (url.includes(`/api/chats/${chat.id}/messages?`)) return Promise.resolve(jsonResponse({ success: true, messages: [{ ...message, id: 'other-row', message_id: 'wa-other', body: 'Otra conversación', media_recoverable: false }] }))
+      if (url.includes(`/api/chats/${chat.id}/messages?`)) return Promise.resolve(jsonResponse({ success: true, messages: [{ ...message, chat_id: chat.id, id: 'other-row', message_id: 'wa-other', body: 'Otra conversación', media_recoverable: false }] }))
       if (url === `/api/chats/${groupChat.id}`) return Promise.resolve(jsonResponse({ success: true, chat: groupChat, device: device('connected') }))
       if (url.includes('/messages/search?')) return Promise.resolve(jsonResponse({ success: true, messages: [message], total: 1, history_offset: 75 }))
       if (url.includes('/context?')) return Promise.resolve(jsonResponse({ success: true, messages: [message], message }))
@@ -943,9 +1036,10 @@ describe('group media recovery canonical responses', () => {
       emit({ ...canonical, body: 'Otra sesión' })
     })
     expect(signal?.aborted).toBe(true)
-    expect(screen.getByTestId('media-unavailable-reason')).toBeEmptyDOMElement()
+    // No content from either identity is visible while the account changes.
+    expect(screen.queryByTestId('media-unavailable-reason')).not.toBeInTheDocument()
     expect(screen.queryByText('Otra sesión')).not.toBeInTheDocument()
-    expect(screen.getByText('Coincidencia: Material de la reunión')).toBeInTheDocument()
+    expect(screen.queryByText('Coincidencia: Material de la reunión')).not.toBeInTheDocument()
   })
 })
 
@@ -1049,7 +1143,10 @@ describe('audio attachment intent and canonical acknowledgement', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Enviar adjunto' }))
     await waitFor(() => expect(finish).toBeTypeOf('function'))
     if (order === 'after') { await act(async () => finish(jsonResponse({ success: true }))); await screen.findByText(/El resultado del adjunto está sin confirmar/) }
-    await act(async () => websocket.listeners.forEach(listener => listener({ event: 'message_sent', data: { chat_id: chat.id, message: { ...state.canonical(), status: 'delivered' } } })))
+    await act(async () => websocket.listeners.forEach(listener => {
+      listener({ event: 'message_sent', data: { chat_id: chat.id, message: { ...state.canonical(), status: 'delivered' } } })
+      listener({ event: 'message_send_ack', data: { ...state.canonical(), operation_id: state.requests[0].client_operation_id, account_id: 'account', user_id: 'user' } })
+    }))
     await waitFor(() => expect(screen.getByTestId('message-bubble')).toHaveAttribute('data-status', 'delivered'))
     if (order === 'before') await act(async () => finish(jsonResponse({ success: true })))
     expect(screen.getByTestId('message-bubble')).toHaveAttribute('data-status', 'delivered')

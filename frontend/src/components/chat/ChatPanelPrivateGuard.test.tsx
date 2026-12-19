@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, Device } from '@/types/chat'
 import { completeAuthIdentityChange } from '@/lib/authScope'
 
-vi.mock('@/lib/api', () => ({ subscribeWebSocket: () => () => {} }))
+vi.mock('@/lib/api', () => ({
+  getOnlineSessionTiming: () => null, subscribeWebSocket: () => () => {} }))
 vi.mock('../WhatsAppTextInput', async () => {
   const { forwardRef, useImperativeHandle, useRef } = await import('react')
   return { default: forwardRef(function Input(_props, ref) { const input = useRef<HTMLTextAreaElement>(null); useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), clear: () => {} })); return <textarea ref={input} aria-label="Compositor" /> }) }

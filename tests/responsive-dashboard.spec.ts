@@ -2338,11 +2338,12 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await authenticate(page)
     await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('button', { name: 'Nuevo chat' })).toBeVisible()
-    await expect(page.getByText('No leídos', { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'No leídos', exact: true })).toBeVisible()
     await page.getByRole('button', { name: /Abrir filtros de chats/ }).click()
     const dialog = page.getByRole('dialog', { name: 'Filtros de chats' })
     await expectInsideVisualViewport(page, dialog)
-    await expect(page.getByRole('button', { name: 'Solo no leídos' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Solo no leídos' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Con reacción' })).toBeVisible()
   })
 
   test('Contactos móvil integra el orden en filtros y usa acciones a pantalla completa', async ({ page }) => {

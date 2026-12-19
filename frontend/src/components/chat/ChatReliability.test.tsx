@@ -5,6 +5,7 @@ import type { Chat, Device } from '@/types/chat'
 const websocket = vi.hoisted(() => ({ listeners: new Set<(data: unknown) => void>() }))
 
 vi.mock('@/lib/api', () => ({
+  getOnlineSessionTiming: () => null,
   subscribeWebSocket: vi.fn((listener: (data: unknown) => void) => {
     websocket.listeners.add(listener)
     return () => { websocket.listeners.delete(listener) }
@@ -34,9 +35,14 @@ vi.mock('@/components/chat/MessageBubble', () => ({
     </div>
   ),
 }))
-vi.mock('@/components/chat/EmojiPicker', () => ({ default: () => null }))
-vi.mock('@/components/chat/StickerPicker', () => ({ default: ({onStickerSelect}: {onStickerSelect:(url:string)=>void}) => <button onClick={()=>onStickerSelect('/api/media/file/account-audit/saved.webp')}>Enviar sticker guardado simulado</button> }))
-vi.mock('@/components/chat/MobileComposerAccessory', () => ({ default: () => null }))
+vi.mock('@/components/chat/EmojiPicker', () => ({
+  default: ({ onToggle, children }: { onToggle: () => void; children: React.ReactNode }) =>
+    <><button onClick={onToggle}>Abrir selector</button>{children}</>,
+}))
+vi.mock('@/components/chat/MobileComposerAccessory', () => ({
+  default: ({ onStickerSelect, canSendStickers }: { onStickerSelect: (url:string) => void; canSendStickers: boolean }) =>
+    <button disabled={!canSendStickers} onClick={() => onStickerSelect('/api/media/file/account-audit/saved.webp')}>Enviar sticker guardado simulado</button>,
+}))
 vi.mock('@/components/chat/ContactPanel', () => ({ default: () => null }))
 vi.mock('@/components/chat/ForwardMessageModal', () => ({ default: () => null }))
 vi.mock('@/components/chat/MessageInfoDialog', () => ({ default: () => null }))
@@ -114,16 +120,20 @@ describe('Chat canonical reconciliation', () => {
  it('keeps read receipts when the send HTTP result arrives after realtime',async()=>{
   let resolveSend!:(r:Response)=>void;
   const sendResponse=new Promise<Response>(r=>resolveSend=r);
-  vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL)=>{
+  let operationId = ''
+  vi.stubGlobal('fetch',vi.fn((input:RequestInfo|URL, init?:RequestInit)=>{
    const url=String(input);
+   if(url==='/api/me') return Promise.resolve(jsonResponse({success:true,user:{account_id:'account',id:'user'},session:{scope:'session'}}))
    if(url==='/api/chats/chat-1') return Promise.resolve(jsonResponse({success:true,chat,device:device('connected')}));
-   if(url==='/api/messages/send') return sendResponse;
+   if(url==='/api/messages/send'){operationId=JSON.parse(String(init?.body)).client_operation_id;return sendResponse;}
    return Promise.resolve(jsonResponse({success:true,messages:[],stickers:[],quick_replies:[]}));
   }));
   render(panel());
   fireEvent.change(await screen.findByRole('textbox',{name:'Draft test editor'}),{target:{value:'Mensaje de carrera'}});
   fireEvent.click(screen.getByRole('button',{name:'Enviar mensaje'}));
   const canonical={...saved,body:'Mensaje de carrera',timestamp:new Date().toISOString()};
+  expect(operationId).toBeTruthy()
+  await act(async()=>emit('message_send_ack',{account_id:'account',user_id:'user',operation_id:operationId,chat_id:chat.id,device_id:chat.device_id,id:canonical.id,message_id:canonical.message_id}))
   await act(async()=>emit('message_sent',{chat_id:'chat-1',message:canonical}));
   const receipt={chat_id:chat.id,device_id:chat.device_id,chat_jid:chat.jid,message_ids:[canonical.message_id],status:'read',timestamp:'2026-10-07T01:00:00Z'};
   await act(async()=>{ emit('message_status',{...receipt,device_id:'other-device'}); emit('message_status',{...receipt,chat_id:'other-chat'}) });
@@ -167,20 +177,28 @@ describe('Chat recoverable errors',()=>{
  });
  it('retries a saved sticker using its existing URL',async()=>{
   let sends=0;
-  const fetchMock=vi.fn((input:RequestInfo|URL)=>{
+  const fetchMock=vi.fn((input:RequestInfo|URL, init?: RequestInit)=>{
    const url=String(input);
+   if(url==='/api/me')return Promise.resolve(jsonResponse({success:true,user:{account_id:'account',id:'user'},session:{scope:'session'}}))
+   if(url.startsWith('/api/messages/operations/'))return Promise.resolve(jsonResponse({success:true,operation_id:url.split('/').pop(),state:'failed'}))
    if(url==='/api/chats/chat-1')return Promise.resolve(jsonResponse({success:true,chat,device:device('connected')}));
    if(url==='/api/messages/send'){sends++;return Promise.resolve(sends===1?jsonResponse({success:false,error:'Desconexión simulada'},false,502):jsonResponse({success:true,message:{...saved,body:'',message_type:'sticker',media_url:'/api/media/file/account-audit/saved.webp'}}))}
    return Promise.resolve(jsonResponse({success:true,messages:[],stickers:['/api/media/file/account-audit/saved.webp'],quick_replies:[]}));
   });
   vi.stubGlobal('fetch',fetchMock);vi.spyOn(console,'error').mockImplementation(()=>{});
-  render(panel());fireEvent.click(await screen.findByText('Enviar sticker guardado simulado'));
-  await screen.findByText('Desconexión simulada');
+  render(panel())
+  fireEvent.click(await screen.findByText('Abrir selector'))
+  fireEvent.click(await screen.findByText('Enviar sticker guardado simulado'))
+  await screen.findByText('Desconexión simulada')
+  expect(fetchMock.mock.calls.filter(([url])=>String(url).startsWith('/api/messages/operations/'))).toHaveLength(1)
   expect(screen.getByTestId('message-status')).toHaveTextContent('failed');
   const sendCount=fetchMock.mock.calls.filter(([url])=>String(url)==='/api/messages/send').length;
   fireEvent.click(screen.getByText('Reintentar mensaje simulado'));
   await waitFor(()=>expect(screen.getByTestId('message-status')).toHaveTextContent('sent'));
   expect(fetchMock.mock.calls.filter(([url])=>String(url)==='/api/messages/send')).toHaveLength(sendCount+1);
+  const [first, retry]=fetchMock.mock.calls.filter(([url])=>String(url)==='/api/messages/send')
+  expect(first[1]?.body).toEqual(retry[1]?.body)
+  expect(JSON.parse(String(first[1]?.body)).media_url).toBe('/api/media/file/account-audit/saved.webp')
  });
  it('reports a failed history load and recovers through explicit retry',async()=>{
   let failed=true;vi.spyOn(console,'error').mockImplementation(()=>{});

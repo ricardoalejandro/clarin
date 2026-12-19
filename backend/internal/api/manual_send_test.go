@@ -1,0 +1,265 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/service"
+)
+
+func TestManualSendScopeAndBinding(t *testing.T) {
+	s := &Server{}
+	a, u, d, chat := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	app := fiber.New()
+	app.Post("/send", func(c *fiber.Ctx) error {
+		c.Locals("claims", &service.JWTClaims{UserID: u, AccountID: a, SessionID: "original"})
+		c.Locals("auth_session", service.AuthSessionSnapshot{Scope: "scope", AccountID: a})
+		return c.Next()
+	}, s.prepareManualSend, func(c *fiber.Ctx) error { return c.SendStatus(204) })
+	for _, tc := range []struct {
+		name, header, value string
+		want                int
+	}{
+		{"valid", "", "", 204},
+		{"actor", "X-Chat-User-ID", uuid.NewString(), 409},
+		{"account", "X-Chat-Account-ID", uuid.NewString(), 409},
+		{"session", "X-Chat-Session-Scope", "replaced", 409},
+		{"missing user", "X-Chat-User-ID", "", 409},
+		{"different target", "X-Chat-ID", uuid.NewString(), 409},
+		{"invalid revision", "X-Chat-Binding-Revision", "-1", 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"client_operation_id":%q,"device_id":%q,"chat_id":%q,"to":"test"}`, uuid.NewString(), d, chat)
+			r := httptest.NewRequest("POST", "/send", strings.NewReader(payload))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Chat-ID", chat.String())
+			r.Header.Set("X-Chat-Binding-Revision", "4")
+			r.Header.Set("X-Chat-Account-ID", a.String())
+			r.Header.Set("X-Chat-User-ID", u.String())
+			r.Header.Set("X-Chat-Session-Scope", "scope")
+			if tc.header != "" {
+				r.Header.Set(tc.header, tc.value)
+			}
+			res, err := app.Test(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != tc.want {
+				t.Fatalf("status %d, want %d", res.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+func TestManualSendAckIsPrivateAndExact(t *testing.T) {
+	m := manualSend{account: uuid.New(), user: uuid.New(), device: uuid.New(), chat: uuid.New(), stanza: "provider"}
+	op := uuid.New()
+	msg := domain.Message{AccountID: m.account, DeviceID: &m.device, ChatID: m.chat, MessageID: m.stanza, Sender: &domain.MessageSender{UserID: &m.user, Origin: "manual"}, ID: uuid.New(), SendOperationID: &op, IsFromMe: true, Body: strPtr("private-body")}
+	ack := m.ack(op, &msg)
+	if ack == nil || ack.AccountID != m.account.String() || ack.DeviceID != m.device.String() || ack.RequiredPermission != domain.PermChats || len(ack.TargetUserIDs) != 1 || ack.TargetUserIDs[0] != m.user || ack.Event != "message_send_ack" {
+		t.Fatal("wrong receipt audience")
+	}
+	out, err := json.Marshal(ack)
+	if err != nil || strings.Contains(string(out), "private-body") || !strings.Contains(string(out), op.String()) {
+		t.Fatal("receipt must only contain identifiers")
+	}
+	public, _ := json.Marshal(msg)
+	if strings.Contains(string(public), op.String()) {
+		t.Fatal("private operation leaked into public message")
+	}
+	other := uuid.New()
+	for _, change := range []func(*domain.Message){
+		func(v *domain.Message) { v.AccountID = other }, func(v *domain.Message) { v.DeviceID = &other }, func(v *domain.Message) { v.ChatID = other },
+		func(v *domain.Message) { v.MessageID = "other" }, func(v *domain.Message) { v.SendOperationID = &other },
+		func(v *domain.Message) { v.Sender = &domain.MessageSender{UserID: &other} }, func(v *domain.Message) { v.IsFromMe = false },
+	} {
+		copy := msg
+		change(&copy)
+		if m.ack(op, &copy) != nil {
+			t.Fatal("unrelated confirmation accepted")
+		}
+	}
+}
+
+// Uses the disposable PostgreSQL database provisioned by TestChatAttentionIntegration.
+func testManualSendLedger(t *testing.T, s *Server, chat *domain.Chat, actor, other, device uuid.UUID, source domain.Message) {
+	app := fiber.New()
+	account := chat.AccountID
+	user := actor
+	app.Use(func(c *fiber.Ctx) error {
+		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, SessionID: "test"})
+		c.Locals("account_id", account)
+		c.Locals("user_id", user)
+		return c.Next()
+	})
+	app.Get("/operations/:id", s.handleManualSendOutcome)
+	dispatches := 0
+	mode := "upload"
+	stanza := "queue-stanza"
+	app.Post("/send", s.prepareManualSend, s.messageActorMiddleware, func(c *fiber.Ctx) error {
+		if mode == "upload" {
+			return c.Status(503).JSON(fiber.Map{"success": false})
+		}
+		v, ok := domain.MessageSendContextFrom(c.Context())
+		if !ok || v.OperationID == nil || v.RecordProviderAttempt == nil {
+			return fiber.ErrInternalServerError
+		}
+		if err := v.RecordProviderAttempt(c.Context(), device, stanza); err != nil {
+			return err
+		}
+		dispatches++
+		if mode == "timeout" {
+			return c.Status(502).JSON(fiber.Map{"success": false})
+		}
+		row := source
+		row.ID = uuid.Nil
+		row.MessageID = stanza
+		if err := s.repos.Message.Create(c.Context(), &row); err != nil {
+			return err
+		}
+		return c.JSON(fiber.Map{"success": true, "message": row})
+	})
+	op := uuid.New()
+	payload := func() string {
+		return fmt.Sprintf(`{"chat_id":%q,"to":%q,"device_id":%q,"client_operation_id":%q,"body":"same"}`, chat.ID, chat.JID, device, op)
+	}
+	request := func(method, raw string, code int) []byte {
+		t.Helper()
+		path := "/send"
+		if method == "GET" {
+			path = "/operations/" + op.String()
+		}
+		r := httptest.NewRequest(method, path, strings.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Chat-Account-ID", account.String())
+		r.Header.Set("X-Chat-User-ID", user.String())
+		res, err := app.Test(r, 10000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != code {
+			t.Fatalf("%s %s: got %d want %d", method, mode, res.StatusCode, code)
+		}
+		if method == "GET" && !strings.Contains(res.Header.Get("Cache-Control"), "no-store") {
+			t.Fatal("cacheable receipt")
+		}
+		rawBytes, _ := io.ReadAll(res.Body)
+		return rawBytes
+	}
+	check := func(state string, confirmed bool) {
+		t.Helper()
+		var data struct {
+			State     string          `json:"state"`
+			Message   *domain.Message `json:"message"`
+			Operation uuid.UUID       `json:"operation_id"`
+		}
+		if json.Unmarshal(request("GET", "", 200), &data) != nil || data.Operation != op || data.State != state || (data.Message != nil) != confirmed {
+			t.Fatalf("expected %s, confirmed=%t, got %s", state, confirmed, data.State)
+		}
+		if confirmed && (data.Message.ChatID != chat.ID || data.Message.DeviceID == nil || *data.Message.DeviceID != device || data.Message.MessageID != stanza) {
+			t.Fatal("wrong row returned")
+		}
+	}
+	request("GET", "", 404)
+	request("POST", payload(), 503)
+	check("failed", false)
+	mode = "timeout"
+	request("POST", payload(), 409)
+	check("uncertain", false)
+	request("POST", payload(), 409)
+	request("POST", strings.Replace(payload(), "same", "changed", 1), 409)
+	if dispatches != 1 {
+		t.Fatal("ambiguous operation re-dispatched")
+	}
+	account = other
+	request("GET", "", 404)
+	account = chat.AccountID
+	user = uuid.New()
+	request("GET", "", 404)
+	user = actor
+	echo := source
+	echo.ID = uuid.Nil
+	echo.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
+	echo.SendOperationID = nil
+	echo.MessageID = stanza
+	ctx := context.Background()
+	if err := s.repos.Message.Create(ctx, &echo); err != nil {
+		t.Fatal(err)
+	}
+	change := func(column string, id uuid.UUID) {
+		t.Helper()
+		if _, err := s.repos.DB().Exec(ctx, "UPDATE chat_send_operations SET "+column+"=$3 WHERE account_id=$1 AND id=$2", account, op, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("provider_device_id", uuid.New())
+	check("uncertain", false)
+	change("provider_device_id", device)
+	change("provider_chat_id", uuid.New())
+	check("uncertain", false)
+	change("provider_chat_id", chat.ID)
+	check("sent", true)
+	request("POST", payload(), 200)
+	if dispatches != 1 {
+		t.Fatal("echo caused duplicate dispatch")
+	}
+	mode = "confirmed"
+	stanza = "second-stanza"
+	op = uuid.New()
+	request("POST", payload(), 200)
+	check("sent", true)
+	request("POST", payload(), 200)
+	if dispatches != 2 {
+		t.Fatal("separate intentions with identical contents must each be sent once")
+	}
+	// A matching stanza on an incoming message cannot be claimed by a send.
+	incoming := source
+	incoming.ID, incoming.MessageID = uuid.Nil, "in-1"
+	auth := domain.WithMessageSendContext(ctx, domain.MessageSendContext{
+		AccountID: account, ChatID: chat.ID, DeviceSessionFingerprint: "synthetic",
+		Sender: domain.MessageSender{Origin: "manual", UserID: &actor}, OperationID: &op,
+	})
+	if err := s.repos.Message.Create(auth, &incoming); err == nil {
+		t.Fatal("outgoing operation captured an incoming message")
+	}
+}
+
+func TestManualSendUploadRequiresOriginalActor(t *testing.T) {
+	s := &Server{}
+	user, account := uuid.New(), uuid.New()
+	app := fiber.New()
+	app.Post("/upload", func(c *fiber.Ctx) error {
+		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, Permissions: []string{domain.PermChats}})
+		c.Locals("auth_session", service.AuthSessionSnapshot{Scope: "active", AccountID: account})
+		return c.Next()
+	}, s.verifyManualUploadActor, func(c *fiber.Ctx) error { return c.SendStatus(204) })
+	for _, tc := range []struct {
+		scope  string
+		status int
+	}{{"active", 204}, {"stale", 409}, {"", 204}} {
+		r := httptest.NewRequest("POST", "/upload", nil)
+		if tc.scope != "" {
+			r.Header.Set("X-Chat-Account-ID", account.String())
+			r.Header.Set("X-Chat-User-ID", user.String())
+			r.Header.Set("X-Chat-Session-Scope", tc.scope)
+		}
+		res, err := app.Test(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.status {
+			t.Fatalf("upload status %d, want %d", res.StatusCode, tc.status)
+		}
+	}
+}

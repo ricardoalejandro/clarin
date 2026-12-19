@@ -91,7 +91,7 @@ func (s *Server) handleGetMessageContext(c *fiber.Ctx) error {
 	if pageOffset < 0 {
 		pageOffset = 0
 	}
-	messages, err := s.repos.Message.GetWindowByChatID(c.Context(), accountID, chatID, 60, pageOffset)
+	messages, err := s.repos.Message.GetWindowAroundMessage(c.Context(), accountID, chatID, target, 60, offset-pageOffset)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo cargar el contexto del mensaje"})
 	}

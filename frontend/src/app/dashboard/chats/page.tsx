@@ -1,15 +1,16 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useState, useRef, useCallback, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Search, Plus, Pin, PinOff, Users, RefreshCw, X, Trash2, CheckSquare, MessageCircle, ShieldBan, Heart, ChevronDown, ChevronUp, MoreVertical, PanelRight, ListChecks, AlertTriangle, Loader2, RotateCcw, Sparkles, SlidersHorizontal } from 'lucide-react'
-import { formatTime } from '@/utils/format'
+import { Search, Plus, Pin, PinOff, RefreshCw, X, Trash2, CheckSquare, MessageCircle, Heart, ChevronDown, ChevronUp, MoreVertical, PanelRight, ListChecks, AlertTriangle, Loader2, RotateCcw, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { subscribeWebSocket } from '@/lib/api'
-import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
+import { matchLoadedChats, useChatListSearch } from '@/components/chat/useChatListSearch'
+import { ChatInboxSession, matchesInboxAccount, matchesInboxEvent } from '@/components/chat/chatInboxSession'
+import { chatReactionRange, type ReactionRange } from '@/components/chat/chatReactionRange'
 import DeviceSelector from '@/components/chat/DeviceSelector'
 import ChatKindSelector from '@/components/chat/ChatKindSelector'
 import ConversationMenu from '@/components/chat/ConversationMenu'
@@ -24,14 +25,15 @@ import { useGroupIdentityRecovery } from '@/components/chat/useGroupIdentityReco
 import { hasGroupMemberHistoryLayer } from '@/components/chat/groupParticipantIdentity'
 import { usePersonalChatPins } from '@/components/chat/usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
-import { chatAvatar, chatPreview, isGroupChat } from '@/utils/chatGroups'
+import { isGroupChat } from '@/utils/chatGroups'
+import ChatListRowContent from '@/components/chat/ChatListRowContent'
 import ContactPanel, { type ContactPanelHandle } from '@/components/chat/ContactPanel'
 import OwnStatusesCenter from '@/components/chat/OwnStatusesCenter'
 import { useChatHistoryLayer } from '@/components/chat/useChatHistoryLayer'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import { Chat, ChatState, Device, Message } from '@/types/chat'
 import { applyChatState, matchesInbox, nextPendingChat, orderInbox, reconcileInboxPage, type InboxView } from '@/utils/chatInbox'
-import { getChatDisplayName, formatPhone, isPendingChatIdentity, mergeReconciledChatIdentity, reconcileChatIdentity, type ChatIdentityReconciliation } from '@/utils/chat'
+import { getChatDisplayName, formatPhone, mergeReconciledChatIdentity, reconcileChatIdentity, type ChatIdentityReconciliation } from '@/utils/chat'
 import { announceChatConversationActive, useChatMobileChrome } from '@/components/chat/ChatMobileChromeContext'
 import { reconcileChatDeviceFilters } from '@/components/chat/deviceFilters'
 import { chatReadError } from '@/components/chat/chatReadError'
@@ -107,11 +109,21 @@ const messageTimestampValue = (value?: string) => {
 
 export default function ChatsPage() {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
+  const owner = useContext(ChatInboxSession)
   if (isAuthIdentityChanging(scope)) return <p role="status" className="p-4 text-sm text-slate-600">Actualizando la sesión…</p>
-  return <ScopedChatsPage key={scope} />
+  if (owner?.scope && scope !== owner.scope) {
+    return <div className="p-4 text-sm text-slate-600">
+      <p role="status">Cambió la sesión. Actualiza la bandeja para verificar tu cuenta.</p>
+      <button type="button" className="mt-2 min-h-11 rounded-lg bg-emerald-700 px-4 font-semibold text-white" onClick={() => window.location.reload()}>Actualizar bandeja</button>
+    </div>
+  }
+  return <ScopedChatsPage key={JSON.stringify([scope, owner?.account_id, owner?.id])} />
 }
 
 function ScopedChatsPage() {
+  const owner = useContext(ChatInboxSession)
+  const accountRef = useRef(owner?.account_id)
+  const identityRead = useRef<Promise<void> | null>(null)
   const { setConversationActive } = useChatMobileChrome()
   const pageRef = useRef<HTMLDivElement>(null)
   const chatListRef = useRef<HTMLDivElement>(null)
@@ -130,8 +142,10 @@ function ScopedChatsPage() {
   const [selectedChat, setSelectedChat] = useState<Chat | null>(null)
   const [explicitSenderSession, setExplicitSenderSession] = useState(0)
   const chatCacheRef = useRef(new Map<string, Chat>())
-  for (const row of chats) chatCacheRef.current.set(row.id, row)
-  if (selectedChat) chatCacheRef.current.set(selectedChat.id, selectedChat)
+  useLayoutEffect(() => {
+    for (const row of chats) chatCacheRef.current.set(row.id, row)
+    if (selectedChat) chatCacheRef.current.set(selectedChat.id, selectedChat)
+  }, [chats, selectedChat])
   const navigationGenerationRef = useRef(0)
   const nextRequestRef = useRef(false)
   const [composerFocusRequest, setComposerFocusRequest] = useState(0)
@@ -157,18 +171,25 @@ function ScopedChatsPage() {
   }
   useEffect(() => {
     const controller = new AbortController()
-    void fetch('/api/me', { signal: controller.signal, headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }).then(response => response.json()).then(data => {
-      if (controller.signal.aborted || !data.user?.account_id || !data.user?.id) return
-      const key = `clarin:inbox:${data.user.account_id}:${data.user.id}`
+    const scope = getAuthScope()
+    const restore = (user?: { id?: string; account_id?: string }) => {
+      if (controller.signal.aborted || getAuthScope() !== scope || !user?.account_id) return
+      accountRef.current = user.account_id
+      if (!user.id) return
+      const key = `clarin:inbox:${user.account_id}:${user.id}`
       viewStorageRef.current = key
-      const stored = localStorage.getItem(key)
-      if (!viewTouchedRef.current && (stored === 'all' || stored === 'unread' || stored === 'pending')) setInboxViewState(stored)
-    }).catch(() => {})
+      try {
+        const stored = localStorage.getItem(key)
+        if (!viewTouchedRef.current && (stored === 'all' || stored === 'unread' || stored === 'pending')) setInboxViewState(stored)
+      } catch { /* The current view still works without browser preferences. */ }
+    }
+    if (owner) restore(owner)
+    else identityRead.current = fetch('/api/me', { cache: 'no-store', signal: controller.signal, headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+      .then(response => response.ok ? response.json() : null).then(data => restore(data?.user)).catch(() => {})
     return () => controller.abort()
-  }, [])
+  }, [owner])
   const filterUnread = inboxView === 'unread'
   const filterPending = inboxView === 'pending'
-  const setFilterUnread = (value: boolean | ((previous: boolean) => boolean)) => setInboxView((typeof value === 'function' ? value(filterUnread) : value) ? 'unread' : 'all')
   const canonicalStatesRef = useRef(new Map<string, ChatState>())
   const deletedChatIdsRef = useRef(new Set<string>())
   const inboxRevisionRef = useRef(0)
@@ -182,13 +203,21 @@ function ScopedChatsPage() {
     chatsRequestAbortRef.current?.abort(); chatsReconcileAbortRef.current?.abort()
     chatsRequestSequenceRef.current++; chatsReconcileSequenceRef.current++; setLoadingMore(false)
     pinReconcileRef.current()
-  })
+  }, accountRef)
   const cursorRef = useRef('')
   const chatsRef = useRef(chats)
   chatsRef.current = chats
   useEffect(() => { if (selectedChat?.waiting_since) queueAnchorRef.current = { id: selectedChat.id, waiting_since: selectedChat.waiting_since } }, [selectedChat?.id, selectedChat?.waiting_since])
-  const [searchTerm, setSearchTerm] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const search = useChatListSearch(() => {
+    chatsRequestAbortRef.current?.abort()
+    chatsReconcileAbortRef.current?.abort()
+    chatsRequestSequenceRef.current++
+    chatsReconcileSequenceRef.current++
+    setLoading(false)
+    setLoadingMore(false)
+    setChatListError('')
+  })
+  const { term: searchTerm, remote: { query: debouncedSearch }, pending: searchPending } = search
   const [loading, setLoading] = useState(true)
   const [showNewChatModal, setShowNewChatModal] = useState(false)
   const [showOwnStatuses, setShowOwnStatuses] = useState(false)
@@ -216,24 +245,35 @@ function ScopedChatsPage() {
   const [filterHasReaction, setFilterHasReaction] = useState(false)
   const [reactionFromMe, setReactionFromMe] = useState<'any' | 'client' | 'me'>('client')
   const [reactionEmojis, setReactionEmojis] = useState<string[]>([])
-  const [reactionRange, setReactionRange] = useState<'any' | '1d' | '7d' | '30d' | 'custom'>('30d')
+  const [reactionRange, setReactionRange] = useState<ReactionRange>('30d')
   const [reactionCustomFrom, setReactionCustomFrom] = useState('')
   const [reactionCustomTo, setReactionCustomTo] = useState('')
-  const [filterDraft, setFilterDraft] = useState({ view: 'all' as InboxView, reaction: false, from: 'client' as 'any' | 'client' | 'me', emojis: [] as string[], range: '30d' as 'any' | '1d' | '7d' | '30d' | 'custom', customFrom: '', customTo: '' })
+  const [filterDraft, setFilterDraft] = useState({ reaction: false, from: 'client' as 'any' | 'client' | 'me', emojis: [] as string[], range: '30d' as ReactionRange, customFrom: '', customTo: '' })
   const filterDates = useOperationalDateFields()
   const filterDialogRef = useRef<HTMLDivElement>(null)
   useAccessibleDialog(showMobileFilters, filterDialogRef, () => setShowMobileFilters(false))
   useChatHistoryLayer(showMobileFilters, '__clarinChatFilters', () => setShowMobileFilters(false))
   const openFilterDraft = () => {
     filterDates.reset()
-    setFilterDraft({ view: inboxView, reaction: filterHasReaction, from: reactionFromMe, emojis: [...reactionEmojis], range: reactionRange, customFrom: reactionCustomFrom, customTo: reactionCustomTo })
+    setFilterDraft({ reaction: filterHasReaction, from: reactionFromMe, emojis: [...reactionEmojis], range: reactionRange, customFrom: reactionCustomFrom, customTo: reactionCustomTo })
     searchInputRef.current?.blur(); setShowMobileFilters(true)
   }
+  const rangeStart = filterDates.value('from', filterDraft.customFrom)
+  const rangeEnd = filterDates.value('to', filterDraft.customTo)
+  const reversedRange = filterDraft.reaction && filterDraft.range === 'custom' && Boolean(rangeStart && rangeEnd && rangeStart > rangeEnd)
   const applyFilterDraft = () => {
     if (!filterDates.validate()) return
-    setInboxView(filterDraft.view); setFilterHasReaction(filterDraft.reaction); setReactionFromMe(filterDraft.from); setReactionEmojis(filterDraft.emojis); setReactionRange(filterDraft.range); setReactionCustomFrom(filterDates.value('from', filterDraft.customFrom)); setReactionCustomTo(filterDates.value('to', filterDraft.customTo)); setShowMobileFilters(false)
+    if (reversedRange) return
+    setFilterHasReaction(filterDraft.reaction)
+    setReactionFromMe(filterDraft.from)
+    setReactionEmojis(filterDraft.emojis)
+    setReactionRange(filterDraft.range)
+    setReactionCustomFrom(rangeStart)
+    setReactionCustomTo(rangeEnd)
+    setShowMobileFilters(false)
   }
-  const chatQueryKey = JSON.stringify([pins.scope, chatKind, [...filterDevices].sort(), filterUnread, filterPending, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
+  const filterKey = JSON.stringify([pins.scope, chatKind, [...filterDevices].sort(), inboxView, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
+  const chatQueryKey = JSON.stringify([filterKey, debouncedSearch])
   const activeChatQueryKeyRef = useRef(chatQueryKey)
   activeChatQueryKeyRef.current = chatQueryKey
 
@@ -269,11 +309,39 @@ function ScopedChatsPage() {
   const firstPages = useRef(new Map<string, { received: number; rows: Chat[]; total: number }>())
   const firstPageReady = useRef(false)
   const accessDenied = useRef(false)
+  const loadedInbox = useRef<{ key: string; rows: Chat[]; total: number; received: number } | null>(null)
+  const previousFilterKey = useRef(filterKey)
+  const clearSnapshots = useCallback(() => {
+    firstPages.current.clear()
+    loadedInbox.current = null
+  }, [])
+
+  const localMatches = useCallback((query: string, current: Chat[]) => {
+    if (accessDenied.current || getAuthScope() !== pins.scope) return []
+    const inbox = loadedInbox.current
+    const loaded = inbox?.key === filterKey && performance.now() - inbox.received < SNAPSHOT_MAX_AGE_MS ? inbox.rows : []
+    const rows = new Map<string, Chat>()
+    for (const row of [...loaded, ...current]) {
+      if (!matchesInboxAccount(accountRef.current, row)) continue
+      if (deletedChatIdsRef.current.has(row.id) || continuityAliasesRef.current.has(row.id) && continuityAliasesRef.current.get(row.id) !== row.id) continue
+      if (filterDevices.length && !filterDevices.includes(row.device_id || '')) continue
+      if (chatKind !== 'all' && (chatKind === 'group') !== isGroupChat(row)) continue
+      rows.set(row.id, row)
+    }
+    return reconcileInboxPage([], matchLoadedChats([...rows.values()], query).map(pins.project), canonicalStatesRef.current, inboxView, false)
+  }, [pins.scope, pins.project, filterKey, filterDevices, chatKind, inboxView])
+
+  const previewing = Boolean(search.preview && search.preview !== debouncedSearch)
+  const visibleChats = useMemo(() => previewing
+    ? localMatches(search.preview, paginationQueryKeyRef.current === chatQueryKey ? chats : [])
+    : chats, [chats, chatQueryKey, localMatches, previewing, search.preview])
 
   // A cursor and its rows belong to one filter/auth snapshot. Clear them before
   // the new scope paints, so scrolling cannot cancel its first page with an old cursor.
   useLayoutEffect(() => {
     if (paginationQueryKeyRef.current === chatQueryKey) return
+    const sameFilters = previousFilterKey.current === filterKey
+    previousFilterKey.current = filterKey
     paginationQueryKeyRef.current = chatQueryKey
     if (preserveContinuityQueryRef.current) {
       preserveContinuityQueryRef.current = false; continuitySilentQueryRef.current = chatQueryKey
@@ -294,9 +362,11 @@ function ScopedChatsPage() {
     offsetRef.current = 0
     queueAnchorRef.current = undefined
     listAnchorRef.current = null
-    const saved = firstPages.current.get(chatQueryKey)
+    const saved = (!debouncedSearch && loadedInbox.current?.key === filterKey ? loadedInbox.current : firstPages.current.get(chatQueryKey))
     const snapshot = saved && performance.now() - saved.received < SNAPSHOT_MAX_AGE_MS ? saved : null
-    const rows = snapshot ? reconcileInboxPage([], snapshot.rows.map(pins.project), canonicalStatesRef.current, inboxView, false) : []
+    const rows = snapshot
+      ? reconcileInboxPage([], snapshot.rows.filter(row => !deletedChatIdsRef.current.has(row.id)).map(pins.project), canonicalStatesRef.current, inboxView, false)
+      : debouncedSearch ? localMatches(debouncedSearch, sameFilters ? chatsRef.current : []) : []
     firstPageReady.current = Boolean(snapshot)
     chatsRef.current = rows
     setChatRows(rows)
@@ -307,6 +377,12 @@ function ScopedChatsPage() {
     setLoading(!snapshot)
     if (chatListRef.current) chatListRef.current.scrollTop = 0
   }, [chatQueryKey])
+
+  useLayoutEffect(() => {
+    if (!debouncedSearch && firstPageReady.current && !accessDenied.current && chats === chatsRef.current) {
+      loadedInbox.current = { key: filterKey, rows: chats, total: totalChats, received: performance.now() }
+    }
+  }, [chats, debouncedSearch, filterKey, totalChats])
 
   // Responsive, resizable workspace
   const [containerWidth, setContainerWidth] = useState(1440)
@@ -351,19 +427,20 @@ function ScopedChatsPage() {
   }
 
   // Virtualizer for chat list
+  const rowKey = useCallback((index: number) => visibleChats[index]?.id ?? index, [visibleChats])
   const chatVirtualizer = useVirtualizer({
-    count: chats.length,
+    count: visibleChats.length,
     getScrollElement: () => chatListRef.current,
-    getItemKey: index => chats[index]?.id ?? index,
-    estimateSize: () => 80,
-    overscan: 10,
+    getItemKey: rowKey,
+    estimateSize: () => 64,
+    overscan: 6,
   })
 
   useLayoutEffect(() => {
     const anchor = listAnchorRef.current
     listAnchorRef.current = null
     if (!anchor || anchor.query !== chatQueryKey) return
-    const index = chats.findIndex(chat => chat.id === anchor.id)
+    const index = visibleChats.findIndex(chat => chat.id === anchor.id)
     if (index < 0) return
     const restore = () => {
       const container = chatListRef.current
@@ -375,7 +452,7 @@ function ScopedChatsPage() {
       chatVirtualizer.scrollToIndex?.(index, { align: 'start', behavior: 'auto' })
       requestAnimationFrame(restore)
     }
-  }, [chats, chatQueryKey, chatVirtualizer])
+  }, [visibleChats, chatQueryKey, chatVirtualizer])
 
   const inlineDetailsWidth = leftPanelWidth + CHAT_PANEL_MIN + rightPanelWidth + WIDE_PANEL_SEPARATORS_WIDTH
   const layoutMode: LayoutMode = containerWidth < COMPACT_WORKSPACE_MAX ? 'compact' : containerWidth >= inlineDetailsWidth ? 'wide' : 'medium'
@@ -389,7 +466,6 @@ function ScopedChatsPage() {
       announceChatConversationActive(false)
     }
   }, [compactSurface, selectedChat, setConversationActive])
-  const chatListWidth = layoutMode === 'compact' ? containerWidth : leftPanelWidth
   const activeMobileFilterCount = Number(filterHasReaction)
   const collapseMobileListToolbar = layoutMode === 'compact' && compactSurface === 'list' && listKeyboardOpen
 
@@ -436,10 +512,11 @@ function ScopedChatsPage() {
     compactHistoryDepthRef.current = nextDepth
   }, [containerWidth])
 
-  const openChat = useCallback((chat: Chat, addHistory = true) => navigateFromDetails(() => {
+  const openChat = useCallback((chat: Chat, addHistory = true, focus = true) => navigateFromDetails(() => {
     navigationGenerationRef.current++
     chatCacheRef.current.set(chat.id, chat)
     setSelectedChat(chat)
+    if (focus) setComposerFocusRequest(value => value + 1)
     setShowContactInfo(false)
     setCompactSurface('conversation')
     closeRowMenu()
@@ -514,7 +591,7 @@ function ScopedChatsPage() {
           void fetch(`/api/chats/${state.clarinChatId}`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
             .then(response => response.json()).then(data => {
               if (generation !== navigationGenerationRef.current) return
-              if (!data.success || !data.chat) throw new Error('La conversación ya no está disponible.')
+              if (!data.success || !data.chat || !matchesInboxAccount(accountRef.current, data, data.chat)) throw new Error('La conversación ya no está disponible.')
               const canonical = applyChatState(data.chat, data.chat_state)
               chatCacheRef.current.set(canonical.id, canonical)
               setSelectedChat(canonical)
@@ -583,7 +660,7 @@ function ScopedChatsPage() {
   // Close panels on Escape
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       if (showMobileFilters) { setShowMobileFilters(false); return }
       if (deleteRequest || deleting || showNewChatModal || showOwnStatuses) return
       if (openRowMenuId) { closeRowMenu(true); return }
@@ -634,6 +711,7 @@ function ScopedChatsPage() {
   const autoOpenProcessedRef = useRef(false)
 
   function acceptContinuitySnapshot(snapshot: Chat, canonicalDevice?: Device | null, event?: ChatContinuityEvent) {
+    if (!matchesInboxAccount(accountRef.current, snapshot, canonicalDevice)) return false
     if (getAuthScope() !== pins.scope || isAuthIdentityChanging(pins.scope)) return false
     const ids = continuityChatIds(snapshot)
     const previous = [...chatCacheRef.current.values()].find(row => ids.has(row.id))
@@ -673,7 +751,7 @@ function ScopedChatsPage() {
   const discardUnauthorizedChats = useCallback((status: number, data: { code?: string; error?: string } | null) => {
     if (status !== 401 && status !== 403 && data?.code !== 'session_scope_changed') return
     accessDenied.current = true
-    firstPages.current.clear()
+    clearSnapshots()
     firstPageReady.current = false
     chatCacheRef.current.clear()
     canonicalStatesRef.current.clear()
@@ -689,12 +767,13 @@ function ScopedChatsPage() {
     setSelectedChat(null); setSelectedChats(new Set()); setParticipantPrivate(null); setShowContactInfo(false); setCompactSurface('list')
     setShowNewChatModal(false); setShowOwnStatuses(false); setLoading(false); setLoadingMore(false)
     setChatListError(chatReadError(data?.error, 'Vuelve a comprobar el acceso a tu cuenta.', status, data?.code))
-  }, [])
+  }, [clearSnapshots])
 
   // Foreground requests may show loading UI. WebSocket reconciliation is silent
   // and uses its own sequence so it can never cancel a user-triggered query.
   const fetchChats = useCallback(async (reset: boolean = true, options: { silent?: boolean; after?: { id: string; waiting_since: string } } = {}) => {
     const requestScope = pins.scope
+    if (debouncedSearch && search.input.current !== debouncedSearch) return null
     if (getAuthScope() !== requestScope || isAuthIdentityChanging(requestScope) || chatQueryKey !== activeChatQueryKeyRef.current) return null
     if (!reset && (paginationQueryKeyRef.current !== chatQueryKey || chatsRequestAbortRef.current || !cursorRef.current)) return null
     if (options.silent && !firstPageReady.current && chatsRequestAbortRef.current && !chatsRequestAbortRef.current.signal.aborted) return null
@@ -729,16 +808,7 @@ function ScopedChatsPage() {
         reactionEmojis.forEach(e => params.append('reaction_emojis', e))
         // Cursor scope hashes include these timestamps; they must not drift
         // between pages or silent reconciliation of the same filter snapshot.
-        const now = new Date(queryStartedAtRef.current)
-        let since: Date | null = null
-        let until: Date | null = null
-        if (reactionRange === '1d') since = new Date(now.getTime() - 24 * 60 * 60 * 1000)
-        else if (reactionRange === '7d') since = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-        else if (reactionRange === '30d') since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-        else if (reactionRange === 'custom') {
-          if (reactionCustomFrom) since = new Date(reactionCustomFrom)
-          if (reactionCustomTo) until = new Date(reactionCustomTo + 'T23:59:59')
-        }
+        const { since, until } = chatReactionRange(reactionRange, queryStartedAtRef.current, reactionCustomFrom, reactionCustomTo)
         if (since) params.append('reaction_since', since.toISOString())
         if (until) params.append('reaction_until', until.toISOString())
       }
@@ -752,6 +822,7 @@ function ScopedChatsPage() {
         return { res, data: await res.json().catch(() => null) }
       }
       let { res, data } = await readPage()
+      if (identityRead.current) await identityRead.current
       if (!current()) return
       if (reset && !silent && res.status === 503 && data?.code === 'authorization_unavailable') {
         await new Promise(resolve => setTimeout(resolve, 250))
@@ -766,6 +837,10 @@ function ScopedChatsPage() {
         throw new Error(chatReadError(data?.error, 'No se pudo cargar esta vista.', res.status, data?.code))
       }
       if (data.success) {
+        if (!matchesInboxAccount(accountRef.current, data, ...(data.chats || []))) {
+          discardUnauthorizedChats(403, null)
+          return
+        }
         if (accessDenied.current) {
           accessDenied.current = false
           void fetchDevices()
@@ -813,6 +888,10 @@ function ScopedChatsPage() {
               discardUnauthorizedChats(pageResponse.status, page)
               throw new Error(chatReadError(page?.error, 'No se pudieron actualizar las conversaciones.', pageResponse.status, page?.code))
             }
+            if (!matchesInboxAccount(accountRef.current, page, ...page.chats)) {
+              discardUnauthorizedChats(403, null)
+              return
+            }
             serverOffset += page.chats.length
             nextCursor = page.next_cursor || ''
             const known = new Set(newChats.map(chat => chat.id))
@@ -825,7 +904,7 @@ function ScopedChatsPage() {
         if (requestRevision === inboxRevisionRef.current) setTotalChats(total)
 
         if (reset) {
-          setChats(current => reconcileInboxPage(current, newChats, canonicalStatesRef.current, inboxView, Boolean(options.after)))
+          setChats(current => reconcileChatSnapshots(current, reconcileInboxPage(current, newChats, canonicalStatesRef.current, inboxView, Boolean(options.after))))
           const visibleIds = new Set(newChats.map(chat => chat.id))
           if (!options.after) setSelectedChats(current => {
             const next = new Set(Array.from(current).filter(id => visibleIds.has(id)))
@@ -866,9 +945,9 @@ function ScopedChatsPage() {
   }, [pins.project, chatQueryKey, chatKind, filterDevices, filterUnread, filterPending, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
 
   const loadMoreChats = useCallback(() => {
-    if (loading || loadingMore || !hasMore) return
+    if (loading || loadingMore || !hasMore || previewing || searchPending) return
     fetchChats(false)
-  }, [loading, loadingMore, hasMore, fetchChats])
+  }, [loading, loadingMore, hasMore, fetchChats, previewing, searchPending])
 
   const handleChatListScroll = useCallback(() => {
     const el = chatListRef.current
@@ -885,6 +964,7 @@ function ScopedChatsPage() {
     try {
       const res = await fetch('/api/devices', { headers: { Authorization: `Bearer ${token}` } })
       const data = await res.json()
+      if (identityRead.current) await identityRead.current
       if (getAuthScope() !== scope || requestSequence !== devicesRequestSequenceRef.current) return
       if (!res.ok) {
         discardUnauthorizedChats(res.status, data)
@@ -892,6 +972,10 @@ function ScopedChatsPage() {
       }
       if (!accessDenied.current && data.success) {
         const snapshot: Device[] = data.devices || []
+        if (!matchesInboxAccount(accountRef.current, data, ...snapshot)) {
+          discardUnauthorizedChats(403, null)
+          return
+        }
         setDevices(snapshot)
         setFilterDevices(current => reconcileChatDeviceFilters(current, snapshot))
       }
@@ -901,36 +985,17 @@ function ScopedChatsPage() {
   useEffect(() => {
     fetchChats(true, { silent: continuitySilentQueryRef.current === chatQueryKey })
     continuitySilentQueryRef.current = ''
-  }, [fetchChats, chatQueryKey])
+  }, [fetchChats, chatQueryKey, search.remote.revision])
 
   useEffect(() => {
     void fetchDevices()
     return () => { devicesRequestSequenceRef.current++ }
   }, [fetchDevices])
 
-  // Debounce search
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchTerm), SEARCH_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [searchTerm])
-
   useEffect(() => () => {
     chatsRequestAbortRef.current?.abort()
     chatsReconcileAbortRef.current?.abort()
   }, [])
-
-  const searchPending = searchTerm !== debouncedSearch
-
-  const updateSearchTerm = (value: string) => {
-    chatsRequestAbortRef.current?.abort()
-    chatsReconcileAbortRef.current?.abort()
-    chatsRequestSequenceRef.current += 1
-    chatsReconcileSequenceRef.current += 1
-    setLoading(false)
-    setLoadingMore(false)
-    setSearchTerm(value)
-    if (!value) setDebouncedSearch('')
-  }
 
   // A selection always belongs to the currently visible result set.
   useEffect(() => {
@@ -960,12 +1025,12 @@ function ScopedChatsPage() {
       const { clarinChatSurface: _surface, clarinChatId: _id, clarinChatDepth: _depth, ...rest } = window.history.state || {}
       window.history.replaceState(rest, '', '/dashboard/chats')
       compactHistoryDepthRef.current = 0
-      openChat(chat)
+      openChat(chat, true, false)
     }
     if (known) { openDirect(known); return }
     void fetch(`/api/chats/${encodeURIComponent(openChatId!)}`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
       .then(response => response.json()).then(data => {
-        if (!data.success || !data.chat) throw new Error('No se pudo abrir el chat del enlace.')
+        if (!data.success || !data.chat || !matchesInboxAccount(accountRef.current, data, data.chat)) throw new Error('No se pudo abrir el chat del enlace.')
         openDirect(applyChatState(data.chat, data.chat_state))
       }).catch(() => { if (generation === navigationGenerationRef.current) setListFeedback('No se pudo abrir el chat del enlace. Reintenta desde la bandeja.') })
   }, [chats, openChat])
@@ -1069,14 +1134,14 @@ function ScopedChatsPage() {
   // WebSocket for List Updates
   useEffect(() => {
     const unsubscribe = subscribeWebSocket((data: unknown) => {
-      if (accessDenied.current || getAuthScope() !== pins.scope) return
+      if (accessDenied.current || getAuthScope() !== pins.scope || !matchesInboxEvent(accountRef.current, data)) return
       const msg = data as { event?: string; type?: string; data?: unknown; message?: unknown }
       const eventType = msg.event || msg.type
       if (eventType === 'chat_deleted') {
         const payload = msg.data as { chat_ids?: unknown; all?: unknown }
         const all = payload?.all === true
         if (!all && !Array.isArray(payload?.chat_ids)) return
-        firstPages.current.clear()
+        clearSnapshots()
         const rawIds = all ? [...chatsRef.current.map(chat => chat.id), selectedChatIdRef.current] : payload.chat_ids as unknown[]
         const ids = new Set(rawIds.filter((id): id is string => typeof id === 'string' && !deletedChatIdsRef.current.has(id)))
         if (!all && !ids.size) return
@@ -1105,7 +1170,7 @@ function ScopedChatsPage() {
       } else if (eventType === 'chat_continuity_reconciled') {
         const continuity = parseChatContinuityEvent(msg.data)
         if (!continuity || (continuitySeenRef.current.get(continuity.canonical_chat_id) || 0) > continuity.binding_revision) return
-        firstPages.current.clear()
+        clearSnapshots()
         continuityRequestsRef.current.get(continuity.canonical_chat_id)?.abort()
         const controller = new AbortController(), scope = pins.scope
         continuityRequestsRef.current.set(continuity.canonical_chat_id, controller)
@@ -1121,7 +1186,7 @@ function ScopedChatsPage() {
       } else if (eventType === 'chat_identity_reconciled') {
         const reconciliation = msg.data as ChatIdentityReconciliation
         if (reconciliation?.source_chat_id && reconciliation?.canonical_chat?.id) {
-          firstPages.current.clear()
+          clearSnapshots()
           const canonical = reconciliation.canonical_chat
           // Membership in a search/reaction result can only be proved by the list endpoint.
           if (!debouncedSearch && !filterHasReaction) setChats(current => {
@@ -1154,13 +1219,14 @@ function ScopedChatsPage() {
           if (!known && (inboxView === 'all' || inboxView === 'unread' && payload.unread_count > 0 || inboxView === 'pending' && payload.needs_reply)) scheduleChatReconciliation()
         } else scheduleChatReconciliation()
       } else if (eventType === 'message_reaction' && filterHasReaction) {
+        clearSnapshots()
         scheduleChatReconciliation()
       } else if (eventType === 'chat_group_updated' || eventType === 'groups_synced' || eventType === 'whatsapp_identity_updated') {
         scheduleChatReconciliation()
       } else if (eventType === 'contact_update') {
         scheduleChatReconciliation()
       } else if (eventType === 'device_status' || eventType === 'device_deletion') {
-        if (eventType === 'device_deletion') firstPages.current.clear()
+        if (eventType === 'device_deletion') clearSnapshots()
         fetchDevices()
         if (eventType === 'device_deletion') scheduleChatReconciliation()
       }
@@ -1277,6 +1343,23 @@ function ScopedChatsPage() {
     })
   }
 
+  const focusRow = (index: number) => {
+    if (index < 0) { searchInputRef.current?.focus(); return }
+    const row = visibleChats[index]
+    if (!row) return
+    const focus = () => {
+      const element = chatListRef.current?.querySelector<HTMLElement>(`[data-chat-row-id][data-index="${index}"]`)
+      if (!element || element.dataset.chatRowId !== row.id) return false
+      element.focus()
+      return true
+    }
+    if (!focus()) {
+      chatVirtualizer.scrollToIndex(index, { align: 'auto' })
+      const origin = document.activeElement
+      requestAnimationFrame(() => { if (origin === document.activeElement) focus() })
+    }
+  }
+
   // Selection Logic (Simplified)
   const toggleChatSelection = (chatId: string) => {
     setSelectedChats(current => {
@@ -1288,8 +1371,8 @@ function ScopedChatsPage() {
   }
 
   const toggleSelectAll = () => {
-     if (selectedChats.size === chats.length) setSelectedChats(new Set())
-     else setSelectedChats(new Set(chats.map(c => c.id)))
+     if (selectedChats.size === visibleChats.length) setSelectedChats(new Set())
+     else setSelectedChats(new Set(visibleChats.map(c => c.id)))
   }
 
   const requestSelectedChatsDeletion = () => {
@@ -1328,7 +1411,7 @@ function ScopedChatsPage() {
       const data = await response.json().catch(() => null)
       if (!response.ok || !data?.success) throw new Error(data?.error || 'No se pudieron eliminar las conversaciones.')
       const deletedIds = new Set(ids)
-      firstPages.current.clear()
+      clearSnapshots()
       for (const id of ids) {
         deletedChatIdsRef.current.add(id)
         chatCacheRef.current.delete(id)
@@ -1363,7 +1446,7 @@ function ScopedChatsPage() {
     void fetch(`/api/chats/${chatId}`, { headers: { Authorization: `Bearer ${token}` } })
       .then(response => response.json()).then(data => {
         if (generation !== navigationGenerationRef.current) return
-        if (!data.success || !data.chat) throw new Error('No se pudo abrir la conversación creada.')
+        if (!data.success || !data.chat || !matchesInboxAccount(accountRef.current, data, data.chat)) throw new Error('No se pudo abrir la conversación creada.')
         if (confirmedDeviceId && data.chat.device_id !== confirmedDeviceId) {
           setListFeedback('El canal cambió en otra sesión. Vuelve a elegir el número de envío; tu borrador se conserva.')
           return
@@ -1419,11 +1502,11 @@ function ScopedChatsPage() {
         className={`min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white ${layoutMode === 'compact' && compactSurface !== 'list' ? 'hidden' : 'flex'}`}
         style={{ width: layoutMode === 'compact' ? '100%' : leftPanelWidth }}
       >
-         <div data-chat-list-header className="shrink-0 space-y-2 border-b border-slate-200/70 bg-white px-3 py-2.5">
+         <div data-chat-list-header className="shrink-0 space-y-1 border-b border-slate-200/70 bg-white px-2.5 py-1 sm:py-1.5">
             {!collapseMobileListToolbar && (selectionMode ? (
               <div className="flex h-11 items-center justify-between gap-2 sm:h-10">
                 <div className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => { setSelectionMode(false); setSelectedChats(new Set()) }} className="flex h-10 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Salir de selección"><X className="h-4 w-4" /></button><span className="text-xs font-semibold text-slate-700">{selectedChats.size} seleccionados</span></div>
-                <div className="flex items-center gap-1"><button type="button" onClick={toggleSelectAll} disabled={chats.length === 0} className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40" aria-label={selectedChats.size === chats.length && chats.length > 0 ? 'Quitar selección de chats cargados' : 'Seleccionar todos los chats cargados'} title={'Solo chats cargados (' + chats.length + ')'}><CheckSquare className="h-4 w-4" /></button><button type="button" onClick={requestSelectedChatsDeletion} disabled={deleting || selectedChats.size === 0 || Boolean(selectionDeleteIssue)} title={selectionDeleteIssue || undefined} aria-describedby={selectionDeleteIssue ? 'consolidated-delete-hint' : undefined} className="flex h-10 w-10 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 disabled:opacity-40" aria-label="Eliminar chats seleccionados"><Trash2 className="h-4 w-4" /></button></div>
+                <div className="flex items-center gap-1"><button type="button" onClick={toggleSelectAll} disabled={visibleChats.length === 0} className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40" aria-label={selectedChats.size === visibleChats.length && visibleChats.length > 0 ? 'Quitar selección de chats cargados' : 'Seleccionar todos los chats cargados'} title={'Solo chats cargados (' + visibleChats.length + ')'}><CheckSquare className="h-4 w-4" /></button><button type="button" onClick={requestSelectedChatsDeletion} disabled={deleting || selectedChats.size === 0 || Boolean(selectionDeleteIssue)} title={selectionDeleteIssue || undefined} aria-describedby={selectionDeleteIssue ? 'consolidated-delete-hint' : undefined} className="flex h-10 w-10 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 disabled:opacity-40" aria-label="Eliminar chats seleccionados"><Trash2 className="h-4 w-4" /></button></div>
               </div>
             ) : (
               <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
@@ -1440,11 +1523,23 @@ function ScopedChatsPage() {
             <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input ref={searchInputRef} type="text" placeholder="Buscar chats..." value={searchTerm} onChange={event => updateSearchTerm(event.target.value)} onFocus={() => setListSearchFocused(true)} onBlur={() => setListSearchFocused(false)} aria-busy={searchPending || loading} className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-14 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 sm:h-10" />
-                {searchPending && <Loader2 aria-label="Esperando para buscar chats" className="absolute right-9 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-emerald-500" />}
-                {searchTerm && <button type="button" onClick={() => updateSearchTerm('')} aria-label="Limpiar búsqueda de chats" className="absolute right-0.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
+                <input ref={searchInputRef} type="text" placeholder="Buscar chats..." value={searchTerm}
+                  aria-label="Buscar chats"
+                  onChange={event => search.change(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing) return
+                    if (event.key === 'Enter') { event.preventDefault(); search.submit() }
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault()
+                      if (search.preview === searchTerm.trim()) focusRow(0)
+                    }
+                    if (event.key === 'Escape' && searchTerm) { event.preventDefault(); event.stopPropagation(); search.change('') }
+                  }}
+                  onFocus={() => setListSearchFocused(true)} onBlur={() => setListSearchFocused(false)} aria-busy={searchPending || loading} className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-14 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 sm:h-10" />
+                {(searchPending || Boolean(debouncedSearch && loading)) && <Loader2 aria-label="Esperando para buscar chats" className="absolute right-9 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-emerald-500" />}
+                {searchTerm && <button type="button" onClick={() => { search.change(''); searchInputRef.current?.focus() }} aria-label="Limpiar búsqueda de chats" className="absolute right-0.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
               </div>
-              <button ref={filterTriggerRef} type="button" onClick={openFilterDraft} aria-label={'Abrir filtros de chats' + (activeMobileFilterCount ? ', ' + activeMobileFilterCount + ' activos' : '')} aria-haspopup="dialog" aria-expanded={showMobileFilters} className={'relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-10 sm:w-9 ' + (activeMobileFilterCount ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-100')}><SlidersHorizontal className="h-4 w-4" />{activeMobileFilterCount > 0 && <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-600" aria-hidden />}</button>
+              <button ref={filterTriggerRef} type="button" onClick={openFilterDraft} aria-label={'Abrir filtros de chats' + (activeMobileFilterCount ? ', ' + activeMobileFilterCount + ' activo' : '')} aria-haspopup="dialog" aria-expanded={showMobileFilters} className={'relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-10 sm:w-9 ' + (activeMobileFilterCount ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-100')}><SlidersHorizontal className="h-4 w-4" />{activeMobileFilterCount > 0 && <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-600" aria-hidden />}</button>
             </div>
             {!collapseMobileListToolbar && <div className="flex min-w-0 items-center gap-1">
               <div className="flex min-w-0 flex-1 items-center gap-0.5" role="group" aria-label="Vista de la bandeja">
@@ -1465,7 +1560,7 @@ function ScopedChatsPage() {
               </div>
             )}
 
-            {chatListError && chats.length > 0 && (
+            {chatListError && visibleChats.length > 0 && (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 pl-3 pr-1 text-xs text-slate-600" role="alert">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
                 <span className="min-w-0 flex-1">{chatListError}</span>
@@ -1478,19 +1573,21 @@ function ScopedChatsPage() {
 
          {/* Chat List Items */}
          <div ref={chatListRef} onScroll={handleChatListScroll} className="flex-1 overflow-y-auto">
-            {chatListError && chats.length === 0 && !loading ? (
+            {chatListError && visibleChats.length === 0 && !loading ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700"><AlertTriangle className="h-6 w-6" /></div>
               <h3 className="mt-4 text-sm font-semibold text-slate-800">No pudimos cargar los chats</h3>
               <p className="mt-1 max-w-[240px] text-xs leading-5 text-slate-500">{chatListError}</p>
               <button type="button" onClick={() => void fetchChats()} className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"><RotateCcw className="h-4 w-4" /> Reintentar</button>
             </div>
-            ) : loading ? (
-            <div className="p-3 space-y-3">
+            ) : visibleChats.length === 0 && (searchPending || loading && debouncedSearch) ? (
+            <p className="px-4 py-8 text-center text-sm text-slate-600" role="status">Buscando conversaciones…</p>
+            ) : loading && visibleChats.length === 0 ? (
+            <div className="px-2">
               {[0, 1, 2, 3, 4, 5].map(i => (
-                <div key={i} className="flex min-h-[78px] items-center gap-2.5 border-b border-slate-100 bg-white px-2.5 py-2 animate-pulse">
+                <div key={i} className="flex min-h-16 items-center gap-2.5 border-b border-slate-100 bg-white px-2 py-1 animate-pulse">
                   <div className="h-11 w-11 rounded-full bg-slate-100" />
-                  <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="h-3.5 w-2/3 rounded bg-slate-100" />
                     <div className="h-3 w-full rounded bg-slate-100" />
                     <div className="h-2.5 w-1/3 rounded bg-slate-100" />
@@ -1498,18 +1595,18 @@ function ScopedChatsPage() {
                 </div>
               ))}
             </div>
-            ) : chats.length === 0 ? (
+            ) : visibleChats.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
               <div className="w-14 h-14 rounded-2xl bg-slate-100 flex items-center justify-center mb-4">
                 <MessageCircle className="w-7 h-7 text-slate-400" />
               </div>
-              <h3 className="text-sm font-semibold text-slate-700 mb-1">{filterPending ? 'No hay conversaciones pendientes' : filterUnread ? 'Todo leído' : 'No se encontraron chats'}</h3>
-              <p className="text-xs leading-5 text-slate-500 max-w-[220px]">{filterUnread ? chatKind === 'group' ? 'Los grupos sin mensajes por leer salen de esta vista.' : 'Los mensajes ya leídos salen de esta vista. Revisa Pendientes para ver a quién falta responder.' : filterPending ? 'Las conversaciones que requieran atención aparecerán aquí.' : 'Prueba con otra búsqueda o desactiva algún filtro para ampliar los resultados.'}</p>
+              <h3 className="text-sm font-semibold text-slate-700 mb-1">{searchTerm.trim() ? 'No se encontraron chats' : filterPending ? 'No hay conversaciones pendientes' : filterUnread ? 'Todo leído' : 'No se encontraron chats'}</h3>
+              <p className="text-xs leading-5 text-slate-500 max-w-[220px]">{previewing ? 'Escribe al menos dos caracteres para buscar en toda la bandeja.' : searchTerm.trim() ? 'Prueba con otro nombre o número.' : filterUnread ? chatKind === 'group' ? 'Los grupos sin mensajes por leer salen de esta vista.' : 'Los mensajes ya leídos salen de esta vista. Revisa Pendientes para ver a quién falta responder.' : filterPending ? 'Las conversaciones que requieran atención aparecerán aquí.' : 'Prueba con otra búsqueda o desactiva algún filtro para ampliar los resultados.'}</p>
             </div>
             ) : (
                 <div style={{ height: chatVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
                 {chatVirtualizer.getVirtualItems().map(virtualRow => {
-                    const chat = chats[virtualRow.index]
+                    const chat = visibleChats[virtualRow.index]
                     if (!chat) return null
                     return (
                     <div
@@ -1530,8 +1627,13 @@ function ScopedChatsPage() {
                             }
                         }}
                         onKeyDown={event => {
+                          if (event.target !== event.currentTarget) return
+                          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                            event.preventDefault()
+                            focusRow(virtualRow.index + (event.key === 'ArrowDown' ? 1 : -1))
+                            return
+                          }
                           if (event.key !== 'Enter' && event.key !== ' ') return
-                          if ((event.target as HTMLElement).closest('button, input, label')) return
                           event.preventDefault()
                           if (selectionMode) toggleChatSelection(chat.id)
                           else openChat(chat)
@@ -1540,7 +1642,7 @@ function ScopedChatsPage() {
                         tabIndex={0}
                         aria-current={selectedChat?.id === chat.id ? 'true' : undefined}
                         aria-label={`Conversación con ${getChatDisplayName(chat)}`}
-                        className={`group relative flex min-h-[78px] cursor-pointer items-start gap-2.5 border-b border-l-4 px-2.5 py-2 pr-9 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${selectedChat?.id === chat.id ? 'border-b-emerald-200 border-l-emerald-600 bg-emerald-100 shadow-[inset_0_0_0_1px_rgba(5,150,105,0.12)] hover:bg-emerald-100' : 'border-b-slate-100 border-l-transparent hover:bg-slate-50'}`}
+                        className={`group relative flex min-h-16 cursor-pointer items-center gap-2.5 border-b border-l-4 px-2 py-1 pr-11 sm:pr-9 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${selectedChat?.id === chat.id ? 'border-b-emerald-200 border-l-emerald-600 bg-emerald-100 shadow-[inset_0_0_0_1px_rgba(5,150,105,0.12)] hover:bg-emerald-100' : 'border-b-slate-100 border-l-transparent hover:bg-slate-50'}`}
                     >
                         {selectionMode && (
                           <label className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl hover:bg-slate-100 focus-within:ring-2 focus-within:ring-emerald-500" onClick={event => event.stopPropagation()}>
@@ -1554,62 +1656,7 @@ function ScopedChatsPage() {
                           </label>
                         )}
 
-                        <div className="relative shrink-0">
-                             {chatAvatar(chat) ? (
-                              <img src={chatAvatar(chat)} alt="" className="h-11 w-11 rounded-full object-cover ring-1 ring-slate-200 shadow-sm" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; (e.target as HTMLImageElement).nextElementSibling?.classList.remove('hidden') }} />
-                             ) : null}
-                            <div className={`flex h-11 w-11 items-center justify-center rounded-full bg-emerald-50 ring-1 ring-emerald-100 shadow-sm ${chatAvatar(chat) ? 'hidden' : ''}`}>
-                                <span className="text-base font-bold text-emerald-700">{isGroupChat(chat) ? <Users className="h-5 w-5" /> : getChatDisplayName(chat).charAt(0).toUpperCase()}</span>
-                             </div>
-                             {chat.unread_count > 0 && (
-                              <div className="absolute -top-1 -right-1 bg-emerald-500 text-white text-[10px] font-bold h-5 min-w-5 px-1.5 rounded-full flex items-center justify-center shadow-sm ring-2 ring-white tabular-nums">
-                                    {chat.unread_count}
-                                </div>
-                             )}
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                            <div className="mb-0.5 flex items-start justify-between gap-1">
-                                <h3 className={`truncate pr-2 text-sm font-semibold leading-5 ${chat.unread_count > 0 ? 'text-slate-950' : 'text-slate-800'}`}>
-                                    {getChatDisplayName(chat)}
-                                </h3>
-                                <div className="flex shrink-0 items-center gap-1">{chat.is_pinned && <Pin aria-label="Chat fijado para ti" className="h-3 w-3 text-slate-500" />}
-                                  <span className={`whitespace-nowrap pt-0.5 text-[10px] ${chat.unread_count > 0 ? 'font-bold text-emerald-700' : 'text-slate-400'}`}>
-                                      {formatTime(chat.last_message_at)}
-                                  </span>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-xs text-slate-500 truncate block">
-                                    {chatPreview(chat)}
-                                </span>
-                            </div>
-                            {/* Device & Phone Labels */}
-                            <div className="mt-1 flex min-w-0 items-center gap-1.5">
-                                 {chat.device_name && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100/80 text-slate-500 border border-slate-200/80 max-w-[120px] truncate">
-                                        {chat.device_name}
-                                    </span>
-                                 )}
-                                 {formatPhone(chat.jid, chat.contact_phone) && formatPhone(chat.jid, chat.contact_phone) !== getChatDisplayName(chat) && (
-                                    <span className="text-[10px] text-slate-400 truncate">
-                                        {formatPhone(chat.jid, chat.contact_phone)}
-                                    </span>
-                                 )}
-                                 {chat.lead_is_blocked && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-600 border border-red-200">
-                                        <ShieldBan className="w-3 h-3" />
-                                        Bloqueado
-                                    </span>
-                                 )}
-                                 {isPendingChatIdentity(chat) && (
-                                    <span title="WhatsApp aún no informó el número de este contacto. La conversación sigue disponible." className="inline-flex items-center gap-0.5 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
-                                        <AlertTriangle className="h-3 w-3" aria-hidden />
-                                        Identidad pendiente
-                                    </span>
-                                 )}
-                            </div>
-                        </div>
+                        <ChatListRowContent chat={chat} />
 
                         {!selectionMode && (
                           <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
@@ -1658,7 +1705,7 @@ function ScopedChatsPage() {
                 <div className="animate-spin rounded-full h-5 w-5 border-2 border-emerald-200 border-t-emerald-600" />
               </div>
             )}
-            {!hasMore && chats.length > 0 && totalChats > CHATS_PAGE_SIZE && (
+            {!previewing && !hasMore && visibleChats.length > 0 && totalChats > CHATS_PAGE_SIZE && (
               <div className="text-center py-3 text-[11px] text-slate-400">
                 {totalChats} chats cargados
               </div>
@@ -1776,17 +1823,13 @@ function ScopedChatsPage() {
           <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-slate-200 px-4">
             <div className="min-w-0">
               <h2 id="mobile-chat-filters-title" className="font-bold text-slate-900">Filtros de chats</h2>
-              <p className="text-xs text-slate-500">{activeMobileFilterCount ? `${activeMobileFilterCount} activo${activeMobileFilterCount === 1 ? '' : 's'}` : 'Sin filtros activos'}</p>
+              <p className="text-xs text-slate-500">{inboxView === 'pending' ? 'Vista de pendientes' : inboxView === 'unread' ? 'Vista de no leídos' : 'Todas las conversaciones'}</p>
             </div>
             <button type="button" onClick={() => setShowMobileFilters(false)} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Cerrar filtros"><X className="h-5 w-5" /></button>
           </div>
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4">
             <section aria-labelledby="mobile-basic-chat-filters" className="space-y-2">
               <h3 id="mobile-basic-chat-filters" className="text-xs font-bold uppercase tracking-wider text-slate-400">Mostrar</h3>
-              <button type="button" onClick={() => setFilterDraft(draft => ({ ...draft, view: draft.view === 'unread' ? 'all' : 'unread' }))} className={`flex min-h-12 w-full items-center justify-between rounded-xl border px-4 text-sm font-semibold ${(filterDraft.view === 'unread') ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-700'}`} aria-pressed={(filterDraft.view === 'unread')}>
-                <span className="flex items-center gap-3"><MessageCircle className="h-5 w-5" />Solo no leídos</span>
-                <span className={`h-5 w-9 rounded-full p-0.5 transition ${(filterDraft.view === 'unread') ? 'bg-emerald-600' : 'bg-slate-200'}`}><span className={`block h-4 w-4 rounded-full bg-white shadow transition ${(filterDraft.view === 'unread') ? 'translate-x-4' : ''}`} /></span>
-              </button>
               <button type="button" data-testid="mobile-filter-reaction-toggle" onClick={() => setFilterDraft(draft => ({ ...draft, reaction: !draft.reaction }))} className={`flex min-h-12 w-full items-center justify-between rounded-xl border px-4 text-sm font-semibold ${filterDraft.reaction ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-700'}`} aria-pressed={filterDraft.reaction}>
                 <span className="flex items-center gap-3"><Heart className={`h-5 w-5 ${filterDraft.reaction ? 'fill-emerald-500' : ''}`} />Con reacción</span>
                 <span className={`h-5 w-9 rounded-full p-0.5 transition ${filterDraft.reaction ? 'bg-emerald-600' : 'bg-slate-200'}`}><span className={`block h-4 w-4 rounded-full bg-white shadow transition ${filterDraft.reaction ? 'translate-x-4' : ''}`} /></span>
@@ -1821,14 +1864,15 @@ function ScopedChatsPage() {
                     ))}
                   </div>
                   {filterDraft.range === 'custom' && <div className="mt-3 grid grid-cols-1 gap-2 min-[380px]:grid-cols-2"><div className="text-xs text-slate-500">Desde<OperationalDatePicker mode="date" label="Desde" value={filterDraft.customFrom} onChange={value => setFilterDraft(draft => ({ ...draft, customFrom: value }))} onDraftStateChange={filterDates.track('from')} showQuickValues={false} /></div><div className="text-xs text-slate-500">Hasta<OperationalDatePicker mode="date" label="Hasta" value={filterDraft.customTo} onChange={value => setFilterDraft(draft => ({ ...draft, customTo: value }))} onDraftStateChange={filterDates.track('to')} showQuickValues={false} /></div></div>}
+                  {reversedRange && <p role="alert" className="mt-2 text-xs text-red-700">La fecha final debe ser igual o posterior a la inicial.</p>}
                 </div>
               </section>
             )}
           </div>
           <div className="flex shrink-0 gap-2 border-t border-slate-200 bg-white p-3">
-            <button type="button" onClick={() => setFilterDraft({ view: 'all', reaction: false, from: 'client', emojis: [], range: '30d', customFrom: '', customTo: '' })} className="min-h-12 flex-1 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Limpiar</button>
+            <button type="button" onClick={() => setFilterDraft({ reaction: false, from: 'client', emojis: [], range: '30d', customFrom: '', customTo: '' })} className="min-h-12 flex-1 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Limpiar</button>
             <button type="button" onClick={() => setShowMobileFilters(false)} className="min-h-12 flex-1 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar</button>
-            <button type="button" onClick={applyFilterDraft} className="min-h-12 flex-1 rounded-xl bg-emerald-600 text-sm font-bold text-white hover:bg-emerald-700">Aplicar</button>
+            <button type="button" onClick={applyFilterDraft} disabled={reversedRange} className="min-h-12 flex-1 rounded-xl bg-emerald-600 text-sm font-bold text-white hover:bg-emerald-700">Aplicar</button>
           </div>
         </div></div>,
         document.body,

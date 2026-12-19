@@ -190,3 +190,25 @@ func TestConcurrentUserInvalidationCannotLeaveLateSocketRegistered(t *testing.T)
 		}
 	}
 }
+
+func TestManualSendReceiptCannotReachOtherSockets(t *testing.T) {
+	account, user := uuid.New(), uuid.New()
+	recipient := &Client{AccountID: account, UserID: user, Permissions: map[string]bool{domain.PermChats: true}}
+	event := &Message{Event: EventMessageSendAck, AccountID: account.String(), TargetUserIDs: []uuid.UUID{user}}
+	if !clientCanReceive(recipient, event) {
+		t.Fatal("sender denied")
+	}
+	for _, other := range []*Client{
+		{AccountID: uuid.New(), UserID: user, Permissions: recipient.Permissions},
+		{AccountID: account, UserID: uuid.New(), Permissions: map[string]bool{domain.PermAll: true}},
+		{AccountID: account, UserID: user, Permissions: map[string]bool{domain.PermReports: true}},
+	} {
+		if clientCanReceive(other, event) {
+			t.Fatal("unrelated socket received send acknowledgement")
+		}
+	}
+	event.TargetUserIDs = nil
+	if clientCanReceive(recipient, event) {
+		t.Fatal("untargeted receipt was allowed")
+	}
+}
