@@ -59,3 +59,20 @@ func TestCalculateMeasurementScoresExcludesQuestionsSkippedByConditionalLogic(t 
 		t.Fatalf("conditional score=%v, want 100 without the skipped question in the denominator", got)
 	}
 }
+
+func TestSurveyMeasurementMatchesMultipleChoiceAndPreservesAnsweredHistory(t *testing.T) {
+	first, skipped, last := uuid.New(), uuid.New(), uuid.New()
+	questions := []*domain.SurveyQuestion{
+		{ID: first, Type: "multiple_choice", LogicRules: []domain.SurveyLogicRule{{Operator: "eq", Value: "A", JumpTo: last}}},
+		{ID: skipped, Type: "rating"},
+		{ID: last, Type: "rating"},
+	}
+	answers := map[uuid.UUID]string{first: `["A"]`, last: "5"}
+	if _, ok := reachableSurveyQuestionIDs(questions, answers)[skipped]; ok {
+		t.Error("skipped question was scored")
+	}
+	answers[skipped] = "3"
+	if _, ok := reachableSurveyQuestionIDs(questions, answers)[skipped]; !ok {
+		t.Error("historical answer was ignored")
+	}
+}

@@ -19,19 +19,20 @@ import (
 )
 
 var (
-	ErrRawSurveyMutationDisabled   = errors.New("las encuestas se crean desde plantillas; crea una plantilla o una aplicación desde una plantilla existente")
-	ErrSurveyPublishedImmutable    = errors.New("una aplicación de encuesta es inmutable; edita la plantilla y crea una nueva aplicación")
-	ErrSurveyCannotReturnToDraft   = errors.New("una aplicación publicada no puede volver a borrador")
-	ErrSurveyArchived              = errors.New("la aplicación de encuesta está archivada")
-	ErrSurveyNotAcceptingResponses = errors.New("la aplicación de encuesta no está recibiendo respuestas")
-	ErrSurveyDeleteLegacy          = errors.New("una aplicación heredada no se puede eliminar; archívala para conservar su historial")
-	ErrSurveyDeleteHasResponses    = errors.New("la aplicación tiene respuestas y no se puede eliminar")
-	ErrSurveyDeleteHasActivity     = errors.New("la aplicación ya fue abierta o distribuida y no se puede eliminar")
-	ErrSurveyDeleteHasUploads      = errors.New("la aplicación tiene archivos activos y no se puede eliminar")
-	ErrSurveyQuestionNotFound      = errors.New("la pregunta de encuesta no existe")
-	ErrSurveyQuestionNotText       = errors.New("la pregunta no admite respuestas de texto")
-	ErrSurveySlugUnavailable       = errors.New("el enlace público ya está reservado")
-	ErrSurveyLinkRetired           = errors.New("el enlace público fue retirado")
+	ErrRawSurveyMutationDisabled    = errors.New("las encuestas se crean desde plantillas; crea una plantilla o una aplicación desde una plantilla existente")
+	ErrSurveyPublishedImmutable     = errors.New("una aplicación de encuesta es inmutable; edita la plantilla y crea una nueva aplicación")
+	ErrSurveyCannotReturnToDraft    = errors.New("una aplicación publicada no puede volver a borrador")
+	ErrSurveyArchived               = errors.New("la aplicación de encuesta está archivada")
+	ErrSurveyNotAcceptingResponses  = errors.New("la aplicación de encuesta no está recibiendo respuestas")
+	ErrSurveySessionAlreadyAnswered = errors.New("ya se registró una respuesta para esta sesión de encuesta")
+	ErrSurveyDeleteLegacy           = errors.New("una aplicación heredada no se puede eliminar; archívala para conservar su historial")
+	ErrSurveyDeleteHasResponses     = errors.New("la aplicación tiene respuestas y no se puede eliminar")
+	ErrSurveyDeleteHasActivity      = errors.New("la aplicación ya fue abierta o distribuida y no se puede eliminar")
+	ErrSurveyDeleteHasUploads       = errors.New("la aplicación tiene archivos activos y no se puede eliminar")
+	ErrSurveyQuestionNotFound       = errors.New("la pregunta de encuesta no existe")
+	ErrSurveyQuestionNotText        = errors.New("la pregunta no admite respuestas de texto")
+	ErrSurveySlugUnavailable        = errors.New("el enlace público ya está reservado")
+	ErrSurveyLinkRetired            = errors.New("el enlace público fue retirado")
 )
 
 const (
@@ -601,6 +602,13 @@ func (r *SurveyRepository) BulkUpsertQuestions(ctx context.Context, accountID, s
 
 // ─── Responses ────────────────────────────────────────────────────────────────
 
+type SurveyAnswerUploadError struct {
+	QuestionID uuid.UUID
+}
+
+func (*SurveyAnswerUploadError) Error() string { return ErrSurveyUploadInvalid.Error() }
+func (*SurveyAnswerUploadError) Unwrap() error { return ErrSurveyUploadInvalid }
+
 func (r *SurveyRepository) CreateResponse(ctx context.Context, resp *domain.SurveyResponse, answers []domain.SurveyAnswer) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -609,6 +617,27 @@ func (r *SurveyRepository) CreateResponse(ctx context.Context, resp *domain.Surv
 	defer tx.Rollback(ctx)
 	if err := lockSurveyForResponse(ctx, tx, resp.AccountID, resp.SurveyID); err != nil {
 		return err
+	}
+
+	sessionID, previousID, err := lockSurveySubmission(ctx, tx, resp)
+	if err != nil {
+		return err
+	}
+	if previousID != nil {
+		// A public form can retry after losing the confirmation. Never reattach
+		// uploads or overwrite an existing answer, even under concurrent POSTs.
+		if resp.RecipientID != nil {
+			return ErrSurveySessionAlreadyAnswered
+		}
+		previous, err := getSurveyResponseScoped(ctx, tx, resp.AccountID, resp.SurveyID, *previousID)
+		if err != nil {
+			return err
+		}
+		if !sameSurveyAnswers(previous.Answers, answers) {
+			return ErrSurveySessionAlreadyAnswered
+		}
+		*resp = *previous
+		return tx.Commit(ctx)
 	}
 
 	err = tx.QueryRow(ctx, `
@@ -633,6 +662,9 @@ func (r *SurveyRepository) CreateResponse(ctx context.Context, resp *domain.Surv
 				ctx, tx, resp.AccountID, resp.SurveyID, answers[i].QuestionID,
 				*answers[i].UploadID, resp.RespondentToken, resp.RecipientID,
 			)
+			if errors.Is(err, ErrSurveyUploadInvalid) {
+				return &SurveyAnswerUploadError{QuestionID: answers[i].QuestionID}
+			}
 			if err != nil {
 				return err
 			}
@@ -677,8 +709,15 @@ func (r *SurveyRepository) CreateResponse(ctx context.Context, resp *domain.Surv
 			return err
 		}
 	}
-	if err := r.completeSurveySession(ctx, tx, resp); err != nil {
-		return err
+	if sessionID != uuid.Nil {
+		if _, err := tx.Exec(ctx, `
+			UPDATE survey_response_sessions
+			SET started_at=COALESCE(started_at,$6),completed_at=COALESCE(completed_at,$4),response_id=$5,
+				last_activity_at=$4,updated_at=NOW()
+			WHERE account_id=$1 AND survey_id=$2 AND id=$3
+		`, resp.AccountID, resp.SurveyID, sessionID, resp.CompletedAt, resp.ID, resp.StartedAt); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit(ctx)
@@ -799,68 +838,67 @@ func lockSurveyForResponse(ctx context.Context, tx pgx.Tx, accountID, surveyID u
 	return nil
 }
 
-func (r *SurveyRepository) completeSurveySession(ctx context.Context, tx pgx.Tx, resp *domain.SurveyResponse) error {
+// Lock the session before inserting the response. Direct submissions can arrive
+// before any tracking event. The unique session indexes serialize that first
+// insert, and a new SELECT sees the winner after ON CONFLICT DO NOTHING.
+func lockSurveySubmission(ctx context.Context, tx pgx.Tx, resp *domain.SurveyResponse) (uuid.UUID, *uuid.UUID, error) {
 	token, tokenErr := uuid.Parse(resp.RespondentToken)
 	var sessionID uuid.UUID
-	var err error
-	if resp.RecipientID != nil {
-		err = tx.QueryRow(ctx, `
-			SELECT id FROM survey_response_sessions
-			WHERE account_id=$1 AND survey_id=$2 AND recipient_id=$3
+	var responseID *uuid.UUID
+	lookup := func() error {
+		if resp.RecipientID != nil {
+			return tx.QueryRow(ctx, `
+				SELECT id,response_id FROM survey_response_sessions
+				WHERE account_id=$1 AND survey_id=$2 AND recipient_id=$3
+				FOR UPDATE
+			`, resp.AccountID, resp.SurveyID, *resp.RecipientID).Scan(&sessionID, &responseID)
+		}
+		return tx.QueryRow(ctx, `
+			SELECT id,response_id FROM survey_response_sessions
+			WHERE account_id=$1 AND survey_id=$2 AND respondent_token=$3 AND recipient_id IS NULL
 			FOR UPDATE
-		`, resp.AccountID, resp.SurveyID, *resp.RecipientID).Scan(&sessionID)
-	} else if tokenErr == nil {
-		err = tx.QueryRow(ctx, `
-			SELECT id FROM survey_response_sessions
-			WHERE account_id=$1 AND survey_id=$2 AND respondent_token=$3
-			FOR UPDATE
-		`, resp.AccountID, resp.SurveyID, token).Scan(&sessionID)
-	} else {
-		return nil
+		`, resp.AccountID, resp.SurveyID, token).Scan(&sessionID, &responseID)
 	}
+	if tokenErr != nil && resp.RecipientID == nil {
+		return uuid.Nil, nil, nil // Historical responses without a trackable session.
+	}
+	err := lookup()
 	if errors.Is(err, pgx.ErrNoRows) {
 		if tokenErr != nil {
-			return nil
+			return uuid.Nil, nil, nil
 		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO survey_response_sessions (
-				account_id,survey_id,recipient_id,respondent_token,source,opened_at,
-				started_at,completed_at,last_activity_at,response_id
-			) VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$7,$8)
+				account_id,survey_id,recipient_id,respondent_token,source,opened_at
+			) VALUES ($1,$2,$3,$4,$5,$6)
 			ON CONFLICT DO NOTHING
 			RETURNING id
-		`, resp.AccountID, resp.SurveyID, resp.RecipientID, token, resp.Source,
-			resp.StartedAt, resp.CompletedAt, resp.ID).Scan(&sessionID)
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if resp.RecipientID != nil {
-			err = tx.QueryRow(ctx, `
-				SELECT id FROM survey_response_sessions
-				WHERE account_id=$1 AND survey_id=$2 AND recipient_id=$3
-				FOR UPDATE
-			`, resp.AccountID, resp.SurveyID, *resp.RecipientID).Scan(&sessionID)
-		} else {
-			err = tx.QueryRow(ctx, `
-				SELECT id FROM survey_response_sessions
-				WHERE account_id=$1 AND survey_id=$2 AND respondent_token=$3
-				FOR UPDATE
-			`, resp.AccountID, resp.SurveyID, token).Scan(&sessionID)
+		`, resp.AccountID, resp.SurveyID, resp.RecipientID, token, resp.Source, resp.StartedAt).Scan(&sessionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = lookup()
 		}
 	}
-	if err != nil {
-		return err
+	return sessionID, responseID, err
+}
+
+// Compare the submitted values, not generated file URLs, answer IDs or order.
+func sameSurveyAnswers(stored, incoming []domain.SurveyAnswer) bool {
+	if len(stored) != len(incoming) {
+		return false
 	}
-	_, err = tx.Exec(ctx, `
-		UPDATE survey_response_sessions
-		SET started_at=COALESCE(started_at,$6),completed_at=COALESCE(completed_at,$4),response_id=$5,
-			last_activity_at=$4,updated_at=NOW()
-		WHERE account_id=$1 AND survey_id=$2 AND id=$3
-	`, resp.AccountID, resp.SurveyID, sessionID, resp.CompletedAt, resp.ID, resp.StartedAt)
-	return err
+	byQuestion := make(map[uuid.UUID]domain.SurveyAnswer, len(stored))
+	for _, a := range stored {
+		byQuestion[a.QuestionID] = a
+	}
+	for _, a := range incoming {
+		old, ok := byQuestion[a.QuestionID]
+		if !ok || old.Value != a.Value || (old.UploadID == nil) != (a.UploadID == nil) ||
+			(old.UploadID != nil && *old.UploadID != *a.UploadID) {
+			return false
+		}
+		delete(byQuestion, a.QuestionID)
+	}
+	return true
 }
 
 func (r *SurveyRepository) ListResponses(ctx context.Context, accountID, surveyID uuid.UUID, limit, offset int) ([]*domain.SurveyResponse, int, error) {
@@ -1021,8 +1059,17 @@ func (r *SurveyRepository) GetResponse(ctx context.Context, responseID uuid.UUID
 }
 
 func (r *SurveyRepository) GetResponseScoped(ctx context.Context, accountID, surveyID, responseID uuid.UUID) (*domain.SurveyResponse, error) {
+	return getSurveyResponseScoped(ctx, r.db, accountID, surveyID, responseID)
+}
+
+type surveyResponseQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func getSurveyResponseScoped(ctx context.Context, db surveyResponseQuerier, accountID, surveyID, responseID uuid.UUID) (*domain.SurveyResponse, error) {
 	resp := &domain.SurveyResponse{}
-	err := r.db.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		SELECT response.id,response.survey_id,response.account_id,response.respondent_token,
 			CASE WHEN participant.id IS NOT NULL THEN response.lead_id END,
 			CASE WHEN participant.id IS NOT NULL THEN response.recipient_id END,
@@ -1053,7 +1100,7 @@ func (r *SurveyRepository) GetResponseScoped(ctx context.Context, accountID, sur
 	if err != nil {
 		return nil, err
 	}
-	ansRows, err := r.db.Query(ctx, `
+	ansRows, err := db.Query(ctx, `
 		SELECT answer.id,answer.response_id,answer.question_id,answer.value,
 			answer.file_url,answer.survey_upload_id,answer.created_at
 		FROM survey_answers answer
@@ -1480,7 +1527,7 @@ func reachableSurveyQuestionIDs(questions []*domain.SurveyQuestion, answers map[
 		nextIndex := index + 1
 		value := answers[question.ID]
 		for _, rule := range question.LogicRules {
-			if measurementLogicRuleMatches(rule, value) {
+			if rule.Matches(question.Type, value) {
 				if target, exists := positions[rule.JumpTo]; exists && target > index {
 					nextIndex = target
 				}
@@ -1489,30 +1536,15 @@ func reachableSurveyQuestionIDs(questions []*domain.SurveyQuestion, answers map[
 		}
 		index = nextIndex
 	}
-	return reachable
-}
-
-func measurementLogicRuleMatches(rule domain.SurveyLogicRule, value string) bool {
-	switch rule.Operator {
-	case "", "eq":
-		return value == rule.Value
-	case "neq":
-		return value != rule.Value
-	case "contains":
-		return strings.Contains(value, rule.Value)
-	case "gt", "lt":
-		actual, actualErr := strconv.ParseFloat(value, 64)
-		expected, expectedErr := strconv.ParseFloat(rule.Value, 64)
-		if actualErr != nil || expectedErr != nil {
-			return false
+	// Older public forms evaluated multiple-choice rules against the JSON
+	// string. A stored answer is direct evidence that its question was shown,
+	// even if the corrected rule would now skip it.
+	for id := range answers {
+		if _, exists := positions[id]; exists {
+			reachable[id] = struct{}{}
 		}
-		if rule.Operator == "gt" {
-			return actual > expected
-		}
-		return actual < expected
-	default:
-		return false
 	}
+	return reachable
 }
 
 func normalizedMeasurementAnswer(question *domain.SurveyQuestion, raw string) (float64, bool) {

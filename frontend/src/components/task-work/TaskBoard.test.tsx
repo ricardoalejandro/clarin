@@ -109,6 +109,15 @@ describe('TaskBoard semantic visibility', () => {
     vi.clearAllMocks()
   })
 
+  it('sorts each column while preserving the original manual order', () => {
+    const ids = () => Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]'), item => item.dataset.taskId)
+    const { rerender } = render(<TaskBoard {...props} sort={{ sort_by: 'priority', sort_direction: 'desc' }} />)
+    expect(ids()).toEqual(['task-urgent', 'task-high', 'task-medium', 'task-low'])
+    rerender(<TaskBoard {...props} />)
+    expect(ids()).toEqual(tasks.map(task => task.id))
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('shows all priorities and marks the inspector task without selecting it', () => {
     render(<TaskBoard {...props} activeTaskId="task-medium" />)
 

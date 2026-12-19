@@ -1,0 +1,16 @@
+{
+  "summary": "Clarín acepta opciones históricas con espacios y evita duplicar reintentos de una respuesta pública. El formulario valida cada paso y recupera el progreso. Lista y Tablero permiten ordenar tareas sin perder la posición manual. La barra de selección ya no desplaza el primer arrastre.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Probar una aplicación sintética publicada con espacios en opciones, saltos, adjuntos y selección múltiple. Verificar que se conserve el valor publicado y que al reintentar una respuesta idéntica se registre una sola vez.",
+    "Recargar, corregir una respuesta anterior y completar el formulario. Verificar que el borrador se retire al enviar. Comprobar destinatarios separados por Programa y que se conserven las publicaciones existentes.",
+    "Ordenar más de 50 tareas por prioridad, nombre y vencimiento. Comprobar ambas direcciones, paginación, empates y regreso a manual en Lista y Tablero. Verificar primer arrastre, multiselección y cancelación.",
+    "Comprobar salud y versión de API e interfaz, registros de arranque y rechazo del acceso a MCP sin credenciales."
+  ],
+  "recovery": "Con autorización independiente, restaurar juntas las imágenes anteriores de frontend, backend y mcp-file-egress. El esquema no cambia. Conservar datos, archivos, respuestas y sesiones. La versión anterior ignora la preferencia de orden y los borradores del navegador, y vuelve a admitir reintentos duplicados."
+}

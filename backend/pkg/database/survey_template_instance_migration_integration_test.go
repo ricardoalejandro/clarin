@@ -241,6 +241,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 	// The legacy backfill must never promote the application into a new template
 	// or detach it from its program.
 	canonicalTemplateID := uuid.New()
+	const canonicalRevision = 3
 	canonicalTemplateQuestionID := uuid.New()
 	canonicalSurveyID := uuid.New()
 	canonicalSurveyQuestionID := uuid.New()
@@ -250,7 +251,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 		args  []any
 	}{
 		{`INSERT INTO programs (id,account_id,name,type) VALUES ($1,$2,'Programa de encuesta','course')`, []any{programID, accountA}},
-		{`INSERT INTO survey_templates (id,account_id,name,status,revision) VALUES ($1,$2,'Plantilla canónica','active',3)`, []any{canonicalTemplateID, accountA}},
+		{`INSERT INTO survey_templates (id,account_id,name,status,revision) VALUES ($1,$2,'Plantilla canónica','active',$3)`, []any{canonicalTemplateID, accountA, canonicalRevision}},
 		{`INSERT INTO survey_template_questions (id,account_id,template_id,order_index,type,title,required,config)
 		  VALUES ($1,$2,$3,0,'short_text','Pregunta canónica',TRUE,'{}')`, []any{canonicalTemplateQuestionID, accountA, canonicalTemplateID}},
 		{`INSERT INTO surveys (
@@ -329,7 +330,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 	}
 	measurementSignature := "integration-compatible-signature"
 	createdApplication, err := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-		TemplateID: copyTemplate.ID, AccountID: accountA, Name: "Aplicación de copia",
+		TemplateID: copyTemplate.ID, ExpectedTemplateRevision: copyTemplate.Revision, AccountID: accountA, Name: "Aplicación de copia",
 		Slug: "aplicacion-de-copia", Status: "active", AudienceMode: "public",
 		MeasurementConfig: copyTemplate.MeasurementConfig, MeasurementSignature: measurementSignature,
 	})
@@ -387,7 +388,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 
 	// Application archive/restore is reversible but never reopens implicitly.
 	lifecycleApplication, err := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-		TemplateID: canonicalTemplateID, AccountID: accountA, Name: "Aplicación para archivar",
+		TemplateID: canonicalTemplateID, ExpectedTemplateRevision: canonicalRevision, AccountID: accountA, Name: "Aplicación para archivar",
 		Slug: "aplicacion-para-archivar", Status: "active", AudienceMode: "public",
 	})
 	if err != nil {
@@ -479,7 +480,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 	createLifecycleApplication := func(name, slug string) *domain.SurveyInstanceSummary {
 		t.Helper()
 		application, createErr := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-			TemplateID: canonicalTemplateID, AccountID: accountA, Name: name,
+			TemplateID: canonicalTemplateID, ExpectedTemplateRevision: canonicalRevision, AccountID: accountA, Name: name,
 			Slug: slug, Status: "active", AudienceMode: "public",
 		})
 		if createErr != nil {
@@ -600,7 +601,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 	// Free-text inspection is completed-only, account-scoped and does not put
 	// unbounded values into the analytics payload.
 	textApplication, err := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-		TemplateID: canonicalTemplateID, AccountID: accountA, Name: "Aplicación de texto",
+		TemplateID: canonicalTemplateID, ExpectedTemplateRevision: canonicalRevision, AccountID: accountA, Name: "Aplicación de texto",
 		Slug: "aplicacion-de-texto", Status: "active", AudienceMode: "public",
 	})
 	if err != nil {
@@ -667,7 +668,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 		t.Fatalf("seed measurement participant: %v", err)
 	}
 	programTextApplication, err := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-		TemplateID: canonicalTemplateID, AccountID: accountA, ProgramID: &programID,
+		TemplateID: canonicalTemplateID, ExpectedTemplateRevision: canonicalRevision, AccountID: accountA, ProgramID: &programID,
 		Name: "Observaciones del programa", Slug: "observaciones-del-programa", Status: "active",
 		AudienceMode: "program_participants",
 	})
@@ -708,7 +709,7 @@ func TestSurveyTemplateInstanceMigration(t *testing.T) {
 	programApplications := make([]*domain.SurveyInstanceSummary, 0, 2)
 	for index, name := range []string{"Medición inicial", "Medición final"} {
 		application, createErr := repos.SurveyTemplate.CreateInstance(ctx, domain.CreateSurveyInstanceInput{
-			TemplateID: copyTemplate.ID, AccountID: accountA, ProgramID: &programID,
+			TemplateID: copyTemplate.ID, ExpectedTemplateRevision: copyTemplate.Revision, AccountID: accountA, ProgramID: &programID,
 			Name: name, Slug: "medicion-programa-" + string(rune('a'+index)), Status: "active",
 			AudienceMode: "program_participants", MeasurementConfig: copyTemplate.MeasurementConfig,
 			MeasurementSignature: measurementSignature,

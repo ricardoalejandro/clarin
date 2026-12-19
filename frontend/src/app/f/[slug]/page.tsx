@@ -7,6 +7,8 @@ import {
   ArrowRight, AlertCircle
 } from 'lucide-react';
 import { buildSurveySessionEvent, surveySessionRequestHeaders, surveySessionStorageKey, type SurveySessionPhase } from '@/lib/surveySession';
+import { clearSurveyDraft, loadSurveyDraft, saveSurveyDraft, surveyDraftKey } from '@/lib/surveyDraft';
+import { surveyChoices, surveyRoute, validatePublicAnswer } from '@/lib/surveyPublicFlow';
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker';
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields';
 import type { OperationalDateDraftState } from '@/components/operational-date/operationalDateInput';
@@ -65,6 +67,10 @@ export default function PublicFormPage() {
   const slug = params.slug as string;
   const recipientToken = searchParams.get('recipient') || '';
 
+  return <SurveyForm key={JSON.stringify([slug, recipientToken])} slug={slug} recipientToken={recipientToken} />;
+}
+
+function SurveyForm({ slug, recipientToken }: { slug: string; recipientToken: string }) {
   const [survey, setSurvey] = useState<SurveyData | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
@@ -76,7 +82,10 @@ export default function PublicFormPage() {
   const dateAnswers = useOperationalDateFields();
   const answerValue = useCallback((question: Question) => question.type === 'date'
     ? dateAnswers.value(question.id, answers[question.id] || '') : answers[question.id] || '', [answers, dateAnswers.value]);
-  const [fileUrls, setFileUrls] = useState<Record<string, string>>({});
+  const draftKey = useRef('');
+  const [remember, setRemember] = useState(false);
+  const [draftWarning, setDraftWarning] = useState(false);
+  const [recovered, setRecovered] = useState(false);
   const [fileUploadIds, setFileUploadIds] = useState<Record<string, string>>({});
   const [navigationHistory, setNavigationHistory] = useState<number[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -126,7 +135,8 @@ export default function PublicFormPage() {
     setStep(-1);
     setAnswers({});
     dateAnswers.reset();
-    setFileUrls({});
+    setRemember(false);
+    setRecovered(false);
     setFileUploadIds({});
     setNavigationHistory([]);
     setSubmitting(false);
@@ -149,6 +159,11 @@ export default function PublicFormPage() {
 
     const loadSurvey = async () => {
       try {
+        const key = await surveyDraftKey(slug, recipientToken);
+        if (controller.signal.aborted) return;
+        draftKey.current = key;
+        const draft = loadSurveyDraft(key);
+        if (draft) respondentTokenRef.current = draft.token;
         const query = recipientToken ? `?recipient=${encodeURIComponent(recipientToken)}` : '';
         const res = await fetch(`/api/public/surveys/${encodeURIComponent(slug)}${query}`, {
           signal: controller.signal,
@@ -175,8 +190,25 @@ export default function PublicFormPage() {
           try { window.sessionStorage.setItem(storageKey, data.respondent_token); } catch { /* best effort */ }
         }
         setSurvey(data.survey);
-        setQuestions(data.questions || []);
-        setStep(data.survey.welcome_title || data.survey.welcome_description ? -1 : 0);
+        const items: Question[] = data.questions || [];
+        setQuestions(items);
+        const welcome = Boolean(data.survey.welcome_title || data.survey.welcome_description);
+        const restored = draft && draft.survey === data.survey.id && draft.token === respondentTokenRef.current;
+        if (restored) {
+          const route = surveyRoute(items, q => draft.answers[q.id] || '');
+          const position = route.findIndex(index => items[index].id === draft.current);
+          if (position >= 0) {
+            setAnswers(draft.answers);
+            setFileUploadIds(draft.uploads);
+            setRemember(draft.remember);
+            setStep(route[position]);
+            setNavigationHistory([...(welcome ? [-1] : []), ...route.slice(0, position)]);
+            startedAtRef.current = draft.started;
+            setRecovered(true);
+            return;
+          }
+        }
+        setStep(welcome ? -1 : 0);
       } catch (loadError) {
         if (controller.signal.aborted || flowEpochRef.current !== epoch) return;
         setError(loadError instanceof Error ? 'Error al cargar la encuesta.' : 'Error al cargar la encuesta.');
@@ -201,27 +233,32 @@ export default function PublicFormPage() {
     if (currentQuestion) trackSession('reached', currentQuestion.id);
   }, [currentQuestion, trackSession]);
 
-  const evaluateLogic = useCallback((q: Question, value: string): number | null => {
-    if (!q.logic_rules || q.logic_rules.length === 0) return null;
-    for (const rule of q.logic_rules) {
-      let match = false;
-      const op = rule.operator || 'eq';
-      if (op === 'eq') match = value === rule.value;
-      else if (op === 'neq') match = value !== rule.value;
-      else if (op === 'contains') match = value.includes(rule.value);
-      else if (op === 'gt') match = parseFloat(value) > parseFloat(rule.value);
-      else if (op === 'lt') match = parseFloat(value) < parseFloat(rule.value);
-
-      if (match) {
-        const jumpIdx = questions.findIndex(qq => qq.id === rule.jump_to);
-        const sourceIdx = questions.findIndex(qq => qq.id === q.id);
-        if (jumpIdx > sourceIdx) return jumpIdx;
-      }
+  const currentValue = currentQuestion ? answerValue(currentQuestion) : '';
+  useEffect(() => {
+    if (!survey || !currentQuestion || submitted || loading || !dateAnswers.valid) return;
+    if (!remember && step === 0 && !Object.keys(answers).length && !currentValue && !recovered) {
+      clearSurveyDraft(draftKey.current, respondentTokenRef.current);
+      return;
     }
-    return null;
-  }, [questions]);
+    const saved = saveSurveyDraft(draftKey.current, {
+      survey: survey.id, token: respondentTokenRef.current, started: startedAtRef.current,
+      current: currentQuestion.id, remember, uploads: fileUploadIds,
+      answers: currentQuestion.type === 'date' ? { ...answers, [currentQuestion.id]: currentValue } : answers,
+    });
+    setDraftWarning(!saved);
+  }, [survey, currentQuestion, submitted, loading, step, answers, currentValue, fileUploadIds, remember, recovered, dateAnswers.valid]);
 
-  const submitResponses = useCallback(async () => {
+  const showIssue = useCallback((route: number[], questionId: string, message: string) => {
+    const position = route.findIndex(index => questions[index].id === questionId);
+    if (position >= 0) {
+      const welcome = survey?.welcome_title || survey?.welcome_description;
+      setNavigationHistory([...(welcome ? [-1] : []), ...route.slice(0, position)]);
+      setStep(route[position]);
+    }
+    setValidationError(message);
+  }, [questions, survey]);
+
+  const submitResponses = useCallback(async (route: number[]) => {
     if (submitInFlightRef.current) return;
     if (!dateAnswers.validate()) return;
     submitInFlightRef.current = true;
@@ -232,20 +269,18 @@ export default function PublicFormPage() {
     submitAbortRef.current?.abort();
     submitAbortRef.current = controller;
     try {
-      const reachableQuestionIDs = new Set<string>();
-      for (let index = 0; index < questions.length;) {
+      const answersList = [];
+      for (const index of route) {
         const question = questions[index];
-        reachableQuestionIDs.add(question.id);
-        const jumpIndex = evaluateLogic(question, answerValue(question));
-        index = jumpIndex !== null && jumpIndex > index ? jumpIndex : index + 1;
+        const value = answerValue(question);
+        const upload = fileUploadIds[question.id];
+        const issue = validatePublicAnswer(question, value, upload);
+        if (issue) {
+          showIssue(route, question.id, issue);
+          return;
+        }
+        if (value.trim() || upload) answersList.push({ question_id: question.id, value, upload_id: upload });
       }
-      const answersList = questions
-        .filter(q => reachableQuestionIDs.has(q.id) && (answerValue(q) || fileUploadIds[q.id]))
-        .map(q => ({
-          question_id: q.id,
-          value: answerValue(q),
-          upload_id: fileUploadIds[q.id] || undefined,
-        }));
 
       const res = await fetch(`/api/public/surveys/${encodeURIComponent(slug)}/submit`, {
         method: 'POST',
@@ -262,12 +297,18 @@ export default function PublicFormPage() {
       if (controller.signal.aborted || flowEpochRef.current !== epoch) return;
 
       if (res.ok) {
+        clearSurveyDraft(draftKey.current, respondentTokenRef.current);
+        try { window.sessionStorage.removeItem(surveySessionStorageKey(slug, recipientToken)); } catch { /* optional */ }
         setSubmitted(true);
         return;
       }
       const payload = await res.json().catch(() => ({}));
       if (flowEpochRef.current === epoch) {
-        setValidationError(typeof payload.error === 'string' ? payload.error : 'No se pudo enviar la encuesta.');
+        if (payload.question_id && fileUploadIds[payload.question_id]) {
+          setFileUploadIds(previous => ({ ...previous, [payload.question_id]: '' }));
+          setAnswers(previous => ({ ...previous, [payload.question_id]: '' }));
+        }
+        showIssue(route, payload.question_id, typeof payload.error === 'string' ? payload.error : 'No se pudo enviar la encuesta.');
       }
     } catch (submitError) {
       if (!controller.signal.aborted && flowEpochRef.current === epoch) {
@@ -280,7 +321,7 @@ export default function PublicFormPage() {
       }
       if (submitAbortRef.current === controller) submitAbortRef.current = null;
     }
-  }, [answerValue, dateAnswers.validate, evaluateLogic, fileUploadIds, questions, recipientToken, slug, survey?.thank_you_redirect_url]);
+  }, [answerValue, dateAnswers.validate, fileUploadIds, questions, recipientToken, slug, showIssue]);
 
   const goNext = useCallback(async () => {
     if (submitInFlightRef.current || submitting || uploading) return;
@@ -289,14 +330,14 @@ export default function PublicFormPage() {
     ensureSessionStarted();
     setValidationError('');
 
-    // Validate current question
-    if (currentQuestion && currentQuestion.required) {
-      const val = currentAnswer;
-      if (!val && !fileUrls[currentQuestion.id]) {
-        setValidationError('Esta pregunta es obligatoria');
+    if (currentQuestion) {
+      const issue = validatePublicAnswer(currentQuestion, currentAnswer, fileUploadIds[currentQuestion.id]);
+      if (issue) {
+        setValidationError(issue);
         return;
       }
     }
+    setRecovered(false);
 
     if (step === -1) {
       // Welcome → first question
@@ -308,27 +349,18 @@ export default function PublicFormPage() {
     if (currentQuestion) {
       // Advancing is explicit confirmation, including a complete date still focused.
       if (currentQuestion.type === 'date') setAnswers(previous => ({ ...previous, [currentQuestion.id]: currentAnswer }));
-      if (currentAnswer || fileUploadIds[currentQuestion.id]) trackSession('answered', currentQuestion.id);
-      // Check logic rules
-      const jumpIdx = evaluateLogic(currentQuestion, currentAnswer);
-      if (jumpIdx !== null) {
-        if (jumpIdx >= questions.length) {
-          await submitResponses();
-        } else {
-          setNavigationHistory(current => [...current, step]);
-          setStep(jumpIdx);
-        }
-        return;
-      }
+      if (currentAnswer.trim() || fileUploadIds[currentQuestion.id]) trackSession('answered', currentQuestion.id);
     }
 
-    if (step < questions.length - 1) {
+    const route = surveyRoute(questions, answerValue);
+    const next = route[route.indexOf(step) + 1];
+    if (next !== undefined) {
       setNavigationHistory(current => [...current, step]);
-      setStep(step + 1);
+      setStep(next);
     } else {
-      await submitResponses();
+      await submitResponses(route);
     }
-  }, [step, currentQuestion, answerValue, dateAnswers.validate, fileUrls, fileUploadIds, questions, evaluateLogic, submitResponses, submitting, uploading, ensureSessionStarted, trackSession]);
+  }, [step, currentQuestion, answerValue, dateAnswers.validate, fileUploadIds, questions, submitResponses, submitting, uploading, ensureSessionStarted, trackSession]);
 
   const goPrev = () => {
     if (submitInFlightRef.current || submitting || uploading) return;
@@ -348,43 +380,43 @@ export default function PublicFormPage() {
 
   const handleFileUpload = async (questionId: string, file: File) => {
     ensureSessionStarted();
-	const epoch = flowEpochRef.current;
+    const epoch = flowEpochRef.current;
     setUploading(true);
-	setValidationError('');
+    setValidationError('');
     try {
       const form = new FormData();
       form.append('file', file);
-	  form.append('question_id', questionId);
-	  form.append('respondent_token', respondentTokenRef.current);
+      form.append('question_id', questionId);
+      form.append('respondent_token', respondentTokenRef.current);
       const query = recipientToken ? `?recipient=${encodeURIComponent(recipientToken)}` : '';
       const res = await fetch(`/api/public/surveys/${encodeURIComponent(slug)}/upload${query}`, {
         method: 'POST',
         body: form,
       });
-	  if (flowEpochRef.current !== epoch) return;
+      if (flowEpochRef.current !== epoch) return;
       if (res.ok) {
         const data = await res.json();
-        setFileUrls(prev => ({ ...prev, [questionId]: data.url }));
-		setFileUploadIds(prev => ({ ...prev, [questionId]: data.upload_id }));
+        if (flowEpochRef.current !== epoch) return;
+        setFileUploadIds(prev => ({ ...prev, [questionId]: data.upload_id }));
         setAnswers(prev => ({ ...prev, [questionId]: data.filename || file.name }));
-		return;
+        return;
       }
-	  const payload = await res.json().catch(() => ({}));
-	  setValidationError(typeof payload.error === 'string' ? payload.error : 'No se pudo subir el archivo.');
+      const payload = await res.json().catch(() => ({}));
+      if (flowEpochRef.current === epoch) setValidationError(typeof payload.error === 'string' ? payload.error : 'No se pudo subir el archivo.');
     } catch {
-	  if (flowEpochRef.current === epoch) setValidationError('Error al subir archivo.');
+      if (flowEpochRef.current === epoch) setValidationError('Error al subir archivo.');
     } finally {
-	  if (flowEpochRef.current === epoch) setUploading(false);
+      if (flowEpochRef.current === epoch) setUploading(false);
     }
   };
 
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         const target = e.target;
-        if (target instanceof HTMLTextAreaElement || target instanceof HTMLButtonElement || (target instanceof HTMLElement && target.isContentEditable)) return;
+        if ((target instanceof HTMLInputElement && target.type === 'checkbox') || target instanceof HTMLTextAreaElement || target instanceof HTMLButtonElement || (target instanceof HTMLElement && target.isContentEditable)) return;
         e.preventDefault();
         goNext();
       }
@@ -527,7 +559,8 @@ export default function PublicFormPage() {
 
       {/* Question */}
       <div className="flex min-h-[32rem] flex-1 items-center justify-center px-6 py-[max(4rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] sm:px-8">
-        <div key={currentQuestion.id} className={`survey-step-enter w-full max-w-xl motion-reduce:animate-none ${alignCenter ? 'text-center' : 'text-left'}`}>
+        <div key={currentQuestion.id} className={`survey-step-enter min-w-0 w-full max-w-xl [overflow-wrap:anywhere] motion-reduce:animate-none ${alignCenter ? 'text-center' : 'text-left'}`}>
+          {recovered && <p role="status" className="mb-3 text-sm font-medium">Retomaste tu encuesta donde la dejaste.</p>}
           {/* Question number */}
           <div className={`flex items-center gap-2 mb-4 ${alignCenter ? 'justify-center' : ''}`}>
             <span className="text-sm font-medium" style={{ color: accent }}>{step + 1}</span>
@@ -549,10 +582,10 @@ export default function PublicFormPage() {
               key={currentQuestion.id}
               question={currentQuestion}
               value={answers[currentQuestion.id] || ''}
-              onChange={(val) => { ensureSessionStarted(); setAnswers(prev => ({ ...prev, [currentQuestion.id]: val })); }}
+              onChange={(val) => { ensureSessionStarted(); setValidationError(''); setAnswers(prev => ({ ...prev, [currentQuestion.id]: val })); }}
               onDateDraftStateChange={dateAnswers.track(currentQuestion.id)}
               onFileUpload={(file) => handleFileUpload(currentQuestion.id, file)}
-              fileUrl={fileUrls[currentQuestion.id]}
+              uploaded={Boolean(fileUploadIds[currentQuestion.id])}
               uploading={uploading}
               disabled={submitting}
               accent={accent}
@@ -582,9 +615,13 @@ export default function PublicFormPage() {
             )}
           </button>
 
-          <p className="text-xs mt-4" style={{ color: textColor, opacity: 0.4 }}>
-            Presiona <kbd className="px-1.5 py-0.5 bg-slate-100 rounded" style={{ color: textColor, opacity: 0.5 }}>Enter ↵</kbd> para continuar
-          </p>
+          <label className="mt-4 flex min-h-11 w-fit max-w-full cursor-pointer items-center gap-2 pr-10 text-sm">
+            <input type="checkbox" checked={remember} disabled={submitting}
+              onChange={event => setRemember(event.target.checked)} className="h-4 w-4 shrink-0" style={{ accentColor: accent }} />
+            Guardar mis respuestas en este dispositivo por 24 horas
+          </label>
+          {remember && <p className="max-w-sm pr-10 text-xs">Solo en un dispositivo personal. Se borrarán al enviar la encuesta.</p>}
+          {draftWarning && <p role="status" className="mt-2 text-sm">No se pudo guardar el progreso. Mantén abierta esta pestaña.</p>}
         </div>
       </div>
 
@@ -603,10 +640,10 @@ export default function PublicFormPage() {
 
 // ─── Question Input Renderer ────────────────────────────────────────────────
 
-function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFileUpload, fileUrl, uploading, disabled, accent }: {
+function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFileUpload, uploaded, uploading, disabled, accent }: {
   question: Question; value: string; onChange: (v: string) => void;
   onDateDraftStateChange: (state: OperationalDateDraftState) => void;
-  onFileUpload: (f: File) => void; fileUrl?: string; uploading: boolean; disabled: boolean; accent: string;
+  onFileUpload: (f: File) => void; uploaded: boolean; uploading: boolean; disabled: boolean; accent: string;
 }) {
   const config = question.config || {};
 
@@ -647,6 +684,7 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
             <button
               key={i}
               disabled={disabled}
+              aria-pressed={value === opt}
               onClick={() => onChange(opt)}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl border-2 text-left transition-all ${
                 value === opt ? 'bg-emerald-50 border-emerald-500 text-emerald-700' : 'border-slate-200 hover:border-slate-300 text-slate-700'
@@ -666,10 +704,10 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
       );
 
     case 'multiple_choice': {
-      const selected: string[] = value ? (() => { try { return JSON.parse(value); } catch { return []; } })() : [];
+      const selected = surveyChoices(value);
       const toggle = (opt: string) => {
         const newSel = selected.includes(opt) ? selected.filter(s => s !== opt) : [...selected, opt];
-        onChange(JSON.stringify(newSel));
+        onChange(newSel.length ? JSON.stringify(newSel) : '');
       };
       return (
         <div className="space-y-2">
@@ -677,6 +715,7 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
             <button
               key={i}
               disabled={disabled}
+              aria-pressed={selected.includes(opt)}
               onClick={() => toggle(opt)}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl border-2 text-left transition-all ${
                 selected.includes(opt) ? 'bg-emerald-50 border-emerald-500' : 'border-slate-200 hover:border-slate-300'
@@ -699,13 +738,15 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
       const max = config.max_rating || 5;
       const current = parseInt(value) || 0;
       return (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1">
           {Array.from({ length: max }, (_, i) => i + 1).map((n) => (
             <button
               key={n}
               disabled={disabled}
               onClick={() => onChange(String(n))}
-              className="transition-transform hover:scale-110"
+              aria-label={`${n} de ${max} estrellas`}
+              aria-pressed={current === n}
+              className="flex h-11 w-11 items-center justify-center rounded-lg transition-transform hover:scale-105 motion-reduce:transform-none"
             >
               <Star
                 className={`w-10 h-10 ${n <= current ? 'fill-amber-400 text-amber-400' : 'text-slate-200'}`}
@@ -726,13 +767,14 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
             <span className="text-sm text-slate-400">{config.likert_min || '1'}</span>
             <span className="text-sm text-slate-400">{config.likert_max || String(scale)}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {Array.from({ length: scale }, (_, i) => i + 1).map((n) => (
               <button
                 key={n}
                 disabled={disabled}
                 onClick={() => onChange(String(n))}
-                className={`flex-1 py-3 rounded-xl border-2 font-medium text-lg transition-all ${
+                aria-pressed={current === n}
+                className={`min-w-11 flex-1 py-3 rounded-xl border-2 font-medium text-lg transition-all ${
                   current === n ? 'text-white' : 'border-slate-200 text-slate-600 hover:border-slate-300'
                 }`}
                 style={current === n ? { backgroundColor: accent, borderColor: accent } : {}}
@@ -755,7 +797,7 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
     case 'file_upload':
       return (
         <div>
-          {fileUrl ? (
+          {uploaded ? (
             <div className="flex items-center gap-3 p-4 bg-emerald-50 rounded-xl border border-emerald-200">
               <Check className="w-5 h-5 text-emerald-600" />
               <span className="text-sm text-emerald-700 font-medium">{value || 'Archivo subido'}</span>
@@ -777,6 +819,7 @@ function QuestionInput({ question, value, onChange, onDateDraftStateChange, onFi
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (file) onFileUpload(file);
                 }}
               />

@@ -336,6 +336,11 @@ export interface TaskFilters {
   starred?: boolean
 }
 
+export interface TaskSort {
+  sort_by: 'manual' | 'priority' | 'due_at' | 'title'
+  sort_direction: 'asc' | 'desc'
+}
+
 export interface TaskSavedView {
   id: string
   account_id: string
@@ -344,7 +349,7 @@ export interface TaskSavedView {
   scope_type: 'all' | 'environment' | 'folder' | 'list'
   scope_id?: string
   view_mode: TaskViewMode
-  filters: TaskFilters
+  filters: TaskFilters & Partial<TaskSort>
   collapsed_status_ids: string[]
   group_by: TaskGroupBy
   group_direction: TaskGroupDirection

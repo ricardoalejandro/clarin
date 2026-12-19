@@ -59,6 +59,7 @@ import {
   TaskList,
   TaskMoveResponse,
   TaskPriority,
+  TaskSort,
   TaskWorkflowStatus,
 } from '@/types/task'
 import TaskUserCombobox from './TaskUserCombobox'
@@ -84,6 +85,7 @@ import { taskDueDateOnlyValue } from './TaskDateRangePicker'
 import type { TaskHierarchyCounts } from './taskHierarchyCounts'
 import { allTasksCanBeAdministered, canAdministerTask, canEditTask } from './taskPermissionActions'
 import { resolveTaskIdentityColor, taskIdentityTint } from './taskIdentityColor'
+import { MANUAL_SORT, sortedTasks } from './taskSorting'
 import { TaskPriorityIndicator } from './TaskSemanticIndicators'
 import TaskCompletionButton from './TaskCompletionButton'
 
@@ -100,6 +102,7 @@ export interface TaskInlineDraft {
 }
 
 interface Props {
+  sort?: TaskSort
   tasks: Task[]
   statuses: TaskWorkflowStatus[]
   allStatuses: TaskWorkflowStatus[]
@@ -166,9 +169,9 @@ function resolvedCreateStatus(boardStatus: TaskWorkflowStatus, list: TaskList | 
   return allStatuses.find(status => status.workflow_id === list.workflow_id && status.category === boardStatus.category)
 }
 
-function initialOrders(tasks: Task[], statuses: TaskWorkflowStatus[], lists: TaskList[], groupByList: boolean): ColumnOrders {
+function initialOrders(tasks: Task[], statuses: TaskWorkflowStatus[], lists: TaskList[], groupByList: boolean, sort: TaskSort): ColumnOrders {
   const listRanks = new Map(lists.map((list, index) => [list.id, index]))
-  const sorted = [...tasks].sort((a, b) => {
+  const sorted = sort.sort_by !== 'manual' ? sortedTasks(tasks, sort) : [...tasks].sort((a, b) => {
     if (groupByList) {
       const rankDelta = (listRanks.get(a.list_id || '') ?? Number.MAX_SAFE_INTEGER) - (listRanks.get(b.list_id || '') ?? Number.MAX_SAFE_INTEGER)
       if (rankDelta) return rankDelta
@@ -596,6 +599,7 @@ function BoardColumn({
   activeTaskId,
   selectedTaskIds,
   onSelectTask,
+  allowReorder,
   canCreate,
   canManageStructure,
 }: {
@@ -625,6 +629,7 @@ function BoardColumn({
   recentlyCreatedTaskId?: string
   activeTaskId?: string
   selectedTaskIds: Set<string>
+  allowReorder: boolean
   onSelectTask: (taskID: string, shift: boolean, orderedIDs: string[]) => void
   canCreate: boolean
   canManageStructure: boolean
@@ -709,7 +714,7 @@ function BoardColumn({
     </div>, document.body)}
 
     <div className="kanban-col-scroll min-h-0 overflow-y-auto overscroll-contain p-2">
-      <SortableContext items={taskIds} strategy={verticalListSortingStrategy} id={`sortable:${status.id}`}>
+      <SortableContext items={taskIds} strategy={allowReorder ? verticalListSortingStrategy : () => null} id={`sortable:${status.id}`}>
         <div className="space-y-2">
           {taskIds.map(taskId => {
             const task = tasksById.get(taskId)
@@ -732,6 +737,7 @@ function OverlayCard({ task, count, destination, destinationColor }: { task: Tas
 }
 
 export default function TaskBoard({
+  sort = MANUAL_SORT,
   tasks,
   statuses,
   allStatuses,
@@ -768,8 +774,8 @@ export default function TaskBoard({
 }: Props) {
   const [localTasks, setLocalTasks] = useState(tasks)
   const groupByList = Boolean(showListName)
-  const [orders, setOrders] = useState<ColumnOrders>(() => initialOrders(tasks, statuses, lists, groupByList))
-  const ordersRef = useRef<ColumnOrders>(initialOrders(tasks, statuses, lists, groupByList))
+  const [orders, setOrders] = useState<ColumnOrders>(() => initialOrders(tasks, statuses, lists, groupByList, sort))
+  const ordersRef = useRef<ColumnOrders>(orders)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
   const [bulkMoveDialogOpen, setBulkMoveDialogOpen] = useState(false)
@@ -807,11 +813,11 @@ export default function TaskBoard({
 
   useEffect(() => {
     if (activeId) return
-    const nextOrders = initialOrders(tasks, statuses, lists, groupByList)
+    const nextOrders = initialOrders(tasks, statuses, lists, groupByList, sort)
     setLocalTasks(tasks)
     setOrders(nextOrders)
     ordersRef.current = nextOrders
-  }, [activeId, groupByList, lists, statuses, tasks])
+  }, [activeId, groupByList, lists, sort, statuses, tasks])
 
   useEffect(() => {
     setSelectedTaskIds(current => current.filter(id => {
@@ -1026,6 +1032,7 @@ export default function TaskBoard({
     const beforeTaskId = destinationIds.slice(activeIndex + 1).find(id => {
       const candidate = localTasks.find(item => item.id === id)
       return candidate?.list_id === task.list_id
+        && (sort.sort_by !== 'priority' || candidate?.priority === task.priority)
         && candidate?.status_detail?.workflow_id === targetStatus.workflow_id
         && candidate?.status_detail?.category === targetStatus.category
     }) || null
@@ -1058,7 +1065,7 @@ export default function TaskBoard({
         return
       }
       const committed = applyCanonicalOrder(optimistic, result.data)
-      const committedOrders = initialOrders(committed, statuses, lists, groupByList)
+      const committedOrders = initialOrders(committed, statuses, lists, groupByList, sort)
       setLocalTasks(committed)
       setOrders(committedOrders)
       ordersRef.current = committedOrders
@@ -1070,7 +1077,7 @@ export default function TaskBoard({
     } finally {
       onOperation(operationId, false)
     }
-  }, [allStatuses, groupByList, lists, localTasks, onCanonicalTask, onError, onHierarchyCounts, onOperation, onRefresh, onTasksChange, statuses])
+  }, [allStatuses, groupByList, lists, localTasks, onCanonicalTask, onError, onHierarchyCounts, onOperation, onRefresh, onTasksChange, sort, statuses])
 
   const handleDragStart = (event: DragStartEvent) => {
     const id = String(event.active.id)
@@ -1135,6 +1142,8 @@ export default function TaskBoard({
     const boardStatus = statuses.find(status => status.id === destination)
     if (!task || !boardStatus || !resolvedStatus(task, boardStatus, allStatuses)) return
     setOverColumnId(current => current === destination ? current : destination)
+    // A sorted column controls placement. Highlight it without suggesting an arbitrary insertion index.
+    if (sort.sort_by !== 'manual') return
 
     const current = ordersRef.current
     const source = findColumn(current, taskId)
@@ -1169,11 +1178,34 @@ export default function TaskBoard({
       resetDrag()
       return
     }
+    const source = findColumn(snapshot.orders, taskId)
+    if (sort.sort_by !== 'manual' && source === destination) {
+      const task = tasksById.get(taskId)
+      const target = tasksById.get(String(event.over.id))
+      if (sort.sort_by !== 'priority' || dragTaskIds.length > 1 || !target || task?.list_id !== target.list_id || task?.priority !== target.priority) {
+        resetDrag()
+        const hint = sort.sort_by === 'priority'
+          ? 'Arrastra una tarea sobre otra de la misma lista y prioridad, o elige Orden manual.'
+          : 'Cambia a orden manual para reordenar las tareas.'
+        setAnnouncement(hint)
+        onError(hint)
+        return
+      }
+    }
     if (dragTaskIds.length > 1) {
       const boardStatus = statuses.find(status => status.id === destination)
       rollback(snapshot)
       resetDrag()
       if (boardStatus && dragTaskIds.some(id => tasksById.get(id)?.status_detail?.category !== boardStatus.category)) void bulkMove(dragTaskIds, undefined, boardStatus.category)
+      return
+    }
+    if (sort.sort_by !== 'manual' && source !== destination) {
+      const task = tasksById.get(taskId)
+      const column = statuses.find(status => status.id === destination)
+      const status = task && column && resolvedStatus(task, column, allStatuses)
+      resetDrag()
+      if (task && status) void quickComplete(task, status)
+      else onError('El flujo de la tarea no tiene un estado equivalente en esa columna.')
       return
     }
     const overId = String(event.over.id)
@@ -1189,7 +1221,6 @@ export default function TaskBoard({
       ordersRef.current = nextOrders
       setOrders(nextOrders)
     }
-    const source = findColumn(snapshot.orders, taskId)
     const sourceIndex = source ? snapshot.orders[source]?.indexOf(taskId) : -1
     const targetIndex = nextOrders[destination]?.indexOf(taskId)
     resetDrag()
@@ -1265,6 +1296,7 @@ export default function TaskBoard({
           recentlyCreatedTaskId={recentlyCreatedTaskId}
           activeTaskId={activeTaskId}
           selectedTaskIds={selectedTaskIDSet}
+          allowReorder={sort.sort_by === 'manual'}
           onSelectTask={selectTask}
           canCreate={canCreate}
           canManageStructure={canManageStructure}

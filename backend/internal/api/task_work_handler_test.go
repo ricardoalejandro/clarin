@@ -406,3 +406,36 @@ func TestPutTaskMutationReconciliationUsesOneOperationAndSnapshot(t *testing.T) 
 		t.Fatalf("mutation reconciliation envelope diverged: %#v", payload)
 	}
 }
+
+func TestTaskSortedCursorRoundTrip(t *testing.T) {
+	due := time.Date(2300, 4, 23, 18, 30, 0, 123000, time.UTC)
+	for _, cursor := range []*repository.TaskPageCursor{
+		{Sort: repository.TaskSort{By: "title", Direction: "asc"}, AnchorVersion: 7, ID: uuid.New(), SortOrder: -1024},
+		{Sort: repository.TaskSort{By: "priority", Direction: "desc"}, PriorityRank: 4, ID: uuid.New(), SortOrder: 2048},
+		{Sort: repository.TaskSort{By: "due_at", Direction: "asc"}, DueAt: &due, ID: uuid.New()},
+		{Sort: repository.TaskSort{By: "due_at", Direction: "desc"}, ID: uuid.New()},
+	} {
+		raw, err := encodeTaskPageCursor(cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := decodeTaskPageCursor(raw)
+		if err != nil || got.Sort != cursor.Sort || got.ID != cursor.ID || got.SortOrder != cursor.SortOrder || got.PriorityRank != cursor.PriorityRank || got.AnchorVersion != cursor.AnchorVersion || (cursor.DueAt == nil) != (got.DueAt == nil) || (cursor.DueAt != nil && !cursor.DueAt.Equal(*got.DueAt)) {
+			t.Fatalf("cursor changed in transit: %+v != %+v, %v", cursor, got, err)
+		}
+	}
+}
+
+func TestTaskSavedViewSortValidation(t *testing.T) {
+	server := &Server{}
+	for _, raw := range []string{`{"sort_by":"priority","sort_direction":"desc"}`, `{"sort_by":"due_at","sort_direction":"asc"}`, `{"sort_by":"title"}`, `{"sort_by":"manual","sort_direction":"asc"}`} {
+		if err := server.validateTaskSavedViewFilters(nil, uuid.Nil, json.RawMessage(raw)); err != nil {
+			t.Fatalf("valid saved ordering %s rejected: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"sort_by":"other"}`, `{"sort_by":null}`, `{"sort_by":"manual","sort_direction":"desc"}`, `{"sort_by":"priority","sort_direction":"down"}`} {
+		if err := server.validateTaskSavedViewFilters(nil, uuid.Nil, json.RawMessage(raw)); err == nil {
+			t.Fatalf("invalid saved ordering %s accepted", raw)
+		}
+	}
+}

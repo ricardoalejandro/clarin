@@ -309,3 +309,91 @@ func TestPublishedCanonicalSurveyPresentationIsImmutable(t *testing.T) {
 		t.Fatalf("raw compatibility draft presentation mutation was rejected: %v", err)
 	}
 }
+
+func TestSurveyTemplateTrimsChoicesWithRulesAndScores(t *testing.T) {
+	last := uuid.New()
+	questions := []domain.SurveyTemplateQuestion{
+		{Type: "single_choice", Title: "Utilidad", Config: domain.SurveyQuestionConfig{
+			Options:     []string{" Muy útil ", "Poco útil"},
+			Measurement: &domain.SurveyQuestionMeasurement{OptionScores: map[string]float64{" Muy útil ": 10, "Poco útil": 0}},
+		}, LogicRules: []domain.SurveyLogicRule{{Value: " Muy útil ", JumpTo: last}}},
+		{ID: last, Type: "short_text", Title: "Final"},
+	}
+	if err := validateTemplateQuestions(questions); err != nil {
+		t.Fatal(err)
+	}
+	q := questions[0]
+	if q.Config.Options[0] != "Muy útil" || q.LogicRules[0].Value != "Muy útil" || q.Config.Measurement.OptionScores["Muy útil"] != 10 {
+		t.Fatalf("inconsistent normalization: %+v", q)
+	}
+	for _, mutate := range []func(*domain.SurveyTemplateQuestion){
+		func(q *domain.SurveyTemplateQuestion) {
+			q.Config.Options = []string{"Sí", " Sí "}
+			q.Config.Measurement = nil
+		},
+		func(q *domain.SurveyTemplateQuestion) {
+			q.Config.Options = []string{"Sí", " "}
+			q.Config.Measurement = nil
+		},
+		func(q *domain.SurveyTemplateQuestion) {
+			q.LogicRules = []domain.SurveyLogicRule{{Value: "Retirada", JumpTo: last}}
+		},
+		func(q *domain.SurveyTemplateQuestion) {
+			q.LogicRules = []domain.SurveyLogicRule{{Value: "Muy útil", Operator: "gt", JumpTo: last}}
+		},
+	} {
+		copyQuestion := q
+		mutate(&copyQuestion)
+		if err := validateTemplateQuestions([]domain.SurveyTemplateQuestion{copyQuestion, questions[1]}); err == nil {
+			t.Errorf("accepted invalid template question %+v", copyQuestion)
+		}
+	}
+}
+
+func TestSurveyAnswersResolvePublishedChoicesWithoutChangingSnapshot(t *testing.T) {
+	q := surveyQuestion(uuid.New(), "single_choice", true, domain.SurveyQuestionConfig{Options: []string{"Muy útil ", "No"}})
+	for _, value := range []string{"Muy útil ", "Muy útil", " Muy útil "} {
+		result, err := prepareSurveyAnswers([]*domain.SurveyQuestion{q}, []domain.SurveyAnswer{{QuestionID: q.ID, Value: value}})
+		if err != nil || len(result) != 1 || result[0].Value != "Muy útil " || q.Config.Options[0] != "Muy útil " {
+			t.Fatalf("lost published option: %+v %v", result, err)
+		}
+	}
+	q.Config.Options = []string{"A ", " A"}
+	if _, ok := publishedChoice(q.Config.Options, "A"); ok {
+		t.Error("ambiguous choice was accepted")
+	}
+	if got, ok := publishedChoice(q.Config.Options, " A"); !ok || got != " A" {
+		t.Error("exact choice was lost")
+	}
+}
+
+func TestSurveyAnswersEmptyMultipleSelectionAndRoute(t *testing.T) {
+	q := surveyQuestion(uuid.New(), "multiple_choice", false, domain.SurveyQuestionConfig{Options: []string{"A ", "AA", "B"}})
+	next := surveyQuestion(uuid.New(), "short_text", true, domain.SurveyQuestionConfig{})
+	last := surveyQuestion(uuid.New(), "short_text", true, domain.SurveyQuestionConfig{})
+	answers := []domain.SurveyAnswer{{QuestionID: q.ID, Value: "[]"}}
+	if got, err := prepareSurveyAnswers([]*domain.SurveyQuestion{q}, answers); err != nil || len(got) != 0 {
+		t.Fatalf("optional selection counted: %v %v", got, err)
+	}
+	q.Required = true
+	for _, value := range []string{"[]", "null", "bad", `["A","A "]`, `["Retirada"]`} {
+		answers[0].Value = value
+		var invalid *SurveyAnswerError
+		if err := ValidateSurveyAnswers([]*domain.SurveyQuestion{q}, answers); !errors.As(err, &invalid) || invalid.QuestionID != q.ID {
+			t.Errorf("%q did not identify the question: %v", value, err)
+		}
+	}
+	q.LogicRules = []domain.SurveyLogicRule{{Operator: "contains", Value: "A", JumpTo: last.ID}}
+	questions := []*domain.SurveyQuestion{q, next, last}
+	answers[0].Value = `["AA"]`
+	var invalid *SurveyAnswerError
+	if err := ValidateSurveyAnswers(questions, answers); !errors.As(err, &invalid) || invalid.QuestionID != next.ID {
+		t.Fatalf("substring triggered skip: %v", err)
+	}
+	answers[0].Value = `["A","B"]`
+	answers = append(answers, domain.SurveyAnswer{QuestionID: next.ID, Value: "previous branch"}, domain.SurveyAnswer{QuestionID: last.ID, Value: "done"})
+	result, err := prepareSurveyAnswers(questions, answers)
+	if err != nil || len(result) != 2 || result[0].Value != `["A ","B"]` || result[1].QuestionID != last.ID {
+		t.Fatalf("route or published choices lost: %+v %v", result, err)
+	}
+}

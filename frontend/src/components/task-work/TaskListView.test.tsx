@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Task, TaskWorkflowStatus } from '@/types/task'
-import TaskListView, { taskListRowMetadata, taskListShouldShowLocation } from './TaskListView'
+import TaskListView, { taskListReorderError, taskListRowMetadata, taskListShouldShowLocation } from './TaskListView'
 
 let resizeObserverWidth = 0
 
@@ -101,6 +101,7 @@ describe('TaskListView compact interaction', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     resizeObserverWidth = 0
     vi.clearAllMocks()
     apiMocks.get.mockResolvedValue({ success: true, data: { tasks: [] } })
@@ -116,6 +117,63 @@ describe('TaskListView compact interaction', () => {
     expect(document.querySelector('[data-task-list-selection-toolbar]')).toBeInTheDocument()
     expect(document.querySelector('[data-task-list-selection-toolbar]')?.textContent).toMatch(/^1tarea seleccionada/)
     expect(props.onOpen).not.toHaveBeenCalled()
+  })
+
+  it('only allows priority tie-breaking with every selected task in the same list and priority', () => {
+    const before = { ...task, id: 'anchor', priority: 'high' as const }
+    const high = { ...task, priority: 'high' as const }
+    const low = { ...task, id: 'low', priority: 'low' as const }
+    expect(taskListReorderError('priority', [high], before)).toBeNull()
+    expect(taskListReorderError('priority', [high, low], before)).toContain('misma prioridad')
+    expect(taskListReorderError('priority', [high, { ...high, list_id: 'other-list' }], before)).toContain('misma lista')
+    expect(taskListReorderError('manual', [high, low], before)).toBeNull()
+    expect(taskListReorderError('title', [high], before)).toContain('orden manual')
+    expect(taskListReorderError('due_at', [high], before)).toContain('orden manual')
+  })
+
+  it('does not insert the selection toolbar or move the rows on initial pickup', async () => {
+    vi.useFakeTimers()
+    const onDragStateChange = vi.fn()
+    render(<TaskListView {...props} onDragStateChange={onDragStateChange} />)
+    const grip = screen.getByRole('button', { name: `Arrastrar ${task.title}` })
+    fireEvent.mouseDown(grip, { button: 0, clientX: 20, clientY: 100 })
+    fireEvent.mouseMove(document, { clientX: 20, clientY: 88 })
+    expect(onDragStateChange).toHaveBeenCalledWith(true)
+    expect(document.querySelector('[data-task-list-selection-toolbar]')).not.toBeInTheDocument()
+    expect(screen.getByText('Moviendo 1 tarea')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60) })
+    expect(onDragStateChange).toHaveBeenLastCalledWith(false)
+    expect(document.querySelector('[data-task-list-selection-toolbar]')).not.toBeInTheDocument()
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('cancels a group or single pickup with Escape before clearing the explicit selection', async () => {
+    const other = { ...task, id: 'other', title: 'Otra tarea' }
+    const third = { ...task, id: 'third', title: 'Tercera tarea' }
+    vi.useFakeTimers()
+    const onDragStateChange = vi.fn()
+    render(<TaskListView {...props} tasks={[task, other, third]} onDragStateChange={onDragStateChange} />)
+    for (const item of [task, other]) {
+      fireEvent.click(screen.getByRole('button', { name: `Abrir tarea ${item.title}` }), { ctrlKey: true })
+    }
+    const toolbar = document.querySelector('[data-task-list-selection-toolbar]')
+    expect(toolbar).toHaveTextContent('2tareas seleccionadas')
+    for (const item of [other, third]) {
+      const grip = screen.getByRole('button', { name: `Arrastrar ${item.title}` })
+      fireEvent.mouseDown(grip, { button: 0, clientX: 20, clientY: 100 })
+      fireEvent.mouseMove(document, { clientX: 20, clientY: 88 })
+      expect(onDragStateChange).toHaveBeenLastCalledWith(true)
+      expect(screen.getByText(item === third ? 'Moviendo 1 tarea' : 'Moviendo 2 tareas')).toBeInTheDocument()
+      fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(60) })
+      expect(onDragStateChange).toHaveBeenLastCalledWith(false)
+      expect(toolbar).toBeInTheDocument()
+      expect(toolbar).toHaveTextContent('2tareas seleccionadas')
+      expect(apiMocks.post).not.toHaveBeenCalled()
+    }
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' })
+    expect(toolbar).not.toBeInTheDocument()
   })
 
   it('renders dense rows and keeps completion, status and star as separate controls', () => {

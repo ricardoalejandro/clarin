@@ -398,6 +398,7 @@ func (s *Server) validateTaskSavedViewFilters(c *fiber.Ctx, accountID uuid.UUID,
 		"created_from": true, "created_to": true, "completed_from": true, "completed_to": true,
 		"has_subtasks": true, "has_comments": true, "has_attachments": true,
 		"has_dependencies": true, "starred": true, "include_closed": true,
+		"sort_by": true, "sort_direction": true,
 	}
 	for key := range fields {
 		if !allowed[key] {
@@ -405,6 +406,8 @@ func (s *Server) validateTaskSavedViewFilters(c *fiber.Ctx, accountID uuid.UUID,
 		}
 	}
 	var filters struct {
+		SortBy          string   `json:"sort_by"`
+		SortDirection   string   `json:"sort_direction"`
 		StatusIDs       []string `json:"status_ids"`
 		AssignedToIDs   []string `json:"assigned_to_ids"`
 		CollaboratorIDs []string `json:"collaborator_ids"`
@@ -425,6 +428,14 @@ func (s *Server) validateTaskSavedViewFilters(c *fiber.Ctx, accountID uuid.UUID,
 	}
 	if err := json.Unmarshal(raw, &filters); err != nil {
 		return err
+	}
+	if _, err := repository.ParseTaskSort(filters.SortBy, filters.SortDirection); err != nil {
+		return err
+	}
+	for _, key := range []string{"sort_by", "sort_direction"} {
+		if value, present := fields[key]; present && (string(value) == "null" || string(value) == `""`) {
+			return fmt.Errorf("invalid saved %s", key)
+		}
 	}
 	for _, key := range []string{"status_ids", "assigned_to_ids", "collaborator_ids", "priorities", "types", "creator_ids"} {
 		if value, present := fields[key]; present && string(value) == "null" {
