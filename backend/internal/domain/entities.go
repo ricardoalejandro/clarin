@@ -17,6 +17,7 @@ type Account struct {
 	MaxUsersOverride          *int       `json:"max_users_override,omitempty"`
 	MaxUsersEffective         int        `json:"max_users_effective,omitempty"`
 	SessionIdleTimeoutMinutes int        `json:"session_idle_timeout_minutes"`
+	TrustedSessionIdleMinutes int        `json:"trusted_session_idle_timeout_minutes"`
 	StorageLimitBytes         int64      `json:"storage_limit_bytes"`
 	IsActive                  bool       `json:"is_active"`
 	KommoEnabled              bool       `json:"kommo_enabled"`
@@ -582,6 +583,7 @@ type ChatFilter struct {
 	PendingOnly    bool
 	AfterWaitingAt *time.Time
 	AfterID        uuid.UUID
+	WithoutDevice  bool
 	DeviceIDs      []uuid.UUID
 	Provider       string
 	TagIDs         []uuid.UUID
@@ -627,6 +629,8 @@ type OpportunitySummary struct {
 
 // Message represents a WhatsApp message
 type Message struct {
+	AlbumID                 *string               `json:"album_id,omitempty"`
+	AlbumIndex              *int32                `json:"album_index,omitempty"`
 	MCPHideAfter            *time.Time            `json:"-"`
 	SharingLimits           *MessageSharingLimits `json:"sharing_limits,omitempty"`
 	Forwarding              MessageForwarding     `json:"forwarding"`

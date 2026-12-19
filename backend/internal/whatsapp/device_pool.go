@@ -193,6 +193,8 @@ type onDemandSyncTarget struct {
 	sameSecond   map[types.MessageID]bool
 	waiting      bool
 	processing   bool
+	phoneDone    bool
+	noAccess     bool
 	providerID   types.MessageID
 	deadline     time.Time
 	timer        *time.Timer
@@ -1017,6 +1019,11 @@ func (p *DevicePool) extractMessageContent(ctx context.Context, instance *Device
 
 // handleMessage processes incoming messages
 func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance, evt *events.Message) {
+	// The album envelope only announces its children. Saving it as a blank
+	// text would create an extra unread row and split a chronological album.
+	if evt.Message.GetAlbumMessage() != nil {
+		return
+	}
 	if evt.Info.Chat.Server == types.GroupServer {
 		p.handleGroupMessage(ctx, instance, evt)
 		return
@@ -1273,6 +1280,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 
 	markMCPDisappearing(msg, evt)
 	applyProviderEventForwarding(msg, evt)
+	applyMediaAlbum(msg, evt)
 	msg.IsViewOnce = msg.IsViewOnce || evt.IsViewOnce
 
 	// Populate location data
@@ -1929,6 +1937,10 @@ func (p *DevicePool) handleReceipt(ctx context.Context, instance *DeviceInstance
 
 // handleChatPresence processes typing/recording indicators from contacts
 func (p *DevicePool) handleChatPresence(ctx context.Context, instance *DeviceInstance, evt *events.ChatPresence) {
+	if instance == nil || evt == nil || evt.IsFromMe || !instance.ReceiveMessages ||
+		(evt.IsGroup && !p.GroupsEnabledForAccount(instance.AccountID)) {
+		return
+	}
 	identity := p.resolveMessagePeerIdentity(ctx, instance, evt.MessageSource)
 	jid := identity.JID.ToNonAD().String()
 	senderJID := evt.MessageSource.Sender.ToNonAD().String()
@@ -1939,11 +1951,12 @@ func (p *DevicePool) handleChatPresence(ctx context.Context, instance *DeviceIns
 	}
 
 	p.hub.BroadcastToAccountWithPermission(instance.AccountID, domain.PermChats, ws.EventTyping, map[string]interface{}{
-		"device_id": instance.ID,
-		"jid":       jid,
-		"sender":    senderJID,
-		"composing": evt.State == types.ChatPresenceComposing,
-		"media":     media,
+		"account_id": instance.AccountID,
+		"device_id":  instance.ID,
+		"jid":        jid,
+		"sender":     senderJID,
+		"composing":  evt.State == types.ChatPresenceComposing,
+		"media":      media,
 	})
 }
 
@@ -2130,6 +2143,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			return false
 		}
 		claimed = true
+		target.phoneDone, target.noAccess = historyPageBoundary(conversations)
 	}
 	totalConversations := len(conversations)
 	log.Printf("[HistorySync] Received %d conversations for device %s (type=%s)", totalConversations, instance.ID, syncType)
@@ -2381,6 +2395,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 
 			markMCPDisappearing(msg, parsedEvt)
 			applyProviderEventForwarding(msg, parsedEvt)
+			applyMediaAlbum(msg, parsedEvt)
 			quote := p.extractMessageQuote(ctx, instance, chat.ID, parsedEvt.Message)
 			quote.Apply(msg)
 			if parsedEvt.Info.Chat.Server == types.GroupServer {
@@ -2445,6 +2460,15 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 
 	if partial || totalParseErr > 0 {
 		return false
+	}
+	if target == nil && (syncType == "FULL" || syncType == "RECENT" || syncType == "INITIAL_BOOTSTRAP") {
+		seen := make([]uuid.UUID, 0, len(batchAnchors))
+		for id, anchor := range batchAnchors {
+			if anchor != nil && !anchor.IsGroup {
+				seen = append(seen, id)
+			}
+		}
+		p.recoverPrivateHistories(work, instance, seen)
 	}
 	return true
 }
@@ -4056,12 +4080,19 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 			strings.Contains(errStr, "timeout") ||
 			strings.Contains(errStr, "connection refused") ||
 			strings.Contains(errStr, "broken pipe")
-		if !isTransient {
+		if !isTransient || attempt == 4 {
 			break
 		}
-		backoff := time.Duration(2<<attempt) * time.Second
+		backoff := time.Duration(250<<attempt) * time.Millisecond
 		log.Printf("[UploadMedia] Upload attempt %d failed (retrying in %v): %v", attempt+1, backoff, uploadErr)
-		time.Sleep(backoff)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		if err := p.validateManualHandoff(ctx, instance); err != nil {
+			return nil, err
+		}
 		if _, err := instance.Client.DangerousInternals().RefreshMediaConn(ctx, true); err != nil {
 			log.Printf("[UploadMedia] Failed to refresh media connection: %v", err)
 		} else {

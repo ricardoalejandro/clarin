@@ -132,6 +132,50 @@ afterEach(() => {
 })
 
 describe('Login normal con copias Offline v5', () => {
+  it('opts into a trusted device only for the entered user', async () => {
+    vi.mocked(fetch).mockImplementation(async input => {
+      const result = String(input).includes('/api/auth/login')
+        ? { success: true, user: { id: 'user', account_id: 'account' } }
+        : { success: true, login_enabled: true, login_turnstile_required: false }
+      return new Response(JSON.stringify(result), { status: 200, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } })
+    })
+    render(<LoginScreen />)
+    const trust = screen.getByRole('checkbox', { name: /Confío en este equipo/ })
+    expect(trust).not.toBeChecked()
+    fireEvent.click(trust)
+    fireEvent.change(screen.getByPlaceholderText('usuario o correo'), { target: { value: 'synthetic' } })
+    expect(trust).not.toBeChecked()
+    fireEvent.click(trust)
+    fireEvent.change(screen.getByPlaceholderText('tu contraseña'), { target: { value: 'synthetic-only' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Iniciar sesión$/i }))
+    await vi.waitFor(() => expect(mocks.navigateOnline).toHaveBeenCalledOnce())
+    const [, request] = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/auth/login')!
+    expect(JSON.parse(String(request?.body)).trusted_device).toBe(true)
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('incognito')
+  })
+
+  it('requests incognito on the first login and never falls back to a visible session if denied', async () => {
+    vi.mocked(fetch).mockImplementation(async input => {
+      const login = String(input) === '/api/auth/login'
+      const result = login
+        ? { success: false, code: 'incognito_not_allowed', error: 'Se requiere superadministración.' }
+        : { success: true, login_enabled: true, login_turnstile_required: false }
+      return new Response(JSON.stringify(result), { status: login ? 403 : 200, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } })
+    })
+    render(<LoginScreen />)
+    fireEvent.change(screen.getByPlaceholderText('usuario o correo'), { target: { value: 'synthetic' } })
+    fireEvent.change(screen.getByPlaceholderText('tu contraseña'), { target: { value: 'synthetic-only' } })
+    fireEvent.click(screen.getByText('Opciones de superadministrador'))
+    fireEvent.click(screen.getByRole('checkbox', { name: /Entrar en modo incógnito/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Iniciar sesión$/i }))
+    expect(await screen.findByText('Se requiere superadministración.')).toBeInTheDocument()
+    const logins = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/auth/login')
+    expect(logins).toHaveLength(1)
+    expect(JSON.parse(String(logins[0][1]?.body))).toMatchObject({ incognito: true, trusted_device: false })
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+    expect(mocks.navigateOnline).not.toHaveBeenCalled()
+  })
+
   it('leaves the login document after ordinary online authentication so its CSP cannot block local previews', async () => {
     mocks.hasWorkerRegistration.mockResolvedValue(false)
     window.history.replaceState({}, '', '/login?next=%2Fwhiteboards%2Flibrary-import')

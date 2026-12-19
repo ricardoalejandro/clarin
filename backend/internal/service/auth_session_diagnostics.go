@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/naperu/clarin/internal/domain"
 )
 
 // These errors retain the pre-existing text and ErrAuthSessionExpired identity.
@@ -72,7 +71,7 @@ func makeAuthSessionDiagnostic(now time.Time, sessionID string, userID, accountI
 		reason = "unknown"
 	}
 	event := authSessionDiagnostic{Reason: reason, AccountID: accountID, UserID: userID, Scope: authSessionCorrelation(sessionID, accountID), ObservedAt: now.UTC()}
-	if session != nil && session.CreatedAt > 0 && session.LastSeen >= session.CreatedAt && domain.ValidSessionIdleTimeoutMinutes(session.timeoutMinutes()) {
+	if session != nil && session.CreatedAt > 0 && session.LastSeen >= session.CreatedAt && validBrowserTimeout(session.timeoutMinutes(), session.TrustedDevice) {
 		last, idle, absolute := time.Unix(session.LastSeen, 0).UTC(), session.idleDeadline(), session.absoluteDeadline()
 		event.IdleMinutes, event.LastActivityAt, event.IdleExpiresAt, event.AbsoluteExpiresAt = session.timeoutMinutes(), &last, &idle, &absolute
 	}

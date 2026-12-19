@@ -3,6 +3,7 @@
 import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, CheckCheck, Download, FileText, Clock, AlertCircle, RefreshCw, Reply, Forward, Star, SmilePlus, BarChart3, Trash2, MapPin, Phone, Eye, Ban, Pencil, Plus, ChevronDown, Loader2, Info, Copy } from 'lucide-react'
+import { highlightFormattedText } from './chatSearchText'
 import { renderFormattedText } from '@/lib/whatsappFormat'
 import { Message, Reaction, PollOption } from '@/types/chat'
 import { splitEmojiSegments } from '@/utils/appleEmoji'
@@ -49,10 +50,11 @@ const EmojiPickerReact = dynamic(() => import('./LocalizedEmojiPicker'), {
 })
 
 interface MessageBubbleProps {
+  highlightQuery?: string
   message: Message
   isGroup?: boolean
   contactName?: string
-  onMediaClick?: (url: string, type: string) => void
+  onMediaClick?: (url: string, type: string, messageId?: string) => void
   onDocumentClick?: (document: ChatDocumentDescriptor) => void
   onRetry?: (message: Message) => void
   onDiscardSend?: (message: Message) => void
@@ -90,7 +92,7 @@ const formatQuotedSender = (sender?: string, isFromMe?: boolean): string => {
   return sender.replace(/@s\.whatsapp\.net$/, '').replace(/@lid$/, '')
 }
 
-function MessageBubble({ message, contactName, isGroup = false, onMediaClick, onDocumentClick, onRetry, onDiscardSend, onRecoverMedia, onReply, onQuotedMessageClick, onForward, onDelete, onEdit, onInfo, onCopy, compactSelection = false, selected = false, onSelect, onToggleStickerFavorite, onReact, reactionUnavailableReason, savedStickerUrls, savingStickerUrls, groupedWithPrevious = false }: MessageBubbleProps) {
+function MessageBubble({ message, highlightQuery, contactName, isGroup = false, onMediaClick, onDocumentClick, onRetry, onDiscardSend, onRecoverMedia, onReply, onQuotedMessageClick, onForward, onDelete, onEdit, onInfo, onCopy, compactSelection = false, selected = false, onSelect, onToggleStickerFavorite, onReact, reactionUnavailableReason, savedStickerUrls, savingStickerUrls, groupedWithPrevious = false }: MessageBubbleProps) {
   const [recoveringMedia, setRecoveringMedia] = useState(false)
   const [recoverMediaError, setRecoverMediaError] = useState('')
   const forwardedLabel = forwardingLabel(message.forwarding)
@@ -385,8 +387,17 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
       )
     }
 
+    if (isOptimistic && message.album_id && !message.media_url && message.message_type === 'image') {
+      const number = message.album_index === undefined ? '' : ' ' + (message.album_index + 1)
+      const preparing = message.status !== 'failed' && message.send_phase !== 'uncertain'
+      return <div className="flex min-h-11 items-center gap-2 rounded-lg text-sm text-slate-700">
+        {preparing && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}
+        {preparing ? `Preparando foto${number}…` : `Foto${number}`}
+      </div>
+    }
+
     if (!message.media_url) {
-      if (isGroup && ['image', 'video', 'gif', 'audio', 'document', 'sticker'].includes(message.message_type || '')) return <div className="mb-1 max-w-full rounded-xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center gap-2"><FileText className="h-5 w-5 shrink-0 text-slate-400" /><p className="break-words text-sm font-medium text-slate-600">{message.media_filename || 'Archivo del historial'}</p></div><p className="mt-1 text-xs text-slate-500">{mediaTooLarge ? 'Este archivo supera el límite de 64 MB de Clarin. Revísalo en WhatsApp.' : message.media_recoverable ? 'Descarga este archivo cuando lo necesites.' : 'El archivo no está disponible en Clarin.'}</p>{!mediaTooLarge && message.media_recoverable && onRecoverMedia && <button type="button" disabled={recoveringMedia} onClick={() => void recoverMedia()} className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">{recoveringMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{recoveringMedia ? 'Recuperando archivo…' : recoverMediaError ? 'Reintentar recuperación' : 'Recuperar archivo'}</button>}{!mediaTooLarge && recoverMediaError && <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">{recoverMediaError}</p>}</div>
+      if (isGroup && ['image', 'video', 'gif', 'audio', 'document', 'sticker'].includes(message.message_type || '')) return <div className="mb-1 max-w-full rounded-xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center gap-2"><FileText className="h-5 w-5 shrink-0 text-slate-400" /><p className="break-words text-sm font-medium text-slate-600">{highlightFormattedText(message.media_filename || 'Archivo del historial', highlightQuery)}</p></div><p className="mt-1 text-xs text-slate-500">{mediaTooLarge ? 'Este archivo supera el límite de 64 MB de Clarin. Revísalo en WhatsApp.' : message.media_recoverable ? 'Descarga este archivo cuando lo necesites.' : 'El archivo no está disponible en Clarin.'}</p>{!mediaTooLarge && message.media_recoverable && onRecoverMedia && <button type="button" disabled={recoveringMedia} onClick={() => void recoverMedia()} className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">{recoveringMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{recoveringMedia ? 'Recuperando archivo…' : recoverMediaError ? 'Reintentar recuperación' : 'Recuperar archivo'}</button>}{!mediaTooLarge && recoverMediaError && <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">{recoverMediaError}</p>}</div>
 
       // Sticker without downloaded media — show placeholder
       if (message.message_type === 'sticker') {
@@ -406,7 +417,7 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
       case 'video':
       case 'gif':
       case 'audio':
-        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image') : undefined} />
+        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
 
       case 'document': {
         const descriptor = chatDocumentDescriptor(message, proxyUrl)
@@ -418,7 +429,7 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-800 truncate">
-                {message.media_filename || 'Documento'}
+                {highlightFormattedText(message.media_filename || 'Documento', highlightQuery)}
               </p>
               <p className="text-xs text-gray-500">
                 {formatFileSize(message.media_size)}
@@ -841,7 +852,7 @@ function MessageBubble({ message, contactName, isGroup = false, onMediaClick, on
                 }
               }}
             >
-              {renderFormattedText(displayMentionText(message.body, message.mentions))}
+              {highlightFormattedText(renderFormattedText(displayMentionText(message.body, message.mentions)), highlightQuery)}
             </p>
           )
         )}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/naperu/clarin/pkg/config"
@@ -81,7 +82,7 @@ func TestValidationTurnstileOptOutDoesNotChangeProductionCookies(t *testing.T) {
 	}
 	app := fiber.New()
 	app.Get("/cookies", func(c *fiber.Ctx) error {
-		server.setAuthCookies(c, "synthetic-access", "synthetic-refresh")
+		server.setAuthCookies(c, "synthetic-access", "synthetic-refresh", time.Now().Add(24*time.Hour))
 		return c.SendStatus(fiber.StatusNoContent)
 	})
 	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/cookies", nil))
@@ -100,3 +101,35 @@ func TestValidationTurnstileOptOutDoesNotChangeProductionCookies(t *testing.T) {
 }
 
 func loginSecurityBool(value bool) *bool { return &value }
+
+func TestTrustedSessionCookiesKeepPathsAndAbsoluteDeadline(t *testing.T) {
+	server := &Server{cfg: &config.Config{Env: "production"}}
+	deadline := time.Now().UTC().Truncate(time.Second).Add(17 * 24 * time.Hour)
+	app := fiber.New()
+	app.Post("/api/auth/refresh", func(c *fiber.Ctx) error {
+		server.setAuthCookies(c, "synthetic-access", "synthetic-refresh", deadline)
+		return c.SendStatus(fiber.StatusNoContent)
+	})
+	res, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	paths := map[string]string{"auth-token": "/", "refresh-token": "/api/auth", whiteboardSessionCookieName: "/api/whiteboards"}
+	for _, cookie := range res.Cookies() {
+		if !cookie.Secure || !cookie.HttpOnly || cookie.Path != paths[cookie.Name] {
+			t.Fatal("cookie scope changed")
+		}
+		if cookie.Name == "auth-token" {
+			if cookie.Expires.After(time.Now().Add(time.Hour)) {
+				t.Fatal("expanded access cookie duration")
+			}
+		} else if !cookie.Expires.Equal(deadline) || cookie.SameSite != http.SameSiteStrictMode {
+			t.Fatal("refresh cookie not bound to original deadline and SameSite")
+		}
+		delete(paths, cookie.Name)
+	}
+	if len(paths) > 0 {
+		t.Fatal("missing cookies")
+	}
+}

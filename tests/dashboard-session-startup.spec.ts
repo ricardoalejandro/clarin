@@ -20,8 +20,8 @@ function sessionState(scope: string, withMarker = true) {
 }
 
 async function mockSession(page: Page, mode: 'unavailable' | 'stalled' | 'ready' | 'refresh' | 'expired') {
-  // Allow the Next.js navigation guard to render the dashboard. Never contact a real API.
-  await page.context().addCookies([{ name: 'refresh-token', value: 'synthetic-session-marker', url: origin, httpOnly: true }])
+  // Reproduce a return after the access JWT expired. Only /api/auth can see the refresh cookie.
+  await page.context().addCookies([{ name: 'refresh-token', value: 'synthetic-session-marker', domain: new URL(origin).hostname, path: '/api/auth', httpOnly: true, sameSite: 'Strict' }])
   await page.routeWebSocket(url => url.host !== new URL(origin).host || !url.pathname.startsWith('/_next/'), socket => socket.close())
   const calls = { me: 0, auth: [] as string[], mode }
   await page.route('**/*', async route => {
@@ -75,6 +75,8 @@ test.describe('dashboard session verification', () => {
 
   test('recovers a valid session once and retains the requested tab', async ({ page }) => {
     const calls = await mockSession(page, 'refresh')
+    expect((await page.context().cookies(devicesURL)).map(item => item.name)).not.toContain('refresh-token')
+    expect((await page.context().cookies(origin + '/api/auth/refresh')).map(item => item.name)).toContain('refresh-token')
     await page.goto(devicesURL, { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'Dispositivos WhatsApp', exact: true })).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL(devicesURL)

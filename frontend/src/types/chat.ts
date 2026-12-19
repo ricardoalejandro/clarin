@@ -89,6 +89,8 @@ export interface MessageSharingLimits {
 }
 
 export interface Message {
+  album_id?: string
+  album_index?: number
   account_id?: string
   forwarding?: MessageForwarding
   sharing_limits?: MessageSharingLimits | null
@@ -146,6 +148,7 @@ export interface Message {
 
 export type ChatBindingState = 'verified_continuity' | 'pending' | 'conflict'
 export interface Chat {
+  contact_id?: string
   canonical_chat_id?: string
   alias_chat_ids?: string[]
   binding_revision?: number

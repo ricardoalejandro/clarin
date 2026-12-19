@@ -57,6 +57,7 @@ func strPtr(s string) *string {
 }
 
 type Server struct {
+	uploads                uploadQuota
 	forwardTransport       forwardBatchTransport
 	forwardDeviceCheck     func(context.Context, uuid.UUID, uuid.UUID) (*domain.Device, error)
 	forwardCapabilityCheck func(uuid.UUID) bool
@@ -65,6 +66,7 @@ type Server struct {
 	services               *service.Services
 	repos                  *repository.Repositories
 	hub                    *ws.Hub
+	teamPresence           *teamPresence
 	pool                   *whatsapp.DevicePool
 	storage                *storage.Storage
 	utilities              *utilities.Service
@@ -192,6 +194,7 @@ func NewServer(cfg *config.Config, services *service.Services, repos *repository
 		services:              services,
 		repos:                 repos,
 		hub:                   hub,
+		teamPresence:          newTeamPresence(hub, repos),
 		pool:                  pool,
 		storage:               store,
 		kommoSync:             kommoSyncSvc,
@@ -530,6 +533,8 @@ func (s *Server) setupRoutes() {
 	protected.Delete("/settings/api-keys/:id", s.handleDeleteAPIKey)
 
 	protected.Use(s.subscriptionAccessMiddleware)
+	protected.Get("/team-presence", s.handleTeamPresence)
+	protected.Get("/team-presence/report", s.handleTeamPresenceReport)
 
 	// Device routes
 	// GET /devices — list available devices for sending; accessible by any authenticated user
@@ -552,11 +557,13 @@ func (s *Server) setupRoutes() {
 	// Chat routes
 	chats := protected.Group("/chats", s.requirePermission(domain.PermChats))
 	chats.Get("/", s.handleGetChats)
+	chats.Get("/media/:id", s.handleChatMedia)
 	chats.Get("/resolve-whatsapp/:phone", s.handleResolveWhatsAppChat)
 	chats.Get("/find-by-phone/:phone", s.handleFindChatByPhone)
 	// Chat operators need a phone-only contact lookup even when their role does
 	// not grant access to the full Contacts module.
 	chats.Get("/contacts/search", s.handleSearchChatContacts)
+	chats.Get("/messages/search", s.handleInboxMessageSearch)
 	chats.Post("/new", s.messageActorMiddleware, s.handleCreateNewChat)
 	chats.Delete("/batch", s.handleDeleteChatsBatch)
 	chats.Post("/:id/contact", s.handleLinkChatContact)
@@ -1702,6 +1709,8 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		TurnstileToken         string     `json:"turnstile_token"`
 		OfflineReauthUserID    *uuid.UUID `json:"offline_reauth_user_id"`
 		OfflineReauthAccountID *uuid.UUID `json:"offline_reauth_account_id"`
+		TrustedDevice          bool       `json:"trusted_device"`
+		Incognito              bool       `json:"incognito"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -1718,9 +1727,13 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "invalid_offline_reauth_context"})
 	}
 
-	token, refreshToken, user, accountCount, session, authorityEffect, err := s.services.Auth.Login(c.Context(), username, req.Password, s.cfg.JWTSecret, restrictions...)
+	token, refreshToken, user, accountCount, session, authorityEffect, err := s.services.Auth.LoginWithOptions(c.Context(), username, req.Password, s.cfg.JWTSecret,
+		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito}, restrictions...)
 	s.notifyWhiteboardAuthorityEffect(authorityEffect)
 	if err != nil {
+		if errors.Is(err, service.ErrIncognitoNotAllowed) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"success": false, "code": "incognito_not_allowed", "error": err.Error()})
+		}
 		if errors.Is(err, service.ErrOfflineIdentityMismatch) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"success": false, "error": "offline_identity_mismatch", "code": "offline_identity_mismatch"})
 		}
@@ -1740,7 +1753,7 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		"account_name": user.AccountName,
 	})
 
-	s.setAuthCookies(c, token, refreshToken)
+	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
 
 	// Build permissions for response (mirrors JWT logic)
 	// Per-account admin/super_admin gets full access
@@ -1843,6 +1856,7 @@ func (s *Server) handleAuthActivity(c *fiber.Ctx) error {
 			if err != nil {
 				return writeAuthValidationFailure(c, err)
 			}
+			s.teamPresence.activity(claims, session)
 		}
 	}
 	session.ServerNow = time.Now().UTC()
@@ -1876,7 +1890,7 @@ func (s *Server) handleRefreshToken(c *fiber.Ctx) error {
 		}
 	}
 
-	s.setAuthCookies(c, newToken, newRefreshToken)
+	s.setAuthCookies(c, newToken, newRefreshToken, session.AbsoluteExpiresAt)
 
 	session.ServerNow = time.Now().UTC()
 	return c.JSON(fiber.Map{"success": true, "session": session})
@@ -2512,6 +2526,10 @@ func (s *Server) handleGetChatAPIChats(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error {
+	return s.handleInboxPage(c, provider, false)
+}
+
+func (s *Server) handleInboxPage(c *fiber.Ctx, provider string, messages bool) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	userID, _ := c.Locals("user_id").(uuid.UUID)
 
@@ -2541,7 +2559,11 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 	if filter.Offset < 0 {
 		filter.Offset = 0
 	}
-	if filter.PendingOnly && c.Query("cursor") != "" {
+	filter.Search = strings.TrimSpace(filter.Search)
+	if err := validateChatFilters(c, &filter); err != nil {
+		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Revisa el texto y los filtros de la búsqueda."})
+	}
+	if !messages && filter.PendingOnly && c.Query("cursor") != "" {
 		parts := strings.Split(c.Query("cursor"), "|")
 		if len(parts) != 2 {
 			return fiber.ErrBadRequest
@@ -2559,7 +2581,10 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 		filter.Offset = 0
 	}
 	cursorScope := chatCursorScope(accountID, userID, "channel="+provider+"&"+string(c.Context().QueryArgs().QueryString()))
-	if !filter.PendingOnly && filter.UseCursor && c.Query("cursor") != "" {
+	if messages {
+		cursorScope = chatCursorScope(accountID, userID, "message_search=1&"+string(c.Context().QueryArgs().QueryString()))
+	}
+	if (messages || !filter.PendingOnly && filter.UseCursor) && c.Query("cursor") != "" {
 		var cursorErr error
 		filter.ListCursor, cursorErr = decodeChatListCursor(c.Query("cursor"), cursorScope)
 		if cursorErr != nil {
@@ -2567,26 +2592,6 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 		}
 		filter.Offset = 0
 	}
-	// Parse device_ids filter (supports both comma-separated and repeated params)
-	deviceIDsRaw := c.Context().QueryArgs().PeekMulti("device_ids")
-	for _, raw := range deviceIDsRaw {
-		for _, idStr := range strings.Split(string(raw), ",") {
-			if uid, err := uuid.Parse(strings.TrimSpace(idStr)); err == nil {
-				filter.DeviceIDs = append(filter.DeviceIDs, uid)
-			}
-		}
-	}
-
-	// Parse tag_ids filter (same pattern as device_ids)
-	tagIDsRaw := c.Context().QueryArgs().PeekMulti("tag_ids")
-	for _, raw := range tagIDsRaw {
-		for _, idStr := range strings.Split(string(raw), ",") {
-			if uid, err := uuid.Parse(strings.TrimSpace(idStr)); err == nil {
-				filter.TagIDs = append(filter.TagIDs, uid)
-			}
-		}
-	}
-
 	// Parse reaction filter
 	filter.HasReaction = c.QueryBool("has_reaction", false)
 	if filter.HasReaction {
@@ -2598,6 +2603,9 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 		case "false", "0", "client", "contact":
 			v := false
 			filter.ReactionFromMe = &v
+		case "any", "":
+		default:
+			return fiber.ErrBadRequest
 		}
 
 		// reaction_emojis: comma-separated or repeated param
@@ -2617,6 +2625,8 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 			} else if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
 				t := time.Unix(secs, 0)
 				filter.ReactionSince = &t
+			} else {
+				return fiber.ErrBadRequest
 			}
 		}
 		if v := c.Query("reaction_until", ""); v != "" {
@@ -2625,12 +2635,18 @@ func (s *Server) handleGetChatsForProvider(c *fiber.Ctx, provider string) error 
 			} else if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
 				t := time.Unix(secs, 0)
 				filter.ReactionUntil = &t
+			} else {
+				return fiber.ErrBadRequest
 			}
 		}
 	}
 
+	if messages {
+		return s.inboxMessagePage(c, accountID, filter, cursorScope)
+	}
+
 	// Redis cache for default load (no search/filters) — 15s TTL
-	isDefaultLoad := !filter.UseCursor && !filter.PendingOnly && filter.Search == "" && !filter.UnreadOnly && !filter.Archived && len(filter.DeviceIDs) == 0 && len(filter.TagIDs) == 0 && !filter.HasReaction && filter.Offset == 0
+	isDefaultLoad := !filter.WithoutDevice && !filter.UseCursor && !filter.PendingOnly && filter.Search == "" && !filter.UnreadOnly && !filter.Archived && len(filter.DeviceIDs) == 0 && len(filter.TagIDs) == 0 && !filter.HasReaction && filter.Offset == 0
 	cacheKey := ""
 	if isDefaultLoad && s.cache != nil {
 		cacheKey = fmt.Sprintf("chats:%s:%s:%s:%s:%d", accountID.String(), userID.String(), provider, filter.Kind, filter.Limit)
@@ -2885,8 +2901,16 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 	if offset < 0 {
 		offset = 0
 	}
-	textPattern := "%" + search + "%"
-	normalized := normalizeWhatsAppPhone(search)
+	if !validChatSearchText(search) {
+		return fiber.ErrBadRequest
+	}
+	words, normalized := repository.ChatSearchTerms(search)
+	if len(words) == 0 {
+		words = []string{}
+		if normalized == "" {
+			return c.JSON(fiber.Map{"success": true, "contacts": []interface{}{}, "total": 0, "has_more": false})
+		}
+	}
 	phonePattern := "%" + normalized + "%"
 
 	const predicate = `
@@ -2897,17 +2921,16 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 			OR EXISTS (SELECT 1 FROM contact_phones cp WHERE cp.contact_id=c.id AND REGEXP_REPLACE(COALESCE(cp.phone,''), '[^0-9]', '', 'g') <> '')
 			OR EXISTS (SELECT 1 FROM contact_aliases ca WHERE ca.account_id=c.account_id AND ca.contact_id=c.id AND ca.alias_type='phone' AND ca.normalized_value <> '')
 		  )
-		  AND (
-			COALESCE(c.custom_name,'') ILIKE $2 OR COALESCE(c.name,'') ILIKE $2
-			OR COALESCE(c.last_name,'') ILIKE $2 OR COALESCE(c.short_name,'') ILIKE $2
-			OR COALESCE(c.push_name,'') ILIKE $2 OR COALESCE(c.company,'') ILIKE $2
-			OR ($3 <> '' AND REGEXP_REPLACE(COALESCE(c.phone,''), '[^0-9]', '', 'g') LIKE $4)
-			OR ($3 <> '' AND EXISTS (SELECT 1 FROM contact_phones cp WHERE cp.contact_id=c.id AND REGEXP_REPLACE(COALESCE(cp.phone,''), '[^0-9]', '', 'g') LIKE $4))
-			OR ($3 <> '' AND EXISTS (SELECT 1 FROM contact_aliases ca WHERE ca.account_id=c.account_id AND ca.contact_id=c.id AND ca.alias_type='phone' AND ca.normalized_value LIKE $4))
-		  )`
+		  AND (cardinality($2::text[])=0 OR (` + repository.ChatContactKeySQL + ` LIKE ($2::text[])[1]
+			    AND ` + repository.ChatContactKeySQL + ` LIKE ALL ($2::text[])))
+		  AND ($3='' OR ` + repository.ChatContactKeySQL + ` LIKE $4
+			OR REGEXP_REPLACE(COALESCE(c.phone,''), '[^0-9]', '', 'g') LIKE $4
+			OR EXISTS (SELECT 1 FROM contact_phones cp WHERE cp.contact_id=c.id AND REGEXP_REPLACE(cp.phone, '[^0-9]', '', 'g') LIKE $4)
+			OR EXISTS (SELECT 1 FROM contact_aliases ca WHERE ca.account_id=c.account_id AND ca.contact_id=c.id AND ca.alias_type='phone' AND ca.normalized_value LIKE $4))
+		  AND NOT (c.jid LIKE '%@lid' AND REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g')=split_part(c.jid,'@',1))`
 
 	var total int
-	if err := s.repos.DB().QueryRow(c.Context(), "SELECT COUNT(*) "+predicate, accountID, textPattern, normalized, phonePattern).Scan(&total); err != nil {
+	if err := s.repos.DB().QueryRow(c.Context(), "SELECT COUNT(*) "+predicate, accountID, words, normalized, phonePattern).Scan(&total); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	rows, err := s.repos.DB().Query(c.Context(), `
@@ -2961,7 +2984,7 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 		  CASE WHEN LOWER(COALESCE(c.custom_name, c.name, ''))=LOWER($5) THEN 0 ELSE 1 END,
 		  LOWER(COALESCE(c.custom_name, c.name, c.push_name, c.phone, c.jid)), c.id
 		LIMIT $6 OFFSET $7
-	`, accountID, textPattern, normalized, phonePattern, search, limit, offset)
+	`, accountID, words, normalized, phonePattern, search, limit, offset)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
@@ -2985,7 +3008,7 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	return c.JSON(fiber.Map{
-		"success": true, "contacts": contacts, "total": total, "limit": limit,
+		"success": true, "account_id": accountID, "contacts": contacts, "total": total, "limit": limit,
 		"offset": offset, "has_more": offset+len(contacts) < total,
 	})
 }
@@ -3695,7 +3718,7 @@ func (s *Server) handleSearchMessages(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid chat ID"})
 	}
 	query := strings.TrimSpace(c.Query("q"))
-	if len([]rune(query)) < 2 || len([]rune(query)) > 100 {
+	if !validChatSearchText(query) || len([]rune(query)) < 2 {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "La búsqueda debe tener entre 2 y 100 caracteres"})
 	}
 	chat, err := s.services.Chat.GetByID(c.Context(), chatID)
@@ -4896,9 +4919,12 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 			"deduped":        true,
 		})
 	}
-	if err := s.ensureStorageQuota(c.Context(), accountID, int64(len(data))); err != nil {
+	release, err := s.reserveDirectUpload(c.Context(), accountID, int64(len(data)))
+	if err != nil {
 		return c.Status(fiber.StatusInsufficientStorage).JSON(fiber.Map{"success": false, "error": "Límite de almacenamiento alcanzado", "code": "storage_limit_reached"})
 	}
+
+	defer release()
 
 	// Keep the candidate key unique. media_assets deduplication selects the
 	// canonical object and removes this candidate when another request wins.
@@ -15629,6 +15655,8 @@ func (s *Server) handleWebSocket(c *websocket.Conn) {
 		return
 	}
 
+	leaveTeam := s.teamPresence.join(claims, session)
+	defer leaveTeam()
 	go client.WritePump()
 	client.ReadPump()
 }
@@ -16826,6 +16854,7 @@ func (s *Server) handleSwitchAccount(c *fiber.Ctx) error {
 
 	var req struct {
 		AccountID string `json:"account_id"`
+		Incognito *bool  `json:"incognito"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -16836,8 +16865,8 @@ func (s *Server) handleSwitchAccount(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid account_id"})
 	}
 
-	token, refreshToken, user, session, err := s.services.Auth.SwitchAccount(
-		c.Context(), claims, targetAccountID, c.Cookies("refresh-token"), s.cfg.JWTSecret,
+	token, refreshToken, user, session, err := s.services.Auth.SwitchAccountWithMode(
+		c.Context(), claims, targetAccountID, c.Cookies("refresh-token"), s.cfg.JWTSecret, req.Incognito,
 	)
 	if err != nil {
 		if errors.Is(err, service.ErrAuthSessionUnavailable) || errors.Is(err, service.ErrAuthSessionExpired) || errors.Is(err, service.ErrAuthSessionScopeChanged) {
@@ -16846,7 +16875,7 @@ func (s *Server) handleSwitchAccount(c *fiber.Ctx) error {
 		return c.Status(403).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 
-	s.setAuthCookies(c, token, refreshToken)
+	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
 
 	// Compute permissions for response — per-account admin gets full access
 	isAdmin := domain.HasAccountAdminAuthority(user.Role, user.IsSuperAdmin)

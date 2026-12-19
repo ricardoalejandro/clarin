@@ -24,6 +24,9 @@ func TestAccountSessionPolicyRejectsLocalAuthorityAndInvalidInput(t *testing.T) 
 		{name: "decimal", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{"session_idle_timeout_minutes":30.5}`, status: http.StatusBadRequest},
 		{name: "missing", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{}`, status: http.StatusBadRequest},
 		{name: "below minimum", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{"session_idle_timeout_minutes":4}`, status: http.StatusBadRequest},
+		{name: "trusted permission", claims: service.JWTClaims{IsAdmin: true}, body: `{"session_idle_timeout_minutes":30,"trusted_session_idle_timeout_minutes":10080}`, status: http.StatusForbidden},
+		{name: "trusted below minimum", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{"session_idle_timeout_minutes":30,"trusted_session_idle_timeout_minutes":4}`, status: http.StatusBadRequest},
+		{name: "trusted above maximum", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{"session_idle_timeout_minutes":30,"trusted_session_idle_timeout_minutes":10081}`, status: http.StatusBadRequest},
 		{name: "above maximum", claims: service.JWTClaims{IsSuperAdmin: true}, body: `{"session_idle_timeout_minutes":1441}`, status: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,35 +1,111 @@
-import { useCallback, useImperativeHandle, type ReactNode, type Ref, type RefObject } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { Message } from '@/types/chat'
-import { estimateHistoryRow, initialHistoryOffset } from './conversationHistory'
+import { canonicalChatMediaUrl } from '@/utils/chatMediaUrl'
+import { estimateHistoryRow, HISTORY_PAGE_SIZE } from './conversationHistory'
+import { albumMember, conversationRows, type AlbumRow } from './mediaAlbums'
+import { MediaAlbum } from './MediaAlbum'
+import ImageViewer from './ImageViewer'
 
 export type ConversationWindowHandle = { reveal: (id: string, center: boolean) => void }
+type Album = { ids: string; grid: ReactNode; detail: boolean }
 type Props = {
   ref: Ref<ConversationWindowHandle>
   anchor: RefObject<{ id?: string } | null>
   viewport: RefObject<HTMLDivElement | null>
   rows: Message[]
-  children: (message: Message, index: number) => ReactNode
+  active?: boolean
+  author?: string
+  target?: string
+  loadEarlier?: () => void
+  children: (message: Message, index: number, album?: Album) => ReactNode
 }
 
-// Short histories need no observer or estimated geometry. Longer ones use
-// stable message IDs so prepending a page preserves already measured heights.
-export function ConversationWindow(props: Props) {
-  return props.rows.length <= 100 ? <>{props.rows.map(props.children)}</> : <MeasuredRows {...props} />
+// Album membership is a display projection. Viewer selection follows the
+// original message ID through prepends, WebSocket changes and virtual unmounts.
+export function ConversationWindow({ ref, rows, anchor, viewport, active = true, author, target, loadEarlier, children }: Props) {
+  const groups = useMemo(() => conversationRows(rows), [rows])
+  const [viewId, open] = useState('')
+  const [selected, showDetail] = useState<{ id: string; target?: string }>()
+  const items = active && viewId ? groups.find(row => row.items && albumMember(row, viewId))?.items : undefined
+  const index = items?.findIndex(item => item.id === viewId) ?? -1
+  const current = items?.[index]
+  useEffect(() => {
+    if (viewId && !current) open('')
+  }, [viewId, current])
+
+  // A 50-photo page can collapse to one card without any scrollable space.
+  // Complete one page boundary automatically and keep explicit pagination
+  // available for longer runs. Never advance an unrelated search context.
+  const requested = useRef('')
+  const leading = groups[0]?.items && active && loadEarlier ? groups[0].first.id : ''
+  useEffect(() => {
+    if (!leading || rows.length > HISTORY_PAGE_SIZE || requested.current === leading) return
+    requested.current = leading
+    loadEarlier?.()
+  }, [leading, loadEarlier, rows.length])
+
+  const renderRow = (row: AlbumRow) => {
+    if (!row.items) return children(row.first, row.index)
+    const result = albumMember(row, target)
+    const focused = selected && selected.target === target ? albumMember(row, selected.id) : undefined
+    const detail = focused ?? result
+    const album = {
+      ids: row.items.map(item => item.id).join(' '),
+      grid: <MediaAlbum items={row.items} author={author} focused={detail} onOpen={open} onCollapse={focused && focused !== result ? () => showDetail(undefined) : undefined} />,
+      detail: Boolean(detail),
+    }
+    return children(detail ?? row.first, row.index, album)
+  }
+
+  return <>
+    {leading && <div className="flex justify-center"><button type="button" onClick={loadEarlier} className="min-h-11 rounded-xl bg-white px-3 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50">Cargar mensajes anteriores</button></div>}
+    {groups.length <= 100 ? groups.map(renderRow)
+      : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
+    {current && items && <ImageViewer src={canonicalChatMediaUrl(current.media_url)} isOpen messageId={current.id}
+      album={{ items, index, onNavigate: open, onShowMessage: () => {
+        showDetail({ id: current.id, target })
+        requestAnimationFrame(() => {
+          const selected = Array.from(viewport.current?.querySelectorAll<HTMLElement>('[data-chat-message-id]') ?? [])
+            .find(element => element.dataset.chatMessageId === current.id)
+          selected?.querySelector<HTMLElement>('[data-album-detail]')?.scrollIntoView?.({ block: 'center' })
+          selected?.querySelector<HTMLElement>('[data-album-detail] button, [data-album-detail] [tabindex="0"]')?.focus({ preventScroll: true })
+        })
+      } }}
+      onClose={() => open('')} />}
+  </>
 }
 
-function MeasuredRows({ ref, rows, viewport, anchor, children }: Props) {
+type MeasuredProps = Pick<Props, 'ref' | 'viewport' | 'anchor'> & {
+  rows: AlbumRow[]
+  children: (row: AlbumRow) => ReactNode
+}
+
+function estimate(row: AlbumRow) {
+  return row.items ? (row.items.length === 2 ? 235 : 395) : estimateHistoryRow(row.first)
+}
+
+function MeasuredRows({ ref, rows, viewport, anchor, children }: MeasuredProps) {
   const virtual = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement: () => viewport.current,
-    getItemKey: useCallback((index: number) => rows[index].id, [rows]),
-    initialOffset: () => initialHistoryOffset(rows, anchor.current?.id, viewport.current?.scrollTop || 0),
-    estimateSize: index => estimateHistoryRow(rows[index]),
+    getItemKey: useCallback((index: number) => rows[index].first.id, [rows]),
+    initialOffset: () => {
+      if (anchor.current?.id) {
+        let offset = 0
+        for (const row of rows) {
+          if (albumMember(row, anchor.current.id)) return offset
+          offset += estimate(row)
+        }
+      }
+      return viewport.current?.scrollTop || 0
+    },
+    estimateSize: index => estimate(rows[index]),
     overscan: 10,
   })
   useImperativeHandle(ref, () => ({
     reveal(id, center) {
-      const index = rows.findIndex(m => m.id === id || m.message_id === id)
+      const index = rows.findIndex(row => albumMember(row, id))
       if (index < 0) return
       const offset = virtual.getOffsetForIndex(index, center ? 'center' : 'start')
       if (offset && viewport.current) viewport.current.scrollTop = offset[0]
@@ -42,7 +118,7 @@ function MeasuredRows({ ref, rows, viewport, anchor, children }: Props) {
     <div data-chat-history-window style={{ paddingTop: top, paddingBottom: Math.max(0, virtual.getTotalSize() - end) }}>
       {items.map(item => (
         <div key={item.key} data-index={item.index} ref={virtual.measureElement} className="flow-root">
-          {children(rows[item.index], item.index)}
+          {children(rows[item.index])}
         </div>
       ))}
     </div>

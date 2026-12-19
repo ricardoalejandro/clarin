@@ -18,6 +18,11 @@ import { CLOUD_DELETION_UNAVAILABLE, LOCAL_DEVICE_DELETION_MESSAGE } from './dev
 const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response
 const device = { id: 'device-1', name: 'Synthetic channel', status: 'connected', provider: 'whatsapp_web', receive_messages: true, phone: '', jid: '', qr_code: '', last_seen_at: '' }
 beforeEach(() => {
+  // Native modal focus management is exercised by the browser suite.
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
   mocks.leadsEnabled = true
   mocks.params = new URLSearchParams('tab=devices')
   localStorage.clear()
@@ -158,9 +163,18 @@ describe('device administration controls', () => {
     render(<SettingsPage />)
     await screen.findByText(device.name)
     fireEvent.click(screen.getByTitle('Eliminar'))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Podrías perder mensajes o archivos')
+    expect(within(dialog).getByRole('button', {name:'Volver a vincular'})).toBeVisible()
+    fireEvent.click(within(dialog).getByRole('button', {name:'Cancelar'}))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(fail).toBe(true)
+    fireEvent.click(screen.getByTitle('Eliminar'))
+    fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo confirmar la eliminación')
     expect(screen.getByTitle('Eliminar')).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     const indicator = await screen.findByRole('status', { name: 'Eliminando dispositivo' })
     const card = screen.getByText(device.name).closest('article')!
     expect(card).toContainElement(indicator)
@@ -206,6 +220,7 @@ describe('device administration controls', () => {
     const request = fixture(rows, async () => json({ success: false, code: 'device_lifecycle_busy', error: 'Internal sync details' }, 503))
     render(<SettingsPage />)
     fireEvent.click(await screen.findByTitle('Eliminar'))
+    fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo eliminar el dispositivo.')
     expect(screen.queryByText(/Internal sync/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Reintentar' })).toBeEnabled()
@@ -266,13 +281,6 @@ describe('WhatsApp pairing', () => {
   const emit = async (event: string) => act(async () => {
     mocks.listeners.forEach(listener => listener({ event, data: { device_id: device.id } }))
   })
-  beforeEach(() => {
-    // Native modal focus management is exercised by the browser suite.
-    Object.assign(HTMLDialogElement.prototype, {
-      showModal(this: HTMLDialogElement) { this.open = true },
-      close(this: HTMLDialogElement) { this.open = false },
-    })
-  })
 
   it('keeps a 201 when WhatsApp is unavailable, retries only /connect, rotates the QR and closes on connection', async () => {
     const rows: typeof device[] = []
@@ -299,7 +307,7 @@ describe('WhatsApp pairing', () => {
     expect(screen.getByText('Desconectado')).toBeVisible()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reintentar conexión' }))
     expect(await within(dialog).findByRole('img')).toHaveAttribute('src', firstCode)
-    expect(screen.getByText('Desconectado')).toBeVisible()
+    expect(screen.getByText('Conectando…')).toBeVisible()
     expect(screen.queryByText('Pendiente de escaneo')).toBeNull()
     expect(request.mock.calls.filter(([, options]) => options?.method === 'POST').map(([url]) => url)).toEqual([
       '/api/devices', '/api/devices/device-1/connect', '/api/devices/device-1/connect',

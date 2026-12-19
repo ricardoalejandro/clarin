@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useId, type CSSProperties } from 'react'
+import { WITHOUT_DEVICE } from './deviceFilters'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Smartphone, Check } from 'lucide-react'
 import type { Device } from '@/types/chat'
@@ -17,7 +18,7 @@ interface DeviceSelectorProps {
   compact?: boolean
 }
 
-export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceChange, mode = 'multi', placeholder = 'Todos los dispositivos', className = '', compact = false }: DeviceSelectorProps) {
+export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceChange, mode = 'multi', placeholder = 'Todas las líneas', className = '', compact = false }: DeviceSelectorProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
   const [position, setPosition] = useState<CSSProperties>({})
@@ -26,7 +27,9 @@ export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceCha
   const portal = useOperationalOverlayPortal()
   const menuId = useId()
   const available = chatHistoryDevices(devices)
-  const optionCount = available.length + (mode === 'multi' ? 1 : 0)
+  const leading = mode === 'multi' ? 2 : 0
+  const optionCount = available.length + leading
+  const history = selectedDeviceIds.includes(WITHOUT_DEVICE)
   useOperationalOverlayRegistration(isOpen, `chat-devices:${menuId}`)
 
   const close = useCallback((restoreFocus = true) => {
@@ -35,20 +38,19 @@ export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceCha
   }, [])
 
   const choose = (index: number) => {
-    if (mode === 'multi' && index === 0) {
-      onDeviceChange([])
+    if (index < leading) {
+      onDeviceChange(index === 0 ? [] : [WITHOUT_DEVICE])
       close()
       return
     }
-    const device = available[index - (mode === 'multi' ? 1 : 0)]
+    const device = available[index - leading]
     if (!device) return
     if (mode === 'single') {
       onDeviceChange([device.id])
       close()
     } else {
-      onDeviceChange(selectedDeviceIds.includes(device.id)
-        ? selectedDeviceIds.filter(id => id !== device.id)
-        : [...selectedDeviceIds, device.id])
+      const selected = selectedDeviceIds.filter(id => available.some(line => line.id === id))
+      onDeviceChange(selected.includes(device.id) ? selected.filter(id => id !== device.id) : [...selected, device.id])
     }
   }
 
@@ -101,7 +103,7 @@ export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceCha
 
   const open = (last = false) => {
     const selectedIndex = available.findIndex(device => selectedDeviceIds.includes(device.id))
-    setActiveIndex(last ? Math.max(0, optionCount - 1) : selectedIndex < 0 ? 0 : selectedIndex + (mode === 'multi' ? 1 : 0))
+    setActiveIndex(last ? Math.max(0, optionCount - 1) : history ? 1 : selectedIndex < 0 ? 0 : selectedIndex + leading)
     setIsOpen(true)
   }
 
@@ -112,7 +114,7 @@ export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceCha
       open(event.key === 'ArrowUp')
     }} className={`flex h-11 w-full min-w-0 items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 transition-colors hover:border-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${compact ? 'sm:h-10' : ''}`} aria-haspopup="listbox" aria-expanded={isOpen} aria-controls={isOpen ? menuId : undefined}>
       <Smartphone className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-      <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-slate-700">{chatDeviceSelectionLabel(available, selectedDeviceIds, placeholder)}</span>
+      <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold text-slate-700">{history ? 'Historial sin línea' : chatDeviceSelectionLabel(available, selectedDeviceIds, placeholder)}</span>
       <ChevronDown className={`h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 motion-reduce:transition-none ${isOpen ? 'rotate-180' : ''}`} aria-hidden />
     </button>
     {isOpen && typeof document !== 'undefined' && createPortal(<div ref={menuRef} id={menuId} tabIndex={-1} role="listbox" aria-label="Dispositivos" aria-multiselectable={mode === 'multi'} className="pointer-events-auto fixed overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl shadow-slate-900/10 outline-none" style={{ ...position, zIndex: OPERATIONAL_OVERLAY_LAYERS.picker }} onKeyDown={event => {
@@ -125,14 +127,20 @@ export default function DeviceSelector({ devices, selectedDeviceIds, onDeviceCha
       if (next !== undefined) { event.preventDefault(); setActiveIndex(Math.max(0, next)) }
     }}>
       {mode === 'multi' && <button type="button" role="option" tabIndex={activeIndex === 0 ? 0 : -1} data-option-index={0} aria-selected={selectedDeviceIds.length === 0} onFocus={() => setActiveIndex(0)} onClick={() => choose(0)} className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border-b border-slate-100 px-3 py-2.5 text-left hover:bg-emerald-50 focus:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500">
-        <span><span className="block text-sm font-semibold text-slate-800">Todos los dispositivos</span><span className="block text-xs text-slate-500">Incluye historial sin dispositivo</span></span>
+        <span><span className="block text-sm font-semibold text-slate-800">Todas las líneas</span><span className="block text-xs text-slate-500">Incluye el historial sin línea</span></span>
         {!selectedDeviceIds.length && <Check className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />}
       </button>}
+      {mode === 'multi' && <button type="button" role="option" tabIndex={activeIndex === 1 ? 0 : -1}
+        data-option-index={1} aria-selected={history} onFocus={() => setActiveIndex(1)} onClick={() => choose(1)}
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border-b border-slate-100 px-3 py-2.5 text-left hover:bg-emerald-50 focus:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500">
+        <span><span className="block text-sm font-semibold text-slate-800">Historial sin línea</span><span className="block text-xs text-slate-500">Solo lectura</span></span>
+        {history && <Check className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />}
+      </button>}
       {available.map((device, index) => {
-        const optionIndex = index + (mode === 'multi' ? 1 : 0)
+        const optionIndex = index + leading
         const selected = selectedDeviceIds.includes(device.id)
         return <button key={device.id} type="button" role="option" tabIndex={activeIndex === optionIndex ? 0 : -1} data-option-index={optionIndex} aria-label={device.name} aria-describedby={`${menuId}-${device.id}-status`} aria-selected={selected} onFocus={() => setActiveIndex(optionIndex)} onClick={() => choose(optionIndex)} className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left hover:bg-emerald-50 focus:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${selected ? 'bg-emerald-50' : ''}`}>
-          <span className="flex min-w-0 items-center gap-3"><span className={`h-2.5 w-2.5 shrink-0 rounded-full ${device.status === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'}`} aria-hidden /><span className="min-w-0"><span className="block truncate text-sm font-semibold text-slate-800">{device.name}</span><span id={`${menuId}-${device.id}-status`} className="block truncate text-xs text-slate-500">{device.status === 'connected' ? 'Conectado' : 'Sin conexión · historial'}{device.phone ? ` · ${device.phone}` : ''}</span></span></span>
+          <span className="flex min-w-0 items-center gap-3"><span className={`h-2.5 w-2.5 shrink-0 rounded-full ${device.status === 'connected' ? 'bg-emerald-500' : device.status === 'connecting' ? 'bg-amber-500' : 'bg-slate-400'}`} aria-hidden /><span className="min-w-0"><span className="block truncate text-sm font-semibold text-slate-800">{device.name}</span><span id={`${menuId}-${device.id}-status`} className="block truncate text-xs text-slate-500">{device.status === 'connected' ? 'Conectado' : device.status === 'connecting' ? 'Conectando…' : 'Sin conexión · historial'}{device.phone ? ` · ${device.phone}` : ''}</span></span></span>
           {selected && <Check className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />}
         </button>
       })}

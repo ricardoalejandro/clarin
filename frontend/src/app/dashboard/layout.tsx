@@ -11,6 +11,7 @@ import ErosAssistant from '@/components/ErosAssistant'
 import { erosAvailableForRoute } from '@/lib/programRoutePolicy'
 import TaskBadge from '@/components/TaskBadge'
 import AccountSwitcher from '@/components/AccountSwitcher'
+import { TeamPresenceProvider } from '@/components/chat/TeamPresence'
 import ClarinBrandMark from '@/components/branding/ClarinBrandMark'
 import { ClarinRuntimeProvider, useClarinRuntime } from '@/components/offline-v5/ClarinRuntimeProvider'
 import OfflineConnectionBannerV5 from '@/components/offline-v5/OfflineConnectionBannerV5'
@@ -449,6 +450,7 @@ function DashboardLayoutContent({
           }
           const data = await res.json()
           if (stale() || !data?.success || !data.user) return scheduleRetry()
+          if (!isOffline && data.session && data.session.account_id !== data.user.account_id) return scheduleRetry()
           if (!isOffline && !markAuthSessionDetected(data.session, requestedAt)) return scheduleRetry()
           localStorage.setItem('kommo_enabled', String(data.user.kommo_enabled || false))
           if (isOffline) clearIdleTimeout()
@@ -551,7 +553,7 @@ function DashboardLayoutContent({
   }
 
   const handleLogout = async () => {
-    clearIdleTimeout()
+    // An aborted logout keeps the online session and its timers intact.
     if (isOffline) {
       try {
         await browserOfflineV5Client.lock()
@@ -566,7 +568,7 @@ function DashboardLayoutContent({
     catch { window.alert('No se pudo bloquear la copia offline anterior. Cierra las otras pestañas de Clarin y vuelve a intentar cerrar sesión.') }
   }
 
-  const handleSwitchAccount = async (accountId: string): Promise<string | null> => {
+  const handleSwitchAccount = async (accountId: string, incognito?: boolean): Promise<string | null> => {
     if (isOffline) return 'Para proteger la separación entre cuentas, cierra esta sesión offline e ingresa de nuevo para elegir otra cuenta autorizada.'
     let transitionScope: string | undefined
     try {
@@ -574,7 +576,7 @@ function DashboardLayoutContent({
       const res = await fetchAuthCookie('/api/auth/switch-account', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_id: accountId }),
+        body: JSON.stringify({ account_id: accountId, incognito }),
         credentials: 'include',
         signal: AbortSignal.timeout(10_000),
       }, transitionScope || getAuthScope())
@@ -588,11 +590,17 @@ function DashboardLayoutContent({
         window.location.href = '/dashboard'
         return null
       }
-      if (getAuthScope() === transitionScope) completeAuthIdentityChange()
+      if (getAuthScope() === transitionScope) {
+        completeAuthIdentityChange()
+        setSessionAttempt(value => value + 1)
+      }
       return data.error || 'No se pudo cambiar de cuenta.'
-    } catch (e) {
-      console.error('Failed to switch account:', e)
-      if (getAuthScope() === transitionScope) completeAuthIdentityChange()
+    } catch {
+      if (getAuthScope() === transitionScope) {
+        completeAuthIdentityChange()
+        // A lost response might have already changed the shared cookies.
+        setSessionAttempt(value => value + 1)
+      }
       return 'No se pudo cambiar de cuenta. Revisa tu conexión e inténtalo de nuevo.'
     }
   }
@@ -770,6 +778,7 @@ function DashboardLayoutContent({
     <NotificationProvider accountId={user.account_id} mobileAppMode={mobileAppMode}>
     <ChatInboxSession.Provider value={chatOwner}>
     <ChatMobileChromeProvider value={chatMobileChromeContextValue}>
+    <TeamPresenceProvider key={`${user.account_id}:${user.id}`} user={user} enabled={!isOffline && !sessionBlocked && !subscriptionBlocked}>
     {sessionBlocked && <OnlineSessionBlock checking={sessionNotice === 'checking'} />}
     {!isOffline && !sessionBlocked && sessionNotice !== 'none' && typeof document !== 'undefined' && createPortal(
       <aside aria-label="Aviso de sesión" className="fixed inset-x-3 bottom-[max(5rem,env(safe-area-inset-bottom))] z-[400] ml-auto flex max-w-sm flex-wrap items-center gap-2 rounded-2xl border border-amber-200 bg-white p-3 shadow-lg sm:inset-x-5">
@@ -869,7 +878,7 @@ function DashboardLayoutContent({
 
         {/* Account name / switcher */}
         <div className={`shrink-0 border-t border-slate-700/50 ${isCollapsed ? 'p-2' : 'px-2.5 py-2'}`}>
-          <AccountSwitcher currentAccount={{ id: user.account_id, name: user.account_name || 'Cuenta' }} accountCount={isOffline ? 1 : accountCount} collapsed={isCollapsed} onSwitch={handleSwitchAccount} />
+          <AccountSwitcher currentAccount={{ id: user.account_id, name: user.account_name || 'Cuenta' }} accountCount={isOffline ? 1 : accountCount} collapsed={isCollapsed} isSuperAdmin={user.is_super_admin} onSwitch={handleSwitchAccount} />
         </div>
 
         {/* User section */}
@@ -1118,6 +1127,7 @@ function DashboardLayoutContent({
 
     {!mobileAppMode && !showChangelog && <PwaInstallExperience />}
 
+    </TeamPresenceProvider>
     </ChatMobileChromeProvider>
     </ChatInboxSession.Provider>
     </NotificationProvider>

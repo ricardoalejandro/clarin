@@ -21,7 +21,8 @@ func (s *Server) handleAdminUpdateAccountSessionPolicy(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "La cuenta no es válida."})
 	}
 	var request struct {
-		Minutes int `json:"session_idle_timeout_minutes"`
+		Minutes int  `json:"session_idle_timeout_minutes"`
+		Trusted *int `json:"trusted_session_idle_timeout_minutes"`
 	}
 	if c.BodyParser(&request) != nil || !domain.ValidSessionIdleTimeoutMinutes(request.Minutes) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -29,7 +30,13 @@ func (s *Server) handleAdminUpdateAccountSessionPolicy(c *fiber.Ctx) error {
 			"error": "Ingresa un número entero entre 5 y 1440 minutos.",
 		})
 	}
-	err = s.repos.Account.UpdateSessionIdleTimeout(c.Context(), accountID, claims.UserID, request.Minutes)
+	if request.Trusted != nil && *request.Trusted != 0 && !domain.ValidTrustedSessionIdleMinutes(*request.Trusted) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"success": false, "code": "invalid_session_idle_timeout", "field": "trusted_session_idle_timeout_minutes",
+			"error": "Para equipos de confianza, usa 0 para desactivar o entre 5 y 10080 minutos.",
+		})
+	}
+	trusted, err := s.repos.Account.UpdateSessionPolicy(c.Context(), accountID, claims.UserID, request.Minutes, request.Trusted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "La cuenta no existe."})
 	}
@@ -37,5 +44,5 @@ func (s *Server) handleAdminUpdateAccountSessionPolicy(c *fiber.Ctx) error {
 		log.Printf("[SessionPolicy] update failed for account %s: %v", accountID, err)
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "No se pudo guardar el tiempo de inactividad. Inténtalo de nuevo."})
 	}
-	return c.JSON(fiber.Map{"success": true, "session_idle_timeout_minutes": request.Minutes})
+	return c.JSON(fiber.Map{"success": true, "session_idle_timeout_minutes": request.Minutes, "trusted_session_idle_timeout_minutes": trusted})
 }

@@ -38,6 +38,20 @@ describe('manual chat send queue', () => {
   beforeEach(() => { session.scope = 'session'; completeAuthIdentityChange() })
   afterEach(() => { vi.unstubAllGlobals(); completeAuthIdentityChange() })
 
+  it('rejects the whole batch on mixed targets, duplicate operations, duplicate rows or insufficient capacity', () => {
+    const { queue, requests } = setup()
+    expect(queue.enqueueBatch([item('a'), item('b', target({ chatId: 'other' }))])).toBe(false)
+    expect(queue.enqueueBatch([item('a'), item('a')])).toBe(false)
+    expect(queue.enqueueBatch([item('a'), { ...item('b'), tempId: 'optimistic-a' }])).toBe(false)
+    expect(queue.pending).toBe(false)
+    expect(requests).toHaveLength(0)
+    expect(queue.enqueueBatch(Array.from({ length: 91 }, (_, i) => item(String(i))))).toBe(true)
+    expect(queue.enqueueBatch(Array.from({ length: 10 }, (_, i) => item('photo-' + i)))).toBe(false)
+    expect(queue.canEnqueue(target(), 9)).toBe(true)
+    expect(requests).toHaveLength(1)
+    queue.cancel(() => true, true)
+  })
+
   it.each(['ack-first', 'echo-first'])('matches identical messages only by authenticated operation and both canonical IDs (%s)', async order => {
     const { queue, requests, changed } = setup()
     const first = queue.enqueue(item('a'))

@@ -39,6 +39,7 @@ interface Account {
   trial_ends_at?: string | null
   current_period_end?: string | null
   session_idle_timeout_minutes?: number
+  trusted_session_idle_timeout_minutes?: number
   grace_ends_at?: string | null
   user_count: number
   device_count: number
@@ -3005,12 +3006,13 @@ export default function AdminPage() {
             key={editingAccount.id}
             accountId={editingAccount.id}
             minutes={editingAccount.session_idle_timeout_minutes ?? 30}
+            trustedMinutes={editingAccount.trusted_session_idle_timeout_minutes ?? 10080}
             disabled={accountSubmitting}
             onBusyChange={setSessionPolicySaving}
-            onSaved={minutes => {
+            onSaved={(minutes, trustedMinutes) => {
               const id = editingAccount.id
-              setAccounts(current => current.map(account => account.id === id ? { ...account, session_idle_timeout_minutes: minutes } : account))
-              setEditingAccount(current => current?.id === id ? { ...current, session_idle_timeout_minutes: minutes } : current)
+              setAccounts(current => current.map(account => account.id === id ? { ...account, session_idle_timeout_minutes: minutes, trusted_session_idle_timeout_minutes: trustedMinutes } : account))
+              setEditingAccount(current => current?.id === id ? { ...current, session_idle_timeout_minutes: minutes, trusted_session_idle_timeout_minutes: trustedMinutes } : current)
             }}
           />}
         </div>

@@ -582,8 +582,8 @@ func (c *Client) checkSession() bool {
 func (c *Client) handleMessage(msg *Message) {
 	switch msg.Event {
 	case EventTyping:
-		// Broadcast typing indicator to other clients
-		c.Hub.BroadcastToAccount(c.AccountID, EventTyping, msg.Data)
+		// Only authenticated provider events may indicate remote typing.
+		return
 	case "ping":
 		// Respond to ping with pong
 		c.Send <- []byte(`{"event":"pong"}`)

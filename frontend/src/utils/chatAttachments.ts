@@ -3,6 +3,16 @@ export type ChatMediaType = 'image' | 'video' | 'gif' | 'audio' | 'document'
 export const MAX_CHAT_FILE_SIZE = 32 * 1024 * 1024
 export const MAX_CHAT_VIDEO_SIZE = 15 * 1024 * 1024
 
+// Clipboard implementations can expose the same files in both lists, or a
+// partial list of items. Pick the fuller list without removing real duplicates.
+export function transferredFiles(data: Pick<DataTransfer, 'files' | 'items'>) {
+  const files = Array.from(data.files || [])
+  const items = Array.from(data.items || []).filter(item => item.kind === 'file')
+  if (files.length >= items.length) return files
+  const resolved = items.map(item => item.getAsFile()).filter((file): file is File => file !== null)
+  return resolved.length > files.length ? resolved : files
+}
+
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/3gpp', 'video/quicktime'])
 const AUDIO_MIME_TYPES = new Set(['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/wav', 'audio/opus', 'audio/aac', 'audio/mp4'])

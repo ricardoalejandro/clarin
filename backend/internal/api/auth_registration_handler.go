@@ -54,7 +54,7 @@ func (s *Server) handleRegister(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusCreated).JSON(fiber.Map{"success": true, "account": result.Account, "requires_login": true})
 	}
-	s.setAuthCookies(c, token, refreshToken)
+	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
 		"success":      true,
@@ -129,12 +129,21 @@ func clearWhiteboardSessionCookie(now time.Time, secure bool) *fiber.Cookie {
 	}
 }
 
-func (s *Server) setAuthCookies(c *fiber.Ctx, token string, refreshToken string) {
+func (s *Server) setAuthCookies(c *fiber.Ctx, token string, refreshToken string, deadline time.Time) {
 	now := time.Now()
 	secure := s.cfg.IsProduction()
-	c.Cookie(authTokenCookie(token, now, secure))
-	c.Cookie(refreshTokenCookie(refreshToken, now, secure))
-	c.Cookie(whiteboardSessionCookie(refreshToken, now, secure))
+	access := authTokenCookie(token, now, secure)
+	refresh := refreshTokenCookie(refreshToken, now, secure)
+	board := whiteboardSessionCookie(refreshToken, now, secure)
+	// A rotation does not grant a new lifetime. Keep the two refresh-bearing
+	// cookies limited to their original paths and the server's absolute cap.
+	refresh.Expires, board.Expires = deadline, deadline
+	if deadline.Before(access.Expires) {
+		access.Expires = deadline
+	}
+	c.Cookie(access)
+	c.Cookie(refresh)
+	c.Cookie(board)
 }
 
 type whiteboardSessionBootstrapValidator func(context.Context, string) (*service.AuthSessionIdentity, error)
@@ -163,7 +172,11 @@ func bootstrapWhiteboardSessionCookie(c *fiber.Ctx, secure bool, validate whiteb
 			"success": false, "error": "Session expired", "code": "session_expired",
 		})
 	}
-	c.Cookie(whiteboardSessionCookie(refreshToken, time.Now(), secure))
+	cookie := whiteboardSessionCookie(refreshToken, time.Now(), secure)
+	if !identity.AbsoluteExpiresAt.IsZero() {
+		cookie.Expires = identity.AbsoluteExpiresAt
+	}
+	c.Cookie(cookie)
 	return c.SendStatus(fiber.StatusNoContent)
 }
 

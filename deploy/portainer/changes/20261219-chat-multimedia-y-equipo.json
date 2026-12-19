@@ -1,0 +1,17 @@
+{
+  "summary": "Chats incorpora álbumes y visor, envío de hasta 60 fotos comprimidas, vistas previas protegidas, búsqueda de conversaciones y mensajes, actividad del equipo y señal de escritura. Al volver a vincular una línea, contrasta las identidades y recupera solo duplicados privados verificables. Se puede optar por una sesión de confianza con inactividad de hasta siete días y máximo de treinta.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "expand",
+  "migrations": ["202612190002_trusted_sessions", "202612190003_team_presence", "202612190004_chat_search", "202612190005_chat_message_album"],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Confirmar respaldo, espacio, extensión pg_trgm y ventana de baja actividad. Los índices de búsqueda pueden retener escrituras durante su creación. Verificar migraciones y postcondiciones antes y después del cambio.",
+    "Probar el mismo contacto en dos líneas y en dos cuentas. Contrastar una revinculación verificada y otra ambigua, los no leídos, revocaciones, búsqueda y permisos sin envíos reales.",
+    "Probar pegar varias fotos, cancelar, cambiar de cuenta, consultar vídeo y verificar rangos y miniaturas. No hay buckets ni infraestructura nuevos. Las miniaturas persistentes son locales, cifradas y solo para equipos de confianza.",
+    "Comprobar tres estados de presencia, ocultación voluntaria del superadministrador, informes solo de administración, renovación por actividad y tope absoluto. Comprobar salud, versión, OAuth, MCP sin autorización y registros.",
+    "Verificar escritura, audio y álbum de extremo a extremo con dos líneas de prueba antes de generalizar su uso. No cambiar la disponibilidad pública ni los parámetros de MCP."
+  ],
+  "recovery": "Con autorización independiente, detener nuevos envíos, conciliar pendientes y volver juntas a las imágenes previas de backend, mcp-file-egress y frontend. Conservar datos, columnas, índices, sesiones y archivos sin Down. El cliente anterior no presenta álbumes ni presencia y puede exigir nuevo acceso. Cerrar sesiones de confianza según la política anterior. El historial lógico conserva los registros originales. Para separar casos concretos, aplicar el procedimiento autorizado en docs/whatsapp-continuidad-privada.md."
+}

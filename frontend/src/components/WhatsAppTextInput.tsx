@@ -6,6 +6,7 @@ import { Bold, Braces, Code, Italic, List, ListOrdered, Quote, Strikethrough } f
 import { formatToHtmlPreview, getCaretOffset, setCaretOffset } from '@/lib/whatsappFormat'
 import { applyWhatsAppFormat, insertTextAtSelection } from '@/lib/whatsappEditor'
 import type { TextSelection, WhatsAppFormatCommand } from '@/lib/whatsappEditor'
+import { transferredFiles } from '@/utils/chatAttachments'
 
 export interface WhatsAppTextInputHandle {
   getSelection?: () => TextSelection
@@ -147,11 +148,7 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
   }, [onChange])
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
-    const itemFiles = Array.from(e.clipboardData.items || [])
-      .filter(item => item.kind === 'file')
-      .map(item => item.getAsFile())
-      .filter((file): file is File => file !== null)
-    const files = itemFiles.length > 0 ? itemFiles : Array.from(e.clipboardData.files || [])
+    const files = transferredFiles(e.clipboardData)
 
     if (files.length > 0 && onPasteFiles) {
       e.preventDefault()

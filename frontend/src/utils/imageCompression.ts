@@ -31,7 +31,10 @@ const DEFAULT_OPTIONS: Required<CompressOptions> = {
 export async function compressImage(
   file: File,
   opts?: CompressOptions,
+  signal?: AbortSignal,
+  onThumbnail?: (preview: Blob) => void,
 ): Promise<File> {
+  if (signal?.aborted) return file
   const { maxDimension, quality, skipBelowBytes } = { ...DEFAULT_OPTIONS, ...opts }
 
   // Don't touch GIFs (may be animated) or non-image files
@@ -40,7 +43,7 @@ export async function compressImage(
   }
 
   // Skip tiny images — they don't need compression
-  if (file.size <= skipBelowBytes) {
+  if (file.size <= skipBelowBytes && !onThumbnail) {
     return file
   }
 
@@ -48,79 +51,59 @@ export async function compressImage(
     const img = new Image()
     const url = URL.createObjectURL(file)
 
-    img.onload = () => {
+    let finished = false
+    let canvas: HTMLCanvasElement | undefined
+    const finish = (result: File) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
+      img.onload = img.onerror = null
+      img.removeAttribute('src')
       URL.revokeObjectURL(url)
+      if (canvas) canvas.width = canvas.height = 0
+      resolve(result)
+    }
+    const cancel = () => finish(file)
+    const timer = setTimeout(cancel, 30_000)
+    signal?.addEventListener('abort', cancel, { once: true })
+    img.onerror = cancel
+    img.onload = async () => {
+      try {
+        const scale = Math.min(1, maxDimension / Math.max(img.width, img.height))
+        canvas = document.createElement('canvas')
+        const width = canvas.width = Math.max(1, Math.round(img.width * scale))
+        const height = canvas.height = Math.max(1, Math.round(img.height * scale))
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return cancel()
+        ctx.drawImage(img, 0, 0, width, height)
 
-      let { width, height } = img
-
-      // Check if resize is needed
-      const longestSide = Math.max(width, height)
-      const needsResize = longestSide > maxDimension
-      const needsCompress = file.size > skipBelowBytes
-
-      if (!needsResize && !needsCompress) {
-        resolve(file)
-        return
-      }
-
-      // Calculate new dimensions maintaining aspect ratio
-      if (needsResize) {
-        const scale = maxDimension / longestSide
-        width = Math.round(width * scale)
-        height = Math.round(height * scale)
-      }
-
-      // Draw on canvas
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) {
-        resolve(file)
-        return
-      }
-
-      ctx.drawImage(img, 0, 0, width, height)
-
-      // Export as JPEG blob
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) {
-            resolve(file)
-            return
+        // Reuse the decoded image for the strip instead of decoding every original twice.
+        if (onThumbnail) {
+          const thumb = document.createElement('canvas')
+          thumb.width = thumb.height = 96
+          const side = Math.min(width, height)
+          const crop = thumb.getContext('2d')
+          if (crop) {
+            crop.drawImage(canvas, (width - side) / 2, (height - side) / 2, side, side, 0, 0, 96, 96)
+            const blob = await new Promise<Blob | null>(resolve => thumb.toBlob(resolve, 'image/jpeg', 0.7))
+            thumb.width = thumb.height = 0
+            if (finished) return
+            if (blob) onThumbnail(blob)
           }
-
-          // If compressed version is actually larger, return original
-          if (blob.size >= file.size) {
-            resolve(file)
-            return
-          }
-
-          // Build a new File with the compressed data
-          const ext = '.jpg'
-          const baseName = file.name.replace(/\.[^.]+$/, '')
-          const compressed = new File([blob], baseName + ext, {
+        }
+        if (file.size <= skipBelowBytes) return finish(file)
+        canvas.toBlob(blob => {
+          if (!blob || blob.size >= file.size || finished) return cancel()
+          finish(new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', {
             type: 'image/jpeg',
             lastModified: Date.now(),
-          })
-
-          console.log(
-            `[ImageCompress] ${file.name}: ${(file.size / 1024).toFixed(0)} KB → ${(compressed.size / 1024).toFixed(0)} KB ` +
-            `(${width}×${height}, q=${quality})`
-          )
-
-          resolve(compressed)
-        },
-        'image/jpeg',
-        quality,
-      )
+          }))
+        }, 'image/jpeg', quality)
+      } catch {
+        cancel()
+      }
     }
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      resolve(file) // fallback to original
-    }
-
     img.src = url
   })
 }
@@ -128,8 +111,8 @@ export async function compressImage(
 /**
  * Compress an image with WhatsApp-standard settings (1600px, 70% quality).
  */
-export function compressImageStandard(file: File): Promise<File> {
-  return compressImage(file, { maxDimension: 1600, quality: 0.70 })
+export function compressImageStandard(file: File, signal?: AbortSignal, onThumbnail?: (preview: Blob) => void): Promise<File> {
+  return compressImage(file, { maxDimension: 1600, quality: 0.70 }, signal, onThumbnail)
 }
 
 /**

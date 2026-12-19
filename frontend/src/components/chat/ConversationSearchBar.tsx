@@ -31,7 +31,7 @@ export default function ConversationSearchBar({
           {loading ? <Loader2 aria-label="Buscando" className="h-4 w-4 shrink-0 animate-spin text-emerald-700" />
             : <Search aria-hidden className="h-4 w-4 shrink-0 text-slate-500" />}
           <input
-            autoFocus type="search" value={query} placeholder="Buscar mensajes…" aria-label="Texto a buscar"
+            autoFocus type="search" maxLength={100} value={query} placeholder="Buscar mensajes…" aria-label="Texto a buscar"
             className="min-w-0 flex-1 bg-transparent text-sm text-slate-800 outline-none placeholder:text-slate-500"
             onChange={event => onQuery(event.target.value)}
             onKeyDown={event => {

@@ -22,7 +22,40 @@ const (
 var (
 	ErrAuthSessionIdleExpired  = fmt.Errorf("%w: idle deadline reached", ErrAuthSessionExpired)
 	ErrAuthSessionScopeChanged = errors.New("auth session scope changed")
+	ErrIncognitoNotAllowed     = errors.New("El modo incógnito requiere permiso de superadministración global.")
 )
+
+type LoginOptions struct {
+	TrustedDevice bool
+	Incognito     bool
+}
+
+type browserSessionPolicy struct {
+	minutes   int
+	trusted   bool
+	incognito bool
+}
+
+func validBrowserTimeout(minutes int, trusted bool) bool {
+	if trusted {
+		return domain.ValidTrustedSessionIdleMinutes(minutes)
+	}
+	return domain.ValidSessionIdleTimeoutMinutes(minutes)
+}
+
+func (s *AuthService) browserPolicy(ctx context.Context, accountID uuid.UUID, superAdmin bool, options LoginOptions) (browserSessionPolicy, error) {
+	if options.Incognito && !superAdmin {
+		return browserSessionPolicy{}, ErrIncognitoNotAllowed
+	}
+	shared, trusted, err := s.repos.Account.SessionPolicy(ctx, accountID)
+	if err != nil || !domain.ValidSessionIdleTimeoutMinutes(shared) || (trusted != 0 && !domain.ValidTrustedSessionIdleMinutes(trusted)) {
+		return browserSessionPolicy{}, fmt.Errorf("%w: account session policy lookup failed", ErrAuthSessionUnavailable)
+	}
+	if options.TrustedDevice && trusted != 0 {
+		return browserSessionPolicy{minutes: trusted, trusted: true, incognito: options.Incognito}, nil
+	}
+	return browserSessionPolicy{minutes: shared, incognito: options.Incognito}, nil
+}
 
 // AuthSessionSnapshot exposes timing and a non-credential correlation key to
 // browser tabs. It never contains a JWT, Redis key or refresh credential.
@@ -33,6 +66,8 @@ type AuthSessionSnapshot struct {
 	ServerNow          time.Time `json:"server_now"`
 	IdleExpiresAt      time.Time `json:"idle_expires_at"`
 	AbsoluteExpiresAt  time.Time `json:"absolute_expires_at"`
+	TrustedDevice      bool      `json:"trusted_device"`
+	Incognito          bool      `json:"incognito"`
 }
 
 func (snapshot AuthSessionSnapshot) Deadline() time.Time {
@@ -54,7 +89,11 @@ func (session *authSessionData) idleDeadline() time.Time {
 }
 
 func (session *authSessionData) absoluteDeadline() time.Time {
-	return time.Unix(session.CreatedAt, 0).UTC().Add(AuthSessionAbsoluteLifetime)
+	limit := AuthSessionAbsoluteLifetime
+	if session.TrustedDevice {
+		limit = refreshTokenTTL
+	}
+	return time.Unix(session.CreatedAt, 0).UTC().Add(limit)
 }
 
 func (session *authSessionData) deadline() time.Time {
@@ -67,7 +106,7 @@ func (session *authSessionData) deadline() time.Time {
 
 func (session *authSessionData) validateTime(now time.Time) error {
 	if session.CreatedAt <= 0 || session.LastSeen < session.CreatedAt ||
-		time.Unix(session.LastSeen, 0).After(now.Add(time.Minute)) || !domain.ValidSessionIdleTimeoutMinutes(session.timeoutMinutes()) {
+		time.Unix(session.LastSeen, 0).After(now.Add(time.Minute)) || !validBrowserTimeout(session.timeoutMinutes(), session.TrustedDevice) {
 		return fmt.Errorf("%w: invalid session timing", ErrAuthSessionExpired)
 	}
 	if !now.Before(session.absoluteDeadline()) {
@@ -82,6 +121,7 @@ func (session *authSessionData) validateTime(now time.Time) error {
 func (session *authSessionData) snapshot(sessionID string, accountID uuid.UUID) AuthSessionSnapshot {
 	return AuthSessionSnapshot{
 		Scope: authSessionCorrelation(sessionID, accountID), AccountID: accountID, IdleTimeoutMinutes: session.timeoutMinutes(),
+		TrustedDevice: session.TrustedDevice, Incognito: session.Incognito,
 		ServerNow: time.Now().UTC(), IdleExpiresAt: session.idleDeadline(), AbsoluteExpiresAt: session.absoluteDeadline(),
 	}
 }
@@ -112,7 +152,7 @@ func (s *AuthService) loadSession(ctx context.Context, sessionID string, userID,
 	}
 	// Old sessions kept their initial account ID through switches. Their signed
 	// credential account remains authoritative until the next switch/login.
-	if session.UserID != userID.String() || (session.IdleTimeoutMinutes != 0 && accountID != uuid.Nil && session.AccountID != accountID.String()) {
+	if session.UserID != userID.String() || ((session.IdleTimeoutMinutes != 0 || session.TrustedDevice || session.Incognito) && accountID != uuid.Nil && session.AccountID != accountID.String()) {
 		return nil, nil, errAuthSessionIdentityMismatch
 	}
 	diagnostic = &session
@@ -214,7 +254,19 @@ func (s *AuthService) replaceRefreshCredential(ctx context.Context, oldToken, ne
 		}
 		current := source
 		if replacement != nil {
+			if replacement.CreatedAt != source.CreatedAt || replacement.UserID != source.UserID ||
+				replacement.AccountID != next.AccountID || replacement.absoluteDeadline().After(source.absoluteDeadline()) ||
+				replacement.InvalidationMarker != source.InvalidationMarker {
+				return AuthSessionSnapshot{}, errAuthSessionIdentityMismatch
+			}
+			if err := replacement.validateTime(time.Now()); err != nil {
+				return AuthSessionSnapshot{}, err
+			}
 			current = replacement
+			rotation.CredentialExpiresAt = replacement.absoluteDeadline()
+			if replacement.deadline().Before(rotation.Deadline) {
+				rotation.Deadline = replacement.deadline()
+			}
 			rotation.NewSession, _ = json.Marshal(replacement)
 			rotation.NewSessionExpiresAt = replacement.deadline().Add(authSessionReasonRetention)
 		}

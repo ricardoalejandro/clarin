@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Building2, Check, ChevronsUpDown, Loader2, Search, X } from 'lucide-react'
-import { api } from '@/lib/api'
+import { Building2, Check, ChevronsUpDown, EyeOff, Loader2, Search, X } from 'lucide-react'
+import { api, getOnlineSessionTiming } from '@/lib/api'
 import { accountOptionsURL, accountRoleLabel } from '@/lib/accountSwitcher'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
@@ -29,10 +29,11 @@ interface Props {
   currentAccount: { id: string; name: string }
   accountCount: number
   collapsed: boolean
-  onSwitch: (accountID: string) => Promise<string | null>
+  isSuperAdmin?: boolean
+  onSwitch: (accountID: string, incognito?: boolean) => Promise<string | null>
 }
 
-export default function AccountSwitcher({ currentAccount, accountCount, collapsed, onSwitch }: Props) {
+export default function AccountSwitcher({ currentAccount, accountCount, collapsed, isSuperAdmin, onSwitch }: Props) {
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -40,6 +41,7 @@ export default function AccountSwitcher({ currentAccount, accountCount, collapse
   const requestGeneration = useRef(0)
   const [mounted, setMounted] = useState(false)
   const [open, setOpen] = useState(false)
+  const [incognito, setIncognito] = useState(false)
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useDebouncedValue(query)
   const [items, setItems] = useState<AccountSwitcherOption[]>([])
@@ -57,6 +59,7 @@ export default function AccountSwitcher({ currentAccount, accountCount, collapse
     requestRef.current?.abort()
     requestGeneration.current += 1
     setOpen(false)
+    setIncognito(false)
     setQuery('')
     setDebouncedQuery('')
     setError('')
@@ -96,7 +99,7 @@ export default function AccountSwitcher({ currentAccount, accountCount, collapse
     if (item.account_id === currentAccount.id || switchingID) return
     setSwitchingID(item.account_id)
     setError('')
-    const failure = await onSwitch(item.account_id)
+    const failure = await (isSuperAdmin ? onSwitch(item.account_id, incognito) : onSwitch(item.account_id))
     if (failure) {
       setError(failure)
       setSwitchingID('')
@@ -116,6 +119,14 @@ export default function AccountSwitcher({ currentAccount, accountCount, collapse
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2"><h2 id="account-switcher-title" className="text-xl font-bold tracking-tight text-slate-900">Cambiar cuenta</h2><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-emerald-700">{accountCount.toLocaleString('es-PE')} {accountCount === 1 ? 'cuenta' : 'cuentas'}</span></div>
             <p id="account-switcher-description" className="mt-1 text-sm leading-5 text-slate-500">Elige la cuenta con la que quieres trabajar.</p>
+            {isSuperAdmin && (
+              <label className="mt-1 flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium text-slate-800">
+                <input type="checkbox" checked={incognito} disabled={Boolean(switchingID)}
+                  onChange={event => setIncognito(event.target.checked)}
+                  className="h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600" />
+                Entrar en incógnito en la nueva cuenta
+              </label>
+            )}
           </div>
           <button type="button" onClick={close} disabled={Boolean(switchingID)} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:cursor-wait disabled:opacity-40" aria-label="Cerrar selector"><X className="h-5 w-5" /></button>
         </header>
@@ -157,13 +168,22 @@ export default function AccountSwitcher({ currentAccount, accountCount, collapse
     </div>, document.body
   )
 
+  const session = isSuperAdmin ? getOnlineSessionTiming()?.session : null
+  const hidden = Boolean(session?.account_id === currentAccount.id && session.incognito)
+  const accountTitle = hidden ? currentAccount.name + ' · Modo incógnito' : collapsed ? currentAccount.name : undefined
+  const accountIcon = hidden
+    ? <EyeOff aria-label="Modo incógnito" className="h-4 w-4 shrink-0 text-emerald-300" />
+    : <Building2 className="h-4 w-4 shrink-0 text-slate-500" />
   if (accountCount <= 1) {
-    return <div title={collapsed ? currentAccount.name : undefined} className={`flex w-full items-center text-slate-400 ${collapsed ? 'justify-center p-2' : 'gap-2 px-2.5 py-1.5'}`}><Building2 className="h-4 w-4 shrink-0 text-slate-500" />{!collapsed && <span className="min-w-0 flex-1 truncate text-left text-xs font-medium">{currentAccount.name || 'Cuenta'}</span>}</div>
+    return <div title={accountTitle} className={`flex w-full items-center text-slate-400 ${collapsed ? 'justify-center p-2' : 'gap-2 px-2.5 py-1.5'}`}>{accountIcon}{!collapsed && <span className="min-w-0 flex-1 truncate text-left text-xs font-medium">{currentAccount.name || 'Cuenta'}</span>}</div>
   }
 
   return <>
-    <button ref={triggerRef} type="button" onClick={() => setOpen(value => !value)} aria-haspopup="dialog" aria-expanded={open} title={collapsed ? currentAccount.name : undefined} className={`flex min-h-11 w-full items-center rounded-lg text-slate-400 transition hover:bg-slate-700/50 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${collapsed ? 'justify-center p-2' : 'gap-2 px-2.5 py-1.5'}`}>
-      <Building2 className="h-4 w-4 shrink-0 text-slate-500" />
+    <button ref={triggerRef} type="button" onClick={() => {
+      setIncognito(hidden)
+      setOpen(true)
+    }} aria-haspopup="dialog" aria-expanded={open} title={accountTitle} className={`flex min-h-11 w-full items-center rounded-lg text-slate-400 transition hover:bg-slate-700/50 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${collapsed ? 'justify-center p-2' : 'gap-2 px-2.5 py-1.5'}`}>
+      {accountIcon}
       {!collapsed && <><span className="min-w-0 flex-1 truncate text-left text-xs font-medium">{currentAccount.name || 'Cuenta'}</span><ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-slate-500" /></>}
     </button>
     {panel}

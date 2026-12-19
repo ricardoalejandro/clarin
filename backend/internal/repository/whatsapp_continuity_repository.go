@@ -101,6 +101,22 @@ func (r *ChatRepository) BindWhatsAppOwner(ctx context.Context, accountID, devic
 		if (o.pn != "" && ownPN != "" && o.pn != ownPN) || (o.lid != "" && ownLID != "" && o.lid != ownLID) {
 			return uuid.Nil, ErrWhatsAppOwnerConflict
 		}
+		// A fresh pairing after the old companion was removed is different
+		// from reconnecting a live registration. Recycled phone numbers cannot
+		// establish continuity with a retired identity without its original LID.
+		if o.lid == "" || ownLID == "" {
+			var retired bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(
+ SELECT FROM whatsapp_device_owner_epochs e WHERE e.account_id=$1 AND e.owner_id=$2)
+ AND NOT EXISTS(SELECT FROM whatsapp_device_owner_epochs e JOIN devices d ON d.account_id=e.account_id AND d.id=e.device_id
+ WHERE e.account_id=$1 AND e.owner_id=$2 AND e.ended_at IS NULL AND d.delete_operation_id IS NULL
+ AND ((e.device_id=$4 AND e.session_fingerprint=$3) OR (e.device_id<>$4 AND d.status='connected')))`, accountID, ownerID, fingerprint, deviceID).Scan(&retired); err != nil {
+				return uuid.Nil, err
+			}
+			if retired {
+				return uuid.Nil, ErrWhatsAppOwnerConflict
+			}
+		}
 		_, err = tx.Exec(ctx, `UPDATE whatsapp_conversation_owners SET own_pn=COALESCE(own_pn,NULLIF($3::text,'')),own_lid=COALESCE(own_lid,NULLIF($4::text,'')),updated_at=NOW() WHERE account_id=$1 AND id=$2`, accountID, ownerID, ownPN, ownLID)
 	} else {
 		_, err = tx.Exec(ctx, `INSERT INTO whatsapp_conversation_owners(id,account_id,own_pn,own_lid) VALUES($1,$2,NULLIF($3::text,''),NULLIF($4::text,''))`, ownerID, accountID, ownPN, ownLID)
@@ -468,6 +484,10 @@ func recordDuplicateConversationMessages(ctx context.Context, tx pgx.Tx, account
 	if err != nil {
 		return err
 	}
+	return protectConversationReplicas(ctx, tx, accountID, canonical, providerID)
+}
+
+func protectConversationReplicas(ctx context.Context, tx pgx.Tx, accountID, canonical uuid.UUID, providerID string) error {
 	rows, err := tx.Query(ctx, `SELECT a.alias_message_id,a.canonical_message_id FROM whatsapp_message_aliases a JOIN messages m ON m.account_id=a.account_id AND m.id=a.alias_message_id JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id WHERE a.account_id=$1 AND (c.id=$2 OR c.canonical_chat_id=$2) AND ($3::text='' OR m.message_id=$3) ORDER BY a.alias_message_id`, accountID, canonical, providerID)
 	if err != nil {
 		return err
@@ -531,11 +551,23 @@ func (r *MessageRepository) ReconcileConversationMessage(ctx context.Context, ac
 
 func ReconcileConversationMessageTx(ctx context.Context, tx pgx.Tx, accountID, chatID uuid.UUID, providerID string) error {
 	var canonical uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(canonical_chat_id,id) FROM chats WHERE account_id=$1 AND id=$2`, accountID, chatID).Scan(&canonical); err != nil {
+	var group, linked bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(c.canonical_chat_id,c.id), c.jid LIKE '%@g.us',
+ EXISTS(SELECT FROM chats a WHERE a.account_id=c.account_id AND a.canonical_chat_id=COALESCE(c.canonical_chat_id,c.id))
+ FROM chats c WHERE c.account_id=$1 AND c.id=$2`, accountID, chatID).Scan(&canonical, &group, &linked); err != nil {
 		return err
+	}
+	if !group && !linked {
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,71141))`, accountID.String()+":"+canonical.String()); err != nil {
 		return err
+	}
+	if !group {
+		if _, err := tx.Exec(ctx, privateMessageDuplicatesSQL, accountID, canonical, providerID); err != nil {
+			return err
+		}
+		return protectConversationReplicas(ctx, tx, accountID, canonical, providerID)
 	}
 	return recordDuplicateConversationMessages(ctx, tx, accountID, canonical, providerID)
 }

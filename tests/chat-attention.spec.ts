@@ -10,7 +10,7 @@ async function fixture(page: Page) {
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
-  const chats = [1, 2, 3].map(i => ({ id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
+  const chats = [1, 2, 3].map(i => ({ account_id:'account-qa', id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
@@ -64,7 +64,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, emit, operationChecks }
+  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:'account-qa',data})) }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -218,4 +218,139 @@ test('Escape closes the sticker picker without returning to the list on resize',
   await page.setViewportSize({ width: 375, height: 720 })
   await expect(page.locator('[data-chat-messages-viewport]')).toBeVisible()
   await expect(trigger).toBeVisible()
+})
+
+test('writing and recording arrive on the correct line and appear in the row and the open conversation', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900})
+  const qa=await fixture(page)
+  await page.goto(baseURL+'/dashboard/chats')
+  const row=page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true})
+  await row.click()
+  await expect(page.getByRole('textbox',{name:'Escribe un mensaje…'})).toBeVisible()
+  const data={account_id:'account-qa',device_id:device.id,jid:qa.chats[0].jid,composing:true}
+  qa.signal('typing',{...data,device_id:'other'})
+  qa.signal('typing',{...data,account_id:'other'})
+  qa.signal('presence',{...data,available:true})
+  await expect(page.getByRole('status',{name:'Escribiendo'})).toHaveCount(0)
+  qa.signal('typing',data)
+  await expect(page.getByText('Escribiendo…',{exact:true})).toBeVisible()
+  const dots=page.getByRole('status',{name:'Escribiendo'})
+  await expect(dots).toBeInViewport()
+  await expect(dots.locator('span')).toHaveCount(3)
+  qa.signal('typing',{...data,media:'audio'})
+  await expect(page.getByText('Grabando audio…',{exact:true})).toBeVisible()
+  await expect(page.getByRole('status',{name:'Grabando audio'})).toBeInViewport()
+  qa.signal('typing',{...data,composing:false})
+  await expect(page.getByRole('status',{name:'Grabando audio'})).toHaveCount(0)
+  await expect(page.getByText('Consulta 1',{exact:true})).toBeVisible()
+  expect(qa.sends).toHaveLength(0)
+})
+
+test('opening a chat twice reuses the authorized preview without retrieving an original or another account', async ({page}) => {
+  const qa=await fixture(page)
+  const id='29999999-0000-4000-a000-000000000001'
+  qa.history.get('chat-1')!.push({id,message_id:'photo-1',chat_id:'chat-1',device_id:device.id,is_from_me:false,is_read:true,
+    message_type:'image',media_url:'/api/media/file/10000000-0000-4000-a000-000000000002/uploads/test.jpg',status:'delivered',timestamp:now})
+  let previews=0
+  await page.route('**/api/chats/media/**',async route=>{
+    expect(new URL(route.request().url()).pathname).toBe('/api/chats/media/'+id)
+    expect(new URL(route.request().url()).search).toBe('?view=thumb')
+    previews++
+    await route.fulfill({contentType:'image/png',headers:{'X-Chat-Cache':'session'},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')})
+  })
+  await page.setViewportSize({width:1440,height:900})
+  await page.goto(baseURL+'/dashboard/chats')
+  const photo=page.getByAltText('Imagen',{exact:true})
+  for (let i=0;i<2;i++) {
+    await page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true}).click()
+    await expect(photo).toBeVisible()
+    await expect(photo).toHaveAttribute('src',/^blob:/)
+    await page.getByRole('button',{name:'Conversación con Contacto QA 2',exact:true}).click()
+    await expect(photo).toHaveCount(0)
+  }
+  expect(previews).toBe(1)
+})
+
+test('one remote search highlights accents and jumps to a message without sending read receipts', async ({ page }) => {
+  const qa = await fixture(page)
+  const msg = {
+    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: 'account-qa', device_id: device.id,
+    timestamp: now, is_from_me: false, status: 'delivered', is_read: false,
+    body: 'Nélida, quería reservar dos plazas', message_type: 'text',
+  }
+  let messages = 0, read = 0
+  page.on('request', req => {
+    if (['/api/chats/chat-3/read', '/api/messages/read-receipt'].includes(new URL(req.url()).pathname)) read++
+  })
+  await page.route('**/chats/messages/search?*', async route => {
+    messages++
+    await route.fulfill({ json: { success: true, messages: [{ ...msg, snippet: msg.body, name: 'Contacto QA 3' }] } })
+  })
+  await page.route('**/chats/contacts/search?*', route => route.fulfill({ json: {
+    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: 'account-qa' }], has_more: false,
+  } }))
+  await page.route('**/old-row/context?*', route => route.fulfill({ json: {
+    success: true, messages: [msg], target: msg, history_offset: 0, page_offset: 0,
+  } }))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(baseURL + '/dashboard/chats')
+  await page.getByLabel('Buscar chats', { exact: true }).pressSequentially('nelida', { delay: 32 })
+  const result = page.getByRole('button').filter({ hasText: 'reservar dos plazas' })
+  await expect(result).toBeVisible()
+  await expect(page.getByRole('button').filter({ hasText: 'Gómez' })).toBeVisible()
+  expect(await page.locator('mark').filter({ hasText: 'Nélida' }).count()).toBeGreaterThanOrEqual(2)
+  await result.click()
+  await expect(page.locator('[data-chat-message-id="old-row"]')).toBeInViewport()
+  await expect(page.getByText('Mensaje encontrado', { exact: true })).toBeVisible()
+  await page.waitForTimeout(550)
+  expect(messages).toBe(1)
+  expect(read).toBe(0)
+  expect(qa.sends).toHaveLength(0)
+})
+
+test('team count follows real-time changes and loads offline users and reports only on demand', async ({ page }) => {
+  const qa = await fixture(page)
+  const stamp = new Date().toISOString()
+  const member = { name: 'Asesor de prueba', user_id: 'advisor-2', last_activity_at: stamp, connected_at: stamp }
+  const snapshot = {
+    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    revision: 1, can_report: true,
+  }
+  const requested: string[] = []
+  await page.route('**/api/team-presence**', route => {
+    const url = new URL(route.request().url())
+    requested.push(url.pathname + url.search)
+    if (url.pathname.endsWith('/report')) {
+      const report = [{ ...member, connected_minutes: 125, active_minutes: 16 }]
+      return route.fulfill({ json: { ...snapshot, report, days: Number(url.searchParams.get('days')) } })
+    }
+    const offline = { name: 'Persona desconectada', user_id: 'one', last_activity_at: stamp, offline: true }
+    const members = url.searchParams.get('include_offline') === '1' ? [member, offline] : [member]
+    return route.fulfill({ json: { ...snapshot, members } })
+  })
+  await page.goto(baseURL + '/dashboard/chats')
+  const button = page.getByRole('button', { name: /Equipo · 1 conectado/ })
+  await expect(button).toBeVisible()
+  expect(requested).toEqual(['/api/team-presence'])
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Equipo' })
+  await expect(dialog.getByText('Asesor de prueba')).toBeVisible()
+  await expect(dialog.getByText('Sin conexión', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Persona desconectada')).toBeVisible()
+  expect(requested).toContain('/api/team-presence?include_offline=1')
+  expect(requested.some(path => path.includes('/report'))).toBe(false)
+  qa.signal('team_presence', { revision: 2, action: 'leave', member })
+  await expect(page.getByRole('button', { name: 'Equipo · 0 conectados' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Asesor de prueba se desconectó' })).toBeVisible()
+  await expect(dialog.getByText('Sin conexión', { exact: true })).toHaveCount(2)
+  qa.signal('team_presence', { revision: 3, action: 'enter', member })
+  await expect(button).toBeVisible()
+  await expect(dialog.getByText('En línea', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Últimos 7 días' }).click()
+  await expect(dialog.getByText('2 h 5 min', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('16 min', { exact: true })).toBeVisible()
+  expect(requested).toContain('/api/team-presence/report?days=7')
+  await dialog.getByRole('button', { name: 'Cerrar equipo' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(qa.sends).toHaveLength(0)
 })

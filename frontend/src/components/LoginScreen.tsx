@@ -83,6 +83,8 @@ export default function LoginScreen() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [trustedDevice, setTrustedDevice] = useState(false)
+  const [incognito, setIncognito] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [sessionNotice, setSessionNotice] = useState('')
@@ -133,6 +135,17 @@ export default function LoginScreen() {
   }, [])
 
   useEffect(() => {
+    // The root is the normal entry point. Pass a known browser session to
+    // dashboard verification, preserving explicit /login, callback and offline flows.
+    if (window.location.pathname === '/' && !window.location.search && navigator.onLine &&
+        getOfflineV5RuntimeSnapshot().mode === 'online' && !isAuthIdentityChanging()) {
+      try {
+        if (localStorage.getItem('token') === 'cookie-session') {
+          window.location.replace('/dashboard')
+          return
+        }
+      } catch { /* A blocked storage area cannot establish a previous session. */ }
+    }
     const reason = new URLSearchParams(window.location.search).get('reason')
     setSessionNotice(getLoginNoticeForLogoutReason(reason))
   }, [])
@@ -413,6 +426,8 @@ export default function LoginScreen() {
         body: JSON.stringify({
           username,
           password,
+          trusted_device: trustedDevice,
+          ...(incognito ? { incognito: true } : {}),
           turnstile_token: turnstileToken,
           ...(reauthExpectation ? {
             offline_reauth_user_id: reauthExpectation.user_id,
@@ -677,6 +692,7 @@ export default function LoginScreen() {
                       void browserOfflineV5Client.lock().catch(() => {})
                       setOfflineAccounts([])
                     }
+                    setTrustedDevice(false)
                     setUsername(e.target.value)
                   }}
                   placeholder="usuario o correo"
@@ -719,6 +735,41 @@ export default function LoginScreen() {
                 </button>
               </div>
             </div>
+
+            <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1 text-sm text-slate-800">
+              <input
+                type="checkbox"
+                autoComplete="off"
+                checked={trustedDevice}
+                onChange={event => setTrustedDevice(event.target.checked)}
+                disabled={loading}
+                aria-describedby="trusted-device-hint"
+                className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600"
+              />
+              <span>
+                <span className="font-medium">Confío en este equipo</span>
+                <span id="trusted-device-hint" className="mt-0.5 block text-xs leading-relaxed text-slate-600">
+                  Solo para uso personal. Permite guardar miniaturas cifradas y mantener la sesión hasta 7 días sin actividad y 30 días en total, según la cuenta.
+                </span>
+              </span>
+            </label>
+
+            <details className="text-sm text-slate-700">
+              <summary className="min-h-11 cursor-pointer rounded-lg py-3 font-medium focus-visible:ring-2 focus-visible:ring-emerald-600">
+                {incognito ? 'Modo incógnito activado' : 'Opciones de superadministrador'}
+              </summary>
+              <label className="flex min-h-11 cursor-pointer items-start gap-2.5 pb-1">
+                <input type="checkbox" autoComplete="off" checked={incognito} disabled={loading}
+                  onChange={event => setIncognito(event.target.checked)} aria-describedby="incognito-hint"
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600" />
+                <span>
+                  Entrar en modo incógnito
+                  <span id="incognito-hint" className="mt-1 block text-xs leading-relaxed text-slate-600">
+                    Oculta tu presencia al equipo y en el informe de actividad. Tus acciones conservan tu nombre y su registro.
+                  </span>
+                </span>
+              </label>
+            </details>
 
             {turnstileRequired && (
               <div className="min-h-[70px] min-w-0 overflow-hidden flex items-center justify-center">
