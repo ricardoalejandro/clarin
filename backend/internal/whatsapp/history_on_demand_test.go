@@ -37,6 +37,26 @@ func manualHistoryFixture(t *testing.T) (*DevicePool, *DeviceInstance, context.C
 	return p, device, ctx, p.historyTarget(ctx, device)
 }
 
+func TestHistoryPageBoundaryRequiresExplicitEvidence(t *testing.T) {
+	finished := &waHistorySync.Conversation{EndOfHistoryTransferType: waHistorySync.Conversation_COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY.Enum()}
+	more := &waHistorySync.Conversation{EndOfHistoryTransferType: waHistorySync.Conversation_COMPLETE_ON_DEMAND_SYNC_BUT_MORE_MSG_REMAIN_ON_PRIMARY.Enum()}
+	blocked := &waHistorySync.Conversation{EndOfHistoryTransferType: waHistorySync.Conversation_COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS.Enum()}
+	for _, test := range []struct {
+		page           []*waHistorySync.Conversation
+		done, noAccess bool
+	}{
+		{nil, false, false},
+		{[]*waHistorySync.Conversation{{}}, false, false},
+		{[]*waHistorySync.Conversation{finished, more}, false, false},
+		{[]*waHistorySync.Conversation{finished}, true, false},
+		{[]*waHistorySync.Conversation{more, blocked}, true, true},
+	} {
+		if done, denied := historyPageBoundary(test.page); done != test.done || denied != test.noAccess {
+			t.Fatal("incorrect transfer boundary", done, denied)
+		}
+	}
+}
+
 func TestHistoryPhoneSilenceReleasesDeviceWithoutRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p, device, ctx, old := manualHistoryFixture(t)

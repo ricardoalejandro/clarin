@@ -63,6 +63,29 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('conversation search', () => {
+  it('opens the canonical search target without reading newer arrivals, even while fetching the context', async () => {
+    let resolve!: (reply: Response) => void
+    const reads: string[] = []
+    const hit = { chat_id: chat.id, id: 'retired', query: 'Texto' }
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.endsWith('/read') || path.includes('mark-read')) reads.push(path)
+      if (path === '/api/me') return response({ user: { id: 'agent', account_id: 'account' } })
+      if (path === '/api/chats/' + chat.id) return response({ chat, device })
+      if (path.includes('/retired/context?')) return new Promise<Response>(finish => { resolve = finish })
+      if (path.includes('/messages?')) return response({ messages: [{ ...message(300), is_read: false }] })
+      return response({ stickers: [], quick_replies: [] })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    render(<ChatPanel chatId={chat.id} initialChat={{ ...chat, unread_count: 1 }} messageTarget={hit} device={device} deviceId={device.id} />)
+    await screen.findByText('Texto 300')
+    expect(reads).toEqual([])
+    await act(async () => resolve(response({ target: message(9), messages: rows(8, 3) })))
+    expect(await screen.findByText('Texto 9')).toBeVisible()
+    expect(screen.getByText('Mensaje encontrado')).toBeVisible()
+    expect(reads).toEqual([])
+  })
+
   it('waits 500 ms and reuses a page and overlapping windows without replacing recent history', async () => {
     const requests = await mount(url => {
       if (url.pathname.includes('/context')) return response({ messages: url.pathname.includes('/row-13/') ? rows(12, 3) : rows(10, 3) })

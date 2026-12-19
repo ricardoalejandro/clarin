@@ -57,9 +57,12 @@ export function captureConversationAnchor(container: HTMLElement | null, chatId:
     .find(element => element.getBoundingClientRect().bottom > top)
   return { chatId, id: row?.dataset.chatMessageId, offset: row ? row.getBoundingClientRect().top - top : 0, scrollTop: container?.scrollTop || 0 }
 }
+export function representsMessage(row: HTMLElement, id?: string) {
+  return Boolean(id && (row.dataset.chatMessageId === id || row.dataset.chatAlbumIds?.split(' ').includes(id)))
+}
 export function restoreConversationAnchor(container: HTMLElement | null, anchor: ConversationAnchor | null, chatId: string | null) {
   if (!container || !anchor || anchor.chatId !== chatId) return
-  const row = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]')).find(element => element.dataset.chatMessageId === anchor.id)
+  const row = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]')).find(element => representsMessage(element, anchor.id))
   container.scrollTop = row ? container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset : anchor.scrollTop
 }
 

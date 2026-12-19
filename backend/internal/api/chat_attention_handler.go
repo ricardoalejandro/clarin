@@ -13,6 +13,14 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 )
 
+func validLocalPhotoAlbum(id string, index *int32) bool {
+	if !strings.HasPrefix(id, "local:") || index == nil || *index < 0 || *index >= 60 {
+		return false
+	}
+	group, err := uuid.Parse(strings.TrimPrefix(id, "local:"))
+	return err == nil && group != uuid.Nil && id == "local:"+group.String()
+}
+
 // Runs after authentication/permission checks. Only the authenticated actor can
 // supply identity; the composer may supply an idempotency key and read boundary.
 func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
@@ -39,6 +47,9 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 		Through    string `json:"attention_through_message_id"`
 		Operation  string `json:"client_operation_id"`
 		QuickReply bool   `json:"quick_reply"`
+		MediaType  string `json:"media_type"`
+		AlbumID    string `json:"album_id"`
+		AlbumIndex *int32 `json:"album_index"`
 		Defer      bool   `json:"defer_attention"`
 	}
 	manual, _ := c.Locals("manual_send").(*manualSend)
@@ -48,6 +59,13 @@ func (s *Server) messageActorMiddleware(c *fiber.Ctx) error {
 	value := domain.MessageSendContext{AccountID: accountID, Sender: domain.MessageSender{UserID: &userID, Name: name, Origin: "manual"}, DeferAttention: req.Defer}
 	if req.QuickReply {
 		value.Sender.Origin = "quick_reply"
+	}
+	if req.AlbumID != "" || req.AlbumIndex != nil {
+		if manual == nil || !manual.queued || req.QuickReply || req.MediaType != domain.MessageTypeImage ||
+			!validLocalPhotoAlbum(req.AlbumID, req.AlbumIndex) {
+			return c.Status(400).JSON(fiber.Map{"success": false, "error": "La agrupación de fotos no es válida."})
+		}
+		value.AlbumID, value.AlbumIndex = &req.AlbumID, req.AlbumIndex
 	}
 	var target *domain.Chat
 	if group, ok := c.Locals("group_chat").(*domain.Chat); ok {

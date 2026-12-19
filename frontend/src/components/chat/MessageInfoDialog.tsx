@@ -190,7 +190,7 @@ function MessageInfoSession({ message, onClose, chatId, isGroup = false, scope }
             <div className="line-clamp-4 whitespace-pre-wrap break-words">{renderFormattedText(preview)}</div>
           </div>
 
-          {message.is_from_me && <div className="mt-4 flex gap-3 rounded-2xl border border-slate-200 px-4 py-3.5"><User className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" /><div className="min-w-0"><p className="text-xs text-slate-500">Enviado por</p><p className="mt-1 break-words text-sm font-semibold text-slate-800">{author.name}</p><p className="mt-1 text-xs text-slate-500">{author.origin}</p></div></div>}
+          {message.is_from_me && <div className="mt-4 flex gap-3 rounded-2xl border border-slate-200 px-4 py-3.5"><User className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" /><div className="min-w-0"><p className="text-xs text-slate-500">Enviado por</p><p className="mt-1 break-words text-sm font-semibold text-slate-800">{author.name}</p><p className="mt-1 text-xs text-slate-500">{author.origin}</p>{isGroup && sentAt && <p className="mt-1 text-xs text-slate-600">Enviado · {sentAt}</p>}</div></div>}
           {!isGroup && <div className="mt-4 divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white">
             <div className="flex gap-3 px-4 py-3.5">
               <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" />

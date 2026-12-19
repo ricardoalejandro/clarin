@@ -42,6 +42,7 @@ const SESSION_SYNC_KEY = 'clarin:online_session_sync'
 
 type OnlineSessionNotice = 'none' | 'warning' | 'continuing' | 'continue-error' | 'checking' | 'unavailable'
 let onlineSession: OnlineSession | null = null
+let verifiedAuthScope: string | null = null
 let onlineDeadline: ReturnType<typeof sessionDeadline> | null = null
 let sessionNotice: OnlineSessionNotice = 'none'
 const sessionListeners = new Set<() => void>()
@@ -58,6 +59,15 @@ export function getOnlineSessionTiming() {
   return onlineSession && onlineDeadline ? { session: { ...onlineSession }, deadlineAt: onlineDeadline.at } : null
 }
 
+/** A local cache hint only. Private content always requires server-side authorization. */
+export function getTrustedSessionScope(accountId: string): string | null {
+  if (typeof window === 'undefined' || _offlineRuntimeActive || !accountId ||
+      !onlineSession?.trusted_device || onlineSession.account_id !== accountId ||
+      !onlineDeadline || Date.now() >= onlineDeadline.at || isAuthIdentityChanging() ||
+      verifiedAuthScope !== getAuthScope() || hasNewerSessionScope(onlineSession.scope)) return null
+  return onlineSession.scope
+}
+
 function setSessionNotice(notice: OnlineSessionNotice) {
   if (sessionNotice === notice) return
   sessionNotice = notice
@@ -68,6 +78,13 @@ function setOnlineSession(value: unknown, receivedAt = Date.now(), broadcast = t
   const next = parseOnlineSession(value)
   if (!next) return
   if (onlineSession?.scope === next.scope && Date.parse(next.server_now) < Date.parse(onlineSession.server_now)) return
+  // Storage events can synchronize activity only. They must never grant trust,
+  // change modes, replace an account or move an absolute deadline.
+  if (!broadcast && (!onlineSession || onlineSession.scope !== next.scope ||
+    onlineSession.account_id !== next.account_id || onlineSession.trusted_device !== next.trusted_device ||
+    onlineSession.incognito !== next.incognito || onlineSession.idle_timeout_minutes !== next.idle_timeout_minutes ||
+    onlineSession.absolute_expires_at !== next.absolute_expires_at)) return
+  if (broadcast) verifiedAuthScope = getAuthScope()
   const changed = !onlineSession || next.scope !== onlineSession.scope || next.idle_expires_at !== onlineSession.idle_expires_at
   onlineSession = next
   onlineDeadline = sessionDeadline(next, receivedAt)
@@ -122,6 +139,7 @@ export function clearAuthState() {
   localStorage.removeItem(AUTH_REFRESHED_KEY)
   localStorage.removeItem(SESSION_SYNC_KEY)
   onlineSession = null
+  verifiedAuthScope = null
   onlineDeadline = null
   sessionListeners.forEach(listener => listener())
   clearIdleTimeout()
@@ -170,6 +188,7 @@ export function markAuthActivity(force = false) {
 export function markAuthSessionDetected(session?: unknown, requestedAt?: number) {
   if (typeof window === 'undefined') return false
   const next = parseOnlineSession(session)
+  if (session != null && !next) return false
   if (next && requestedAt !== undefined) {
     const latest = readSessionSync(localStorage.getItem(SESSION_SYNC_KEY))
     if (latest && latest.session.scope !== next.scope && latest.receivedAt >= requestedAt) return false
@@ -229,6 +248,9 @@ export async function tryRefreshTokenOutcome(
 ): Promise<AuthRefreshOutcome> {
   const scope = getAuthScope()
   if (isAuthIdentityChanging(scope)) return 'unavailable'
+  // A manual exit while disconnected can leave an HttpOnly credential in
+  // the browser. Never use it again without a new successful login.
+  if (typeof window !== 'undefined' && !localStorage.getItem('token') && localStorage.getItem(LOGOUT_EVENT_KEY)) return 'expired'
   if (isAuthIdleExpired()) {
     // Some credential-preserving callbacks own their allow-listed return path.
     // They still revoke the idle session and clear local auth state, but must
@@ -274,6 +296,7 @@ export async function tryRefreshTokenOutcome(
       const data = await res.json().catch(() => undefined) as { success?: boolean; session?: unknown } | undefined
       if (!requestIsCurrent(scope, controller.signal)) return 'unavailable'
       if (data?.success) {
+        if (data.session != null && !parseOnlineSession(data.session)) return 'unavailable'
         if (expectedScope && hasNewerSessionScope(expectedScope)) return 'unavailable'
         const next = parseOnlineSession(data.session)
         if (expectedScope && next && next.scope !== expectedScope) {

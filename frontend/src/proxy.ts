@@ -14,10 +14,6 @@ export function proxy(request: NextRequest) {
   const host = getHost(request)
   const isMarketingHost = host === MARKETING_HOST
 
-  const authToken = request.cookies.get('auth-token')
-  const refreshToken = request.cookies.get('refresh-token')
-  const hasAnyAuth = !!(authToken?.value || refreshToken?.value)
-
   if (
     isMarketingHost &&
     (pathname.startsWith('/api') || pathname.startsWith('/ws') || pathname.startsWith('/mcp') || pathname.startsWith('/oauth') || pathname.startsWith('/.well-known') || pathname === '/health')
@@ -33,14 +29,9 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL(`${pathname}${request.nextUrl.search}`, APP_URL))
   }
 
-  // Dashboard routes: the client will validate/refresh the session.
-  if (pathname.startsWith('/dashboard')) {
-    if (!hasAnyAuth) {
-      return NextResponse.redirect(new URL('/login', request.url))
-    }
-    return NextResponse.next()
-  }
-
+  // /dashboard cannot see the HttpOnly refresh cookie scoped to /api/auth.
+  // Its neutral loading shell verifies /me and recovers credentials before
+  // rendering private pages. Authorization remains enforced by each API.
   return NextResponse.next()
 }
 

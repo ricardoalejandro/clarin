@@ -807,7 +807,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                   <p className="truncate text-xs font-semibold text-slate-700">{actualDeviceName}</p>
                   {(fmtDevicePhone || deviceProvider) && <p className="truncate text-[10px] text-slate-500">{[fmtDevicePhone, deviceProvider].filter(Boolean).join(' · ')}</p>}
                 </div>
-                {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : 'No disponible'}</span>}
+                {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : chatDevice.status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span>}
               </div>
             )}
           </div>}
@@ -889,7 +889,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                         <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
                           <Smartphone className="h-4 w-4 shrink-0 text-slate-400" />
                           <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-slate-700">{actualDeviceName}</p>{(fmtDevicePhone || deviceProvider) && <p className="truncate text-[10px] text-slate-500">{[fmtDevicePhone, deviceProvider].filter(Boolean).join(' · ')}</p>}</div>
-                          {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : 'No disponible'}</span>}
+                          {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : chatDevice.status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span>}
                         </div>
                       )}
                       {contact.do_not_contact ? (

@@ -1,27 +1,22 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useChatMedia } from './useChatMedia'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 
 interface Props {
   src: string
   kind: 'image' | 'video' | 'gif' | 'audio'
   originalGIF?: boolean
+  messageId?: string
+  providerId?: string
+  size?: number
   onOpen?: () => void
 }
 
-// Once activated, a player retains its source while scrolling. In particular,
-// moving an already playing video outside the viewport must not interrupt it.
-export default function ChatMessageMedia({ src, kind, originalGIF, onOpen }: Props) {
+export function useMediaActivation(initial: boolean) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const playerRef = useRef<HTMLMediaElement>(null)
-  const [activated, setActivated] = useState(kind === 'image' || kind === 'audio')
-  const [loaded, setLoaded] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const isImage = kind === 'image' || (kind === 'gif' && originalGIF)
-  const label = kind === 'audio' ? 'audio' : kind === 'image' ? 'imagen' : kind === 'gif' ? 'GIF' : 'video'
-
+  const [activated, setActivated] = useState(initial)
   useEffect(() => {
     if (activated) return
     const node = containerRef.current
@@ -39,6 +34,21 @@ export default function ChatMessageMedia({ src, kind, originalGIF, onOpen }: Pro
     return () => observer.disconnect()
   }, [activated])
 
+  return [containerRef, activated, setActivated] as const
+}
+
+// Once activated, a player retains its source while scrolling. In particular,
+// moving an already playing video outside the viewport must not interrupt it.
+export default function ChatMessageMedia({ src, kind, originalGIF, onOpen, messageId, providerId, size }: Props) {
+  const playerRef = useRef<HTMLMediaElement>(null)
+  const [containerRef, activated, setActivated] = useMediaActivation(kind === 'audio' || (kind === 'image' && !messageId))
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const isImage = kind === 'image' || (kind === 'gif' && originalGIF)
+  const label = kind === 'audio' ? 'audio' : kind === 'image' ? 'imagen' : kind === 'gif' ? 'GIF' : 'video'
+
+  const source = useChatMedia(src, isImage ? 'thumb' : 'video', activated && kind !== 'audio' && !failed, messageId, isImage ? undefined : size, providerId)
   useEffect(() => {
     const player = playerRef.current
     if (!player) return
@@ -51,7 +61,7 @@ export default function ChatMessageMedia({ src, kind, originalGIF, onOpen }: Pro
       player.removeAttribute('src')
       player.load()
     }
-  }, [activated, attempt, failed, src])
+  }, [activated, attempt, failed, source])
 
   const retry = () => {
     setFailed(false)
@@ -81,15 +91,15 @@ export default function ChatMessageMedia({ src, kind, originalGIF, onOpen }: Pro
           event.stopPropagation()
           onOpen()
         }} className={onOpen ? 'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500' : ''}>
-          {!loaded && <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500" role="status">{activated ? 'Cargando…' : 'GIF'}</div>}
-          {activated && <img key={attempt} src={src} alt={label === 'imagen' ? 'Imagen' : 'GIF'} loading="lazy" decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} className={`block w-full transition-opacity duration-150 motion-reduce:transition-none ${loaded ? 'opacity-100' : 'opacity-0'}`} />}
+          {!loaded && <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500" role="status">{kind === 'gif' && !activated ? 'GIF' : 'Cargando…'}</div>}
+          {activated && source && <img key={attempt} src={source} alt={label === 'imagen' ? 'Imagen' : 'GIF'} loading="lazy" decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} className={`block w-full transition-opacity duration-150 motion-reduce:transition-none ${loaded ? 'opacity-100' : 'opacity-0'}`} />}
         </div>
       ) : kind === 'audio' ? (
         <audio ref={playerRef as React.RefObject<HTMLAudioElement>} key={attempt} src={src} controls preload="none" className="h-11 w-full" aria-label="Mensaje de audio" onError={() => setFailed(true)} />
       ) : (
         <>
           {!activated && <button type="button" onClick={() => setActivated(true)} className="absolute inset-0 flex items-center justify-center text-sm font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400">Cargar {label}</button>}
-          {activated && <video ref={playerRef as React.RefObject<HTMLVideoElement>} key={attempt} src={src} controls={kind === 'video'} autoPlay={kind === 'gif'} loop={kind === 'gif'} muted={kind === 'gif'} playsInline preload="metadata" className="h-full w-full object-contain" aria-label={kind === 'gif' ? 'GIF animado' : 'Video del mensaje'} onLoadedMetadata={() => setLoaded(true)} onError={() => setFailed(true)} />}
+          {activated && source && <video ref={playerRef as React.RefObject<HTMLVideoElement>} key={attempt} src={source} controls={kind === 'video'} autoPlay={kind === 'gif'} loop={kind === 'gif'} muted={kind === 'gif'} playsInline preload="metadata" className="h-full w-full object-contain" aria-label={kind === 'gif' ? 'GIF animado' : 'Video del mensaje'} onLoadedMetadata={() => setLoaded(true)} onError={() => setFailed(true)} />}
           {activated && !loaded && <span className="pointer-events-none absolute inset-x-0 top-3 text-center text-xs text-white/80" role="status">Cargando {label}…</span>}
         </>
       )}

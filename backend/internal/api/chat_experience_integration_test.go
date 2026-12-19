@@ -83,6 +83,62 @@ func TestChatExperienceIntegration(t *testing.T) {
 		return msg
 	}
 
+	t.Run("search_inbox", func(t *testing.T) {
+		s := &Server{repos: repos}
+		app := fiber.New()
+		actor := uuid.New()
+		app.Use(func(c *fiber.Ctx) error {
+			c.Locals("account_id", account)
+			c.Locals("user_id", actor)
+			return c.Next()
+		})
+		app.Get("/chats/messages/search", s.handleInboxMessageSearch)
+		app.Get("/chats/contacts/search", s.handleSearchChatContacts)
+		app.Get("/chats", s.handleGetChats)
+		get := func(path string, status int) map[string]any {
+			t.Helper()
+			res, err := app.Test(httptest.NewRequest("GET", path, nil), 5000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			b, err := io.ReadAll(res.Body)
+			if err != nil || res.StatusCode != status {
+				t.Fatalf("%s: got %d (%s)", path, res.StatusCode, b)
+			}
+			var response map[string]any
+			if status == 200 && json.Unmarshal(b, &response) != nil {
+				t.Fatal("malformed result")
+			}
+			return response
+		}
+		exec(`INSERT INTO contacts(id,account_id,jid,name,last_name,phone) SELECT gen_random_uuid(),id,'51977665544@s.whatsapp.net','Inés','Muñoz','51977665544' FROM accounts WHERE id IN ($1,$2)`, account, foreign)
+		contacts := get("/chats/contacts/search?search=munoz+ines+%2B51+977", 200)
+		if contacts["total"] != float64(1) {
+			t.Fatalf("unexpected matches %v", contacts["total"])
+		}
+		chat := chatFor("51999000777@s.whatsapp.net")
+		for i := 0; i < 2; i++ {
+			msg := create(chat, fmt.Sprintf("search-%d", i), false, false, base)
+			exec(`UPDATE messages SET body='¡Música, en Lima!' WHERE id=$1`, msg.ID)
+		}
+		path := "/chats/messages/search?kind=all&limit=1&search=musica+en&device_ids=" + device.String()
+		hits := get(path, 200)
+		cursor, ok := hits["next_cursor"].(string)
+		if !ok || cursor == "" {
+			t.Fatal("missing continuation")
+		}
+		next := get(path+"&cursor="+cursor, 200)
+		if next["next_cursor"] != nil || fmt.Sprint(hits["messages"]) == fmt.Sprint(next["messages"]) {
+			t.Fatal("pagination repeated")
+		}
+		get(strings.Replace(path, "musica", "lima", 1)+"&cursor="+cursor, 400)
+		get("/chats/messages/search?search=ab", 400)
+		for _, query := range []string{"device_id=bad", "search=a&search=b", "device_ids=bad", "device_ids=", "device_ids=" + device.String() + ",invalid", "without_device=true&device_ids=" + device.String(), "without_device=bad", "tag_ids=bad", "has_reaction=true&reaction_since=bad"} {
+			get("/chats?"+query, 400)
+		}
+	})
+
 	t.Run("outgoing_display_boundary_and_snapshot_attention", func(t *testing.T) {
 		chat := chatFor("51999000101@s.whatsapp.net")
 		incoming := create(chat, "old-incoming", false, false, base)

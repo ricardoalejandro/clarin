@@ -266,6 +266,29 @@ describe('ChatPanel canonical device truth', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Draft test editor' })).toHaveValue('Borrador conservado'))
   })
 
+  it.each(['connected','disconnected'])('keeps the latest %s event when the original request finishes last', async status => {
+    let finish!: (response: Response) => void
+    let details = 0
+    const old = new Promise<Response>(resolve => { finish = resolve })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === '/api/chats/chat-1') {
+        if (!details++) return old
+        return Promise.resolve(jsonResponse({success:true,chat,device:device(status)}))
+      }
+      return Promise.resolve(jsonResponse({success:true,messages:[],stickers:[],quick_replies:[]}))
+    }))
+    const opposite = status === 'connected' ? 'disconnected' : 'connected'
+    render(<ChatPanel chatId="chat-1" deviceId="device-1" device={device(opposite)} initialChat={chat} />)
+    await waitFor(() => expect(details).toBe(1))
+    act(() => websocket.listeners.forEach(listener => listener({event:'device_status',data:{device_id:'device-1',status}})))
+    if (status === 'connected') await screen.findByTestId('chat-composer')
+    else await screen.findByText(/no está conectado/)
+    await act(async () => finish(jsonResponse({success:true,chat,device:device(opposite)})))
+    if (status === 'connected') expect(screen.getByTestId('chat-composer')).toBeVisible()
+    else expect(screen.queryByTestId('chat-composer')).toBeNull()
+    expect(details).toBe(status === 'connected' ? 2 : 1)
+  })
+
   it('fails closed while validating, then trusts GET details and reconciles device_status', async () => {
     let resolveDetails!: (response: Response) => void
     const details = new Promise<Response>(resolve => { resolveDetails = resolve })

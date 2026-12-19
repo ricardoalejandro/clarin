@@ -118,6 +118,23 @@ func (p *DevicePool) requestedHistoryChat(ctx context.Context, target *onDemandS
 	return matched, selected, nil
 }
 
+// A phone can explicitly report that older messages exist but may not
+// be transferred. Never infer completeness from page size or from silence.
+func historyPageBoundary(conversations []*waHistorySync.Conversation) (done, noAccess bool) {
+	done = len(conversations) > 0
+	for _, c := range conversations {
+		switch c.GetEndOfHistoryTransferType() {
+		case waHistorySync.Conversation_COMPLETE_ON_DEMAND_SYNC_WITH_MORE_MSG_ON_PRIMARY_BUT_NO_ACCESS:
+			return true, true
+		case waHistorySync.Conversation_COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY:
+			continue
+		default:
+			done = false
+		}
+	}
+	return done, false
+}
+
 // A delayed callback must not close a newer page. A page already writing
 // to PostgreSQL owns its terminal accounting, including partial commits.
 func (p *DevicePool) waitForHistoryPage(current *onDemandSyncTarget, providerID types.MessageID) {
@@ -245,10 +262,12 @@ func (p *DevicePool) finishHistoryPage(ctx context.Context, target *onDemandSync
 	current.Hydrated += hydrated
 	current.Repaired += repaired
 	current.processing = false
-	progress := complete && current.advance(candidate)
+	progress := complete && !target.phoneDone && current.advance(candidate)
 	failure := ""
 	if !complete {
 		failure = errHistoryInterrupted.Error()
+	} else if target.noAccess {
+		failure = "El teléfono conserva más mensajes, pero WhatsApp no permite transferirlos."
 	}
 	if progress {
 		current.Anchor = candidate
@@ -258,6 +277,9 @@ func (p *DevicePool) finishHistoryPage(ctx context.Context, target *onDemandSync
 	}
 	snapshot := *current
 	p.mu.Unlock()
+	if complete && !progress && !target.noAccess && !domain.IsGroupJID(snapshot.ChatJID) {
+		p.recoverPrivateHistories(ctx, snapshot.generation.instance, []uuid.UUID{snapshot.ChatID})
+	}
 	if p.hub != nil {
 		data := snapshot.event(!progress, failure)
 		data["batch_saved"], data["duplicates"] = saved, duplicates

@@ -10,6 +10,7 @@ import {
   continueOnlineSession,
   getOnlineSessionNotice,
   getOnlineSessionTiming,
+  getTrustedSessionScope,
   subscribeOnlineSessionNotice,
   initIdleTimeout,
   isAuthIdleExpired,
@@ -416,6 +417,46 @@ describe('account session policy', () => {
   }
 
   afterEach(() => clearAuthState())
+
+  it('confines trust to a verified online login, account and identity generation', () => {
+    clearAuthState()
+    completeAuthIdentityChange()
+    const now = Date.now()
+    const trusted = { ...session(now, now + 604800000), trusted_device: true, idle_timeout_minutes: 10080 }
+    markAuthSessionDetected(trusted)
+    initIdleTimeout()
+    expect(getTrustedSessionScope('account-a')).toBe('login-scope-a')
+    expect(getTrustedSessionScope('account-b')).toBeNull()
+    setSharedWebSocketOfflineSuppressed(true)
+    expect(getTrustedSessionScope('account-a')).toBeNull()
+    setSharedWebSocketOfflineSuppressed(false)
+    expect(getTrustedSessionScope('account-a')).toBe('login-scope-a')
+    beginAuthIdentityChange()
+    expect(getTrustedSessionScope('account-a')).toBeNull()
+    completeAuthIdentityChange()
+    expect(getTrustedSessionScope('account-a')).toBeNull()
+    clearAuthState()
+  })
+
+  it('does not grant trust from a storage event or a stale login marker', async () => {
+    clearAuthState()
+    completeAuthIdentityChange()
+    const now = Date.now()
+    const shared = session(now, now + 300_000)
+    markAuthSessionDetected(shared)
+    initIdleTimeout()
+    const forged = { ...shared, trusted_device: true, idle_timeout_minutes: 10080 }
+    window.dispatchEvent(new StorageEvent('storage', { key: 'clarin:online_session_sync',
+      newValue: JSON.stringify({ session: forged, receivedAt: now }) }))
+    expect(getTrustedSessionScope('account-a')).toBeNull()
+    expect(getOnlineSessionTiming()?.session.idle_timeout_minutes).toBe(5)
+    clearAuthState()
+    completeAuthIdentityChange()
+    localStorage.setItem('clarin:logout_at', 'logged-out')
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    expect(await tryRefreshTokenOutcome()).toBe('expired')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 
   it('ignores legacy activity on reload after adopting the server deadline', () => {
     const now = Date.now()

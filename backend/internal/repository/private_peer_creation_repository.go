@@ -373,23 +373,7 @@ func (r *ChatRepository) HydratePrivatePeerIdentity(ctx context.Context, account
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT c.id,SPLIT_PART(a.pn_jid,'@',1)
- FROM chats c
- JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id AND d.delete_operation_id IS NULL AND COALESCE(NULLIF(d.provider,''),'whatsapp_web')='whatsapp_web'
- JOIN whatsapp_identity_scopes s ON s.account_id=d.account_id AND s.device_id=d.id AND s.session_fingerprint<>''
- JOIN whatsapp_peer_identity_aliases a ON a.account_id=s.account_id AND a.device_id=s.device_id AND a.session_generation=s.session_generation AND a.lid_jid=LOWER(BTRIM(c.jid))
- WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND c.channel_key=clarin_device_chat_channel(c.account_id,c.device_id)
- AND c.contact_id IS NOT NULL
- AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
-   AND LOWER(BTRIM(other.jid))=ANY(ARRAY[a.pn_jid,a.lid_jid]))
- AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
-   AND clarin_peer_lookup_phone(other.phone)=SPLIT_PART(a.pn_jid,'@',1))
- AND NOT EXISTS (SELECT FROM contact_aliases ca JOIN contacts other ON other.id=ca.contact_id AND other.account_id=ca.account_id
-   WHERE ca.account_id=c.account_id AND ca.contact_id<>c.contact_id
-   AND ((ca.alias_type='jid' AND ca.normalized_value=ANY(ARRAY[a.pn_jid,a.lid_jid]))
-     OR (ca.alias_type='phone' AND ca.normalized_value=SPLIT_PART(a.pn_jid,'@',1))))
- AND NOT EXISTS (SELECT FROM contact_phones cp JOIN contacts other ON other.id=cp.contact_id AND other.account_id=c.account_id
-   WHERE cp.contact_id<>c.contact_id AND clarin_peer_lookup_phone(cp.phone)=SPLIT_PART(a.pn_jid,'@',1))`, accountID, ids)
+	rows, err := r.db.Query(ctx, verifiedLIDPhonesSQL+` AND c.id=ANY($2::uuid[])`, accountID, ids)
 	if err != nil {
 		return err
 	}
@@ -407,3 +391,22 @@ func (r *ChatRepository) HydratePrivatePeerIdentity(ctx context.Context, account
 	}
 	return rows.Err()
 }
+
+// Only a current device proof without a conflicting CRM identity can supply a LID phone.
+const verifiedLIDPhonesSQL = `SELECT c.id,SPLIT_PART(a.pn_jid,'@',1)
+ FROM chats c
+ JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id AND d.delete_operation_id IS NULL AND COALESCE(NULLIF(d.provider,''),'whatsapp_web')='whatsapp_web'
+ JOIN whatsapp_identity_scopes s ON s.account_id=d.account_id AND s.device_id=d.id AND s.session_fingerprint<>''
+ JOIN whatsapp_peer_identity_aliases a ON a.account_id=s.account_id AND a.device_id=s.device_id AND a.session_generation=s.session_generation AND a.lid_jid=LOWER(BTRIM(c.jid))
+ WHERE c.account_id=$1 AND c.channel_key=clarin_device_chat_channel(c.account_id,c.device_id)
+ AND c.contact_id IS NOT NULL
+ AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
+   AND LOWER(BTRIM(other.jid))=ANY(ARRAY[a.pn_jid,a.lid_jid]))
+ AND NOT EXISTS (SELECT FROM contacts other WHERE other.account_id=c.account_id AND other.id<>c.contact_id
+   AND clarin_peer_lookup_phone(other.phone)=SPLIT_PART(a.pn_jid,'@',1))
+ AND NOT EXISTS (SELECT FROM contact_aliases ca JOIN contacts other ON other.id=ca.contact_id AND other.account_id=ca.account_id
+   WHERE ca.account_id=c.account_id AND ca.contact_id<>c.contact_id
+   AND ((ca.alias_type='jid' AND ca.normalized_value=ANY(ARRAY[a.pn_jid,a.lid_jid]))
+     OR (ca.alias_type='phone' AND ca.normalized_value=SPLIT_PART(a.pn_jid,'@',1))))
+ AND NOT EXISTS (SELECT FROM contact_phones cp JOIN contacts other ON other.id=cp.contact_id AND other.account_id=c.account_id
+   WHERE cp.contact_id<>c.contact_id AND clarin_peer_lookup_phone(cp.phone)=SPLIT_PART(a.pn_jid,'@',1))`

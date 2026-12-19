@@ -42,7 +42,7 @@ interface Device {
   }
 }
 
-interface Contact {
+export interface ChatSearchContact {
   id: string
   jid: string
   phone: string | null
@@ -63,6 +63,7 @@ interface NewChatModalProps {
   isOpen: boolean
   onClose: () => void
   devices: Device[]
+  initialContact?: ChatSearchContact
   preferredDeviceId?: string
   onChatCreated: (chatId: string, confirmedDeviceId?: string) => void
 }
@@ -153,7 +154,7 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
-function getContactDisplayName(contact: Contact): string {
+function getContactDisplayName(contact: ChatSearchContact): string {
   const baseName = contact.custom_name || contact.name || contact.push_name
   const fullName = [baseName, contact.last_name].filter(Boolean).join(' ').trim()
   return fullName || contact.phone || contact.jid
@@ -212,7 +213,7 @@ function authHeaders() {
   return { Authorization: `Bearer ${localStorage.getItem('token') || ''}` }
 }
 
-export default function NewChatModal({ isOpen, onClose, devices, preferredDeviceId, onChatCreated }: NewChatModalProps) {
+export default function NewChatModal({ isOpen, onClose, devices, initialContact, preferredDeviceId, onChatCreated }: NewChatModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
@@ -233,8 +234,8 @@ export default function NewChatModal({ isOpen, onClose, devices, preferredDevice
   const [mode, setMode] = useState<RecipientMode>('search')
   const [searchTerm, setSearchTerm] = useState('')
   const [settledSearchTerm, setSettledSearchTerm] = useState('')
-  const [contacts, setContacts] = useState<Contact[]>([])
-  const [selectedContact, setSelectedContact] = useState<Contact | null>(null)
+  const [contacts, setContacts] = useState<ChatSearchContact[]>([])
+  const [selectedContact, setSelectedContact] = useState<ChatSearchContact | null>(null)
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchLoadingMore, setSearchLoadingMore] = useState(false)
   const [searchError, setSearchError] = useState('')
@@ -296,10 +297,10 @@ export default function NewChatModal({ isOpen, onClose, devices, preferredDevice
       const initialDevice = preferredDeviceId ? compatibleDevices.find(device => device.id === preferredDeviceId) : compatibleDevices.length === 1 ? compatibleDevices[0] : undefined
       setSelectedDevice(initialDevice?.id || '')
       setMode('search')
-      setSearchTerm('')
-      setSettledSearchTerm('')
+      setSearchTerm(initialContact ? getContactDisplayName(initialContact) : '')
+      setSettledSearchTerm(initialContact ? getContactDisplayName(initialContact) : '')
       setContacts([])
-      setSelectedContact(null)
+      setSelectedContact(initialContact || null)
       setSearchLoading(false)
       setSearchLoadingMore(false)
       setSearchError('')
@@ -331,7 +332,7 @@ export default function NewChatModal({ isOpen, onClose, devices, preferredDevice
       interactionCleanupRef.current?.()
     }
     wasOpenRef.current = isOpen
-  }, [compatibleDevices, preferredDeviceId, isOpen])
+  }, [compatibleDevices, preferredDeviceId, isOpen, initialContact])
 
   useEffect(() => {
     if (!isOpen) return
@@ -440,7 +441,7 @@ export default function NewChatModal({ isOpen, onClose, devices, preferredDevice
       }
       if (requestId !== searchRequestRef.current) return
 
-      const rawContacts = Array.isArray(data.contacts) ? data.contacts as Contact[] : []
+      const rawContacts = Array.isArray(data.contacts) ? data.contacts as ChatSearchContact[] : []
       const phoneContacts = rawContacts.filter(contact => Boolean(cleanPhone(contact.phone || '')))
       setContacts(previous => {
         if (!append) return phoneContacts
@@ -507,7 +508,7 @@ export default function NewChatModal({ isOpen, onClose, devices, preferredDevice
     invalidateValidation()
   }
 
-  const handleSelectContact = (contact: Contact) => {
+  const handleSelectContact = (contact: ChatSearchContact) => {
     searchAbortRef.current?.abort()
     searchRequestRef.current += 1
     setSearchLoading(false)

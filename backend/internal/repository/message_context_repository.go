@@ -14,7 +14,7 @@ const contextMessageColumns = `id, account_id, device_id, chat_id, message_id, f
 	is_from_me, is_read, status, delivered_at, read_at, COALESCE(is_edited,false), provider, template_name, timestamp, created_at,
 	quoted_message_id, quoted_body, quoted_sender, quoted_is_from_me,
 	COALESCE(is_revoked,false), COALESCE(is_view_once,false), COALESCE(media_deleted,false),
-	latitude, longitude, contact_name, contact_phone, contact_vcard, sender,link_preview,link_preview_media_asset_id,link_preview_version,forwarding,audio_ptt,sharing_limits`
+	latitude, longitude, contact_name, contact_phone, contact_vcard, sender,link_preview,link_preview_media_asset_id,link_preview_version,forwarding,audio_ptt,sharing_limits,album_id,album_index`
 
 // GetByReference resolves either the local UUID or the WhatsApp message ID,
 // always inside the selected account and chat.
@@ -153,7 +153,7 @@ func scanContextMessage(scanner messageScanner) (*domain.Message, error) {
 		&message.Timestamp, &message.CreatedAt, &message.QuotedMessageID, &message.QuotedBody,
 		&message.QuotedSender, &message.QuotedIsFromMe, &message.IsRevoked, &message.IsViewOnce, &message.MediaDeleted,
 		&message.Latitude, &message.Longitude, &message.ContactName, &message.ContactPhone,
-		&message.ContactVCard, &message.Sender, &message.LinkPreview, &message.LinkPreviewMediaAssetID, &message.LinkPreviewVersion, &message.Forwarding, &message.AudioPTT, &message.SharingLimits,
+		&message.ContactVCard, &message.Sender, &message.LinkPreview, &message.LinkPreviewMediaAssetID, &message.LinkPreviewVersion, &message.Forwarding, &message.AudioPTT, &message.SharingLimits, &message.AlbumID, &message.AlbumIndex,
 	); err != nil {
 		return nil, err
 	}

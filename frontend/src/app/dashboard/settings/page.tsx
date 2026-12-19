@@ -34,8 +34,9 @@ import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDeviceAdministration } from '@/components/settings/useDeviceAdministration'
 import { isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import { DeviceActionError, DeviceDeletionNotice } from '@/components/settings/DeviceDeletionNotice'
+import RemoveDeviceDialog from '@/components/settings/RemoveDeviceDialog'
 import DevicePairingDialog from '@/components/settings/DevicePairingDialog'
-import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_DELETION_CONFIRMATION, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
+import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
 
 interface Account {
   id: string
@@ -1040,6 +1041,8 @@ export default function SettingsPage() {
   const devSavingRef = useRef(false)
   const devReceiveControllers = useRef(new Map<string, AbortController>())
   const [devReceivePendingIds, setDevReceivePendingIds] = useState<Set<string>>(new Set())
+  const [removeDeviceId, setRemoveDeviceId] = useState<string | null>(null)
+  const removeCandidate = removeDeviceId ? findDevice(removeDeviceId) : null
   const [devActionId, setDevActionId] = useState<string | null>(null)
   const devActionDevice = devActionId && devDevices.find(d => d.id === devActionId)
   const [devShowMobileLinkNotice, setDevShowMobileLinkNotice] = useState(false)
@@ -1533,6 +1536,7 @@ export default function SettingsPage() {
     setDevPairing(null)
     setDevShowMobileLinkNotice(false)
     setDevEditing(null)
+    setRemoveDeviceId(null)
     setDevActionId(null)
     setDevCreating(false)
     setDevSaving(false)
@@ -1640,7 +1644,7 @@ export default function SettingsPage() {
   const handleDevDelete = (deviceId: string) => {
     if (!canMutateDevice(deviceId) || devReceiveControllers.current.has(deviceId)) return
     if (isApiDevice(findDevice(deviceId))) { showMessage('error', CLOUD_DELETION_UNAVAILABLE); return }
-    if (confirm(DEVICE_DELETION_CONFIRMATION)) void deleteDevice(deviceId)
+    setRemoveDeviceId(deviceId)
   }
 
   const handleDevUpdate = async () => {
@@ -1694,6 +1698,8 @@ export default function SettingsPage() {
 
   const getDevStatusBadge = (device: DeviceItem) => device.status === 'connected' && !isDeviceDeleting(device)
     ? <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700"><Wifi className="h-3.5 w-3.5" />Conectado</span>
+    : device.status === 'connecting' && !isDeviceDeleting(device)
+      ? <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800"><RefreshCw className="h-3.5 w-3.5" />Conectando…</span>
     : <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700"><WifiOff className="h-3.5 w-3.5" />Desconectado</span>
 
   const getDevProviderBadge = (device: DeviceItem) => {
@@ -2594,6 +2600,19 @@ export default function SettingsPage() {
                   failure={devPairing.failure} stale={devStale} relinkRequired={devPairing.relinkRequired}
                   onClose={closeDevPairing} onRetry={() => devPairing.relinkRequired ? void handleDevReset(devPairing.id) : void handleDevConnect(devPairing.id)}
                   onRefresh={async () => { await fetchDevicesForSettings(true) }} />
+              )}
+
+              {devFormsCurrent && removeCandidate && canMutateDevice(removeCandidate.id) && !isApiDevice(removeCandidate) && (
+                <RemoveDeviceDialog name={removeCandidate.name} onCancel={() => setRemoveDeviceId(null)}
+                  onRelink={isPhoneDeviceView ? undefined : () => {
+                    setRemoveDeviceId(null)
+                    if (devAuthScope === getAuthScope()) handleDevReset(removeCandidate.id)
+                  }}
+                  onRemove={() => {
+                    setRemoveDeviceId(null)
+                    const id = removeCandidate.id
+                    if (devAuthScope === getAuthScope() && canMutateDevice(id) && !devReceiveControllers.current.has(id) && !isApiDevice(findDevice(id))) void deleteDevice(id)
+                  }} />
               )}
 
               {/* Edit device modal */}

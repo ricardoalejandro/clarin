@@ -96,6 +96,9 @@ func applyMessageSendContext(ctx context.Context, msg *domain.Message) {
 	if send, ok := domain.MessageSendContextFrom(ctx); ok && send.AccountID == msg.AccountID {
 		msg.Sender = &send.Sender
 		if send.ChatID == msg.ChatID {
+			if send.AlbumID != nil && msg.MessageType != nil && *msg.MessageType == domain.MessageTypeImage {
+				msg.AlbumID, msg.AlbumIndex = send.AlbumID, send.AlbumIndex
+			}
 			msg.AttentionThroughAt = send.ThroughAt
 			msg.AttentionThroughID = send.ThroughID
 		}

@@ -32,6 +32,7 @@ describe('CRM attention queue', () => {
   })
   it('never invents an advisor for historical or external messages', () => {
     const message = { is_from_me: true } as Message
+    expect(messageAuthor({ ...message, sender:{ origin:'mcp' } })).toEqual({name:'Asistente', origin:'Integración MCP'})
     expect(messageAuthor(message).name).toBe('Autor no registrado')
     expect(messageAuthor({ ...message, sender: { origin: 'whatsapp_external' } }).name).toContain('no identificado')
     expect(messageAuthor({ ...message, sender: { user_id: 'advisor', name: 'Ana', origin: 'quick_reply' } })).toEqual({ name: 'Ana', origin: 'Respuesta rápida' })

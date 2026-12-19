@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 import AccountSwitcher from './AccountSwitcher'
 
-vi.mock('@/lib/api', () => ({ api: vi.fn() }))
+vi.mock('@/lib/api', () => ({ api: vi.fn(), getOnlineSessionTiming: () => ({ session: { account_id: 'current', incognito: true } }) }))
 
 afterEach(() => {
   cleanup()
@@ -34,6 +34,7 @@ describe('AccountSwitcher', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Cambiar cuenta' })
     const input = screen.getByRole('combobox')
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
     expect(dialog).toHaveAttribute('aria-modal', 'true')
     expect(dialog).toHaveAttribute('data-account-switcher-layout', 'centered-modal-mobile-sheet')
     expect(screen.getByText('2,000 cuentas')).toBeInTheDocument()
@@ -44,6 +45,19 @@ describe('AccountSwitcher', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Cambiar cuenta' })).not.toBeInTheDocument())
     expect(trigger).toHaveFocus()
+  })
+
+  it.each([true, false])('selects visibility before switching a superadmin (incognito=%s)', async hidden => {
+    vi.mocked(api).mockResolvedValue(accountsResponse)
+    const onSwitch = vi.fn().mockResolvedValue(null)
+    render(<AccountSwitcher currentAccount={{ id: 'current', name: 'Filial Iquitos' }} accountCount={2} collapsed={false} isSuperAdmin onSwitch={onSwitch} />)
+    fireEvent.click(screen.getByRole('button', { name: /Filial Iquitos/ }))
+    const mode = await screen.findByRole('checkbox', { name: /incógnito/ })
+    expect(mode).toBeChecked()
+    if (!hidden) fireEvent.click(mode)
+    expect(onSwitch).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByText('Filial Lima'))
+    expect(onSwitch).toHaveBeenCalledWith('next', hidden)
   })
 
   it('blocks dismissal during a switch and keeps the modal open after a failed change', async () => {

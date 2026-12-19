@@ -6,35 +6,41 @@ import (
 	"github.com/google/uuid"
 )
 
-func (r *AccountRepository) SessionIdleTimeout(ctx context.Context, id uuid.UUID) (int, error) {
-	var minutes int
-	err := r.db.QueryRow(ctx, `SELECT session_idle_timeout_minutes FROM accounts WHERE id=$1`, id).Scan(&minutes)
-	return minutes, err
+func (r *AccountRepository) SessionPolicy(ctx context.Context, id uuid.UUID) (shared, trusted int, err error) {
+	err = r.db.QueryRow(ctx, `SELECT session_idle_timeout_minutes, trusted_session_idle_timeout_minutes
+		FROM accounts WHERE id=$1 AND is_active`, id).Scan(&shared, &trusted)
+	return
 }
 
-func (r *AccountRepository) UpdateSessionIdleTimeout(ctx context.Context, id, actorID uuid.UUID, minutes int) error {
+func (r *AccountRepository) UpdateSessionPolicy(ctx context.Context, id, actorID uuid.UUID, minutes int, trusted *int) (int, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback(ctx)
 
-	var previous int
-	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&previous); err != nil {
-		return err
+	var previous, previousTrusted int
+	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes, trusted_session_idle_timeout_minutes FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &previousTrusted); err != nil {
+		return 0, err
 	}
-	if previous == minutes {
-		return tx.Commit(ctx)
+	// Older clients update only the shared policy. Preserve the locked value.
+	next := previousTrusted
+	if trusted != nil {
+		next = *trusted
 	}
-	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2, updated_at=NOW() WHERE id=$1`, id, minutes); err != nil {
-		return err
+	if previous == minutes && previousTrusted == next {
+		return next, tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2, trusted_session_idle_timeout_minutes=$3, updated_at=NOW() WHERE id=$1`, id, minutes, next); err != nil {
+		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO security_events (type, account_id, user_id, metadata)
 		VALUES ('account_session_policy_changed', $1, $2,
-			jsonb_build_object('previous_idle_timeout_minutes', $3::integer, 'idle_timeout_minutes', $4::integer))
-	`, id, actorID, previous, minutes); err != nil {
-		return err
+			jsonb_build_object('previous_idle_timeout_minutes', $3::integer, 'idle_timeout_minutes', $4::integer,
+				'previous_trusted_idle_timeout_minutes', $5::integer, 'trusted_idle_timeout_minutes', $6::integer))
+	`, id, actorID, previous, minutes, previousTrusted, next); err != nil {
+		return 0, err
 	}
-	return tx.Commit(ctx)
+	return next, tx.Commit(ctx)
 }

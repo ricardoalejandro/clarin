@@ -889,7 +889,7 @@ type AccountRepository struct {
 func (r *AccountRepository) GetAll(ctx context.Context) ([]*domain.Account, error) {
 	rows, err := r.db.Query(ctx, `
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
-				a.max_users_override, a.session_idle_timeout_minutes,
+				a.max_users_override, a.session_idle_timeout_minutes, a.trusted_session_idle_timeout_minutes,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
 				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,
@@ -909,7 +909,7 @@ func (r *AccountRepository) GetAll(ctx context.Context) ([]*domain.Account, erro
 	var accounts []*domain.Account
 	for rows.Next() {
 		a := &domain.Account{}
-		if err := rows.Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.CreatedAt, &a.UpdatedAt,
+		if err := rows.Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.CreatedAt, &a.UpdatedAt,
 			&a.SubscriptionStatus, &a.TrialEndsAt, &a.CurrentPeriodEnd, &a.GraceEndsAt,
 			&a.UserCount, &a.DeviceCount, &a.ChatCount); err != nil {
 			return nil, err
@@ -923,7 +923,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 	a := &domain.Account{}
 	err := r.db.QueryRow(ctx, `
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
-				a.max_users_override, a.session_idle_timeout_minutes,
+				a.max_users_override, a.session_idle_timeout_minutes, a.trusted_session_idle_timeout_minutes,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
 				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.default_incoming_stage_id, a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,
@@ -935,7 +935,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 		LEFT JOIN subscriptions s ON s.account_id = a.id
 		LEFT JOIN plan_entitlements pe ON pe.plan_code = COALESCE(s.plan_code, a.plan) AND pe.key = 'max_users'
 		WHERE a.id = $1
-		`, id).Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.DefaultIncomingStageID, &a.CreatedAt, &a.UpdatedAt,
+		`, id).Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.DefaultIncomingStageID, &a.CreatedAt, &a.UpdatedAt,
 		&a.SubscriptionStatus, &a.TrialEndsAt, &a.CurrentPeriodEnd, &a.GraceEndsAt,
 		&a.UserCount, &a.DeviceCount, &a.ChatCount,
 		&a.GoogleEmail, &a.GoogleContactGroupID, &a.GoogleConnectedAt, &a.GoogleSyncLimit)
@@ -1876,7 +1876,7 @@ const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web'
  (c.channel_key ~ '^whatsapp_web_group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   OR c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text))))`
 
-func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]*domain.Chat, int, error) {
+func chatMembership(accountID uuid.UUID, filter domain.ChatFilter) (string, []any) {
 	// The count and page share only membership predicates. Joins used to display
 	// each row belong after the page boundary and must not inflate the count.
 	baseQuery := ` WHERE c.account_id=$1 AND c.canonical_chat_id IS NULL AND c.jid NOT LIKE '%@newsletter' AND c.jid NOT LIKE '%@broadcast'`
@@ -1900,6 +1900,9 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	}
 
 	// Device filter
+	if filter.WithoutDevice {
+		baseQuery += " AND c.device_id IS NULL"
+	}
 	if len(filter.DeviceIDs) > 0 {
 		baseQuery += fmt.Sprintf(" AND c.device_id = ANY($%d)", argNum)
 		args = append(args, filter.DeviceIDs)
@@ -1940,18 +1943,11 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		baseQuery += " AND c.is_archived = FALSE"
 	}
 
-	// Search filter
-	if filter.Search != "" {
-		baseQuery += fmt.Sprintf(` AND (c.name ILIKE $%[1]d OR c.jid ILIKE $%[1]d OR EXISTS (
-			SELECT 1 FROM contacts contact WHERE contact.account_id=c.account_id AND contact.id=c.contact_id AND
-			(contact.custom_name ILIKE $%[1]d OR contact.name ILIKE $%[1]d OR contact.push_name ILIKE $%[1]d OR contact.phone ILIKE $%[1]d)))`, argNum)
-		args = append(args, "%"+filter.Search+"%")
-		argNum++
-	}
-
 	// Reaction filter — only chats that have at least one reaction matching the criteria
 	if filter.HasReaction {
-		reactionClause := " AND EXISTS (SELECT 1 FROM message_reactions mr WHERE mr.chat_id = c.id AND mr.account_id = c.account_id"
+		// Match only the latest visible reaction for each author. A replaced
+		// emoji on an older replica cannot put the chat back into the filter.
+		reactionClause := " AND EXISTS (SELECT 1 FROM (" + strings.ReplaceAll(conversationReactionsSQL+conversationReactionOrder, "$2", "c.id") + ") mr WHERE mr.account_id=c.account_id"
 		if filter.ReactionFromMe != nil {
 			reactionClause += fmt.Sprintf(" AND mr.is_from_me = $%d", argNum)
 			args = append(args, *filter.ReactionFromMe)
@@ -1976,18 +1972,20 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		baseQuery += reactionClause
 	}
 
-	// Count total
-	var total int
-	countQuery := "SELECT COUNT(*) FROM chats c" + baseQuery
-	started := time.Now()
-	if err := r.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	counted := time.Now()
+	return baseQuery, args
+}
 
+func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountID uuid.UUID, filter domain.ChatFilter) ([]*domain.Chat, int, error) {
+	baseQuery, args := chatMembership(accountID, filter)
+	if filter.Search != "" {
+		search, values := chatNamePredicate(filter.Search, len(args)+1)
+		baseQuery += search
+		args = append(args, values...)
+	}
+	argNum := len(args) + 1
 	// Resolve only this actor's preferences once. An explicit canonical unpin
 	// outranks an old alias pin, exactly as in SetUserPin and ApplyUserPins.
-	selectQuery := fmt.Sprintf(`WITH prefs AS (
+	prefs := fmt.Sprintf(`WITH prefs AS (
 		SELECT DISTINCT ON (COALESCE(source.canonical_chat_id,source.id))
 			COALESCE(source.canonical_chat_id,source.id) AS chat_id, p.is_pinned,p.pinned_at,p.version
 		FROM chat_user_preferences p
@@ -1995,10 +1993,30 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		WHERE p.account_id=$1 AND p.user_id=$%d::uuid
 		ORDER BY COALESCE(source.canonical_chat_id,source.id), (p.chat_id=COALESCE(source.canonical_chat_id,source.id)) DESC,
 			p.version DESC,p.pinned_at DESC NULLS LAST,p.chat_id
-	), page AS MATERIALIZED (
+	) `, argNum)
+	prefArgs := append(args, filter.ActorID)
+	countQuery, countArgs := "SELECT COUNT(*) FROM chats c", args
+	if filter.Provider == domain.DeviceProviderWhatsAppWeb && filter.Search == "" {
+		// Empty direct chats are still searchable and keep private pin precedence.
+		// Legacy imports can have messages but no denormalized activity date.
+		baseQuery += ` AND (c.jid LIKE '%@g.us' OR c.last_message_at IS NOT NULL
+			OR c.id IN (SELECT chat_id FROM prefs WHERE is_pinned)
+			OR EXISTS (SELECT FROM messages history WHERE history.account_id=c.account_id AND history.chat_id=c.id)
+			OR c.id IN (SELECT source.canonical_chat_id FROM chats source
+				WHERE source.account_id=$1 AND source.canonical_chat_id IS NOT NULL
+				AND EXISTS (SELECT FROM messages history WHERE history.account_id=$1 AND history.chat_id=source.id)))`
+		countQuery, countArgs = prefs+countQuery, prefArgs
+	}
+	var total int
+	started := time.Now()
+	if err := r.db.QueryRow(ctx, countQuery+baseQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	counted := time.Now()
+	selectQuery := prefs + `, page AS MATERIALIZED (
 		SELECT c.id, COALESCE(cp.is_pinned,FALSE) AS is_pinned,cp.pinned_at,COALESCE(cp.version,0) AS pin_version
-		FROM chats c LEFT JOIN prefs cp ON cp.chat_id=c.id`, argNum) + baseQuery
-	args = append(args, filter.ActorID)
+		FROM chats c LEFT JOIN prefs cp ON cp.chat_id=c.id` + baseQuery
+	args = prefArgs
 	argNum++
 	pageOrder := chatPinOrderSQL
 	if filter.PendingOnly {
@@ -2277,9 +2295,9 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 		                      quoted_message_id, quoted_body, quoted_sender, quoted_is_from_me,
 		                      poll_question, poll_max_selections,
 		                      is_revoked, is_view_once, latitude, longitude,
-		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits,mcp_hide_after)
+		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits,mcp_hide_after,album_id,album_index)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb,$46::timestamptz)
+		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb,$46::timestamptz,$47::text,$48::integer)
 		ON CONFLICT (chat_id, message_id) DO NOTHING
 		RETURNING id, created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version
 	`, msg.AccountID, msg.DeviceID, msg.ChatID, msg.MessageID, msg.FromJID, msg.FromName, msg.Body,
@@ -2289,7 +2307,7 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 			msg.PollQuestion, msg.PollMaxSelections,
 			msg.IsRevoked, msg.IsViewOnce, msg.Latitude, msg.Longitude,
 			msg.ContactName, msg.ContactPhone, msg.ContactVCard, msg.Provider, msg.TemplateName,
-			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits, msg.MCPHideAfter,
+			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits, msg.MCPHideAfter, msg.AlbumID, msg.AlbumIndex,
 		).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
 	}
 	tx, err := r.db.Begin(ctx)
@@ -2385,10 +2403,12 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 			}
 			manualDevice = msg.DeviceID
 		}
-		err = tx.QueryRow(ctx, `UPDATE messages SET sender=$4,send_operation_id=$5 WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
+		err = tx.QueryRow(ctx, `UPDATE messages SET sender=$4,send_operation_id=$5,
+		 album_id=COALESCE(album_id,$7::text), album_index=CASE WHEN album_id IS NULL THEN $8::integer ELSE album_index END
+		 WHERE account_id=$1 AND chat_id=$2 AND message_id=$3
 		 AND ($6::uuid IS NULL OR (is_from_me AND device_id=$6::uuid AND provider='whatsapp_web'
 		   AND (send_operation_id IS NULL OR send_operation_id=$5::uuid)))
-		 AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID, manualDevice).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
+		 AND (sender IS NULL OR sender->>'user_id' IS NULL) RETURNING id,created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version,album_id,album_index`, msg.AccountID, msg.ChatID, msg.MessageID, msg.Sender, msg.SendOperationID, manualDevice, msg.AlbumID, msg.AlbumIndex).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion, &msg.AlbumID, &msg.AlbumIndex)
 		if err != nil {
 			return err
 		}
@@ -2458,12 +2478,11 @@ func (r *MessageRepository) SearchByChat(ctx context.Context, accountID, chatID 
 	if err != nil {
 		return nil, 0, err
 	}
-	pattern := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
+	pattern, match := conversationMatch(query)
 	var total int
 	if err := r.db.QueryRow(ctx, `
 		SELECT COUNT(*) FROM messages
-		WHERE account_id=$1 AND chat_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases aliases WHERE aliases.account_id=messages.account_id AND aliases.alias_message_id=messages.id) AND COALESCE(is_revoked,false)=false
-		  AND (LOWER(COALESCE(body,'')) LIKE $3 OR LOWER(COALESCE(media_filename,'')) LIKE $3)
+		WHERE account_id=$1 AND chat_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases aliases WHERE aliases.account_id=messages.account_id AND aliases.alias_message_id=messages.id) AND `+searchableMessageSQL+` AND `+match+`
 	`, accountID, ids, pattern).Scan(&total); err != nil {
 		return nil, 0, err
 	}
@@ -2473,10 +2492,9 @@ func (r *MessageRepository) SearchByChat(ctx context.Context, accountID, chatID 
 		       is_from_me, is_read, status, delivered_at, read_at, COALESCE(is_edited, false), provider, template_name, timestamp, created_at,
 		       quoted_message_id, quoted_body, quoted_sender, quoted_is_from_me,
 		       COALESCE(is_revoked,false), COALESCE(is_view_once,false), COALESCE(media_deleted,false),
-		       latitude, longitude, contact_name, contact_phone, contact_vcard, sender,link_preview,link_preview_media_asset_id,link_preview_version,forwarding,audio_ptt,sharing_limits
+		       latitude, longitude, contact_name, contact_phone, contact_vcard, sender,link_preview,link_preview_media_asset_id,link_preview_version,forwarding,audio_ptt,sharing_limits,album_id,album_index
 		FROM messages
-		WHERE account_id=$1 AND chat_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases aliases WHERE aliases.account_id=messages.account_id AND aliases.alias_message_id=messages.id) AND COALESCE(is_revoked,false)=false
-		  AND (LOWER(COALESCE(body,'')) LIKE $3 OR LOWER(COALESCE(media_filename,'')) LIKE $3)
+		WHERE account_id=$1 AND chat_id=ANY($2::uuid[]) AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases aliases WHERE aliases.account_id=messages.account_id AND aliases.alias_message_id=messages.id) AND `+searchableMessageSQL+` AND `+match+`
 		ORDER BY timestamp DESC, id DESC LIMIT $4 OFFSET $5
 	`, accountID, ids, pattern, limit, offset)
 	if err != nil {
@@ -2494,7 +2512,7 @@ func (r *MessageRepository) SearchByChat(ctx context.Context, accountID, chatID 
 			&msg.Provider, &msg.TemplateName, &msg.Timestamp, &msg.CreatedAt,
 			&msg.QuotedMessageID, &msg.QuotedBody, &msg.QuotedSender, &msg.QuotedIsFromMe,
 			&msg.IsRevoked, &msg.IsViewOnce, &msg.MediaDeleted,
-			&msg.Latitude, &msg.Longitude, &msg.ContactName, &msg.ContactPhone, &msg.ContactVCard, &msg.Sender, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion, &msg.Forwarding, &msg.AudioPTT, &msg.SharingLimits,
+			&msg.Latitude, &msg.Longitude, &msg.ContactName, &msg.ContactPhone, &msg.ContactVCard, &msg.Sender, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion, &msg.Forwarding, &msg.AudioPTT, &msg.SharingLimits, &msg.AlbumID, &msg.AlbumIndex,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -2599,7 +2617,7 @@ func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID, chatID
 	if err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE account_id=$1 AND id=$2 FOR UPDATE`, accountID, chatID).Scan(&locked); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE messages SET is_revoked=true,body=NULL,link_preview=NULL,link_preview_media_asset_id=NULL WHERE account_id=$1 AND chat_id=$2 AND message_id=$3`, accountID, chatID, messageID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE messages m SET is_revoked=true,body=NULL,link_preview=NULL,link_preview_media_asset_id=NULL WHERE m.account_id=$1 AND m.message_id=$3 AND `+privateMutationScopeSQL, accountID, chatID, messageID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE chats c SET
@@ -2615,10 +2633,9 @@ func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID, chatID
 // UpdateBody updates the body text of an edited message
 func (r *MessageRepository) UpdateBody(ctx context.Context, accountID, chatID uuid.UUID, messageID string, newBody string) error {
 	_, err := r.db.Exec(ctx, `
-		UPDATE messages SET body = $4, is_edited = true,link_preview=NULL,link_preview_media_asset_id=NULL
-		WHERE account_id = $1 AND message_id = $2
-		AND chat_id=$3
-	`, accountID, messageID, chatID, newBody)
+		UPDATE messages m SET body = $4, is_edited = true,link_preview=NULL,link_preview_media_asset_id=NULL
+		WHERE m.account_id=$1 AND m.message_id=$3 AND NOT COALESCE(m.is_revoked,false)
+		AND `+privateMutationScopeSQL, accountID, chatID, messageID, newBody)
 	return err
 }
 
@@ -8803,14 +8820,20 @@ func (r *ReactionRepository) Delete(ctx context.Context, accountID, chatID uuid.
 	return result.RowsAffected() > 0, nil
 }
 
-func (r *ReactionRepository) GetByChatID(ctx context.Context, accountID, chatID uuid.UUID) ([]*domain.MessageReaction, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, account_id, chat_id, target_message_id, sender_jid, sender_name, emoji, is_from_me, timestamp, created_at
+// Reactions belong to the provider stanza. If two verified private copies
+// have the same sender's reaction, keep the latest only, including in filters.
+const conversationReactionsSQL = `
+		SELECT DISTINCT ON (target_message_id,sender_jid)
+		  id, account_id, chat_id, target_message_id, sender_jid, sender_name, emoji, is_from_me, timestamp, created_at
 		FROM message_reactions
 		WHERE account_id = $1 AND (chat_id = $2 OR (chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND canonical_chat_id=$2)
- AND EXISTS(SELECT 1 FROM messages m WHERE m.account_id=$1 AND m.chat_id=message_reactions.chat_id AND m.message_id=message_reactions.target_message_id AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id))))
-		ORDER BY timestamp ASC
-	`, accountID, chatID)
+		AND EXISTS(SELECT FROM messages m JOIN chats source ON source.account_id=m.account_id AND source.id=m.chat_id
+		  WHERE m.account_id=$1 AND m.chat_id=message_reactions.chat_id AND m.message_id=message_reactions.target_message_id
+		  AND (source.channel_key='whatsapp_web' OR NOT EXISTS(SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)))))`
+const conversationReactionOrder = ` ORDER BY target_message_id,sender_jid,timestamp DESC,(chat_id=$2) DESC,id DESC`
+
+func (r *ReactionRepository) GetByChatID(ctx context.Context, accountID, chatID uuid.UUID) ([]*domain.MessageReaction, error) {
+	rows, err := r.db.Query(ctx, `SELECT * FROM (`+conversationReactionsSQL+conversationReactionOrder+`) visible ORDER BY timestamp,id`, accountID, chatID)
 	if err != nil {
 		return nil, err
 	}
@@ -8834,13 +8857,7 @@ func (r *ReactionRepository) GetByChatMessageIDs(ctx context.Context, accountID,
 	if len(targetMessageIDs) == 0 {
 		return []*domain.MessageReaction{}, nil
 	}
-	rows, err := r.db.Query(ctx, `
-		SELECT id, account_id, chat_id, target_message_id, sender_jid, sender_name, emoji, is_from_me, timestamp, created_at
-		FROM message_reactions
-		WHERE account_id = $1 AND (chat_id = $2 OR (chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND canonical_chat_id=$2)
- AND EXISTS(SELECT 1 FROM messages m WHERE m.account_id=$1 AND m.chat_id=message_reactions.chat_id AND m.message_id=message_reactions.target_message_id AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)))) AND target_message_id = ANY($3)
-		ORDER BY timestamp ASC
-	`, accountID, chatID, targetMessageIDs)
+	rows, err := r.db.Query(ctx, `SELECT * FROM (`+conversationReactionsSQL+` AND target_message_id = ANY($3)`+conversationReactionOrder+`) visible ORDER BY timestamp,id`, accountID, chatID, targetMessageIDs)
 	if err != nil {
 		return nil, err
 	}

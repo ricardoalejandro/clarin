@@ -10,7 +10,7 @@ async function fixture(page: Page) {
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
-  const chats = [1, 2, 3].map(i => ({ id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
+  const chats = [1, 2, 3].map(i => ({ account_id:'account-qa', id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
@@ -64,7 +64,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, emit, operationChecks }
+  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,data})) }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -218,4 +218,55 @@ test('Escape closes the sticker picker without returning to the list on resize',
   await page.setViewportSize({ width: 375, height: 720 })
   await expect(page.locator('[data-chat-messages-viewport]')).toBeVisible()
   await expect(trigger).toBeVisible()
+})
+
+test('writing and recording arrive on the correct line and appear in the row and the open conversation', async ({page}) => {
+  await page.setViewportSize({width:1440,height:900})
+  const qa=await fixture(page)
+  await page.goto(baseURL+'/dashboard/chats')
+  const row=page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true})
+  await row.click()
+  await expect(page.getByRole('textbox',{name:'Escribe un mensaje…'})).toBeVisible()
+  const data={account_id:'account-qa',device_id:device.id,jid:qa.chats[0].jid,composing:true}
+  qa.signal('typing',{...data,device_id:'other'})
+  qa.signal('typing',{...data,account_id:'other'})
+  qa.signal('presence',{...data,available:true})
+  await expect(page.getByRole('status',{name:'Escribiendo'})).toHaveCount(0)
+  qa.signal('typing',data)
+  await expect(page.getByText('Escribiendo…',{exact:true})).toBeVisible()
+  const dots=page.getByRole('status',{name:'Escribiendo'})
+  await expect(dots).toBeInViewport()
+  await expect(dots.locator('span')).toHaveCount(3)
+  qa.signal('typing',{...data,media:'audio'})
+  await expect(page.getByText('Grabando audio…',{exact:true})).toBeVisible()
+  await expect(page.getByRole('status',{name:'Grabando audio'})).toBeInViewport()
+  qa.signal('typing',{...data,composing:false})
+  await expect(page.getByRole('status',{name:'Grabando audio'})).toHaveCount(0)
+  await expect(page.getByText('Consulta 1',{exact:true})).toBeVisible()
+  expect(qa.sends).toHaveLength(0)
+})
+
+test('opening a chat twice reuses the authorized preview without retrieving an original or another account', async ({page}) => {
+  const qa=await fixture(page)
+  const id='29999999-0000-4000-a000-000000000001'
+  qa.history.get('chat-1')!.push({id,message_id:'photo-1',chat_id:'chat-1',device_id:device.id,is_from_me:false,is_read:true,
+    message_type:'image',media_url:'/api/media/file/10000000-0000-4000-a000-000000000002/uploads/test.jpg',status:'delivered',timestamp:now})
+  let previews=0
+  await page.route('**/api/chats/media/**',async route=>{
+    expect(new URL(route.request().url()).pathname).toBe('/api/chats/media/'+id)
+    expect(new URL(route.request().url()).search).toBe('?view=thumb')
+    previews++
+    await route.fulfill({contentType:'image/png',headers:{'X-Chat-Cache':'session'},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')})
+  })
+  await page.setViewportSize({width:1440,height:900})
+  await page.goto(baseURL+'/dashboard/chats')
+  const photo=page.getByAltText('Imagen',{exact:true})
+  for (let i=0;i<2;i++) {
+    await page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true}).click()
+    await expect(photo).toBeVisible()
+    await expect(photo).toHaveAttribute('src',/^blob:/)
+    await page.getByRole('button',{name:'Conversación con Contacto QA 2',exact:true}).click()
+    await expect(photo).toHaveCount(0)
+  }
+  expect(previews).toBe(1)
 })

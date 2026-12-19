@@ -117,6 +117,7 @@ func TestVersionedPostgres(t *testing.T) {
 		INSERT INTO accounts DEFAULT VALUES;
 		CREATE TABLE users(is_admin boolean);
 		INSERT INTO users VALUES(true);
+		CREATE TABLE user_accounts(user_id uuid, account_id uuid, UNIQUE(user_id, account_id));
 		CREATE TABLE mcp_clients(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid REFERENCES accounts(id),
         events_enabled boolean NOT NULL DEFAULT false, send_only boolean NOT NULL DEFAULT false,
         events_revision bigint NOT NULL DEFAULT 0, sender_revision bigint NOT NULL DEFAULT 0,
@@ -135,6 +136,10 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
+        CREATE TABLE contacts(custom_name text, name text, last_name text, short_name text, push_name text, company text);
+        CREATE TABLE chats(canonical_chat_id uuid, name text);
+        CREATE TABLE messages(id uuid,account_id uuid,timestamp timestamptz,body text,media_filename text,is_revoked boolean,is_view_once boolean);
+        INSERT INTO messages(account_id,body) SELECT id,'¡Sí, Muñoz!' FROM accounts;
         CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
 	// Both indexes can be created on this incompatible legacy table. The
 	// postcondition must roll them and both applied records back together.
@@ -206,7 +211,40 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170003_mcp_task_status'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170003 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect'`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612190003_team_presence'`)
+	exec(`ALTER TABLE team_presence_days ALTER COLUMN active DROP NOT NULL`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("nullable team presence mask accepted")
+	}
+	exec(`ALTER TABLE team_presence_days ALTER COLUMN active SET NOT NULL`)
+	check(`SELECT count(DISTINCT account_id)=2 FROM messages WHERE clarin_chat_key(body)='simunoz'`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(album_id IS NULL AND album_index IS NULL) FROM messages`)
+	exec(`ALTER TABLE messages ALTER COLUMN album_id SET DEFAULT 'unexpected'`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("implicit album association accepted")
+	}
+	exec(`ALTER TABLE messages ALTER COLUMN album_id DROP DEFAULT`)
+	exec(`ALTER INDEX idx_chat_search_messages RENAME TO missing_chat_search_messages`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("missing message search index accepted")
+	}
+	exec(`ALTER INDEX missing_chat_search_messages RENAME TO idx_chat_search_messages`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170004 AND is_applied`)
+	check(`SELECT count(*) >= 2 AND bool_and(trusted_session_idle_timeout_minutes=10080) FROM accounts`)
+	exec(`INSERT INTO accounts(id) VALUES ('00000000-0000-4000-8000-000000000067')`)
+	check(`SELECT bool_and(trusted_session_idle_timeout_minutes=10080) FROM accounts`)
+	exec(`UPDATE accounts SET trusted_session_idle_timeout_minutes=0 WHERE id='00000000-0000-4000-8000-000000000067'`)
+	check(`SELECT count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=0)=1
+		AND count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=10080)>=2 FROM accounts`)
+	if _, err := db.Exec(ctx, `UPDATE accounts SET trusted_session_idle_timeout_minutes=10081`); err == nil {
+		t.Fatal("trusted timeout accepted more than seven days")
+	}
+	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_idle_timeout_minutes SET DEFAULT 0`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("unexpected trusted-device default accepted")
+	}
+	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_idle_timeout_minutes SET DEFAULT 10080`)
+	exec(`DELETE FROM accounts WHERE id='00000000-0000-4000-8000-000000000067'`)
 	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)
 	exec(`ALTER TABLE mcp_event_code_grants ALTER COLUMN reconnect_binding SET DEFAULT ''::bytea`)
 	if _, err := MigrationStatus(ctx, db); err == nil {

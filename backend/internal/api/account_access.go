@@ -24,12 +24,13 @@ func (s *Server) hydrateAccountScopedClaims(ctx context.Context, claims *service
 	var permissions []string
 	err := s.repos.DB().QueryRow(ctx, `
 		SELECT account_user.is_active,COALESCE(account_user.is_super_admin,FALSE),
-			membership.role,COALESCE(role_item.permissions,'{}'::text[])
+			membership.role,COALESCE(role_item.permissions,'{}'::text[]),
+			COALESCE(NULLIF(trim(account_user.display_name),''),account_user.username)
 		FROM users account_user
 		JOIN user_accounts membership ON membership.user_id=account_user.id AND membership.account_id=$2
 		LEFT JOIN roles role_item ON role_item.id=membership.role_id
 		WHERE account_user.id=$1
-	`, claims.UserID, claims.AccountID).Scan(&active, &globalSuperAdmin, &role, &permissions)
+	`, claims.UserID, claims.AccountID).Scan(&active, &globalSuperAdmin, &role, &permissions, &claims.DisplayName)
 	if err != nil {
 		return err
 	}

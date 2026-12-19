@@ -96,7 +96,7 @@ try {
       }, { once: true, capture: true })
       element.click()
     }), expected)
-    await page.getByRole('option', { name: /^Todos los dispositivos/ }).click()
+    await page.getByRole('option', { name: /^Todas las líneas/ }).click()
     await page.waitForFunction(() => document.querySelectorAll('[data-chat-row-id]').length > 1)
     return result
   }

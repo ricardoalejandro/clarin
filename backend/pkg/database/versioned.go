@@ -278,6 +278,38 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612190005_chat_message_album": `SELECT count(*)=2 FROM pg_attribute
+		WHERE attrelid='messages'::regclass AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
+		AND ((attname='album_id' AND atttypid='varchar'::regtype AND atttypmod=164)
+		  OR (attname='album_index' AND atttypid='integer'::regtype))`,
+	"202612190004_chat_search": `SELECT clarin_chat_key('¡MUÑOZ, José!') = 'munozjose'
+        AND clarin_chat_key(NULL)='' AND (SELECT count(*)=4 FROM pg_index i
+        JOIN pg_class idx ON idx.oid=i.indexrelid
+        WHERE i.indisvalid AND i.indisready AND i.indislive AND (
+          (i.indrelid='messages'::regclass AND pg_get_expr(i.indpred,i.indrelid) LIKE '%is_revoked%is_view_once%' AND (
+            (idx.relname='idx_chat_search_messages' AND pg_get_indexdef(i.indexrelid) LIKE '%USING gin%clarin_chat_key%body%clarin_chat_key%media_filename%gin_trgm_ops%')
+            OR (idx.relname='idx_chat_search_account_time' AND pg_get_indexdef(i.indexrelid) LIKE '%USING btree (account_id, %"timestamp" DESC, id DESC)%')))
+          OR (i.indrelid='contacts'::regclass AND idx.relname='idx_chat_search_contacts' AND pg_get_indexdef(i.indexrelid) LIKE '%USING gin%custom_name%last_name%short_name%push_name%company%gin_trgm_ops%')
+          OR (i.indrelid='chats'::regclass AND idx.relname='idx_chat_search_name' AND pg_get_indexdef(i.indexrelid) LIKE '%USING gin%clarin_chat_key%name%gin_trgm_ops%canonical_chat_id IS NULL%')))`,
+	"202612190003_team_presence": `SELECT (
+		SELECT count(*)=6 FROM pg_attribute WHERE attrelid='team_presence_days'::regclass AND attnotnull AND NOT attisdropped AND (
+			(attname IN ('user_id','account_id') AND atttypid='uuid'::regtype) OR
+			(attname='day' AND atttypid='date'::regtype) OR
+			(attname IN ('connected','active') AND atttypid='bit'::regtype AND atttypmod=1440) OR
+			(attname='last_activity_at' AND atttypid='timestamptz'::regtype)))
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='team_presence_days'::regclass
+			AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id, day, user_id)')
+		AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='team_presence_days'::regclass
+			AND contype='f' AND confrelid='user_accounts'::regclass AND confdeltype='c' AND convalidated)`,
+	"202612190002_trusted_sessions": `SELECT EXISTS (
+		SELECT 1 FROM pg_attribute a
+		JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+		JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conname='accounts_trusted_session_idle_timeout_check'
+		WHERE a.attrelid='accounts'::regclass AND a.attname='trusted_session_idle_timeout_minutes'
+			AND a.atttypid='integer'::regtype AND a.attnotnull AND NOT a.attisdropped
+			AND pg_get_expr(d.adbin,d.adrelid)='10080' AND c.contype='c' AND c.convalidated
+			AND pg_get_expr(c.conbin,c.conrelid)='((trusted_session_idle_timeout_minutes = 0) OR ((trusted_session_idle_timeout_minutes >= 5) AND (trusted_session_idle_timeout_minutes <= 10080)))'
+	)`,
 	"202612170004_mcp_dot_reconnect": `SELECT EXISTS (
         SELECT FROM pg_attribute WHERE attrelid='mcp_event_code_grants'::regclass
           AND attname='reconnect_binding' AND atttypid='bytea'::regtype

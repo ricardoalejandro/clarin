@@ -446,7 +446,7 @@ func TestCreateSessionCopiesCurrentInvalidationGeneration(t *testing.T) {
 		userSessionInvalidatedPrefix + userID.String(): marker,
 	}}
 	service := &AuthService{cache: cache}
-	sessionID, _, err := service.createSession(context.Background(), userID, accountID, "tester", 45)
+	sessionID, _, err := service.createSession(context.Background(), userID, accountID, "tester", browserSessionPolicy{minutes: 45})
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}

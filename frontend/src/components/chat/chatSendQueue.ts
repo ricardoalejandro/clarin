@@ -90,15 +90,33 @@ export class ChatSendQueue {
   }
 
   enqueue(item: ManualSend) {
-    if (!this.canEnqueue(item.target)) return Promise.resolve(false)
-    const lane = this.lanes.get(item.target.chatId) || []
-    const job: Job = { ...item, state: 'queued' }
-    this.lanes.set(item.target.chatId, lane)
-    lane.push(job)
-    const result = new Promise<boolean>(resolve => { job.resolve = resolve })
-    if (lane.length === 1) void this.run(job)
-    else this.change(job, 'queued')
-    return result
+    return new Promise<boolean>(resolve => {
+      if (!this.enqueueBatch([item], resolve)) resolve(false)
+    })
+  }
+
+  // Reserve every position before starting the first upload. Only admission
+  // is atomic. Confirmation, discard and retry remain per message.
+  enqueueBatch(items: ManualSend[], resolveFirst?: (sent: boolean) => void) {
+    const target = items[0]?.target
+    if (!target || !this.canEnqueue(target, items.length) || items.some(item => !sameSendTarget(target, item.target))) return false
+    const lane = this.lanes.get(target.chatId) || []
+    const operations = new Set(lane.map(job => job.operationId))
+    const ids = new Set(lane.map(job => job.tempId))
+    for (const item of items) {
+      if (operations.has(item.operationId) || ids.has(item.tempId)) return false
+      operations.add(item.operationId)
+      ids.add(item.tempId)
+    }
+    const jobs = items.map<Job>(item => ({ ...item, state: 'queued' }))
+    jobs[0].resolve = resolveFirst
+    lane.push(...jobs)
+    this.lanes.set(target.chatId, lane)
+    for (const job of jobs) {
+      if (lane[0] === job) void this.run(job)
+      else this.change(job, 'queued')
+    }
+    return true
   }
 
   retry(target: SendTarget, tempId: string) {

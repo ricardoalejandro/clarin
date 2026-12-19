@@ -146,12 +146,11 @@ describe('chat list search and selection', () => {
     await finish(0, [ana, bob])
     const row = screen.getByRole('button', {name: 'Conversación con Ana'})
     type('An')
-    await tick(299)
+    await tick(499)
     expect(screen.getByText('Bob')).toBeInTheDocument()
     await tick(1)
     expect(screen.queryByText('Bob')).toBeNull()
-    expect(reads).toHaveLength(1)
-    await tick(150)
+    expect(reads).toHaveLength(2)
     expect(reads[1].params.get('search')).toBe('An')
     expect(screen.getByRole('button', {name: 'Conversación con Ana'})).toBe(row)
     expect(document.querySelector('.animate-pulse')).toBeNull()
@@ -368,7 +367,7 @@ describe('Chat list canonical membership',()=>{
    return Promise.resolve(json({success:true,devices:[]}));
   }));
   render(<ChatsPage/>);await screen.findByText('Nombre filtro QA');
-  fireEvent.change(screen.getByPlaceholderText('Buscar chats...'),{target:{value:'Nombre filtro'}});
+  fireEvent.change(screen.getByRole('textbox', {name:'Buscar chats'}),{target:{value:'Nombre filtro'}});
   await act(async()=>{await new Promise(r=>setTimeout(r,650))});
   const calls=reconciliations;matches=false;
   await act(async()=>{emit('contact_update',{contact_id:'contact-audit',name:'Nombre nuevo'});await new Promise(r=>setTimeout(r,450))});

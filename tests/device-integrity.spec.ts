@@ -86,14 +86,16 @@ test.describe('Durable device deletion on the disposable laboratory', () => {
       const row = page.locator('article').filter({ has: page.getByText(device.name, { exact: true }) })
       await expect(row).toHaveCount(1)
       await expect(page.getByText(`${before + 1} ${before === 0 ? 'dispositivo' : 'dispositivos'} en la cuenta`, { exact: true })).toBeVisible()
-      page.on('dialog', async dialog => {
-        expect(dialog.type()).toBe('confirm')
-        expect(dialog.message()).toContain('¿Eliminar este dispositivo de Clarín? Se conservarán los chats y contactos.')
-        await dialog.accept()
-      })
+      const confirmRemoval = async () => {
+        const dialog = page.getByRole('dialog').filter({ hasText: 'Eliminar dispositivo' })
+        await expect(dialog).toContainText('Podrías perder mensajes o archivos aún sin sincronizar')
+        await expect(dialog.getByRole('button', { name: 'Volver a vincular' })).toBeVisible()
+        await dialog.getByRole('button', { name: 'Eliminar dispositivo' }).click()
+      }
       const path = `/api/devices/${device.id}`
       failure = await failNext(page, (url, method) => url.pathname === path && method === 'DELETE', 'QA device deletion unavailable')
       await row.getByTitle('Eliminar', { exact: true }).click()
+      await confirmRemoval()
       await expect(row.getByRole('alert')).toContainText('No se pudo confirmar la eliminación.')
       await expect(row).not.toContainText('QA device deletion unavailable')
       expect(failure.didFail()).toBe(true)
@@ -104,6 +106,7 @@ test.describe('Durable device deletion on the disposable laboratory', () => {
 
       const accepted = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'DELETE')
       await row.getByRole('button', { name: 'Reintentar', exact: true }).click()
+      await confirmRemoval()
       const response = await accepted
       expect(response.status()).toBe(202)
       const result = await response.json()

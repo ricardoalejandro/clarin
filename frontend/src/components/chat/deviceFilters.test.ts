@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { reconcileChatDeviceFilters } from './deviceFilters'
 
 describe('canonical chat device filters', () => {
-  it('releases a deleting or removed channel so detached history stays visible', () => {
-    expect(reconcileChatDeviceFilters(['device-a'], [{ id: 'device-a', status: 'deleting' }])).toEqual([])
-    expect(reconcileChatDeviceFilters(['device-a'], [])).toEqual([])
+  it('never widens a deleted selection to all lines', () => {
+    expect(reconcileChatDeviceFilters(['device-a'], [{ id: 'device-a', status: 'deleting' }])).toEqual(['device-a'])
+    expect(reconcileChatDeviceFilters(['device-a'], [])).toEqual(['device-a'])
   })
 
   it('keeps other canonical selections and excludes deletion metadata before status reconciliation', () => {

@@ -49,19 +49,18 @@ describe('Next proxy host boundary and session navigation', () => {
     expect(proxy(request('/signup?next=https%3A%2F%2Fexample.invalid', host)).headers.get('location')).toBe(`https://${APP_HOST}/login`)
   })
 
-  it.each(['', 'auth-token=; refresh-token='])('redirects a dashboard without a nonempty session cookie', async cookie => {
+  it.each(['', 'auth-token=; refresh-token='])('allows only the client shell to decide if a path-scoped refresh is possible', async cookie => {
     const { proxy } = await import('./proxy')
     const response = proxy(request('/dashboard/tasks', APP_HOST, cookie))
-    expect(response.status).toBe(307)
-    expect(response.headers.get('location')).toBe(`https://${APP_HOST}/login`)
+    expect(response.headers.get('location')).toBeNull()
+    expect(response.headers.get('x-middleware-next')).toBe('1')
+    expect(response.headers.get('set-cookie')).toBeNull()
   })
 
   it('does not preserve retired messaging URLs as login destinations', async () => {
     const { proxy } = await import('./proxy')
     const path = '/dashboard/mcp/approvals/00000000-0000-4000-a000-000000000001'
-    const next = new URL(proxy(request(path + '?ignored=yes')).headers.get('location')!)
-    expect(next.pathname).toBe('/login')
-    expect(next.searchParams.has('next')).toBe(false)
+    expect(proxy(request(path + '?ignored=yes')).headers.get('location')).toBeNull()
   })
 
   it.each(['auth-token=synthetic-cookie', 'refresh-token=synthetic-refresh'])('preserves existing client validation for cookie presence without granting or rewriting identity', async cookie => {

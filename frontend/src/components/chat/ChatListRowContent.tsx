@@ -1,3 +1,5 @@
+import { useChatTyping } from './chatTyping'
+import { SearchHighlight } from './chatSearchText'
 import { memo } from 'react'
 import { AlertTriangle, Pin, ShieldBan, Users } from 'lucide-react'
 import type { Chat } from '@/types/chat'
@@ -7,7 +9,8 @@ import { formatTime } from '@/utils/format'
 
 // Selection, focus and menus belong to the row. Keep unchanged names, images
 // and previews mounted while typing, navigating or reconciling another chat.
-export default memo(function ChatListRowContent({ chat }: { chat: Chat }) {
+export default memo(function ChatListRowContent({ chat, query }: { chat: Chat; query?: string }) {
+  const writing = useChatTyping(chat)
   const name = getChatDisplayName(chat)
   const avatar = chatAvatar(chat)
   const phone = formatPhone(chat.jid, chat.contact_phone)
@@ -27,7 +30,7 @@ export default memo(function ChatListRowContent({ chat }: { chat: Chat }) {
     </div>
     <div className="min-w-0 flex-1">
       <div className="flex items-center justify-between gap-1">
-        <h3 className={`truncate text-sm leading-5 ${unread ? 'font-bold text-slate-950' : 'font-semibold text-slate-800'}`}>{name}</h3>
+        <h3 className={`truncate text-sm leading-5 ${unread ? 'font-bold text-slate-950' : 'font-semibold text-slate-800'}`}><SearchHighlight text={name} query={query} /></h3>
         <div className="flex shrink-0 items-center gap-1">
           {chat.is_pinned && <Pin aria-label="Chat fijado para ti" className="h-3 w-3 text-slate-500" />}
           <span className={`whitespace-nowrap text-[11px] tabular-nums ${unread ? 'font-semibold text-emerald-700' : 'text-slate-500'}`}>
@@ -35,10 +38,10 @@ export default memo(function ChatListRowContent({ chat }: { chat: Chat }) {
           </span>
         </div>
       </div>
-      <p className="truncate text-xs leading-4 text-slate-600">{chatPreview(chat)}</p>
+      <p className="truncate text-xs leading-4 text-slate-600">{writing ? <span className="font-medium text-emerald-700">{writing === 'recording' ? 'Grabando audio…' : 'Escribiendo…'}</span> : chatPreview(chat)}</p>
       <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-slate-500">
         {chat.device_name && <span title={chat.device_name} className="max-w-[45%] truncate rounded bg-slate-100 px-1 font-medium text-slate-600">{chat.device_name}</span>}
-        {phone && phone !== name && <span className="truncate" title={phone}>{phone}</span>}
+        {phone && phone !== name && <span className="truncate" title={phone}><SearchHighlight text={phone} query={query} /></span>}
         {chat.lead_is_blocked && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-red-50 px-1 font-medium text-red-700">
           <ShieldBan className="h-3 w-3" />Bloqueado
         </span>}

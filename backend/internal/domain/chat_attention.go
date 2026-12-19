@@ -18,6 +18,9 @@ type MessageSender struct {
 }
 
 type MessageSendContext struct {
+	// Local display metadata only. Each attachment is still an independent send.
+	AlbumID    *string
+	AlbumIndex *int32
 	// The browser send ledger records the stanza before dispatch so a later echo
 	// can prove delivery even if the local insert or HTTP response is lost.
 	RecordProviderAttempt func(context.Context, uuid.UUID, string) error

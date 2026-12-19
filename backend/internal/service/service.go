@@ -103,7 +103,7 @@ func (s *AuthService) SetCache(c *cache.Cache) {
 
 const (
 	jwtAccessTTL                 = 1 * time.Hour      // Access token lives 1 hour
-	refreshTokenTTL              = 7 * 24 * time.Hour // Refresh token lives 7 days
+	refreshTokenTTL              = 30 * 24 * time.Hour // Upper bound for revocation markers and trusted logins
 	loginLockoutTTL              = 15 * time.Minute   // Lockout after max failed attempts
 	maxLoginAttempts             = 5                  // Failed attempts before lockout
 	refreshTokenKeyPrefix        = "refresh:"         // Redis key prefix for refresh tokens
@@ -114,10 +114,9 @@ const (
 	sessionKeyPrefix             = "session:"         // Redis key prefix for active login sessions
 )
 
-// AuthSessionAbsoluteLifetime is the maximum lifetime shared by login
-// sessions and their refresh credentials. HTTP cookie scopes may reuse this
-// duration, but session validity remains canonical in Redis.
-const AuthSessionAbsoluteLifetime = refreshTokenTTL
+// Keep the existing cap for legacy and shared sessions. An explicit trusted
+// login may renew its inactivity window, never its original absolute deadline.
+const AuthSessionAbsoluteLifetime = 7 * 24 * time.Hour
 
 var (
 	// ErrAuthSessionExpired identifies a terminal authentication-session state:
@@ -133,8 +132,10 @@ type JWTClaims struct {
 	AccountID    uuid.UUID `json:"account_id"`
 	SessionID    string    `json:"session_id"`
 	Username     string    `json:"username"`
+	DisplayName  string    `json:"-"` // Resolved at request time, never persisted in a token.
 	IsAdmin      bool      `json:"is_admin"`
 	IsSuperAdmin bool      `json:"is_super_admin"`
+	Incognito    bool      `json:"incognito,omitempty"`
 	Role         string    `json:"role"`
 	Permissions  []string  `json:"permissions"`
 	jwt.RegisteredClaims
@@ -147,6 +148,8 @@ type authSessionData struct {
 	CreatedAt          int64  `json:"created_at"`
 	LastSeen           int64  `json:"last_seen"`
 	IdleTimeoutMinutes int    `json:"idle_timeout_minutes,omitempty"`
+	TrustedDevice      bool   `json:"trusted_device,omitempty"`
+	Incognito          bool   `json:"incognito,omitempty"`
 	InvalidationMarker string `json:"invalidation_marker,omitempty"`
 }
 
@@ -167,6 +170,7 @@ type AuthSessionIdentity struct {
 	SessionID string
 	Username  string
 	CreatedAt time.Time
+	AbsoluteExpiresAt time.Time
 }
 
 // accountSessionAuthority derives an access-token authority snapshot from the
@@ -184,17 +188,25 @@ func accountSessionAuthority(user *domain.User, membership *domain.UserAccount) 
 	return false, append([]string(nil), membership.Permissions...)
 }
 
-func (s *AuthService) storeRefreshCredential(ctx context.Context, refreshToken string, payload []byte) error {
+func (s *AuthService) storeRefreshCredential(ctx context.Context, refreshToken string, payload []byte, deadline time.Time) error {
 	if s.cache == nil {
 		return fmt.Errorf("%w: cache not configured", ErrAuthSessionUnavailable)
 	}
-	if err := s.cache.Set(ctx, refreshTokenKeyPrefix+refreshToken, payload, refreshTokenTTL); err != nil {
+	ttl := time.Until(deadline)
+	if ttl <= 0 {
+		return ErrAuthSessionExpired
+	}
+	if err := s.cache.Set(ctx, refreshTokenKeyPrefix+refreshToken, payload, ttl); err != nil {
 		return fmt.Errorf("%w: refresh credential write failed: %v", ErrAuthSessionUnavailable, err)
 	}
 	return nil
 }
 
 func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret string, restrictions ...OfflineReauthIdentity) (string, string, *domain.User, int, AuthSessionSnapshot, *repository.WhiteboardAuthorityMutationEffect, error) {
+	return s.LoginWithOptions(ctx, username, password, jwtSecret, LoginOptions{}, restrictions...)
+}
+
+func (s *AuthService) LoginWithOptions(ctx context.Context, username, password, jwtSecret string, options LoginOptions, restrictions ...OfflineReauthIdentity) (string, string, *domain.User, int, AuthSessionSnapshot, *repository.WhiteboardAuthorityMutationEffect, error) {
 	if len(restrictions) > 1 {
 		return "", "", nil, 0, AuthSessionSnapshot{}, nil, ErrOfflineIdentityMismatch
 	}
@@ -228,6 +240,9 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 		s.recordLoginFailure(ctx, username)
 		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
 	}
+	if !user.IsActive {
+		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
+	}
 	// Check the requested continuation only after verifying the real password,
 	// but before account normalization, session writes or token issuance.
 	if len(restrictions) == 1 {
@@ -250,7 +265,7 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 	// Normalization can repair legacy global role/admin mirrors. Reload before
 	// minting claims so this login cannot carry the pre-repair authority.
 	user, err = s.repos.User.GetByID(ctx, user.ID)
-	if err != nil || user == nil {
+	if err != nil || user == nil || !user.IsActive {
 		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("failed to reload normalized user authority")
 	}
 	var membership *domain.UserAccount
@@ -291,11 +306,11 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 	// Admins/super_admins get wildcard; agents get their role's permissions
 	isAdmin, permissions := accountSessionAuthority(user, membership)
 
-	minutes, err := s.repos.Account.SessionIdleTimeout(ctx, activeAccountID)
+	policy, err := s.browserPolicy(ctx, activeAccountID, user.IsSuperAdmin, options)
 	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("%w: account session policy lookup failed", ErrAuthSessionUnavailable)
+		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
 	}
-	sessionID, session, err := s.createSession(ctx, user.ID, activeAccountID, user.Username, minutes)
+	sessionID, session, err := s.createSession(ctx, user.ID, activeAccountID, user.Username, policy)
 	if err != nil {
 		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
 	}
@@ -308,6 +323,7 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 		Username:     user.Username,
 		IsAdmin:      isAdmin,
 		IsSuperAdmin: user.IsSuperAdmin,
+		Incognito:    session.Incognito,
 		Role:         activeRole,
 		Permissions:  permissions,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -334,7 +350,7 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 		CreatedAt: session.CreatedAt,
 	}
 	rtJSON, _ := json.Marshal(rtData)
-	if err := s.storeRefreshCredential(ctx, refreshToken, rtJSON); err != nil {
+	if err := s.storeRefreshCredential(ctx, refreshToken, rtJSON, session.absoluteDeadline()); err != nil {
 		_ = s.cache.Del(ctx, sessionKeyPrefix+sessionID)
 		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
 	}
@@ -353,6 +369,10 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 }
 
 func (s *AuthService) SwitchAccount(ctx context.Context, source *JWTClaims, targetAccountID uuid.UUID, oldRefreshToken, jwtSecret string) (string, string, *domain.User, AuthSessionSnapshot, error) {
+	return s.SwitchAccountWithMode(ctx, source, targetAccountID, oldRefreshToken, jwtSecret, nil)
+}
+
+func (s *AuthService) SwitchAccountWithMode(ctx context.Context, source *JWTClaims, targetAccountID uuid.UUID, oldRefreshToken, jwtSecret string, incognito *bool) (string, string, *domain.User, AuthSessionSnapshot, error) {
 	if source == nil || source.SessionID == "" {
 		return "", "", nil, AuthSessionSnapshot{}, ErrAuthSessionExpired
 	}
@@ -393,15 +413,24 @@ func (s *AuthService) SwitchAccount(ctx context.Context, source *JWTClaims, targ
 	}
 	accountRole := membership.Role
 	accountName := membership.AccountName
-	minutes, err := s.repos.Account.SessionIdleTimeout(ctx, targetAccountID)
-	if err != nil || !domain.ValidSessionIdleTimeoutMinutes(minutes) {
-		return "", "", nil, AuthSessionSnapshot{}, fmt.Errorf("%w: account session policy lookup failed", ErrAuthSessionUnavailable)
+	options := LoginOptions{TrustedDevice: previous.TrustedDevice, Incognito: previous.Incognito}
+	if incognito != nil {
+		options.Incognito = *incognito
+	}
+	policy, err := s.browserPolicy(ctx, targetAccountID, user.IsSuperAdmin, options)
+	if err != nil {
+		return "", "", nil, AuthSessionSnapshot{}, err
 	}
 	sessionID := uuid.NewString()
 	session := &authSessionData{
 		UserID: userID.String(), AccountID: targetAccountID.String(), Username: user.Username,
-		CreatedAt: previous.CreatedAt, LastSeen: time.Now().Unix(), IdleTimeoutMinutes: minutes,
+		CreatedAt: previous.CreatedAt, LastSeen: time.Now().Unix(), IdleTimeoutMinutes: policy.minutes,
+		TrustedDevice: policy.trusted, Incognito: policy.incognito,
 		InvalidationMarker: previous.InvalidationMarker,
+	}
+
+	if err := session.validateTime(time.Now()); err != nil {
+		return "", "", nil, AuthSessionSnapshot{}, fmt.Errorf("vuelve a iniciar sesión para acceder con el plazo de la cuenta elegida")
 	}
 
 	// Generate new JWT for the target account
@@ -415,6 +444,7 @@ func (s *AuthService) SwitchAccount(ctx context.Context, source *JWTClaims, targ
 		Username:     user.Username,
 		IsAdmin:      isAdmin,
 		IsSuperAdmin: user.IsSuperAdmin,
+		Incognito:    session.Incognito,
 		Role:         accountRole,
 		Permissions:  permissions,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -535,6 +565,9 @@ func (s *AuthService) ValidateTokenWithSession(ctx context.Context, tokenString,
 	if err != nil {
 		return nil, AuthSessionSnapshot{}, err
 	}
+	if snapshot.Incognito != claims.Incognito || (snapshot.Incognito && !claims.IsSuperAdmin) {
+		return nil, AuthSessionSnapshot{}, errAuthSessionIdentityMismatch
+	}
 	invalidated, err := s.checkUserSessionInvalidated(ctx, claims)
 	if err != nil {
 		recordAuthSessionDiagnostic(claims.SessionID, claims.UserID, claims.AccountID, nil, authSessionDiagnosticReason(err))
@@ -605,7 +638,7 @@ func (s *AuthService) ValidateRefreshTokenReadOnly(ctx context.Context, refreshT
 	}
 	return &AuthSessionIdentity{
 		UserID: userID, AccountID: accountID, SessionID: credential.SessionID,
-		Username: credential.Username, CreatedAt: createdAt,
+		Username: credential.Username, CreatedAt: createdAt, AbsoluteExpiresAt: session.absoluteDeadline(),
 	}, nil
 }
 
@@ -743,8 +776,15 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken, jwtSecr
 	if err != nil {
 		return "", "", AuthSessionSnapshot{}, fmt.Errorf("%w: user lookup failed", ErrAuthSessionUnavailable)
 	}
-	if user == nil || !user.IsActive {
-		return "", "", AuthSessionSnapshot{}, fmt.Errorf("user not found")
+	if user == nil || !user.IsActive || (sessionData.Incognito && !user.IsSuperAdmin) {
+		return "", "", AuthSessionSnapshot{}, ErrAuthSessionExpired
+	}
+	active, err := s.repos.Account.IsActive(ctx, accountID)
+	if err != nil {
+		return "", "", AuthSessionSnapshot{}, fmt.Errorf("%w: account lookup failed", ErrAuthSessionUnavailable)
+	}
+	if !active {
+		return "", "", AuthSessionSnapshot{}, ErrAuthSessionExpired
 	}
 
 	// Resolve current role directly for the active account.
@@ -769,6 +809,7 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken, jwtSecr
 		Username:     user.Username,
 		IsAdmin:      isAdmin,
 		IsSuperAdmin: user.IsSuperAdmin,
+		Incognito:    sessionData.Incognito,
 		Role:         accountRole,
 		Permissions:  permissions,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -797,8 +838,8 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken, jwtSecr
 	return tokenString, newRefreshToken, snapshot, nil
 }
 
-func (s *AuthService) createSession(ctx context.Context, userID, accountID uuid.UUID, username string, minutes int) (string, *authSessionData, error) {
-	if s.cache == nil || !domain.ValidSessionIdleTimeoutMinutes(minutes) {
+func (s *AuthService) createSession(ctx context.Context, userID, accountID uuid.UUID, username string, policy browserSessionPolicy) (string, *authSessionData, error) {
+	if s.cache == nil || !validBrowserTimeout(policy.minutes, policy.trusted) {
 		return "", nil, fmt.Errorf("%w: session policy unavailable", ErrAuthSessionUnavailable)
 	}
 	now := time.Now()
@@ -809,7 +850,8 @@ func (s *AuthService) createSession(ctx context.Context, userID, accountID uuid.
 	}
 	data := &authSessionData{
 		UserID: userID.String(), AccountID: accountID.String(), Username: username,
-		CreatedAt: now.Unix(), LastSeen: now.Unix(), IdleTimeoutMinutes: minutes,
+		CreatedAt: now.Unix(), LastSeen: now.Unix(), IdleTimeoutMinutes: policy.minutes,
+		TrustedDevice: policy.trusted, Incognito: policy.incognito,
 		InvalidationMarker: string(invalidationMarker),
 	}
 	raw, _ := json.Marshal(data)
