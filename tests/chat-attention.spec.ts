@@ -1,6 +1,7 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3011'
+const accountID = '10000000-0000-4000-a000-000000000002'
 const now = '2026-09-21T12:00:00.000Z'
 const device = { id: 'device-qa', name: 'Canal QA', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: { can_start_chat: true, can_check_whatsapp: true, can_send_reaction: true, can_send_sticker: true } }
 const sampleReply = { id: '10000000-0000-4000-8000-000000000001', shortcut: 'bienvenida', title: 'Bienvenida personal', body: 'Hola\n\nGracias', updated_at: now, attachments: [{ id: '20000000-0000-4000-8000-000000000001', media_asset_id: '30000000-0000-4000-8000-000000000001', media_url: '/whatsapp-chat-background.png', media_type: 'image', media_filename: 'bienvenida.png', caption: '*Tu reserva está lista* 😊\nTe esperamos.', position: 0 }], items: [{ id: '40000000-0000-4000-8000-000000000001', type: 'text', text: 'Hola' }, { id: '40000000-0000-4000-8000-000000000002', type: 'media', attachment_id: '20000000-0000-4000-8000-000000000001' }, { id: '40000000-0000-4000-8000-000000000003', type: 'text', text: 'Gracias' }] }
@@ -10,7 +11,7 @@ async function fixture(page: Page) {
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
-  const chats = [1, 2, 3].map(i => ({ account_id:'account-qa', id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
+  const chats = [1, 2, 3].map(i => ({ account_id:accountID, id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
@@ -21,7 +22,7 @@ async function fixture(page: Page) {
     const url = new URL(route.request().url()), path = url.pathname, method = route.request().method()
     const body = method === 'POST' || method === 'PUT' ? route.request().postDataJSON() : {}
     const json = (data: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
-    if (path === '/api/me') return json({ success: true, user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: 'account-qa', account_name: 'Cuenta QA', permissions: ['chats', 'quick_replies_manage'] }, accounts: [] })
+    if (path === '/api/me') return json({ success: true, user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: accountID, account_name: 'Cuenta QA', permissions: ['chats', 'quick_replies_manage'] }, accounts: [] })
     if (path === '/api/devices') return json({ success: true, devices: [device] })
     if (path === '/api/quick-replies') return json({ success: true, quick_replies: [reply], total: 1, has_more: false, next_cursor: '' })
     if (path === `/api/quick-replies/${reply.id}` && method === 'PUT') { saved.push(body); reply = { ...reply, ...body, updated_at: '2026-09-21T13:00:00Z' }; return json({ success: true, quick_reply: reply }) }
@@ -47,11 +48,11 @@ async function fixture(page: Page) {
       return json({ success: true, operation_id: operation, state: 'failed' })
     }
     if (path === '/api/messages/send') {
-      expect(route.request().headers()['x-chat-account-id']).toBe('account-qa')
+      expect(route.request().headers()['x-chat-account-id']).toBe(accountID)
       expect(route.request().headers()['x-chat-user-id']).toBe('advisor-qa')
       sends.push(body)
       if (body.media_type === 'image' && failImage) { failImage = false; return json({ success: false, error: 'Fallo simulado del segundo bloque' }, 503) }
-      const message = { account_id: 'account-qa', chat_id: body.chat_id, device_id: body.device_id, id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
+      const message = { account_id: accountID, chat_id: body.chat_id, device_id: body.device_id, id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
       history.get(body.chat_id)!.push(message)
       return json({ success: true, operation_id: body.client_operation_id, message })
     }
@@ -64,7 +65,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:'account-qa',data})) }
+  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:accountID,data})) }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -227,7 +228,7 @@ test('writing and recording arrive on the correct line and appear in the row and
   const row=page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true})
   await row.click()
   await expect(page.getByRole('textbox',{name:'Escribe un mensaje…'})).toBeVisible()
-  const data={account_id:'account-qa',device_id:device.id,jid:qa.chats[0].jid,composing:true}
+  const data={account_id:accountID,device_id:device.id,jid:qa.chats[0].jid,composing:true}
   qa.signal('typing',{...data,device_id:'other'})
   qa.signal('typing',{...data,account_id:'other'})
   qa.signal('presence',{...data,available:true})
@@ -250,7 +251,12 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
   const qa=await fixture(page)
   const id='29999999-0000-4000-a000-000000000001'
   qa.history.get('chat-1')!.push({id,message_id:'photo-1',chat_id:'chat-1',device_id:device.id,is_from_me:false,is_read:true,
-    message_type:'image',media_url:'/api/media/file/10000000-0000-4000-a000-000000000002/uploads/test.jpg',status:'delivered',timestamp:now})
+    account_id: accountID, message_type:'image',media_url:'/api/media/file/'+accountID+'/uploads/test.jpg',status:'delivered',timestamp:now})
+  qa.history.get('chat-2')!.push({
+    id:'29999999-0000-4000-a000-000000000002', message_id:'foreign', chat_id:'chat-2', device_id:device.id,
+    is_from_me:false, is_read:true, status:'delivered', timestamp:now, account_id:accountID, message_type:'image',
+    media_url:'/api/media/file/30000000-0000-4000-a000-000000000003/uploads/test.jpg',
+  })
   let previews=0
   await page.route('**/api/chats/media/**',async route=>{
     expect(new URL(route.request().url()).pathname).toBe('/api/chats/media/'+id)
@@ -267,6 +273,7 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
     await expect(photo).toHaveAttribute('src',/^blob:/)
     await page.getByRole('button',{name:'Conversación con Contacto QA 2',exact:true}).click()
     await expect(photo).toHaveCount(0)
+    await expect(page.getByText('Archivo no disponible.', {exact:true})).toBeVisible()
   }
   expect(previews).toBe(1)
 })
@@ -274,7 +281,7 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
 test('one remote search highlights accents and jumps to a message without sending read receipts', async ({ page }) => {
   const qa = await fixture(page)
   const msg = {
-    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: 'account-qa', device_id: device.id,
+    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: accountID, device_id: device.id,
     timestamp: now, is_from_me: false, status: 'delivered', is_read: false,
     body: 'Nélida, quería reservar dos plazas', message_type: 'text',
   }
@@ -287,7 +294,7 @@ test('one remote search highlights accents and jumps to a message without sendin
     await route.fulfill({ json: { success: true, messages: [{ ...msg, snippet: msg.body, name: 'Contacto QA 3' }] } })
   })
   await page.route('**/chats/contacts/search?*', route => route.fulfill({ json: {
-    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: 'account-qa' }], has_more: false,
+    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: accountID }], has_more: false,
   } }))
   await page.route('**/old-row/context?*', route => route.fulfill({ json: {
     success: true, messages: [msg], target: msg, history_offset: 0, page_offset: 0,
@@ -313,7 +320,7 @@ test('team count follows real-time changes and loads offline users and reports o
   const stamp = new Date().toISOString()
   const member = { name: 'Asesor de prueba', user_id: 'advisor-2', last_activity_at: stamp, connected_at: stamp }
   const snapshot = {
-    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    success: true, account_id: accountID, viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
     revision: 1, can_report: true,
   }
   const requested: string[] = []
@@ -428,7 +435,7 @@ test('team roster keeps the header and search visible, with notices above the di
     last_activity_at: stamp, connected_at: stamp, offline: i > 4,
   }))
   await page.route('**/api/team-presence**', route => route.fulfill({ json: {
-    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    success: true, account_id: accountID, viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
     revision: 1, can_report: true, members: route.request().url().includes('include_offline') ? members : members.slice(0, 5),
   } }))
   await page.goto(baseURL + '/dashboard/chats')
