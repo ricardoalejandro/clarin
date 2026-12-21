@@ -1,0 +1,24 @@
+{
+  "summary": "Actualiza WhatsMeow a 6986d8707c02. Permite consultar la ficha del remitente en grupos y los estados de contactos verificados. Mejora la búsqueda de reenvíos y la recuperación de fallos parciales. Añade la confirmación para compartir en Mi estado, el menú compacto y un resumen de novedades por usuario.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "expand",
+  "migrations": ["202612210001_product_release"],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Verificar revisión desplegada, respaldo y espacio. Aplicar la ampliación de users y comprobar seen_product_release con valor inicial cero, registro de Goose y compatibilidad de lectura y escritura de la versión previa.",
+    "Actualizar también el verificador browser-smoke del operador. Comprobar el identificador técnico en data-build-version y la versión visible del PR.",
+    "Publicar backend e interfaz de la misma revisión. Probar dos sesiones y dos cuentas del mismo usuario. Solo una recibe el resumen y ambas acceden al historial.",
+    "Verificar en una línea de prueba vinculada inicio, reconexión, recuperación de historial, mensajes privados y de grupo, multimedia, adjuntos, audio, reacciones, citas, ediciones y revocaciones.",
+    "Asegurar que el contenido oculto o de una sola vista queda excluido de vistas previas y reenvíos.",
+    "Con las opciones existentes de estados y sincronización activas, probar anillos, apertura, reproducción, vistos con y sin confirmaciones de lectura, eliminación desde el teléfono y expiración.",
+    "Verificar separación de cuentas y líneas. Los estados de contactos solo viven en memoria durante su vigencia y pueden desaparecer tras reiniciar.",
+    "Sincronizar vistos y validar privacidad con el teléfono antes de habilitar la entrega.",
+    "Abrir una ficha desde el nombre y la foto de grupo y volver al borrador. Probar reenvío por nombre y número, cambio de línea, fallo parcial y reintento desde dos pestañas.",
+    "Comprobar que compartir en Mi estado pide confirmación y requiere la sesión de origen.",
+    "Verificar ffprobe y video de hasta 60 segundos. Publicar únicamente con autorización específica y público de prueba.",
+    "Comprobar salud, versión, OAuth, MCP sin autorización, colas, uso de memoria y errores 429 y 503. Se conserva el inventario de medios existente y la configuración de Docker y MCP."
+  ],
+  "recovery": "Con autorización independiente, volver a las imágenes anteriores de backend, frontend y mcp-file-egress. Conservar la columna aditiva, el registro de Goose, los estados propios y las operaciones de reenvío. No ejecutar Down ni restaurar datos. Revisar en el teléfono las entregas inciertas antes de repetirlas. La reversión no retira estados ni mensajes ya enviados."
+}

@@ -278,6 +278,13 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612210001_product_release": `SELECT EXISTS (
+		SELECT 1 FROM pg_attribute a
+		JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+		WHERE a.attrelid='users'::regclass AND a.attname='seen_product_release'
+		  AND NOT a.attisdropped AND a.attnotnull AND a.atttypid='bigint'::regtype
+		  AND pg_get_expr(d.adbin,d.adrelid)='0'
+	)`,
 	"202612200001_trusted_activity": `SELECT EXISTS (
 		SELECT 1 FROM pg_attribute a
 		JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum

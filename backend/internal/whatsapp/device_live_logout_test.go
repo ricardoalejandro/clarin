@@ -116,8 +116,10 @@ func TestLiveDeviceLogoutContextIsBoundToExactStore(t *testing.T) {
 		if err := other.Delete(ack); err == nil || other.Deleted {
 			t.Fatal("another store reused the logout context")
 		}
-		foreign := *f.active
-		foreign.accountID = uuid.New()
+		foreign := &activeDeviceContainer{
+			DeviceContainer: f.active.DeviceContainer, pool: f.pool,
+			deviceID: f.job.DeviceID, accountID: uuid.New(),
+		}
 		if err := foreign.DeleteDevice(ack, f.device); err == nil {
 			t.Fatal("another account reused the logout context")
 		}

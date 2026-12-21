@@ -1,4 +1,25 @@
-## 2026-12-20
+## 2026-12-21 · v1.0.70
+
+### Conoce a quien escribe
+- En un grupo, toca la foto o el nombre de una persona para abrir su ficha sin salir de la conversación.
+- Si tu línea está desconectada, puedes leer el historial guardado en Clarín sin enviar un visto a WhatsApp.
+
+### Mira los estados
+- Si ves un aro en la foto de un contacto, tócala para ver sus estados. Cada tramo verde es uno que te falta ver.
+
+### Reenvía con menos pasos
+- Busca sin tildes y comprueba qué mensajes se enviaron. Puedes reintentar solo los que fallaron.
+- Elige «Mi estado» para revisar un texto, una foto o un video antes de publicarlo.
+
+### Identifica cada sección
+- Si el menú solo muestra iconos, pasa el puntero sobre uno para ver qué hace. En «Novedades» puedes volver a leer estos cambios.
+
+## 2026-12-20 · v1.0.69
+
+### Más espacio para elegir emojis
+- En el celular, abre los emojis para ver más filas. El teclado vuelve cuando quieras escribir.
+
+## 2026-12-20 · v1.0.68
 
 ### Reacciones y archivos en Chats
 - Cuando el cuadro de texto esté vacío, toca el micrófono para grabar una nota de voz de hasta 10 minutos. Puedes pausar, escuchar, continuar o descartar antes de enviar. Si cambias de chat, la grabación sin enviar se descarta.

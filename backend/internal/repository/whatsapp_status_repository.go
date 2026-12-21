@@ -96,20 +96,24 @@ func (r *WhatsAppStatusRepository) Create(ctx context.Context, status *domain.Wh
 			return fmt.Errorf("media asset is not active")
 		}
 	}
+	id := status.ID
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO whatsapp_statuses (
-			account_id, device_id, whatsapp_message_id, source, kind, text, caption,
+			id,account_id, device_id, whatsapp_message_id, source, kind, text, caption,
 			background_argb, font_style, media_url, media_mimetype, media_size,
 			media_asset_id, status, error_message, privacy, sent_at, expires_at
 		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
+			$19,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
 		)
 		RETURNING id, created_at, updated_at
 	`, status.AccountID, status.DeviceID, status.WhatsAppMessageID, status.Source,
 		status.Kind, status.Text, status.Caption, status.BackgroundARGB,
 		status.FontStyle, status.MediaURL, status.MediaMimetype, status.MediaSize,
 		status.MediaAssetID, status.Status, status.ErrorMessage, status.Privacy,
-		status.SentAt, status.ExpiresAt,
+		status.SentAt, status.ExpiresAt, id,
 	).Scan(&status.ID, &status.CreatedAt, &status.UpdatedAt); err != nil {
 		return err
 	}

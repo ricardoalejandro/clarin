@@ -11,6 +11,16 @@ afterEach(cleanup)
 describe('Clarin mobile app chrome', () => {
   const user = { username: 'qa', display_name: 'Usuario', role: 'user', account_id: 'account-a', account_name: 'Cuenta A', is_admin: false, is_super_admin: false }
 
+  it('opens product news from the account panel without stacking dialogs', () => {
+    const onNews = vi.fn()
+    render(<MobileAppHeader user={user} accountCount={1} activeLabel="Chats" version="1.0.70" hidden={false} onNews={onNews} onSwitchAccount={async () => null} onLogout={async () => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir cuenta' }))
+    expect(screen.getByText(/v1.0.70/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Ver novedades' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(onNews).toHaveBeenCalledOnce()
+  })
+
   it('opens the single storage experience from the account panel and closes that panel', () => {
     render(<MobileAppHeader user={user} accountCount={1} activeLabel="Chats" version="test" hidden={false} onSwitchAccount={async () => null} onLogout={async () => {}} />)
     fireEvent.click(screen.getByRole('button', { name: 'Abrir cuenta' }))

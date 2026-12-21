@@ -22,6 +22,7 @@ import NewChatModal, { type ChatSearchContact } from '@/components/chat/NewChatM
 import { bindingRevision, chatDeletionIssue, continuityChatIds, continuityDeviceMatches, parseChatContinuityEvent, reconcileContinuityRows, remapContinuityIds, remapContinuityDeviceFilter, restrictedChatContinuity, verifiedChatContinuity, type ChatContinuityEvent } from '@/components/chat/chatContinuity'
 import { mergeChatSnapshot } from '@/components/chat/chatExperience'
 import ChatPanel from '@/components/chat/ChatPanel'
+import type { SenderShortcut } from '@/components/chat/ChatSender'
 import GroupDetailsPanel, { type GroupDetailsPanelHandle } from '@/components/chat/GroupDetailsPanel'
 import ChatDetailsSurface from '@/components/chat/ChatDetailsSurface'
 import GroupIdentityRecoveryNotice from '@/components/chat/GroupIdentityRecoveryNotice'
@@ -31,6 +32,8 @@ import { usePersonalChatPins } from '@/components/chat/usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
 import { isGroupChat } from '@/utils/chatGroups'
 import ChatListRowContent from '@/components/chat/ChatListRowContent'
+import ContactStatusViewer from '@/components/chat/ContactStatusViewer'
+import { useContactStatuses } from '@/components/chat/useContactStatuses'
 import ContactPanel, { type ContactPanelHandle } from '@/components/chat/ContactPanel'
 import OwnStatusesCenter from '@/components/chat/OwnStatusesCenter'
 import { useChatHistoryLayer } from '@/components/chat/useChatHistoryLayer'
@@ -406,6 +409,8 @@ function ScopedChatsPage() {
   const [showContactInfo, setShowContactInfo] = useState(false)
   const contactPanelRef = useRef<ContactPanelHandle>(null)
   const groupPanelRef = useRef<GroupDetailsPanelHandle>(null)
+  const [groupSender, setGroupSender] = useState<SenderShortcut>()
+  useEffect(() => { if (!showContactInfo) setGroupSender(undefined) }, [showContactInfo])
   const participantCloseGuard = useRef<(() => boolean) | null>(null)
   const bindParticipantCloseGuard = useCallback((guard: (() => boolean) | null) => { participantCloseGuard.current = guard }, [])
   const participantScope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
@@ -447,6 +452,8 @@ function ScopedChatsPage() {
     estimateSize: () => 64,
     overscan: 6,
   })
+  const virtualRows = chatVirtualizer.getVirtualItems()
+  const statuses = useContactStatuses(visibleChats, devices, virtualRows[0]?.index ?? 0, virtualRows.at(-1)?.index ?? 0)
 
   useLayoutEffect(() => {
     const anchor = listAnchorRef.current
@@ -675,7 +682,7 @@ function ScopedChatsPage() {
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       if (showMobileFilters) { setShowMobileFilters(false); return }
-      if (deleteRequest || deleting || showNewChatModal || showOwnStatuses) return
+      if (deleteRequest || deleting || showNewChatModal || showOwnStatuses || statuses.viewer) return
       if (openRowMenuId) { closeRowMenu(true); return }
       // ContactPanel owns Escape so its nested dialogs can remain the top layer.
       if (showContactInfo) return
@@ -683,7 +690,7 @@ function ScopedChatsPage() {
     }
     document.addEventListener('keydown', h)
     return () => document.removeEventListener('keydown', h)
-  }, [closeRowMenu, deleteRequest, deleting, openRowMenuId, returnFromCompactSurface, selectedChat, showContactInfo, showMobileFilters, showNewChatModal, showOwnStatuses])
+  }, [closeRowMenu, deleteRequest, deleting, openRowMenuId, returnFromCompactSurface, selectedChat, showContactInfo, showMobileFilters, showNewChatModal, showOwnStatuses, statuses.viewer])
 
   useEffect(() => {
     if (layoutMode !== 'compact') setShowMobileFilters(false)
@@ -1630,6 +1637,12 @@ function ScopedChatsPage() {
               </div>
             )}
 
+            {statuses.failed && !chatListError && (
+              <div role="status" className="flex min-h-11 items-center justify-between px-2 text-xs text-slate-600">
+                No se pudieron cargar algunos estados.
+                <button type="button" className="min-h-11 rounded-lg px-2 font-semibold text-emerald-700 hover:bg-emerald-50" onClick={statuses.retry}>Reintentar</button>
+              </div>
+            )}
             {chatListError && visibleChats.length > 0 && (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 pl-3 pr-1 text-xs text-slate-600" role="alert">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
@@ -1678,7 +1691,7 @@ function ScopedChatsPage() {
             </div>
             ) : (
                 <div style={{ height: chatVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
-                {chatVirtualizer.getVirtualItems().map(virtualRow => {
+                {virtualRows.map(virtualRow => {
                     const chat = visibleChats[virtualRow.index]
                     if (!chat) return null
                     return (
@@ -1729,7 +1742,9 @@ function ScopedChatsPage() {
                           </label>
                         )}
 
-                        <ChatListRowContent chat={chat} query={search.preview} />
+                        <ChatListRowContent chat={chat} query={search.preview}
+                          statuses={selectionMode ? undefined : statuses.get(chat.id)}
+                          onOpenStatuses={statuses.open} />
 
                         {!selectionMode && (
                           <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
@@ -1835,8 +1850,13 @@ function ScopedChatsPage() {
                   readOnlyReason={!selectedChat.device_id ? 'Historial de solo lectura. No hay una línea de WhatsApp verificada disponible para enviar.' : undefined}
                   suspended={outsideDeviceFilter}
 	                onClose={closeConversation}
-	                onContactInfoToggle={show => {
-	                  if (show) openContactInfo()
+	                onContactInfoToggle={(show, sender) => {
+	                  if (sender) {
+	                    if (groupPanelRef.current?.canClose() === false) return
+	                    setGroupSender(sender)
+	                    // The profile owns the Back step when opened from a message.
+	                    openContactInfo(false)
+	                  } else if (show) openContactInfo()
 	                  else closeDetails()
 	                }}
 	                contactInfoOpen={showContactInfo}
@@ -1885,7 +1905,7 @@ function ScopedChatsPage() {
             key="conversation-details-surface"
             mode={layoutMode} width={rightPanelWidth} suspended={Boolean(participantChat)}
           >
-            {isGroupChat(selectedChat) ? <GroupDetailsPanel ref={groupPanelRef} chat={selectedChat} suspended={Boolean(participantChat)} onOpenChat={changeParticipantChat} onClose={() => returnFromCompactSurface('details')} /> : <ContactPanel
+            {isGroupChat(selectedChat) ? <GroupDetailsPanel ref={groupPanelRef} sender={groupSender} chat={selectedChat} suspended={Boolean(participantChat)} onOpenChat={changeParticipantChat} onClose={() => returnFromCompactSurface('details')} /> : <ContactPanel
               ref={contactPanelRef}
               chatId={selectedChat.id}
               isOpen={true}
@@ -1969,6 +1989,7 @@ function ScopedChatsPage() {
         preferredDeviceId={!historyOnly && filterDevices.length === 1 ? filterDevices[0] : undefined}
       />
 
+      {statuses.viewer && <ContactStatusViewer {...statuses.viewer} />}
       <OwnStatusesCenter
         open={showOwnStatuses}
         devices={devices}

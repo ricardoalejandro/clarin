@@ -73,6 +73,7 @@ func (p *DevicePool) cancelSessionWork(instance *DeviceInstance) {
 		return
 	}
 	instance.work.endSocket(false)
+	instance.contactStatuses.clear()
 }
 
 // A transport cut permits a new authenticated socket on this instance. A

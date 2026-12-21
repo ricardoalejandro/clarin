@@ -42,6 +42,8 @@ import { canUseUtilities, isUtilitiesPath, UTILITIES_HREF, UTILITIES_PERMISSION 
 import { effectiveUtilitiesNavigation, useUtilitiesWorkspacePreferences, UtilitiesWorkspacePreferencesProvider } from '@/lib/utilitiesWorkspacePreferences'
 import { browserOfflineV5Client } from '@/offline-v5/client'
 import { useChangelog } from './useChangelog'
+import { ProductNews } from './ProductNews'
+import { DashboardNavItem } from './DashboardNavItem'
 import { shouldToggleErosFromKeyboard } from '@/lib/dashboardKeyboard'
 import {
   availableMobileAppModules,
@@ -51,36 +53,37 @@ import {
   mobileAppModuleForPath,
 } from '@/lib/mobileApp'
 import {
-  MessageSquare,
+  MessagesSquare,
   Settings,
   LogOut,
   Menu,
   X,
   LayoutDashboard,
-  Contact,
+  NotebookTabs,
   PanelLeftClose,
   PanelLeftOpen,
   Tags,
   Shield,
-  BookOpenCheck,
+  GraduationCap,
   Workflow,
   CalendarCheck,
-  Radio,
-  ClipboardList,
-  ListChecks,
+  Megaphone,
+  ClipboardPenLine,
+  ListTodo,
+  Gamepad2,
   Sparkles,
-  Files,
-  Database,
-  Handshake,
+  LayoutTemplate,
+  HardDrive,
+  Kanban,
   RefreshCw,
-  FileText,
+  Newspaper,
   Bot,
   AlertTriangle,
   CreditCard,
   Smartphone,
   BarChart3,
   CloudCog,
-  PenTool,
+  Presentation,
   Wrench,
 } from 'lucide-react'
 
@@ -93,6 +96,9 @@ interface User {
   role: string
   account_id: string
   account_name: string
+  product_version?: string
+  product_build?: string
+  product_release_pending?: boolean
   plan?: string
   subscription_status?: string
   subscription_active?: boolean
@@ -203,7 +209,12 @@ function DashboardLayoutContent({
   }, [chatsSidebarKey])
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const [serverVersion, setServerVersion] = useState<string | null>(null)
-  const { changelog, open: loadChangelog, close: closeChangelog } = useChangelog(isOffline)
+  const clientVersion = process.env.NEXT_PUBLIC_BUILD_VERSION || 'dev'
+  const productVersion = user?.product_version || clientVersion
+  const canShowRelease = pwaReady && startup === 'ready' && user?.subscription_active !== false
+  const { changelog, open: loadChangelog, close: closeChangelog } = useChangelog(
+    isOffline || sessionBlocked, canShowRelease ? identity : null, clientVersion,
+  )
   const showChangelog = changelog !== null
   const [isErosOpen, setIsErosOpen] = useState(false)
   useEffect(() => { if (!erosAvailable) setIsErosOpen(false) }, [erosAvailable])
@@ -215,7 +226,6 @@ function DashboardLayoutContent({
     setConversationActive: setChatConversationActive,
   }), [])
   const chatKeyboardSessionRef = useRef(false)
-  const clientVersion = process.env.NEXT_PUBLIC_BUILD_VERSION || 'dev'
 
   useEffect(() => {
     if (!runtimeNeedsOfflineUnlock(offlineRuntime)) return
@@ -522,33 +532,6 @@ function DashboardLayoutContent({
     }
   }, [checkForUpdate, isOffline])
 
-  const changelogDialog = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const dialog = changelogDialog.current
-    if (!showChangelog || !dialog) return
-    const trigger = document.activeElement
-    dialog.querySelector('button')?.focus()
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Tab') {
-        const buttons = Array.from(dialog.querySelectorAll('button'))
-        const index = buttons.findIndex(button => button === document.activeElement)
-        const next = index < 0 ? 0 : (index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length
-        e.preventDefault()
-        buttons[next]?.focus()
-      }
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        e.preventDefault()
-        closeChangelog()
-      }
-    }
-    document.addEventListener('keydown', handler, true)
-    return () => {
-      document.removeEventListener('keydown', handler, true)
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
-    }
-  }, [showChangelog, closeChangelog])
-
   const dismissUpdate = () => {
     setUpdateAvailable(false)
     if (serverVersion) sessionStorage.setItem('dismissed_version', serverVersion)
@@ -648,23 +631,23 @@ function DashboardLayoutContent({
   const navItems = [
     { href: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', desc: 'Panel principal' },
     { href: '/dashboard/reports', icon: BarChart3, label: 'Reportería', desc: 'WhatsApp por grupos' },
-    { href: '/dashboard/chats', icon: MessageSquare, label: 'Chats', desc: 'Conversaciones WhatsApp' },
+    { href: '/dashboard/chats', icon: MessagesSquare, label: 'Chats', desc: 'Conversaciones WhatsApp' },
     { href: '/dashboard/chat-api', icon: CloudCog, label: 'Chat API', desc: 'Canal oficial de Meta' },
-    { href: '/dashboard/contacts', icon: Contact, label: 'Contactos', desc: 'Directorio de contactos' },
-    { href: '/dashboard/programs', icon: BookOpenCheck, label: 'Programas', desc: 'Programas educativos' },
+    { href: '/dashboard/contacts', icon: NotebookTabs, label: 'Contactos', desc: 'Directorio de contactos' },
+    { href: '/dashboard/programs', icon: GraduationCap, label: 'Programas', desc: 'Programas educativos' },
     { href: '/dashboard/automations', icon: Workflow, label: 'Automatizaciones', desc: 'Flujos automáticos' },
     { href: '/dashboard/bots', icon: Bot, label: 'Bots', desc: 'Respuestas conversacionales' },
     { href: '/dashboard/devices', icon: Smartphone, label: 'Dispositivos', desc: 'Canales WhatsApp' },
-    { href: '/dashboard/leads', icon: Handshake, label: 'Leads', desc: 'Prospectos y oportunidades' },
+    { href: '/dashboard/leads', icon: Kanban, label: 'Leads', desc: 'Prospectos y oportunidades' },
     { href: '/dashboard/events', icon: CalendarCheck, label: 'Eventos', desc: 'Gestión de eventos' },
-    { href: '/dashboard/broadcasts', icon: Radio, label: 'Difusión', desc: 'Mensajes masivos' },
-    { href: '/dashboard/surveys', icon: ClipboardList, label: 'Encuestas', desc: 'Formularios y encuestas' },
-    { href: '/dashboard/tasks', icon: ListChecks, label: 'Tareas', desc: 'Pendientes y seguimiento' },
-    { href: '/dashboard/whiteboards', icon: PenTool, label: 'Pizarras', desc: 'Lienzos visuales colaborativos' },
-    { href: '/dashboard/dynamics', icon: Sparkles, label: 'Dinámicas', desc: 'Actividades interactivas' },
-    { href: '/dashboard/documents', icon: Files, label: 'Plantillas', desc: 'Editor de plantillas' },
+    { href: '/dashboard/broadcasts', icon: Megaphone, label: 'Difusión', desc: 'Mensajes masivos' },
+    { href: '/dashboard/surveys', icon: ClipboardPenLine, label: 'Encuestas', desc: 'Formularios y encuestas' },
+    { href: '/dashboard/tasks', icon: ListTodo, label: 'Tareas', desc: 'Pendientes y seguimiento' },
+    { href: '/dashboard/whiteboards', icon: Presentation, label: 'Pizarras', desc: 'Lienzos visuales colaborativos' },
+    { href: '/dashboard/dynamics', icon: Gamepad2, label: 'Dinámicas', desc: 'Actividades interactivas' },
+    { href: '/dashboard/documents', icon: LayoutTemplate, label: 'Plantillas', desc: 'Editor de plantillas' },
     { href: '/dashboard/tags', icon: Tags, label: 'Etiquetas', desc: 'Organización por etiquetas' },
-    { href: '/dashboard/storage', icon: Database, label: 'Almacenamiento', desc: 'Archivos y espacio' },
+    { href: '/dashboard/storage', icon: HardDrive, label: 'Almacenamiento', desc: 'Archivos y espacio' },
     { href: UTILITIES_HREF, icon: Wrench, label: 'Utilitarios', desc: 'Edita, convierte y verifica datos' },
     { href: '/dashboard/settings', icon: Settings, label: 'Configuración', desc: 'Ajustes del sistema' },
     ...(user?.is_super_admin ? [{ href: '/dashboard/admin', icon: Shield, label: 'Admin', desc: 'Administración global' }] : []),
@@ -830,31 +813,9 @@ function DashboardLayoutContent({
               (item.href !== '/dashboard' && pathname.startsWith(item.href))
 
             return (
-              <Link
-                key={item.href}
-                href={item.href}
-                aria-label={item.label}
-                onClick={() => setSidebarOpen(false)}
-                className={`
-                  group/nav relative flex min-h-11 lg:min-h-0 items-center ${isCollapsed ? 'justify-center px-2' : 'gap-3 px-3'} py-2 rounded-lg transition-all duration-200 text-[13px]
-                  ${isActive
-                    ? 'bg-emerald-500/15 text-emerald-400 font-semibold shadow-sm shadow-emerald-500/10'
-                    : 'text-slate-400 hover:bg-slate-700/50 hover:text-slate-200'
-                  }
-                `}
-              >
-                <item.icon className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 group-hover/nav:scale-110 ${isActive ? 'text-emerald-400' : ''}`} />
-                {!isCollapsed && <span className="truncate">{item.label}</span>}
+              <DashboardNavItem key={item.href} item={item} active={isActive} collapsed={isCollapsed} onClick={() => setSidebarOpen(false)}>
                 {!isCollapsed && item.href === '/dashboard/tasks' && <TaskBadge />}
-                {!isCollapsed && isActive && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
-                {isCollapsed && (
-                  <div className="absolute left-full ml-3 px-3 py-2 bg-slate-900 rounded-lg shadow-xl shadow-black/30 opacity-0 invisible group-hover/nav:opacity-100 group-hover/nav:visible transition-all duration-150 pointer-events-none z-50 whitespace-nowrap border border-slate-700/50">
-                    <p className="text-sm font-medium text-white">{item.label}</p>
-                    {'desc' in item && <p className="text-[11px] text-slate-400 mt-0.5">{(item as any).desc}</p>}
-                    <div className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-2 bg-slate-900 rotate-45 border-l border-b border-slate-700/50" />
-                  </div>
-                )}
-              </Link>
+              </DashboardNavItem>
             )
           })}
         </nav>
@@ -934,15 +895,16 @@ function DashboardLayoutContent({
         {!isOffline && <div className={`shrink-0 ${isCollapsed ? 'px-2 pb-2' : 'px-2.5 pb-3'}`}>
           <button
             onClick={openChangelog}
-            title="Ver changelog"
-            className={`w-full flex items-center ${isCollapsed ? 'justify-center' : 'gap-1.5 px-2.5'} py-1 rounded-md hover:bg-slate-700/50 transition-all duration-200 group`}
+            title={isCollapsed ? `Novedades · v${productVersion}` : 'Ver novedades'}
+            data-build-version={clientVersion}
+            aria-label={`Novedades de Clarín, versión ${productVersion}`}
+            className={`flex min-h-11 w-full items-center rounded-xl text-slate-300 transition-colors hover:bg-slate-700/60 hover:text-white focus-visible:outline-emerald-300 lg:min-h-9 ${isCollapsed ? 'justify-center' : 'gap-2 px-3'}`}
           >
-            <FileText className="w-3 h-3 text-slate-600 group-hover:text-slate-400 shrink-0" />
-            {!isCollapsed && (
-              <span className="text-[10px] text-slate-600 group-hover:text-slate-400 font-mono truncate">
-                v{clientVersion}
-              </span>
-            )}
+            <Newspaper aria-hidden="true" className={isCollapsed ? 'h-5 w-5' : 'h-4 w-4'} />
+            {!isCollapsed && <>
+              <span className="text-xs font-medium">Novedades</span>
+              <span className="ml-auto truncate text-xs tabular-nums text-slate-300">v{productVersion}</span>
+            </>}
           </button>
         </div>}
       </DashboardFocusSidebar>}
@@ -955,7 +917,6 @@ function DashboardLayoutContent({
             <div className="flex min-w-0 items-center gap-2 text-sm">
               <RefreshCw className="w-4 h-4" />
               <span className="min-w-0 truncate font-medium">Nueva versión disponible</span>
-              {serverVersion && <span className="min-w-0 truncate text-emerald-100 text-xs">v{serverVersion}</span>}
             </div>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -987,7 +948,8 @@ function DashboardLayoutContent({
             accountCount={accountCount}
             activeLabel={mobileModule?.label || (pathname === '/dashboard/storage' ? 'Almacenamiento' : subscriptionRecoveryPath ? 'Configuración' : 'Clarin móvil')}
             storageAvailable={!isOffline}
-            version={clientVersion}
+            version={productVersion}
+            onNews={isOffline ? undefined : openChangelog}
             hidden={chatConversationActive || chatComposerKeyboardOpen || chatComposerAccessoryOpen}
             onSwitchAccount={handleSwitchAccount}
             onLogout={handleLogout}
@@ -1050,86 +1012,8 @@ function DashboardLayoutContent({
 
     </div>
 
-    {/* Changelog Modal */}
-    {showChangelog && (
-      <div className="responsive-dialog-backdrop fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center">
-        <div ref={changelogDialog} role="dialog" aria-modal="true" aria-label="Novedades" className="responsive-dialog-panel bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
-          {/* Header */}
-          <div className="flex shrink-0 items-center justify-between gap-3 px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:py-5 border-b border-slate-100">
-            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
-              <h2 className="text-lg font-bold text-slate-800">Novedades</h2>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 rounded-full">
-                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                <span className="break-all text-xs font-semibold text-emerald-700 font-mono">v{clientVersion}</span>
-              </span>
-            </div>
-            <button onClick={closeChangelog} className="flex h-11 w-11 shrink-0 items-center justify-center hover:bg-slate-100 rounded-lg transition-colors" title="Cerrar (Esc)" aria-label="Cerrar novedades">
-              <X className="w-5 h-5 text-slate-400" />
-            </button>
-          </div>
-          {/* Body */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
-            {changelog.phase === 'error' ? (
-              <div role="alert" className="flex flex-col items-center gap-3 py-8 text-center text-sm text-slate-600">
-                No se pudieron cargar las novedades.
-                <button type="button" onClick={openChangelog} className="min-h-11 rounded-xl bg-emerald-700 px-4 font-medium text-white hover:bg-emerald-800">
-                  Reintentar
-                </button>
-              </div>
-            ) : changelog.phase === 'ready' && !changelog.sections.length ? (
-              <p role="status" className="py-8 text-center text-sm text-slate-600">Aún no hay novedades publicadas.</p>
-            ) : changelog.phase === 'ready' ? (
-              <div className="space-y-6">
-                {(() => {
-                  const badgeColors: Record<string, string> = {
-                    '✨': 'bg-blue-50 text-blue-600 border-blue-100',
-                    '🐛': 'bg-red-50 text-red-600 border-red-100',
-                    '💄': 'bg-purple-50 text-purple-600 border-purple-100',
-                    '⚡': 'bg-amber-50 text-amber-600 border-amber-100',
-                    '🔧': 'bg-slate-50 text-slate-600 border-slate-200',
-                  }
-                  return changelog.sections.map((dateSection, di) => (
-                    <div key={di}>
-                      <div className="flex items-center gap-2 mb-4">
-                        <div className="w-2 h-2 bg-slate-300 rounded-full" />
-                        <h3 className="text-sm font-bold text-slate-700">{dateSection.date}</h3>
-                        <div className="flex-1 border-t border-slate-100" />
-                      </div>
-                      <div className="space-y-4 pl-2">
-                        {dateSection.builds.map((build, bi) => (
-                          <div key={bi} className="bg-slate-50/50 rounded-xl border border-slate-100 overflow-hidden">
-                            <div className="px-4 py-2.5 border-b border-slate-100 bg-white">
-                              <h4 className="text-xs font-semibold text-emerald-600">{build.title}</h4>
-                            </div>
-                            <div className="px-4 py-2.5 space-y-1.5">
-                              {build.items.map((item, ii) => (
-                                <div key={ii} className="flex items-start gap-2.5">
-                                  {item.emoji ? (
-                                    <span className={`text-[10px] px-1.5 py-0.5 rounded-md shrink-0 mt-0.5 border ${badgeColors[item.emoji] || 'bg-slate-50 text-slate-500 border-slate-200'}`}>{item.emoji}</span>
-                                  ) : (
-                                    <span className="w-1.5 h-1.5 bg-slate-300 rounded-full shrink-0 mt-2" />
-                                  )}
-                                  <span className="text-sm text-slate-600 leading-relaxed">{item.text}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ))
-                })()}
-              </div>
-            ) : (
-              <div role="status" className="flex items-center justify-center py-12">
-                <span className="sr-only">Cargando novedades</span>
-                <div className="motion-safe:animate-spin rounded-full h-6 w-6 border-2 border-emerald-200 border-t-emerald-600" />
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    )}
+    {changelog && <ProductNews changelog={changelog} version={productVersion} build={clientVersion}
+      onLoad={openChangelog} onClose={closeChangelog} />}
 
     {!mobileAppMode && !showChangelog && <PwaInstallExperience />}
 

@@ -33,6 +33,9 @@ func TestForwardPrivateHistoricalCopyHTTPIntegrity(t *testing.T) {
 	t.Cleanup(func() { exec(`DELETE FROM accounts WHERE id=ANY($1::uuid[])`, []uuid.UUID{account, foreign}) })
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash,display_name) VALUES($1,$2,$3,$4,'test-only','Synthetic operator')`, user, account, "private-copy-"+user.String(), user.String()+"@test.invalid")
 	exec(`INSERT INTO devices(id,account_id,name,status,provider) VALUES($1,$4,'Synthetic current','connected','whatsapp_web'),($2,$4,'Synthetic retired','disconnected','whatsapp_web'),($3,$4,'Synthetic other','connected','whatsapp_web')`, currentDevice, retiredDevice, otherDevice, account)
+	if _, err := repos.Chat.BindWhatsAppOwner(ctx, account, currentDevice, "51900000999@s.whatsapp.net", "70000999@lid", "qa-active-synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	makeChat := func(phone string) *domain.Chat {
 		t.Helper()
 		chat, err := repos.Chat.GetOrCreate(ctx, account, currentDevice, phone+"@s.whatsapp.net", "Synthetic private")

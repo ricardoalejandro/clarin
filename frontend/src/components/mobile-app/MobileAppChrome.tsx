@@ -54,6 +54,7 @@ export function MobileAppHeader({
   accountCount,
   activeLabel,
   version,
+  onNews,
   hidden,
   storageAvailable = true,
   onSwitchAccount,
@@ -63,6 +64,7 @@ export function MobileAppHeader({
   accountCount: number
   activeLabel: string
   version: string
+  onNews?: () => void
   hidden: boolean
   storageAvailable?: boolean
   onSwitchAccount: (accountID: string, incognito?: boolean) => Promise<string | null>
@@ -97,6 +99,9 @@ export function MobileAppHeader({
           )}
           <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
             <div className="flex items-center gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-slate-500 shadow-sm"><Building2 className="h-4 w-4" /></span><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-800">{user.account_name || 'Cuenta'}</p><p className="mt-0.5 text-xs text-slate-500">Clarin móvil · v{version}</p></div></div>
+            {onNews && <button type="button" onClick={() => { close(); onNews() }} className="mt-2 min-h-11 w-full rounded-xl bg-white px-3 text-sm font-semibold text-emerald-700 shadow-sm hover:bg-emerald-50 focus-visible:outline-emerald-600">
+              Ver novedades
+            </button>}
           </div>
         </div>
         <div className="border-t border-slate-100 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-5">

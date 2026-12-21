@@ -207,6 +207,14 @@ func TestVersionedPostgres(t *testing.T) {
 			('00000000-0000-4000-8000-000000000070',10080);
 		INSERT INTO security_events VALUES ('00000000-0000-4000-8000-000000000070',
 			'account_session_policy_changed','{"previous_trusted_idle_timeout_minutes":120,"trusted_idle_timeout_minutes":10080}')`)
+	exec(`ALTER TABLE users ADD COLUMN seen_product_release text`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("accepted an incompatible product release column")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202612200001_trusted_activity')
+        AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612210001_product_release')
+        AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612210001)`)
+	exec(`ALTER TABLE users DROP COLUMN seen_product_release`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -227,6 +235,19 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170003 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect'`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612190003_team_presence'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612210001 AND is_applied`)
+	check(`SELECT count(*)=1 AND bool_and(seen_product_release=0) FROM users WHERE is_admin`)
+	exec(`UPDATE users SET seen_product_release=70 WHERE is_admin;
+		INSERT INTO users(is_admin) VALUES(false);
+		ALTER TABLE users ALTER COLUMN seen_product_release SET DEFAULT 99`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("unexpected product release default accepted")
+	}
+	exec(`ALTER TABLE users ALTER COLUMN seen_product_release SET DEFAULT 0`)
+	if err := MigratePending(ctx, db, "qa-repeat"); err != nil {
+		t.Fatal(err)
+	}
+	check(`SELECT count(*)=2 AND bool_and(seen_product_release=CASE WHEN is_admin THEN 70 ELSE 0 END) FROM users`)
 	exec(`ALTER TABLE team_presence_days ALTER COLUMN active DROP NOT NULL`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("nullable team presence mask accepted")

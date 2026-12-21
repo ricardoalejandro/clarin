@@ -109,6 +109,9 @@ func TestForwardBatchHTTPIntegrity(t *testing.T) {
 	t.Cleanup(func() { exec(`DELETE FROM accounts WHERE id=ANY($1::uuid[])`, []uuid.UUID{originalAccount, foreign}) })
 	exec(`INSERT INTO users(id,account_id,username,email,password_hash,display_name) VALUES($1,$2,$3,$4,'test-only','Synthetic operator')`, user, account, "fwd-"+user.String(), user.String()+"@test.invalid")
 	exec(`INSERT INTO devices(id,account_id,name,status,provider) VALUES($1,$2,'Synthetic forwarding','connected','whatsapp_web')`, device, account)
+	if _, err := repos.Chat.BindWhatsAppOwner(ctx, account, device, "51900000999@s.whatsapp.net", "70000999@lid", "qa-active-synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	chats := make([]*domain.Chat, 3)
 	for i, phone := range []string{"51900000111", "51900000222", "51900000333"} {
 		chat, err := repos.Chat.GetOrCreate(ctx, account, device, phone+"@s.whatsapp.net", "Synthetic")
@@ -124,6 +127,31 @@ func TestForwardBatchHTTPIntegrity(t *testing.T) {
 	}
 	fake := &forwardingFakeTransport{repos: repos, account: account, device: device, failures: map[string]bool{}}
 	server := &Server{repos: repos, services: service.NewServices(repos, nil, nil), forwardTransport: fake}
+	t.Run("status source revision and removal", func(t *testing.T) {
+		current, err := repos.Chat.GetByID(ctx, chats[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		share := statusSource{account: account, device: device, chat: current.ID, message: source.ID, kind: kind, revision: current.BindingRevision}
+		if _, err := server.checkStatusSource(ctx, share); err != nil {
+			t.Fatal("current, authorized original", err)
+		}
+		stale := share
+		stale.revision++
+		if _, err := server.checkStatusSource(ctx, stale); err == nil {
+			t.Fatal("changed line accepted")
+		}
+		foreignSource := share
+		foreignSource.account = foreign
+		if _, err := server.checkStatusSource(ctx, foreignSource); err == nil {
+			t.Fatal("foreign account accepted")
+		}
+		exec(`UPDATE messages SET mcp_hide_after=NOW()+interval '1 hour' WHERE account_id=$1 AND id=$2`, account, source.ID)
+		defer exec(`UPDATE messages SET mcp_hide_after=NULL WHERE account_id=$1 AND id=$2`, account, source.ID)
+		if _, err := server.checkStatusSource(ctx, share); err == nil {
+			t.Fatal("disappearing message accepted")
+		}
+	})
 	enabled := false
 	server.forwardCapabilityCheck = func(uuid.UUID) bool { return enabled }
 	server.forwardDeviceCheck = func(ctx context.Context, accountID, deviceID uuid.UUID) (*domain.Device, error) {
@@ -182,12 +210,20 @@ func TestForwardBatchHTTPIntegrity(t *testing.T) {
 		t.Fatalf("unverified capability sent: %d %+v", code, receipt)
 	}
 	enabled = true
+	exec(`UPDATE contacts SET custom_name='Nélida Pérez' WHERE account_id=$1 AND id=$2`, account, chats[1].ContactID)
 	code, receipt = send(request)
 	if code != 200 || receipt["success"] != true || fake.calls != 1 {
 		t.Fatalf("initial result %d %+v calls=%d", code, receipt, fake.calls)
 	}
+	if receipt["results"].([]any)[0].(map[string]any)["destination_name"] != "Nélida Pérez" {
+		t.Fatal("missing destination label")
+	}
 	enabled = false
-	code, _ = send(request)
+	exec(`UPDATE contacts SET custom_name='Ana Pérez' WHERE account_id=$1 AND id=$2`, account, chats[1].ContactID)
+	code, receipt = send(request)
+	if receipt["results"].([]any)[0].(map[string]any)["destination_name"] != "Ana Pérez" {
+		t.Fatal("stale destination label in restored receipt")
+	}
 	if code != 200 || fake.calls != 1 {
 		t.Fatal("lost-response replay unavailable or called transport while capability disabled")
 	}
@@ -282,11 +318,52 @@ func TestForwardBatchHTTPIntegrity(t *testing.T) {
 	if raceResult["state"] != "failed" || raceResult["code"] != "forward_destination_changed" || raceResult["can_retry"] != false {
 		t.Fatal("changed destination offered blind retry", raceResult)
 	}
-	code, _ = send(request)
+	if _, leaked := raceResult["destination_name"]; leaked {
+		t.Fatal("changed destination inherited a recipient label")
+	}
+	// Even if an older transport failure allowed retry, a later reassignment
+	// must never attach the new name or give permission to retry.
+	exec(`UPDATE message_forward_targets SET can_retry=TRUE WHERE account_id=$1 AND operation_id=$2`, account, request.ClientOperationID)
+	code, receipt = send(request)
 	if code != 200 || fake.calls != callsBeforeRace {
 		t.Fatal("changed recipient replay reached transport")
 	}
+	replayed := receipt["results"].([]any)[0].(map[string]any)
+	if _, leaked := replayed["destination_name"]; leaked || replayed["can_retry"] != false {
+		t.Fatal("changed destination leaked its new identity on replay")
+	}
 	dropRaceTrigger()
+
+	// A new operation can reserve each confirmed failure only once. A stale
+	// second tab cannot use the old receipt to send another copy.
+	failed := newRequest
+	failed.ClientOperationID = uuid.New()
+	fake.failures[chats[1].JID] = false
+	code, receipt = send(failed)
+	if code != 200 || receipt["results"].([]any)[0].(map[string]any)["can_retry"] != true {
+		t.Fatal("expected a retryable failure", code, receipt)
+	}
+	delete(fake.failures, chats[1].JID)
+	beforeRetry := fake.calls
+	retry := failed
+	retry.ClientOperationID = uuid.New()
+	retry.RetryOf = &failed.ClientOperationID
+	for _, prior := range []uuid.UUID{uuid.New(), request.ClientOperationID} {
+		invalid := retry
+		invalid.RetryOf = &prior
+		if code, receipt = send(invalid); code != 409 || receipt["code"] != "forward_retry_unavailable" || fake.calls != beforeRetry {
+			t.Fatal("unrelated receipt used for a retry", code, receipt)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if code, receipt = send(retry); code != 200 || fake.calls != beforeRetry+1 {
+			t.Fatal("retry not idempotent", code, receipt)
+		}
+	}
+	retry.ClientOperationID = uuid.New()
+	if code, receipt = send(retry); code != 409 || receipt["code"] != "forward_retry_unavailable" || fake.calls != beforeRetry+1 {
+		t.Fatal("a stale second tab repeated a retry", code, receipt)
+	}
 
 	// Copy is an explicit fresh envelope and works without native capability or
 	// legacy provenance. Its local restrictions still survive persistence/replay.

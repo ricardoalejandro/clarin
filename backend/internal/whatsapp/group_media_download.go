@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/naperu/clarin/internal/domain"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
@@ -198,33 +199,18 @@ func downloadGroupMediaLimited(ctx context.Context, client groupMediaDownloader,
 	return data, nil
 }
 
-func unwrapGroupMedia(message *waE2E.Message) (*waE2E.Message, bool) {
-	viewOnce := false
-	for depth := 0; message != nil && depth < 8; depth++ {
-		switch {
-		case message.EphemeralMessage != nil:
-			message = message.EphemeralMessage.Message
-		case message.DocumentWithCaptionMessage != nil:
-			message = message.DocumentWithCaptionMessage.Message
-		case message.ViewOnceMessage != nil:
-			viewOnce, message = true, message.ViewOnceMessage.Message
-		case message.ViewOnceMessageV2 != nil:
-			viewOnce, message = true, message.ViewOnceMessageV2.Message
-		case message.ViewOnceMessageV2Extension != nil:
-			viewOnce, message = true, message.ViewOnceMessageV2Extension.Message
-		default:
-			return message, viewOnce
-		}
-	}
-	return nil, viewOnce
-}
-
 // Group media errors never discard message text, captions, identity or metadata.
-// The direct/status extractor and download behavior remain unchanged.
+
 func (p *DevicePool) extractGroupMessageContent(ctx context.Context, instance *DeviceInstance, message *waE2E.Message, chatJID, messageID string, viewOnce bool) (messageContentResult, error) {
-	message, wrappedViewOnce := unwrapGroupMedia(message)
+	env := inspectEnvelope(message)
+	if viewOnce || env.once {
+		return privatePlaceholder(env.content), nil
+	}
+	if env.spoiler {
+		return messageContentResult{MessageType: domain.MessageTypeText, Body: spoilerPlaceholder}, nil
+	}
+	message = env.content
 	content := p.extractMessageContent(ctx, nil, message, chatJID, messageID)
-	content.IsViewOnce = viewOnce || wrappedViewOnce
 	var media whatsmeow.DownloadableMessage
 	extension := ""
 	switch {
@@ -255,9 +241,6 @@ func (p *DevicePool) extractGroupMessageContent(ctx context.Context, instance *D
 		content.MediaSize = &value
 	} else {
 		content.MediaSize = nil
-	}
-	if content.IsViewOnce {
-		return content, nil
 	}
 	if size > uint64(groupMediaMaxBytes) {
 		content.MediaUnavailableReason = groupMediaTooLargeReason

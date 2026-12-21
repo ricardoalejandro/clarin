@@ -3,7 +3,7 @@ import { ChatMediaActive } from './chatInboxSession'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { Chat, Message } from '@/types/chat'
 import { isGroupChat } from '@/utils/chatGroups'
-import { ChatSenders } from './ChatSender'
+import { ChatSenders, type OpenSender } from './ChatSender'
 import { groupChatMessages } from './messageGrouping'
 import { canonicalChatMediaUrl } from '@/utils/chatMediaUrl'
 import { estimateHistoryRow, HISTORY_PAGE_SIZE } from './conversationHistory'
@@ -21,6 +21,7 @@ type Props = {
   chat?: Chat
   active?: boolean
   author?: string
+  onOpenSender?: OpenSender
   target?: string
   loadEarlier?: () => void
   children: (message: Message, index: number, album?: Album) => ReactNode
@@ -28,7 +29,7 @@ type Props = {
 
 // Album membership is a display projection. Viewer selection follows the
 // original message ID through prepends, WebSocket changes and virtual unmounts.
-export function ConversationWindow({ ref, rows, chat, anchor, viewport, active = true, author, target, loadEarlier, children }: Props) {
+export function ConversationWindow({ ref, rows, chat, anchor, viewport, active = true, author, onOpenSender, target, loadEarlier, children }: Props) {
   const groups = useMemo(() => conversationRows(rows), [rows])
   const [viewId, open] = useState('')
   const [selected, showDetail] = useState<{ id: string; target?: string }>()
@@ -65,7 +66,7 @@ export function ConversationWindow({ ref, rows, chat, anchor, viewport, active =
 
   return <ChatMediaActive.Provider value={active}>
     {leading && <div className="flex justify-center"><button type="button" onClick={loadEarlier} className="min-h-11 rounded-xl bg-white px-3 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50">Cargar mensajes anteriores</button></div>}
-    <ChatSenders chat={chat} rows={rows}>
+    <ChatSenders chat={chat} rows={rows} onOpenSender={onOpenSender}>
       {groups.length <= 100 ? groups.map(renderRow)
         : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
     </ChatSenders>

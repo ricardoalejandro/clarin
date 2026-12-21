@@ -143,6 +143,7 @@ type DeviceHealthSummary struct {
 
 // DeviceInstance represents a single WhatsApp connection
 type DeviceInstance struct {
+	contactStatuses       contactStatusSet
 	work                  sessionWork
 	ID                    uuid.UUID
 	AccountID             uuid.UUID
@@ -293,6 +294,7 @@ func (p *DevicePool) SetReceiveMessages(deviceID uuid.UUID, value bool) {
 		instance.ReceiveMessages = value
 		if !value {
 			instance.setDotReceiptsLocked(false)
+			instance.contactStatuses.clear()
 		}
 		instance.mu.Unlock()
 	}
@@ -346,6 +348,38 @@ func (p *DevicePool) CreateDevice(ctx context.Context, accountID uuid.UUID, name
 	}
 
 	return device, nil
+}
+
+// Configure before Connect, while the client belongs to exactly one session.
+// WhatsMeow now requires opt-in for ordinary unavailable messages. Its own
+// retry path excludes view_once and sender_drop and cancels on disconnect.
+func configureMessagingClient(client *whatsmeow.Client) {
+	client.ManualHistorySyncDownload = true
+	client.EnableAutoReconnect = true
+	client.AutoTrustIdentity = true
+	client.EmitAppStateEventsOnFullSync = true
+	client.AutomaticMessageRerequestFromPhone = true
+}
+
+// WhatsMeow uses the media client for remote history chunks as well as files.
+// Honor the same environment as the socket unless a dedicated route is required.
+func whatsappMediaProxy() func(*http.Request) (*url.URL, error) {
+	raw := os.Getenv("MEDIA_SOCKS5_PROXY")
+	if raw == "" {
+		return http.ProxyFromEnvironment
+	}
+	proxy, err := url.Parse(raw)
+	if err == nil && proxy.Hostname() != "" {
+		switch proxy.Scheme {
+		case "socks5", "socks5h", "http", "https", "": // net/http also accepts //host:port.
+			return http.ProxyURL(proxy)
+		}
+	}
+	// Never fall through to a different route or expose credentials in a parse error.
+	log.Print("[DevicePool] Invalid MEDIA_SOCKS5_PROXY, media transfers disabled")
+	return func(*http.Request) (*url.URL, error) {
+		return nil, errors.New("invalid MEDIA_SOCKS5_PROXY")
+	}
 }
 
 var configureDeviceProps = sync.OnceFunc(func() {
@@ -412,19 +446,14 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 	waDevice.Container = sessionContainer
 	guardHistoryContacts(waDevice)
 	client := whatsmeow.NewClient(waDevice, clientLog)
-	client.ManualHistorySyncDownload = true
-	client.EnableAutoReconnect = true
-	client.AutoTrustIdentity = true
-	client.EmitAppStateEventsOnFullSync = true
+	configureMessagingClient(client)
 	// The websocket dialer applies this timeout only to the HTTP upgrade.
 	dialClient := &http.Client{Timeout: 20 * time.Second}
 	client.SetPreLoginHTTPClient(dialClient)
 	client.SetWebsocketHTTPClient(dialClient)
 
-	// Configure media HTTP client with SOCKS5 proxy to bypass CDN throttling.
-	// WhatsApp CDN rate-limits/blocks large uploads (>100KB) from certain IPs.
-	// Route media uploads through Cloudflare WARP SOCKS5 proxy for a clean IP.
 	mediaTransport := &http.Transport{
+		Proxy:                 whatsappMediaProxy(),
 		DisableKeepAlives:     true,
 		ForceAttemptHTTP2:     false,
 		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
@@ -438,18 +467,9 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 			NextProtos: []string{"http/1.1"},
 		},
 	}
-	// If MEDIA_SOCKS5_PROXY is set (e.g. socks5://172.23.0.1:40001), route CDN uploads through it
-	if proxyURL := os.Getenv("MEDIA_SOCKS5_PROXY"); proxyURL != "" {
-		if parsed, err := url.Parse(proxyURL); err == nil {
-			mediaTransport.Proxy = http.ProxyURL(parsed)
-			log.Printf("[DevicePool] Media uploads will use SOCKS5 proxy: %s", proxyURL)
-		} else {
-			log.Printf("[DevicePool] WARNING: Invalid MEDIA_SOCKS5_PROXY URL: %s (%v)", proxyURL, err)
-		}
-	}
 	client.SetMediaHTTPClient(&http.Client{
 		Timeout:   120 * time.Second,
-		Transport: mediaTransport,
+		Transport: contactStatusTransport{mediaTransport},
 	})
 
 	// Create device instance
@@ -557,7 +577,9 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		p.handleDisconnected(ctx, instance, p.repos.Device)
 
 	case *events.Message:
-		p.observePeerMessage(ctx, instance, evt)
+		if evt.Info.Chat.Server != types.BroadcastServer {
+			p.observePeerMessage(ctx, instance, evt)
+		}
 		p.handleMessage(ctx, instance, evt)
 
 	case *events.Receipt:
@@ -847,6 +869,15 @@ type storedMediaResult struct {
 func (p *DevicePool) extractMessageContent(ctx context.Context, instance *DeviceInstance, waMsg *waE2E.Message, chatJID, msgID string) messageContentResult {
 	r := messageContentResult{MessageType: domain.MessageTypeText}
 
+	envelope := inspectEnvelope(waMsg)
+	if envelope.once {
+		return privatePlaceholder(envelope.content)
+	}
+	if envelope.spoiler {
+		r.Body = spoilerPlaceholder
+		return r
+	}
+	waMsg = envelope.content
 	if waMsg == nil {
 		return r
 	}
@@ -946,79 +977,15 @@ func (p *DevicePool) extractMessageContent(ctx context.Context, instance *Device
 		}
 	}
 
-	// Handle view-once messages
-	if viewOnce := waMsg.GetViewOnceMessage(); viewOnce != nil {
-		r.IsViewOnce = true
-		if inner := viewOnce.GetMessage(); inner != nil {
-			if imgMsg := inner.GetImageMessage(); imgMsg != nil {
-				r.MessageType = domain.MessageTypeImage
-				r.Body = imgMsg.GetCaption()
-				r.MediaMimetype = strPtr(imgMsg.GetMimetype())
-				if p.storage != nil && instance != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, imgMsg, chatJID, msgID, imgMsg.GetMimetype(), ".jpg")
-					if err == nil {
-						r.MediaURL = &stored.URL
-						r.MediaAssetID = stored.AssetID
-						r.MediaSize = &stored.SizeBytes
-					}
-				}
-			} else if vidMsg := inner.GetVideoMessage(); vidMsg != nil {
-				r.MessageType = domain.MessageTypeVideo
-				if vidMsg.GetGifPlayback() {
-					r.MessageType = domain.MessageTypeGIF
-				}
-				r.Body = vidMsg.GetCaption()
-				r.MediaMimetype = strPtr(vidMsg.GetMimetype())
-				if p.storage != nil && instance != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, vidMsg, chatJID, msgID, vidMsg.GetMimetype(), ".mp4")
-					if err == nil {
-						r.MediaURL = &stored.URL
-						r.MediaAssetID = stored.AssetID
-						r.MediaSize = &stored.SizeBytes
-					}
-				}
-			}
-		}
-	}
-	if viewOnce := waMsg.GetViewOnceMessageV2(); viewOnce != nil {
-		r.IsViewOnce = true
-		if inner := viewOnce.GetMessage(); inner != nil {
-			if imgMsg := inner.GetImageMessage(); imgMsg != nil {
-				r.MessageType = domain.MessageTypeImage
-				r.Body = imgMsg.GetCaption()
-				r.MediaMimetype = strPtr(imgMsg.GetMimetype())
-				if p.storage != nil && instance != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, imgMsg, chatJID, msgID, imgMsg.GetMimetype(), ".jpg")
-					if err == nil {
-						r.MediaURL = &stored.URL
-						r.MediaAssetID = stored.AssetID
-						r.MediaSize = &stored.SizeBytes
-					}
-				}
-			} else if vidMsg := inner.GetVideoMessage(); vidMsg != nil {
-				r.MessageType = domain.MessageTypeVideo
-				if vidMsg.GetGifPlayback() {
-					r.MessageType = domain.MessageTypeGIF
-				}
-				r.Body = vidMsg.GetCaption()
-				r.MediaMimetype = strPtr(vidMsg.GetMimetype())
-				if p.storage != nil && instance != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, vidMsg, chatJID, msgID, vidMsg.GetMimetype(), ".mp4")
-					if err == nil {
-						r.MediaURL = &stored.URL
-						r.MediaAssetID = stored.AssetID
-						r.MediaSize = &stored.SizeBytes
-					}
-				}
-			}
-		}
-	}
-
 	return r
 }
 
 // handleMessage processes incoming messages
 func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance, evt *events.Message) {
+	evt = projectPrivateEvent(evt)
+	if evt == nil || ((evt.IsViewOnce || evt.IsSpoiler) && evt.Info.Chat.Server == types.BroadcastServer) {
+		return
+	}
 	// The album envelope only announces its children. Saving it as a blank
 	// text would create an extra unread row and split a chronological album.
 	if evt.Message.GetAlbumMessage() != nil {
@@ -1028,13 +995,14 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		p.handleGroupMessage(ctx, instance, evt)
 		return
 	}
-	leadPolicy, leadPolicyErr := p.repos.Account.GetLeadPolicy(ctx, instance.AccountID)
-	// Statuses are a separate domain. Persist only statuses sent by this
-	// account's own device and deliberately discard every contact status. A
-	// revoke is processed before the broadcast early return so remote deletion
-	// also removes the corresponding local own-status row.
+	// Statuses bypass CRM, chat persistence and automation. Only our own
+	// posts may reach the persistent status repository.
 	if evt.Info.Chat.Server == types.BroadcastServer {
 		if evt.Info.Chat.User == types.StatusBroadcastJID.User {
+			if !evt.Info.IsFromMe {
+				p.observeContactStatus(instance, evt)
+				return
+			}
 			if protocolMessage := evt.Message.GetProtocolMessage(); protocolMessage != nil && protocolMessage.GetType() == waE2E.ProtocolMessage_REVOKE {
 				p.handleOwnStatusRevoke(ctx, instance, protocolMessage.GetKey().GetID())
 				return
@@ -1045,6 +1013,8 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		}
 		return
 	}
+
+	leadPolicy, leadPolicyErr := p.repos.Account.GetLeadPolicy(ctx, instance.AccountID)
 
 	// Skip group messages - only process 1-to-1 chats
 	if evt.Info.Chat.Server == "g.us" {
@@ -1135,7 +1105,9 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	var mediaSize *int64
 	var mediaAssetID *uuid.UUID
 
-	if evt.Message.GetConversation() != "" {
+	if evt.IsViewOnce {
+		msgType = privatePlaceholder(evt.Message).MessageType
+	} else if evt.Message.GetConversation() != "" {
 		body = evt.Message.GetConversation()
 	} else if evt.Message.GetExtendedTextMessage() != nil {
 		body = evt.Message.GetExtendedTextMessage().GetText()
@@ -1299,88 +1271,13 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		}
 	}
 
-	// Handle view-once messages (wrapped in ViewOnceMessage or ViewOnceMessageV2)
-	if viewOnce := evt.Message.GetViewOnceMessage(); viewOnce != nil {
-		msg.IsViewOnce = true
-		// Process the inner message for media
-		if inner := viewOnce.GetMessage(); inner != nil {
-			if imgMsg := inner.GetImageMessage(); imgMsg != nil {
-				msg.MessageType = strPtr(domain.MessageTypeImage)
-				msg.Body = strPtr(imgMsg.GetCaption())
-				mediaMimetype = strPtr(imgMsg.GetMimetype())
-				msg.MediaMimetype = mediaMimetype
-				if p.storage != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, imgMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, imgMsg.GetMimetype(), ".jpg")
-					if err == nil {
-						msg.MediaURL = &stored.URL
-						msg.MediaAssetID = stored.AssetID
-						msg.MediaSize = &stored.SizeBytes
-					}
-				}
-			} else if vidMsg := inner.GetVideoMessage(); vidMsg != nil {
-				messageType := domain.MessageTypeVideo
-				if vidMsg.GetGifPlayback() {
-					messageType = domain.MessageTypeGIF
-				}
-				msg.MessageType = strPtr(messageType)
-				msg.Body = strPtr(vidMsg.GetCaption())
-				mediaMimetype = strPtr(vidMsg.GetMimetype())
-				msg.MediaMimetype = mediaMimetype
-				if p.storage != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, vidMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, vidMsg.GetMimetype(), ".mp4")
-					if err == nil {
-						msg.MediaURL = &stored.URL
-						msg.MediaAssetID = stored.AssetID
-						msg.MediaSize = &stored.SizeBytes
-					}
-				}
-			}
-		}
-	}
-	if viewOnce := evt.Message.GetViewOnceMessageV2(); viewOnce != nil {
-		msg.IsViewOnce = true
-		if inner := viewOnce.GetMessage(); inner != nil {
-			if imgMsg := inner.GetImageMessage(); imgMsg != nil {
-				msg.MessageType = strPtr(domain.MessageTypeImage)
-				msg.Body = strPtr(imgMsg.GetCaption())
-				mediaMimetype = strPtr(imgMsg.GetMimetype())
-				msg.MediaMimetype = mediaMimetype
-				if p.storage != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, imgMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, imgMsg.GetMimetype(), ".jpg")
-					if err == nil {
-						msg.MediaURL = &stored.URL
-						msg.MediaAssetID = stored.AssetID
-						msg.MediaSize = &stored.SizeBytes
-					}
-				}
-			} else if vidMsg := inner.GetVideoMessage(); vidMsg != nil {
-				messageType := domain.MessageTypeVideo
-				if vidMsg.GetGifPlayback() {
-					messageType = domain.MessageTypeGIF
-				}
-				msg.MessageType = strPtr(messageType)
-				msg.Body = strPtr(vidMsg.GetCaption())
-				mediaMimetype = strPtr(vidMsg.GetMimetype())
-				msg.MediaMimetype = mediaMimetype
-				if p.storage != nil {
-					stored, err := p.downloadAndStoreMedia(ctx, instance, vidMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, vidMsg.GetMimetype(), ".mp4")
-					if err == nil {
-						msg.MediaURL = &stored.URL
-						msg.MediaAssetID = stored.AssetID
-						msg.MediaSize = &stored.SizeBytes
-					}
-				}
-			}
-		}
-	}
-
 	if msg.IsFromMe && msg.Sender == nil {
 		msg.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
 	}
 	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
 	// Only a newly delivered provider event can enter the Dot bridge. History
 	// synchronization and unavailable-message repairs use the ordinary store path.
-	if !evt.Info.IsFromMe && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
+	if canTriggerIncoming(evt) && !evt.Info.IsFromMe && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
 		ctx = repository.WithMCPEventIncoming(ctx)
 	}
 	if err := p.repos.Message.Create(ctx, msg); err != nil {
@@ -1427,7 +1324,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	}
 
 	// Automatic opportunity work is optional; never interrupt message persistence/broadcast.
-	if !isFromMe && leadPolicyErr == nil && leadPolicy.AllowsAutomaticEvent(leadPolicy.Version, evt.Info.Timestamp) && chat.ContactID != nil {
+	if canTriggerIncoming(evt) && !isFromMe && leadPolicyErr == nil && leadPolicy.AllowsAutomaticEvent(leadPolicy.Version, evt.Info.Timestamp) && chat.ContactID != nil {
 		newLead := &domain.Lead{AccountID: instance.AccountID, ContactID: chat.ContactID, JID: contactJID, Source: strPtr("whatsapp")}
 		if pipelineID, stageID, err := p.repos.Pipeline.ResolveIncomingLeadDestination(ctx, instance.AccountID); err == nil {
 			newLead.PipelineID = pipelineID
@@ -1458,7 +1355,8 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 }
 
 func (p *DevicePool) handleOwnStatus(ctx context.Context, instance *DeviceInstance, evt *events.Message) bool {
-	if instance == nil || evt == nil || evt.Message == nil || p.repos == nil || p.repos.WhatsAppStatus == nil {
+	evt = projectPrivateEvent(evt)
+	if instance == nil || evt == nil || evt.IsViewOnce || evt.IsSpoiler || evt.Message == nil || p.repos == nil || p.repos.WhatsAppStatus == nil {
 		return false
 	}
 	// The event callback is independent of the initial HTTP request. Keep
@@ -1701,6 +1599,9 @@ func (p *DevicePool) downloadAndStoreMedia(ctx context.Context, instance *Device
 // downloadAndStoreMediaWithSource keeps storage inventory accurate for media
 // domains that are not chat messages (for example own WhatsApp statuses).
 func (p *DevicePool) downloadAndStoreMediaWithSource(ctx context.Context, instance *DeviceInstance, msg whatsmeow.DownloadableMessage, chatJID, msgID, mimetype, extension, source string) (*storedMediaResult, error) {
+	if media, ok := msg.(interface{ GetViewOnce() bool }); ok && media.GetViewOnce() {
+		return nil, fmt.Errorf("contenido de una sola vista")
+	}
 	if p.storage == nil {
 		return nil, fmt.Errorf("storage not configured")
 	}
@@ -1872,6 +1773,7 @@ func (p *DevicePool) handleReceipt(ctx context.Context, instance *DeviceInstance
 	// Status read/played receipts identify viewers of the device owner's own
 	// status. They must never flow into chat message delivery state.
 	if evt != nil && evt.Chat.Server == types.BroadcastServer && evt.Chat.User == types.StatusBroadcastJID.User {
+		p.observeContactStatusReceipt(instance, evt)
 		if p.cfg != nil && p.cfg.WhatsAppStatusEnabled && (evt.Type == types.ReceiptTypeRead || evt.Type == types.ReceiptTypePlayed) {
 			p.handleOwnStatusReceipt(ctx, instance, evt)
 		}
@@ -2076,10 +1978,8 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 	partial := !p.updateHistoricalGroupParticipantNames(work, instance, evt.Data.GetPushnames())
 	batch := p.newHistoryBatch(work, instance)
 	defer batch.close()
-	// StatusV3Messages may contain statuses from many contacts. Parse and
-	// persist only the device owner's active statuses; every other status is
-	// intentionally ignored and no CRM entity is created. This runs before the
-	// receive_messages gate because own statuses are not incoming CRM chats.
+	// Only own statuses may be persisted. The ephemeral contact projection
+	// enforces receive_messages independently, even during a history import.
 	if p.cfg != nil && p.cfg.WhatsAppStatusEnabled && p.cfg.WhatsAppStatusSyncEnabled {
 		for _, webMessage := range evt.Data.GetStatusV3Messages() {
 			ctx, err := batch.next()
@@ -2096,6 +1996,14 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				}
 				continue
 			}
+			parsedEvent = projectPrivateEvent(parsedEvent)
+			if parsedEvent.IsViewOnce || parsedEvent.IsSpoiler {
+				continue
+			}
+			if !parsedEvent.Info.IsFromMe {
+				p.observeContactStatus(instance, parsedEvent)
+				continue
+			}
 			// Explicit revokes are authoritative even though an historical status
 			// list is not. Process the revoke, but never infer deletion merely from
 			// a status being absent from this batch.
@@ -2103,9 +2011,6 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				if !p.handleOwnStatusRevoke(ctx, instance, protocolMessage.GetKey().GetID()) {
 					partial = true
 				}
-				continue
-			}
-			if !parsedEvent.Info.IsFromMe {
 				continue
 			}
 			if parsedEvent.Info.Timestamp.Before(time.Now().Add(-24 * time.Hour)) {
@@ -2281,6 +2186,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				batchAnchors[chat.ID] = &anchor
 			}
 
+			parsedEvt = projectPrivateEvent(parsedEvt)
 			// Skip reactions, polls, protocol messages — only regular content
 			if parsedEvt.Message == nil {
 				totalProtocol++
@@ -3769,12 +3675,14 @@ type PreUploadedMedia struct {
 // StatusPublishRequest describes an own ephemeral WhatsApp status. Statuses
 // are sent directly to status@broadcast and are never persisted as chats.
 type StatusPublishRequest struct {
-	Kind           string
-	Text           string
-	Caption        string
-	MediaURL       string
-	BackgroundARGB uint32
-	FontStyle      int32
+	SessionFingerprint string
+	CheckSource        func(context.Context) error
+	Kind               string
+	Text               string
+	Caption            string
+	MediaURL           string
+	BackgroundARGB     uint32
+	FontStyle          int32
 }
 
 type StatusPublishResult struct {
@@ -3863,6 +3771,11 @@ func (p *DevicePool) PublishStatus(ctx context.Context, deviceID uuid.UUID, req 
 		return nil, fmt.Errorf("device not connected: %s", deviceID)
 	}
 
+	if req.CheckSource != nil {
+		if err := p.requirePeerIdentitySession(instance, req.SessionFingerprint); err != nil {
+			return nil, err
+		}
+	}
 	privacy, err := p.GetStatusPrivacy(ctx, deviceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read status privacy: %w", err)
@@ -3934,6 +3847,14 @@ func (p *DevicePool) PublishStatus(ctx context.Context, deviceID uuid.UUID, req 
 		return nil, lifecycleErr
 	}
 	defer release()
+	if req.CheckSource != nil {
+		if err := req.CheckSource(ctx); err != nil {
+			return nil, err
+		}
+		if err := p.requirePeerIdentitySession(instance, req.SessionFingerprint); err != nil {
+			return nil, err
+		}
+	}
 	response, err := instance.Client.SendMessage(ctx, types.StatusBroadcastJID, message)
 	if err != nil {
 		return nil, fmt.Errorf("failed to publish WhatsApp status: %w", err)

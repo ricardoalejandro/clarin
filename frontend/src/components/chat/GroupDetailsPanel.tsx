@@ -8,13 +8,14 @@ import { subscribeWebSocket } from '@/lib/api'
 import { isIdentityRevision } from './groupIdentityRecovery'
 import { groupParticipantLabel, groupParticipantPhone, mergeParticipantPage, sameParticipant } from './groupParticipantIdentity'
 import { parseGroupIdentityRevisions, type GroupIdentityRevisions, type OpenParticipantChat } from './groupParticipantTypes'
+import type { SenderShortcut } from './ChatSender'
 import GroupParticipantProfile, { type GroupParticipantProfileHandle } from './GroupParticipantProfile'
 import { bindingRevision, verifiedChatContinuity } from './chatContinuity'
 import WebText from '@/components/WebText'
 
 class ParticipantsCursorResetError extends Error {}
 
-type Props = { chat: Chat; onClose: () => void; onOpenChat?: OpenParticipantChat; suspended?: boolean }
+type Props = { chat: Chat; sender?: SenderShortcut; onClose: () => void; onOpenChat?: OpenParticipantChat; suspended?: boolean }
 
 export interface GroupDetailsPanelHandle {
   canClose: () => boolean
@@ -24,15 +25,22 @@ export interface GroupDetailsPanelHandle {
 
 function GroupDetailsPanelImpl(props: Props, forwardedRef: ForwardedRef<GroupDetailsPanelHandle>) {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
-  const session = useRef({ scope, chat: props.chat, key: scope + ':' + props.chat.id + ':' + props.chat.device_id })
-  if (session.current.scope !== scope || session.current.chat.id !== props.chat.id && !verifiedChatContinuity(props.chat, session.current.chat)
+  const session = useRef({ scope, chat: props.chat, key: JSON.stringify([scope, props.chat.account_id, props.chat.id, props.chat.device_id]) })
+  if (session.current.scope !== scope || session.current.chat.account_id !== props.chat.account_id
+    || session.current.chat.id !== props.chat.id && !verifiedChatContinuity(props.chat, session.current.chat)
     || session.current.chat.device_id !== props.chat.device_id && !verifiedChatContinuity(props.chat, session.current.chat)) {
-    session.current = { scope, chat: props.chat, key: scope + ':' + props.chat.id + ':' + props.chat.device_id }
+    session.current = { scope, chat: props.chat, key: JSON.stringify([scope, props.chat.account_id, props.chat.id, props.chat.device_id]) }
   } else session.current.chat = props.chat
   return isAuthIdentityChanging(scope) ? null : <GroupDetailsSession forwardedRef={forwardedRef} key={session.current.key} {...props} scope={scope} />
 }
 
-function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, scope, forwardedRef }: Props & { scope: string; forwardedRef: ForwardedRef<GroupDetailsPanelHandle> }) {
+function senderMember(sender: SenderShortcut): GroupParticipant {
+  // The message label is a temporary display fallback. Never infer a phone,
+  // CRM record, role or message permission from the displayed name or LID.
+  return { jid: sender.jid, name: sender.name, role: 'member', is_self: false }
+}
+
+function GroupDetailsSession({ chat, sender, onClose, onOpenChat, suspended = false, scope, forwardedRef }: Props & { scope: string; forwardedRef: ForwardedRef<GroupDetailsPanelHandle> }) {
   const [group, setGroup] = useState<WhatsAppGroup | null>(chat.group || null)
   const [members, setMembers] = useState<GroupParticipant[]>([])
   const [search, setSearch] = useState('')
@@ -41,7 +49,12 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
-  const [selected, setSelected] = useState<GroupParticipant | null>(null)
+  const shortcut = sender && sender.scope === scope && sender.accountId === chat.account_id && sender.chatId === chat.id && sender.deviceId === chat.device_id ? sender : undefined
+  const lastShortcut = useRef(shortcut)
+  // Skip the roster entirely for a direct entry. A profile opened from an
+  // already-visible list still returns to that list, preserving its position.
+  const fromConversation = useRef(Boolean(shortcut)).current
+  const [selected, setSelected] = useState<GroupParticipant | null>(() => shortcut ? senderMember(shortcut) : null)
   const profileRef = useRef<GroupParticipantProfileHandle>(null)
   const historyOwned = useRef(false)
   const historySnapshot = useRef<Record<string, unknown> | null>(null)
@@ -170,9 +183,16 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
     finally { if (isCurrent()) setLoading(false) }
   }, [chat.id, chat.device_id, binding, settled, scope])
   useEffect(() => {
-    if (!suspended) void load()
+    if (!suspended && !fromConversation) void load()
     return () => { lease.current?.abort(); sequence.current++ }
-  }, [load, revision, suspended])
+  }, [load, revision, suspended, fromConversation])
+  useLayoutEffect(() => {
+    if (!shortcut || shortcut === lastShortcut.current || suspended) return
+    lastShortcut.current = shortcut
+    if (!selectedRef.current) savedScroll.current = listScroll.current?.scrollTop || 0
+    invoker.current = shortcut.button
+    setSelected(senderMember(shortcut))
+  }, [shortcut, suspended])
   const pending = search !== settled
   useLayoutEffect(() => {
     if (selected) return
@@ -185,9 +205,20 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
     pendingListScroll.current = null
     restoreListOnReturn.current = false
   }, [members, selected, suspended])
-  const backToList = () => {
+  const backToList = (next?: () => void) => {
+    if (fromConversation) {
+      const button = lastShortcut.current?.button
+      const finish = next ?? onClose
+      finish()
+      if (next && next !== onClose) return
+      requestAnimationFrame(() => {
+        if (button?.isConnected && !button.closest('[hidden],[inert]') && getAuthScope() === scope) button.focus({ preventScroll: true })
+      })
+      return
+    }
     restoreListOnReturn.current = true
     setSelected(null)
+    next?.()
   }
   const backToListRef = useRef(backToList)
   backToListRef.current = backToList
@@ -198,7 +229,7 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
     if (historyOwned.current && window.history.state?.[historyMarker] === historyIdentity) {
       pendingNavigation.current = finish
       window.history.go(window.history.state?.__clarinGroupMemberChat ? -2 : -1)
-    } else { backToListRef.current(); finish() }
+    } else backToListRef.current(finish)
     return true
   }, [canClose, onClose, historyIdentity])
   useImperativeHandle(forwardedRef, () => ({ canClose, requestClose }), [canClose, requestClose])
@@ -227,8 +258,7 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
         return
       }
       historyOwned.current = false; pendingNavigation.current = null
-      backToListRef.current()
-      navigate?.()
+      backToListRef.current(navigate ?? undefined)
     }
     window.addEventListener('popstate', pop, true)
     return () => {
@@ -268,7 +298,7 @@ function GroupDetailsSession({ chat, onClose, onOpenChat, suspended = false, sco
         </div>
       </div>
     </section>
-    {selected && <GroupParticipantProfile ref={profileRef} snapshotRevision={revision} identityRevision={Math.max(identitySnapshot.current?.identity_revision || 0, minimumIdentityRevision.current)} groupRevision={Math.max(identitySnapshot.current?.group_revision || 0, minimumGroupRevision.current)} key={selected.lid || selected.jid} chat={chat} member={selected} scope={scope} suspended={suspended} onBack={back} onClose={() => requestClose()} onOpenChat={onOpenChat} />}
+    {selected && <GroupParticipantProfile ref={profileRef} fromConversation={fromConversation} snapshotRevision={revision} identityRevision={Math.max(identitySnapshot.current?.identity_revision || 0, minimumIdentityRevision.current)} groupRevision={Math.max(identitySnapshot.current?.group_revision || 0, minimumGroupRevision.current)} key={selected.lid || selected.jid} chat={chat} member={selected} scope={scope} suspended={suspended} onBack={back} onClose={() => requestClose()} onOpenChat={onOpenChat} />}
   </div>
 }
 

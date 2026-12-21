@@ -4,8 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/service"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -166,5 +169,39 @@ func TestLocalSharingPolicySurvivesUnmarkedCopy(t *testing.T) {
 	source := &domain.Message{Forwarding: domain.MessageForwarding{State: domain.ForwardingNotForwarded}, SharingLimits: &domain.MessageSharingLimits{MaxChats: 1, MaxGroups: 1}}
 	if err := validateForwardDestinationLimits(source, []*domain.Chat{{JID: "1@s.whatsapp.net"}, {JID: "2@s.whatsapp.net"}}); err == nil {
 		t.Fatal("unmarked copy laundered limits")
+	}
+}
+
+func TestForwardBatchRejectsSwitchedActorBeforeReadingOperation(t *testing.T) {
+	account, user := uuid.New(), uuid.New()
+	app := fiber.New()
+	server := &Server{}
+	app.Post("/batch", func(c *fiber.Ctx) error {
+		c.Locals("account_id", account)
+		c.Locals("user_id", user)
+		c.Locals("claims", &service.JWTClaims{AccountID: account, UserID: user, SessionID: "active"})
+		c.Locals("auth_session", service.AuthSessionSnapshot{AccountID: account, Scope: "current"})
+		return server.runForwardBatch(c, forwardBatchRequest{})
+	})
+	for _, changed := range []string{"X-Chat-Account-ID", "X-Chat-User-ID", "X-Chat-Session-Scope", "", "legacy"} {
+		req := httptest.NewRequest("POST", "/batch", nil)
+		if changed != "legacy" {
+			req.Header.Set("X-Chat-Account-ID", account.String())
+			req.Header.Set("X-Chat-User-ID", user.String())
+			req.Header.Set("X-Chat-Session-Scope", "current")
+		}
+		want := 400 // matching and legacy requests reach ordinary body validation
+		if changed != "" && changed != "legacy" {
+			req.Header.Set(changed, "replaced")
+			want = 409
+		}
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s: status=%d want=%d", changed, res.StatusCode, want)
+		}
 	}
 }

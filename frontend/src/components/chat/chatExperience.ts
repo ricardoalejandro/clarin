@@ -3,8 +3,16 @@ import { bindingRevision } from './chatContinuity'
 import { applyChatState } from '@/utils/chatInbox'
 
 // Capture-phase shortcuts run before the top viewer receives Escape or native cancel.
+const escapeOwners = ['image-viewer', 'message-reactions', 'forward-message', 'share-status', 'contact-status']
+  .map(name => '[data-chat-overlay="' + name + '"]').join(',')
+
+export function chatEscapeOwner() {
+  return Array.from(document.querySelectorAll<HTMLElement>(escapeOwners))
+    .filter(node => !node.closest('[hidden], [inert]')).at(-1)
+}
+
 export function chatViewerOwnsEscape() {
-  return Boolean(document.querySelector('[data-chat-overlay="image-viewer"], [data-chat-overlay="message-reactions"]'))
+  return Boolean(chatEscapeOwner())
 }
 
 export function latestReadBoundary(messages: Message[]): Message | undefined {

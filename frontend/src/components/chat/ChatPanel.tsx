@@ -46,6 +46,7 @@ import { mergeSearchWindow, rememberSearchPage, SEARCH_PAGE_SIZE, type Conversat
 import EmojiPicker from './EmojiPicker'
 import ContactPanel, { type ContactPanelHandle } from './ContactPanel'
 import ConversationMenu from './ConversationMenu'
+import type { SenderShortcut } from './ChatSender'
 import GroupDetailsPanel, { type GroupDetailsPanelHandle } from './GroupDetailsPanel'
 import GroupMentionInput from './GroupMentionInput'
 import { isGroupChat, groupWriteRestriction, groupReactionsUnavailable, chatAvatar } from '@/utils/chatGroups'
@@ -55,6 +56,7 @@ import { ChatInboxSession, matchesInboxAccount } from './chatInboxSession'
 import { usePersonalChatPins } from './usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
 import ForwardMessageModal from './ForwardMessageModal'
+import ShareStatusDialog, { statusDraftCurrent, type StatusDraft } from './ShareStatusDialog'
 import MessageInfoDialog from './MessageInfoDialog'
 import { QuickReactionButtons } from './MessageReactions'
 import QuickReplySequenceEditor from './QuickReplySequenceEditor'
@@ -179,7 +181,7 @@ interface ChatPanelProps {
   className?: string
   readOnly?: boolean
   readOnlyReason?: string
-  onContactInfoToggle?: (show: boolean) => void
+  onContactInfoToggle?: (show: boolean, sender?: SenderShortcut) => void
   contactInfoOpen?: boolean
   onTogglePin?: () => void
   pinPending?: boolean
@@ -473,6 +475,16 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   }, [onDetailsHandleChange])
   const [showContactInfoLocal, setShowContactInfoLocal] = useState(false)
   const showContactInfo = contactInfoOpen !== undefined ? contactInfoOpen : showContactInfoLocal
+  const [localSender, setLocalSender] = useState<SenderShortcut>()
+  useEffect(() => { if (!showContactInfoLocal) setLocalSender(undefined) }, [showContactInfoLocal])
+  const openSender = useStableCallback((sender: SenderShortcut) => {
+    if (!isActive || !chat || chat.id !== sender.chatId || chat.device_id !== sender.deviceId || chat.account_id !== sender.accountId) return
+    if (onContactInfoToggle) onContactInfoToggle(true, sender)
+    else if (groupDetailsRef.current?.canClose() !== false) {
+      setLocalSender(sender)
+      setShowContactInfoLocal(true)
+    }
+  })
   const setShowContactInfo = (show: boolean) => {
     if (onContactInfoToggle) onContactInfoToggle(show)
     else if (!show && groupDetailsRef.current) groupDetailsRef.current.requestClose(() => setShowContactInfoLocal(false))
@@ -508,6 +520,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const [infoMessage, setInfoMessage] = useState<Message | null>(null)
 
   // Forwarding
+  const [statusDraft, setStatusDraft] = useState<(StatusDraft & { actor: SendTarget }) | null>(null)
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null)
   const [forwardSearch, setForwardSearch] = useState('')
 
@@ -725,13 +738,17 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   // A local read can succeed while WhatsApp is temporarily unreachable. Keep
   // one retry for the same visible conversation and the same sender binding.
   const failedReadReceipts = useMemo(() => new Set<string>(), [
-    chatId, chat?.account_id, chat?.device_id, chat?.jid, chat?.binding_revision,
+    chatId, chat?.account_id, chat?.device_id, chat?.jid, chat?.binding_revision, explicitSenderSession,
   ])
   isActiveRef.current = isActive
   onReadRef.current = onRead
 
+  // A list snapshot can outlive the line. Wait for the canonical device before
+  // deciding whether this local read also belongs on WhatsApp.
+  const validatingReceiptLine = activeDeviceValidationState === 'validating'
+  const receiptDeviceId = !deviceUnavailable && !continuityRestriction && !suspended ? deviceId : undefined
   const markDisplayedIncomingRead = useCallback(async (targetChatId: string, displayedMessages: Message[]) => {
-    if (!isActiveRef.current || !isNearBottomRef.current || activeChatIdRef.current !== targetChatId || document.visibilityState === 'hidden') return
+    if (validatingReceiptLine || !isActiveRef.current || !isNearBottomRef.current || activeChatIdRef.current !== targetChatId || document.visibilityState === 'hidden') return
     if (historyContextRef.current || !isConversationAtLatest(messagesContainerRef.current)) return
     const latest = latestReadBoundary(displayedMessages)
     const unreadCount = chatSnapshotRef.current?.id === targetChatId ? chatSnapshotRef.current.unread_count : 0
@@ -751,7 +768,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     try {
       const token = localStorage.getItem('token')
       const snapshot = chatSnapshotRef.current
-      if (snapshot?.id === targetChatId && snapshot.device_id && snapshot.jid) {
+      if (receiptDeviceId && snapshot?.id === targetChatId && snapshot.device_id === receiptDeviceId && snapshot.jid) {
         const receiptIds = displayedMessages.filter(message =>
           !message.is_from_me && !message.is_revoked && !message.id.startsWith('optimistic-') &&
           message.message_id && ((needsLocalRead && !message.is_read) || failedReadReceipts.has(message.message_id))
@@ -797,7 +814,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     } finally {
       if (readInFlightRef.current.get(targetChatId) === through) readInFlightRef.current.delete(targetChatId)
     }
-  }, [chatRequest, failedReadReceipts, reconcileChatSnapshot, updateMessages])
+  }, [chatRequest, failedReadReceipts, receiptDeviceId, reconcileChatSnapshot, updateMessages, validatingReceiptLine])
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current
@@ -1573,6 +1590,15 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     && (!chat.account_id || actor.accountId === chat.account_id) && (!chat.device_id || chat.device_id === deviceId)
     ? { ...actor, chatId, deviceId, jid: chat.jid, phone: chatSenderPhone(canonicalDevice), senderSession: explicitSenderSession, revision: bindingRevision(chat) }
     : null
+  const currentShare = statusDraft && (messages.find(m => m.id === statusDraft.message.id)
+    || searchWindowMessages?.find(m => m.id === statusDraft.message.id))
+  const showStatusDraft = Boolean(statusDraft && currentShare && liveTarget && canonicalDevice && chat && isActive
+    && sameSendTarget(statusDraft.actor, liveTarget) && sendActorIsCurrent(statusDraft.actor)
+    && statusDraftCurrent(statusDraft, canonicalDevice, chat, currentShare))
+  useLayoutEffect(() => {
+    if (statusDraft && !showStatusDraft) setStatusDraft(null)
+  }, [statusDraft, showStatusDraft])
+
   // An unfinished recording belongs to one opening of this exact conversation.
   // Never restore it after navigating away, switching sessions or losing access.
   const recording = Boolean(voiceTarget && liveTarget && isActive && !participantChatActive &&
@@ -3460,7 +3486,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                         {chat.identity_pending ? (
                           <p className="truncate text-xs font-medium text-amber-700" title="WhatsApp aún no informó el número; puedes responder en esta conversación.">Identidad pendiente · puedes responder</p>
                         ) : (
-                          <p className="text-xs text-slate-500">{isGroupChat(chat) ? (chat.group ? chat.group.participant_count + ' participantes' : 'Grupo de WhatsApp') : 'Ver detalles'}</p>
+                          <p className="text-xs text-slate-500">{isGroupChat(chat) ? (chat.group?.participant_count != null ? chat.group.participant_count + (chat.group.participant_count === 1 ? ' participante' : ' participantes') : 'Grupo de WhatsApp') : 'Ver detalles'}</p>
                         )}
                     </div>
                 </button>
@@ -3609,7 +3635,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                     </div>
                   )}
                   <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} chat={chat} viewport={messagesContainerRef}
-                    active={isActive} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
+                    active={isActive} onOpenSender={isGroupChat(chat) && !selectedMessage ? openSender : undefined} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
                     loadEarlier={!searchWindowMessages && !loading && !loadingMore && !historyError && hasMoreMessages ? loadOlderMessages : undefined}>
                     {(msg, idx, album) => {
                       // Date separator between different days
@@ -3710,7 +3736,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                 <div
                    className="absolute inset-y-0 right-0 z-20 w-full border-l border-slate-200 bg-white shadow-xl md:w-[380px] md:max-w-[45%]"
                 >
-                     {isGroupChat(chat) ? <GroupDetailsPanel ref={groupDetailsRef} chat={chat} suspended={suspended} onOpenChat={onOpenGroupParticipantChat} onClose={() => setShowContactInfoLocal(false)} /> : <ContactPanel
+                     {isGroupChat(chat) ? <GroupDetailsPanel ref={groupDetailsRef} sender={localSender} chat={chat} suspended={suspended} onOpenChat={onOpenGroupParticipantChat} onClose={() => setShowContactInfoLocal(false)} /> : <ContactPanel
                         ref={contactDetailsRef}
                         chatId={chat.id}
                         isOpen={true}
@@ -4056,11 +4082,22 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
            <MessageInfoDialog chatId={chat.id} isGroup={isGroupChat(chat)} message={messages.find(message => message.id === infoMessage.id || message.message_id === infoMessage.message_id) || infoMessage} onClose={() => setInfoMessage(null)} />
          )}
 
+         {showStatusDraft && statusDraft && canonicalDevice && chat && (
+           <ShareStatusDialog draft={statusDraft} chat={chat} device={canonicalDevice} request={chatRequest} onClose={() => setStatusDraft(null)} />
+         )}
+
          {/* Forward Modal */}
          {forwardingMsg && chat && (suspended || (!effectiveReadOnly && deviceId)) && (
              <ForwardMessageModal
                message={forwardingMsg}
+               onShareStatus={liveTarget?.sessionScope && canonicalDevice?.runtime_capabilities?.can_publish_status ? () => {
+                 const draft = { actor: liveTarget, message: forwardingMsg, revision: bindingRevision(chat), phone: canonicalDevice.phone || '' }
+                 if (!sendActorIsCurrent(liveTarget) || !statusDraftCurrent(draft, canonicalDevice, chat, forwardingMsg)) return
+                 setForwardingMsg(null)
+                 setStatusDraft(draft)
+               } : undefined}
                sourceChat={chat}
+               deviceName={canonicalDevice?.id === deviceId ? canonicalDevice?.name : undefined}
                nativeForwardEnabled={canonicalDevice?.runtime_capabilities?.can_forward_native === true && deviceValidationState === 'ready' && canonicalDevice?.id === deviceId}
                copyEnabled={!deviceUnavailable && deviceValidationState === 'ready' && canonicalDevice?.id === deviceId}
                deviceId={deviceId || initialDeviceId || device?.id || ''}

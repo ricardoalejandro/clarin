@@ -497,20 +497,11 @@ func applyOutboundGroupMentions(ctx context.Context, jid types.JID, message *waE
 }
 
 func groupMessageMentions(message *waE2E.Message) []domain.MessageMention {
-	for depth := 0; message != nil && depth < 8; depth++ {
-		switch {
-		case message.EphemeralMessage != nil:
-			message = message.EphemeralMessage.Message
-		case message.ViewOnceMessage != nil:
-			message = message.ViewOnceMessage.Message
-		case message.ViewOnceMessageV2 != nil:
-			message = message.ViewOnceMessageV2.Message
-		case message.DocumentWithCaptionMessage != nil:
-			message = message.DocumentWithCaptionMessage.Message
-		default:
-			depth = 8
-		}
+	env := inspectEnvelope(message)
+	if env.protected() {
+		return nil
 	}
+	message = env.content
 	var info *waE2E.ContextInfo
 	switch {
 	case message.GetExtendedTextMessage() != nil:
@@ -551,8 +542,8 @@ func (p *DevicePool) groupMessageHasContent(ctx context.Context, evt *events.Mes
 }
 
 func liveGroupMention(evt *events.Message, mentions []domain.MessageMention) bool {
-	return evt != nil && evt.Info.Chat.Server == types.GroupServer && !evt.Info.IsFromMe &&
-		!evt.IsEdit && !evt.IsViewOnce && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && len(mentions) > 0
+	return canTriggerIncoming(evt) && evt.Info.Chat.Server == types.GroupServer && !evt.Info.IsFromMe &&
+		!evt.IsEdit && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && len(mentions) > 0
 }
 
 func (p *DevicePool) handleGroupMessage(ctx context.Context, instance *DeviceInstance, evt *events.Message) {

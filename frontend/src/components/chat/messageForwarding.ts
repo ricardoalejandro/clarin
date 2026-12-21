@@ -1,3 +1,4 @@
+import { subscribeAuthScope } from '@/lib/authScope'
 import type { Chat, Message, MessageForwarding, MessageSharingLimits } from '@/types/chat'
 import { continuityChatIds } from './chatContinuity'
 import { groupWriteRestriction, isGroupChat } from '@/utils/chatGroups'
@@ -79,8 +80,21 @@ export function forwardLimits(message: Message) {
   return { maxChats: Math.min(value.state === 'frequently_forwarded' ? 1 : 5, inherited?.max_chats ?? 5), maxGroups: Math.min(value.state === 'forwarded' || value.state === 'frequently_forwarded' ? 1 : 5, inherited?.max_groups ?? 5) }
 }
 
+/** A status has a broader audience than an individual chat. Only offer the
+ * editor for a confirmed original on this line, without inherited limits. */
+export function canShareToStatus(message: Message, deviceId: string, sourceChat?: Chat | null): boolean {
+  if (!deviceId || message.device_id !== deviceId || !message.id || message.send_phase) return false
+  if (sourceChat && (sourceChat.device_id !== deviceId || sourceChat.id !== message.chat_id || sourceChat.binding_state === 'conflict' || sourceChat.binding_state === 'pending')) return false
+  if (!['text', 'image', 'video'].includes(message.message_type || 'text')) return false
+  const limits = forwardLimits(message)
+  return limits.maxChats === 5 && limits.maxGroups === 5 && normalizeForwarding(message.forwarding).state === 'not_forwarded'
+    && !forwardSourceIssue(message, deviceId, 'native', 'original', sourceChat)
+}
+
 export function forwardDestinationIssue(chat: Chat, selected: Chat[], message: Message, deviceId: string): string | null {
   if (chat.device_id !== deviceId) return 'Pertenece a otro dispositivo de WhatsApp.'
+  if (chat.account_id && message.account_id && chat.account_id !== message.account_id) return 'Este chat pertenece a otra cuenta.'
+  if (chat.binding_state === 'conflict' || chat.binding_state === 'pending') return 'La línea de este chat está pendiente de verificación.'
   const restriction = groupWriteRestriction(chat)
   if (restriction) return restriction
   if (chat.lead_is_blocked) return 'Este contacto está marcado como No contactar.'
@@ -92,7 +106,7 @@ export function forwardDestinationIssue(chat: Chat, selected: Chat[], message: M
 }
 
 /** These codes are returned before an operation is recorded or any destination is sent. */
-export const forwardValidationCodes = new Set(['audio_caption_unsupported', 'share_mode_invalid', 'share_variant_invalid', 'forward_capability_unverified', 'forward_invalid_request', 'forward_destination_limit', 'forward_duplicate_destination', 'forward_device_unavailable', 'forward_device_not_found', 'forward_source_not_found', 'forward_source_unavailable', 'forward_provider_unsupported', 'forwarding_source_unknown', 'forwarding_score_unknown', 'forward_media_unavailable', 'forward_media_too_large', 'forward_audio_kind_unknown', 'forward_type_unsupported', 'forward_destination_not_found', 'forward_destination_invalid', 'forward_group_unavailable', 'do_not_contact', 'forward_frequent_limit', 'forward_group_limit', 'forward_source_changed'])
+export const forwardValidationCodes = new Set(['forward_retry_unavailable', 'audio_caption_unsupported', 'share_mode_invalid', 'share_variant_invalid', 'forward_capability_unverified', 'forward_invalid_request', 'forward_destination_limit', 'forward_duplicate_destination', 'forward_device_unavailable', 'forward_device_not_found', 'forward_source_not_found', 'forward_source_unavailable', 'forward_provider_unsupported', 'forwarding_source_unknown', 'forwarding_score_unknown', 'forward_media_unavailable', 'forward_media_too_large', 'forward_audio_kind_unknown', 'forward_type_unsupported', 'forward_destination_unavailable', 'forward_content_unavailable', 'forward_destination_not_found', 'forward_destination_invalid', 'forward_group_unavailable', 'do_not_contact', 'forward_frequent_limit', 'forward_group_limit', 'forward_source_changed'])
 
 export interface ForwardBatchRequest {
   mode?: ForwardMode
@@ -102,9 +116,11 @@ export interface ForwardBatchRequest {
   device_id: string
   destination_chat_ids: string[]
   client_operation_id: string
+  retry_of?: string
 }
 export interface ForwardDestinationResult {
   chat_id: string
+  destination_name?: string
   state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain'
   code?: string
   error?: string
@@ -120,7 +136,14 @@ export interface ForwardBatchReceipt {
   results: ForwardDestinationResult[]
   forwarding?: MessageForwarding
 }
-export interface StoredForwardBatch { binding_revision?: number; request: ForwardBatchRequest; receipt?: ForwardBatchReceipt }
+export interface StoredForwardBatch {
+  binding_revision?: number
+  request: ForwardBatchRequest
+  receipt?: ForwardBatchReceipt
+  labels?: Record<string, string>
+  needsRefresh?: boolean
+  hadReceipt?: boolean
+}
 export const forwardingSessionKey = (scope: string, chatId: string, messageId: string, deviceId: string) => `clarin:forward:${scope}:${deviceId}:${chatId}:${messageId}`
 
 export function parseForwardReceipt(data: unknown, request: ForwardBatchRequest): ForwardBatchReceipt {
@@ -133,19 +156,30 @@ export function parseForwardReceipt(data: unknown, request: ForwardBatchRequest)
   const ids = new Set<string>()
   const states = new Set(['pending', 'sending', 'sent', 'failed', 'uncertain'])
   for (const result of raw.results) {
-    if (!result || !request.destination_chat_ids.includes(result.chat_id) || ids.has(result.chat_id) || !states.has(result.state)) throw new Error('El resultado del reenvío no coincide con los chats seleccionados.')
+    if (!result || !request.destination_chat_ids.includes(result.chat_id) || ids.has(result.chat_id) || !states.has(result.state) || (result.can_retry !== undefined && typeof result.can_retry !== 'boolean') || (result.destination_name !== undefined && typeof result.destination_name !== 'string')) throw new Error('El resultado del reenvío no coincide con los chats seleccionados.')
     ids.add(result.chat_id)
   }
   return { operation_id: raw.operation_id, mode, content_variant: variant, sharing_limits: raw.sharing_limits, complete: raw.complete === true, results: raw.results, forwarding: raw.forwarding }
 }
 
 const pendingForwardBatches = new Map<string, StoredForwardBatch>()
+if (typeof window !== 'undefined') subscribeAuthScope(() => pendingForwardBatches.clear())
 export function rememberForwardBatch(key: string, batch: StoredForwardBatch | null) {
-  // Retain only operation/destination identities and delivery outcomes, never message content.
-  const clean = batch ? { request: batch.request, binding_revision: batch.binding_revision, receipt: batch.receipt && { ...batch.receipt, results: batch.receipt.results.map(({ message: _message, ...result }) => result) } } : null
-  if (clean) pendingForwardBatches.set(key, clean); else pendingForwardBatches.delete(key)
+  // Names never enter browser storage. Keep only a small set of receipts
+  // in this auth scope and recover durable labels from the scoped endpoint.
+  pendingForwardBatches.delete(key)
+  const clean = batch && {
+    request: batch.request,
+    labels: batch.labels,
+    binding_revision: batch.binding_revision,
+    receipt: batch.receipt && { ...batch.receipt, results: batch.receipt.results.map(({ message: _message, ...result }) => result) },
+  }
+  if (clean) {
+    if (pendingForwardBatches.size >= 50) pendingForwardBatches.delete(pendingForwardBatches.keys().next().value!)
+    pendingForwardBatches.set(key, clean)
+  }
   try {
-    if (clean) sessionStorage.setItem(key, JSON.stringify(clean))
+    if (clean) sessionStorage.setItem(key, JSON.stringify({ request: clean.request, binding_revision: clean.binding_revision, hadReceipt: Boolean(clean.receipt) }))
     else sessionStorage.removeItem(key)
   } catch { /* Keep the same operation across modal sessions even when browser storage is blocked. */ }
 }
@@ -154,10 +188,14 @@ export function restoreForwardBatch(key: string): StoredForwardBatch | null {
   try {
     const raw = JSON.parse(sessionStorage.getItem(key) || 'null') as StoredForwardBatch | null
     if (!raw || !raw.request || !Array.isArray(raw.request.destination_chat_ids) || typeof raw.request.client_operation_id !== 'string' || raw.request.destination_chat_ids.length < 1 || raw.request.destination_chat_ids.length > 5) return null
+    if (raw.request.retry_of !== undefined && (typeof raw.request.retry_of !== 'string' || !raw.request.retry_of || raw.request.retry_of === raw.request.client_operation_id)) return null
     if (raw.binding_revision !== undefined && (!Number.isSafeInteger(raw.binding_revision) || raw.binding_revision <= 0)) return null
     if (raw.request.mode !== undefined && raw.request.mode !== 'native' && raw.request.mode !== 'copy') return null
     if (raw.request.content_variant !== undefined && raw.request.content_variant !== 'original' && raw.request.content_variant !== 'audio_document') return null
-    if (raw.receipt) parseForwardReceipt({ success: true, ...raw.receipt }, raw.request)
-    return raw
+    const ids = raw.request.destination_chat_ids
+    if (ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) return null
+    // A cold restore must never treat data from sessionStorage as delivery
+    // evidence or as permission to send. This also handles older receipts.
+    return { request: raw.request, binding_revision: raw.binding_revision, needsRefresh: true, hadReceipt: Boolean(raw.hadReceipt || raw.receipt) }
   } catch { return null }
 }

@@ -4,6 +4,8 @@ Indica el comportamiento observable, las cuentas afectadas y las dependencias de
 
 ## Entrega
 
+- [ ] Para cambios visibles, actualicé `backend/internal/api/novedades.txt` con la versión `1.0.N` y confirmé que N coincide con este PR. Expliqué en palabras sencillas qué puede hacer el usuario y dónde hacerlo. Las correcciones de esta entrega van en la misma entrada.
+
 - [ ] Añadí un manifiesto nuevo en `deploy/portainer/changes/` para los cambios desplegables o expliqué por qué este PR no cambia el sistema activo.
 - [ ] Identifiqué servicios, procesos auxiliares, almacenamiento y nombres de variables nuevas. Excluí datos reales, credenciales, valores privados y respaldos.
 - [ ] Declaré el impacto en PostgreSQL. Si corresponde, incluí las migraciones Goose, su comprobación y la inicialización de cuentas existentes y futuras.

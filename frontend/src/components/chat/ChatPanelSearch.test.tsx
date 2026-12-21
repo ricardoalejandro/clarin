@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, Device, Message } from '@/types/chat'
-import { completeAuthIdentityChange } from '@/lib/authScope'
+import { completeAuthIdentityChange, getAuthScope } from '@/lib/authScope'
 import { mergeSearchWindow, rememberSearchPage, type ConversationSearchPage } from './conversationSearch'
 import ChatPanel from './ChatPanel'
+import ShareStatusDialog from './ShareStatusDialog'
 
 vi.mock('@/lib/api', () => ({ subscribeWebSocket: () => () => {}, getOnlineSessionTiming: () => null }))
 vi.mock('./MessageBubble', () => ({ default: ({ message }: { message: Message }) => <span>{message.body}</span> }))
@@ -63,6 +64,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('conversation search', () => {
+  it('leaves the draft, message list and search query intact when dismissing the status editor', async () => {
+    await mount(() => response({}))
+    const editor = screen.getByRole('textbox')
+    editor.innerText = 'Borrador'
+    fireEvent.input(editor)
+    const { input, type } = openSearch()
+    type('Texto')
+    const onClose = vi.fn()
+    const actor = { scope: getAuthScope(), sessionScope: 'session', accountId: 'account', userId: 'agent' }
+    const view = render(<ShareStatusDialog draft={{ actor, message: message(300), revision: 0, phone: '' }}
+      chat={chat} device={device} onClose={onClose} request={vi.fn()} />)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+    view.unmount()
+    expect(input).toHaveValue('Texto')
+    expect(input).toBeVisible()
+    expect(editor).toHaveTextContent('Borrador')
+    expect(screen.getByText('Texto 300')).toBeVisible()
+  })
+
   it.each(['search', 'desktop emoji', 'mobile emoji'])('reserves Escape for reaction details above %s', async surface => {
     if (surface === 'mobile emoji') {
       vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 600))

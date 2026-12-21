@@ -19,69 +19,52 @@ import (
 // forwardingContent follows content wrappers, never a quoted payload. Presence
 // of a supported complete envelope is required before declaring an original.
 func forwardingContent(message *waE2E.Message) (*waE2E.Message, *waE2E.ContextInfo, bool) {
-	editedWrapper := false
-	for depth := 0; message != nil && depth < 8; depth++ {
+	env := inspectEnvelope(message)
+	message = env.content
+	if message == nil || env.spoiler {
+		return nil, nil, false
+	}
+	if env.edit {
+		var info *waE2E.ContextInfo
 		switch {
-		case message.EphemeralMessage != nil:
-			message = message.EphemeralMessage.Message
-		case message.ViewOnceMessage != nil:
-			message = message.ViewOnceMessage.Message
-		case message.ViewOnceMessageV2 != nil:
-			message = message.ViewOnceMessageV2.Message
-		case message.ViewOnceMessageV2Extension != nil:
-			message = message.ViewOnceMessageV2Extension.Message
-		case message.DocumentWithCaptionMessage != nil:
-			message = message.DocumentWithCaptionMessage.Message
-		case message.EditedMessage != nil:
-			editedWrapper = true
-			message = message.EditedMessage.Message
-		case message.DeviceSentMessage != nil:
-			message = message.DeviceSentMessage.Message
-		default:
-			if editedWrapper {
-				var info *waE2E.ContextInfo
-				switch {
-				case message.ExtendedTextMessage != nil:
-					info = message.ExtendedTextMessage.ContextInfo
-				case message.ImageMessage != nil:
-					info = message.ImageMessage.ContextInfo
-				case message.VideoMessage != nil:
-					info = message.VideoMessage.ContextInfo
-				case message.AudioMessage != nil:
-					info = message.AudioMessage.ContextInfo
-				case message.DocumentMessage != nil:
-					info = message.DocumentMessage.ContextInfo
-				case message.StickerMessage != nil:
-					info = message.StickerMessage.ContextInfo
-				}
-				if info == nil || (!info.GetIsForwarded() && info.GetForwardingScore() == 0) {
-					return message, nil, false
-				}
-			}
-			switch {
-			case message.Conversation != nil:
-				return message, nil, true
-			case message.ExtendedTextMessage != nil:
-				return message, message.ExtendedTextMessage.ContextInfo, true
-			case message.ImageMessage != nil:
-				return message, message.ImageMessage.ContextInfo, true
-			case message.VideoMessage != nil:
-				return message, message.VideoMessage.ContextInfo, true
-			case message.AudioMessage != nil:
-				return message, message.AudioMessage.ContextInfo, true
-			case message.DocumentMessage != nil:
-				return message, message.DocumentMessage.ContextInfo, true
-			case message.StickerMessage != nil:
-				return message, message.StickerMessage.ContextInfo, true
-			case message.ContactMessage != nil:
-				return message, message.ContactMessage.ContextInfo, true
-			case message.LocationMessage != nil:
-				return message, message.LocationMessage.ContextInfo, true
-			}
+		case message.ExtendedTextMessage != nil:
+			info = message.ExtendedTextMessage.ContextInfo
+		case message.ImageMessage != nil:
+			info = message.ImageMessage.ContextInfo
+		case message.VideoMessage != nil:
+			info = message.VideoMessage.ContextInfo
+		case message.AudioMessage != nil:
+			info = message.AudioMessage.ContextInfo
+		case message.DocumentMessage != nil:
+			info = message.DocumentMessage.ContextInfo
+		case message.StickerMessage != nil:
+			info = message.StickerMessage.ContextInfo
+		}
+		if info == nil || (!info.GetIsForwarded() && info.GetForwardingScore() == 0) {
 			return message, nil, false
 		}
 	}
-	return nil, nil, false
+	switch {
+	case message.Conversation != nil:
+		return message, nil, true
+	case message.ExtendedTextMessage != nil:
+		return message, message.ExtendedTextMessage.ContextInfo, true
+	case message.ImageMessage != nil:
+		return message, message.ImageMessage.ContextInfo, true
+	case message.VideoMessage != nil:
+		return message, message.VideoMessage.ContextInfo, true
+	case message.AudioMessage != nil:
+		return message, message.AudioMessage.ContextInfo, true
+	case message.DocumentMessage != nil:
+		return message, message.DocumentMessage.ContextInfo, true
+	case message.StickerMessage != nil:
+		return message, message.StickerMessage.ContextInfo, true
+	case message.ContactMessage != nil:
+		return message, message.ContactMessage.ContextInfo, true
+	case message.LocationMessage != nil:
+		return message, message.LocationMessage.ContextInfo, true
+	}
+	return message, nil, false
 }
 
 func applyProviderForwarding(message *domain.Message, raw *waE2E.Message) {
@@ -92,6 +75,9 @@ func applyProviderForwarding(message *domain.Message, raw *waE2E.Message) {
 		flag, score = info.IsForwarded, info.ForwardingScore
 	}
 	message.Forwarding = domain.ClassifyProviderForwarding(flag, score, supported)
+	if inspectEnvelope(raw).bot && supported && message.Forwarding.State == domain.ForwardingNotForwarded {
+		message.Forwarding = domain.MessageForwarding{State: domain.ForwardingForwarded}
+	}
 	message.ForwardingSource = "provider"
 	if content != nil && content.AudioMessage != nil {
 		message.AudioPTT = proto.Bool(content.AudioMessage.GetPTT())
@@ -110,6 +96,9 @@ func applyProviderEventForwarding(message *domain.Message, evt *events.Message) 
 		raw = evt.Message
 	}
 	applyProviderForwarding(message, raw)
+	if evt.IsBotForwarded && message.Forwarding.State == domain.ForwardingNotForwarded {
+		message.Forwarding = domain.MessageForwarding{State: domain.ForwardingForwarded}
+	}
 	if evt.IsEdit && message.Forwarding.State == domain.ForwardingNotForwarded {
 		message.Forwarding = domain.MessageForwarding{State: domain.ForwardingUnknown}
 	}
@@ -224,7 +213,12 @@ func (p *DevicePool) ShareMessageWithID(ctx context.Context, deviceID uuid.UUID,
 		if uploadKind == domain.MessageTypeAudio && source.AudioPTT != nil && *source.AudioPTT {
 			audioMode = uploadExistingVoice
 		}
-		media, err = p.uploadMedia(ctx, deviceID, *source.MediaURL, uploadKind, audioMode)
+		media, err = prepareForwardUpload(ctx, instance, source, mode, variant, func() (*PreUploadedMedia, error) {
+			return p.uploadMedia(ctx, deviceID, *source.MediaURL, uploadKind, audioMode)
+		})
+		if errors.Is(err, errForwardUploadScope) {
+			return nil, forwardFailure("forward_source_changed", false, err)
+		}
 		if err != nil {
 			return nil, forwardPreparationFailure("forward_media_unavailable", err)
 		}
@@ -264,6 +258,12 @@ func (p *DevicePool) ShareMessageWithID(ctx context.Context, deviceID uuid.UUID,
 	currentTarget, targetErr := p.repos.Chat.GetByID(ctx, target.ID)
 	if targetErr != nil || !sameNativeForwardTarget(target, currentTarget) {
 		return nil, forwardFailure("forward_destination_changed", false, fmt.Errorf("el destino cambió durante la preparación; prepara el reenvío nuevamente"))
+	}
+	if err := p.validateManualHandoff(ctx, instance); err != nil {
+		return nil, forwardFailure("session_scope_changed", false, err)
+	}
+	if p.GetDevice(deviceID) != instance || instance.isRetired() || !instance.authenticated() {
+		return nil, forwardFailure("device_unavailable", false, fmt.Errorf("la conexión cambió durante el envío"))
 	}
 	response, err := instance.Client.SendMessage(ctx, recipient, raw, whatsmeow.SendRequestExtra{ID: providerID})
 	if err != nil {
