@@ -81,7 +81,9 @@ Read the sections relevant to the requested change before editing.
 ## Own Status Contract
 
 - Keep `Mis estados` separate from chat device multiselect filters.
-- Store and display only own/from-me statuses. Never ingest contact statuses.
+- Persist only own/from-me statuses. Show contact statuses separately on the verified contact's avatar. Keep only bounded, ephemeral metadata in memory per account, device and linked identity. Never create contacts, chats or automation events from a status.
+- Load contact media on demand. Request a receipt only after the user actually sees the text or image or starts playback. Honor WhatsApp receipt privacy. Drop revoked, expired and detached items.
+- Sharing an original in `Mi estado` always requires an explicit preview and confirmation. Recheck user, session, permission, line and source before publication. Never retry an uncertain publication automatically.
 - Publish text/image/video only when the selected provider/device capability is proven.
 - Reconcile own from-me events, remote deletion/revocation, expiry, retry state, and viewer receipts by account + device + WhatsApp message ID.
 - Process own revoke/delete events immediately and add a bounded reconciliation path only when the provider can reliably enumerate own active statuses. Never keep claiming device truth after synchronization becomes unavailable.

@@ -146,9 +146,11 @@ try {
   const version = (await apiVersion.json()).version
   requireCheck(apiVersion.ok() && typeof version === 'string' && version !== 'dev' && version.length > 0 &&
     version === apiVersion.headers()['x-clarin-version'], 'api_release_mismatch')
-  const releaseButton = page.getByTitle('Ver changelog', { exact: true })
+  const releaseButton = page.locator('[data-build-version], button[title="Ver changelog"]').first()
   await releaseButton.waitFor({ state: 'visible' })
-  requireCheck((await releaseButton.innerText()).trim() === `v${version}`, 'dashboard_release_mismatch')
+  // The product label is independent of the exact build used for cache invalidation.
+  const renderedBuild = await releaseButton.getAttribute('data-build-version')
+  requireCheck(renderedBuild === null ? (await releaseButton.innerText()).trim() === `v${version}` : renderedBuild === version, 'dashboard_release_mismatch')
   await page.getByPlaceholder('Buscar chats...', { exact: true }).waitFor({ state: 'visible' })
   stage = 'chats_websocket'
   let websocketTimeout

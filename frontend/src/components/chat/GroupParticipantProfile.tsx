@@ -26,8 +26,8 @@ export interface GroupParticipantProfileHandle {
   back: () => boolean
 }
 
-function GroupParticipantProfileImpl({ chat, member, scope, suspended = false, snapshotRevision = 0, identityRevision, groupRevision, onBack, onClose, onOpenChat }: {
-  chat: Chat; member: GroupParticipant; scope: string; suspended?: boolean; snapshotRevision?: number; identityRevision?: number; groupRevision?: number
+function GroupParticipantProfileImpl({ chat, member, scope, fromConversation = false, suspended = false, snapshotRevision = 0, identityRevision, groupRevision, onBack, onClose, onOpenChat }: {
+  chat: Chat; member: GroupParticipant; scope: string; fromConversation?: boolean; suspended?: boolean; snapshotRevision?: number; identityRevision?: number; groupRevision?: number
   onBack: () => void; onClose: () => void; onOpenChat?: OpenParticipantChat
 }, forwardedRef: ForwardedRef<GroupParticipantProfileHandle>) {
   const path = groupParticipantPath(chat.id, member.jid)
@@ -198,7 +198,7 @@ function GroupParticipantProfileImpl({ chat, member, scope, suspended = false, s
   }
 
   return <section className="flex h-full min-h-0 flex-col bg-white" aria-label="Perfil del integrante">
-    <header className="flex min-h-16 shrink-0 items-center gap-2 border-b border-slate-200 px-3"><button type="button" onClick={onBack} aria-label="Volver a participantes" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"><ArrowLeft className="h-5 w-5" /></button><h2 className="min-w-0 flex-1 font-semibold text-slate-900">Integrante del grupo</h2><button type="button" onClick={onClose} aria-label="Cerrar detalles" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"><X className="h-5 w-5" /></button></header>
+    <header className="flex min-h-16 shrink-0 items-center gap-2 border-b border-slate-200 px-3"><button type="button" onClick={onBack} autoFocus={!suspended} aria-label={fromConversation ? 'Volver a la conversación' : 'Volver a participantes'} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"><ArrowLeft className="h-5 w-5" /></button><h2 className="min-w-0 flex-1 font-semibold text-slate-900">Integrante del grupo</h2><button type="button" onClick={onClose} aria-label="Cerrar detalles" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500"><X className="h-5 w-5" /></button></header>
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       <div className="border-b border-slate-100 px-5 py-6 text-center">
         {displayedPhoto ? <img src={displayedPhoto} onError={() => setFailedPhoto(displayedPhoto || '')} alt="Foto del integrante" className="mx-auto h-28 w-28 rounded-full object-cover" /> : <span className="mx-auto flex h-28 w-28 items-center justify-center rounded-full bg-emerald-50 text-3xl font-semibold text-emerald-700">{Array.from(groupParticipantLabel(base))[0]}</span>}

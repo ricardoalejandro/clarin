@@ -35,6 +35,37 @@ function contrastWithWhite(color: string) {
 }
 
 describe('Sender identity on the chat canvas', () => {
+  it('opens the same authorized profile from the sender name and both avatars, without opening the message', () => {
+    const open = vi.fn()
+    const select = vi.fn()
+    const row = { ...incoming(1), from_jid: '101:2@lid' }
+    const view = (message: Message, chat: Chat = group) => <ChatInboxSession.Provider value={owner}>
+      <ChatSenders chat={chat} rows={[message]} onOpenSender={open}>
+        <div onClick={select}><MessageBubble message={message} isGroup /><AudioSender message={message} /></div>
+      </ChatSenders>
+    </ChatInboxSession.Provider>
+    const { rerender } = render(view(row))
+    const buttons = () => screen.queryAllByRole('button', { name: 'Ver perfil de Ana' })
+    expect(buttons()).toHaveLength(3)
+    for (const button of buttons()) {
+      fireEvent.click(button)
+      expect(open).toHaveBeenLastCalledWith(expect.objectContaining({
+        button, chatId: group.id, accountId: group.account_id, deviceId: group.device_id, jid: '101@lid',
+      }))
+    }
+    expect(open).toHaveBeenCalledTimes(3)
+    expect(select).not.toHaveBeenCalled()
+    for (const change of [{ is_from_me: true }, { is_revoked: true }, { account_id: 'another' },
+      { chat_id: 'another' }, { device_id: 'another' }, { from_jid: '123@g.us' }, { from_jid: '0@lid' }]) {
+      rerender(view({ ...row, ...change }))
+      expect(buttons()).toHaveLength(0)
+    }
+    rerender(view(row, { ...group, binding_state: 'conflict' }))
+    expect(buttons()).toHaveLength(0)
+    rerender(view(row, { ...group, account_id: 'another' }))
+    expect(buttons()).toHaveLength(0)
+  })
+
   it('distinguishes ten participants with the same display name, preserving contrast and colors during pagination and search', () => {
     const rows = Array.from({ length: 10 }, (_, i) => incoming(i * 11))
     const { container, rerender } = render(authors(rows))

@@ -10,6 +10,7 @@ export interface DeviceRuntimeCapabilities {
   can_publish_status: boolean
   can_publish_status_link?: boolean
   can_sync_own_status: boolean
+  can_view_contact_statuses?: boolean
 }
 
 export interface DeviceDeletionStatus {

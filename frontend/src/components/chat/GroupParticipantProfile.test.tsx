@@ -29,6 +29,23 @@ function fetcher(overrides: Record<string, () => Response | Promise<Response>> =
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('WhatsApp participant profile', () => {
+  it('opens a sender directly without loading the roster or creating a private chat and returns to the conversation', async () => {
+    const request = fetcher(); vi.stubGlobal('fetch', request)
+    const close = vi.fn()
+    const sender = { scope: getAuthScope(), accountId: 'a', chatId: chat.id, deviceId: 'device', jid: member.jid, name: 'Preferido', button: document.createElement('button') }
+    render(<GroupDetailsPanel chat={{ ...chat, account_id: 'a' }} sender={sender} onClose={close} />)
+    await screen.findByText('Información visible')
+    expect(request.mock.calls.length).toBeGreaterThan(0)
+    for (const [url, init] of request.mock.calls) {
+      expect(String(url)).toContain('/group/participants/' + encodeURIComponent(member.jid))
+      expect(init?.method || 'GET').toBe('GET')
+    }
+    const back = screen.getByRole('button', { name: 'Volver a la conversación' })
+    expect(back).toHaveFocus()
+    fireEvent.click(back)
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+  })
+
   it('consults a participant without creating CRM records and opens a private chat without an initial message', async () => {
     const request = fetcher(); vi.stubGlobal('fetch', request)
     const onOpen = vi.fn()

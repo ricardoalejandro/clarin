@@ -57,7 +57,8 @@ Run the applicable rows. Record what actually ran and report any provider-depend
 - Verify from-me synchronization, remote deletion/revocation, retry, 24-hour expiry, and media cleanup.
 - Verify viewer receipts map to the correct account/device/status and update idempotently.
 - Delete a Clarin-published status from WhatsApp/WhatsApp Web and verify Clarin removes or marks it revoked without waiting for 24-hour expiry.
-- Confirm contact statuses are neither stored nor displayed.
+- Confirm contact statuses appear only on matching private avatars, never persist in storage or trigger CRM work, and disappear after revocation, expiry or session replacement. Verify text, photo, audio, video and receipt privacy with a linked test phone. Opening a list must never mark an item as viewed.
+- Check intentional sharing from Forward, cancellation, repeated clicks, loss of permission, wrong line and ambiguous responses. Verify partial forwarding retry and smart recipient search on desktop and mobile.
 - Confirm unsupported Cloud/device actions are disabled with an explanation and rejected by backend bypass.
 - Test image/video crop, rotate/flip, text, emoji, overlay transforms, visual links, cancel, render failure, and final output parity. Verify unsupported native/tappable links are never advertised.
 

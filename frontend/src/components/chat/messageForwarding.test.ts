@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Chat, Message } from '@/types/chat'
-import { forwardDestinationIssue, forwardingLabel, forwardLimits, forwardSourceIssue, forwardActionIssue, mergeMessageForwarding, normalizeForwarding, parseForwardReceipt, rememberForwardBatch, restoreForwardBatch } from './messageForwarding'
+import { canShareToStatus, forwardDestinationIssue, forwardingLabel, forwardLimits, forwardSourceIssue, forwardActionIssue, mergeMessageForwarding, normalizeForwarding, parseForwardReceipt, rememberForwardBatch, restoreForwardBatch } from './messageForwarding'
 import { mergeCanonicalMessage, mergeCanonicalMessageProjection, mergeFetchedMessages, reconcileOptimisticMessage } from './messageState'
 
 const message: Message = { id: 'local', message_id: 'provider', device_id: 'device', body: 'Original', message_type: 'text', is_from_me: false, is_read: false, status: 'sent', timestamp: '2026-10-24T00:00:00Z', forwarding: { state: 'not_forwarded', score: 0 } }
@@ -148,5 +148,29 @@ describe('explicit copies and inherited sharing limits', () => {
     expect(() => parseForwardReceipt({ ...receipt, sharing_limits: { max_chats: 0, max_groups: 100 } }, request)).toThrow(/límites/)
     const { mode: _mode, content_variant: _variant, ...legacy } = request
     expect(parseForwardReceipt({ success: true, operation_id: legacy.client_operation_id, complete: true, results: receipt.results }, legacy)).toMatchObject({ mode: 'native', content_variant: 'original' })
+  })
+})
+
+describe('status handoff and destination isolation', () => {
+  const chat = { id: 'room', device_id: 'device', account_id: 'one', jid: '123@s.whatsapp.net' } as Chat
+  const text = { ...message, chat_id: chat.id, account_id: chat.account_id }
+  it('offers confirmed originals of supported formats only on this active line', () => {
+    expect(canShareToStatus(text, 'device', chat)).toBe(true)
+    for (const type of ['image', 'video']) {
+      expect(canShareToStatus({ ...text, message_type: type, media_url: '/api/media/file/qa' }, 'device', chat)).toBe(true)
+      expect(canShareToStatus({ ...text, message_type: type, media_url: '/api/media/file/qa', media_deleted: true }, 'device', chat)).toBe(false)
+    }
+    for (const patch of [
+      { device_id: null }, { account_id: 'other' }, { chat_id: 'another' }, { status: 'sending' }, { send_phase: 'uncertain' },
+      { is_revoked: true }, { is_view_once: true }, { body: '' }, { forwarding: undefined }, { message_type: 'audio', media_url: '/audio' },
+      { forwarding: { state: 'frequently_forwarded', score: 5 } }, { sharing_limits: { max_chats: 5, max_groups: 1 } },
+    ] as Partial<Message>[]) expect(canShareToStatus({ ...text, ...patch }, 'device', chat)).toBe(false)
+    expect(canShareToStatus(text, 'device', { ...chat, binding_state: 'conflict' })).toBe(false)
+  })
+  it('refuses a foreign or unverified destination before submission', () => {
+    expect(forwardDestinationIssue({ ...chat, account_id: 'other' }, [], text, 'device')).toMatch(/cuenta/)
+    for (const binding_state of ['pending','conflict'] as const) {
+      expect(forwardDestinationIssue({ ...chat, binding_state }, [], text, 'device')).toMatch(/verificación/)
+    }
   })
 })

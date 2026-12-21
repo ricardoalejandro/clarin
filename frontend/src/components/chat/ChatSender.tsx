@@ -1,9 +1,10 @@
 'use client'
 
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Mic, UserRound } from 'lucide-react'
 import type { Chat, Message } from '@/types/chat'
 import { groupMessageAuthor, isGroupChat } from '@/utils/chatGroups'
+import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
 import { useSenderPhoto, type PhotoScope } from './useSenderPhoto'
 
@@ -21,6 +22,45 @@ const empty = new Map<string, number>()
 type Assignments = ReadonlyMap<string, number>
 const SenderColors = createContext<Assignments>(empty)
 const SenderChat = createContext<Chat | undefined>(undefined)
+
+// A shortcut points to the sender within this particular group. The authorized
+// participant endpoint supplies all profile details, aliases and CRM permissions.
+export type SenderShortcut = {
+  scope: string
+  accountId: string
+  chatId: string
+  deviceId: string
+  jid: string
+  name: string
+  button: HTMLButtonElement
+}
+export type OpenSender = (shortcut: SenderShortcut) => void
+const SenderAction = createContext<OpenSender | undefined>(undefined)
+
+function useSenderAction(message: Message) {
+  const chat = useContext(SenderChat)
+  const owner = useContext(ChatInboxSession)
+  const open = useContext(SenderAction)
+  const active = useContext(ChatMediaActive)
+  const match = message.from_jid?.trim().match(/^([1-9]\d{0,19})(?::\d{1,5})?@(lid|s\.whatsapp\.net)$/)
+  if (!open || !owner?.id || !chat?.account_id || !chat.device_id || owner?.account_id !== chat.account_id ||
+    !isGroupChat(chat) || chat.group?.membership_status !== 'member' || chat.binding_state === 'conflict' || chat.binding_state === 'pending' ||
+    message.is_from_me || message.is_revoked || !match ||
+    (message.account_id && message.account_id !== chat.account_id) || (message.chat_id && message.chat_id !== chat.id) ||
+    (message.device_id && message.device_id !== chat.device_id)) return
+  const { account_id: accountId, id: chatId, device_id: deviceId } = chat
+  const name = groupMessageAuthor(message)
+  const jid = match[1] + '@' + match[2]
+  return {
+    disabled: !active,
+    'aria-label': 'Ver perfil de ' + name,
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      event.stopPropagation()
+      const scope = getAuthScope()
+      if (active && (!owner.scope || owner.scope === scope) && !isAuthIdentityChanging(scope)) open({ scope, accountId, chatId, deviceId, jid, name, button: event.currentTarget })
+    },
+  }
+}
 
 function preferredTone(jid: string) {
   let hash = 0
@@ -47,7 +87,7 @@ function assignTones(rows: Message[], previous: Assignments) {
   return next ?? previous
 }
 
-export function ChatSenders({ chat, rows, children }: { chat?: Chat; rows: Message[]; children: ReactNode }) {
+export function ChatSenders({ chat, rows, onOpenSender, children }: { chat?: Chat; onOpenSender?: OpenSender; rows: Message[]; children: ReactNode }) {
   const groupKey = isGroupChat(chat) ? JSON.stringify([chat?.account_id, chat?.id, chat?.device_id]) : null
   const last = useRef<{ key: string | null; colors: Assignments } | null>(null)
   const colors = useMemo(() => {
@@ -55,7 +95,7 @@ export function ChatSenders({ chat, rows, children }: { chat?: Chat; rows: Messa
     return assignTones(rows, last.current?.key === groupKey ? last.current.colors : empty)
   }, [groupKey, rows])
   useLayoutEffect(() => { last.current = { key: groupKey, colors } }, [groupKey, colors])
-  return <SenderChat.Provider value={chat}><SenderColors.Provider value={colors}>{children}</SenderColors.Provider></SenderChat.Provider>
+  return <SenderChat.Provider value={chat}><SenderColors.Provider value={colors}><SenderAction.Provider value={onOpenSender}>{children}</SenderAction.Provider></SenderColors.Provider></SenderChat.Provider>
 }
 
 function useTone(message: Message) {
@@ -66,9 +106,11 @@ function useTone(message: Message) {
 
 export function GroupAuthor({ message, className = '' }: { message: Message; className?: string }) {
   const [color] = useTone(message)
-  return <p data-chat-author="" dir="auto" className={`max-w-full text-[13px] font-bold leading-[18px] [overflow-wrap:anywhere] ${className}`} style={{ color }}>
-    {groupMessageAuthor(message)}
-  </p>
+  const action = useSenderAction(message)
+  const props = { 'data-chat-author': '', dir: 'auto', className: `max-w-full text-[13px] font-bold leading-[18px] [overflow-wrap:anywhere] ${className}`, style: { color } }
+  return action
+    ? <button type="button" {...props} {...action} className={`${props.className} block rounded text-start underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600`}>{groupMessageAuthor(message)}</button>
+    : <p {...props}>{groupMessageAuthor(message)}</p>
 }
 
 type AvatarProps = { message: Message; placement: 'row' | 'audio' }
@@ -94,13 +136,14 @@ function SenderAvatar({ message, placement }: AvatarProps) {
       scope = { ...target, kind: 'line', revision: chat.binding_revision ?? 0 }
     }
   }
+  const action = useSenderAction(message)
   const photo = useSenderPhoto(scope)
   const contact = !group && !message.is_from_me && eligible ? chat : undefined
   const src = contact?.contact_avatar_url || photo.src
   const [failed, setFailed] = useState('')
   const label = group ? message.from_name : contact?.contact_custom_name || contact?.contact_name || contact?.name
   const first = label?.trim().match(/^\p{L}/u)?.[0]?.toLocaleUpperCase('es')
-  return <span ref={photo.ref} data-sender-avatar={placement} aria-hidden="true" data-whatsapp-ignore="true"
+  const avatar = <span ref={photo.ref} data-sender-avatar={placement} aria-hidden="true" data-whatsapp-ignore="true"
     className={`relative inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold ring-1 ring-black/5 ${audio ? 'h-10 w-10 text-base sm:h-12 sm:w-12' : 'h-7 w-7 text-xs sm:h-8 sm:w-8 sm:text-sm'}`}
     style={{ color, backgroundColor }}>
     {src && src !== failed
@@ -108,11 +151,14 @@ function SenderAvatar({ message, placement }: AvatarProps) {
       : first ? <span>{first}</span> : <UserRound className="h-1/2 w-1/2" />}
     {audio && message.audio_ptt !== false && <span className={`absolute -bottom-0.5 ${message.is_from_me ? '-right-1 text-emerald-700' : '-left-1 text-sky-600'} rounded-full bg-white p-0.5`}><Mic className="h-3 w-3 sm:h-3.5 sm:w-3.5" strokeWidth={2.5} /></span>}
   </span>
+  if (!action) return avatar
+  return <button type="button" {...action}
+    className="relative flex shrink-0 rounded-full transition-shadow hover:ring-2 hover:ring-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600 motion-reduce:transition-none after:absolute after:left-1/2 after:top-1/2 after:h-11 after:w-11 after:-translate-x-1/2 after:-translate-y-1/2">{avatar}</button>
 }
 
 // A continuation lines up with the preceding bubble without fetching another photo.
 export function GroupSenderGutter({ message, continued }: { message: Message; continued?: boolean }) {
-  return <div className="flex w-[34px] shrink-0 items-start sm:w-10" aria-hidden="true">
+  return <div className="flex w-[34px] shrink-0 items-start sm:w-10">
     {!continued && !message.is_revoked && <SenderAvatar placement="row" message={message} />}
   </div>
 }

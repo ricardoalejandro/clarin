@@ -159,7 +159,7 @@ If a task touches multiple areas, read all matching skills before editing.
 - Preserve reply/quote context across send, persistence, WebSocket reconciliation, history reload, and rendering. A reply must remain visibly recognizable as a reply.
 - Keep historical branded visual assets, including the WhatsApp-style chat wallpaper, local and single-sourced. Do not replace an explicitly requested exact asset with a visual approximation.
 - Fetch a WhatsApp avatar automatically only when creating the Contact. Later refreshes are explicit user actions with preview and confirmation; an empty/private WhatsApp result must never remove the current avatar automatically.
-- Store only own WhatsApp statuses. Keep contact statuses out of Clarin, scope status events by account and device, reconcile remote deletion/revocation, and show viewer data only when supported by real receipts.
+- Persist only own WhatsApp statuses. Contact statuses are ephemeral and limited to verified private avatars on the receiving account, device and linked session. Keep them out of storage, chat history, CRM and automations. Respect receipt privacy, revocation and expiry. Show viewer data only when supported by real receipts.
 - Store avatar, status, sticker, and chat media under account-prefixed object keys with `media_assets`/`storage_objects` inventory. Delete physical media only after proving no live reference remains.
 
 ## MCP Rules

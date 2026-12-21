@@ -43,6 +43,27 @@ beforeEach(() => { completeAuthIdentityChange(); window.history.replaceState({ c
 afterEach(async () => { cleanup(); await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)) }); vi.restoreAllMocks(); vi.unstubAllGlobals(); websocket.listeners.clear() })
 
 describe('participant profile async identity and navigation', () => {
+  it('drops a delayed sender response after two quick clicks and rejects the shortcut in another account', async () => {
+    const pending = deferred<Response>()
+    const request = install(url => url.endsWith('/123%40lid') ? pending.promise : undefined)
+    const button = document.createElement('button')
+    const sender = { scope: getAuthScope(), accountId: 'a', chatId: chat.id, deviceId: 'device', jid: '123@lid', name: 'Primera', button }
+    const close = vi.fn()
+    const view = (jid: string, account = 'a') => <GroupDetailsPanel chat={{ ...chat, account_id: account }} sender={{ ...sender, jid }} onClose={close} />
+    const { rerender } = render(view('123@lid'))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    rerender(view(member.jid))
+    await screen.findByText(member.name)
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    await act(async () => pending.resolve(response({ success: true, profile: profile({ participant: { ...member, name: 'Tardía', jid: '123@lid' } }) })))
+    expect(screen.queryByText('Tardía')).toBeNull()
+    expect(screen.getByText(member.name)).toBeVisible()
+    rerender(view(member.jid, 'b'))
+    await screen.findByRole('region', { name: 'Detalles del grupo' })
+    expect(screen.queryByRole('region', { name: 'Perfil del integrante' })).toBeNull()
+    expect(request.mock.calls.filter(([url]) => String(url).includes('/group/participants/'))).toHaveLength(2)
+  })
+
   it('disables messaging for a deleted participant without creating any CRM records', async () => {
     const request = install(() => response({ success: false, code: 'participant_not_found', error: 'Este integrante ya no pertenece al grupo.' }, 404))
     render(<GroupParticipantProfile {...props()} />)

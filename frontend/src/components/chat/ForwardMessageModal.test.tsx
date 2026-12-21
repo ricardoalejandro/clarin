@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ForwardMessageModal from './ForwardMessageModal'
+import { ChatInboxSession } from './chatInboxSession'
 import { beginAuthIdentityChange, completeAuthIdentityChange } from '@/lib/authScope'
 import type { Chat, Message } from '@/types/chat'
 
@@ -21,6 +22,31 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('canonical forwarding batch', () => {
+  it('binds submissions and receipt checks to the authenticated inbox owner', async () => {
+    const { getAuthScope } = await import('@/lib/authScope')
+    const owner = { id: 'agent', account_id: 'account', scope: getAuthScope(), sessionScope: 'login' }
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/chats?')) return response({ success: true, chats: destinations, total: 3 })
+      if (init.method === 'POST') return response(receipt(JSON.parse(init.body), 'uncertain'))
+      return response(receipt(JSON.parse(writes()[0][1].body)))
+    })
+    const view = render(<ChatInboxSession.Provider value={owner}><ForwardMessageModal {...props} /></ChatInboxSession.Provider>)
+    fireEvent.click(await screen.findByRole('button', { name: /Destino uno/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reenviar a 1 chat' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Comprobar estado' }))
+    await waitFor(() => expect(props.onSuccess).toHaveBeenCalledOnce())
+    const calls = fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/messages/forward/batch'))
+    expect(calls).toHaveLength(2)
+    for (const [, options] of calls) {
+      const headers = new Headers(options.headers)
+      expect(headers.get('X-Chat-Account-ID')).toBe(owner.account_id)
+      expect(headers.get('X-Chat-User-ID')).toBe(owner.id)
+      expect(headers.get('X-Chat-Session-Scope')).toBe(owner.sessionScope)
+    }
+    view.rerender(<ChatInboxSession.Provider value={{ ...owner, scope: 'expired' }}><ForwardMessageModal {...props} /></ChatInboxSession.Provider>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('keeps the preparation binding revision when checking and reconfirming an uncertain operation', async () => {
     const source: Chat = { id: 'guarded-source', account_id: 'account', jid: 'guarded@g.us', name: 'Grupo protegido', last_message: '', last_message_at: '2026-10-25T12:00:00Z', unread_count: 0, device_id: 'device-1', canonical_chat_id: 'guarded-source', alias_chat_ids: [], binding_state: 'verified_continuity', binding_revision: 7 }
     const guarded = { ...props, chatId: source.id, sourceChat: source, message: { ...message, id: 'guarded-message', chat_id: source.id } }
@@ -187,6 +213,7 @@ it('retries only proven unsent destinations after a deliberate action, using a n
   const submitted = writes().map(([, init]) => JSON.parse(init.body))
   expect(submitted[1].destination_chat_ids).toEqual(['target-2'])
   expect(submitted[1].client_operation_id).not.toBe(submitted[0].client_operation_id)
+  expect(submitted[1].retry_of).toBe(submitted[0].client_operation_id)
 })
 
 it('retains an operation conflict for checking rather than preparing a fresh copy', async () => {
@@ -416,5 +443,131 @@ describe('explicit content copies', () => {
     await act(async () => { await confirm() })
     expect(writes()).toHaveLength(0)
     expect(screen.getByRole('button', { name: 'Enviar copia a 1 chat' })).toBeDisabled()
+  })
+})
+
+describe('forwarding under frequent switching', () => {
+  it('restores labels and retries only a confirmed failure after reopening, without persisting names', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/chats?')) return response({ success: true, chats: destinations, total: 3 })
+      const request = JSON.parse(init.body)
+      if (request.destination_chat_ids.length === 1) return response(receipt(request))
+      return response({ success: true, operation_id: request.client_operation_id, complete: true, results: [
+        { chat_id: 'target-1', state: 'sent', destination_name: 'Nélida Pérez' },
+        { chat_id: 'target-2', state: 'failed', can_retry: true },
+      ] })
+    })
+    const view = render(<ForwardMessageModal {...props} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Destino uno/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Destino dos/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reenviar a 2 chats' }))
+    await screen.findByText('Nélida Pérez')
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/Nélida|Destino dos|Mensaje original/)
+    view.unmount()
+    render(<ForwardMessageModal {...props} />)
+    expect(screen.getByText('Nélida Pérez')).toBeVisible()
+    expect(screen.getByText('Destino dos')).toBeVisible()
+    const retry = screen.getByRole('button', { name: /Reintentar solo/ })
+    expect(writes()).toHaveLength(1)
+    fireEvent.click(retry)
+    fireEvent.click(retry)
+    await waitFor(() => expect(props.onSuccess).toHaveBeenCalledOnce())
+    expect(writes()).toHaveLength(2)
+    expect(JSON.parse(writes()[1][1].body).destination_chat_ids).toEqual(['target-2'])
+  })
+
+  it('does not repeat a retry already reserved by another tab', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/chats?')) return response({ success: true, chats: destinations, total: 3 })
+      const request = JSON.parse(init.body)
+      if (request.retry_of) return response({ success: false, code: 'forward_retry_unavailable', error: 'Este reintento ya no está disponible.' }, 409)
+      return response({ success: true, operation_id: request.client_operation_id, complete: true, results: [
+        { chat_id: 'target-1', state: 'failed', can_retry: true },
+      ] })
+    })
+    render(<ForwardMessageModal {...props} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Destino uno/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reenviar a 1 chat' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Reintentar solo/ }))
+    await screen.findByText(/Este reintento ya no está disponible/)
+    expect(screen.queryByRole('button', { name: /Reintentar solo/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Comprobar estado' })).toBeEnabled()
+    expect(writes()).toHaveLength(2)
+  })
+
+  it('rehydrates a cold receipt by ID before allowing any retry and suppresses unconfirmed destinations', async () => {
+    const { forwardingSessionKey } = await import('./messageForwarding')
+    const { getAuthScope } = await import('@/lib/authScope')
+    const request = { source_chat_id: props.chatId, source_message_id: message.id, device_id: props.deviceId, destination_chat_ids: ['target-1'], client_operation_id: 'cold-1' }
+    const key = forwardingSessionKey(getAuthScope(), props.chatId, message.id, props.deviceId)
+    sessionStorage.setItem(key, JSON.stringify({ request, receipt: { results: [{ chat_id: 'target-1', state: 'failed', can_retry: true }] } }))
+    fetchMock.mockImplementation(async () => response({ success: true, operation_id: request.client_operation_id, complete: false, results: [
+      { chat_id: 'target-1', destination_name: 'Destino actual', state: 'uncertain', can_retry: true },
+    ] }))
+    render(<ForwardMessageModal {...props} />)
+    expect(screen.queryByRole('button', { name: /Reintentar solo/ })).not.toBeInTheDocument()
+    await screen.findByText('Destino actual')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/messages/forward/batch/cold-1')
+    expect(screen.queryByRole('button', { name: /Reintentar solo/ })).not.toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('does not turn a previously confirmed result into a fresh send when the receipt is no longer available', async () => {
+    const { forwardingSessionKey } = await import('./messageForwarding')
+    const { getAuthScope } = await import('@/lib/authScope')
+    const request = { source_chat_id: props.chatId, source_message_id: message.id, device_id: props.deviceId, destination_chat_ids: ['target-1'], client_operation_id: 'cold-1' }
+    sessionStorage.setItem(forwardingSessionKey(getAuthScope(), props.chatId, message.id, props.deviceId), JSON.stringify({ request, hadReceipt: true }))
+    fetchMock.mockImplementation(async () => response({ success: false, code: 'forward_operation_not_found' }, 404))
+    render(<ForwardMessageModal {...props} />)
+    await screen.findByText(/evitar duplicados/)
+    expect(screen.queryByRole('button', { name: /Confirmar la misma operación/ })).not.toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('keeps only matching local results after a network failure', async () => {
+    fetchMock.mockImplementation(async input => String(input).includes('search=') ? response({ success: false, error: 'Sin red' }, 503) : response({ success: true, chats: destinations, total: 3 }))
+    render(<ForwardMessageModal {...props} />)
+    await screen.findByRole('button', { name: /Destino uno/ })
+    vi.useFakeTimers()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'uno' } })
+    await act(async () => vi.advanceTimersByTime(500))
+    expect(screen.getByText('Sin red')).toBeVisible()
+    expect(screen.getByRole('button', { name: /Destino uno/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Destino dos/ })).not.toBeInTheDocument()
+  })
+
+  it('opens the status editor deliberately without sending and separates chat recipients', async () => {
+    const share = vi.fn()
+    const view = render(<ForwardMessageModal {...props} onShareStatus={share} />)
+    fireEvent.click(screen.getByRole('button', { name: /Mi estado/ }))
+    expect(share).toHaveBeenCalledOnce()
+    fireEvent.click(await screen.findByRole('button', { name: /Destino uno/ }))
+    expect(screen.queryByRole('button', { name: /Mi estado/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Quitar Destino uno/ }))
+    view.rerender(<ForwardMessageModal {...props} message={{ ...message, is_view_once: true }} onShareStatus={share} />)
+    expect(screen.queryByRole('button', { name: /Mi estado/ })).not.toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it.each(['nELida pe.rez', '+51 (987) 654-321'])('previews normalized matches for %s at 500 ms, then accepts authoritative empty results', async query => {
+    const person = { ...destinations[0], name: 'Nélida Pérez', jid: '51987654321@s.whatsapp.net' }
+    let finish!: (value: Response) => void
+    fetchMock.mockImplementation(async input => String(input).includes('search=') ? new Promise<Response>(resolve => { finish = resolve }) : response({ success: true, chats: [person, destinations[1]], total: 2 }))
+    const view = render(<ForwardMessageModal {...props} />)
+    await screen.findByRole('button', { name: /Nélida/ })
+    vi.useFakeTimers()
+    const search = screen.getByRole('textbox')
+    fireEvent.change(search, { target: { value: 'n' } })
+    fireEvent.change(search, { target: { value: query } })
+    await act(async () => vi.advanceTimersByTime(499))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: /Destino dos/ })).toBeInTheDocument()
+    await act(async () => vi.advanceTimersByTime(1))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: /Destino dos/ })).not.toBeInTheDocument()
+    expect(view.baseElement.querySelector('mark')).toBeInTheDocument()
+    await act(async () => finish(response({ success: true, chats: [], total: 0 })))
+    expect(screen.getByText('No se encontraron chats')).toBeInTheDocument()
+    expect(writes()).toHaveLength(0)
   })
 })
