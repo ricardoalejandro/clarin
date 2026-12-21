@@ -156,4 +156,35 @@
   .touch :global(.epr-emoji-category-label)::first-letter {
     text-transform: uppercase;
   }
+
+  /* In a short, wide tray the categories fit between search and the two
+     tab icons. Measure the tray, since the page may also show a sidebar. */
+  @media (max-height: 420px) {
+    .touch {
+      container-type: inline-size;
+      min-height: calc(var(--app-height) * .56);
+    }
+
+    @container (min-width: 512px) {
+      .touch:has(:global(.epr-main)) .tabs {
+        left: auto;
+        width: 88px;
+      }
+
+      .touch:has(:global(.epr-main)) .tabs .label {
+        display: none;
+      }
+
+      .touch :global(.epr-category-nav) {
+        position: absolute;
+        inset: 0 140px auto 48px;
+        z-index: 4;
+        border-top: 0;
+      }
+
+      .touch:has(:global(.epr-search-container) input:focus, :global(.epr-tone)[style*="scale("]) :global(.epr-category-nav) {
+        display: none;
+      }
+    }
+  }
 }
