@@ -2,7 +2,6 @@ import { memo, useState } from 'react'
 import { ChevronUp, ImageOff, Images, Play } from 'lucide-react'
 import type { Message } from '@/types/chat'
 import { canonicalChatMediaUrl } from '@/utils/chatMediaUrl'
-import { groupMessageAuthor } from '@/utils/chatGroups'
 import { forwardingLabel } from './messageForwarding'
 import { useChatMedia } from './useChatMedia'
 import { useMediaActivation } from './ChatMessageMedia'
@@ -58,9 +57,7 @@ export const MediaAlbum = memo(function MediaAlbum({ items, author, isGroup, con
       {isGroup && !first.is_from_me && <GroupSenderGutter message={first} continued={continued} />}
       <div ref={containerRef} role="group" aria-label={`Álbum de ${items.length} ${label}`}
         className={`min-w-0 w-[330px] max-w-[85%] rounded-xl p-1 shadow-sm sm:max-w-[70%] ${first.is_from_me ? 'rounded-br-none bg-[#d9fdd3]' : 'rounded-bl-none bg-white'}`}>
-        {!first.is_from_me && (isGroup
-          ? !continued && <GroupAuthor message={first} className="px-2 pb-1" />
-          : <p className="truncate px-2 pb-1 text-xs font-semibold text-emerald-700">{author || groupMessageAuthor(first)}</p>)}
+        {isGroup && !first.is_from_me && !continued && <GroupAuthor message={first} className="px-2 pb-1" />}
         {forwarded && <p className="px-2 pb-1 text-xs italic text-slate-600">{forwarded}</p>}
         <div className={`grid grid-cols-2 gap-0.5 overflow-hidden rounded-lg ${items.length === 2 ? 'aspect-[2/1]' : 'aspect-square grid-rows-2'}`}>
           {items.slice(0, 4).map((item, index) => <Tile key={item.id + item.media_url} item={item} index={index} count={items.length} focused={focused?.id === item.id} active={active} onOpen={onOpen} />)}

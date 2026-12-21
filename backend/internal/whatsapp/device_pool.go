@@ -1170,17 +1170,14 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	} else if audMsg := evt.Message.GetAudioMessage(); audMsg != nil {
 		msgType = domain.MessageTypeAudio
 		mediaMimetype = strPtr(audMsg.GetMimetype())
-		ext := ".ogg"
-		if audMsg.GetPTT() {
-			ext = ".ogg"
-		}
-		if p.storage != nil {
-			stored, err := p.downloadAndStoreMedia(ctx, instance, audMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, audMsg.GetMimetype(), ext)
-			if err == nil {
-				mediaURL = &stored.URL
-				mediaAssetID = stored.AssetID
-				mediaSize = &stored.SizeBytes
-			}
+		var stored *storedMediaResult
+		evt, stored = receivePrivateAudio(evt, func() (*storedMediaResult, error) {
+			return p.downloadAndStoreMedia(ctx, instance, audMsg, evt.Info.Chat.ToNonAD().String(), evt.Info.ID, audMsg.GetMimetype(), ".ogg")
+		})
+		if stored != nil {
+			mediaURL = &stored.URL
+			mediaAssetID = stored.AssetID
+			mediaSize = &stored.SizeBytes
 		}
 	} else if docMsg := evt.Message.GetDocumentMessage(); docMsg != nil {
 		body = docMsg.GetFileName()
@@ -1397,7 +1394,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	}
 
 	// Update chat last message
-	_ = p.repos.Chat.UpdateLastMessage(ctx, instance.AccountID, chat.ID, body, evt.Info.Timestamp, !isFromMe)
+	preview := body
+	if msgType == domain.MessageTypeAudio {
+		preview = audioMessagePreview(msg.AudioPTT)
+	}
+	_ = p.repos.Chat.UpdateLastMessage(ctx, instance.AccountID, chat.ID, preview, evt.Info.Timestamp, !isFromMe)
 
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
@@ -3762,6 +3763,7 @@ type PreUploadedMedia struct {
 	StickerAnimated       bool
 	StickerAnimationKnown bool
 	Audio                 *preparedAudio // verified metadata of the unchanged uploaded bytes
+	voiceNote             bool           // true only for a newly recorded, validated manual message
 }
 
 // StatusPublishRequest describes an own ephemeral WhatsApp status. Statuses
@@ -3967,12 +3969,10 @@ func mediaDisplayFilename(preferred, rawURL string) string {
 // UploadMedia downloads a file from storage/URL and uploads it to WhatsApp ONCE.
 // Returns a PreUploadedMedia that can be reused with SendPreUploadedMediaMessage for many recipients.
 func (p *DevicePool) UploadMedia(ctx context.Context, deviceID uuid.UUID, mediaURL, mediaType string) (*PreUploadedMedia, error) {
-	return p.uploadMedia(ctx, deviceID, mediaURL, mediaType, nil)
+	return p.uploadMedia(ctx, deviceID, mediaURL, mediaType, uploadAttachment)
 }
 
-// requiredPTT is supplied only by an original audio copy/forward. Ordinary
-// attachments do not acquire voice-note semantics from an extension or MIME.
-func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaURL, mediaType string, requiredPTT *bool) (*PreUploadedMedia, error) {
+func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaURL, mediaType string, mode audioUploadMode) (*PreUploadedMedia, error) {
 	release, lifecycleErr := p.acquireDeviceOperation(ctx, uuid.Nil, deviceID)
 	if lifecycleErr != nil {
 		return nil, lifecycleErr
@@ -3986,7 +3986,14 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 		return nil, fmt.Errorf("device not connected: %s", deviceID)
 	}
 
-	data, mimetype, err := p.loadMediaForUpload(ctx, instance.AccountID, mediaURL)
+	var data []byte
+	var mimetype string
+	var err error
+	if mode == uploadRecording {
+		data, mimetype, err = p.loadVoiceNote(ctx, instance.AccountID, mediaURL)
+	} else {
+		data, mimetype, err = p.loadMediaForUpload(ctx, instance.AccountID, mediaURL)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to load media: %w", err)
 	}
@@ -4002,12 +4009,9 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 	}
 	var audio *preparedAudio
 	if mediaType == domain.MessageTypeAudio {
-		audio, err = prepareAudioForUpload(ctx, data)
+		audio, err = prepareOutboundAudio(ctx, data, mode)
 		if err != nil {
 			return nil, err
-		}
-		if requiredPTT != nil && *requiredPTT && !audio.VoiceCompatible {
-			return nil, audioPreparationError("audio_voice_codec_unsupported", "Esta nota de voz no tiene un formato Opus compatible. Elige enviar una copia como archivo adjunto.")
 		}
 		mimetype, originalMimetype = audio.Mimetype, audio.Mimetype
 	}
@@ -4118,7 +4122,7 @@ func (p *DevicePool) uploadMedia(ctx context.Context, deviceID uuid.UUID, mediaU
 		OriginalURL:      mediaURL,
 		OriginalMimetype: originalMimetype,
 		StickerAnimated:  stickerAnimated, StickerAnimationKnown: stickerKnown,
-		Audio: audio,
+		Audio: audio, voiceNote: mode == uploadRecording,
 	}, nil
 }
 
@@ -4178,35 +4182,13 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 		jid = types.NewJID(to, types.DefaultUserServer)
 	}
 
-	// Build one payload kind; audio attachments keep explicit PTT=false.
+	// The same envelope drives the provider send and the persisted PTT flag.
 	documentFilename := mediaDisplayFilename(media.OriginalFilename, media.OriginalURL)
 	msg, err := buildOutboundMediaMessage(caption, media)
 	if err != nil {
 		return nil, err
 	}
-	if quote != nil {
-		quotedParticipant := (*string)(nil)
-		if strings.TrimSpace(quote.sender) != "" {
-			quotedParticipant = proto.String(quote.sender)
-		}
-		contextInfo := &waE2E.ContextInfo{
-			StanzaID:      proto.String(quote.messageID),
-			Participant:   quotedParticipant,
-			QuotedMessage: &waE2E.Message{Conversation: proto.String(quote.body)},
-		}
-		switch {
-		case msg.ImageMessage != nil:
-			msg.ImageMessage.ContextInfo = contextInfo
-		case msg.VideoMessage != nil:
-			msg.VideoMessage.ContextInfo = contextInfo
-		case msg.AudioMessage != nil:
-			msg.AudioMessage.ContextInfo = contextInfo
-		case msg.DocumentMessage != nil:
-			msg.DocumentMessage.ContextInfo = contextInfo
-		case msg.StickerMessage != nil:
-			msg.StickerMessage.ContextInfo = contextInfo
-		}
-	}
+	applyOutboundMediaQuote(msg, quote)
 
 	// Send message
 	sendResp, _, err := p.sendMessageWithLIDFallback(ctx, instance, jid, msg, "SendPreUploadedMedia")
@@ -4246,17 +4228,7 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	if file, ok := domain.MCPChatFileFromContext(ctx); ok && file.AssetID != uuid.Nil && file.MediaURL == media.OriginalURL {
 		message.MediaAssetID = &file.AssetID
 	}
-	if quote != nil {
-		message.QuotedMessageID = strPtr(quote.messageID)
-		message.QuotedBody = strPtr(quote.body)
-		message.QuotedSender = strPtr(quote.sender)
-		message.QuotedIsFromMe = boolPtr(quote.isFromMe)
-	}
-
-	if media.MediaType == domain.MessageTypeAudio {
-		message.AudioPTT = proto.Bool(false)
-		message.MediaMimetype = proto.String(media.Audio.Mimetype)
-	}
+	applyOutboundMediaDetails(message, msg, quote)
 
 	if err := p.repos.Message.Create(ctx, message); err != nil {
 		return nil, domain.ErrSendOutcomePending
@@ -4265,7 +4237,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	p.invalidateChatCaches(instance.AccountID, chat.ID)
 
 	lastMsg := caption
-	if lastMsg == "" {
+	if message.AudioPTT != nil && *message.AudioPTT {
+		lastMsg = audioMessagePreview(message.AudioPTT)
+	} else if lastMsg == "" {
 		lastMsg = fmt.Sprintf("[%s]", media.MediaType)
 	}
 	_ = p.repos.Chat.UpdateLastMessage(ctx, instance.AccountID, chat.ID, lastMsg, sendResp.Timestamp, false)

@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useChatMedia } from './useChatMedia'
+import VoiceNotePlayer from './VoiceNotePlayer'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 
 interface Props {
   src: string
   kind: 'image' | 'video' | 'gif' | 'audio'
   audioSender?: ReactNode
+  outgoing?: boolean
+  voiceNote?: boolean
   originalGIF?: boolean
   messageId?: string
   providerId?: string
@@ -41,7 +44,7 @@ export function useMediaActivation(initial: boolean, retain = true) {
 
 // Once activated, a player retains its source while scrolling. In particular,
 // moving an already playing video outside the viewport must not interrupt it.
-export default function ChatMessageMedia({ src, kind, audioSender, originalGIF, onOpen, messageId, providerId, size }: Props) {
+export default function ChatMessageMedia({ src, kind, audioSender, outgoing, voiceNote, originalGIF, onOpen, messageId, providerId, size }: Props) {
   const playerRef = useRef<HTMLMediaElement>(null)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -99,8 +102,10 @@ export default function ChatMessageMedia({ src, kind, audioSender, originalGIF, 
           {activated && source && <img key={attempt} src={source} alt={label === 'imagen' ? 'Imagen' : 'GIF'} loading="lazy" decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} className={`block w-full transition-opacity duration-150 motion-reduce:transition-none ${loaded ? 'opacity-100' : 'opacity-0'}`} />}
         </div>
       ) : kind === 'audio' ? (
-        <div className="flex min-w-0 items-center gap-2">
-          <audio ref={playerRef as React.RefObject<HTMLAudioElement>} key={attempt} src={source} controls preload="none" className="h-11 min-w-0 flex-1" aria-label="Mensaje de audio" onError={() => setFailed(true)} />
+        <div className={`flex min-w-0 items-center gap-2 ${outgoing ? 'flex-row-reverse' : ''}`}>
+          {voiceNote
+            ? <VoiceNotePlayer key={attempt} playerRef={playerRef as React.RefObject<HTMLAudioElement | null>} src={source} onError={() => setFailed(true)} />
+            : <audio ref={playerRef as React.RefObject<HTMLAudioElement>} key={attempt} src={source} controls preload="none" className="h-11 min-w-0 flex-1" aria-label="Mensaje de audio" onError={() => setFailed(true)} />}
           {audioSender}
         </div>
       ) : (

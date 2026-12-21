@@ -6,7 +6,10 @@ import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
 import { readChatMedia } from './chatMediaQueue'
 
-type PhotoScope = { accountId: string; chatId: string; deviceId: string; revision: string }
+export type PhotoScope = { accountId: string; chatId: string; deviceId: string } & (
+  | { kind: 'group'; revision: string; jid?: string }
+  | { kind: 'line'; revision: number }
+)
 type Listener = (src?: string) => void
 type Entry = {
   key: string
@@ -154,7 +157,21 @@ function observe(node: Element, notify: (visible: boolean) => void) {
   }
 }
 
-export function useGroupSenderPhoto(scope: PhotoScope | null, jid: string | undefined): { ref: RefObject<HTMLSpanElement | null>; src?: string } {
+function photoPath(scope: PhotoScope) {
+  const chat = `/api/chats/${encodeURIComponent(scope.chatId)}`
+  const device = encodeURIComponent(scope.deviceId)
+  if (scope.kind === 'line') {
+    // The signed-in server resolves the line. Never send a recipient JID.
+    return Number.isSafeInteger(scope.revision) && scope.revision >= 0
+      ? `${chat}/line-avatar?device_id=${device}&binding_revision=${scope.revision}` : ''
+  }
+  const match = scope.jid?.match(/^([1-9]\d{0,19})(?::\d{1,5})?@(lid|s\.whatsapp\.net)$/)
+  if (!match) return ''
+  const sender = encodeURIComponent(match[1] + '@' + match[2])
+  return `${chat}/group/participants/${sender}/avatar?preview=true&device_id=${device}`
+}
+
+export function useSenderPhoto(scope: PhotoScope | null): { ref: RefObject<HTMLSpanElement | null>; src?: string } {
   const ref = useRef<HTMLSpanElement>(null)
   const owner = useContext(ChatInboxSession)
   const active = useContext(ChatMediaActive)
@@ -164,12 +181,8 @@ export function useGroupSenderPhoto(scope: PhotoScope | null, jid: string | unde
     ? JSON.stringify([auth, owner.account_id, owner.id, owner.sessionScope]) : ''
   const valid = actor && scope && scope.accountId && scope.chatId && scope.deviceId && owner?.account_id === scope.accountId
     && /^[a-zA-Z0-9_-]+$/.test(scope.chatId) && /^[a-zA-Z0-9_-]+$/.test(scope.deviceId)
-  const match = jid?.match(/^([1-9]\d{0,19})(?::\d{1,5})?@(lid|s\.whatsapp\.net)$/)
-  const sender = match && match[1] + '@' + match[2]
-  const key = scope && valid && sender && active
-    ? JSON.stringify([actor, scope.deviceId, scope.chatId, scope.revision, sender]) : ''
-  const path = key && scope && sender
-    ? `/api/chats/${encodeURIComponent(scope.chatId)}/group/participants/${encodeURIComponent(sender)}/avatar?preview=true&device_id=${encodeURIComponent(scope.deviceId)}` : ''
+  const path = scope && valid && active ? photoPath(scope) : ''
+  const key = path && scope ? JSON.stringify([actor, path, scope.revision]) : ''
 
   useEffect(() => {
     const node = ref.current

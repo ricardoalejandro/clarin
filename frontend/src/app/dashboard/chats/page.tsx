@@ -72,6 +72,10 @@ type CompactHistoryState = {
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max))
 
 const chatPreviewFromMessage = (message: Partial<Message>) => {
+  if (message.message_type === 'audio') {
+    if (message.audio_ptt) return '🎙️ Nota de voz'
+    if (message.is_view_once) return '🎵 Audio'
+  }
   const body = message.body?.trim()
   if (body) return body
   switch (message.message_type) {

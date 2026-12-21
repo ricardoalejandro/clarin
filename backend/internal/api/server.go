@@ -571,6 +571,7 @@ func (s *Server) setupRoutes() {
 	chats.Delete("/batch", s.handleDeleteChatsBatch)
 	chats.Post("/:id/contact", s.handleLinkChatContact)
 	chats.Get("/:id/opportunities/:opportunityId", s.handleGetChatOpportunity)
+	chats.Get("/:id/line-avatar", s.handleGetLineAvatar)
 	chats.Get("/:id/group", s.handleGetChatGroup)
 	chats.Get("/:id/group/participants", s.handleGetGroupParticipants)
 	chats.Get("/:id/group/participants/:participantJID", s.handleGetGroupParticipantProfile)
@@ -3951,6 +3952,7 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 		Body            string `json:"body"`
 		MediaURL        string `json:"media_url,omitempty"`
 		MediaType       string `json:"media_type,omitempty"` // image, video, gif, audio, document, sticker
+		AudioPTT        bool   `json:"audio_ptt,omitempty"`
 		MediaFilename   string `json:"media_filename,omitempty"`
 		ChatID          string `json:"chat_id,omitempty"`
 		QuotedMessageID string `json:"quoted_message_id,omitempty"`
@@ -3964,6 +3966,15 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 	if err := whatsapp.ValidateAudioCaption(req.MediaType, req.Body); err != nil {
 		return writeAudioSendError(c, err)
 	}
+	var voiceURL string
+	if req.AudioPTT {
+		var valid bool
+		if voiceURL, valid = s.manualVoiceNoteURL(c, accountID, req.MediaType, req.MediaURL); !valid {
+			return c.Status(422).JSON(fiber.Map{"success": false, "code": "audio_voice_invalid", "error": "Selecciona una grabación válida de este chat."})
+		}
+	}
+	// Check the original URL, including its private upload grant. Only the
+	// canonical, capability-free object identity travels with a recording.
 	if err := s.authorizeMediaPublication(c, req.MediaURL); err != nil {
 		return mediaPublicationDenied(c, err)
 	}
@@ -3993,31 +4004,14 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 
 	var message *domain.Message
 
-	if req.MediaURL != "" && req.MediaType != "" {
-		if req.QuotedMessageID != "" {
-			// Media replies need the same server-authoritative quote resolution as
-			// text replies; otherwise WhatsApp renders them as ordinary messages.
-			quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr := s.resolveOutboundQuote(
-				c.Context(), accountID, deviceID, req.ChatID, req.QuotedMessageID, req.To,
-			)
-			if quoteErr != nil {
-				if apiErr, ok := quoteErr.(*fiber.Error); ok {
-					return c.Status(apiErr.Code).JSON(fiber.Map{"success": false, "error": apiErr.Message})
-				}
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar el mensaje original"})
-			}
-			message, err = s.services.Chat.SendMediaReplyMessageWithFilename(
-				c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename,
-				quotedID, quotedBody, quotedSender, quotedIsFromMe,
-			)
-		} else {
-			message, err = s.services.Chat.SendMediaMessageWithFilename(c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename)
-		}
-	} else if req.QuotedMessageID != "" {
+	var quotedID, quotedBody, quotedSender string
+	var quotedIsFromMe bool
+	if req.QuotedMessageID != "" {
 		// Resolve the quoted message authoritatively inside this account/chat.
 		// Client-supplied preview fields remain accepted for compatibility but
 		// never define the WhatsApp context or the persisted quote.
-		quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr := s.resolveOutboundQuote(
+		var quoteErr error
+		quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr = s.resolveOutboundQuote(
 			c.Context(), accountID, deviceID, req.ChatID, req.QuotedMessageID, req.To,
 		)
 		if quoteErr != nil {
@@ -4026,9 +4020,20 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 			}
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar el mensaje original"})
 		}
+	}
+	switch {
+	case req.AudioPTT:
+		message, err = s.services.Chat.SendVoiceNote(c.Context(), deviceID, req.To, voiceURL, quotedID, quotedBody, quotedSender, quotedIsFromMe)
+	case req.MediaURL != "" && req.MediaType != "" && quotedID != "":
+		message, err = s.services.Chat.SendMediaReplyMessageWithFilename(
+			c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename,
+			quotedID, quotedBody, quotedSender, quotedIsFromMe,
+		)
+	case req.MediaURL != "" && req.MediaType != "":
+		message, err = s.services.Chat.SendMediaMessageWithFilename(c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename)
+	case quotedID != "":
 		message, err = s.services.Chat.SendReplyMessage(c.Context(), deviceID, req.To, req.Body, quotedID, quotedBody, quotedSender, quotedIsFromMe)
-	} else {
-		// Send text message
+	default:
 		message, err = s.services.Chat.SendMessage(c.Context(), deviceID, req.To, req.Body)
 	}
 
@@ -4839,6 +4844,14 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": folderErr.Error()})
 	}
 
+	recording, requestErr := voiceRecordingRequest(c, folder, file.Size)
+	if requestErr != nil {
+		if requestErr.Code == fiber.StatusConflict {
+			return writeAuthValidationFailure(c, service.ErrAuthSessionScopeChanged)
+		}
+		return c.Status(requestErr.Code).JSON(fiber.Map{"success": false, "error": requestErr.Message})
+	}
+
 	// Validate file size (max 50MB)
 	if file.Size > 50*1024*1024 {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "File too large (max 50MB)"})
@@ -4859,9 +4872,34 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 		contentType = "application/octet-stream"
 	}
 
-	data, err := io.ReadAll(src)
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "Failed to read file"})
+	var data []byte
+	if recording {
+		data, err = whatsapp.NormalizeVoiceRecording(c.Context(), src)
+		if err != nil {
+			return writeAudioSendError(c, err)
+		}
+		// A logout, account switch or revoked permission during encoding
+		// must stop the upload before even looking up a duplicate.
+		claims := c.Locals("claims").(*service.JWTClaims)
+		session, err := s.services.Auth.SessionSnapshot(c.Context(), claims.SessionID, claims.UserID, accountID)
+		if err != nil {
+			return writeAuthValidationFailure(c, err)
+		}
+		if session.Scope != c.Get("X-Chat-Session-Scope") {
+			return writeAuthValidationFailure(c, service.ErrAuthSessionScopeChanged)
+		}
+		if err := s.hydrateAccountScopedClaims(c.Context(), claims); err != nil {
+			return writeAccountAuthorityFailure(c, err)
+		}
+		if !hasModulePermission(claims.Permissions, domain.PermChats) {
+			return c.Status(403).JSON(fiber.Map{"success": false, "error": "No tienes permiso para enviar notas de voz."})
+		}
+		cleanFilename, contentType = recordingFilename, whatsapp.VoiceRecordingMIME
+	} else {
+		data, err = io.ReadAll(src)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"success": false, "error": "Failed to read file"})
+		}
 	}
 	hashBytes := sha256.Sum256(data)
 	rawContentHash := fmt.Sprintf("%x", hashBytes[:])
@@ -4890,7 +4928,7 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 			return c.Status(503).JSON(fiber.Map{"success": false, "error": "No se pudo actualizar el inventario de la carga.", "code": "upload_inventory_failed"})
 		}
 		proxyURL := s.uploadPreviewURL(c, existing.ObjectKey)
-		return c.JSON(fiber.Map{
+		return writeDirectUploadResponse(c, recording, fiber.Map{
 			"success":        true,
 			"public_url":     proxyURL,
 			"proxy_url":      proxyURL,
@@ -4975,7 +5013,7 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 
 	proxyURL = s.uploadPreviewURL(c, objectKey)
 	publicURL = proxyURL
-	return c.JSON(fiber.Map{
+	return writeDirectUploadResponse(c, recording, fiber.Map{
 		"success":        true,
 		"public_url":     publicURL,
 		"proxy_url":      proxyURL,

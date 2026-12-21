@@ -323,9 +323,13 @@ func (p *DevicePool) fetchGroupParticipantPhoto(ctx context.Context, accountID, 
 	if err != nil || groupJID.Server != types.GroupServer {
 		return nil, ErrGroupReportInvalidGroup
 	}
-	requestCtx, cancel := context.WithTimeout(operationCtx, 12*time.Second)
+	return fetchProfilePhoto(operationCtx, instance, jid, whatsmeow.GetProfilePictureParams{Preview: preview, CommonGID: groupJID})
+}
+
+func fetchProfilePhoto(ctx context.Context, instance *DeviceInstance, jid types.JID, params whatsmeow.GetProfilePictureParams) ([]byte, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	picture, err := instance.Client.GetProfilePictureInfo(requestCtx, jid, &whatsmeow.GetProfilePictureParams{Preview: preview, CommonGID: groupJID})
+	picture, err := instance.Client.GetProfilePictureInfo(requestCtx, jid, &params)
 	if err = classifyProfilePictureLookup(picture, err); err != nil {
 		return nil, err
 	}

@@ -2,7 +2,9 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { beginAuthIdentityChange, completeAuthIdentityChange } from '@/lib/authScope'
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
-import { useGroupSenderPhoto } from './useGroupSenderPhoto'
+import { AudioSender, ChatSenders } from './ChatSender'
+import type { Chat, Message } from '@/types/chat'
+import { useSenderPhoto } from './useSenderPhoto'
 
 const apiBlob = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api', () => ({ apiBlob }))
@@ -23,7 +25,7 @@ type Props = {
 }
 
 function Avatar({ group, jid }: { group: typeof scope | null; jid?: string }) {
-  const { ref, src } = useGroupSenderPhoto(group, jid)
+  const { ref, src } = useSenderPhoto(group && { ...group, kind: 'group', jid })
   return <span ref={ref}>{src && <img src={src} alt="" />}</span>
 }
 
@@ -83,6 +85,46 @@ it('does not query inactive, unverified, invalid or invisible participants', asy
   intersect(false)
   await elapse(1000)
   expect(apiBlob).not.toHaveBeenCalled()
+})
+
+it('shares the verified line preview across sent notes, never using the recipient or a previous binding', async () => {
+  const direct: Chat = {
+    id: 'private', account_id: owner.account_id, device_id: 'line', name: 'Ana', jid: '12000001@s.whatsapp.net',
+    binding_state: 'verified_continuity', contact_avatar_url: '/recipient.jpg', last_message: '', last_message_at: '', unread_count: 0,
+  }
+  const note: Message = {
+    id: 'note', message_id: 'note', chat_id: direct.id, account_id: owner.account_id, device_id: 'line',
+    message_type: 'audio', audio_ptt: true, is_from_me: true, status: 'sent', is_read: true, timestamp: '',
+  }
+  const show = (chat: Chat, row = note) => <ChatInboxSession.Provider value={owner}>
+    <ChatSenders chat={chat} rows={[row]}>
+      <AudioSender message={row} /><AudioSender message={{ ...row, id: 'next' }} />
+    </ChatSenders>
+  </ChatInboxSession.Provider>
+  const view = render(show(direct))
+  const images = () => Array.from(view.container.querySelectorAll('img'), img => img.getAttribute('src'))
+  expect(images()).toEqual([])
+  intersect()
+  await elapse()
+  expect(apiBlob).toHaveBeenCalledOnce()
+  expect(apiBlob.mock.calls[0][0]).toBe('/api/chats/private/line-avatar?device_id=line&binding_revision=0')
+  expect(images()).toEqual(['blob:photo-1', 'blob:photo-1'])
+  for (const invalid of [show({ ...direct, binding_state: 'conflict' }), show({ ...direct, binding_state: undefined }),
+    show({ ...direct, binding_revision: -1 }), show({ ...direct, identity_pending: true }),
+    show({ ...direct, device_id: 'other' }), show({ ...direct, account_id: 'other' }), show(direct, { ...note, chat_id: 'different' })]) {
+    view.rerender(invalid)
+    expect(images()).toEqual([])
+    expect(watched.size).toBe(0)
+  }
+  view.rerender(show({ ...direct, binding_revision: 3 }))
+  expect(images()).toEqual([])
+  intersect()
+  await elapse()
+  expect(apiBlob).toHaveBeenCalledTimes(2)
+  expect(apiBlob.mock.calls[1][0]).toContain('binding_revision=3')
+  expect(images()).toEqual(['blob:photo-2', 'blob:photo-2'])
+  view.rerender(show(direct, { ...note, is_from_me: false }))
+  expect(images()).toEqual(['/recipient.jpg', '/recipient.jpg'])
 })
 
 it('shares one read and one object URL across the group row, audio and history remount', async () => {

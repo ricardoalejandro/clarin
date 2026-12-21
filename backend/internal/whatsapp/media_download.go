@@ -378,6 +378,10 @@ func (p *DevicePool) loadMediaForUpload(ctx context.Context, accountID uuid.UUID
 	if !stored {
 		return downloadRemoteMedia(ctx, mediaURL)
 	}
+	return p.loadStoredMediaForUpload(ctx, objectKey, maxMediaDownloadSize)
+}
+
+func (p *DevicePool) loadStoredMediaForUpload(ctx context.Context, objectKey string, limit int64) ([]byte, string, error) {
 	if p.storage == nil {
 		return nil, "", errors.New("media storage is not configured")
 	}
@@ -387,7 +391,7 @@ func (p *DevicePool) loadMediaForUpload(ctx context.Context, accountID uuid.UUID
 		return nil, "", fmt.Errorf("failed to open media in storage: %w", err)
 	}
 	defer body.Close()
-	data, err := readLimitedMedia(body, info.Size, maxMediaDownloadSize)
+	data, err := readLimitedMedia(body, info.Size, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read media from storage: %w", err)
 	}

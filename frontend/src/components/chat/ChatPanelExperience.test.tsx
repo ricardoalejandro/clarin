@@ -26,7 +26,7 @@ vi.mock('../WhatsAppTextInput', async () => {
   return {
     default: forwardRef<unknown, { placeholder?: string; value?: string; onChange?: (value: string) => void; onKeyDown?: (event: React.KeyboardEvent) => void; disabled?: boolean }>(function MockWhatsAppTextInput({ placeholder, value = '', onChange, onKeyDown, disabled }, ref) {
       const input = useRef<HTMLTextAreaElement>(null)
-      useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), clear: () => { if (input.current) input.current.value = '' } }), [])
+      useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), blur: () => input.current?.blur(), clear: () => { if (input.current) input.current.value = '' } }), [])
       useEffect(() => { if (input.current) input.current.value = value }, [value])
       return <div data-testid="chat-composer">{placeholder}<textarea ref={input} aria-label="Draft test editor" disabled={disabled} onKeyDown={onKeyDown} onChange={event => onChange?.(event.target.value)} /></div>
     }),
@@ -47,6 +47,13 @@ vi.mock('./MessageBubble', () => ({
       {onSelect && <button type="button" onClick={() => onSelect(message)}>Seleccionar mensaje</button>}
     </div>
   ),
+}))
+const voiceMock = vi.hoisted(() => ({ submit: null as null | ((file: File) => Promise<boolean>) }))
+vi.mock('./VoiceRecorder', () => ({
+  default: ({ onSend, onCancel }: { onSend: (file: File) => Promise<boolean>; onCancel: () => void }) => {
+    voiceMock.submit = onSend
+    return <button onClick={onCancel}>Descartar nota de prueba</button>
+  },
 }))
 vi.mock('./EmojiPicker', () => ({ default: () => null }))
 vi.mock('./StickerPicker', () => ({ default: () => null }))
@@ -650,6 +657,46 @@ describe('group composer identities through drafts and retries', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'María León' }))
     return editor
   }
+  it('queues an explicit group note with a single upload and an idempotent retry while the next draft stays editable', async () => {
+    const OriginalURL = URL
+    vi.stubGlobal('URL', class extends OriginalURL { static createObjectURL = vi.fn(() => 'blob:voice'); static revokeObjectURL = vi.fn() })
+    const state = install()
+    render(<ChatPanel chatId={groupChat.id} initialChat={groupChat} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Grabar audio' }))
+    await screen.findByRole('button', { name: 'Descartar nota de prueba' })
+    const recording = new File(['audio'], 'recording.webm', { type: 'audio/webm' })
+    await act(async () => { expect(await voiceMock.submit!(recording)).toBe(true) })
+    await screen.findByRole('button', { name: 'Reintentar envío' })
+    expect(JSON.parse(state.bodies[0])).toMatchObject({
+      body: '', media_type: 'audio', audio_ptt: true, media_filename: 'nota-de-voz.ogg',
+      chat_id: groupChat.id, to: groupChat.jid, device_id: groupChat.device_id,
+    })
+    const editor = screen.getByRole('textbox', { name: 'Draft test editor' })
+    fireEvent.change(editor, { target: { value: 'Siguiente mensaje' } })
+    expect(screen.queryByRole('button', { name: 'Grabar audio' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar envío' }))
+    await waitFor(() => expect(state.bodies).toHaveLength(2))
+    expect(state.uploads()).toBe(1)
+    expect(state.bodies[1]).toBe(state.bodies[0])
+    expect(editor).toHaveValue('Siguiente mensaje')
+  })
+
+  it('rejects a delayed recording after visiting another chat, returning and starting a new recording', async () => {
+    const state = install()
+    const panel = render(<ChatPanel chatId={groupChat.id} initialChat={groupChat} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Grabar audio' }))
+    await screen.findByRole('button', { name: 'Descartar nota de prueba' })
+    const stale = voiceMock.submit!
+    panel.rerender(<ChatPanel chatId={chat.id} initialChat={chat} />)
+    await screen.findByRole('button', { name: 'Grabar audio' })
+    panel.rerender(<ChatPanel chatId={groupChat.id} initialChat={groupChat} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Grabar audio' }))
+    await screen.findByRole('button', { name: 'Descartar nota de prueba' })
+    expect(await stale(new File(['old'], 'recording.webm'))).toBe(false)
+    expect(state.uploads()).toBe(0)
+    expect(state.bodies).toHaveLength(0)
+  })
+
   it('preserves group text and exact mention ranges as a separate draft when sending audio', async () => {
     const OriginalURL = URL
     vi.stubGlobal('URL', class extends OriginalURL { static createObjectURL = vi.fn(() => 'blob:group-audio'); static revokeObjectURL = vi.fn() })
@@ -661,6 +708,7 @@ describe('group composer identities through drafts and retries', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Enviar adjunto' }))
     await waitFor(() => expect(state.bodies).toHaveLength(1))
     expect(JSON.parse(state.bodies[0])).toMatchObject({ body: '', mentions: [], media_type: 'audio' })
+    expect(JSON.parse(state.bodies[0])).not.toHaveProperty('audio_ptt')
     expect(editor).toHaveValue('Hola @María León ')
     expect(screen.getByLabelText('Personas mencionadas')).toHaveTextContent('María León')
   })

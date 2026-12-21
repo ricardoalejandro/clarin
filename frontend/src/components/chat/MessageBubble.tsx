@@ -2,7 +2,7 @@
 
 import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, CheckCheck, Download, FileText, Clock, AlertCircle, RefreshCw, Reply, Forward, Star, SmilePlus, BarChart3, Trash2, MapPin, Phone, Eye, Ban, Pencil, Plus, ChevronDown, Loader2, Info, Copy } from 'lucide-react'
+import { Check, CheckCheck, Download, FileText, Clock, AlertCircle, RefreshCw, Reply, Forward, Star, SmilePlus, BarChart3, Trash2, MapPin, Phone, Eye, Mic, Ban, Pencil, Plus, ChevronDown, Loader2, Info, Copy } from 'lucide-react'
 import { highlightFormattedText } from './chatSearchText'
 import { chatViewerOwnsEscape } from './chatExperience'
 import { renderFormattedText } from '@/lib/whatsappFormat'
@@ -302,12 +302,6 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     }
   }, [positionContextMenu, positionQuickReactions, showContextMenu, showEmojiPicker, showFullPicker])
 
-
-  // Use contactName (resolved by parent via getChatDisplayName) as the sender name for incoming messages
-  const senderDisplayName = !message.is_from_me
-    ? contactName || message.from_name
-    : undefined
-
   const formatTime = (timestamp: string) => {
     try {
       return new Date(timestamp).toLocaleTimeString('es', {
@@ -370,9 +364,10 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     if (message.is_view_once) {
       return (
         <div className="flex items-center gap-2 px-2 py-2 bg-slate-50 rounded-lg mb-1">
-          <Eye className="w-5 h-5 text-slate-400" />
+          {message.message_type === 'audio' ? <Mic className="w-5 h-5 text-slate-400" /> : <Eye className="w-5 h-5 text-slate-400" />}
           <span className="text-sm text-slate-500 italic">
-            {message.message_type === 'video' || message.message_type === 'gif' ? 'Video' : 'Foto'} · Ver una vez
+            {message.message_type === 'audio' ? 'Audio · Escuchar una vez en WhatsApp' :
+              message.message_type === 'video' || message.message_type === 'gif' ? 'Video · Ver una vez' : 'Foto · Ver una vez'}
           </span>
         </div>
       )
@@ -389,6 +384,10 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
 
     if (!message.media_url) {
       if (isGroup && ['image', 'video', 'gif', 'audio', 'document', 'sticker'].includes(message.message_type || '')) return <div className="mb-1 max-w-full rounded-xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center gap-2"><FileText className="h-5 w-5 shrink-0 text-slate-400" /><p className="break-words text-sm font-medium text-slate-600">{highlightFormattedText(message.media_filename || 'Archivo del historial', highlightQuery)}</p></div><p className="mt-1 text-xs text-slate-500">{mediaTooLarge ? 'Este archivo supera el límite de 64 MB de Clarin. Revísalo en WhatsApp.' : message.media_recoverable ? 'Descarga este archivo cuando lo necesites.' : 'El archivo no está disponible en Clarin.'}</p>{!mediaTooLarge && message.media_recoverable && onRecoverMedia && <button type="button" disabled={recoveringMedia} onClick={() => void recoverMedia()} className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">{recoveringMedia ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{recoveringMedia ? 'Recuperando archivo…' : recoverMediaError ? 'Reintentar recuperación' : 'Recuperar archivo'}</button>}{!mediaTooLarge && recoverMediaError && <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">{recoverMediaError}</p>}</div>
+
+      if (message.message_type === 'audio') {
+        return <p className="mb-1 flex items-center gap-2 text-sm text-slate-600"><Mic className="h-4 w-4 shrink-0" />Audio no disponible en Clarín</p>
+      }
 
       // Sticker without downloaded media — show placeholder
       if (message.message_type === 'sticker') {
@@ -407,8 +406,13 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       case 'image':
       case 'video':
       case 'gif':
-      case 'audio':
-        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} audioSender={message.message_type === 'audio' && !message.is_from_me ? <AudioSender message={message} /> : undefined} messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
+      case 'audio': {
+        const showSender = message.message_type === 'audio' && (isGroup ? !message.is_from_me : message.audio_ptt !== false)
+        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type}
+          audioSender={showSender ? <AudioSender message={message} /> : undefined}
+          outgoing={message.is_from_me} voiceNote={message.audio_ptt === true}
+          messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
+      }
 
       case 'document': {
         const documentUrl = mediaRequest(proxyUrl, 'document', message.id)?.path ?? proxyUrl
@@ -736,11 +740,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
                   }`
         }`}
       >
-        {!groupedWithPrevious && !message.is_from_me && (isGroup
-          ? <GroupAuthor message={message} className={hasVisualMedia ? 'px-3 pt-1.5 mb-0.5' : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'} />
-          : !isEmojiOnly && senderDisplayName && (
-            <p className={`text-xs text-emerald-700 font-medium mb-0.5 ${hasVisualMedia ? 'px-3 pt-1.5' : ''}`}>{senderDisplayName}</p>
-          ))}
+        {isGroup && !groupedWithPrevious && !message.is_from_me && (
+          <GroupAuthor message={message} className={hasVisualMedia ? 'px-3 pt-1.5 mb-0.5' : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'} />
+        )}
 
         {forwardedLabel && <p data-whatsapp-ignore="true" className={`mb-1 flex items-start gap-1 break-words text-[12px] italic text-slate-500 ${hasVisualMedia ? 'px-3 pt-1' : message.message_type === 'sticker' ? 'rounded-md bg-white/90 px-2 py-1' : ''}`} aria-label={forwardedLabel}><Forward className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{forwardedLabel}</p>}
 
@@ -766,7 +768,8 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         {/* Text body */}
         {message.link_preview && <MessageLinkPreview message={message} />}
         {unavailableGroupText && <p className="text-sm italic text-slate-500">Mensaje no disponible</p>}
-        {!unavailableGroupText && message.body && message.message_type !== 'sticker' && message.message_type !== 'poll' && (
+        {!unavailableGroupText && message.body && message.message_type !== 'sticker' && message.message_type !== 'poll' &&
+          !(message.message_type === 'audio' && /^\[audio\]$/i.test(message.body.trim())) && (
           isEmojiOnly ? (
             <div className={`flex flex-wrap gap-1 ${message.is_from_me ? 'justify-end' : 'justify-start'}`}>
               {splitEmojiSegments(message.body.trim()).filter(s => s.type === 'emoji').map((seg, i) => (

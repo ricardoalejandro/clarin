@@ -1267,6 +1267,13 @@ func (s *ChatService) SendMediaReplyMessageWithFilename(ctx context.Context, dev
 	return s.pool.SendMediaReplyMessageWithFilename(ctx, deviceID, to, caption, mediaURL, mediaType, mediaFilename, quotedID, quotedBody, quotedSender, quotedIsFromMe)
 }
 
+func (s *ChatService) SendVoiceNote(ctx context.Context, deviceID uuid.UUID, to, mediaURL, quotedID, quotedBody, quotedSender string, quotedIsFromMe bool) (*domain.Message, error) {
+	if err := s.ensureWhatsAppWebOutbound(ctx, deviceID); err != nil {
+		return nil, err
+	}
+	return s.pool.SendVoiceNote(ctx, deviceID, to, mediaURL, quotedID, quotedBody, quotedSender, quotedIsFromMe)
+}
+
 func (s *ChatService) SendReplyMessage(ctx context.Context, deviceID uuid.UUID, to, body, quotedID, quotedBody, quotedSender string, quotedIsFromMe bool) (*domain.Message, error) {
 	if err := s.ensureWhatsAppWebOutbound(ctx, deviceID); err != nil {
 		return nil, err

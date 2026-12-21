@@ -97,6 +97,7 @@ func testManualSendLedger(t *testing.T, s *Server, chat *domain.Chat, actor, oth
 	user := actor
 	app.Use(func(c *fiber.Ctx) error {
 		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, SessionID: "test"})
+		c.Locals("auth_session", service.AuthSessionSnapshot{Scope: "voice-scope", AccountID: account})
 		c.Locals("account_id", account)
 		c.Locals("user_id", user)
 		return c.Next()
@@ -123,6 +124,22 @@ func testManualSendLedger(t *testing.T, s *Server, chat *domain.Chat, actor, oth
 		row := source
 		row.ID = uuid.Nil
 		row.MessageID = stanza
+		if mode == "voice" {
+			var req struct {
+				AudioPTT bool   `json:"audio_ptt"`
+				Kind     string `json:"media_type"`
+				URL      string `json:"media_url"`
+			}
+			if c.BodyParser(&req) != nil || !req.AudioPTT {
+				return fiber.ErrBadRequest
+			}
+			url, ok := s.manualVoiceNoteURL(c, account, req.Kind, req.URL)
+			if !ok {
+				return fiber.ErrBadRequest
+			}
+			row.MessageType, row.Body, row.MediaURL, row.AudioPTT = &req.Kind, strPtr(""), &url, &req.AudioPTT
+			row.MediaMimetype = strPtr("audio/ogg; codecs=opus")
+		}
 		if err := s.repos.Message.Create(c.Context(), &row); err != nil {
 			return err
 		}
@@ -142,6 +159,9 @@ func testManualSendLedger(t *testing.T, s *Server, chat *domain.Chat, actor, oth
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Chat-Account-ID", account.String())
 		r.Header.Set("X-Chat-User-ID", user.String())
+		if mode == "voice" {
+			r.Header.Set("X-Chat-Session-Scope", "voice-scope")
+		}
 		res, err := app.Test(r, 10000)
 		if err != nil {
 			t.Fatal(err)
@@ -231,6 +251,27 @@ func testManualSendLedger(t *testing.T, s *Server, chat *domain.Chat, actor, oth
 	})
 	if err := s.repos.Message.Create(auth, &incoming); err == nil {
 		t.Fatal("outgoing operation captured an incoming message")
+	}
+	// A lost HTTP response must not dispatch a second recording. Changing
+	// only its PTT flag must conflict, even when the media bytes are identical.
+	mode, stanza, op = "voice", "voice-stanza", uuid.New()
+	mediaURL := mediaProxyURLFromObjectKey(account.String() + "/uploads/voice.ogg")
+	recording := fmt.Sprintf(`{"chat_id":%q,"to":%q,"device_id":%q,"client_operation_id":%q,"media_type":"audio","audio_ptt":true,"media_url":%q}`,
+		chat.ID, chat.JID, device, op, mediaURL+"?media_preview=synthetic")
+	request("POST", recording, 200)
+	check("sent", true)
+	for _, response := range [][]byte{request("GET", "", 200), request("POST", recording, 200)} {
+		var replay struct {
+			Message domain.Message `json:"message"`
+		}
+		if json.Unmarshal(response, &replay) != nil || replay.Message.AudioPTT == nil || !*replay.Message.AudioPTT ||
+			replay.Message.MediaURL == nil || *replay.Message.MediaURL != mediaURL {
+			t.Fatal("voice note did not survive canonical receipt and replay")
+		}
+	}
+	request("POST", strings.Replace(recording, `"audio_ptt":true`, `"audio_ptt":false`, 1), 409)
+	if dispatches != 3 {
+		t.Fatal("voice note dispatched more than once")
 	}
 }
 

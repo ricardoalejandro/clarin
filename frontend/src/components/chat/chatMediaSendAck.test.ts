@@ -6,6 +6,15 @@ const expected = { chatId: 'chat', deviceId: 'device', mediaType: 'audio', media
 const confirmed: Message = { id: 'canonical-local', message_id: 'provider-id', chat_id: expected.chatId, device_id: expected.deviceId, message_type: 'audio', media_url: expected.mediaUrl, status: 'sent', is_from_me: true, is_read: false, timestamp: '2026-10-25T00:00:00Z' }
 
 describe('canonical attachment acknowledgement', () => {
+  it('recognizes the stored voice note after the upload grant is stripped, with no other identity changes', () => {
+    const voice = { ...expected, voiceNote: true, mediaUrl: expected.mediaUrl + '?media_preview=upload.grant' }
+    const message = { ...confirmed, audio_ptt: true }
+    expect(isCanonicalMediaSendAck(message, voice)).toBe(true)
+    expect(isCanonicalMediaSendAck(confirmed, voice)).toBe(false)
+    expect(isCanonicalMediaSendAck({ ...message, audio_ptt: false }, voice)).toBe(false)
+    expect(isCanonicalMediaSendAck({ ...message, media_url: '/api/media/file/other/audio.ogg' }, voice)).toBe(false)
+    expect(isCanonicalMediaSendAck(message, { ...voice, mediaUrl: voice.mediaUrl + '&version=2' })).toBe(false)
+  })
   it.each(['sent', 'delivered', 'read'])('accepts confirmed status %s without inventing a delivery receipt', status => {
     const message = { ...confirmed, status }
     expect(isCanonicalMediaSendAck(message, expected)).toBe(true)

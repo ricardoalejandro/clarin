@@ -83,6 +83,23 @@ func manualRequestDigest(c *fiber.Ctx, payloadDigest string) string {
 	return "manual:v1:" + hex.EncodeToString(h[:])
 }
 
+// Recordings require the scoped, idempotent Chats queue. Never turn a remote
+// URL, a quick reply or a different account's object into a voice note.
+func (s *Server) manualVoiceNoteURL(c *fiber.Ctx, accountID uuid.UUID, kind, raw string) (string, bool) {
+	m, _ := c.Locals("manual_send").(*manualSend)
+	actor, ok := domain.MessageSendContextFrom(c.Context())
+	if !ok || m == nil || !m.queued || c.Get("X-Chat-Session-Scope") == "" || kind != domain.MessageTypeAudio ||
+		m.account != accountID || actor.AccountID != accountID || m.chat == uuid.Nil || actor.ChatID != m.chat ||
+		actor.Sender.Origin != "manual" || actor.OperationID == nil || *actor.OperationID == uuid.Nil {
+		return "", false
+	}
+	key, stored := s.ordinaryObjectKeyFromURL(raw)
+	if owner, valid := ordinaryMediaKeyAccount(key); !stored || !valid || owner != accountID {
+		return "", false
+	}
+	return mediaProxyURLFromObjectKey(key), true
+}
+
 // Called after the idempotency claim. A replay confirmed from the ledger
 // never depends on the device still being online.
 func (s *Server) authorizeManualSend(c *fiber.Ctx) error {

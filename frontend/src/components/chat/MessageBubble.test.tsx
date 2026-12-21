@@ -71,16 +71,41 @@ describe('MessageBubble message actions', () => {
     rerender(<MessageBubble message={{ ...linked, is_revoked: true }} />)
     expect(container.querySelector('[data-link-preview]')).toBeNull()
   })
+  it('distinguishes a missing historical voice note from a single-listen message without loading either', () => {
+    const note = { ...baseMessage, body: '[audio]', message_type: 'audio', audio_ptt: true }
+    const { container, rerender } = render(<MessageBubble message={note} />)
+    expect(screen.getByText('Audio no disponible en Clarín')).toBeVisible()
+    expect(screen.queryByText('[audio]')).toBeNull()
+    expect(container.querySelector('audio')).toBeNull()
+    rerender(<MessageBubble message={{ ...note, is_view_once: true, media_url: '/never.ogg' }} />)
+    expect(screen.getByText('Audio · Escuchar una vez en WhatsApp')).toBeVisible()
+    expect(container.querySelector('audio')).toBeNull()
+  })
+
   it('keeps unavailable media from issuing a request or offering playback', () => {
     const { container } = render(<MessageBubble message={{ ...baseMessage, message_type: 'video', media_url: '/missing.mp4', media_deleted: true }} />)
     expect(screen.getByText('Archivo eliminado')).toBeInTheDocument()
     expect(container.querySelector('video')).toBeNull()
   })
 
-  it('removes the repeated sender only for an explicit group and preserves message actions', () => {
-    const { rerender } = render(<MessageBubble message={baseMessage} contactName="Ana" onReply={vi.fn()} />)
+  it('keeps the author inside a direct quote without labeling the message itself', () => {
+    const incoming = { ...baseMessage, from_name: 'Ana WhatsApp' }
+    const { container, rerender } = render(<MessageBubble message={incoming} contactName="Ana" />)
+    expect(screen.queryByText(/Ana/)).toBeNull()
+    expect(container.querySelector('[data-sender-avatar]')).toBeNull()
+    rerender(<MessageBubble message={incoming} />)
+    expect(screen.queryByText(/Ana/)).toBeNull()
+    rerender(<MessageBubble message={{ ...incoming, quoted_sender: '123@s.whatsapp.net', quoted_message_id: 'old', quoted_body: 'Mi pregunta' }} contactName="Ana" onQuotedMessageClick={vi.fn()} />)
     expect(screen.getByText('Ana')).toBeInTheDocument()
-    rerender(<MessageBubble message={baseMessage} contactName="Ana" groupedWithPrevious onReply={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Ir al mensaje respondido' })).toHaveTextContent('AnaMi pregunta')
+    expect(screen.getByText('Hola')).toBeVisible()
+  })
+
+  it('removes the repeated group sender and preserves message actions', () => {
+    const incoming = { ...baseMessage, from_name: 'Ana' }
+    const { rerender } = render(<MessageBubble message={incoming} isGroup onReply={vi.fn()} />)
+    expect(screen.getByText('Ana')).toBeInTheDocument()
+    rerender(<MessageBubble message={incoming} isGroup groupedWithPrevious onReply={vi.fn()} />)
     expect(screen.queryByText('Ana')).not.toBeInTheDocument()
     expect(screen.getByText('Hola')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Más acciones del mensaje' })).toBeInTheDocument()

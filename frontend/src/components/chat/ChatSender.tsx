@@ -5,7 +5,7 @@ import { Mic, UserRound } from 'lucide-react'
 import type { Chat, Message } from '@/types/chat'
 import { groupMessageAuthor, isGroupChat } from '@/utils/chatGroups'
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
-import { useGroupSenderPhoto } from './useGroupSenderPhoto'
+import { useSenderPhoto, type PhotoScope } from './useSenderPhoto'
 
 // Light member-label content and outline pairs. Keep contrasting hues adjacent.
 // github.com/Gokerwow/wrap-it-app/blob/19594b0/extension/tokens.json#L948-L1057
@@ -81,25 +81,32 @@ function SenderAvatar({ message, placement }: AvatarProps) {
   const tone = useTone(message)
   const [color, backgroundColor] = group ? tone : neutral
   const eligible = active && chat && owner?.account_id && owner.account_id === chat.account_id &&
-    !message.is_from_me && !message.is_revoked && (!message.account_id || message.account_id === chat.account_id) &&
+    !message.is_revoked && (!message.account_id || message.account_id === chat.account_id) &&
     (!message.chat_id || message.chat_id === chat.id) && (!message.device_id || message.device_id === chat.device_id) &&
     chat.binding_state !== 'conflict' && chat.binding_state !== 'pending'
-  const scope = eligible && group && chat.group?.membership_status === 'member' && chat.device_id && chat.account_id
-    ? { accountId: chat.account_id, chatId: chat.id, deviceId: chat.device_id, revision: [chat.binding_revision, chat.group.synced_at].join(':') }
-    : null
-  const photo = useGroupSenderPhoto(scope, message.from_jid)
-  const src = group ? photo.src : eligible ? chat.contact_avatar_url : undefined
-  const [failed, setFailed] = useState('')
-  const label = group ? message.from_name : chat?.contact_custom_name || chat?.contact_name || chat?.name
-  const first = label?.trim().match(/^\p{L}/u)?.[0]?.toLocaleUpperCase('es')
   const audio = placement === 'audio'
+  let scope: PhotoScope | null = null
+  if (eligible && chat.device_id && chat.account_id) {
+    const target = { accountId: chat.account_id, chatId: chat.id, deviceId: chat.device_id }
+    if (group && !message.is_from_me && chat.group?.membership_status === 'member') {
+      scope = { ...target, kind: 'group', revision: [chat.binding_revision, chat.group.synced_at].join(':'), jid: message.from_jid }
+    } else if (!group && audio && message.is_from_me && chat.binding_state === 'verified_continuity' && !chat.identity_pending) {
+      scope = { ...target, kind: 'line', revision: chat.binding_revision ?? 0 }
+    }
+  }
+  const photo = useSenderPhoto(scope)
+  const contact = !group && !message.is_from_me && eligible ? chat : undefined
+  const src = contact?.contact_avatar_url || photo.src
+  const [failed, setFailed] = useState('')
+  const label = group ? message.from_name : contact?.contact_custom_name || contact?.contact_name || contact?.name
+  const first = label?.trim().match(/^\p{L}/u)?.[0]?.toLocaleUpperCase('es')
   return <span ref={photo.ref} data-sender-avatar={placement} aria-hidden="true" data-whatsapp-ignore="true"
     className={`relative inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold ring-1 ring-black/5 ${audio ? 'h-10 w-10 text-base sm:h-12 sm:w-12' : 'h-7 w-7 text-xs sm:h-8 sm:w-8 sm:text-sm'}`}
     style={{ color, backgroundColor }}>
     {src && src !== failed
       ? <img key={src} src={src} alt="" decoding="async" draggable={false} className="h-full w-full rounded-full object-cover" onError={() => setFailed(src)} />
       : first ? <span>{first}</span> : <UserRound className="h-1/2 w-1/2" />}
-    {audio && message.audio_ptt !== false && <span className="absolute -bottom-0.5 -left-1 rounded-full bg-white p-0.5 text-sky-600"><Mic className="h-3 w-3 sm:h-3.5 sm:w-3.5" strokeWidth={2.5} /></span>}
+    {audio && message.audio_ptt !== false && <span className={`absolute -bottom-0.5 ${message.is_from_me ? '-right-1 text-emerald-700' : '-left-1 text-sky-600'} rounded-full bg-white p-0.5`}><Mic className="h-3 w-3 sm:h-3.5 sm:w-3.5" strokeWidth={2.5} /></span>}
   </span>
 }
 

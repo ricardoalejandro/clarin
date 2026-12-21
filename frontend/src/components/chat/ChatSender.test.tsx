@@ -65,6 +65,19 @@ describe('Sender identity on the chat canvas', () => {
     expect(names[0].style.color).toBe(names[1].style.color)
   })
 
+  it('omits sender labels and gutters on individual images and albums while keeping their captions', () => {
+    const photo = { ...incoming(1), message_type: 'image', media_url: '/photo', body: 'Foto de hoy' }
+    const items = [photo, { ...photo, id: 'next' }]
+    const { container } = render(<>
+      <MessageBubble message={photo} contactName="Ana CRM" />
+      <MediaAlbum items={items} author="Ana CRM" onOpen={vi.fn()} />
+      <MediaAlbum items={items} onOpen={vi.fn()} />
+    </>)
+    expect(screen.queryByText(/Ana/)).toBeNull()
+    expect(container.querySelector('[data-sender-avatar]')).toBeNull()
+    expect(screen.getAllByText('Foto de hoy')).toHaveLength(3)
+  })
+
   it('never substitutes a group photo, another line, or the recipient for a voice note sender', () => {
     const voice = { ...incoming(1), message_type: 'audio', media_url: '/voice', audio_ptt: true }
     const show = (chat: Chat, row: Message) => <ChatInboxSession.Provider value={owner}>
@@ -80,6 +93,7 @@ describe('Sender identity on the chat canvas', () => {
     expect(img()).toBeNull()
     rerender(show(dm, { ...voice, is_from_me: true }))
     expect(img()).toBeNull()
+    expect(container).not.toHaveTextContent('A')
     rerender(show(dm, voice))
     expect(img()).toHaveAttribute('src', '/ana.jpg')
     fireEvent.error(img()!)

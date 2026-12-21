@@ -63,7 +63,8 @@ function canonicalFor(job: Job, message?: Message): message is Message {
     || !['sent', 'delivered', 'read'].includes(message.status)
     || (job.ack && (job.ack.id !== message.id || job.ack.message_id !== message.message_id))) return false
   if (job.type === 'text' || job.type === 'contact') return (message.message_type || 'text') === job.type
-  return isCanonicalMediaSendAck(message, { chatId, deviceId, mediaType: job.type, mediaUrl: JSON.parse(job.body!).media_url })
+  const payload = JSON.parse(job.body!)
+  return isCanonicalMediaSendAck(message, { chatId, deviceId, mediaType: job.type, mediaUrl: payload.media_url, voiceNote: payload.audio_ptt === true })
 }
 
 /** Panel-local, never persisted. Actor + pinned sender are immutable throughout a lane. */
