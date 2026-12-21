@@ -5,6 +5,7 @@ vi.mock('./LocalizedEmojiPicker', () => ({
   default: ({ onEmojiClick, skinTonesDisabled, autoFocusSearch }: { onEmojiClick: (value: { emoji: string }) => void; skinTonesDisabled?: boolean; autoFocusSearch?: boolean }) => (
     <div>
       <input aria-label="Buscar emoji" autoFocus={autoFocusSearch} />
+      <button type="button" className="epr-tone">Cambiar tono</button>
       <span data-testid="skin-tones-enabled">{String(skinTonesDisabled !== true)}</span>
       <button type="button" onClick={() => onEmojiClick({ emoji: '👋🏽' })}>Elegir 👋🏽</button>
     </div>
@@ -12,6 +13,7 @@ vi.mock('./LocalizedEmojiPicker', () => ({
 }))
 
 import EmojiPicker, { EmojiPickerContent } from './EmojiPicker'
+import MobileComposerAccessory from './MobileComposerAccessory'
 
 afterEach(cleanup)
 
@@ -32,6 +34,33 @@ describe('EmojiPickerContent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Elegir 👋🏽' }))
     expect(onEmojiSelect).toHaveBeenCalledWith('👋🏽')
   })
+})
+
+it.each([true, false])('distinguishes picker focus after a tone from deliberate search (touch=%s)', async touch => {
+  render(
+    <MobileComposerAccessory
+      activeTab="emoji" ready height={touch ? 284 : undefined} autoFocusEmojiSearch={!touch}
+      canSendStickers onTabChange={vi.fn()} onClose={vi.fn()} onEmojiSelect={vi.fn()} onStickerSelect={vi.fn()}
+      savedStickers={[]} savedStickerUrls={new Set()} savingStickerUrls={new Set()} savedLoading={false}
+      savedError={null} onToggleSavedSticker={vi.fn()} onRefreshSavedStickers={vi.fn()}
+    />
+  )
+  const search = await screen.findByRole('textbox', { name: 'Buscar emoji' })
+  const tone = screen.getByRole('button', { name: 'Cambiar tono' })
+  fireEvent.pointerDown(tone)
+  tone.focus()
+  // emoji-picker-react returns focus to search after applying the tone.
+  search.focus()
+  expect(document.activeElement === search).toBe(!touch)
+
+  fireEvent.pointerDown(search)
+  search.focus()
+  expect(search).toHaveFocus()
+  fireEvent.pointerDown(tone)
+  tone.focus()
+  fireEvent.keyDown(tone, { key: 'Tab' })
+  search.focus()
+  expect(search).toHaveFocus()
 })
 
 it('dismisses only the picker on Escape, even if the conversation listener mounted first', () => {

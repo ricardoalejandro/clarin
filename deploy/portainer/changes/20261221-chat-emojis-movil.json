@@ -1,0 +1,15 @@
+{
+  "summary": "En el chat táctil compacto, la lupa comparte la barra superior con Emojis, Stickers y los tonos de piel. Las categorías quedan al pie y la cuadrícula aprovecha el espacio disponible al abrir o cerrar el teclado.",
+  "services": ["frontend"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "En un teléfono, escribir dos líneas y abrir Emojis con el teclado visible. Comprobar que se cierra el teclado, que aparecen varias filas completas y que el borrador sigue visible.",
+    "Desplazarse, cambiar de categoría y de tono, insertar varios emojis y alternar con Stickers. Comprobar que no se abre el teclado al elegir un tono, que la lupa permite buscar y que Mostrar teclado recupera el borrador.",
+    "Verificar el selector de escritorio, el menú de reacciones y la apertura tras recargar la aplicación instalada."
+  ],
+  "recovery": "Con autorización independiente, recuperar la imagen anterior de frontend compatible con el resto del pase. Conservar datos, sesiones y almacenamiento. No hay migraciones."
+}
