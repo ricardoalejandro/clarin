@@ -3315,6 +3315,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       activeTab={canSendStickers ? activePopup : 'emoji'}
       ready={!compactActions || mobileAccessoryReady}
       height={compactActions ? mobileAccessoryHeight : undefined}
+      autoFocusEmojiSearch={!(compactActions && touchKeyboard)}
       canSendStickers={canSendStickers}
       onTabChange={openMobileAccessory}
       onClose={closeComposerAccessory}

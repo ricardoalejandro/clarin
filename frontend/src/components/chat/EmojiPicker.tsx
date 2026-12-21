@@ -31,6 +31,7 @@ interface EmojiPickerContentProps {
   width: number | string
   height: number | string
   searchPlaceholder?: string
+  autoFocusSearch?: boolean
   preferNative?: boolean
 }
 
@@ -39,12 +40,14 @@ export function EmojiPickerContent({
   width,
   height,
   searchPlaceholder = 'Buscar emoji...',
+  autoFocusSearch = true,
   preferNative,
 }: EmojiPickerContentProps) {
   return (
     <Picker
       onEmojiClick={(emojiData: { emoji: string }) => onEmojiSelect(emojiData.emoji)}
       searchPlaceHolder={searchPlaceholder}
+      autoFocusSearch={autoFocusSearch}
       preferNative={preferNative}
       width={width}
       height={height}

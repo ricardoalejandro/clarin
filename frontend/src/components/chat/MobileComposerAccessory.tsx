@@ -12,6 +12,7 @@ interface MobileComposerAccessoryProps {
   ready: boolean
   /** The mobile tray replaces the keyboard. In a popup the parent sets the height. */
   height?: number
+  autoFocusEmojiSearch: boolean
   canSendStickers: boolean
   onTabChange: (tab: MobileComposerAccessoryTab) => void
   onClose: () => void
@@ -30,6 +31,7 @@ function MobileComposerAccessory({
   activeTab,
   ready,
   height,
+  autoFocusEmojiSearch,
   canSendStickers,
   onTabChange,
   onClose,
@@ -96,7 +98,13 @@ function MobileComposerAccessory({
           </div>
         ) : activeTab === 'emoji' ? (
           <div role="region" aria-label="Selector de emojis" className="h-full overflow-hidden">
-            <EmojiPickerContent preferNative onEmojiSelect={onEmojiSelect} width="100%" height="100%" />
+            <EmojiPickerContent
+              preferNative
+              autoFocusSearch={autoFocusEmojiSearch}
+              onEmojiSelect={onEmojiSelect}
+              width="100%"
+              height="100%"
+            />
           </div>
         ) : (
           <StickerPicker
