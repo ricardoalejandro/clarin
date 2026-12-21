@@ -2,6 +2,9 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,8 +153,14 @@ func TestGroupPhotoMemoryIsBoundedScopedAndExpires(t *testing.T) {
 	}
 	a, d := uuid.New(), uuid.New()
 	member := domain.GroupParticipant{JID: "7001@lid", LID: "7001@lid"}
-	base := groupMemberPhotoKey(a, d, "group@g.us", member, true)
-	for _, other := range []string{groupMemberPhotoKey(uuid.New(), d, "group@g.us", member, true), groupMemberPhotoKey(a, uuid.New(), "group@g.us", member, true), groupMemberPhotoKey(a, d, "other@g.us", member, true), groupMemberPhotoKey(a, d, "group@g.us", member, false)} {
+	base := groupMemberPhotoKey(a, d, "group@g.us", member, true, "current")
+	for _, other := range []string{
+		groupMemberPhotoKey(uuid.New(), d, "group@g.us", member, true, "current"),
+		groupMemberPhotoKey(a, uuid.New(), "group@g.us", member, true, "current"),
+		groupMemberPhotoKey(a, d, "other@g.us", member, true, "current"),
+		groupMemberPhotoKey(a, d, "group@g.us", member, false, "current"),
+		groupMemberPhotoKey(a, d, "group@g.us", member, true, "relinked"),
+	} {
 		if base == other {
 			t.Fatal("photo cache crossed its scope")
 		}
@@ -219,5 +228,52 @@ func TestGroupIdentityIgnoresGlobalAliasDerivedNameCache(t *testing.T) {
 	got = projectDurablePeer(context.Background(), nil, member, cache, snap)
 	if got.Name != "Nombre no disponible" {
 		t.Fatalf("provider-cache provenance laundered copied alias name: %+v", got)
+	}
+}
+
+func TestGroupSenderPreviewCacheAndAdmission(t *testing.T) {
+	ctx := context.Background()
+	cache := groupMemberPhotoMemory{entries: map[string]groupMemberPhotoEntry{}}
+	var calls atomic.Int32
+	load := func() ([]byte, error) { calls.Add(1); return []byte("ok"), nil }
+	var workers sync.WaitGroup
+	for range 50 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for range 100 {
+				data, err := cache.load(ctx, "same sender", true, load)
+				if err != nil || string(data) != "ok" {
+					t.Error("preview unavailable")
+					return
+				}
+			}
+		}()
+	}
+	workers.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("duplicate lookups for same visible sender: %d", calls.Load())
+	}
+	for _, code := range []string{ProfilePictureCodePrivate, ProfilePictureCodeNotSet} {
+		attempts := 0
+		for range 100 {
+			_, err := cache.load(ctx, code, true, func() ([]byte, error) { attempts++; return nil, profilePictureError(code, "fixture") })
+			if ProfilePictureErrorCode(err) != code || attempts != 1 {
+				t.Fatal("repeated lookup for private or absent photo")
+			}
+		}
+	}
+	for range cap(groupPreviewRequests) {
+		groupPreviewRequests <- struct{}{}
+		defer func() { <-groupPreviewRequests }()
+	}
+	if _, err := cache.load(ctx, "new sender", true, load); !errors.Is(err, ErrGroupPhotoBusy) || calls.Load() != 1 {
+		t.Fatal("background limit bypassed")
+	}
+	if _, err := cache.load(ctx, "same sender", true, load); err != nil || calls.Load() != 1 {
+		t.Fatal("cache hit waited for a provider slot")
+	}
+	if _, err := cache.load(ctx, "explicit", false, load); err != nil || calls.Load() != 2 {
+		t.Fatal("background limit blocked explicit profile request")
 	}
 }

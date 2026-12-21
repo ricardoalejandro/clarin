@@ -7,7 +7,7 @@ vi.mock('@/lib/api',()=>({getTrustedSessionScope:()=>null,tryRefreshTokenOutcome
 const account = '10000000-0000-4000-a000-000000000001'
 const id = '10000000-0000-4000-a000-000000000002'
 const src = '/api/media/file/'+account+'/uploads/qa.jpg'
-const usePhoto = () => useChatMedia(src,'thumb',true,id)
+const usePhoto = () => useChatMedia(src,'thumb',true,id).src
 
 afterEach(() => {
   cleanup()

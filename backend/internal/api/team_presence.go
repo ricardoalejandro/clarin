@@ -39,9 +39,17 @@ type teamMemberKey struct {
 
 type teamConnection struct {
 	teamMember
-	sockets    int
-	lastSent   time.Time
-	tick, exit *time.Timer
+	sessions map[string]*teamSession
+	sockets  int
+	lastSent time.Time
+	tick     *time.Timer
+}
+
+// Tabs share a session, while another browser or device has its own. The
+// per-session timer also covers a tab closing just before the logout POST.
+type teamSession struct {
+	sockets int
+	exit    *time.Timer
 }
 
 // Presence is local to the existing account WS hub. Only verified, visible
@@ -49,6 +57,7 @@ type teamConnection struct {
 type teamPresence struct {
 	mu       sync.Mutex
 	members  map[teamMemberKey]*teamConnection
+	pending  map[*service.BrowserSessionRef]struct{}
 	revision uint64
 	notify   func(*ws.Message) bool
 	save     func(repository.TeamPresenceSample)
@@ -120,13 +129,45 @@ func (p *teamPresence) tick(key teamMemberKey, member *teamConnection) {
 	member.tick.Reset(time.Minute)
 }
 
-func (p *teamPresence) join(claims *service.JWTClaims, session service.AuthSessionSnapshot) func() {
-	if p == nil || session.Incognito || claims.Incognito {
-		return func() {}
+// Only hold an admission while a socket is validating Redis and registering
+// with the hub. A simultaneous logout cancels precisely those admissions,
+// without retaining revoked sessions or holding a lock across network IO.
+func (p *teamPresence) beginJoin(claims *service.JWTClaims) *service.BrowserSessionRef {
+	if p == nil || claims.Incognito {
+		return nil
 	}
-	key := teamMemberKey{claims.AccountID, claims.UserID}
+	ref := claims.BrowserSessionRef()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.pending == nil {
+		p.pending = make(map[*service.BrowserSessionRef]struct{})
+	}
+	p.pending[&ref] = struct{}{}
+	return &ref
+}
+
+func (p *teamPresence) cancelJoin(ref *service.BrowserSessionRef) {
+	if p == nil || ref == nil {
+		return
+	}
+	p.mu.Lock()
+	delete(p.pending, ref)
+	p.mu.Unlock()
+}
+
+func (p *teamPresence) join(ref *service.BrowserSessionRef, claims *service.JWTClaims, session service.AuthSessionSnapshot) func() {
+	if p == nil || ref == nil {
+		return func() {}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, admitted := p.pending[ref]
+	delete(p.pending, ref)
+	if !admitted || session.Incognito || claims.Incognito || session.AccountID != ref.AccountID ||
+		session.Scope != ref.Scope || claims.AccountID != ref.AccountID || claims.UserID != ref.UserID {
+		return func() {}
+	}
+	key := teamMemberKey{ref.AccountID, ref.UserID}
 	member := p.members[key]
 	last := teamLastActivity(session)
 	if member == nil {
@@ -135,40 +176,88 @@ func (p *teamPresence) join(claims *service.JWTClaims, session service.AuthSessi
 		if name == "" {
 			name = claims.Username
 		}
-		member = &teamConnection{teamMember: teamMember{UserID: key.user, Name: name, ConnectedAt: now, LastActivityAt: last}}
+		member = &teamConnection{
+			teamMember: teamMember{UserID: key.user, Name: name, ConnectedAt: now, LastActivityAt: last},
+			sessions:   make(map[string]*teamSession),
+		}
 		p.members[key] = member
 		p.emit(key, member, "enter")
 		p.sample(key, member, now)
 		member.tick = time.AfterFunc(time.Minute, func() { p.tick(key, member) })
 	} else {
-		if member.exit != nil {
-			member.exit.Stop()
-			member.exit = nil
-		}
 		p.update(key, member, last)
 	}
+	login := member.sessions[ref.Scope]
+	if login == nil || login.exit != nil {
+		if login != nil {
+			login.exit.Stop()
+		}
+		// A timer that already fired can only remove the old instance.
+		login = &teamSession{}
+		member.sessions[ref.Scope] = login
+	}
+	login.sockets++
 	member.sockets++
-	return func() { p.leave(key, member) }
+	return sync.OnceFunc(func() { p.leave(key, ref.Scope, login) })
 }
 
-func (p *teamPresence) leave(key teamMemberKey, member *teamConnection) {
+func (p *teamPresence) leave(key teamMemberKey, scope string, login *teamSession) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	member := p.members[key]
+	if member == nil || member.sessions[scope] != login {
+		return // Already logged out, possibly followed by a different login.
+	}
 	member.sockets--
-	if member.sockets != 0 {
+	login.sockets--
+	if login.sockets != 0 {
 		return
 	}
-	p.sample(key, member, time.Now())
-	member.exit = time.AfterFunc(teamReconnectGrace, func() {
+	if member.sockets == 0 {
+		p.sample(key, member, time.Now())
+	}
+	login.exit = time.AfterFunc(teamReconnectGrace, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.members[key] != member || member.sockets != 0 {
-			return
+		if p.members[key] == member && member.sessions[scope] == login {
+			p.removeSession(key, member, scope)
 		}
+	})
+}
+
+func (p *teamPresence) logout(ref *service.BrowserSessionRef) {
+	if p == nil || ref == nil {
+		return
+	}
+	key := teamMemberKey{ref.AccountID, ref.UserID}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for pending := range p.pending {
+		if *pending == *ref {
+			delete(p.pending, pending)
+		}
+	}
+	if member := p.members[key]; member != nil && member.sessions[ref.Scope] != nil {
+		p.removeSession(key, member, ref.Scope)
+	}
+}
+
+// Called with mu held. Other devices keep their own reconnect grace.
+func (p *teamPresence) removeSession(key teamMemberKey, member *teamConnection, scope string) {
+	login := member.sessions[scope]
+	if login.exit != nil {
+		login.exit.Stop()
+	}
+	delete(member.sessions, scope)
+	member.sockets -= login.sockets
+	if member.sockets == 0 && login.sockets > 0 {
+		p.sample(key, member, time.Now())
+	}
+	if len(member.sessions) == 0 {
 		member.tick.Stop()
 		delete(p.members, key)
 		p.emit(key, member, "leave")
-	})
+	}
 }
 
 func (p *teamPresence) activity(claims *service.JWTClaims, session service.AuthSessionSnapshot) {
@@ -178,7 +267,11 @@ func (p *teamPresence) activity(claims *service.JWTClaims, session service.AuthS
 	key := teamMemberKey{claims.AccountID, claims.UserID}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if member := p.members[key]; member != nil && member.sockets > 0 {
+	member := p.members[key]
+	if member == nil || session.AccountID != key.account {
+		return
+	}
+	if login := member.sessions[session.Scope]; login != nil && login.sockets > 0 {
 		p.update(key, member, teamLastActivity(session))
 	}
 }

@@ -40,9 +40,14 @@
 .reactionOption {
   align-items: center;
   display: inline-flex;
-  height: 40px;
+  height: 44px;
   justify-content: center;
-  width: 40px;
+  width: 44px;
+}
+
+.reactionSummary {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -91,5 +96,10 @@
   .reactionOption {
     height: 36px;
     width: 36px;
+  }
+
+  .reactionSummary {
+    min-height: 26px;
+    min-width: 32px;
   }
 }

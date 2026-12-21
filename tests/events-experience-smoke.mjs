@@ -1,3 +1,4 @@
+import { signInLoopbackFixture } from '../scripts/qa/fixture-login.mjs'
 import { chromium, expect as baseExpect } from '@playwright/test'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -15,9 +16,7 @@ const errors=[]
 const checks=[]
 try {
 const context=await browser.newContext({viewport:{width:1440,height:1000},serviceWorkers:'block',bypassCSP:true})
-const login=await context.request.post(backend+'/api/auth/login',{data:{username:env.ADMIN_USER,password:env.ADMIN_PASSWORD}})
-if(!login.ok())throw Error('QA login failed '+login.status())
-const identity=await login.json()
+const identity=await signInLoopbackFixture(context.request,backend,{username:env.ADMIN_USER,password:env.ADMIN_PASSWORD})
 const account=identity.user.account_id
 if(!/^[a-f0-9-]{36}$/.test(account))throw Error('Invalid fixture account')
 execFileSync('docker',['exec','-i','clarin-events-experience-qa-postgres','psql','-U','postgres','-d','events_experience_qa','-v','ON_ERROR_STOP=1','-q'],{input:`INSERT INTO contacts(account_id,jid,phone,custom_name,short_name,email) SELECT '${account}','events-qa-'||n||'@clarin.local','5190000'||lpad(n::text,4,'0'),CASE WHEN n=1 THEN '' ELSE 'Contacto QA '||lpad(n::text,3,'0') END,CASE WHEN n=1 THEN 'Nombre breve QA' ELSE NULL END,'qa'||n||'@example.invalid' FROM generate_series(1,120)n ON CONFLICT(account_id,jid) DO NOTHING;`,stdio:['pipe','ignore','pipe']})

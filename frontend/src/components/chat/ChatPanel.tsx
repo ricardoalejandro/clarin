@@ -37,8 +37,10 @@ import { useChatHistoryLayer } from './useChatHistoryLayer'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import ChatDocumentViewer from './ChatDocumentViewer'
 import MessageBubble from './MessageBubble'
+import VoiceRecorder from './VoiceRecorder'
+import { pauseVoiceNote } from './VoiceNotePlayer'
 import { groupChatMessages } from './messageGrouping'
-import { latestReadBoundary, observedIncomingBoundary, mergeChatSnapshot, isConversationAtLatest, followConversationLatest, sendOnEnter, captureConversationAnchor, restoreConversationAnchor, representsMessage, type ConversationAnchor } from './chatExperience'
+import { chatViewerOwnsEscape, latestReadBoundary, observedIncomingBoundary, mergeChatSnapshot, isConversationAtLatest, followConversationLatest, sendOnEnter, captureConversationAnchor, restoreConversationAnchor, representsMessage, type ConversationAnchor } from './chatExperience'
 import ConversationSearchBar from './ConversationSearchBar'
 import { mergeSearchWindow, rememberSearchPage, SEARCH_PAGE_SIZE, type ConversationSearchPage } from './conversationSearch'
 import EmojiPicker from './EmojiPicker'
@@ -54,6 +56,7 @@ import { usePersonalChatPins } from './usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
 import ForwardMessageModal from './ForwardMessageModal'
 import MessageInfoDialog from './MessageInfoDialog'
+import { QuickReactionButtons } from './MessageReactions'
 import QuickReplySequenceEditor from './QuickReplySequenceEditor'
 import { freezeQuickReplySequence } from '@/utils/quickReplySend'
 import QuickReplyPicker from './QuickReplyPicker'
@@ -70,6 +73,7 @@ import {
   markReactionRealtimeConfirmation,
   mergeCanonicalReactionSnapshot,
   normalizeAuthoritativeMessageReactions,
+  reactionsForMessage,
   reconcilePendingReactionBaseline,
   settleReactionIntent,
   shouldApplyReactionEvent,
@@ -81,7 +85,7 @@ import {
 import { getMessageReactionAvailability } from '@/utils/chatCapabilities'
 import { transferredFiles, type ChatMediaType } from '@/utils/chatAttachments'
 import { chatMediaIdentity } from '@/utils/chatMediaUrl'
-import type { ChatDocumentDescriptor } from '@/utils/chatDocuments'
+import { isChatDocumentCurrent, type ChatDocumentDescriptor } from '@/utils/chatDocuments'
 import type { PendingQuickReplyAttachment, QuickReply, QuickReplyComposerDraft, QuickReplyPage, QuickReplyRealtimePayload } from '@/types/quick-reply'
 import {
   buildQuickReplyComposerSelection,
@@ -103,6 +107,7 @@ import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayPortal, useOperational
 type OutgoingMediaType = ChatMediaType | 'sticker'
 
 type RetryableMedia = {
+  voiceNote?: boolean
   mentions?: ChatMention[]
   photo?: PreparedPhoto
   albumId?: string
@@ -413,6 +418,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const [messageText, setMessageText] = useState('')
   const [messageMentions, setMessageMentions] = useState<MentionRange[]>([])
   const [sendingMessage, setSendingMessage] = useState(false)
+  const [voiceTarget, setVoiceTarget] = useState<SendTarget | null>(null)
   const messageSendSequenceRef = useRef(0)
   const activeMessageSendRef = useRef<number | null>(null)
   const [replyingTo, setReplyingTo] = useState<Message | null>(null)
@@ -519,7 +525,11 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const quickReplyReviewRef = useRef<HTMLDivElement>(null)
   useAccessibleDialog(quickReplyReviewOpen && !suspended, quickReplyReviewRef, () => setQuickReplyReviewOpen(false))
   useChatHistoryLayer(quickReplyReviewOpen && !suspended, '__clarinQuickReplyReview', () => setQuickReplyReviewOpen(false))
-  useChatHistoryLayer(Boolean(viewDocument) && !suspended, '__clarinDocumentViewer', () => setViewDocument(null))
+  const documentVisible = !!viewDocument && isChatDocumentCurrent(viewDocument, searchWindowMessages || messages)
+  useChatHistoryLayer(documentVisible && !suspended, '__clarinDocumentViewer', () => setViewDocument(null))
+  useEffect(() => {
+    if (viewDocument && !documentVisible) setViewDocument(null)
+  }, [viewDocument, documentVisible])
   const [quickReplyDraft, setQuickReplyDraft] = useState<QuickReplyComposerDraft | null>(null)
   const draftCacheRef = useRef(new Map<string, { text: string; mentions: MentionRange[]; quick: QuickReplyComposerDraft | null; quote: Message | null; attachment: AttachmentDraft | null }>())
   const draftOwnerRef = useRef(chatId)
@@ -950,7 +960,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   useEffect(() => {
     if (!compactActions || !activePopup || suspended) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chatViewerOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       closeMobileAccessory({ consumeHistory: false })
@@ -1430,7 +1440,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   useEffect(() => {
     if (!showSearch || suspended || activePopup || showHeaderMenu || showQuickReply || showSelectionMenu) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('[data-chat-overlay="image-viewer"]')) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chatViewerOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       closeSearch()
@@ -1559,27 +1569,34 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     ))
   }, [sendQueue, chatId, explicitSenderSession, deviceId, canonicalDevice, chat])
 
+  const liveTarget: SendTarget | null = actor && chat && chatId && chat.id === chatId && deviceId && !effectiveReadOnly
+    && (!chat.account_id || actor.accountId === chat.account_id) && (!chat.device_id || chat.device_id === deviceId)
+    ? { ...actor, chatId, deviceId, jid: chat.jid, phone: chatSenderPhone(canonicalDevice), senderSession: explicitSenderSession, revision: bindingRevision(chat) }
+    : null
+  // An unfinished recording belongs to one opening of this exact conversation.
+  // Never restore it after navigating away, switching sessions or losing access.
+  const recording = Boolean(voiceTarget && liveTarget && isActive && !participantChatActive &&
+    sameSendTarget(voiceTarget, liveTarget) && sendActorIsCurrent(voiceTarget))
+  useLayoutEffect(() => {
+    if (voiceTarget && !recording) setVoiceTarget(null)
+  }, [recording, voiceTarget])
+
   const captureSendTarget = (count = 1): SendTarget | null => {
     if (preparingDraft.current && count > 0) {
       setComposerFeedback({ kind: 'info', message: 'Aún estamos preparando las fotos. Tu texto se conserva.' })
       return null
     }
     if (!chat || !chatId || activeChatIdRef.current !== chatId || chat.id !== chatId || !deviceId || effectiveReadOnly || suspendedRef.current) return null
-    if (!actor || !sendActorIsCurrent(actor) || (chat.account_id && chat.account_id !== actor.accountId)
-      || (chat.device_id && chat.device_id !== deviceId)) {
+    if (!liveTarget || !sendActorIsCurrent(liveTarget)) {
       setComposerFeedback({ kind: 'error', message: 'No pudimos validar tu sesión para enviar. Conservamos tu borrador. Vuelve a intentarlo.' })
       revalidateSendActor()
       return null
     }
-    const target = {
-      ...actor, chatId, deviceId, jid: chat.jid, phone: chatSenderPhone(canonicalDevice), senderSession: explicitSenderSession,
-      revision: bindingRevision(chat),
-    }
-    if (!sendQueue.canEnqueue(target, count)) {
+    if (!sendQueue.canEnqueue(liveTarget, count)) {
       setComposerFeedback({ kind: 'error', message: 'Revisa los envíos pendientes de este chat antes de continuar. Conservamos tu borrador.' })
       return null
     }
-    return target
+    return liveTarget
   }
 
   const applyMessageProjectionToChat = useCallback((targetChatId: string, patch: (projection: Message[]) => Message[], requestScope: string) => {
@@ -2184,7 +2201,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
           }
         } else if (eventType === 'message_reaction' && payload) {
           // Incoming reaction from contact or self echo
-          if (chat && payload.chat_id === chat.id) {
+          if (chat && payload.chat_id === chat.id && (!payload.device_id || payload.device_id === (deviceId || chat.device_id))) {
             const targetMsgId: string = payload.target_message_id
             const emoji: string = payload.emoji
             const senderJid: string = payload.sender_jid || ''
@@ -2562,6 +2579,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       const formData = new FormData()
       formData.append('file', media.file)
       formData.append('folder', 'uploads')
+      if (media.voiceNote) formData.append('audio_ptt', 'true')
       const response = await fetch('/api/media/upload', { method: 'POST', headers, body: formData, signal })
       const data = await response.json().catch(() => ({}))
       if (!response.ok || !data.success) throw new Error(data.error || 'Error al subir archivo')
@@ -2572,7 +2590,8 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       client_operation_id: media.operationId, attention_through_message_id: media.attentionBoundary,
       defer_attention: !media.attentionBoundary, device_id: target.deviceId, chat_id: target.chatId, to: target.jid,
       body: media.caption, mentions: media.mentions, media_url: media.uploadedMediaUrl,
-      media_type: media.type, media_filename: media.file.name,
+      media_type: media.type, media_filename: media.voiceNote ? 'nota-de-voz.ogg' : media.file.name,
+      audio_ptt: media.voiceNote,
       album_id: media.albumId, album_index: media.albumIndex,
       quoted_message_id: media.quotedMessageId, quoted_body: media.quotedBody, quoted_sender: media.quotedSender,
       quoted_sender_name: media.quotedSenderName, quoted_is_from_me: media.quotedIsFromMe,
@@ -2595,7 +2614,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   }
 
   const currentSendTarget = useStableCallback(captureSendTarget)
-  const enqueueAttachments = async (items: (Omit<Attachment, 'type'> & { type: OutgoingMediaType })[], draft?: AttachmentDraft) => {
+  const enqueueAttachments = async (items: (Omit<Attachment, 'type'> & { type: OutgoingMediaType; voiceNote?: true })[], draft?: AttachmentDraft) => {
     if (preparingDraft.current || !chat || !chatId || sendingChatsRef.current.has(chatId) || activeMessageSendRef.current !== null) return
     const target = captureSendTarget(items.length)
     if (!target) return
@@ -2611,6 +2630,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
         operationId: crypto.randomUUID(),
         attentionBoundary: boundary,
         file: item.file, photo: item.photo,
+        voiceNote: item.voiceNote,
         albumId: album, albumIndex: album ? index : undefined,
         type: audio && item.audioAsDocument ? 'document' : item.type,
         caption: body, mentions, previewUrl: item.previewUrl,
@@ -2626,6 +2646,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
         sender: { origin: 'manual', user_id: target.userId },
         album_id: album, album_index: album ? index : undefined,
         body, mentions, message_type: media.type,
+        audio_ptt: audio ? !!media.voiceNote : undefined,
         media_url: album ? undefined : media.previewUrl,
         media_filename: item.file.name, media_mimetype: item.file.type, media_size: item.file.size,
         is_from_me: true, is_read: false, status: 'sending', send_phase: 'queued', timestamp: new Date().toISOString(),
@@ -2708,7 +2729,31 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     if (replyingTo) setReplyingTo(null)
     setActivePopup(null)
     scrollToBottom()
+    return true
   }
+
+  const beginVoiceNote = () => {
+    if (!isActive || participantChatActive || attachmentDraftRef.current || voiceTarget || sendingMessage) return
+    const target = captureSendTarget()
+    if (!target) return
+    pauseVoiceNote()
+    inputRef.current?.blur()
+    setShowAttachments(false)
+    setShowQuickReply(false)
+    setActivePopup(null)
+    setVoiceTarget(target)
+  }
+
+  const sendVoiceNote = useStableCallback(async (start: SendTarget, file: File) => {
+    if (!recording || start !== voiceTarget || !isActiveRef.current) return false
+    const current = captureSendTarget()
+    if (!current || !sameSendTarget(start, current)) return false
+    const accepted = await enqueueAttachments([{
+      id: crypto.randomUUID(), type: 'audio', file, voiceNote: true, previewUrl: '', caption: '', mentions: [],
+    }])
+    if (accepted) setVoiceTarget(previous => previous === start ? null : previous)
+    return !!accepted
+  })
 
   const acknowledgeAttention = async (targetChatId: string, through: string) => {
     if (!through) return
@@ -2844,7 +2889,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   }
 
   const beginAttachmentDraft = (files: File[], forceDocument = false) => {
-    if (suspendedRef.current || effectiveReadOnly || !files.length || preparingDraft.current || !chatId || activeChatIdRef.current !== chatId) return
+    if (recording || suspendedRef.current || effectiveReadOnly || !files.length || preparingDraft.current || !chatId || activeChatIdRef.current !== chatId) return
     if (editingMsg || quickReplyDraft) {
       setComposerFeedback({ kind: 'info', message: 'Termina la edición o respuesta rápida antes de adjuntar archivos.' })
       return
@@ -3083,6 +3128,10 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
 
   const handleBeginEdit = (message: Message) => {
     if (suspendedRef.current) return
+    if (recording) {
+      setComposerFeedback({ kind: 'info', message: 'Envía o descarta la nota de voz antes de editar.' })
+      return
+    }
     if (!canEditMessage(message)) return
     clearMessageSelection()
     setEditingMsg(message)
@@ -3233,9 +3282,10 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
 
     const queueKey = reactionQueueKey(targetChatId, latestMessage.message_id)
     const previousQueue = reactionQueuesRef.current.get(queueKey)
+    const reactions = reactionsForMessage(latestMessage)
     const visibleOwnEmoji = previousQueue?.queued?.desiredEmoji
       ?? previousQueue?.inFlight?.desiredEmoji
-      ?? (hasOwnReaction(latestMessage.reactions, emoji) ? emoji : '')
+      ?? (hasOwnReaction(reactions, emoji) ? emoji : '')
     const desiredEmoji = visibleOwnEmoji === emoji ? '' : emoji
     const sequence = ++reactionOperationSequenceRef.current
     const operationId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -3248,7 +3298,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       targetMessageId: latestMessage.message_id,
       startedAt: new Date().toISOString(),
     }
-    const enqueued = enqueueReactionIntent(latestMessage.reactions, previousQueue, input)
+    const enqueued = enqueueReactionIntent(reactions, previousQueue, input)
     reactionQueuesRef.current.set(queueKey, enqueued.queue)
     updateReactionProjectionsForChat(targetChatId, latestMessage.message_id, reactions => (
       enqueueReactionIntent(reactions, previousQueue, input).reactions
@@ -3308,6 +3358,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       activeTab={canSendStickers ? activePopup : 'emoji'}
       ready={!compactActions || mobileAccessoryReady}
       height={compactActions ? mobileAccessoryHeight : undefined}
+      autoFocusEmojiSearch={!(compactActions && touchKeyboard)}
       canSendStickers={canSendStickers}
       onTabChange={openMobileAccessory}
       onClose={closeComposerAccessory}
@@ -3345,6 +3396,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const visibleMessages = activeChatIdRef.current === chatId
     ? searchWindowMessages || (stagedPhotos.length && stagedPhotos[0].chat_id === chatId ? [...messages, ...stagedPhotos] : messages)
     : []
+  const imageMessage = viewImage && viewImageId ? visibleMessages.find(row => row.id === viewImageId) : undefined
   const selectedReactionAvailability = selectedMessage
     ? getMessageReactionAvailability({
         message: selectedMessage,
@@ -3359,7 +3411,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       onDragOver={event => {
         if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node) || !event.dataTransfer.types?.includes('Files')) return
         event.preventDefault()
-        const allowed = !effectiveReadOnly && !suspended && !editingMsg && !quickReplyDraft && !preparingDraft.current
+        const allowed = !recording && !effectiveReadOnly && !suspended && !editingMsg && !quickReplyDraft && !preparingDraft.current
         event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
         setDropActive(allowed)
       }}
@@ -3440,26 +3492,17 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
              <div ref={selectionSheetRef} tabIndex={-1} data-chat-overlay="selection-menu" role="menu" aria-label="Acciones del mensaje seleccionado" className="pointer-events-auto fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-h-[min(72dvh,28rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.dialog }}>
                {selectedReactionAvailability && <>
                  <p className="px-3 pb-2 pt-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Reaccionar</p>
-                 <div className="grid grid-cols-6 gap-1 px-1 pb-2" role="group" aria-label="Reacciones rápidas">
-                   {['👍', '❤️', '😂', '😮', '😢', '🙏'].map(emoji => (
-                     <button
-                       key={emoji}
-                       type="button"
-                       onClick={() => {
-                         if (!selectedReactionAvailability.allowed) return
-                         setShowSelectionMenu(false)
-                         void handleReactMessage(selectedMessage, emoji)
-                       }}
-                       disabled={!selectedReactionAvailability.allowed}
-                       title={selectedReactionAvailability.reason}
-                       className="flex h-11 items-center justify-center rounded-xl text-2xl hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
-                       aria-label={selectedReactionAvailability.allowed
-                         ? `Reaccionar con ${emoji}`
-                         : `No se puede reaccionar con ${emoji}: ${selectedReactionAvailability.reason}`}
-                     >
-                       {emoji}
-                     </button>
-                   ))}
+                 <div className="grid grid-cols-6 gap-y-1 pb-2" role="group" aria-label="Reacciones rápidas">
+                   <QuickReactionButtons
+                     mobile
+                     message={selectedMessage}
+                     disabledReason={selectedReactionAvailability.allowed ? undefined : selectedReactionAvailability.reason || 'Esta conversación es de solo lectura.'}
+                     onChoose={emoji => {
+                       if (!selectedReactionAvailability.allowed) return
+                       setShowSelectionMenu(false)
+                       handleReactMessage(selectedMessage, emoji)
+                     }}
+                   />
                  </div>
                  {!selectedReactionAvailability.allowed && selectedReactionAvailability.reason && (
                    <p className="mx-1 mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800" role="status">
@@ -3565,7 +3608,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                       <p>Los mensajes nuevos de este grupo aparecerán aquí.</p>
                     </div>
                   )}
-                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} viewport={messagesContainerRef}
+                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} chat={chat} viewport={messagesContainerRef}
                     active={isActive} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
                     loadEarlier={!searchWindowMessages && !loading && !loadingMore && !historyError && hasMoreMessages ? loadOlderMessages : undefined}>
                     {(msg, idx, album) => {
@@ -3606,7 +3649,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                               <MessageBubble
                                 message={msg}
                                 highlightQuery={activeSearchMessageId === msg.id ? inboxMatchQuery || (showSearch && !searchLoading ? searchQuery.trim() : '') : ''}
-                                groupedWithPrevious={groupChatMessages(visibleMessages[idx - 1], msg)}
+                                groupedWithPrevious={Boolean(album && isGroupChat(chat)) || groupChatMessages(visibleMessages[idx - 1], msg)}
                                 contactName={isGroupChat(chat) ? undefined : contactName}
                                 isGroup={isGroupChat(chat)}
                                 onRecoverMedia={isGroupChat(chat) ? recoverMessageMedia : undefined}
@@ -3837,6 +3880,9 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                 </div>
               )}
 
+              {recording && voiceTarget ? (
+                <VoiceRecorder onCancel={() => setVoiceTarget(null)} onSend={file => sendVoiceNote(voiceTarget, file)} />
+              ) : <>
               {/* Attachments Menu */}
               {showAttachments && (
                 <>
@@ -3845,6 +3891,11 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                       <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { fileInputRef.current?.click(); setShowAttachments(false) }}>
                           <ImageIcon className="w-5 h-5 text-purple-500" /> Fotos, videos y audio
                       </button>
+                      {compactActions && panelWidth < 390 && (
+                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50" onClick={() => { cameraInputRef.current?.click(); setShowAttachments(false) }}>
+                          <Camera className="h-5 w-5 text-emerald-600" /> Tomar una foto
+                        </button>
+                      )}
                       <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { docFileInputRef.current?.click(); setShowAttachments(false) }}>
                           <FileText className="w-5 h-5 text-blue-500" /> Documento
                       </button>
@@ -3952,7 +4003,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                 </button>
               )}
 
-              {compactActions && !messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && (
+              {compactActions && panelWidth >= 390 && !messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3968,6 +4019,13 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                 </button>
               )}
 
+              {!messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && !effectiveReadOnly && (
+                <button type="button" onClick={beginVoiceNote} aria-label="Grabar audio" title="Grabar audio"
+                  disabled={sendingMessage || !!attachmentDraft || !isActive}
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:opacity-50">
+                  <Mic className="h-5 w-5" aria-hidden />
+                </button>
+              )}
               {(messageText.trim() || forwardingMsg || quickReplyDraft) && (
                   <button
                     type="button"
@@ -3979,17 +4037,18 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                       {sendingMessage ? <RefreshCw className="h-5 w-5 animate-spin" /> : <Send className="w-5 h-5" />}
                   </button>
               )}
+              </>}
          </div>
          )}
 
          {compactActions && composerAccessory}
 
          {/* Image Viewer */}
-         {!suspended && viewImage && (!viewImageId || visibleMessages.some(message => message.id === viewImageId && !message.is_revoked && !message.is_view_once && !message.media_deleted && message.media_url)) && (
-             <ImageViewer src={viewImage} messageId={viewImageId} providerId={visibleMessages.find(row => row.id === viewImageId)?.message_id} isOpen={!!viewImage} onClose={() => setViewImage(null)} />
+         {!suspended && viewImage && (!viewImageId || (imageMessage?.media_url && !imageMessage.is_revoked && !imageMessage.is_view_once && !imageMessage.media_deleted)) && (
+             <ImageViewer src={viewImage} messageId={viewImageId} providerId={imageMessage?.message_id} mediaSize={imageMessage?.media_size} isOpen={!!viewImage} onClose={() => setViewImage(null)} />
          )}
 
-         {!suspended && viewDocument && (
+         {!suspended && documentVisible && viewDocument && (
            <ChatDocumentViewer key={viewDocument.sessionId} document={viewDocument} onClose={closeMessageDocument} />
          )}
 

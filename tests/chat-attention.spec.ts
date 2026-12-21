@@ -1,6 +1,7 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3011'
+const accountID = '10000000-0000-4000-a000-000000000002'
 const now = '2026-09-21T12:00:00.000Z'
 const device = { id: 'device-qa', name: 'Canal QA', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: { can_start_chat: true, can_check_whatsapp: true, can_send_reaction: true, can_send_sticker: true } }
 const sampleReply = { id: '10000000-0000-4000-8000-000000000001', shortcut: 'bienvenida', title: 'Bienvenida personal', body: 'Hola\n\nGracias', updated_at: now, attachments: [{ id: '20000000-0000-4000-8000-000000000001', media_asset_id: '30000000-0000-4000-8000-000000000001', media_url: '/whatsapp-chat-background.png', media_type: 'image', media_filename: 'bienvenida.png', caption: '*Tu reserva está lista* 😊\nTe esperamos.', position: 0 }], items: [{ id: '40000000-0000-4000-8000-000000000001', type: 'text', text: 'Hola' }, { id: '40000000-0000-4000-8000-000000000002', type: 'media', attachment_id: '20000000-0000-4000-8000-000000000001' }, { id: '40000000-0000-4000-8000-000000000003', type: 'text', text: 'Gracias' }] }
@@ -10,7 +11,7 @@ async function fixture(page: Page) {
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
-  const chats = [1, 2, 3].map(i => ({ account_id:'account-qa', id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
+  const chats = [1, 2, 3].map(i => ({ account_id:accountID, id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
@@ -21,7 +22,7 @@ async function fixture(page: Page) {
     const url = new URL(route.request().url()), path = url.pathname, method = route.request().method()
     const body = method === 'POST' || method === 'PUT' ? route.request().postDataJSON() : {}
     const json = (data: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
-    if (path === '/api/me') return json({ success: true, user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: 'account-qa', account_name: 'Cuenta QA', permissions: ['chats', 'quick_replies_manage'] }, accounts: [] })
+    if (path === '/api/me') return json({ success: true, user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: accountID, account_name: 'Cuenta QA', permissions: ['chats', 'quick_replies_manage'] }, accounts: [] })
     if (path === '/api/devices') return json({ success: true, devices: [device] })
     if (path === '/api/quick-replies') return json({ success: true, quick_replies: [reply], total: 1, has_more: false, next_cursor: '' })
     if (path === `/api/quick-replies/${reply.id}` && method === 'PUT') { saved.push(body); reply = { ...reply, ...body, updated_at: '2026-09-21T13:00:00Z' }; return json({ success: true, quick_reply: reply }) }
@@ -47,11 +48,11 @@ async function fixture(page: Page) {
       return json({ success: true, operation_id: operation, state: 'failed' })
     }
     if (path === '/api/messages/send') {
-      expect(route.request().headers()['x-chat-account-id']).toBe('account-qa')
+      expect(route.request().headers()['x-chat-account-id']).toBe(accountID)
       expect(route.request().headers()['x-chat-user-id']).toBe('advisor-qa')
       sends.push(body)
       if (body.media_type === 'image' && failImage) { failImage = false; return json({ success: false, error: 'Fallo simulado del segundo bloque' }, 503) }
-      const message = { account_id: 'account-qa', chat_id: body.chat_id, device_id: body.device_id, id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
+      const message = { account_id: accountID, chat_id: body.chat_id, device_id: body.device_id, id: `out-${sends.length}`, message_id: `out-${sends.length}`, body: body.body, media_url: body.media_url, media_filename: body.media_filename, audio_ptt: body.audio_ptt, quoted_message_id: body.quoted_message_id, quoted_sender: body.quoted_sender, quoted_body: body.quoted_body, message_type: body.media_type || 'text', is_from_me: true, is_read: false, status: 'sent', timestamp: now, sender: { user_id: 'advisor-qa', name: 'Asesora QA', origin: 'quick_reply' } }
       history.get(body.chat_id)!.push(message)
       return json({ success: true, operation_id: body.client_operation_id, message })
     }
@@ -64,7 +65,7 @@ async function fixture(page: Page) {
     localStorage.setItem('clarin:last_activity_at', String(Date.now()))
     localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
   })
-  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:'account-qa',data})) }
+  return { saved, sends, chats, history, emit, operationChecks, signal:(event:string, data:unknown) => socket?.send(JSON.stringify({event,account_id:accountID,data})) }
 }
 
 test.describe('Chats and quick replies', () => {
@@ -227,7 +228,7 @@ test('writing and recording arrive on the correct line and appear in the row and
   const row=page.getByRole('button',{name:'Conversación con Contacto QA 1',exact:true})
   await row.click()
   await expect(page.getByRole('textbox',{name:'Escribe un mensaje…'})).toBeVisible()
-  const data={account_id:'account-qa',device_id:device.id,jid:qa.chats[0].jid,composing:true}
+  const data={account_id:accountID,device_id:device.id,jid:qa.chats[0].jid,composing:true}
   qa.signal('typing',{...data,device_id:'other'})
   qa.signal('typing',{...data,account_id:'other'})
   qa.signal('presence',{...data,available:true})
@@ -250,7 +251,12 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
   const qa=await fixture(page)
   const id='29999999-0000-4000-a000-000000000001'
   qa.history.get('chat-1')!.push({id,message_id:'photo-1',chat_id:'chat-1',device_id:device.id,is_from_me:false,is_read:true,
-    message_type:'image',media_url:'/api/media/file/10000000-0000-4000-a000-000000000002/uploads/test.jpg',status:'delivered',timestamp:now})
+    account_id: accountID, message_type:'image',media_url:'/api/media/file/'+accountID+'/uploads/test.jpg',status:'delivered',timestamp:now})
+  qa.history.get('chat-2')!.push({
+    id:'29999999-0000-4000-a000-000000000002', message_id:'foreign', chat_id:'chat-2', device_id:device.id,
+    is_from_me:false, is_read:true, status:'delivered', timestamp:now, account_id:accountID, message_type:'image',
+    media_url:'/api/media/file/30000000-0000-4000-a000-000000000003/uploads/test.jpg',
+  })
   let previews=0
   await page.route('**/api/chats/media/**',async route=>{
     expect(new URL(route.request().url()).pathname).toBe('/api/chats/media/'+id)
@@ -267,6 +273,7 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
     await expect(photo).toHaveAttribute('src',/^blob:/)
     await page.getByRole('button',{name:'Conversación con Contacto QA 2',exact:true}).click()
     await expect(photo).toHaveCount(0)
+    await expect(page.getByText('Archivo no disponible.', {exact:true})).toBeVisible()
   }
   expect(previews).toBe(1)
 })
@@ -274,7 +281,7 @@ test('opening a chat twice reuses the authorized preview without retrieving an o
 test('one remote search highlights accents and jumps to a message without sending read receipts', async ({ page }) => {
   const qa = await fixture(page)
   const msg = {
-    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: 'account-qa', device_id: device.id,
+    id: 'old-row', chat_id: 'chat-3', message_id: 'm-old', account_id: accountID, device_id: device.id,
     timestamp: now, is_from_me: false, status: 'delivered', is_read: false,
     body: 'Nélida, quería reservar dos plazas', message_type: 'text',
   }
@@ -287,7 +294,7 @@ test('one remote search highlights accents and jumps to a message without sendin
     await route.fulfill({ json: { success: true, messages: [{ ...msg, snippet: msg.body, name: 'Contacto QA 3' }] } })
   })
   await page.route('**/chats/contacts/search?*', route => route.fulfill({ json: {
-    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: 'account-qa' }], has_more: false,
+    success: true, contacts: [{ id: 'person', name: 'Nélida Gómez', phone: '51999000099', account_id: accountID }], has_more: false,
   } }))
   await page.route('**/old-row/context?*', route => route.fulfill({ json: {
     success: true, messages: [msg], target: msg, history_offset: 0, page_offset: 0,
@@ -313,7 +320,7 @@ test('team count follows real-time changes and loads offline users and reports o
   const stamp = new Date().toISOString()
   const member = { name: 'Asesor de prueba', user_id: 'advisor-2', last_activity_at: stamp, connected_at: stamp }
   const snapshot = {
-    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    success: true, account_id: accountID, viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
     revision: 1, can_report: true,
   }
   const requested: string[] = []
@@ -353,4 +360,544 @@ test('team count follows real-time changes and loads offline users and reports o
   await dialog.getByRole('button', { name: 'Cerrar equipo' }).click()
   await expect(dialog).toHaveCount(0)
   expect(qa.sends).toHaveLength(0)
+})
+
+for (const touch of [false, true]) {
+  test.describe(touch ? 'Touch' : 'Desktop', () => {
+    test.use({ hasTouch: touch })
+    test('viewing reactions never sends one, including on a shared line', async ({ page }) => {
+      await page.setViewportSize({ width: touch ? 375 : 1440, height: 800 })
+      const qa = await fixture(page)
+      const chat = qa.chats[0]
+      const msg = qa.history.get(chat.id)![0]
+      const reaction = {
+        id: 'peer', chat_id: chat.id, target_message_id: msg.message_id,
+        sender_jid: chat.jid, emoji: '❤️', is_from_me: false, timestamp: now,
+      }
+      Object.assign(msg, {
+        account_id: chat.account_id, chat_id: chat.id, device_id: device.id,
+        reactions: [reaction, { ...reaction, id: 'self', sender_jid: 'self', emoji: '👍', is_from_me: true }],
+      })
+      const writes: string[] = []
+      await page.route('**/api/messages/react', route => {
+        const body = route.request().postDataJSON()
+        writes.push(body.emoji)
+        return route.fulfill({ json: { success: true, removed: body.emoji === '', operation_id: body.operation_id } })
+      })
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.locator('[data-chat-row-id="chat-1"]').click()
+      const summary = page.getByRole('button', { name: /Ver quién reaccionó con ❤️/ })
+      const modal = page.getByRole('dialog', { name: 'Reacciones', exact: true })
+      if (touch) await summary.tap()
+      else await summary.dblclick()
+      await expect(modal).toBeInViewport()
+      await expect(modal.getByText('Contacto QA 1')).toBeVisible()
+      await expect(modal.getByText('Esta línea')).toBeVisible()
+      await modal.getByRole('button', { name: /❤️ 1/ }).click()
+      await expect(modal.getByRole('listitem')).toHaveCount(1)
+      await modal.getByRole('button', { name: /Todas/ }).click()
+      await expect(modal.getByRole('listitem')).toHaveCount(2)
+      qa.signal('message_reaction', { ...reaction, device_id: 'other', sender_jid: 'foreign', emoji: '😮' })
+      qa.signal('message_reaction', { ...reaction, device_id: device.id, emoji: '👏', timestamp: new Date().toISOString() })
+      await expect(modal.getByText('👏', { exact: true }).last()).toBeVisible()
+      await expect(modal.getByRole('listitem')).toHaveCount(2)
+      await modal.getByRole('button', { name: 'Cerrar reacciones' }).click()
+      const own = page.getByRole('button', { name: /Ver quién reaccionó con 👍/ })
+      await own.press('Enter')
+      await expect(modal.getByRole('button', { name: 'Cerrar reacciones' })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(modal).toBeHidden()
+      await expect(own).toBeFocused()
+      expect(writes).toEqual([])
+      if (touch) {
+        const surface = page.locator('[data-whatsapp-message-id="incoming-chat-1"] [role="group"]').first()
+        await surface.dispatchEvent('pointerdown', { pointerType: 'touch', button: 0 })
+        await expect(page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })).toBeVisible()
+        await surface.dispatchEvent('pointerup', { pointerType: 'touch', button: 0 })
+      } else {
+        await page.getByRole('button', { name: 'Reaccionar al mensaje' }).click()
+      }
+      await page.getByRole('button', { name: 'Quitar reacción 👍' }).click()
+      await expect(own).toHaveCount(0)
+      await expect.poll(() => writes).toEqual([''])
+      await expect(page.getByRole('button', { name: /Ver quién reaccionó con 👏/ })).toBeVisible()
+      expect(qa.sends).toHaveLength(0)
+    })
+  })
+}
+
+test('team roster keeps the header and search visible, with notices above the dialog on small and large screens', async ({ page }) => {
+  test.setTimeout(60_000)
+  const qa = await fixture(page)
+  const stamp = new Date().toISOString()
+  const members = Array.from({ length: 50 }, (_, i) => ({
+    user_id: 'staff-' + i, name: i === 0 ? 'Nélida Gómez' : i === 1 ? 'NombreLargo'.repeat(8) : 'Persona ' + i,
+    last_activity_at: stamp, connected_at: stamp, offline: i > 4,
+  }))
+  await page.route('**/api/team-presence**', route => route.fulfill({ json: {
+    success: true, account_id: accountID, viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    revision: 1, can_report: true, members: route.request().url().includes('include_offline') ? members : members.slice(0, 5),
+  } }))
+  await page.goto(baseURL + '/dashboard/chats')
+  const trigger = page.getByRole('button', { name: 'Equipo · 5 conectados' })
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: 'Equipo' })
+  const region = dialog.getByRole('region', { name: 'Miembros del equipo' })
+  const search = dialog.getByRole('textbox', { name: 'Buscar en el equipo' })
+  await expect(region.getByRole('listitem')).toHaveCount(50)
+  for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 720 })
+    await expect(search).toBeInViewport()
+    await expect(dialog.getByRole('button', { name: 'Cerrar equipo' })).toBeInViewport()
+    const panel = await dialog.boundingBox()
+    expect(panel?.width).toBe(width < 640 ? width : 592)
+    expect(panel?.height).toBeLessThanOrEqual(width < 640 ? 663 : 612)
+    expect(await region.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight > node.clientHeight)).toBe(true)
+    await region.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await expect(region.getByRole('listitem').last()).toBeInViewport()
+    await expect(search).toBeInViewport()
+  }
+  await search.fill('nelida')
+  await expect(region.getByRole('listitem')).toHaveCount(1)
+  await expect(region.locator('mark')).toHaveText('Nélida')
+  await dialog.getByRole('button', { name: 'Limpiar búsqueda del equipo' }).click()
+  await expect(region.getByRole('listitem')).toHaveCount(50)
+  qa.signal('team_presence', { revision: 2, action: 'leave', member: members[0] })
+  const notice = page.getByRole('status').filter({ hasText: 'Nélida Gómez se desconectó' })
+  await expect(notice).toBeVisible()
+  const layer = await dialog.evaluate(node => Number(getComputedStyle(node.parentElement!).zIndex))
+  expect(await notice.evaluate(node => Number(getComputedStyle(node).zIndex))).toBeGreaterThan(layer)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Equipo · 4 conectados' })).toBeFocused()
+  expect(qa.sends).toHaveLength(0)
+})
+
+test.describe('Touch keyboard', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
+
+  test('the emoji tray releases the keyboard until search or typing is requested', async ({ page }) => {
+    const qa = await fixture(page)
+    await page.goto(`${baseURL}/dashboard/chats`)
+    await page.locator('[data-chat-row-id="chat-1"]').tap()
+    const editor = page.locator('[data-chat-keyboard-target="true"]:visible')
+    await editor.tap()
+    await page.keyboard.insertText('Hola ')
+    await expect(editor).toBeFocused()
+
+    const open = page.getByRole('button', { name: 'Abrir selector de emojis', exact: true })
+    const tray = page.getByRole('region', { name: 'Selector de emojis' })
+    const search = tray.getByPlaceholder('Buscar emoji...')
+    const smile = tray.locator('button[data-unified="1f600"]').first()
+    await open.tap()
+    await expect(smile).toBeVisible()
+    await expect(search).toBeVisible()
+    await expect(search).not.toBeFocused({ timeout: 1000 })
+    await expect(editor).not.toBeFocused()
+    await smile.tap()
+    await expect(editor).toContainText('Hola 😀')
+    await expect(editor).not.toBeFocused()
+    await search.tap()
+    await expect(search).toBeFocused()
+    await page.getByRole('button', { name: 'Mostrar teclado', exact: true }).tap()
+    await expect(editor).toBeFocused()
+    await expect(editor).toContainText('Hola 😀')
+    await open.tap()
+    await expect(search).toBeVisible()
+    await expect(search).not.toBeFocused()
+    await expect(editor).not.toBeFocused()
+    expect(qa.sends).toHaveLength(0)
+  })
+})
+
+for (const width of [360, 1366]) {
+  test.describe(`Group messages at ${width}px`, () => {
+    test.use({ viewport: { width, height: 800 }, hasTouch: width === 360, serviceWorkers: 'block' })
+
+    test('group sender avatars identify each block and share the voice message photo', async ({ page }) => {
+      const qa = await fixture(page)
+      const expires = new Date(Date.now() + 30 * 86400000).toISOString()
+      await page.route('**/api/me', route => route.fulfill({ json: {
+        success: true, accounts: [],
+        user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: accountID, account_name: 'Cuenta QA', permissions: ['chats'] },
+        session: {
+          account_id: accountID, scope: 'qa-group-avatars', incognito: false, trusted_device: true, idle_timeout_minutes: 43200,
+          server_now: new Date().toISOString(), idle_expires_at: expires, absolute_expires_at: expires,
+        },
+      } }))
+
+      const ana = { from_jid: '51900000002@s.whatsapp.net', from_name: 'Ana Torres' }
+      const luis = { from_jid: '51900000003@s.whatsapp.net', from_name: 'Luis Vega' }
+      const chat = qa.chats[0]
+      const group = { subject: 'Equipo de coordinación', kind: 'group', participant_count: 3, membership_status: 'member', announce: false, can_send: true, synced_at: now }
+      Object.assign(chat, {
+        name: group.subject, kind: 'group', jid: '12000000000@g.us', group,
+        unread_count: 0, needs_reply: false, waiting_since: null,
+        last_message: 'Nos vemos mañana.', last_message_from_name: ana.from_name, last_message_from_me: false,
+      })
+
+      // One second of PCM in a WAV container. Exercise the native player without a network asset.
+      const rate = 8000
+      const wav = Buffer.alloc(44 + rate * 2)
+      wav.write('RIFF', 0)
+      wav.writeUInt32LE(wav.length - 8, 4)
+      wav.write('WAVEfmt ', 8)
+      wav.writeUInt32LE(16, 16)
+      wav.writeUInt16LE(1, 20)
+      wav.writeUInt16LE(1, 22)
+      wav.writeUInt32LE(rate, 24)
+      wav.writeUInt32LE(rate * 2, 28)
+      wav.writeUInt16LE(2, 32)
+      wav.writeUInt16LE(16, 34)
+      wav.write('data', 36)
+      wav.writeUInt32LE(wav.length - 44, 40)
+      for (let i = 0; i < rate; i++) wav.writeInt16LE(Math.round(1200 * Math.sin(2 * Math.PI * 440 * i / rate)), 44 + i * 2)
+      const messages = [
+        { ...ana, body: 'Ya tenemos la agenda.' },
+        { ...ana, body: 'Les dejo una nota de voz.' },
+        { ...ana, body: '', message_type: 'audio', media_url: `/api/media/file/${accountID}/uploads/qa-voice.wav`, media_mimetype: 'audio/wav', media_size: wav.length, audio_ptt: true },
+        { ...luis, body: '¡Gracias, Ana! Confirmo mi asistencia.' },
+        { ...ana, body: chat.last_message },
+      ].map((message, i) => ({
+        id: `10000000-0000-4000-8000-00000000000${i}`, message_id: `group-qa-${i}`,
+        account_id: accountID, chat_id: chat.id, device_id: device.id,
+        is_from_me: false, is_read: true, status: 'delivered', message_type: 'text',
+        timestamp: new Date(Date.parse(now) + i * 5000).toISOString(), ...message,
+      }))
+      qa.history.set(chat.id, messages)
+      await page.route(url => url.pathname === `/api/chats/media/${messages[2].id}` && url.searchParams.get('slot') === 'audio',
+        route => route.fulfill({ contentType: 'audio/wav', body: wav }))
+
+      const jpeg = await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 96
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = '#fddaba'
+        ctx.fillRect(0, 0, 96, 96)
+        ctx.fillStyle = '#9e4565'
+        for (const [y, radius] of [[35, 19], [99, 39]]) {
+          ctx.beginPath()
+          ctx.arc(48, y, radius, 0, 2 * Math.PI)
+          ctx.fill()
+        }
+        return canvas.toDataURL('image/jpeg').split(',')[1]
+      })
+      const avatarPath = (jid: string) => `/api/chats/${chat.id}/group/participants/${encodeURIComponent(jid)}/avatar`
+      const requested: string[] = []
+      await page.route('**/group/participants/*/avatar**', route => {
+        const url = new URL(route.request().url())
+        requested.push(url.pathname)
+        expect(url.searchParams.get('device_id')).toBe(device.id)
+        expect(url.searchParams.get('preview')).toBe('true')
+        return url.pathname === avatarPath(ana.from_jid)
+          ? route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(jpeg, 'base64') })
+          : route.fulfill({ status: 404, json: { success: false, code: 'photo_not_set' } })
+      })
+
+      const direct = qa.chats[1]
+      Object.assign(direct, { binding_state: 'verified_continuity', binding_revision: 3, contact_avatar_url: '/qa-contact.jpg' })
+      await page.route('**/qa-contact.jpg', route => route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(jpeg, 'base64') }))
+      let lineReads = 0
+      await page.route('**/line-avatar**', route => {
+        lineReads++
+        const url = new URL(route.request().url())
+        expect(url.pathname).toBe('/api/chats/chat-2/line-avatar')
+        expect(Object.fromEntries(url.searchParams)).toEqual({ device_id: device.id, binding_revision: '3' })
+        return route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(jpeg, 'base64') })
+      })
+      for (const i of [0, 1, 2]) {
+        const id = `10000000-0000-4000-8000-00000000011${i}`
+        qa.history.get(direct.id)!.push({
+          ...messages[2], id, message_id: `direct-${i}`, chat_id: direct.id, from_jid: i ? '' : direct.jid,
+          from_name: i ? 'Me' : direct.name, is_from_me: i > 0,
+          timestamp: new Date(Date.parse(now) + (i + 1) * 5000).toISOString(),
+        })
+        await page.route(url => url.pathname === `/api/chats/media/${id}`, route => route.fulfill({ contentType: 'audio/wav', body: wav }))
+      }
+
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.locator('[data-chat-row-id="chat-1"]').click()
+      const viewport = page.locator('[data-chat-messages-viewport]')
+      const row = (i: number) => viewport.locator(`[data-whatsapp-message-id="group-qa-${i}"]`)
+      const side = (i: number) => row(i).locator('[data-sender-avatar="row"]')
+      const authors = viewport.locator('[data-chat-author]')
+      await expect(authors).toHaveText([ana.from_name, luis.from_name, ana.from_name])
+      const styles = await authors.evaluateAll(nodes => nodes.map(node => {
+        const { color, fontWeight } = getComputedStyle(node)
+        return { color, weight: Number(fontWeight) }
+      }))
+      expect(styles.every(style => style.weight >= 700)).toBe(true)
+      expect(styles[0].color).not.toBe(styles[1].color)
+      expect(styles[0].color).toBe(styles[2].color)
+      for (const index of [0, 3, 4]) {
+        await expect(side(index)).toBeInViewport()
+        const avatar = (await side(index).boundingBox())!
+        const name = (await row(index).locator('[data-chat-author]').boundingBox())!
+        expect(avatar.x + avatar.width).toBeLessThanOrEqual(name.x + 1)
+      }
+      for (const index of [1, 2]) await expect(side(index)).toHaveCount(0)
+      const photo = side(0).locator('img')
+      await expect.poll(() => photo.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+      const src = (await photo.getAttribute('src'))!
+      await expect(side(4).locator('img')).toHaveAttribute('src', src)
+      await expect(row(2).locator('[data-sender-avatar="audio"] img')).toHaveAttribute('src', src)
+      await expect(side(3).locator('img')).toHaveCount(0)
+      expect(await side(3).evaluate(node => !!node.textContent?.trim() || !!node.querySelector('svg'))).toBe(true)
+
+      const controls = row(2).locator('[data-voice-note-player]')
+      const player = controls.locator('audio')
+      await expect(controls).toBeInViewport()
+      await expect(controls.getByRole('button', { name: 'Reproducir nota de voz' })).toBeInViewport()
+      await player.evaluate((audio: HTMLAudioElement) => { audio.muted = true })
+      await row(2).getByRole('button', { name: 'Reproducir nota de voz' }).click()
+      await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.duration)).toBeCloseTo(1)
+      await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
+      await player.evaluate((audio: HTMLAudioElement) => audio.pause())
+      expect(await viewport.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+      await page.mouse.move(0, 0)
+      await page.screenshot({ path: `test-results/chat-group-authors-${width}.png` })
+
+      if (width === 360) await page.getByRole('button', { name: 'Volver a la lista de chats', exact: true }).click()
+      await page.locator('[data-chat-row-id="chat-2"]').click()
+      await expect(viewport.getByText('Necesito información', { exact: true })).toBeVisible()
+      const header = page.getByRole('button', { name: 'Ver detalles de la conversación' })
+      await expect(header).toContainText(direct.name)
+      await expect(header.locator('img')).toHaveAttribute('src', '/qa-contact.jpg')
+      await expect(viewport.getByText(direct.name, { exact: true })).toHaveCount(0)
+      await expect(viewport.locator('[data-sender-avatar="row"], [data-chat-author]')).toHaveCount(0)
+      const clips = viewport.locator('[data-chat-media="audio"]')
+      await expect(clips).toHaveCount(3)
+      await expect(clips.first().locator('img')).toHaveAttribute('src', '/qa-contact.jpg')
+      await expect(clips.nth(1).locator('img')).toHaveAttribute('src', /^blob:/)
+      await expect(clips.last().locator('img')).toHaveAttribute('src', (await clips.nth(1).locator('img').getAttribute('src'))!)
+      for (const i of [0, 1, 2]) {
+        const avatar = (await clips.nth(i).locator('img').boundingBox())!
+        const audio = (await clips.nth(i).locator('[data-voice-note-player]').boundingBox())!
+        expect(i === 0 ? audio.x + audio.width <= avatar.x : avatar.x + avatar.width <= audio.x).toBe(true)
+      }
+      expect(lineReads).toBe(1)
+      expect(await viewport.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+      await page.screenshot({ path: `test-results/chat-individual-${width}.png` })
+      expect(requested.sort()).toEqual([avatarPath(ana.from_jid), avatarPath(luis.from_jid)].sort())
+      expect(qa.sends).toHaveLength(0)
+    })
+  })
+}
+
+// Extend the browser fixture so only these cases use Chromium's synthetic
+// microphone. Keep the executable and launch flags supplied by the QA host.
+const voiceTest = test.extend({
+  launchOptions: async ({ launchOptions, browserName }, use) => {
+    await use(browserName === 'chromium'
+      ? { ...launchOptions, args: [...(launchOptions.args || []), '--use-fake-device-for-media-stream'] }
+      : launchOptions)
+  },
+})
+
+async function voiceFixture(page: Page, holdUpload?: Promise<void>) {
+  const origin = new URL(baseURL).origin
+  await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== origin, route => route.abort())
+  const qa = await fixture(page)
+  const expires = new Date(Date.now() + 30 * 86400000).toISOString()
+  const sessionScope = 'voice-qa-session'
+  const uploadedURL = `/api/media/file/${accountID}/uploads/qa-note.ogg`
+  const uploads: File[] = []
+  await page.route('**/api/me', route => route.fulfill({ json: {
+    success: true, accounts: [],
+    user: { id: 'advisor-qa', username: 'qa', role: 'admin', is_admin: true, account_id: accountID, account_name: 'Cuenta QA', permissions: ['chats'] },
+    session: { account_id: accountID, scope: sessionScope, trusted_device: true, idle_timeout_minutes: 43200,
+      server_now: new Date().toISOString(), idle_expires_at: expires, absolute_expires_at: expires },
+  } }))
+  // Observe native tracks. Neither MediaRecorder nor audio playback is stubbed.
+  await page.addInitScript(() => {
+    const tracks: MediaStreamTrack[] = []
+    Object.defineProperty(window, 'qaVoiceTracks', { value: tracks })
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await capture(constraints)
+      tracks.push(...stream.getAudioTracks())
+      return stream
+    }
+  })
+  const liveTracks = () => page.evaluate(() => (window as Window & { qaVoiceTracks?: MediaStreamTrack[] })
+    .qaVoiceTracks?.filter(track => track.readyState === 'live').length)
+  await page.route('**/api/media/upload', async route => {
+    const request = route.request()
+    const headers = request.headers()
+    expect(request.method()).toBe('POST')
+    expect(headers['x-chat-account-id']).toBe(accountID)
+    expect(headers['x-chat-user-id']).toBe('advisor-qa')
+    expect(headers['x-chat-session-scope']).toBe(sessionScope)
+    const form = await new Response(new Uint8Array(request.postDataBuffer()!), {
+      headers: { 'content-type': headers['content-type'] },
+    }).formData()
+    expect(form.get('folder')).toBe('uploads')
+    expect(form.get('audio_ptt')).toBe('true')
+    const audio = form.get('file') as File
+    expect(audio.type).toMatch(/^audio\/(webm|ogg)/)
+    expect(audio.size).toBeGreaterThan(100)
+    uploads.push(audio)
+    await holdUpload
+    await route.fulfill({ json: { success: true, proxy_url: uploadedURL, public_url: uploadedURL,
+      filename: 'nota-de-voz.ogg', content_type: 'audio/ogg; codecs=opus', audio_ptt: true,
+      media_asset_id: '10000000-0000-4000-8000-000000000801', deduped: false } })
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const panel = page.locator('[data-voice-recorder]')
+  const open = async (index: number) => {
+    await page.locator(`[data-chat-row-id="chat-${index}"]`).click()
+    await expect(button('Ver detalles de la conversación').getByRole('heading', { name: `Contacto QA ${index}`, exact: true })).toBeVisible()
+    await expect(button('Grabar audio')).toBeEnabled()
+  }
+  const checkFit = async () => {
+    expect(await panel.evaluate(node => {
+      const buttons = Array.from(node.querySelectorAll('button'), button => button.getBoundingClientRect())
+      return node.scrollWidth <= node.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1
+        && buttons.every(rect => rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.top >= 0
+          && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1)
+    })).toBe(true)
+  }
+  await page.goto(origin + '/dashboard/chats')
+  await open(1)
+  return { ...qa, button, panel, open, uploads, uploadedURL, liveTracks, checkFit }
+}
+
+voiceTest.describe('Voice notes · Chromium', () => {
+  voiceTest.skip(({ browserName }) => browserName !== 'chromium' ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname), 'Local synthetic media only')
+  voiceTest.use({ permissions: ['microphone'], serviceWorkers: 'block', viewport: { width: 1366, height: 850 } })
+  voiceTest.setTimeout(60_000)
+
+  voiceTest('records, listens, resumes and sends one quoted voice note on double click, then plays a received clip', async ({ page }) => {
+    const qa = await voiceFixture(page)
+    await qa.button('Más acciones del mensaje').focus()
+    await qa.button('Más acciones del mensaje').click()
+    await page.getByRole('menuitem', { name: 'Responder', exact: true }).click()
+    await qa.button('Grabar audio').click()
+    await expect(qa.panel.getByRole('timer')).toHaveText(/^00:0[2-9]$/)
+    await qa.button('Pausar grabación').click()
+    await qa.checkFit()
+    await qa.button('Escuchar audio').click()
+    const preview = qa.panel.locator('audio')
+    await expect.poll(() => preview.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
+    await qa.button('Pausar reproducción').click()
+    await expect(qa.button('Escuchar audio')).toBeEnabled()
+    await qa.button('Reanudar grabación').click()
+    await expect(qa.panel).toHaveAttribute('data-voice-recorder', 'recording')
+    await expect(preview).not.toHaveAttribute('src')
+    await expect(qa.panel.getByRole('timer')).toHaveText(/^00:0[3-9]$/)
+    expect(qa.uploads).toHaveLength(0)
+    await qa.button('Enviar audio').dblclick()
+    await expect.poll(() => qa.sends.length).toBe(1)
+    await expect.poll(qa.liveTracks).toBe(0)
+    expect(qa.sends[0]).toMatchObject({
+      chat_id: 'chat-1', device_id: device.id, to: qa.chats[0].jid, media_type: 'audio', audio_ptt: true,
+      media_filename: 'nota-de-voz.ogg', media_url: qa.uploadedURL, body: '',
+      quoted_message_id: 'incoming-chat-1', quoted_body: 'Necesito información',
+    })
+    await expect(qa.button('Ir al mensaje respondido')).toHaveCount(1)
+    const file = qa.uploads[0]
+    const bytes = Buffer.from(await file.arrayBuffer())
+    const duration = await page.evaluate(async str => {
+      const source = Uint8Array.from(atob(str), char => char.charCodeAt(0))
+      const decoder = new OfflineAudioContext(1, 1, 48000)
+      return (await decoder.decodeAudioData(source.buffer)).duration
+    }, bytes.toString('base64'))
+    expect(duration).toBeGreaterThan(2.2)
+
+    // The local fixture has no transcoder. Feed the actual encoded capture
+    // back through the authenticated playback slot of an incoming message.
+    const id = '10000000-0000-4000-8000-000000000802'
+    qa.history.get('chat-2')!.push({ id, message_id: 'received-note', account_id: accountID,
+      chat_id: 'chat-2', device_id: device.id, timestamp: now, is_from_me: false, is_read: true,
+      status: 'delivered', body: '', message_type: 'audio', audio_ptt: true, media_mimetype: file.type,
+      media_size: bytes.length, media_url: `/api/media/file/${accountID}/uploads/received.webm` })
+    await page.route(url => url.pathname === '/api/chats/media/' + id && url.searchParams.get('slot') === 'audio',
+      route => route.fulfill({ contentType: file.type, body: bytes }))
+    await qa.open(2)
+    const controls = page.locator('[data-whatsapp-message-id="received-note"] [data-voice-note-player]')
+    const player = controls.locator('audio')
+    await expect(controls).toBeInViewport()
+    await expect(qa.button('Reproducir nota de voz')).toBeInViewport()
+    await player.evaluate((audio: HTMLAudioElement) => { audio.muted = true })
+    await qa.button('Reproducir nota de voz').click()
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
+    await qa.button('Velocidad de reproducción, 1x').click()
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5)
+    await qa.button('Pausar nota de voz').click()
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true)
+    expect(qa.uploads).toHaveLength(1)
+    expect(qa.sends).toHaveLength(1)
+  })
+
+  voiceTest.describe('narrow touch screen', () => {
+    voiceTest.use({ hasTouch: true, viewport: { width: 320, height: 700 } })
+
+    voiceTest('keeps all controls in bounds and discards a playable clip without uploading it', async ({ page }) => {
+      const qa = await voiceFixture(page)
+      await qa.button('Grabar audio').tap()
+      await expect(qa.button('Enviar audio')).toBeEnabled()
+      await qa.checkFit()
+      await qa.button('Pausar grabación').tap()
+      await expect(qa.button('Escuchar audio')).toBeEnabled()
+      await qa.checkFit()
+      await page.screenshot({ path: 'test-results/chat-grabadora-320.png' })
+      await qa.button('Descartar audio').tap()
+      await expect(qa.button('Grabar audio')).toBeInViewport()
+      await expect.poll(qa.liveTracks).toBe(0)
+      expect(qa.uploads).toHaveLength(0)
+      expect(qa.sends).toHaveLength(0)
+    })
+  })
+
+  voiceTest('recovers from browser microphone denial and releases the device on Escape', async ({ page, context }) => {
+    const origin = new URL(baseURL).origin
+    await context.clearPermissions()
+    await context.grantPermissions([], { origin })
+    const qa = await voiceFixture(page)
+    await qa.button('Grabar audio').click()
+    await expect(qa.panel.getByRole('alert')).toContainText('micrófono')
+    expect(await qa.liveTracks()).toBe(0)
+    await context.grantPermissions(['microphone'], { origin })
+    await qa.button('Reintentar grabación').click()
+    await expect(qa.panel).toHaveAttribute('data-voice-recorder', 'recording')
+    await expect.poll(qa.liveTracks).toBe(1)
+    await page.keyboard.press('Escape')
+    await expect(qa.panel).toHaveCount(0)
+    await expect.poll(qa.liveTracks).toBe(0)
+    expect(qa.uploads).toHaveLength(0)
+    expect(qa.sends).toHaveLength(0)
+  })
+
+  voiceTest('switching conversations stops an unfinished recording and never restores or sends it', async ({ page }) => {
+    const qa = await voiceFixture(page)
+    await qa.button('Grabar audio').click()
+    await expect(qa.button('Enviar audio')).toBeEnabled()
+    await expect.poll(qa.liveTracks).toBe(1)
+    await qa.open(2)
+    await expect.poll(qa.liveTracks).toBe(0)
+    await qa.open(1)
+    await expect(qa.panel).toHaveCount(0)
+    expect(qa.uploads).toHaveLength(0)
+    expect(qa.sends).toHaveLength(0)
+  })
+
+  voiceTest('switching during upload preserves the explicitly confirmed recipient and session', async ({ page }) => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const qa = await voiceFixture(page, gate)
+    await qa.button('Grabar audio').click()
+    await expect(qa.button('Enviar audio')).toBeEnabled()
+    await qa.button('Enviar audio').click()
+    try {
+      await expect.poll(() => qa.uploads.length).toBe(1)
+      await qa.open(2)
+      expect(qa.sends).toHaveLength(0)
+    } finally { release() }
+    await expect.poll(() => qa.sends.length).toBe(1)
+    expect(qa.sends[0]).toMatchObject({ chat_id: 'chat-1', to: qa.chats[0].jid, device_id: device.id, audio_ptt: true })
+    await expect(page.locator('[data-chat-messages-viewport] audio')).toHaveCount(0)
+    await expect.poll(qa.liveTracks).toBe(0)
+  })
 })

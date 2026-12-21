@@ -49,6 +49,9 @@ export interface Device {
 
 export interface Reaction {
   id: string
+  account_id?: string
+  chat_id?: string
+  device_id?: string
   target_message_id: string
   sender_jid: string
   sender_name?: string

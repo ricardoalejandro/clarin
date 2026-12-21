@@ -1,3 +1,17 @@
+## 2026-12-20
+
+### Reacciones y archivos en Chats
+- Cuando el cuadro de texto esté vacío, toca el micrófono para grabar una nota de voz de hasta 10 minutos. Puedes pausar, escuchar, continuar o descartar antes de enviar. Si cambias de chat, la grabación sin enviar se descarta.
+- En chats individuales, el nombre queda en el encabezado. Las notas de voz muestran la foto del remitente cuando está disponible y se pueden escuchar a velocidad normal, 1,5× o 2×.
+- En los grupos, el nombre en negrita y la foto identifican a quien escribe. Las notas de voz muestran la foto del remitente si está disponible.
+- En móvil puedes elegir emojis sin que se abra el teclado. Toca el buscador para escribir o el teclado para volver al mensaje.
+- Pulsa una reacción para ver quién la envió. En un álbum también verás a qué foto o vídeo corresponde. Para añadir o cambiar la tuya, elige «Reaccionar».
+- Las imágenes visibles tienen prioridad al cambiar de conversación. Si una vista previa falla por una interrupción temporal, puedes volver a intentarlo desde el mensaje.
+
+### Sesión y equipo
+- En tu equipo personal puedes mantener la sesión iniciada hasta 30 días, según la configuración de tu cuenta. La web y la aplicación instalada comprueban tu sesión al volver.
+- El panel Equipo aprovecha mejor el espacio y permite buscar personas en equipos grandes. La salida se refleja al cerrar la última sesión conectada.
+
 ## 2026-11-20
 
 ### Más espacio en Utilitarios

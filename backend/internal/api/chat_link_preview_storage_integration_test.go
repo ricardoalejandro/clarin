@@ -102,6 +102,17 @@ func TestChatLinkPreviewStorageIntegration(t *testing.T) {
 		}
 		return version
 	}
+	// Verify the protected endpoint's exact query on the migrated schema,
+	// including the real edit-replay trigger. This fixture has no provider.
+	expectSlot := func(t *testing.T, id uuid.UUID, slot string, present bool) {
+		t.Helper()
+		var got bool
+		if e := db.QueryRow(ctx, `SELECT EXISTS(`+chatMediaLookup+`)`, account, id, slot).Scan(&got); e != nil || got != present {
+			t.Fatalf("chat media slot %q: expected present=%t, got %t, err=%v", slot, present, got, e)
+		}
+	}
+	expectSlot(t, message, "link_preview", true)
+	expectSlot(t, message, "", true)
 	initialRevision := previewRevision()
 	exec(`INSERT INTO chat_group_message_state(account_id,chat_id,message_id,edited_body,edited_at,edited_link_preview,edited_link_preview_media_asset_id) VALUES($1,$2,'pending-edit','https://example.org',NOW(),$3,$4)`, account, chat.ID, preview, asset)
 	refs, err := storageSelfServiceObjectReferences(ctx, db, account, key)
@@ -151,6 +162,8 @@ func TestChatLinkPreviewStorageIntegration(t *testing.T) {
 	if mainURL != "/api/media/file/"+key || body != "https://example.org" || status != "read" || !read || thumbnail != nil {
 		t.Fatal("thumbnail detach modified primary media or lifecycle")
 	}
+	expectSlot(t, message, "link_preview", false)
+	expectSlot(t, message, "", true)
 	detachedRevision := previewRevision()
 	if detachedRevision != initialRevision+1 {
 		t.Fatal("thumbnail detach did not advance its canonical revision exactly once")
@@ -208,6 +221,8 @@ func TestChatLinkPreviewStorageIntegration(t *testing.T) {
 	}
 	// Main attachment removal is independent; preview+pending state retain bytes.
 	exec(`UPDATE messages SET media_deleted=true,media_url=NULL,media_asset_id=NULL WHERE id=$1`, message)
+	expectSlot(t, message, "link_preview", true)
+	expectSlot(t, message, "", false)
 	var live bool
 	if err = db.QueryRow(ctx, `SELECT clarin_storage_has_live_references($1,$2,$3)`, account, key, asset).Scan(&live); err != nil || !live {
 		t.Fatal("deleted main media erased preview GC protection")
@@ -291,6 +306,9 @@ func TestChatLinkPreviewStorageIntegration(t *testing.T) {
 		if e = db.QueryRow(ctx, `SELECT link_preview_media_asset_id FROM messages WHERE account_id=$1 AND chat_id=$2 AND message_id='pending-edit'`, account, chat.ID).Scan(&got); e != nil || got != asset {
 			t.Fatal("pending edit did not replay its protected asset", e)
 		}
+		expectSlot(t, incoming.ID, "link_preview", true)
+		exec(`UPDATE chat_group_message_state SET revoked=true WHERE account_id=$1 AND chat_id=$2 AND message_id='pending-edit'`, account, chat.ID)
+		expectSlot(t, incoming.ID, "link_preview", false)
 	})
 	// Delete/cascade removes references; unchanged old bytes become a cleanup
 	// candidate, while recently reserved bytes remain protected by their lease.

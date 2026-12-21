@@ -12,6 +12,7 @@ import { getPasswordIssues } from '@/components/PasswordStrengthChecklist'
 import { AdminFormDialog, AdminPasswordFields } from '@/components/admin'
 import AccountLeadPolicyDialog from '@/components/admin/AccountLeadPolicyDialog'
 import OfflineAccessAdminV5 from '@/components/admin/OfflineAccessAdminV5'
+import { TRUSTED_IDLE_MAX_MINUTES } from '@/lib/onlineSession'
 import { AccountSessionPolicy } from '@/components/admin/AccountSessionPolicy'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields'
@@ -3006,7 +3007,7 @@ export default function AdminPage() {
             key={editingAccount.id}
             accountId={editingAccount.id}
             minutes={editingAccount.session_idle_timeout_minutes ?? 30}
-            trustedMinutes={editingAccount.trusted_session_idle_timeout_minutes ?? 10080}
+            trustedMinutes={editingAccount.trusted_session_idle_timeout_minutes ?? TRUSTED_IDLE_MAX_MINUTES}
             disabled={accountSubmitting}
             onBusyChange={setSessionPolicySaving}
             onSaved={(minutes, trustedMinutes) => {

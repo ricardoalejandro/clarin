@@ -48,6 +48,7 @@ func ValidateAudioCaption(kind, caption string) error {
 type preparedAudio struct {
 	Mimetype        string
 	Seconds         uint32
+	Channels        int
 	VoiceCompatible bool
 }
 type audioProbeResult struct {
@@ -107,7 +108,7 @@ func preparedAudioFromProbe(raw []byte) (*preparedAudio, error) {
 		}
 		return false
 	}
-	result := &preparedAudio{Seconds: uint32(math.Ceil(seconds))}
+	result := &preparedAudio{Seconds: uint32(math.Ceil(seconds)), Channels: channels}
 	switch {
 	case has("ogg") && codec == "opus":
 		result.Mimetype, result.VoiceCompatible = "audio/ogg; codecs=opus", true

@@ -222,3 +222,12 @@ describe('ChatDocumentViewer', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
+
+it.each([403, 404, 410])('hides retry and download after a PDF denial (%d)', async status => {
+  mocks.apiBlob.mockResolvedValue({ success: false, status })
+  render(<ChatDocumentViewer document={descriptor()} onClose={vi.fn()} />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Este archivo ya no está disponible')
+  expect(screen.queryByRole('button', { name: 'Reintentar' })).toBeNull()
+  expect(screen.queryByRole('link', { name: /Descargar/ })).toBeNull()
+  expect(mocks.apiBlob).toHaveBeenCalledOnce()
+})

@@ -20,21 +20,9 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/service"
-	"github.com/naperu/clarin/internal/storage"
 	"golang.org/x/sync/singleflight"
 )
-
-// The protected chat route resolves the object's key from one live message.
-// It never trusts a path from the browser or caches an authorization decision.
-const chatMediaLookup = `SELECT m.media_url,c.jid,m.message_type,m.mcp_hide_after IS NULL
- FROM messages m JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id
- WHERE m.account_id=$1 AND m.id=$2 AND NULLIF(m.media_url,'') IS NOT NULL
- AND NOT COALESCE(m.media_deleted,false) AND NOT COALESCE(m.is_revoked,false)
- AND NOT COALESCE(m.is_view_once,false)
- AND (m.mcp_hide_after IS NULL OR m.mcp_hide_after>now())
- AND m.message_type IN ('image','video','gif')`
 
 func (s *Server) handleChatMedia(c *fiber.Ctx) error {
 	c.Set("Cache-Control", "private, no-store, max-age=0")
@@ -43,31 +31,23 @@ func (s *Server) handleChatMedia(c *fiber.Ctx) error {
 	account := c.Locals("account_id").(uuid.UUID)
 	user := c.Locals("user_id").(uuid.UUID)
 	id, err := uuid.Parse(c.Params("id"))
-	if err != nil || id == uuid.Nil || s.storage == nil {
+	slot, ok := chatMediaSlot(c)
+	if err != nil || id == uuid.Nil || s.storage == nil || !ok {
 		return fiber.ErrNotFound
 	}
 	ctx, cancel := context.WithTimeout(c.Context(), 10*time.Second)
 	defer cancel()
-	var raw, jid, kind string
-	var cacheable bool
-	err = s.repos.DB().QueryRow(ctx, chatMediaLookup, account, id).Scan(&raw, &jid, &kind, &cacheable)
+	key, cacheable, thumb, err := s.resolveChatMedia(ctx, account, id, slot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fiber.ErrNotFound
 	}
 	if err != nil {
 		return fiber.ErrServiceUnavailable
 	}
-	if domain.IsGroupJID(jid) && (s.pool == nil || !s.pool.GroupsEnabledForAccount(account)) {
-		return fiber.ErrNotFound
-	}
-	key, ok := s.ordinaryObjectKeyFromURL(raw)
-	if !ok || !storageSelfServiceValidKey(account, key) || storage.IsProtectedMediaObjectKey(key) {
-		return fiber.ErrNotFound
-	}
 	if cacheable {
 		c.Set("X-Chat-Cache", "session")
 	}
-	if c.Query("view") != "thumb" || kind != "image" {
+	if c.Query("view") != "thumb" || !thumb {
 		return s.serveStorageObject(c, key, "private, no-store, max-age=0", "")
 	}
 	info, err := s.storage.GetFileInfo(ctx, key)
@@ -80,31 +60,44 @@ func (s *Server) handleChatMedia(c *fiber.Ctx) error {
 		// Derive a per-user, per-revision key only after live authorization.
 		// No persistent key is issued to shared computers or expiring messages.
 		session, _ := c.Locals("auth_session").(service.AuthSessionSnapshot)
-		if cacheable && session.TrustedDevice && s.cfg != nil && s.cfg.JWTSecret != "" {
+		persistent := cacheable && session.TrustedDevice && s.cfg != nil && s.cfg.JWTSecret != ""
+		setPreviewHeaders := func() {
 			c.Set("X-Chat-Revision", rev)
 			c.Set("X-Chat-Preview-Key", chatPreviewKey(s.cfg.JWTSecret, account, user, id, rev))
-			if c.Get("X-Chat-Revision") == rev {
-				return c.SendStatus(fiber.StatusNoContent)
-			}
 		}
-		thumb := chatThumbs.load(rev, func() []byte {
+		if persistent && c.Get("X-Chat-Revision") == rev {
+			setPreviewHeaders()
+			return c.SendStatus(fiber.StatusNoContent)
+		}
+		preview, err := chatThumbs.load(ctx, rev, func() ([]byte, error) {
 			reader, e := s.storage.OpenFileRange(ctx, key, 0, info.Size, info.ETag)
 			if e != nil {
-				return nil
+				return nil, e
 			}
 			defer reader.Close()
 			raw, e := io.ReadAll(io.LimitReader(reader, info.Size))
-			if e != nil || int64(len(raw)) != info.Size {
-				return nil
+			if e != nil {
+				return nil, e
 			}
-			return renderChatPreview(raw)
+			if int64(len(raw)) != info.Size {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return renderChatPreview(raw), nil
 		})
-		if len(thumb) > 0 {
-			c.Set("Content-Type", "image/jpeg")
-			return c.Send(thumb)
+		if errors.Is(err, errChatThumbBusy) {
+			c.Set("Retry-After", "1")
+			return c.SendStatus(fiber.StatusTooManyRequests)
 		}
-		c.Response().Header.Del("X-Chat-Preview-Key")
-		c.Response().Header.Del("X-Chat-Revision")
+		if err != nil {
+			return storageObjectReadError(c, err)
+		}
+		if len(preview) > 0 {
+			if persistent {
+				setPreviewHeaders()
+			}
+			c.Set("Content-Type", "image/jpeg")
+			return c.Send(preview)
+		}
 	}
 	return s.serveStorageObject(c, key, "private, no-store, max-age=0", "")
 }
@@ -124,14 +117,46 @@ type chatThumbCache struct {
 	queue   list.List
 	entries map[string]*list.Element
 	slots   chan struct{}
+	waiters chan struct{}
 	pending singleflight.Group
 	size    int
 }
 
-var chatThumbs = chatThumbCache{entries: make(map[string]*list.Element), slots: make(chan struct{}, 2)}
+var chatThumbs = chatThumbCache{
+	entries: make(map[string]*list.Element),
+	slots:   make(chan struct{}, 2),
+	waiters: make(chan struct{}, 32),
+}
+var errChatThumbBusy = errors.New("chat preview queue full")
 
-func (t *chatThumbCache) load(key string, generate func() []byte) []byte {
-	v, _, _ := t.pending.Do(key, func() (any, error) {
+// Only unique, cold revisions wait for a decoder, before reading any bytes.
+// Overload must never turn thumbnail requests into large original downloads.
+func (t *chatThumbCache) acquire(ctx context.Context) error {
+	select {
+	case t.slots <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case t.waiters <- struct{}{}:
+		defer func() { <-t.waiters }()
+	default:
+		return errChatThumbBusy
+	}
+	wait := time.NewTimer(750 * time.Millisecond)
+	defer wait.Stop()
+	select {
+	case t.slots <- struct{}{}:
+		return nil
+	case <-wait.C:
+		return errChatThumbBusy
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *chatThumbCache) load(ctx context.Context, key string, generate func() ([]byte, error)) ([]byte, error) {
+	v, err, _ := t.pending.Do(key, func() (any, error) {
 		t.mu.Lock()
 		if it := t.entries[key]; it != nil {
 			t.queue.MoveToFront(it)
@@ -139,15 +164,13 @@ func (t *chatThumbCache) load(key string, generate func() []byte) []byte {
 			return it.Value.(chatThumbEntry).data, nil
 		}
 		t.mu.Unlock()
-		select {
-		case t.slots <- struct{}{}:
-			defer func() { <-t.slots }()
-		default:
-			return []byte(nil), nil
+		if err := t.acquire(ctx); err != nil {
+			return nil, err
 		}
-		data := generate()
-		if len(data) == 0 || len(data) > 320<<10 {
-			return []byte(nil), nil
+		defer func() { <-t.slots }()
+		data, err := generate()
+		if err != nil || len(data) == 0 || len(data) > 320<<10 {
+			return nil, err
 		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -161,7 +184,7 @@ func (t *chatThumbCache) load(key string, generate func() []byte) []byte {
 		return data, nil
 	})
 	b, _ := v.([]byte)
-	return b
+	return b, err
 }
 
 // Downsample bounded JPEG/PNG inputs using four samples per output pixel.

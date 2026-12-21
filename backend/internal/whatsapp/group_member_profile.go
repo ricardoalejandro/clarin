@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,6 +34,11 @@ type groupMemberPhotoMemory struct {
 var groupMemberPhotos = groupMemberPhotoMemory{entries: map[string]groupMemberPhotoEntry{}}
 var groupMemberPhotoSlots = make(chan struct{}, 4)
 
+// Leave one transport slot available for an explicit profile request.
+var groupPreviewSlots = make(chan struct{}, cap(groupMemberPhotoSlots)-1)
+var groupPreviewRequests = make(chan struct{}, 16)
+var ErrGroupPhotoBusy = errors.New("group preview queue busy")
+
 const groupMemberPhotoMaxBytes = 16 << 20
 const groupMemberPhotoMaxEntries = 128
 
@@ -50,8 +56,8 @@ func groupMemberPhotoTTL(err error) time.Duration {
 	}
 }
 
-func groupMemberPhotoKey(accountID, deviceID uuid.UUID, group string, member domain.GroupParticipant, preview bool) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%t", accountID, deviceID, group, member.JID, member.LID, preview)
+func groupMemberPhotoKey(accountID, deviceID uuid.UUID, group string, member domain.GroupParticipant, preview bool, session string) string {
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s", accountID, deviceID, group, member.JID, member.LID, preview, session)
 }
 func (c *groupMemberPhotoMemory) get(key string, now time.Time) (groupMemberPhotoEntry, bool) {
 	c.Lock()
@@ -212,17 +218,68 @@ func groupParticipantProfileIdentityMatches(member domain.GroupParticipant, info
 }
 
 func (p *DevicePool) GroupParticipantPhoto(ctx context.Context, accountID, deviceID uuid.UUID, group string, member domain.GroupParticipant, preview bool) ([]byte, error) {
+	return p.groupParticipantPhoto(ctx, accountID, deviceID, group, member, preview, "")
+}
+
+// GroupSenderPreview is a low-priority read bound to the session that proved
+// the roster alias. Keep it separate from an explicit profile-photo request.
+func (p *DevicePool) GroupSenderPreview(ctx context.Context, accountID, deviceID uuid.UUID, group string, member domain.GroupParticipant, session string) ([]byte, error) {
+	if session == "" {
+		return nil, ErrGroupReportDeviceNotConnected
+	}
+	return p.groupParticipantPhoto(ctx, accountID, deviceID, group, member, true, session)
+}
+
+func (p *DevicePool) groupParticipantPhoto(ctx context.Context, accountID, deviceID uuid.UUID, group string, member domain.GroupParticipant, preview bool, expected string) ([]byte, error) {
 	// Check provider and device ownership before consulting this shared cache.
-	if _, err := p.reportDevice(accountID, deviceID); err != nil {
+	instance, err := p.reportDevice(accountID, deviceID)
+	if err != nil {
 		return nil, err
 	}
-	key := groupMemberPhotoKey(accountID, deviceID, group, member, preview)
-	if entry, ok := groupMemberPhotos.get(key, time.Now()); ok {
+	_, session := instance.companionIdentity()
+	if session == "" || (expected != "" && session != expected) {
+		return nil, ErrGroupReportDeviceNotConnected
+	}
+	key := groupMemberPhotoKey(accountID, deviceID, group, member, preview, session)
+	data, err := groupMemberPhotos.load(ctx, key, expected != "", func() ([]byte, error) {
+		if err := p.requirePeerIdentitySession(instance, session); err != nil {
+			return nil, err
+		}
+		data, err := p.fetchGroupParticipantPhoto(ctx, accountID, deviceID, group, member, preview)
+		if changed := p.requirePeerIdentitySession(instance, session); changed != nil {
+			return nil, changed
+		}
+		return data, err
+	})
+	if changed := p.requirePeerIdentitySession(instance, session); changed != nil {
+		return nil, changed
+	}
+	return data, err
+}
+
+func (c *groupMemberPhotoMemory) load(ctx context.Context, key string, background bool, fetch func() ([]byte, error)) ([]byte, error) {
+	if entry, ok := c.get(key, time.Now()); ok {
 		return entry.data, entry.err
 	}
-	result := groupMemberPhotos.flight.DoChan(key, func() (interface{}, error) {
-		if entry, ok := groupMemberPhotos.get(key, time.Now()); ok {
+	result := c.flight.DoChan(key, func() (interface{}, error) {
+		if entry, ok := c.get(key, time.Now()); ok {
 			return entry.data, entry.err
+		}
+		// Coalesce duplicates and private-photo misses before admission. A
+		// busy canvas must not accumulate unbounded work for WhatsApp.
+		if background {
+			select {
+			case groupPreviewRequests <- struct{}{}:
+				defer func() { <-groupPreviewRequests }()
+			default:
+				return nil, ErrGroupPhotoBusy
+			}
+			select {
+			case groupPreviewSlots <- struct{}{}:
+				defer func() { <-groupPreviewSlots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 		select {
 		case groupMemberPhotoSlots <- struct{}{}:
@@ -230,10 +287,10 @@ func (p *DevicePool) GroupParticipantPhoto(ctx context.Context, accountID, devic
 			return nil, ctx.Err()
 		}
 		defer func() { <-groupMemberPhotoSlots }()
-		data, err := p.fetchGroupParticipantPhoto(ctx, accountID, deviceID, group, member, preview)
+		data, err := fetch()
 		ttl := groupMemberPhotoTTL(err)
 		if ctx.Err() == nil && ttl > 0 {
-			groupMemberPhotos.put(key, groupMemberPhotoEntry{data: data, err: err, expires: time.Now().Add(ttl)})
+			c.put(key, groupMemberPhotoEntry{data: data, err: err, expires: time.Now().Add(ttl)})
 		}
 		return data, err
 	})
@@ -266,9 +323,13 @@ func (p *DevicePool) fetchGroupParticipantPhoto(ctx context.Context, accountID, 
 	if err != nil || groupJID.Server != types.GroupServer {
 		return nil, ErrGroupReportInvalidGroup
 	}
-	requestCtx, cancel := context.WithTimeout(operationCtx, 12*time.Second)
+	return fetchProfilePhoto(operationCtx, instance, jid, whatsmeow.GetProfilePictureParams{Preview: preview, CommonGID: groupJID})
+}
+
+func fetchProfilePhoto(ctx context.Context, instance *DeviceInstance, jid types.JID, params whatsmeow.GetProfilePictureParams) ([]byte, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	picture, err := instance.Client.GetProfilePictureInfo(requestCtx, jid, &whatsmeow.GetProfilePictureParams{Preview: preview, CommonGID: groupJID})
+	picture, err := instance.Client.GetProfilePictureInfo(requestCtx, jid, &params)
 	if err = classifyProfilePictureLookup(picture, err); err != nil {
 		return nil, err
 	}

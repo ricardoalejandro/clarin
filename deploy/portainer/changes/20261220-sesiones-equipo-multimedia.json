@@ -1,0 +1,20 @@
+{
+  "summary": "Acceso personal de hasta 30 días, recuperación en web y PWA, elección de cuenta e incógnito tras autenticar al superadministrador, presencia del equipo y consulta de reacciones sin envío. Chats permite grabar, revisar y enviar notas de voz. Solo los grupos muestran el nombre del remitente en la burbuja. Los adjuntos comprueban el mensaje vigente, limitan las descargas automáticas y protegen el acceso por enlaces antiguos.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "expand",
+  "migrations": ["202612200001_trusted_activity"],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Comprobar respaldo, espacio disponible y versión desplegada. Aplicar la migración y verificar su registro y postcondición. Las políticas más breves y la desactivación de equipos personales siguen vigentes.",
+    "Publicar interfaz y API juntas. Verificar acceso directo normal, elección de cuenta de superadministración antes de anunciar presencia, incógnito, recuperación en PWA, caducidad y salida de la última conexión. Las sesiones en curso conservan sus límites.",
+    "Probar la consulta de reacciones en conversación y álbum sin escribir ni enviar. En móvil, abrir emojis mientras se escribe, elegir uno, buscar y volver al teclado sin perder el borrador.",
+    "En un grupo, comprobar nombre, color, foto compartida con la nota de voz y alternativa sin foto. Verificar que cambiar de línea o retirar a un integrante durante la consulta impide entregar una foto anterior.",
+    "Comprobar HTTPS, permiso de micrófono y que la imagen de backend incluya ffmpeg con libopus y ffprobe. En QA, probar grabar, pausar, escuchar, reanudar, cancelar y enviar. Revisar respuesta citada, nota recibida, audio adjunto y reintentos.",
+    "En privado, comprobar nombre solo en cabecera y citas, foto de la línea en voz propia y del contacto al recibir. Verificar cambio de cuenta sin grabación pendiente, permisos de grupo y que un audio de una sola escucha no se descargue.",
+    "Verificar permisos, cambio de cuenta, revocación y lectura parcial de adjuntos. Una denegación de un mensaje no debe originar una descarga por el enlace antiguo.",
+    "Revisar salud, versión, OAuth, MCP sin autorización, consumo de PostgreSQL y respuestas 429 y 503. Verificar que los clientes antiguos no saturen el catálogo. No se crean ni se trasladan archivos o buckets y no cambia la configuración del VPS."
+  ],
+  "recovery": "Con autorización independiente, volver juntas a las imágenes anteriores de backend, mcp-file-egress y frontend. Conservar la tabla account_trusted_session_policies, registros Goose, mensajes y archivos sin ejecutar Down ni restaurar datos. La versión anterior conserva la columna original con tope de siete días de inactividad y puede solicitar un nuevo acceso si la sesión personal tiene un plazo superior. Las selecciones de cuenta pendientes expiran en tres minutos."
+}

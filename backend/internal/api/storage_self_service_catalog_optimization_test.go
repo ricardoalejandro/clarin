@@ -64,6 +64,9 @@ func runStorageCatalogOptimizationIntegrationChecks(t *testing.T, db *pgxpool.Po
 		id := uuid.New()
 		f.exec(`INSERT INTO contacts(id,account_id,jid,name,avatar_url,avatar_media_asset_id) VALUES($1,$2,$3,$4,$5,$6)`, id, f.account, id.String()+"@test.invalid", []string{"Avatar URL", "Avatar asset", "No avatar", "Empty avatar"}[i], avatar.url, avatar.asset)
 	}
+	// A single origin can have multiple live sources. Here the group-edit
+	// source has no rows. Assert the exact sparse set across all sources.
+	expected := map[string]map[string]bool{"chats": {urlOnly: true, assetOnly: true}, "contacts": {avatarURL: true, avatarAsset: true}}
 	for _, source := range storageSelfServiceReferenceQueries {
 		if source.origin != "chats" && source.origin != "contacts" {
 			continue
@@ -72,14 +75,32 @@ func runStorageCatalogOptimizationIntegrationChecks(t *testing.T, db *pgxpool.Po
 		if err != nil {
 			t.Fatal(err)
 		}
-		count := 0
 		for rows.Next() {
-			count++
+			var id, label, href, filename, payload string
+			if err := rows.Scan(&id, &label, &href, &filename, &payload); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			keys := storageSelfServiceReferenceValues(f.account, payload, store)
+			if len(keys) != 1 {
+				rows.Close()
+				t.Fatalf("%s sparse reference had %d keys, expected exactly one", source.origin, len(keys))
+			}
+			for k, readable := range keys {
+				if !readable || !expected[source.origin][k] {
+					rows.Close()
+					t.Fatalf("%s returned a duplicate, unrelated or unreadable key", source.origin)
+				}
+				delete(expected[source.origin], k)
+			}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil || count != 2 {
-			t.Fatalf("%s sparse reference query returned %d rows, expected URL-only and asset-only; error=%v", source.origin, count, err)
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for origin, missing := range expected {
+		if len(missing) > 0 {
+			t.Fatalf("%s missing %d expected URL-only or asset-only references", origin, len(missing))
 		}
 	}
 	claims := &service.JWTClaims{AccountID: f.account, UserID: f.user, Role: "member", Permissions: []string{domain.PermSettings, domain.PermChats, domain.PermContacts}}

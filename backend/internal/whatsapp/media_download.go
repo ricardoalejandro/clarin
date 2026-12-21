@@ -378,23 +378,25 @@ func (p *DevicePool) loadMediaForUpload(ctx context.Context, accountID uuid.UUID
 	if !stored {
 		return downloadRemoteMedia(ctx, mediaURL)
 	}
+	return p.loadStoredMediaForUpload(ctx, objectKey, maxMediaDownloadSize)
+}
+
+func (p *DevicePool) loadStoredMediaForUpload(ctx context.Context, objectKey string, limit int64) ([]byte, string, error) {
 	if p.storage == nil {
 		return nil, "", errors.New("media storage is not configured")
 	}
 
-	info, err := p.storage.GetFileInfo(ctx, objectKey)
+	body, info, err := p.storage.OpenFileWithInfo(ctx, objectKey)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to inspect media in storage: %w", err)
+		return nil, "", fmt.Errorf("failed to open media in storage: %w", err)
 	}
-	if info.Size > maxMediaDownloadSize {
-		return nil, "", fmt.Errorf("stored media exceeds the %d-byte upload limit", maxMediaDownloadSize)
-	}
-	data, err := p.storage.GetFile(ctx, objectKey)
+	defer body.Close()
+	data, err := readLimitedMedia(body, info.Size, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read media from storage: %w", err)
 	}
-	if int64(len(data)) > maxMediaDownloadSize {
-		return nil, "", fmt.Errorf("stored media exceeds the %d-byte upload limit", maxMediaDownloadSize)
+	if info.Size >= 0 && int64(len(data)) != info.Size {
+		return nil, "", io.ErrUnexpectedEOF
 	}
 	return data, normalizeMediaMIMEType(info.ContentType, objectKey, data), nil
 }

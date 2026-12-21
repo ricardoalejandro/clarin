@@ -15,7 +15,9 @@ import (
 
 var linkPreviewObjectFilename = regexp.MustCompile(`^[a-f0-9]{64}(?:-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\.jpg$`)
 
-func validLinkPreviewObjectKey(accountID uuid.UUID, key string) bool {
+// ValidLinkPreviewObjectKey checks the account and immutable JPEG filename used
+// by both the message projection and the protected thumbnail endpoint.
+func ValidLinkPreviewObjectKey(accountID uuid.UUID, key string) bool {
 	prefix := accountID.String() + "/link-previews/"
 	return accountID != uuid.Nil && strings.HasPrefix(key, prefix) && linkPreviewObjectFilename.MatchString(strings.TrimPrefix(key, prefix))
 }
@@ -43,7 +45,7 @@ func validateMessageLinkPreviewTx(ctx context.Context, tx pgx.Tx, msg *domain.Me
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err == nil && validLinkPreviewObjectKey(msg.AccountID, key) {
+		if err == nil && ValidLinkPreviewObjectKey(msg.AccountID, key) {
 			path := "/api/media/file/" + key
 			preview.ThumbnailURL = &path
 		} else {
@@ -274,7 +276,7 @@ func (r *MessageRepository) HydrateLinkPreviews(ctx context.Context, accountID, 
 			if json.Unmarshal(raw, &stored) == nil {
 				preview = domain.ReceivedMessageLinkPreview(*body, stored.URL, stored.Title, stored.Description)
 			}
-			if preview != nil && key != nil && validLinkPreviewObjectKey(accountID, *key) {
+			if preview != nil && key != nil && ValidLinkPreviewObjectKey(accountID, *key) {
 				path := "/api/media/file/" + *key
 				preview.ThumbnailURL = &path
 			}

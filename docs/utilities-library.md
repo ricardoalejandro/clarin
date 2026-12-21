@@ -74,7 +74,7 @@ JKS/JCEKS, firmas XML/PDF, una CA operativa y acceso al almacén del sistema que
 
 ## Sesiones y verificación
 
-El plazo de cuenta es por inactividad. Se copia al iniciar sesión o seleccionar cuenta; las sesiones abiertas conservan su plazo. La interfaz presenta el configurado y el efectivo, con vencimiento estimado y límite absoluto de siete días. El autoguardado no amplía la sesión.
+El plazo de inactividad de la cuenta se aplica al iniciar sesión o seleccionar cuenta. Las sesiones abiertas conservan su plazo. Una sesión normal dura como máximo siete días. Si eliges mantenerla iniciada en un equipo personal y la cuenta lo permite, el máximo son treinta días desde el inicio. La actividad puede renovar el plazo de inactividad dentro de ese límite. El autoguardado no amplía la sesión.
 
 Verificar pruebas unitarias frontend completas, TypeScript, build de producción y `go test ./...`. Las pruebas de integración de Utilitarios requieren PostgreSQL y MinIO aislados: cubren migración idempotente, cuenta/propietario, CAS, journal, búsqueda, cifrado y eliminación física. Las pruebas de navegador `utilities-library`, `utilities-large-documents`, `utilities-vault`, `utilities-access` y `utilities-images` cubren los flujos y las regresiones de controles existentes.
 

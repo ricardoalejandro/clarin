@@ -418,7 +418,7 @@ describe('ChatPanel canonical device truth', () => {
     expect(screen.getByTestId('chat-composer')).toBeInTheDocument()
   })
 
-  it('sends an operation_id and reconciles the canonical reaction response', async () => {
+  it.each([false, true])('sends an operation_id and reconciles the canonical reaction response (foreign line present: %s)', async foreign => {
     const message = {
       id: 'row-1',
       message_id: 'message-1',
@@ -429,7 +429,9 @@ describe('ChatPanel canonical device truth', () => {
       is_read: true,
       status: 'delivered',
       timestamp: '2026-08-13T10:00:00Z',
-      reactions: [],
+      reactions: foreign ? [{
+        id: 'foreign', target_message_id: 'message-1', device_id: 'other-line', sender_jid: 'other-line', emoji: '👍', is_from_me: true,
+      }] : [],
     }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -465,6 +467,26 @@ describe('ChatPanel canonical device truth', () => {
     expect(request).toMatchObject({ chat_id: 'chat-1', target_message_id: 'message-1', emoji: '👍' })
     expect(request.operation_id).toEqual(expect.any(String))
     expect(String(request.operation_id)).not.toHaveLength(0)
+  })
+
+  it('ignores reaction events for another account, line or chat even with the same target message ID', async () => {
+    const message = {
+      id: 'row', message_id: 'shared-id', device_id: 'device-1', chat_id: chat.id,
+      body: 'Hola', message_type: 'text', is_from_me: false, is_read: true,
+      status: 'delivered', timestamp: '2026-08-13T10:00:00Z', reactions: [],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => jsonResponse(String(input) === '/api/chats/chat-1'
+      ? { success: true, chat, device: device('connected') }
+      : { success: true, messages: [message], stickers: [], quick_replies: [] })))
+    render(<ChatPanel chatId={chat.id} initialChat={chat} deviceId={chat.device_id} device={device('connected')} />)
+    const contact = await screen.findByTestId('contact-reaction')
+    const data = { account_id: 'account', device_id: 'device-1', chat_id: chat.id, target_message_id: 'shared-id', sender_jid: 'participant', emoji: '❤️' }
+    for (const field of ['account_id', 'device_id', 'chat_id']) {
+      act(() => websocket.listeners.forEach(listener => listener({ event: 'message_reaction', data: { ...data, [field]: 'other' } })))
+      expect(contact).toBeEmptyDOMElement()
+    }
+    act(() => websocket.listeners.forEach(listener => listener({ event: 'message_reaction', data })))
+    expect(contact).toHaveTextContent('❤️')
   })
 
   it('keeps provider-applied state and explains a 202 local reconciliation delay', async () => {

@@ -33,7 +33,7 @@ func (s *Server) handleAdminUpdateAccountSessionPolicy(c *fiber.Ctx) error {
 	if request.Trusted != nil && *request.Trusted != 0 && !domain.ValidTrustedSessionIdleMinutes(*request.Trusted) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"success": false, "code": "invalid_session_idle_timeout", "field": "trusted_session_idle_timeout_minutes",
-			"error": "Para equipos de confianza, usa 0 para desactivar o entre 5 y 10080 minutos.",
+			"error": "Para equipos de confianza, usa 0 para desactivar o entre 5 y 43200 minutos.",
 		})
 	}
 	trusted, err := s.repos.Account.UpdateSessionPolicy(c.Context(), accountID, claims.UserID, request.Minutes, request.Trusted)

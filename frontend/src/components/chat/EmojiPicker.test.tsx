@@ -1,9 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./LocalizedEmojiPicker', () => ({
-  default: ({ onEmojiClick, skinTonesDisabled }: { onEmojiClick: (value: { emoji: string }) => void; skinTonesDisabled?: boolean }) => (
+  default: ({ onEmojiClick, skinTonesDisabled, autoFocusSearch }: { onEmojiClick: (value: { emoji: string }) => void; skinTonesDisabled?: boolean; autoFocusSearch?: boolean }) => (
     <div>
+      <input aria-label="Buscar emoji" autoFocus={autoFocusSearch} />
       <span data-testid="skin-tones-enabled">{String(skinTonesDisabled !== true)}</span>
       <button type="button" onClick={() => onEmojiClick({ emoji: '👋🏽' })}>Elegir 👋🏽</button>
     </div>
@@ -12,7 +13,17 @@ vi.mock('./LocalizedEmojiPicker', () => ({
 
 import EmojiPicker, { EmojiPickerContent } from './EmojiPicker'
 
+afterEach(cleanup)
+
 describe('EmojiPickerContent', () => {
+  it.each([undefined, false])('preserves desktop focus unless the tray opts out (%s)', async autoFocusSearch => {
+    render(<EmojiPickerContent onEmojiSelect={vi.fn()} width="100%" height="100%" autoFocusSearch={autoFocusSearch} />)
+    const search = await screen.findByRole('textbox', { name: 'Buscar emoji' })
+    expect(document.activeElement === search).toBe(autoFocusSearch !== false)
+    search.focus()
+    expect(search).toHaveFocus()
+  })
+
   it('keeps skin tones enabled and emits the exact selected Unicode sequence', async () => {
     const onEmojiSelect = vi.fn()
     render(<EmojiPickerContent onEmojiSelect={onEmojiSelect} width={350} height={400} />)

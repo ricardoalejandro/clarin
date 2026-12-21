@@ -71,3 +71,25 @@ func TestManualSendCORSPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAllowedBrowserOriginCanVerifySessionDenial(t *testing.T) {
+	app := fiber.New()
+	app.Use(cors.New(browserCORSConfig("https://clarin.test")))
+	app.Get("/auth/me", func(c *fiber.Ctx) error {
+		c.Set("X-Clarin-Response", "1")
+		return c.SendStatus(http.StatusUnauthorized)
+	})
+	for _, origin := range []string{"https://clarin.test", "https://other.test"} {
+		req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+		req.Header.Set("Origin", origin)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		visible := res.Header.Get("Access-Control-Allow-Origin") == origin && strings.Contains(strings.ToLower(res.Header.Get("Access-Control-Expose-Headers")), "x-clarin-response")
+		if res.StatusCode != 401 || visible != (origin == "https://clarin.test") {
+			t.Fatal("unexpected origin/response marker", origin)
+		}
+	}
+}

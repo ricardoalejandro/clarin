@@ -2,6 +2,8 @@ package whatsapp
 
 import (
 	"fmt"
+	"strings"
+
 	"github.com/naperu/clarin/internal/domain"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
@@ -31,8 +33,8 @@ func prepareAndSendMedia(kind, caption, filename, mediaURL string,
 	return message, nil
 }
 
-// The normal media entry point sends attachments. Native copies use their
-// separate builder, which preserves the source audio's verified PTT value.
+// Attachments keep PTT=false even if the file itself is Ogg Opus. Only the
+// manual recording path sets voiceNote. Native copies use a separate builder.
 func buildOutboundMediaMessage(caption string, media *PreUploadedMedia) (*waE2E.Message, error) {
 	if media == nil {
 		return nil, fmt.Errorf("el archivo no está disponible")
@@ -71,8 +73,7 @@ func buildOutboundMediaMessage(caption string, media *PreUploadedMedia) (*waE2E.
 			},
 		}
 	case domain.MessageTypeAudio:
-		// This entry point sends an attached file, not a microphone recording.
-		audio, err := preparedAudioMessage(media, false, nil)
+		audio, err := preparedAudioMessage(media, media.voiceNote, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -109,4 +110,44 @@ func buildOutboundMediaMessage(caption string, media *PreUploadedMedia) (*waE2E.
 		return nil, fmt.Errorf("unsupported media type: %s", media.MediaType)
 	}
 	return msg, nil
+}
+
+func applyOutboundMediaQuote(msg *waE2E.Message, quote *outboundMediaQuote) {
+	if quote != nil {
+		quotedParticipant := (*string)(nil)
+		if strings.TrimSpace(quote.sender) != "" {
+			quotedParticipant = proto.String(quote.sender)
+		}
+		contextInfo := &waE2E.ContextInfo{
+			StanzaID:      proto.String(quote.messageID),
+			Participant:   quotedParticipant,
+			QuotedMessage: &waE2E.Message{Conversation: proto.String(quote.body)},
+		}
+		switch {
+		case msg.ImageMessage != nil:
+			msg.ImageMessage.ContextInfo = contextInfo
+		case msg.VideoMessage != nil:
+			msg.VideoMessage.ContextInfo = contextInfo
+		case msg.AudioMessage != nil:
+			msg.AudioMessage.ContextInfo = contextInfo
+		case msg.DocumentMessage != nil:
+			msg.DocumentMessage.ContextInfo = contextInfo
+		case msg.StickerMessage != nil:
+			msg.StickerMessage.ContextInfo = contextInfo
+		}
+	}
+}
+
+func applyOutboundMediaDetails(message *domain.Message, msg *waE2E.Message, quote *outboundMediaQuote) {
+	if quote != nil {
+		message.QuotedMessageID = strPtr(quote.messageID)
+		message.QuotedBody = strPtr(quote.body)
+		message.QuotedSender = strPtr(quote.sender)
+		message.QuotedIsFromMe = boolPtr(quote.isFromMe)
+	}
+
+	if audio := msg.GetAudioMessage(); audio != nil {
+		message.AudioPTT = proto.Bool(audio.GetPTT())
+		message.MediaMimetype = proto.String(audio.GetMimetype())
+	}
 }

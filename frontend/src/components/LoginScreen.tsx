@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Script from 'next/script'
 import { ArrowRight, Eye, EyeOff, Lock, ShieldCheck, User, WifiOff } from 'lucide-react'
+import AccountSwitcher from '@/components/AccountSwitcher'
+import { loginAccountPage, loginSelection, rememberedLogin, rememberLogin, shouldResumeLogin, type LoginSelection } from '@/lib/loginSession'
+import { parseOnlineSession } from '@/lib/onlineSession'
 import ClarinBrandMark from '@/components/branding/ClarinBrandMark'
 import { getLoginNoticeForLogoutReason, invalidateOfflineBeforeIdentityChange, markAuthTokenRefreshed } from '@/lib/api'
-import { completeAuthIdentityChange, getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
+import { completeAuthIdentityChange, getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { fetchAuthCookie } from '@/lib/authCookieLock'
 import { navigateAfterOnlineLogin } from '@/lib/onlineLoginNavigation'
 import { classifyRemoteResponse } from '@/offline-v3/availability'
@@ -84,7 +87,11 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [trustedDevice, setTrustedDevice] = useState(false)
+  const [selection, setSelection] = useState<LoginSelection | null>(null)
   const [incognito, setIncognito] = useState(false)
+  const preferenceGeneration = useRef(0)
+  const enteredUsername = useRef('')
+  const dismissingSelection = useRef(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [sessionNotice, setSessionNotice] = useState('')
@@ -112,7 +119,7 @@ export default function LoginScreen() {
     offlineOfferDismissedRef.current = false
     setOfflineOffer(false)
     setError(offlineFallbackMessage(reason, false))
-    const login = username.trim()
+    const login = enteredUsername.current.trim()
     if (!login) {
       void dismissOfflineV5FallbackOffer().catch(() => undefined)
       return
@@ -125,7 +132,7 @@ export default function LoginScreen() {
       setOfflineOffer(copyAvailable)
       if (!copyAvailable) void dismissOfflineV5FallbackOffer().catch(() => undefined)
       })
-  }, [username])
+  }, [])
 
   useEffect(() => {
     const sessionNotice = sessionStorage.getItem('clarin:login_notice')
@@ -135,12 +142,11 @@ export default function LoginScreen() {
   }, [])
 
   useEffect(() => {
-    // The root is the normal entry point. Pass a known browser session to
-    // dashboard verification, preserving explicit /login, callback and offline flows.
-    if (window.location.pathname === '/' && !window.location.search && navigator.onLine &&
-        getOfflineV5RuntimeSnapshot().mode === 'online' && !isAuthIdentityChanging()) {
+    // The marker only routes to the neutral dashboard shell. It verifies the
+    // cookie before mounting any account, including after a PWA restart.
+    if (navigator.onLine && getOfflineV5RuntimeSnapshot().mode === 'online' && !isAuthIdentityChanging()) {
       try {
-        if (localStorage.getItem('token') === 'cookie-session') {
+        if (shouldResumeLogin(window.location, localStorage.getItem('token'))) {
           window.location.replace('/dashboard')
           return
         }
@@ -275,14 +281,15 @@ export default function LoginScreen() {
   }, [turnstileSiteKey])
 
   useEffect(() => {
-    if (!turnstileRequired || !turnstileSiteKey || turnstileReady || turnstileToken) return
+    if (selection || !turnstileRequired || !turnstileSiteKey || turnstileReady || turnstileToken) return
     const timer = window.setTimeout(() => {
       showOfflineFallback('Cloudflare no está respondiendo')
     }, 8_000)
     return () => window.clearTimeout(timer)
-  }, [showOfflineFallback, turnstileReady, turnstileRequired, turnstileSiteKey, turnstileToken])
+  }, [selection, showOfflineFallback, turnstileReady, turnstileRequired, turnstileSiteKey, turnstileToken])
 
   useEffect(() => {
+    if (selection) return
     renderTurnstile()
     return () => {
       if (window.turnstile && widgetIdRef.current !== null) {
@@ -290,10 +297,64 @@ export default function LoginScreen() {
         widgetIdRef.current = null
       }
     }
-  }, [renderTurnstile])
+  }, [renderTurnstile, selection])
+
+  const leaveSelection = useCallback((message = '') => {
+    if (!selection || dismissingSelection.current) return
+    dismissingSelection.current = true
+    setSelection(null)
+    setError(message)
+    setIncognito(false)
+    setTurnstileToken('')
+    if (getAuthScope() !== selection.scope) return
+    if (isAuthIdentityChanging(selection.scope)) completeAuthIdentityChange()
+    if (offlineFreshLoginRequested) void cancelOfflineV5OnlineTransition().catch(() => undefined)
+  }, [selection, offlineFreshLoginRequested])
+
+  const expireSelection = useCallback(() => {
+    leaveSelection('Venció el tiempo para elegir una cuenta. Vuelve a iniciar sesión.')
+  }, [leaveSelection])
+
+  useEffect(() => {
+    if (!selection || loading) return
+    const check = () => {
+      if (getAuthScope() !== selection.scope) leaveSelection('La sesión cambió en otra pestaña.')
+      else if (Date.now() >= selection.expiresAt) expireSelection()
+    }
+    const unsubscribe = subscribeAuthScope(check)
+    const timer = window.setTimeout(expireSelection, Math.max(0, selection.expiresAt - Date.now()))
+    window.addEventListener('pageshow', check)
+    window.addEventListener('pagehide', expireSelection)
+    check()
+    return () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+      window.removeEventListener('pageshow', check)
+      window.removeEventListener('pagehide', expireSelection)
+    }
+  }, [selection, loading, leaveSelection, expireSelection])
+
+  const loadAccounts = useCallback(async (query: string, cursor: string, signal: AbortSignal) => {
+    if (!selection || getAuthScope() !== selection.scope) return null
+    if (!query.trim() && !cursor) return selection.initial
+    if (offlineFreshLoginRequested) await beginOfflineV5OnlineTransition()
+    if (signal.aborted || getAuthScope() !== selection.scope) return null
+    const page = await loginAccountPage(selection.ticket, query, cursor, signal)
+    if (signal.aborted || getAuthScope() !== selection.scope) return null
+    if (page === 'expired') {
+      expireSelection()
+      return null
+    }
+    return page
+  }, [selection, expireSelection, offlineFreshLoginRequested])
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (loading || offlineChecking) return
+    if (selection && (Date.now() >= selection.expiresAt || selection.scope !== getAuthScope())) {
+      expireSelection()
+      return
+    }
     offlineOfferForcedRef.current = false
     setError('')
     if (!loginEnabled) {
@@ -317,7 +378,7 @@ export default function LoginScreen() {
     // network. An active local identity must always reauthenticate exactly;
     // a locked shell may start a fresh online identity without deleting any
     // prepared copy.
-    if (!transitionKind) {
+    if (!transitionKind && !selection) {
       const runtime = getOfflineV5RuntimeSnapshot()
       const shouldProbeWorker = runtime.active
         || runtime.mode === 'locked'
@@ -366,7 +427,7 @@ export default function LoginScreen() {
     let effectiveTurnstileRequired: boolean = turnstileRequired
     let effectiveTurnstileSiteKey: string = turnstileSiteKey
     let effectiveLoginEnabled: boolean = loginEnabled
-    if (transitionKind) {
+    if (transitionKind && !selection) {
       try {
         // Renew only the narrow v5 network allow-list. The local key and SW
         // offline mode remain intact until the server proves this identity.
@@ -397,7 +458,7 @@ export default function LoginScreen() {
       setLoading(false)
       return
     }
-    if (effectiveTurnstileRequired && !turnstileToken) {
+    if (!selection && effectiveTurnstileRequired && !turnstileToken) {
       if (!effectiveTurnstileSiteKey) {
         await cancelFailedTransition()
         showOfflineFallback('Cloudflare no pudo cargar la verificación')
@@ -407,7 +468,7 @@ export default function LoginScreen() {
       setLoading(false)
       return
     }
-    if (transitionKind !== 'reauth') {
+    if (!selection && transitionKind !== 'reauth') {
       try {
         identityScope = await invalidateOfflineBeforeIdentityChange() || identityScope
       } catch {
@@ -420,14 +481,19 @@ export default function LoginScreen() {
     }
     try {
       if (getAuthScope() !== identityScope) throw new DOMException('La sesión cambió durante la operación.', 'AbortError')
-      const res = await fetchAuthCookie('/api/auth/login', {
+      if (selection && transitionKind === 'fresh') await beginOfflineV5OnlineTransition()
+      const res = await fetchAuthCookie(selection ? '/api/auth/login/select' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(selection ? {
+          login_ticket: selection.ticket,
+          account_id: selection.selected.account_id,
+          incognito,
+        } : {
           username,
           password,
+          supports_account_selection: true,
           trusted_device: trustedDevice,
-          ...(incognito ? { incognito: true } : {}),
           turnstile_token: turnstileToken,
           ...(reauthExpectation ? {
             offline_reauth_user_id: reauthExpectation.user_id,
@@ -444,13 +510,19 @@ export default function LoginScreen() {
         return
       }
       const trustedClarinResponse = contentType.includes('application/json') && res.headers.get('X-Clarin-Response') === '1'
+      if (selection && (!trustedClarinResponse || !res.ok || data?.success !== true)) {
+        if (trustedClarinResponse && data?.code === 'login_ticket_expired') expireSelection()
+        else if (trustedClarinResponse && res.status === 403) setError(data?.error || 'No se pudo acceder. Elige otra cuenta.')
+        else setError('No pudimos confirmar el ingreso. Revisa tu conexión y vuelve a intentarlo.')
+        return
+      }
       if (!trustedClarinResponse) {
         await cancelFailedTransition()
         showOfflineFallback('Clarin o la protección de acceso no devolvieron una respuesta verificable')
         resetTurnstile()
         return
       }
-      if (!data.success) {
+      if (!res.ok || data?.success !== true) {
         const classification = classifyRemoteResponse(res.status, contentType, res.headers.get('X-Clarin-Response'), data)
         if (classification.state === 'infrastructure_unavailable') {
           await cancelFailedTransition()
@@ -459,10 +531,44 @@ export default function LoginScreen() {
           return
         }
         await cancelFailedTransition()
-        const identityMismatch = data.code === 'offline_identity_mismatch' || data.error === 'offline_identity_mismatch'
-        setError(identityMismatch ? 'Las credenciales pertenecen a otra identidad o cuenta. Para proteger la copia local, inicia sesión con el mismo usuario y cuenta.' : data.error || 'Error al iniciar sesión')
+        const identityMismatch = data?.code === 'offline_identity_mismatch' || data?.error === 'offline_identity_mismatch'
+        setError(identityMismatch ? 'Las credenciales pertenecen a otra identidad o cuenta. Para proteger la copia local, inicia sesión con el mismo usuario y cuenta.' : data?.error || 'Error al iniciar sesión')
         setOfflineOffer(false)
         resetTurnstile()
+        return
+      }
+      if (data.requires_account_selection || data.code === 'login_selection_required') {
+        const next = !reauthExpectation && !selection && loginSelection(data, identityScope)
+        setPassword('')
+        setShowPassword(false)
+        setTurnstileToken('')
+        if (!next) {
+          await cancelFailedTransition()
+          setError('No se pudo determinar una cuenta disponible. Vuelve a iniciar sesión.')
+          resetTurnstile()
+          return
+        }
+        // Do not mark a session, mount the dashboard or publish presence here.
+        dismissingSelection.current = false
+        setSelection(next)
+        setIncognito(false)
+        setOfflineOffer(false)
+        return
+      }
+      const session = parseOnlineSession(data.session)
+      const invalidIdentity = !data.user?.id || !data.user?.account_id ||
+        (data.session != null && (!session || session.account_id !== data.user.account_id))
+      if (invalidIdentity || (selection && (!session || session.account_id !== selection.selected.account_id ||
+          Boolean(session.incognito) !== incognito))) {
+        await fetchAuthCookie('/api/auth/logout', {
+          method: 'POST', credentials: 'include', signal: AbortSignal.timeout(10_000),
+        }, identityScope).catch(() => null)
+        if (selection) leaveSelection('No pudimos confirmar la cuenta y el modo de acceso. Inicia sesión nuevamente.')
+        else {
+          await cancelFailedTransition()
+          setError('No pudimos confirmar tu sesión. Vuelve a intentarlo.')
+          resetTurnstile()
+        }
         return
       }
       if (reauthExpectation && (data.user?.id !== reauthExpectation.user_id || data.user?.account_id !== reauthExpectation.account_id)) {
@@ -478,7 +584,8 @@ export default function LoginScreen() {
           await completeOfflineV5OnlineTransition()
         } catch {
           await fetchAuthCookie('/api/auth/logout', { method: 'POST', credentials: 'include' }, identityScope).catch(() => null)
-          await cancelFailedTransition()
+          if (selection) leaveSelection()
+          else await cancelFailedTransition()
           setError('La identidad fue validada, pero el navegador no pudo cerrar el modo offline de forma segura. Tu copia local continúa disponible.')
           setPassword('')
           resetTurnstile()
@@ -487,11 +594,20 @@ export default function LoginScreen() {
       }
       if (reauthExpectation) clearOfflineReauthExpectation(window.sessionStorage)
       if (getAuthScope() !== identityScope) return
+      await rememberLogin(username, trustedDevice && data.session?.trusted_device === true)
+      if (getAuthScope() !== identityScope) return
       markAuthTokenRefreshed(data.session)
+      dismissingSelection.current = true
+      setSelection(null)
+      setPassword('')
       completeAuthIdentityChange()
       const next = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('next') : ''
       navigateAfterOnlineLogin(next)
     } catch {
+      if (selection) {
+        setError('No pudimos confirmar el ingreso. Revisa tu conexión y vuelve a intentarlo.')
+        return
+      }
       await cancelFailedTransition()
       showOfflineFallback('No se pudo conectar con Clarin')
       resetTurnstile()
@@ -614,6 +730,42 @@ export default function LoginScreen() {
     resetTurnstile()
   }
 
+  if (selection) return (
+    <main className="app-viewport overflow-y-auto bg-slate-50">
+      <section className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center px-4 py-8">
+        <form onSubmit={handleLogin} aria-busy={loading} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <div className="flex items-center gap-3">
+            <ClarinBrandMark label="Clarín" className="h-10 w-10 rounded-xl" />
+            <h1 className="text-xl font-semibold text-slate-900">Elige tu cuenta</h1>
+          </div>
+          <AccountSwitcher currentAccount={{ id: selection.selected.account_id, name: selection.selected.account_name }}
+            accountCount={selection.initial.total} collapsed={false}
+            picker={{ disabled: loading, loadPage: loadAccounts, onSelect: selected => {
+              setSelection({ ...selection, selected })
+              setError('')
+            } }} />
+          <label className="flex min-h-11 cursor-pointer items-start gap-2.5 text-sm font-medium text-slate-800">
+            <input type="checkbox" autoComplete="off" checked={incognito} disabled={loading}
+              onChange={event => setIncognito(event.target.checked)} aria-describedby="incognito-hint"
+              className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600" />
+            <span>Entrar en modo incógnito
+              <span id="incognito-hint" className="mt-1 block text-xs font-normal leading-relaxed text-slate-600">
+                Oculta tu presencia al equipo y en el informe de actividad. Tus acciones conservan tu nombre y su registro.
+              </span>
+            </span>
+          </label>
+          {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+          <div className="flex gap-2">
+            <button type="button" disabled={loading} onClick={() => leaveSelection()} className="min-h-11 rounded-xl px-4 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60">Volver</button>
+            <button type="submit" disabled={loading} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
+              {loading ? 'Ingresando…' : 'Entrar'}<ArrowRight aria-hidden className="h-4 w-4" />
+            </button>
+          </div>
+        </form>
+      </section>
+    </main>
+  )
+
   return (
     <main className="app-viewport overflow-y-auto bg-slate-50">
       {turnstileSiteKey && (
@@ -631,7 +783,6 @@ export default function LoginScreen() {
         <div className="mb-6 flex flex-col items-center text-center sm:mb-8">
           <ClarinBrandMark label="Clarín" className="h-12 w-12 rounded-xl shadow-sm" />
           <h1 className="mt-4 text-2xl font-bold text-slate-900">Clarin</h1>
-          <p className="mt-1 text-sm text-slate-500">Ingresa a tu dashboard</p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
@@ -658,7 +809,7 @@ export default function LoginScreen() {
             </div>
           )}
           {error && (
-            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm mb-5">
+            <div role="alert" className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm mb-5">
               {error}
             </div>
           )}
@@ -679,21 +830,30 @@ export default function LoginScreen() {
 
           <form onSubmit={handleLogin} className="space-y-5">
             <div>
-              <label className="block text-xs font-medium text-slate-500 uppercase tracking-wider mb-1.5">
+              <label htmlFor="username" className="block text-xs font-medium text-slate-600 uppercase tracking-wider mb-1.5">
                 Usuario
               </label>
               <div className="relative">
                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-slate-400" />
                 <input
                   type="text"
+                  id="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
                   value={username}
                   onChange={(e) => {
                     if (offlineAccounts.length) {
                       void browserOfflineV5Client.lock().catch(() => {})
                       setOfflineAccounts([])
                     }
+                    const generation = ++preferenceGeneration.current
                     setTrustedDevice(false)
+                    // Keep the Turnstile widget mounted while this field changes.
+                    enteredUsername.current = e.target.value
+                    offlineOfferCheckRef.current++
+                    setOfflineOffer(false)
                     setUsername(e.target.value)
+                    void rememberedLogin(e.target.value).then(remembered => {
+                      if (remembered && generation === preferenceGeneration.current) setTrustedDevice(true)
+                    })
                   }}
                   placeholder="usuario o correo"
                   className="w-full pl-11 pr-4 py-3 bg-white border border-slate-300 text-slate-900 placeholder:text-slate-400 rounded-lg focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 outline-none transition-all text-base sm:text-sm"
@@ -704,13 +864,14 @@ export default function LoginScreen() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-500 uppercase tracking-wider mb-1.5">
+              <label htmlFor="password" className="block text-xs font-medium text-slate-600 uppercase tracking-wider mb-1.5">
                 Contraseña
               </label>
               <div className="relative">
                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[18px] h-[18px] text-slate-400" />
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  id="password" autoComplete="current-password"
                   value={password}
                   onChange={(e) => {
                     if (offlineAccounts.length) {
@@ -741,35 +902,18 @@ export default function LoginScreen() {
                 type="checkbox"
                 autoComplete="off"
                 checked={trustedDevice}
-                onChange={event => setTrustedDevice(event.target.checked)}
+                onChange={event => { preferenceGeneration.current++; setTrustedDevice(event.target.checked) }}
                 disabled={loading}
                 aria-describedby="trusted-device-hint"
                 className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600"
               />
               <span>
-                <span className="font-medium">Confío en este equipo</span>
+                <span className="font-medium">Mantener mi sesión iniciada hasta 30 días</span>
                 <span id="trusted-device-hint" className="mt-0.5 block text-xs leading-relaxed text-slate-600">
-                  Solo para uso personal. Permite guardar miniaturas cifradas y mantener la sesión hasta 7 días sin actividad y 30 días en total, según la cuenta.
+                  Solo en dispositivos personales. Tu cuenta puede exigir un plazo menor.
                 </span>
               </span>
             </label>
-
-            <details className="text-sm text-slate-700">
-              <summary className="min-h-11 cursor-pointer rounded-lg py-3 font-medium focus-visible:ring-2 focus-visible:ring-emerald-600">
-                {incognito ? 'Modo incógnito activado' : 'Opciones de superadministrador'}
-              </summary>
-              <label className="flex min-h-11 cursor-pointer items-start gap-2.5 pb-1">
-                <input type="checkbox" autoComplete="off" checked={incognito} disabled={loading}
-                  onChange={event => setIncognito(event.target.checked)} aria-describedby="incognito-hint"
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-600" />
-                <span>
-                  Entrar en modo incógnito
-                  <span id="incognito-hint" className="mt-1 block text-xs leading-relaxed text-slate-600">
-                    Oculta tu presencia al equipo y en el informe de actividad. Tus acciones conservan tu nombre y su registro.
-                  </span>
-                </span>
-              </label>
-            </details>
 
             {turnstileRequired && (
               <div className="min-h-[70px] min-w-0 overflow-hidden flex items-center justify-center">
@@ -785,7 +929,7 @@ export default function LoginScreen() {
 
             <button
               type="submit"
-              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-lg font-semibold transition-colors disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
+              className="w-full bg-emerald-700 hover:bg-emerald-800 text-white py-3 rounded-lg font-semibold transition-colors disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
               disabled={loading || !loginEnabled || (offlineReauthRequested && !offlineReauth) || (turnstileRequired && !turnstileSiteKey)}
             >
               {loading ? (

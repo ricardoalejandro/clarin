@@ -36,6 +36,7 @@ import {
   useDashboardFocus,
 } from '@/components/dashboard-focus/DashboardFocus'
 import { completeAuthIdentityChange, getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
+import { verifiedSessionDenial } from '@/lib/onlineSession'
 import { fetchAuthCookie } from '@/lib/authCookieLock'
 import { canUseUtilities, isUtilitiesPath, UTILITIES_HREF, UTILITIES_PERMISSION } from '@/components/utilities/catalog'
 import { effectiveUtilitiesNavigation, useUtilitiesWorkspacePreferences, UtilitiesWorkspacePreferencesProvider } from '@/lib/utilitiesWorkspacePreferences'
@@ -416,12 +417,14 @@ function DashboardLayoutContent({
         const stale = () => signal.aborted || (!isOffline && getAuthScope() !== scope)
         let refreshed = false
         const refresh = async () => {
-          const outcome = await tryRefreshTokenOutcome()
+          let reason = 'expired'
+          const returning = Boolean(localStorage.getItem('token'))
+          const outcome = await tryRefreshTokenOutcome({ onDenied: value => { reason = value } })
           if (signal.aborted) return false
           if (outcome === 'expired') {
             // A rejected refresh can already have invalidated its identity.
             if (!stale()) clearAuthState()
-            router.replace('/login')
+            router.replace(returning ? `/login?reason=${reason}` : '/login')
             return false
           }
           if (stale() || outcome === 'unavailable') {
@@ -439,13 +442,16 @@ function DashboardLayoutContent({
           const res = await fetch('/api/me', { credentials: 'include', signal })
           if (stale()) return scheduleRetry()
           if (!res.ok) {
-            if (isOffline || (res.status !== 401 && res.status !== 403)) return scheduleRetry()
+            if (isOffline || ![401, 403, 404].includes(res.status)) return scheduleRetry()
+            const denial = await res.json().catch(() => null)
+            if (stale() || !verifiedSessionDenial(res, denial)) return scheduleRetry()
             if (!refreshed) {
               if (!(await refresh())) return
               continue
             }
+            if (res.status === 401 && denial.code !== 'session_idle_expired') return scheduleRetry()
             clearAuthState()
-            router.replace('/login')
+            router.replace(denial.code === 'session_idle_expired' ? '/login?reason=idle' : '/login?reason=expired')
             return
           }
           const data = await res.json()
@@ -704,7 +710,7 @@ function DashboardLayoutContent({
             <button type="button" onClick={() => setSessionAttempt(value => value + 1)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">
               <RefreshCw aria-hidden="true" className="h-4 w-4" /> Reintentar
             </button>
-            {!isOffline && <a href="/login" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">Iniciar sesión</a>}
+            {!isOffline && <a href="/login?reauth=1" className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">Iniciar sesión</a>}
           </div>
         </section>
       </main>

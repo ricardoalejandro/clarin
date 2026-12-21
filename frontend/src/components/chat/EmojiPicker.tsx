@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback, useId, type ReactNode } from 
 import { createPortal } from 'react-dom'
 import { Smile } from 'lucide-react'
 import dynamic from 'next/dynamic'
+import { chatViewerOwnsEscape } from './chatExperience'
 import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayRegistration, useOperationalOverlayTarget } from '@/components/operational-window/OperationalOverlayContext'
 
 const Picker = dynamic(() => import('./LocalizedEmojiPicker'), {
@@ -30,6 +31,7 @@ interface EmojiPickerContentProps {
   width: number | string
   height: number | string
   searchPlaceholder?: string
+  autoFocusSearch?: boolean
   preferNative?: boolean
 }
 
@@ -38,12 +40,14 @@ export function EmojiPickerContent({
   width,
   height,
   searchPlaceholder = 'Buscar emoji...',
+  autoFocusSearch = true,
   preferNative,
 }: EmojiPickerContentProps) {
   return (
     <Picker
       onEmojiClick={(emojiData: { emoji: string }) => onEmojiSelect(emojiData.emoji)}
       searchPlaceHolder={searchPlaceholder}
+      autoFocusSearch={autoFocusSearch}
       preferNative={preferNative}
       width={width}
       height={height}
@@ -104,7 +108,7 @@ export default function EmojiPicker({ onEmojiSelect, buttonClassName, isOpen: co
       }
     }
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !isOpen || e.isComposing || e.defaultPrevented) return
+      if (e.key !== 'Escape' || !isOpen || e.isComposing || e.defaultPrevented || chatViewerOwnsEscape()) return
       e.preventDefault()
       e.stopPropagation()
       close()

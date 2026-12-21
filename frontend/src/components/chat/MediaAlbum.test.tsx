@@ -8,7 +8,7 @@ import { albumMember, albumSwipe, conversationRows } from './mediaAlbums'
 import MessageBubble from './MessageBubble'
 import { useChatMedia } from './useChatMedia'
 
-vi.mock('./useChatMedia', () => ({ useChatMedia: vi.fn((url: string, _variant: string, enabled = true) => enabled ? url : undefined) }))
+vi.mock('./useChatMedia', () => ({ useChatMedia: vi.fn((url: string, _variant: string, enabled = true) => ({ src: enabled ? url : undefined })) }))
 
 const photo = (index: number, props: Partial<Message> = {}): Message => ({
   id: 'row-' + index, message_id: 'wa-' + index, from_jid: 'author', account_id: 'account',

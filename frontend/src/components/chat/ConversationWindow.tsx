@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { ChatMediaActive } from './chatInboxSession'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import type { Message } from '@/types/chat'
+import type { Chat, Message } from '@/types/chat'
+import { isGroupChat } from '@/utils/chatGroups'
+import { ChatSenders } from './ChatSender'
+import { groupChatMessages } from './messageGrouping'
 import { canonicalChatMediaUrl } from '@/utils/chatMediaUrl'
 import { estimateHistoryRow, HISTORY_PAGE_SIZE } from './conversationHistory'
 import { albumMember, conversationRows, type AlbumRow } from './mediaAlbums'
@@ -14,6 +18,7 @@ type Props = {
   anchor: RefObject<{ id?: string } | null>
   viewport: RefObject<HTMLDivElement | null>
   rows: Message[]
+  chat?: Chat
   active?: boolean
   author?: string
   target?: string
@@ -23,7 +28,7 @@ type Props = {
 
 // Album membership is a display projection. Viewer selection follows the
 // original message ID through prepends, WebSocket changes and virtual unmounts.
-export function ConversationWindow({ ref, rows, anchor, viewport, active = true, author, target, loadEarlier, children }: Props) {
+export function ConversationWindow({ ref, rows, chat, anchor, viewport, active = true, author, target, loadEarlier, children }: Props) {
   const groups = useMemo(() => conversationRows(rows), [rows])
   const [viewId, open] = useState('')
   const [selected, showDetail] = useState<{ id: string; target?: string }>()
@@ -52,16 +57,18 @@ export function ConversationWindow({ ref, rows, anchor, viewport, active = true,
     const detail = focused ?? result
     const album = {
       ids: row.items.map(item => item.id).join(' '),
-      grid: <MediaAlbum items={row.items} author={author} focused={detail} onOpen={open} onCollapse={focused && focused !== result ? () => showDetail(undefined) : undefined} />,
+      grid: <MediaAlbum items={row.items} isGroup={isGroupChat(chat)} continued={groupChatMessages(rows[row.index - 1], row.first)} author={author} focused={detail} onOpen={open} onCollapse={focused && focused !== result ? () => showDetail(undefined) : undefined} />,
       detail: Boolean(detail),
     }
     return children(detail ?? row.first, row.index, album)
   }
 
-  return <>
+  return <ChatMediaActive.Provider value={active}>
     {leading && <div className="flex justify-center"><button type="button" onClick={loadEarlier} className="min-h-11 rounded-xl bg-white px-3 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50">Cargar mensajes anteriores</button></div>}
-    {groups.length <= 100 ? groups.map(renderRow)
-      : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
+    <ChatSenders chat={chat} rows={rows}>
+      {groups.length <= 100 ? groups.map(renderRow)
+        : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
+    </ChatSenders>
     {current && items && <ImageViewer src={canonicalChatMediaUrl(current.media_url)} isOpen messageId={current.id}
       album={{ items, index, onNavigate: open, onShowMessage: () => {
         showDetail({ id: current.id, target })
@@ -73,7 +80,7 @@ export function ConversationWindow({ ref, rows, anchor, viewport, active = true,
         })
       } }}
       onClose={() => open('')} />}
-  </>
+  </ChatMediaActive.Provider>
 }
 
 type MeasuredProps = Pick<Props, 'ref' | 'viewport' | 'anchor'> & {

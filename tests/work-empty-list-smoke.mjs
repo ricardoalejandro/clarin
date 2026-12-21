@@ -1,3 +1,4 @@
+import { signInLoopbackFixture } from '../scripts/qa/fixture-login.mjs'
 import { chromium, expect as baseExpect } from '@playwright/test'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -16,8 +17,7 @@ let page, environment, source, destination, task
 const checks = [], errors = [], snapshots = []
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block', bypassCSP: true })
-  const login = await context.request.post(backend + '/api/auth/login', { data: { username: env.ADMIN_USER, password: env.ADMIN_PASSWORD } })
-  if (!login.ok()) { const failure = await login.json().catch(() => ({})); throw Error('QA login failed ' + login.status() + ' code ' + (failure.code || 'unspecified')) }
+  await signInLoopbackFixture(context.request, backend, { username: env.ADMIN_USER, password: env.ADMIN_PASSWORD })
   const request = async (method, path, data) => {
     const response = await context.request.fetch(backend + path, { method, ...(data ? { data } : {}) })
     const result = await response.json().catch(() => ({}))

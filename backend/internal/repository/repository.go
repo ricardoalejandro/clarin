@@ -531,7 +531,7 @@ func (r *UserAccountRepository) GetByUserAndAccount(ctx context.Context, userID,
 
 func (r *UserAccountRepository) GetPreferredByUserID(ctx context.Context, userID uuid.UUID) (*domain.UserAccount, error) {
 	return scanUserAccount(r.db.QueryRow(ctx, userAccountProjection+`
-		WHERE ua.user_id=$1
+		WHERE ua.user_id=$1 AND a.is_active
 		ORDER BY ua.is_default DESC,ua.created_at,ua.id
 		LIMIT 1`, userID))
 }
@@ -549,7 +549,7 @@ func (r *UserAccountRepository) MarkSelected(ctx context.Context, userID, accoun
 
 func (r *UserAccountRepository) ListRecentForUser(ctx context.Context, userID, activeAccountID uuid.UUID, limit int) ([]*domain.UserAccount, error) {
 	rows, err := r.db.Query(ctx, userAccountProjection+`
-		WHERE ua.user_id=$1
+		WHERE ua.user_id=$1 AND a.is_active
 		ORDER BY (ua.account_id=$2) DESC,ua.last_selected_at DESC NULLS LAST,ua.is_default DESC,LOWER(a.name),ua.account_id
 		LIMIT $3`, userID, activeAccountID, limit)
 	if err != nil {
@@ -580,7 +580,7 @@ func (r *UserAccountRepository) SearchForUser(ctx context.Context, userID uuid.U
 		cursorID = cursor.ID
 	}
 	rows, err := r.db.Query(ctx, userAccountProjection+`
-		WHERE ua.user_id=$1
+		WHERE ua.user_id=$1 AND a.is_active
 		  AND (LOWER(a.name) LIKE '%'||LOWER($2::text)||'%' OR LOWER(COALESCE(a.slug,'')) LIKE '%'||LOWER($2::text)||'%')
 		  AND ($3::text='' OR LOWER(a.name)>$3::text OR (LOWER(a.name)=$3::text AND ua.account_id>$4::uuid))
 		ORDER BY LOWER(a.name),ua.account_id
@@ -636,7 +636,7 @@ func (r *UserAccountRepository) Exists(ctx context.Context, userID, accountID uu
 
 func (r *UserAccountRepository) CountByUserID(ctx context.Context, userID uuid.UUID) (int, error) {
 	var count int
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM user_accounts WHERE user_id = $1`, userID).Scan(&count)
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM user_accounts ua JOIN accounts a ON a.id=ua.account_id WHERE ua.user_id=$1 AND a.is_active`, userID).Scan(&count)
 	return count, err
 }
 
@@ -889,7 +889,7 @@ type AccountRepository struct {
 func (r *AccountRepository) GetAll(ctx context.Context) ([]*domain.Account, error) {
 	rows, err := r.db.Query(ctx, `
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
-				a.max_users_override, a.session_idle_timeout_minutes, a.trusted_session_idle_timeout_minutes,
+				a.max_users_override, a.session_idle_timeout_minutes, `+trustedSessionIdleSQL+`,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
 				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,
@@ -923,7 +923,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 	a := &domain.Account{}
 	err := r.db.QueryRow(ctx, `
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
-				a.max_users_override, a.session_idle_timeout_minutes, a.trusted_session_idle_timeout_minutes,
+				a.max_users_override, a.session_idle_timeout_minutes, `+trustedSessionIdleSQL+`,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
 				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.default_incoming_stage_id, a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,

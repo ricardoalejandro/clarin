@@ -3,12 +3,14 @@
 import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { getTrustedSessionScope, tryRefreshTokenOutcome } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
-import { ChatInboxSession } from './chatInboxSession'
+import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
 import { imageHash, lookupPreview, openPreview, savePreview } from './privateChatThumbnails'
+import { mediaRequest, type MediaVariant } from './chatMediaPath'
+import { MediaFailure, readChatMedia, type MediaPriority } from './chatMediaQueue'
 
-type Variant = 'thumb' | 'full' | 'video'
+export { mediaRequest }
 type Entry = {
-  id: string; providerId?: string; controller: AbortController; consumers: number; src?: string
+  id: string; providerId?: string; controller: AbortController; consumers: Set<{ priority: MediaPriority }>; src?: string
   expires: number; bytes: number; pending: Promise<string>
 }
 const entries = new Map<string, Entry>()
@@ -31,6 +33,9 @@ function subscribeMedia(fn: () => void) {
 export function clearChatMedia(revoked?: string) {
   if (revoked) {
     for (const [k,e] of entries) if (e.providerId === revoked || e.id === revoked) release(k,e)
+    // A mounted consumer must drop the revoked URL too, without requesting
+    // the same message again or invalidating every other open resource.
+    listeners.forEach(fn => fn())
     return
   }
   if (!entries.size) return
@@ -41,55 +46,68 @@ export function clearChatMedia(revoked?: string) {
 let installed = false
 function prune() {
   for (const [k,e] of entries) {
-    if (!e.consumers && (!e.src || entries.size > 90 || total > 48 * MiB || e.expires <= Date.now())) release(k,e)
+    if (!e.consumers.size && (!e.src || entries.size > 90 || total > 48 * MiB || e.expires <= Date.now())) release(k,e)
   }
 }
 
-export function mediaRequest(url: string, variant: Variant, id?: string, size?: number | null) {
-  const match = /^\/api\/media\/file\/([a-f\d-]{36})\//i.exec(url)
-  if (!match || !id || !/^[a-f\d-]{36}$/i.test(id)) return null
-  const path = '/api/chats/media/' + id + '?view=' + variant
-  // Preserve range streaming for long clips. Never download them just for a poster.
-  return { account: match[1], path, stream: variant === 'video' && !(size && size > 0 && size <= 4 * MiB) }
+function priority(entry: Entry): MediaPriority {
+  let result: MediaPriority = 'prefetch'
+  for (const consumer of entry.consumers) {
+    if (consumer.priority === 'viewer') return 'viewer'
+    if (consumer.priority === 'visible') result = 'visible'
+  }
+  return result
 }
 
-async function fetchMedia(path: string, account: string, scope: string, thumb: boolean, entry: Entry, operator?: string) {
-  const signal = entry.controller.signal
-  const current = () => !signal.aborted && scope === getAuthScope() && !isAuthIdentityChanging(scope)
-  const trusted = thumb && operator && getTrustedSessionScope(account)
+async function fetchMedia(path: string, account: string, scope: string, variant: MediaVariant, entry: Entry, operator?: string) {
+  const current = () => entry.consumers.size > 0 && !entry.controller.signal.aborted && scope === getAuthScope() && !isAuthIdentityChanging(scope)
+  const trusted = variant === 'thumb' && operator && getTrustedSessionScope(account)
   const allowed = () => current() && !!trusted && trusted === getTrustedSessionScope(account)
   let hash = ''
-  let cached
+  let cached: Awaited<ReturnType<typeof lookupPreview>>
   if (trusted && typeof indexedDB !== 'undefined' && globalThis.crypto?.subtle) {
     try {
       hash = await imageHash([account,operator,path].join('|'))
       cached = await Promise.race([lookupPreview(hash), new Promise<undefined>(resolve => setTimeout(resolve, 35))])
     } catch { /* Private browsing or unavailable IndexedDB. */ }
   }
-  const request = (revision?: string) => fetch(path, {
-    credentials: 'same-origin', cache: 'no-store', signal,
-    headers: revision ? { 'X-Chat-Revision': revision } : {},
-  })
-  if (!current()) throw new DOMException('Session changed', 'AbortError')
-  let response = await request(cached?.revision)
-  if (response.status === 401 && current() && await tryRefreshTokenOutcome() === 'refreshed' && current()) response = await request()
-  let blob: Blob | undefined
-  if (response.status === 204 && cached && allowed()) {
-    try { blob = await openPreview(cached,response.headers.get('X-Chat-Preview-Key') || '') } catch { /* New key or damaged copy. */ }
-    if (!allowed()) blob = undefined
-    if (!blob && current()) response = await request()
-  }
-  if (!blob) {
-    if (!response.ok || response.status === 204 || !current()) throw new Error('Unavailable')
-    if (Number(response.headers.get('content-length')) > (thumb ? 12 : 16) * MiB) return path
-    blob = await response.blob()
-    if (!/^image\/(?:jpeg|png|gif|webp)$|^video\/(?:mp4|webm|quicktime)$/i.test(blob.type)) return path
+  const { blob, headers } = await readChatMedia(entry.controller.signal, () => priority(entry), async signal => {
+    const request = (revision?: string) => {
+      if (!current() || signal.aborted) throw new DOMException('Session changed', 'AbortError')
+      return fetch(path, {
+        credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+        headers: revision ? { 'X-Chat-Revision': revision } : {},
+      })
+    }
+    let response = await request(cached?.revision)
+    if (response.status === 401 && current() && !signal.aborted && await tryRefreshTokenOutcome() === 'refreshed') response = await request()
+    if (response.status === 204 && cached && allowed()) {
+      try {
+        const blob = await openPreview(cached,response.headers.get('X-Chat-Preview-Key') || '')
+        if (allowed()) return { blob, headers: response.headers }
+      } catch { /* New key or damaged copy: re-read from this same slot. */ }
+      cached = undefined
+      response = await request()
+    }
+    if (!response.ok || response.status === 204) {
+      void response.body?.cancel().catch(() => {})
+      throw new MediaFailure(response.status, response.headers.get('Retry-After'))
+    }
+    const limit = (variant === 'thumb' ? 12 : 16) * MiB
+    if (Number(response.headers.get('content-length')) > limit) {
+      void response.body?.cancel().catch(() => {})
+      throw new MediaFailure(413)
+    }
+    const blob = await response.blob()
+    const validType = variant === 'video' ? /^video\/(?:mp4|webm|quicktime)$/i : /^image\/(?:jpeg|png|gif|webp)$/i
+    if (!blob.size || blob.size > limit || !validType.test(blob.type)) throw new MediaFailure(415)
     const key = response.headers.get('X-Chat-Preview-Key')
     const revision = response.headers.get('X-Chat-Revision')
-    if (hash && key && revision && allowed()) void savePreview(hash,revision,key,blob,allowed).catch(() => {})
-  }
+    if (hash && key && revision && allowed() && !signal.aborted) void savePreview(hash,revision,key,blob,allowed).catch(() => {})
+    return { blob, headers: response.headers }
+  })
   if (!current()) throw new DOMException('Session changed','AbortError')
-  if (response.headers.get('X-Chat-Cache') === 'session') entry.expires = Date.now() + 5 * 60000
+  if (headers.get('X-Chat-Cache') === 'session') entry.expires = Date.now() + 5 * 60000
   entry.src = URL.createObjectURL(blob)
   entry.bytes = blob.size
   total += blob.size
@@ -97,51 +115,73 @@ async function fetchMedia(path: string, account: string, scope: string, thumb: b
   return entry.src
 }
 
-export function useChatMedia(url: string | null | undefined, variant: Variant, enabled = true, messageId?: string, size?: number | null, providerId?: string) {
+function subscribeVisibility(listener: () => void) {
+  document.addEventListener('visibilitychange', listener)
+  return () => document.removeEventListener('visibilitychange', listener)
+}
+
+type Options = { revision?: number; priority?: MediaPriority }
+type Result = { key: string; src?: string; issue?: 'unavailable' | 'temporary' }
+const failed = (error: unknown): Result['issue'] =>
+  error instanceof MediaFailure && !error.transient ? 'unavailable' : 'temporary'
+
+export function useChatMedia(url: string | null | undefined, variant: MediaVariant, enabled = true, messageId?: string, size?: number | null, providerId?: string, options?: Options) {
   const scope = useSyncExternalStore(subscribeAuthScope,getAuthScope,() => '')
-  const info = enabled && url ? mediaRequest(url,variant,messageId,size) : null
-  const path = info?.path
-  const account = info?.account
-  const stream = info?.stream
   const owner = useContext(ChatInboxSession)
-  const operator = owner && owner.account_id === account && (!owner.scope || owner.scope === scope) ? owner.id : undefined
+  const active = useContext(ChatMediaActive)
+  const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden, () => true)
+  const info = url ? mediaRequest(url, variant, messageId, size) : null
+  const path = info?.path
+  const account = info?.account ?? owner?.account_id ?? ''
+  const operator = owner?.id
+  const stream = info?.stream
+  const valid = !!scope && !isAuthIdentityChanging(scope) && (!owner || (owner.account_id === account && (!owner.scope || owner.scope === scope)))
   const generation = useSyncExternalStore(subscribeMedia, () => version, () => 0)
-  const k = [scope,operator,generation,path,url].join('|')
-  const [loaded,setLoaded] = useState<{key:string;src:string}>()
+  const k = JSON.stringify([scope, owner?.sessionScope, account, operator, generation, path, url, options?.revision])
+  const [loaded,setLoaded] = useState<Result>()
+  const result = loaded?.key === k ? loaded : undefined
+  const existing = useSyncExternalStore(subscribeMedia, () => entries.get(k), () => undefined)
+  const requestPriority = options?.priority ?? 'visible'
+  const run = valid && active && enabled && (visible || !!result?.src) && !result?.issue
+
   useEffect(() => {
-    if (!path || !account || !messageId || !scope || stream || isAuthIdentityChanging(scope)) return
+    if (!run || !path || !messageId || stream || scope !== getAuthScope()) return
     if (!installed) {
       installed = true
       subscribeAuthScope(() => clearChatMedia())
     }
     prune()
+    const consumer = { priority: requestPriority }
     let entry = entries.get(k)
     if (entry) {
       entry.providerId ||= providerId
       entries.delete(k)
       entries.set(k,entry)
-      entry.consumers++
+      entry.consumers.add(consumer)
     } else {
-      entry = {id:messageId,providerId,controller:new AbortController(),consumers:1,bytes:0,expires:0,pending:Promise.resolve('')}
+      entry = {id:messageId,providerId,controller:new AbortController(),consumers:new Set([consumer]),bytes:0,expires:0,pending:Promise.resolve('')}
       entries.set(k,entry)
-      entry.pending = fetchMedia(path,account,scope,variant === 'thumb',entry,operator)
+      entry.pending = fetchMedia(path,account,scope,variant,entry,operator)
     }
-    let active = true
-    const show = (src:string) => {
-      if (active && scope === getAuthScope() && !entry.controller.signal.aborted) setLoaded({key:k,src})
+    const show = (result: Result) => {
+      if (entry.consumers.has(consumer) && scope === getAuthScope() && !entry.controller.signal.aborted) setLoaded(result)
     }
-    void entry.pending.then(show,() => show(path))
+    void entry.pending.then(src => show({key:k,src}), error => show({key:k,issue:failed(error)}))
     return () => {
-      active = false
-      entry.consumers--
+      entry.consumers.delete(consumer)
       queueMicrotask(prune)
     }
-  },[k,scope,account,path,messageId,variant,stream,operator,providerId])
-  if (!enabled || !url) return undefined
-  if (!info) return url
-  if (!scope || isAuthIdentityChanging(scope)) return undefined
-  if (stream) return path
-  if (loaded?.key === k && entries.has(k)) return loaded.src
-  const warm = entries.get(k)
-  return warm && warm.expires > Date.now() ? warm.src : undefined
+  },[run,k,scope,account,path,messageId,variant,stream,operator,providerId,requestPriority])
+
+  const retry = () => {
+    // A browser decoder may reject a successful HTTP response. Don't replay
+    // that same broken blob when the user explicitly asks for a new copy.
+    if (existing?.src && !existing.consumers.size) release(k, existing)
+    setLoaded(undefined)
+  }
+  const src = !valid || !active || !enabled || !url ? undefined
+    : !info ? url // Local drafts and historical resources without a message UUID.
+    : stream ? path
+    : existing && ((existing.consumers.size > 0 && existing.src === result?.src) || existing.expires > Date.now()) ? existing.src : undefined
+  return { src, issue: valid ? result?.issue : 'unavailable' as const, retry }
 }

@@ -388,6 +388,9 @@ func (s *Server) setupRoutes() {
 	// Auth routes (no auth required)
 	auth := api.Group("/auth")
 	auth.Post("/login", s.handleLogin)
+	selectionLimit := limiter.New(limiter.Config{Max: 180, Expiration: time.Minute, KeyGenerator: clientIP})
+	auth.Post("/login/accounts", selectionLimit, s.handleLoginAccounts)
+	auth.Post("/login/select", selectionLimit, s.handleLoginSelect)
 	auth.Post("/refresh", s.handleRefreshToken)
 	auth.Post("/whiteboard-session", s.handleBootstrapWhiteboardSession)
 	auth.Post("/logout", s.handleLogout)
@@ -568,6 +571,7 @@ func (s *Server) setupRoutes() {
 	chats.Delete("/batch", s.handleDeleteChatsBatch)
 	chats.Post("/:id/contact", s.handleLinkChatContact)
 	chats.Get("/:id/opportunities/:opportunityId", s.handleGetChatOpportunity)
+	chats.Get("/:id/line-avatar", s.handleGetLineAvatar)
 	chats.Get("/:id/group", s.handleGetChatGroup)
 	chats.Get("/:id/group/participants", s.handleGetGroupParticipants)
 	chats.Get("/:id/group/participants/:participantJID", s.handleGetGroupParticipantProfile)
@@ -1704,13 +1708,14 @@ func (s *Server) wsUpgrade(c *fiber.Ctx) error {
 
 func (s *Server) handleLogin(c *fiber.Ctx) error {
 	var req struct {
-		Username               string     `json:"username"`
-		Password               string     `json:"password"`
-		TurnstileToken         string     `json:"turnstile_token"`
-		OfflineReauthUserID    *uuid.UUID `json:"offline_reauth_user_id"`
-		OfflineReauthAccountID *uuid.UUID `json:"offline_reauth_account_id"`
-		TrustedDevice          bool       `json:"trusted_device"`
-		Incognito              bool       `json:"incognito"`
+		Username                 string     `json:"username"`
+		Password                 string     `json:"password"`
+		TurnstileToken           string     `json:"turnstile_token"`
+		SupportsAccountSelection bool       `json:"supports_account_selection"`
+		OfflineReauthUserID      *uuid.UUID `json:"offline_reauth_user_id"`
+		OfflineReauthAccountID   *uuid.UUID `json:"offline_reauth_account_id"`
+		TrustedDevice            bool       `json:"trusted_device"`
+		Incognito                bool       `json:"incognito"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -1727,10 +1732,13 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "invalid_offline_reauth_context"})
 	}
 
-	token, refreshToken, user, accountCount, session, authorityEffect, err := s.services.Auth.LoginWithOptions(c.Context(), username, req.Password, s.cfg.JWTSecret,
-		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito}, restrictions...)
+	result, authorityEffect, err := s.services.Auth.BeginBrowserLogin(c.Context(), username, req.Password, s.cfg.JWTSecret,
+		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito, SupportsAccountSelection: req.SupportsAccountSelection}, restrictions...)
 	s.notifyWhiteboardAuthorityEffect(authorityEffect)
 	if err != nil {
+		if errors.Is(err, service.ErrLoginAccountUnavailable) {
+			return writeLoginSelectionError(c, err)
+		}
 		if errors.Is(err, service.ErrIncognitoNotAllowed) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"success": false, "code": "incognito_not_allowed", "error": err.Error()})
 		}
@@ -1749,39 +1757,7 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		s.recordSecurityEvent(c.Context(), eventType, username, c, map[string]interface{}{"reason": err.Error()})
 		return c.Status(401).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
-	s.recordSecurityEventWithRefs(c.Context(), "login_success", username, c, &user.AccountID, &user.ID, map[string]interface{}{
-		"account_name": user.AccountName,
-	})
-
-	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
-
-	// Build permissions for response (mirrors JWT logic)
-	// Per-account admin/super_admin gets full access
-	activeRole := user.Role
-	isAdmin := domain.HasAccountAdminAuthority(activeRole, user.IsSuperAdmin)
-	permissions := []string{domain.PermAll}
-	if !isAdmin {
-		permissions, _ = s.repos.UserAccount.GetUserPermissions(c.Context(), user.ID, user.AccountID)
-	}
-	session.ServerNow = time.Now().UTC()
-
-	return c.JSON(fiber.Map{
-		"success": true,
-		"user": fiber.Map{
-			"id":             user.ID,
-			"username":       user.Username,
-			"email":          user.Email,
-			"display_name":   user.DisplayName,
-			"is_admin":       isAdmin,
-			"is_super_admin": user.IsSuperAdmin,
-			"role":           user.Role,
-			"account_id":     user.AccountID,
-			"account_name":   user.AccountName,
-			"permissions":    permissions,
-		},
-		"account_count": accountCount,
-		"session":       session,
-	})
+	return s.writeBrowserLogin(c, result)
 }
 
 func (s *Server) clearAuthCookies(c *fiber.Ctx) {
@@ -1827,9 +1803,9 @@ func (s *Server) handleLogout(c *fiber.Ctx) error {
 	}
 
 	if claims != nil {
-		s.services.Auth.Logout(c.Context(), claims, refreshToken)
+		s.teamPresence.logout(s.services.Auth.Logout(c.Context(), claims, refreshToken))
 	} else {
-		s.services.Auth.LogoutByRefreshToken(c.Context(), refreshToken)
+		s.teamPresence.logout(s.services.Auth.LogoutByRefreshToken(c.Context(), refreshToken))
 	}
 
 	s.clearAuthCookies(c)
@@ -1900,17 +1876,23 @@ func (s *Server) handleGetMe(c *fiber.Ctx) error {
 	userID := c.Locals("user_id").(uuid.UUID)
 	accountID := c.Locals("account_id").(uuid.UUID)
 	user, err := s.services.Auth.GetUser(c.Context(), userID)
-	if err != nil || user == nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return writeAccountAuthorityFailure(c, err)
+	}
+	if user == nil || !user.IsActive {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "User not found"})
 	}
 
 	membership, membershipErr := s.repos.UserAccount.GetByUserAndAccount(c.Context(), userID, accountID)
-	if membershipErr != nil {
+	if membershipErr != nil && !errors.Is(membershipErr, pgx.ErrNoRows) {
+		return writeAccountAuthorityFailure(c, membershipErr)
+	}
+	if membership == nil {
 		return c.Status(403).JSON(fiber.Map{"success": false, "error": "Account access revoked"})
 	}
 	accountCount, countErr := s.repos.UserAccount.CountByUserID(c.Context(), userID)
 	if countErr != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudieron cargar las cuentas"})
+		return writeAuthValidationFailure(c, service.ErrAuthSessionUnavailable)
 	}
 	activeAccountName := membership.AccountName
 
@@ -3970,6 +3952,7 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 		Body            string `json:"body"`
 		MediaURL        string `json:"media_url,omitempty"`
 		MediaType       string `json:"media_type,omitempty"` // image, video, gif, audio, document, sticker
+		AudioPTT        bool   `json:"audio_ptt,omitempty"`
 		MediaFilename   string `json:"media_filename,omitempty"`
 		ChatID          string `json:"chat_id,omitempty"`
 		QuotedMessageID string `json:"quoted_message_id,omitempty"`
@@ -3983,6 +3966,15 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 	if err := whatsapp.ValidateAudioCaption(req.MediaType, req.Body); err != nil {
 		return writeAudioSendError(c, err)
 	}
+	var voiceURL string
+	if req.AudioPTT {
+		var valid bool
+		if voiceURL, valid = s.manualVoiceNoteURL(c, accountID, req.MediaType, req.MediaURL); !valid {
+			return c.Status(422).JSON(fiber.Map{"success": false, "code": "audio_voice_invalid", "error": "Selecciona una grabación válida de este chat."})
+		}
+	}
+	// Check the original URL, including its private upload grant. Only the
+	// canonical, capability-free object identity travels with a recording.
 	if err := s.authorizeMediaPublication(c, req.MediaURL); err != nil {
 		return mediaPublicationDenied(c, err)
 	}
@@ -4012,31 +4004,14 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 
 	var message *domain.Message
 
-	if req.MediaURL != "" && req.MediaType != "" {
-		if req.QuotedMessageID != "" {
-			// Media replies need the same server-authoritative quote resolution as
-			// text replies; otherwise WhatsApp renders them as ordinary messages.
-			quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr := s.resolveOutboundQuote(
-				c.Context(), accountID, deviceID, req.ChatID, req.QuotedMessageID, req.To,
-			)
-			if quoteErr != nil {
-				if apiErr, ok := quoteErr.(*fiber.Error); ok {
-					return c.Status(apiErr.Code).JSON(fiber.Map{"success": false, "error": apiErr.Message})
-				}
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar el mensaje original"})
-			}
-			message, err = s.services.Chat.SendMediaReplyMessageWithFilename(
-				c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename,
-				quotedID, quotedBody, quotedSender, quotedIsFromMe,
-			)
-		} else {
-			message, err = s.services.Chat.SendMediaMessageWithFilename(c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename)
-		}
-	} else if req.QuotedMessageID != "" {
+	var quotedID, quotedBody, quotedSender string
+	var quotedIsFromMe bool
+	if req.QuotedMessageID != "" {
 		// Resolve the quoted message authoritatively inside this account/chat.
 		// Client-supplied preview fields remain accepted for compatibility but
 		// never define the WhatsApp context or the persisted quote.
-		quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr := s.resolveOutboundQuote(
+		var quoteErr error
+		quotedID, quotedBody, quotedSender, quotedIsFromMe, quoteErr = s.resolveOutboundQuote(
 			c.Context(), accountID, deviceID, req.ChatID, req.QuotedMessageID, req.To,
 		)
 		if quoteErr != nil {
@@ -4045,9 +4020,20 @@ func (s *Server) handleSendMessage(c *fiber.Ctx) error {
 			}
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar el mensaje original"})
 		}
+	}
+	switch {
+	case req.AudioPTT:
+		message, err = s.services.Chat.SendVoiceNote(c.Context(), deviceID, req.To, voiceURL, quotedID, quotedBody, quotedSender, quotedIsFromMe)
+	case req.MediaURL != "" && req.MediaType != "" && quotedID != "":
+		message, err = s.services.Chat.SendMediaReplyMessageWithFilename(
+			c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename,
+			quotedID, quotedBody, quotedSender, quotedIsFromMe,
+		)
+	case req.MediaURL != "" && req.MediaType != "":
+		message, err = s.services.Chat.SendMediaMessageWithFilename(c.Context(), deviceID, req.To, req.Body, req.MediaURL, req.MediaType, req.MediaFilename)
+	case quotedID != "":
 		message, err = s.services.Chat.SendReplyMessage(c.Context(), deviceID, req.To, req.Body, quotedID, quotedBody, quotedSender, quotedIsFromMe)
-	} else {
-		// Send text message
+	default:
 		message, err = s.services.Chat.SendMessage(c.Context(), deviceID, req.To, req.Body)
 	}
 
@@ -4858,6 +4844,14 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": folderErr.Error()})
 	}
 
+	recording, requestErr := voiceRecordingRequest(c, folder, file.Size)
+	if requestErr != nil {
+		if requestErr.Code == fiber.StatusConflict {
+			return writeAuthValidationFailure(c, service.ErrAuthSessionScopeChanged)
+		}
+		return c.Status(requestErr.Code).JSON(fiber.Map{"success": false, "error": requestErr.Message})
+	}
+
 	// Validate file size (max 50MB)
 	if file.Size > 50*1024*1024 {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "File too large (max 50MB)"})
@@ -4878,9 +4872,40 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 		contentType = "application/octet-stream"
 	}
 
-	data, err := io.ReadAll(src)
-	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "Failed to read file"})
+	var data []byte
+	if recording {
+		// Charge the entire multipart request when its length is known.
+		// file.Size is computed by the parser, not provided by the client.
+		buffered := int64(c.Request().Header.ContentLength())
+		if buffered < 0 {
+			buffered = whatsapp.MaxVoiceRecordingBytes
+		}
+		data, err = whatsapp.NormalizeVoiceRecording(c.Context(), src, max(file.Size, buffered))
+		if err != nil {
+			return writeAudioSendError(c, err)
+		}
+		// A logout, account switch or revoked permission during encoding
+		// must stop the upload before even looking up a duplicate.
+		claims := c.Locals("claims").(*service.JWTClaims)
+		session, err := s.services.Auth.SessionSnapshot(c.Context(), claims.SessionID, claims.UserID, accountID)
+		if err != nil {
+			return writeAuthValidationFailure(c, err)
+		}
+		if session.Scope != c.Get("X-Chat-Session-Scope") {
+			return writeAuthValidationFailure(c, service.ErrAuthSessionScopeChanged)
+		}
+		if err := s.hydrateAccountScopedClaims(c.Context(), claims); err != nil {
+			return writeAccountAuthorityFailure(c, err)
+		}
+		if !hasModulePermission(claims.Permissions, domain.PermChats) {
+			return c.Status(403).JSON(fiber.Map{"success": false, "error": "No tienes permiso para enviar notas de voz."})
+		}
+		cleanFilename, contentType = recordingFilename, whatsapp.VoiceRecordingMIME
+	} else {
+		data, err = io.ReadAll(src)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"success": false, "error": "Failed to read file"})
+		}
 	}
 	hashBytes := sha256.Sum256(data)
 	rawContentHash := fmt.Sprintf("%x", hashBytes[:])
@@ -4909,7 +4934,7 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 			return c.Status(503).JSON(fiber.Map{"success": false, "error": "No se pudo actualizar el inventario de la carga.", "code": "upload_inventory_failed"})
 		}
 		proxyURL := s.uploadPreviewURL(c, existing.ObjectKey)
-		return c.JSON(fiber.Map{
+		return writeDirectUploadResponse(c, recording, fiber.Map{
 			"success":        true,
 			"public_url":     proxyURL,
 			"proxy_url":      proxyURL,
@@ -4994,7 +5019,7 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 
 	proxyURL = s.uploadPreviewURL(c, objectKey)
 	publicURL = proxyURL
-	return c.JSON(fiber.Map{
+	return writeDirectUploadResponse(c, recording, fiber.Map{
 		"success":        true,
 		"public_url":     publicURL,
 		"proxy_url":      proxyURL,
@@ -5061,6 +5086,10 @@ func (s *Server) handleMediaProxy(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "File not found"})
 	}
 	allowed, err := s.authorizeOrdinaryMediaChecked(c, objectKey)
+	if errors.Is(err, errMediaCatalogBusy) {
+		c.Set("Retry-After", "1")
+		return storageSelfServiceError(c, fiber.StatusTooManyRequests, "media_busy", "Hay varias descargas en curso. Inténtalo en un momento.")
+	}
 	if err != nil {
 		return storageSelfServiceError(c, 503, "storage_unavailable", "No se pudo comprobar el archivo. Inténtalo de nuevo.")
 	}
@@ -15623,10 +15652,12 @@ func (s *Server) handleWebSocket(c *websocket.Conn) {
 	// Re-read the canonical Redis session immediately before the atomic hub
 	// registration barrier. If invalidation won before this read it fails here;
 	// if invalidation races after the read, RegisterAtAuthorityEpoch rejects it.
+	admission := s.teamPresence.beginJoin(claims)
 	validationCtx, validationCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	session, validationErr := s.services.Auth.SessionSnapshot(validationCtx, claims.SessionID, claims.UserID, claims.AccountID)
 	validationCancel()
 	if validationErr != nil {
+		s.teamPresence.cancelJoin(admission)
 		closeCode := websocket.ClosePolicyViolation
 		closeReason := "session invalidated"
 		if errors.Is(validationErr, service.ErrAuthSessionUnavailable) {
@@ -15650,12 +15681,13 @@ func (s *Server) handleWebSocket(c *websocket.Conn) {
 		return current.Deadline(), 0
 	})
 	if !s.hub.RegisterAtAuthorityEpoch(client, authorityEpoch) {
+		s.teamPresence.cancelJoin(admission)
 		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "authority changed"), time.Now().Add(time.Second))
 		_ = c.Close()
 		return
 	}
 
-	leaveTeam := s.teamPresence.join(claims, session)
+	leaveTeam := s.teamPresence.join(admission, claims, session)
 	defer leaveTeam()
 	go client.WritePump()
 	client.ReadPump()
@@ -16875,6 +16907,12 @@ func (s *Server) handleSwitchAccount(c *fiber.Ctx) error {
 		return c.Status(403).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 
+	// This switch has already revoked the old browser session. Preserve
+	// reconnect grace for a visible reload of the very same account.
+	if claims.AccountID != targetAccountID || session.Incognito {
+		previous := claims.BrowserSessionRef()
+		s.teamPresence.logout(&previous)
+	}
 	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
 
 	// Compute permissions for response — per-account admin gets full access

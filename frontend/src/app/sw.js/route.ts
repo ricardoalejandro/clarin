@@ -577,7 +577,7 @@ function offlineV5NetworkAPIAllowed(request, url, meta) {
   if (method === 'POST' && (url.pathname === '/api/offline/v5/sync/challenge' || url.pathname === '/api/offline/v5/sync')) return true;
   if (!transitionOpen(meta, 'v5')) return false;
   return method === 'GET' && url.pathname === '/api/public/security-config'
-    || method === 'POST' && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/logout');
+    || method === 'POST' && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/login/select' || url.pathname === '/api/auth/login/accounts' || url.pathname === '/api/auth/logout');
 }
 
 async function protectOfflineV5API(request) {

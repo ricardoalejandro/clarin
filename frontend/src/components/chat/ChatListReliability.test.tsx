@@ -115,6 +115,26 @@ describe('chat list search and selection', () => {
     expect(screen.getByText('Propio')).toBeInTheDocument()
   })
 
+  it.each([
+    { event: 'new_message', ptt: true, once: false, body: '', preview: '🎙️ Nota de voz' },
+    { event: 'message_sent', ptt: true, once: false, body: '', preview: '🎙️ Nota de voz' },
+    { event: 'new_message', ptt: false, once: false, body: '', preview: '🎵 Audio' },
+    { event: 'new_message', ptt: true, once: true, body: 'Privado', preview: '🎙️ Nota de voz' },
+    { event: 'new_message', ptt: undefined, once: true, body: 'Privado', preview: '🎵 Audio' },
+    { event: 'message_sent', ptt: false, once: false, body: 'Descripción', preview: 'Descripción' },
+  ])('shows an audio preview on $event (PTT $ptt, listen once $once)', async ({ event, ptt, once, body, preview }) => {
+    await act(async () => reads[0].finish([{ ...ana, account_id: 'local' }], 'local'))
+    const current = { account_id: 'local', chat_id: ana.id }
+    const message = {
+      ...current, id: 'audio', message_type: 'audio', audio_ptt: ptt, is_view_once: once,
+      is_from_me: event === 'message_sent', body, timestamp: '2027-01-01T00:00:00Z',
+    }
+    await act(async () => emit(event, { ...current, message }))
+    expect(screen.getByText(preview)).toBeInTheDocument()
+    expect(screen.queryByText('Privado')).toBeNull()
+    expect(screen.queryByText('Sin mensajes')).toBeNull()
+  })
+
   it('Enter during a changed query only searches and never opens an old result', async () => {
     await finish(0, [ana, bob])
     type('An')

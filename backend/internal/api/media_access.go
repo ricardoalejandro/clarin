@@ -252,12 +252,15 @@ func (s *Server) authorizeOrdinaryMediaChecked(c *fiber.Ctx, objectKey string) (
 	if allowed, err := ordinaryContactAvatarAllowed(ctx, s.repos.DB(), claims, objectKey); allowed || err != nil {
 		return allowed, err
 	}
-	refs, err := storageSelfServiceObjectReferences(ctx, s.repos.DB(), accountID, objectKey, s.storage)
+	if allowed, err := s.legacyChatKeyAllowed(ctx, claims, objectKey); allowed || err != nil {
+		return allowed, err
+	}
+	refs, err := s.legacyMediaReferences(ctx, accountID, objectKey)
 	if err != nil {
 		return false, err
 	}
-	if len(refs) > 0 && storageSelfServiceCanRead(claims, refs) {
-		return true, nil
+	if allowed, err := s.legacyReadableReference(ctx, claims, objectKey, refs); allowed || err != nil {
+		return allowed, err
 	}
 	ownCtx := context.WithValue(ctx, storageSelectedReferenceSnapshotKey{}, &storageSelectedReferenceSnapshot{account: accountID, querier: s.repos.DB(), stores: []*storage.Storage{s.storage}, refs: map[string][]storageSelfServiceReference{objectKey: refs}})
 	if _, allowed, err := s.storageOwnUploadReadAllowed(ownCtx, s.repos.DB(), accountID, claims.UserID, objectKey); err != nil {

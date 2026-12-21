@@ -1975,7 +1975,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
           emoji: '👍',
           operation_id: expect.any(String),
         })
-        await expect(textMessage.getByRole('button', { name: 'Quitar 👍' })).toHaveCount(1)
+        await expect(textMessage.getByRole('button', { name: 'Ver quién reaccionó con 👍' })).toHaveCount(1)
       })
     }
   })
@@ -2032,7 +2032,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
         emoji: item.emoji,
         operation_id: expect.any(String),
       })
-      await expect(message.getByRole('button', { name: `Quitar ${item.emoji}` })).toHaveCount(1)
+      await expect(message.getByRole('button', { name: `Ver quién reaccionó con ${item.emoji}` })).toHaveCount(1)
     }
 
     await expect.poll(() => webSocket?.clientMessages.some(message => message.includes('subscribe_chat')) || false).toBe(true)
@@ -2055,32 +2055,33 @@ test.describe('Clarin responsive authenticated matrix', () => {
     webSocket!.send(echo)
     webSocket!.send(echo)
     const textMessage = page.locator('[data-whatsapp-message-id="wa-in-1"]')
-    await expect(textMessage.getByRole('button', { name: 'Quitar 👍' })).toHaveCount(1)
+    await expect(textMessage.getByRole('button', { name: 'Ver quién reaccionó con 👍' })).toHaveCount(1)
 
     const beforeChange = reactions.requests.length
     await reactWithQuickEmoji(page, 'wa-in-1', '❤️')
     await expect.poll(() => reactions.requests.length).toBe(beforeChange + 1)
-    await expect(textMessage.getByRole('button', { name: 'Quitar ❤️' })).toHaveCount(1)
-    await expect(textMessage.getByRole('button', { name: 'Quitar 👍' })).toHaveCount(0)
+    await expect(textMessage.getByRole('button', { name: 'Ver quién reaccionó con ❤️' })).toHaveCount(1)
+    await expect(textMessage.getByRole('button', { name: 'Ver quién reaccionó con 👍' })).toHaveCount(0)
 
     const beforeRemoval = reactions.requests.length
-    await textMessage.getByRole('button', { name: 'Quitar ❤️' }).click()
+    const { toolbar } = await openQuickReactions(page, 'wa-in-1')
+    await toolbar.getByRole('button', { name: 'Quitar reacción ❤️' }).click()
     await expect.poll(() => reactions.requests.length).toBe(beforeRemoval + 1)
     expect(reactions.requests.at(-1)).toMatchObject({ target_message_id: 'wa-in-1', emoji: '' })
-    await expect(textMessage.getByRole('button', { name: 'Quitar ❤️' })).toHaveCount(0)
+    await expect(textMessage.getByRole('button', { name: 'Ver quién reaccionó con ❤️' })).toHaveCount(0)
 
     const imageMessage = page.locator('[data-whatsapp-message-id="wa-image-1"]')
     const releaseFailure = reactions.deferFailure('WhatsApp rechazó la reacción simulada')
     const beforeFailure = reactions.requests.length
     await reactWithQuickEmoji(page, 'wa-image-1', '😂')
     await expect.poll(() => reactions.requests.length).toBe(beforeFailure + 1)
-    await expect(imageMessage.getByRole('button', { name: 'Quitar 😂' })).toHaveCount(1)
-    await expect(imageMessage.getByRole('button', { name: 'Reaccionar con 🙏' })).toHaveCount(1)
+    await expect(imageMessage.getByRole('button', { name: 'Ver quién reaccionó con 😂' })).toHaveCount(1)
+    await expect(imageMessage.getByRole('button', { name: 'Ver quién reaccionó con 🙏' })).toHaveCount(1)
     releaseFailure()
     await expect(page.getByText('WhatsApp rechazó la reacción simulada', { exact: true })).toBeVisible()
-    await expect(imageMessage.getByRole('button', { name: 'Quitar ❤️' })).toHaveCount(1)
-    await expect(imageMessage.getByRole('button', { name: 'Quitar 😂' })).toHaveCount(0)
-    await expect(imageMessage.getByRole('button', { name: 'Reaccionar con 🙏' })).toHaveCount(1)
+    await expect(imageMessage.getByRole('button', { name: 'Ver quién reaccionó con ❤️' })).toHaveCount(1)
+    await expect(imageMessage.getByRole('button', { name: 'Ver quién reaccionó con 😂' })).toHaveCount(0)
+    await expect(imageMessage.getByRole('button', { name: 'Ver quién reaccionó con 🙏' })).toHaveCount(1)
 
     const emojiMessage = page.locator('[data-whatsapp-message-id="wa-emoji-1"]')
     const releaseFirstIntent = reactions.deferSuccess()
@@ -2089,37 +2090,36 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect.poll(() => reactions.requests.length).toBe(beforeRapidChange + 1)
     await reactWithQuickEmoji(page, 'wa-emoji-1', '😂')
     expect(reactions.requests).toHaveLength(beforeRapidChange + 1)
-    await expect(emojiMessage.getByRole('button', { name: 'Quitar 😂' })).toHaveCount(1)
+    await expect(emojiMessage.getByRole('button', { name: 'Ver quién reaccionó con 😂' })).toHaveCount(1)
     releaseFirstIntent()
     await expect.poll(() => reactions.requests.length).toBe(beforeRapidChange + 2)
     expect(reactions.requests.at(-1)).toMatchObject({ target_message_id: 'wa-emoji-1', emoji: '😂' })
-    await expect(emojiMessage.getByRole('button', { name: 'Quitar 😂' })).toHaveCount(1)
+    await expect(emojiMessage.getByRole('button', { name: 'Ver quién reaccionó con 😂' })).toHaveCount(1)
   })
 
-  test('WhatsApp móvil mantiene acciones táctiles y permite reaccionar por pulsación larga', async ({ page }) => {
-    test.skip(!useMockSession, 'Esta prueba usa API simulada')
-    test.setTimeout(60_000)
-    await page.setViewportSize({ width: 375, height: 812 })
-    await authenticate(page)
-    const reactions = await installReactionMutationMock(page)
-    await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
-    await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
+  test.describe('WhatsApp táctil', () => {
+    test.use({ hasTouch: true })
+    test('WhatsApp móvil mantiene acciones táctiles y permite reaccionar por pulsación larga', async ({ page }) => {
+      test.skip(!useMockSession, 'Esta prueba usa API simulada')
+      test.setTimeout(60_000)
+      await page.setViewportSize({ width: 375, height: 812 })
+      await authenticate(page)
+      const reactions = await installReactionMutationMock(page)
+      await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
 
-    const stickerMessage = page.locator('[data-whatsapp-message-id="wa-sticker-1"]')
-    await expect(stickerMessage.getByRole('button', { name: 'Más acciones del mensaje' })).toBeVisible()
-    const touchSurface = stickerMessage.locator('[role="group"]').first()
-    await touchSurface.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 190, clientY: 430, button: 0 })
-    await page.waitForTimeout(550)
-    await touchSurface.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 190, clientY: 430, button: 0 })
-    const selection = page.getByTestId('message-selection-header')
-    await expect(selection).toBeVisible()
-    await selection.getByRole('button', { name: 'Más acciones del mensaje' }).click()
-    const menu = page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })
-    await expectInsideVisualViewport(page, menu)
-    await menu.getByRole('button', { name: 'Reaccionar con 👍' }).click()
-    await expect.poll(() => reactions.requests.length).toBe(1)
-    expect(reactions.requests[0]).toMatchObject({ target_message_id: 'wa-sticker-1', emoji: '👍' })
-    await expect(stickerMessage.getByRole('button', { name: 'Quitar 👍' })).toHaveCount(1)
+      const stickerMessage = page.locator('[data-whatsapp-message-id="wa-sticker-1"]')
+      const touchSurface = stickerMessage.locator('[role="group"]').first()
+      await touchSurface.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 190, clientY: 430, button: 0 })
+      await page.waitForTimeout(550)
+      await touchSurface.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 190, clientY: 430, button: 0 })
+      const menu = page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })
+      await expectInsideVisualViewport(page, menu)
+      await menu.getByRole('button', { name: 'Reaccionar con 👍' }).click()
+      await expect.poll(() => reactions.requests.length).toBe(1)
+      expect(reactions.requests[0]).toMatchObject({ target_message_id: 'wa-sticker-1', emoji: '👍' })
+      await expect(stickerMessage.getByRole('button', { name: 'Ver quién reaccionó con 👍' })).toHaveCount(1)
+    })
   })
 
   test('Contactos conserva el corte medido 979/980 y reserva 480 px para la conversación', async ({ page }) => {

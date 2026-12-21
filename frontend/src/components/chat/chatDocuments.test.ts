@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { chatDocumentDescriptor, isPdfChatDocument } from '@/utils/chatDocuments'
+import type { Message } from '@/types/chat'
+import { chatDocumentDescriptor, isPdfChatDocument, isChatDocumentCurrent } from '@/utils/chatDocuments'
 
 describe('chat document classification', () => {
   it('classifies PDFs using MIME, original filename and canonical URL fallbacks', () => {
@@ -19,10 +20,21 @@ describe('chat document classification', () => {
       media_size: 2048,
     }, '/api/media/file/account/file.pdf')).toEqual({
       sessionId: 'row-1:/api/media/file/account/file.pdf',
+      messageId: 'row-1',
       src: '/api/media/file/account/file.pdf',
       filename: 'contrato.pdf',
       mimeType: 'application/pdf',
       size: 2048,
     })
   })
+})
+
+it('closes an open document when the message disappears or becomes unavailable', () => {
+  const message = { id: 'one', message_type: 'document', media_url: '/api/media/file/account/one.pdf' } as Message
+  const descriptor = chatDocumentDescriptor(message, '/api/chats/media/one?slot=document')
+  expect(isChatDocumentCurrent(descriptor, [message])).toBe(true)
+  expect(isChatDocumentCurrent(descriptor, [])).toBe(false)
+  for (const patch of [{ id: 'two' }, { is_revoked: true }, { is_view_once: true }, { media_deleted: true }, { media_url: undefined }]) {
+    expect(isChatDocumentCurrent(descriptor, [{ ...message, ...patch }])).toBe(false)
+  }
 })

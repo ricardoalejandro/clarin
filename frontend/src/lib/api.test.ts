@@ -246,7 +246,7 @@ describe('auth session evidence', () => {
     localStorage.setItem(AUTH_REFRESHED_KEY, '1749999999000')
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
       JSON.stringify({ success: false }),
-      { status: 401, headers: { 'Content-Type': 'application/json' } },
+      { status: 401, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } },
     ))
 
     await expect(tryRefreshToken()).resolves.toBe(false)
@@ -260,6 +260,11 @@ describe('auth session evidence', () => {
       JSON.stringify({ success: false, code: 'authorization_unavailable' }),
       { status: 503, headers: { 'Content-Type': 'application/json' } },
     ))],
+    ['an interstitial', () => Promise.resolve(new Response('<html>maintenance</html>', { status: 403 }))],
+    ['an unmarked API denial', () => Promise.resolve(new Response('{"success":false}', { status: 401,
+      headers: { 'Content-Type': 'application/json' } }))],
+    ['a malformed response', () => Promise.resolve(new Response('{}', { status: 401,
+      headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } }))],
     ['a network failure', () => Promise.reject(new TypeError('network unavailable'))],
   ] as const)('preserves auth markers when refresh has %s', async (_label, refreshResult) => {
     localStorage.setItem('token', 'cookie-session')
@@ -272,6 +277,20 @@ describe('auth session evidence', () => {
     expect(localStorage.getItem('token')).toBe('cookie-session')
     expect(localStorage.getItem(AUTH_REFRESHED_KEY)).toBe('1749999999000')
     expect(localStorage.getItem(LAST_ACTIVITY_KEY)).toBe('1750000000000')
+  })
+
+  it.each(['json', 'blob', 'upload'])('keeps the session if a fresh JWT is rejected in a single %s request', async kind => {
+    markAuthTokenRefreshed()
+    const denied = () => new Response('{"success":false}', { status: 401 })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(denied())
+      .mockResolvedValueOnce(new Response('{"success":true}'))
+      .mockResolvedValueOnce(denied())
+    const response = kind === 'json' ? await api('/api/example')
+      : kind === 'blob' ? await apiBlob('/api/example') : await apiUpload('/api/example', new FormData())
+    expect(response).toMatchObject({ success: false, status: 503 })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(localStorage.getItem('token')).toBe('cookie-session')
   })
 
   it('returns a recoverable 503 instead of logging out when proactive refresh is unavailable', async () => {
@@ -518,6 +537,37 @@ describe('account session policy', () => {
     await expect(retryOnlineSession()).resolves.toBe(true)
     expect(getOnlineSessionNotice()).toBe('none')
     expect(fetchMock.mock.lastCall?.[1]?.body).toBeUndefined()
+  })
+
+  it('retries a paused session once when connectivity returns without recording activity', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_750_000_000_000)
+    const now = Date.now()
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('NOT AVAILABLE', { status: 403 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, session: session(now + 61_000, now + 300_000) })))
+    markAuthTokenRefreshed(session(now, now + 61_000))
+    initIdleTimeout()
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(getOnlineSessionNotice()).toBe('unavailable')
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.lastCall?.[1]?.body).toBeUndefined()
+    expect(getOnlineSessionNotice()).toBe('none')
+    expect(localStorage.getItem('token')).toBe('cookie-session')
+  })
+
+  it('ignores an old logout event delivered after the browser has signed in again', () => {
+    const now = Date.now()
+    const logout = JSON.stringify({ at: now - 5000, reason: 'manual' })
+    localStorage.setItem('clarin:logout_at', logout)
+    markAuthTokenRefreshed(session(now, now + 61_000))
+    initIdleTimeout()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'clarin:logout_at', newValue: logout }))
+    expect(localStorage.getItem('token')).toBe('cookie-session')
+    expect(getOnlineSessionTiming()?.session.account_id).toBe('account-a')
   })
 
   it('discards a bootstrap response from the account active before a tab switch', () => {

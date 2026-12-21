@@ -220,11 +220,11 @@ func (p *DevicePool) ShareMessageWithID(ctx context.Context, deviceID uuid.UUID,
 		if source.MediaURL == nil || strings.TrimSpace(*source.MediaURL) == "" {
 			return nil, forwardFailure("forward_media_unavailable", false, fmt.Errorf("el archivo no está disponible"))
 		}
-		var requiredPTT *bool
-		if uploadKind == domain.MessageTypeAudio {
-			requiredPTT = source.AudioPTT
+		audioMode := uploadAttachment
+		if uploadKind == domain.MessageTypeAudio && source.AudioPTT != nil && *source.AudioPTT {
+			audioMode = uploadExistingVoice
 		}
-		media, err = p.uploadMedia(ctx, deviceID, *source.MediaURL, uploadKind, requiredPTT)
+		media, err = p.uploadMedia(ctx, deviceID, *source.MediaURL, uploadKind, audioMode)
 		if err != nil {
 			return nil, forwardPreparationFailure("forward_media_unavailable", err)
 		}

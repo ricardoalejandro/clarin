@@ -63,6 +63,29 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('conversation search', () => {
+  it.each(['search', 'desktop emoji', 'mobile emoji'])('reserves Escape for reaction details above %s', async surface => {
+    if (surface === 'mobile emoji') {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 600))
+    }
+    await mount(() => response({}))
+    if (surface === 'search') fireEvent.click(button('Buscar en la conversación'))
+    else fireEvent.click(await screen.findByRole('button', { name: surface === 'mobile emoji' ? 'Abrir selector de emojis' : 'Abrir selector de emojis y stickers' }))
+    const underlying = surface === 'search' ? screen.getByRole('searchbox') : screen.getByRole('tab', { name: 'Emojis' })
+    const dialog = document.createElement('dialog')
+    dialog.dataset.chatOverlay = 'message-reactions'
+    dialog.open = true
+    document.body.append(dialog)
+    try {
+      // Do not cancel the native dialog's Escape handling in a capture listener.
+      expect(fireEvent.keyDown(dialog, { key: 'Escape' })).toBe(true)
+      expect(underlying).toBeVisible()
+    } finally {
+      dialog.remove()
+    }
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(underlying).not.toBeInTheDocument()
+  })
+
   it('opens the canonical search target without reading newer arrivals, even while fetching the context', async () => {
     let resolve!: (reply: Response) => void
     const reads: string[] = []
