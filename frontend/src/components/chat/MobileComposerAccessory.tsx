@@ -1,9 +1,10 @@
 'use client'
 
-import { memo } from 'react'
+import { memo, useRef } from 'react'
 import { Smile, Sticker } from 'lucide-react'
 import { EmojiPickerContent } from './EmojiPicker'
 import StickerPicker from './StickerPicker'
+import styles from './MobileComposerAccessory.module.css'
 
 export type MobileComposerAccessoryTab = 'emoji' | 'sticker'
 
@@ -45,15 +46,17 @@ function MobileComposerAccessory({
   onToggleSavedSticker,
   onRefreshSavedStickers,
 }: MobileComposerAccessoryProps) {
+  const touchTray = height !== undefined && !autoFocusEmojiSearch
+  const tonePress = useRef(false)
   return (
     <section
       id={height === undefined ? undefined : 'mobile-composer-accessory'}
       data-testid={height === undefined ? undefined : 'mobile-composer-accessory'}
       aria-label="Emojis y stickers"
-      className="flex shrink-0 flex-col overflow-hidden border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]"
+      className={`flex shrink-0 flex-col overflow-hidden border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] ${touchTray ? styles.touch : ''}`}
       style={{ height: height ?? '100%' }}
     >
-      <div role="tablist" aria-label="Contenido para el mensaje" className="grid h-11 shrink-0 grid-cols-2 border-b border-slate-100 bg-slate-50 px-2"
+      <div role="tablist" aria-label="Contenido para el mensaje" className={`${styles.tabs} grid h-11 shrink-0 grid-cols-2 border-b border-slate-100 bg-slate-50 px-2`}
         onKeyDown={event => {
           if (!canSendStickers || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
           event.preventDefault()
@@ -65,18 +68,20 @@ function MobileComposerAccessory({
         <button
           type="button"
           role="tab"
+          aria-label="Emojis"
           aria-selected={activeTab === 'emoji'}
           tabIndex={activeTab === 'emoji' ? 0 : -1}
           onClick={() => onTabChange('emoji')}
           className={`relative flex min-h-11 items-center justify-center gap-2 px-3 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${activeTab === 'emoji' ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}
         >
           <Smile className="h-4 w-4" />
-          Emojis
+          <span className={styles.label}>Emojis</span>
           {activeTab === 'emoji' && <span className="absolute inset-x-4 bottom-0 h-0.5 rounded-full bg-emerald-600" />}
         </button>
         <button
           type="button"
           role="tab"
+          aria-label="Stickers"
           aria-selected={activeTab === 'sticker'}
           tabIndex={activeTab === 'sticker' ? 0 : -1}
           onClick={() => onTabChange('sticker')}
@@ -85,7 +90,7 @@ function MobileComposerAccessory({
           className={`relative flex min-h-11 items-center justify-center gap-2 px-3 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-40 ${activeTab === 'sticker' ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}
         >
           <Sticker className="h-4 w-4" />
-          Stickers
+          <span className={styles.label}>Stickers</span>
           {activeTab === 'sticker' && <span className="absolute inset-x-4 bottom-0 h-0.5 rounded-full bg-emerald-600" />}
         </button>
       </div>
@@ -97,7 +102,23 @@ function MobileComposerAccessory({
             Preparando {activeTab === 'emoji' ? 'emojis' : 'stickers'}…
           </div>
         ) : activeTab === 'emoji' ? (
-          <div role="region" aria-label="Selector de emojis" className="h-full overflow-hidden">
+          <div
+            role="region"
+            aria-label="Selector de emojis"
+            className="h-full overflow-hidden"
+            onPointerDownCapture={event => {
+              tonePress.current = touchTray && event.target instanceof Element && !!event.target.closest('.epr-tone')
+            }}
+            onKeyDownCapture={() => { tonePress.current = false }}
+            onFocusCapture={event => {
+              // The picker automatically focuses search after picking a skin tone.
+              // A touch on a tone should leave the keyboard closed.
+              if (touchTray && tonePress.current && event.target instanceof HTMLInputElement) {
+                tonePress.current = false
+                event.target.blur()
+              }
+            }}
+          >
             <EmojiPickerContent
               preferNative
               autoFocusSearch={autoFocusEmojiSearch}

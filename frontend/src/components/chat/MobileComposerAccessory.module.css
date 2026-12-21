@@ -1,0 +1,144 @@
+/* Keep the standard picker on older WebViews that cannot expand the search field. */
+@supports selector(:has(*)) {
+  .touch {
+    position: relative;
+    isolation: isolate;
+    /* Two 44px toolbars, a 24px heading and five 40px rows on a typical phone. */
+    min-height: min(calc(313px + env(safe-area-inset-bottom)), calc(var(--app-height) * .5));
+    max-height: calc(var(--app-height) * .56);
+  }
+
+  .touch :global(.epr-main) {
+    --epr-header-padding: 0;
+    --epr-horizontal-padding: 8px;
+    --epr-category-padding: 0;
+    --epr-search-bar-inner-padding: 12px;
+    --epr-highlight-color: #047857;
+    --epr-category-label-height: 24px;
+    --epr-category-label-text-color: #64748b;
+    border: none;
+    border-radius: 0;
+  }
+
+  /* Search and skin tone share the top row with the tabs. The category strip
+     follows the scrollable grid. Leave the picker's virtualized rows intact. */
+  .touch :global(.epr-header) {
+    display: contents;
+  }
+
+  .touch :global(.epr-header) > :has(:global(.epr-search-container)) {
+    height: 44px;
+    flex-shrink: 0;
+    padding: 0 4px;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .touch :global(.epr-icn-search) {
+    pointer-events: none;
+  }
+
+  .touch :global(.epr-skin-tones) {
+    padding-right: 14px;
+    box-sizing: content-box;
+    transition: none;
+  }
+
+  .touch :global(.epr-skin-tones):not(:has([style*="scale("])) :global(.epr-tone):global(.epr-active)::after {
+    content: '';
+    position: absolute;
+    inset: -14px;
+  }
+
+  .touch :global(.epr-search-container) {
+    flex: 0 0 44px;
+  }
+
+  .touch :global(.epr-search-container) input {
+    font-size: 16px;
+    padding: 0 33px;
+    transition: none;
+  }
+
+  .touch :global(.epr-search-container) input:placeholder-shown:not(:focus) {
+    background: transparent;
+    border-color: transparent;
+    padding: 0;
+  }
+
+  .touch :global(.epr-search-container) input:placeholder-shown:not(:focus)::placeholder {
+    opacity: 0;
+  }
+
+  .touch .tabs {
+    margin-inline: 48px;
+    padding: 0;
+    border: 0;
+    background: white;
+  }
+
+  /* Keep the tab row in flow while the lazy picker loads and on the stickers tab. */
+  .touch:has(:global(.epr-main)) .tabs {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 4;
+  }
+
+  /* The picker scales the active tone only while its horizontal palette is open. */
+  .touch:has(:global(.epr-tone)[style*="scale("]) .tabs {
+    visibility: hidden;
+  }
+
+  .touch:has(:global(.epr-search-container) input:is(:focus,:not(:placeholder-shown))) .tabs {
+    left: auto;
+    width: 88px;
+  }
+
+  .touch:has(:global(.epr-search-container) input:is(:focus,:not(:placeholder-shown))) .tabs .label {
+    display: none;
+  }
+
+  .touch :global(.epr-search-container):has(input:is(:focus,:not(:placeholder-shown))) {
+    flex: 1;
+    margin-right: 94px;
+  }
+
+  .touch .tabs button svg {
+    flex-shrink: 0;
+  }
+
+  .touch :global(.epr-category-nav) {
+    order: 1;
+    flex: none;
+    height: 44px;
+    border-top: 1px solid #f1f5f9;
+    align-items: center;
+    justify-content: space-around;
+  }
+
+  .touch :global(.epr-category-nav) :global(.epr-cat-btn)::after {
+    content: '';
+    position: absolute;
+    inset: -6px -2px;
+  }
+
+  /* The picker computes columns from the list width. Inset the whole list,
+     not each category, so the last column stays fully tappable. */
+  .touch :global(.epr-emoji-list) {
+    width: round(down, 100%, var(--epr-emoji-fullsize));
+    margin-inline: auto;
+  }
+
+  .touch :global(.epr-emoji-category-label) {
+    display: block;
+    line-height: var(--epr-category-label-height);
+    position: static;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: none;
+  }
+
+  .touch :global(.epr-emoji-category-label)::first-letter {
+    text-transform: uppercase;
+  }
+}

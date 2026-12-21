@@ -476,6 +476,66 @@ test('team roster keeps the header and search visible, with notices above the di
 test.describe('Touch keyboard', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
 
+  test('keeps several full-size rows reachable next to a multiline draft on a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 716 })
+    const qa = await fixture(page)
+    await page.goto(`${baseURL}/dashboard/chats`)
+    await page.locator('[data-chat-row-id="chat-1"]').tap()
+    const editor = page.locator('[data-chat-keyboard-target="true"]:visible')
+    await editor.tap()
+    await page.keyboard.insertText('Este es un mensaje de prueba')
+    await page.getByRole('button', { name: 'Abrir selector de emojis', exact: true }).tap()
+    const tray = page.getByTestId('mobile-composer-accessory')
+    const grid = tray.locator('.epr-body')
+    const completeRows = () => grid.evaluate(body => {
+      const area = body.getBoundingClientRect()
+      const rows = new Map<number, number>()
+      for (const item of body.querySelectorAll('button[data-unified]')) {
+        const rect = item.getBoundingClientRect()
+        if (rect.height < 40 || rect.width < 40 || rect.top < area.top || rect.bottom > area.bottom ||
+          rect.left < area.left || rect.right > area.right) continue
+        const visible = (y: number) => item.contains(document.elementFromPoint(rect.left + rect.width / 2, y))
+        if (visible(rect.top + 1) && visible(rect.bottom - 1)) rows.set(rect.top, (rows.get(rect.top) || 0) + 1)
+      }
+      return [...rows.values()].filter(count => count >= 8).length
+    })
+    await expect(grid).toBeVisible()
+    await expect.poll(completeRows).toBeGreaterThanOrEqual(5)
+    await grid.evaluate(el => { el.scrollTop = 831 })
+    await expect.poll(completeRows).toBeGreaterThanOrEqual(4)
+    await expect(editor).toBeInViewport({ ratio: 1 })
+    const food = tray.getByRole('tab', { name: /comida/i })
+    await expect(food).toBeInViewport({ ratio: 1 })
+    await food.tap()
+    const fruit = grid.locator('[data-unified="1f347"]').first()
+    await expect(fruit).toBeInViewport()
+    await fruit.tap()
+    await expect(editor).toContainText('prueba🍇')
+
+    await tray.locator('.epr-skin-tones .epr-active').tap()
+    const tone = tray.locator('.epr-tone-1f3fd')
+    await tone.tap()
+    await expect(tone).toHaveAttribute('aria-pressed', 'true')
+    const search = tray.getByPlaceholder('Buscar emoji...')
+    await expect(tray.getByRole('tab', { name: 'Stickers', exact: true })).toBeVisible()
+    await expect(search).not.toBeFocused()
+    await search.tap()
+    await search.fill('gato')
+    const cat = grid.locator('[data-unified="1f431"]').first()
+    await expect(cat).toBeInViewport()
+    await cat.tap()
+    await expect(editor).toContainText('prueba🍇🐱')
+    await tray.getByRole('tab', { name: 'Stickers', exact: true }).tap()
+    await expect(grid).toHaveCount(0)
+    await tray.getByRole('tab', { name: 'Emojis', exact: true }).tap()
+    await expect(search).not.toBeFocused()
+    await expect(search).toHaveValue('')
+    await page.getByRole('button', { name: 'Mostrar teclado', exact: true }).tap()
+    await expect(editor).toBeFocused()
+    await expect(editor).toContainText('Este es un mensaje de prueba🍇🐱')
+    expect(qa.sends).toHaveLength(0)
+  })
+
   test('the emoji tray releases the keyboard until search or typing is requested', async ({ page }) => {
     const qa = await fixture(page)
     await page.goto(`${baseURL}/dashboard/chats`)
