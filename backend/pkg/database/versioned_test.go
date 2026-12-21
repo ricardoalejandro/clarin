@@ -192,14 +192,14 @@ func TestVersionedPostgres(t *testing.T) {
         AND NOT EXISTS (SELECT FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect')
         AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=202612170004)`)
 	exec(`ALTER TABLE mcp_event_code_grants DROP COLUMN reconnect_binding;
-		ALTER TABLE accounts ADD COLUMN trusted_session_extended_idle_minutes boolean`)
+		CREATE TABLE account_trusted_session_policies(account_id integer)`)
 	if MigratePending(ctx, db, "qa-first") == nil {
 		t.Fatal("accepted a conflicting extended trusted policy")
 	}
 	check(`SELECT EXISTS (SELECT FROM schema_migrations WHERE id='202612190005_chat_message_album')
         AND NOT EXISTS (SELECT FROM schema_migrations WHERE id='202612200001_trusted_activity')
         AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=202612200001)`)
-	exec(`ALTER TABLE accounts DROP COLUMN trusted_session_extended_idle_minutes;
+	exec(`DROP TABLE account_trusted_session_policies;
 		CREATE TABLE security_events(account_id uuid, type text, metadata jsonb);
 		INSERT INTO accounts(id, trusted_session_idle_timeout_minutes) VALUES
 			('00000000-0000-4000-8000-000000000068',0),
@@ -247,24 +247,33 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612170004 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612200001_trusted_activity'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612200001 AND is_applied`)
-	check(`SELECT count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=10080 AND trusted_session_extended_idle_minutes=43200)>=2
-		AND count(*) FILTER (WHERE trusted_session_extended_idle_minutes=10080)=3
+	check(`SELECT count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=10080 AND p.account_id IS NULL)>=2
+		AND count(*) FILTER (WHERE p.extended_idle_minutes=10080)=3
 		AND bool_and(CASE id
 			WHEN '00000000-0000-4000-8000-000000000068' THEN trusted_session_idle_timeout_minutes=0
 			WHEN '00000000-0000-4000-8000-000000000069' THEN trusted_session_idle_timeout_minutes=120
-			WHEN '00000000-0000-4000-8000-000000000070' THEN trusted_session_extended_idle_minutes=10080
-			ELSE trusted_session_idle_timeout_minutes=10080 END) FROM accounts`)
-	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_extended_idle_minutes SET DEFAULT 10080`)
+			WHEN '00000000-0000-4000-8000-000000000070' THEN trusted_session_idle_timeout_minutes=10080 AND p.extended_idle_minutes=10080
+			ELSE trusted_session_idle_timeout_minutes=10080 END)
+		FROM accounts a LEFT JOIN account_trusted_session_policies p ON p.account_id=a.id`)
+	exec(`ALTER TABLE account_trusted_session_policies ALTER COLUMN extended_idle_minutes SET DEFAULT 10080`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("unexpected trusted extension default accepted")
 	}
-	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_extended_idle_minutes SET DEFAULT 43200`)
-	if _, err := db.Exec(ctx, `UPDATE accounts SET trusted_session_extended_idle_minutes=43201`); err == nil {
-		t.Fatal("trusted timeout accepted more than 30 days")
+	exec(`ALTER TABLE account_trusted_session_policies ALTER COLUMN extended_idle_minutes SET DEFAULT 43200`)
+	for _, invalid := range []int{10079, 43201} {
+		if _, err := db.Exec(ctx, `UPDATE account_trusted_session_policies SET extended_idle_minutes=$1`, invalid); err == nil {
+			t.Fatal("out-of-range trusted extension accepted")
+		}
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO account_trusted_session_policies (account_id) VALUES (gen_random_uuid())`); err == nil {
+		t.Fatal("extension accepted without an account")
 	}
 	exec(`INSERT INTO accounts(id) VALUES ('00000000-0000-4000-8000-000000000067')`)
-	check(`SELECT trusted_session_idle_timeout_minutes=10080 AND trusted_session_extended_idle_minutes=43200
-		 FROM accounts WHERE id='00000000-0000-4000-8000-000000000067'`)
+	check(`SELECT trusted_session_idle_timeout_minutes=10080 AND p.account_id IS NULL
+		 FROM accounts a LEFT JOIN account_trusted_session_policies p ON p.account_id=a.id
+		 WHERE id='00000000-0000-4000-8000-000000000067'`)
+	exec(`INSERT INTO account_trusted_session_policies (account_id) VALUES ('00000000-0000-4000-8000-000000000067')`)
+	check(`SELECT extended_idle_minutes=43200 FROM account_trusted_session_policies WHERE account_id='00000000-0000-4000-8000-000000000067'`)
 	exec(`UPDATE accounts SET trusted_session_idle_timeout_minutes=0 WHERE id='00000000-0000-4000-8000-000000000067'`)
 	check(`SELECT count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=0)=2
 		AND count(*) FILTER (WHERE trusted_session_idle_timeout_minutes=10080)>=2 FROM accounts`)
@@ -278,6 +287,7 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_idle_timeout_minutes SET DEFAULT 10080`)
 	exec(`DELETE FROM accounts WHERE id IN ('00000000-0000-4000-8000-000000000067', '00000000-0000-4000-8000-000000000068',
 		'00000000-0000-4000-8000-000000000069', '00000000-0000-4000-8000-000000000070')`)
+	check(`SELECT NOT EXISTS (SELECT FROM account_trusted_session_policies)`)
 	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)
 	exec(`ALTER TABLE mcp_event_code_grants ALTER COLUMN reconnect_binding SET DEFAULT ''::bytea`)
 	if _, err := MigrationStatus(ctx, db); err == nil {

@@ -1707,13 +1707,14 @@ func (s *Server) wsUpgrade(c *fiber.Ctx) error {
 
 func (s *Server) handleLogin(c *fiber.Ctx) error {
 	var req struct {
-		Username               string     `json:"username"`
-		Password               string     `json:"password"`
-		TurnstileToken         string     `json:"turnstile_token"`
-		OfflineReauthUserID    *uuid.UUID `json:"offline_reauth_user_id"`
-		OfflineReauthAccountID *uuid.UUID `json:"offline_reauth_account_id"`
-		TrustedDevice          bool       `json:"trusted_device"`
-		Incognito              bool       `json:"incognito"`
+		Username                 string     `json:"username"`
+		Password                 string     `json:"password"`
+		TurnstileToken           string     `json:"turnstile_token"`
+		SupportsAccountSelection bool       `json:"supports_account_selection"`
+		OfflineReauthUserID      *uuid.UUID `json:"offline_reauth_user_id"`
+		OfflineReauthAccountID   *uuid.UUID `json:"offline_reauth_account_id"`
+		TrustedDevice            bool       `json:"trusted_device"`
+		Incognito                bool       `json:"incognito"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -1731,7 +1732,7 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 	}
 
 	result, authorityEffect, err := s.services.Auth.BeginBrowserLogin(c.Context(), username, req.Password, s.cfg.JWTSecret,
-		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito}, restrictions...)
+		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito, SupportsAccountSelection: req.SupportsAccountSelection}, restrictions...)
 	s.notifyWhiteboardAuthorityEffect(authorityEffect)
 	if err != nil {
 		if errors.Is(err, service.ErrLoginAccountUnavailable) {

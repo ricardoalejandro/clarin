@@ -139,7 +139,12 @@ func TestBrowserLoginPostgresRedis(t *testing.T) {
 		return data
 	}
 	login := func(trusted bool) response {
-		return request("/login", fiber.Map{"username": username, "password": password, "trusted_device": trusted})
+		t.Helper()
+		response := request("/login", fiber.Map{"username": username, "password": password, "trusted_device": trusted, "supports_account_selection": true})
+		if response.Status != http.StatusOK || !response.Success {
+			t.Fatalf("login fixture expected success, status %d", response.Status)
+		}
+		return response
 	}
 	ordinary := login(false)
 	if !ordinary.Success || ordinary.Selection || ordinary.Session == nil || ordinary.Session.AccountID != a || ordinary.Session.IdleTimeoutMinutes != 30 || ordinary.Session.TrustedDevice || len(ordinary.Cookies) != 3 {
@@ -152,6 +157,17 @@ func TestBrowserLoginPostgresRedis(t *testing.T) {
 	exec(`UPDATE user_accounts SET last_selected_at=NOW() WHERE user_id=$1 AND account_id=$2`, user, b)
 	if bad := request("/login", fiber.Map{"username": username, "password": "invalid"}); bad.Status != 401 || bad.Ticket != "" || len(bad.Accounts) > 0 || len(bad.Cookies) > 0 {
 		t.Fatal("invalid password disclosed account information")
+	}
+	// A separate legacy actor keeps the upgraded user's selection order
+	// intact and exercises the ordinary per-user login rate limit unchanged.
+	legacyUser := uuid.New()
+	legacyName := "qa-legacy-" + legacyUser.String()
+	exec(`INSERT INTO users(id,account_id,username,email,password_hash,display_name,role,is_active,is_admin,is_super_admin)
+		VALUES ($1,$2,$3,$4,$5,'Legacy QA','agent',true,true,true)`, legacyUser, a, legacyName, legacyName+"@example.invalid", string(hash))
+	exec(`INSERT INTO user_accounts(user_id,account_id,role,is_default) VALUES($1,$2,'agent',true)`, legacyUser, a)
+	legacy := request("/login", fiber.Map{"username": legacyName, "password": password})
+	if legacy.Status != 200 || !legacy.Success || legacy.Session == nil || legacy.Session.AccountID != a || legacy.Selection || legacy.Ticket != "" || legacy.Session.Incognito || len(legacy.Cookies) != 3 {
+		t.Fatal("a legacy browser did not receive a visible session on its preferred account")
 	}
 	pending := login(true)
 	if !pending.Selection || pending.Ticket == "" || pending.Session != nil || pending.User != nil || len(pending.Cookies) > 0 ||

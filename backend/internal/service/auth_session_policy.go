@@ -27,8 +27,9 @@ var (
 )
 
 type LoginOptions struct {
-	TrustedDevice bool
-	Incognito     bool
+	SupportsAccountSelection bool
+	TrustedDevice            bool
+	Incognito                bool
 }
 
 type browserSessionPolicy struct {

@@ -24,5 +24,5 @@ export async function signInLoopbackFixture(request, backend, credentials) {
     if (!response.ok()) throw new Error('QA login failed ' + response.status())
     return response.json()
   }
-  return completeFixtureLogin(await post('/api/auth/login', credentials), data => post('/api/auth/login/select', data))
+  return completeFixtureLogin(await post('/api/auth/login', { ...credentials, supports_account_selection: true }), data => post('/api/auth/login/select', data))
 }

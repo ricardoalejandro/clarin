@@ -79,7 +79,10 @@ func (s *AuthService) beginLogin(ctx context.Context, username, password, jwtSec
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && membership == nil {
 			return BrowserLoginResult{}, effect, ErrOfflineIdentityMismatch
 		}
-	case browser && user.IsSuperAdmin:
+		// Older installed clients cannot consume a selection ticket. Preserve
+	// their existing verified, preferred-account login. This negotiates UI
+	// only: neither path can grant a role or bypass account/session policy.
+	case browser && user.IsSuperAdmin && options.SupportsAccountSelection:
 		selection, err := s.prepareLoginSelection(ctx, user, options.TrustedDevice)
 		return BrowserLoginResult{Selection: selection}, effect, err
 	default:

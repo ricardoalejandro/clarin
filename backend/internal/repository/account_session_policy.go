@@ -9,7 +9,9 @@ import (
 // Keep the seven-day compatible column authoritative for disabled or short
 // policies. Older binaries can safely read a shorter cap after rollback.
 const trustedSessionIdleSQL = `CASE WHEN a.trusted_session_idle_timeout_minutes = 10080
-	THEN a.trusted_session_extended_idle_minutes ELSE a.trusted_session_idle_timeout_minutes END`
+	THEN COALESCE((SELECT p.extended_idle_minutes FROM account_trusted_session_policies p
+		WHERE p.account_id=a.id),43200)
+	ELSE a.trusted_session_idle_timeout_minutes END`
 
 func (r *AccountRepository) SessionPolicy(ctx context.Context, id uuid.UUID) (shared, trusted int, err error) {
 	err = r.db.QueryRow(ctx, `SELECT session_idle_timeout_minutes, `+trustedSessionIdleSQL+`
@@ -24,8 +26,13 @@ func (r *AccountRepository) UpdateSessionPolicy(ctx context.Context, id, actorID
 	}
 	defer tx.Rollback(ctx)
 
+	// Serialize both policy rows on their parent. Read the extension in a new
+	// statement so a writer that waited for this lock sees the prior commit.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE`, id); err != nil {
+		return 0, err
+	}
 	var previous, previousTrusted int
-	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes, `+trustedSessionIdleSQL+` FROM accounts a WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &previousTrusted); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes, `+trustedSessionIdleSQL+` FROM accounts a WHERE id=$1`, id).Scan(&previous, &previousTrusted); err != nil {
 		return 0, err
 	}
 	// Older clients update only the shared policy. Preserve the locked value.
@@ -36,9 +43,18 @@ func (r *AccountRepository) UpdateSessionPolicy(ctx context.Context, id, actorID
 	if previous == minutes && previousTrusted == next {
 		return next, tx.Commit(ctx)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2, trusted_session_idle_timeout_minutes=LEAST($3::integer,10080),
-		trusted_session_extended_idle_minutes=GREATEST($3::integer,10080), updated_at=NOW() WHERE id=$1`, id, minutes, next); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2,
+		trusted_session_idle_timeout_minutes=LEAST($3::integer,10080), updated_at=NOW() WHERE id=$1`, id, minutes, next); err != nil {
 		return 0, err
+	}
+	if next != previousTrusted {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO account_trusted_session_policies (account_id, extended_idle_minutes)
+			VALUES ($1, GREATEST($2::integer,10080))
+			ON CONFLICT (account_id) DO UPDATE SET extended_idle_minutes=EXCLUDED.extended_idle_minutes
+		`, id, next); err != nil {
+			return 0, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO security_events (type, account_id, user_id, metadata)

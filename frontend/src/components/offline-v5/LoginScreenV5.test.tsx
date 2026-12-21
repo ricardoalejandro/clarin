@@ -192,6 +192,7 @@ describe('Login normal con copias Offline v5', () => {
     expect(mocks.navigateOnline).not.toHaveBeenCalled()
     const login = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/auth/login')
     expect(JSON.parse(String(login?.[1]?.body))).not.toHaveProperty('incognito')
+    expect(JSON.parse(String(login?.[1]?.body))).toMatchObject({ supports_account_selection: true })
     return screen.getByRole('checkbox', { name: /Entrar en modo incógnito/ })
   }
 

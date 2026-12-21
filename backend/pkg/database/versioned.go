@@ -281,12 +281,16 @@ var migrationChecks = map[string]string{
 	"202612200001_trusted_activity": `SELECT EXISTS (
 		SELECT 1 FROM pg_attribute a
 		JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-		JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conname='accounts_trusted_session_extended_idle_check'
-		WHERE a.attrelid='accounts'::regclass AND a.attname='trusted_session_extended_idle_minutes'
+		JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conname='trusted_session_extension_range'
+		WHERE a.attrelid='account_trusted_session_policies'::regclass AND a.attname='extended_idle_minutes'
 			AND a.atttypid='integer'::regtype AND a.attnotnull AND NOT a.attisdropped
 			AND pg_get_expr(d.adbin,d.adrelid)='43200' AND c.contype='c' AND c.convalidated
-			AND pg_get_expr(c.conbin,c.conrelid)='((trusted_session_extended_idle_minutes >= 10080) AND (trusted_session_extended_idle_minutes <= 43200))'
-	)`,
+			AND pg_get_expr(c.conbin,c.conrelid)='((extended_idle_minutes >= 10080) AND (extended_idle_minutes <= 43200))'
+	) AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='account_trusted_session_policies'::regclass
+			AND contype='p' AND NOT condeferrable AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id)')
+	  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='account_trusted_session_policies'::regclass
+			AND contype='f' AND confrelid='accounts'::regclass AND convalidated
+			AND pg_get_constraintdef(oid)='FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE')`,
 	"202612190005_chat_message_album": `SELECT count(*)=2 FROM pg_attribute
 		WHERE attrelid='messages'::regclass AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef
 		AND ((attname='album_id' AND atttypid='varchar'::regtype AND atttypmod=164)

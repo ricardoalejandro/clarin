@@ -492,6 +492,7 @@ export default function LoginScreen() {
         } : {
           username,
           password,
+          supports_account_selection: true,
           trusted_device: trustedDevice,
           turnstile_token: turnstileToken,
           ...(reauthExpectation ? {
