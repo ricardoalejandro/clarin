@@ -313,6 +313,31 @@ describe('ChatPanel experience invariants', () => {
     expect(gif.getAttribute('src')).toBe('/qa-gif.mp4')
     expect(editor).toHaveValue('Borrador al volver')
   })
+  it('reads locally without sending receipts on a disconnected line or replaying them on reconnect', async () => {
+    const incoming = { ...message, is_from_me: false, is_read: false }
+    const writes: string[] = []
+    let status = 'disconnected'
+    let loads = 0
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/chats/chat-1') {
+        loads++
+        return Promise.resolve(jsonResponse({ success: true, chat: { ...chat, unread_count: writes.length ? 0 : 1 }, device: device(status) }))
+      }
+      if (url.includes('/messages?')) return Promise.resolve(jsonResponse({ success: true, messages: [incoming] }))
+      if (url.endsWith('/read') || url.endsWith('/read-receipt')) writes.push(url)
+      return Promise.resolve(jsonResponse({ success: true, unread_count: 0, stickers: [], quick_replies: [] }))
+    }))
+    render(<ChatPanel chatId={chat.id} initialChat={{ ...chat, unread_count: 1 }} device={device('connected')} />)
+    await waitFor(() => expect(writes).toContain('/api/chats/chat-1/read'))
+    expect(writes).toEqual(['/api/chats/chat-1/read'])
+    status = 'connected'
+    const before = loads
+    act(() => websocket.listeners.forEach(listener => listener({ event: 'device_status', data: { device_id: chat.device_id, status } })))
+    await waitFor(() => expect(loads).toBeGreaterThan(before))
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(writes).toEqual(['/api/chats/chat-1/read'])
+  })
   it('retries a failed WhatsApp receipt once while keeping the successful local read', async () => {
     const incoming = { ...message, is_from_me: false, body: 'Consulta visible' }
     const receipts: string[][] = []

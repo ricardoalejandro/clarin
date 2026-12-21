@@ -5,6 +5,7 @@
 ### Versión 1.0.70 — Chats y novedades
 
 - WhatsMeow pasa a la revisión 6986d8707c02. Se comprueba la recuperación de mensajes ordinarios y se protege el contenido oculto y de una sola vista.
+- Las descargas de historial y archivos respetan el proxy del entorno si no hay una ruta dedicada. La lectura local de un chat desconectado evita intentos de confirmación en WhatsApp.
 - La consulta de participantes parte del grupo activo. Los estados de contactos quedan en memoria por cuenta, línea y sesión, con caducidad, revocación y confirmación de lectura según la privacidad de WhatsApp.
 - Los reenvíos reutilizan una carga por lote y comprueban los reintentos por destino. Compartir en Mi estado requiere una confirmación y la validación del original.
 - La migración aditiva 202612210001_product_release guarda la última entrega vista por cada usuario. La versión del producto y el identificador técnico de la compilación se muestran por separado.

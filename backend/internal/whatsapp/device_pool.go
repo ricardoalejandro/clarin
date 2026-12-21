@@ -361,6 +361,27 @@ func configureMessagingClient(client *whatsmeow.Client) {
 	client.AutomaticMessageRerequestFromPhone = true
 }
 
+// WhatsMeow uses the media client for remote history chunks as well as files.
+// Honor the same environment as the socket unless a dedicated route is required.
+func whatsappMediaProxy() func(*http.Request) (*url.URL, error) {
+	raw := os.Getenv("MEDIA_SOCKS5_PROXY")
+	if raw == "" {
+		return http.ProxyFromEnvironment
+	}
+	proxy, err := url.Parse(raw)
+	if err == nil && proxy.Hostname() != "" {
+		switch proxy.Scheme {
+		case "socks5", "socks5h", "http", "https", "": // net/http also accepts //host:port.
+			return http.ProxyURL(proxy)
+		}
+	}
+	// Never fall through to a different route or expose credentials in a parse error.
+	log.Print("[DevicePool] Invalid MEDIA_SOCKS5_PROXY, media transfers disabled")
+	return func(*http.Request) (*url.URL, error) {
+		return nil, errors.New("invalid MEDIA_SOCKS5_PROXY")
+	}
+}
+
 var configureDeviceProps = sync.OnceFunc(func() {
 	store.DeviceProps.Os = proto.String("Clarin CRM")
 	store.DeviceProps.RequireFullSync = proto.Bool(true)
@@ -431,10 +452,8 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 	client.SetPreLoginHTTPClient(dialClient)
 	client.SetWebsocketHTTPClient(dialClient)
 
-	// Configure media HTTP client with SOCKS5 proxy to bypass CDN throttling.
-	// WhatsApp CDN rate-limits/blocks large uploads (>100KB) from certain IPs.
-	// Route media uploads through Cloudflare WARP SOCKS5 proxy for a clean IP.
 	mediaTransport := &http.Transport{
+		Proxy:                 whatsappMediaProxy(),
 		DisableKeepAlives:     true,
 		ForceAttemptHTTP2:     false,
 		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
@@ -447,15 +466,6 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 		TLSClientConfig: &tls.Config{
 			NextProtos: []string{"http/1.1"},
 		},
-	}
-	// If MEDIA_SOCKS5_PROXY is set (e.g. socks5://172.23.0.1:40001), route CDN uploads through it
-	if proxyURL := os.Getenv("MEDIA_SOCKS5_PROXY"); proxyURL != "" {
-		if parsed, err := url.Parse(proxyURL); err == nil {
-			mediaTransport.Proxy = http.ProxyURL(parsed)
-			log.Printf("[DevicePool] Media uploads will use SOCKS5 proxy: %s", proxyURL)
-		} else {
-			log.Printf("[DevicePool] WARNING: Invalid MEDIA_SOCKS5_PROXY URL: %s (%v)", proxyURL, err)
-		}
 	}
 	client.SetMediaHTTPClient(&http.Client{
 		Timeout:   120 * time.Second,

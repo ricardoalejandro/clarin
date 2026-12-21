@@ -738,13 +738,17 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   // A local read can succeed while WhatsApp is temporarily unreachable. Keep
   // one retry for the same visible conversation and the same sender binding.
   const failedReadReceipts = useMemo(() => new Set<string>(), [
-    chatId, chat?.account_id, chat?.device_id, chat?.jid, chat?.binding_revision,
+    chatId, chat?.account_id, chat?.device_id, chat?.jid, chat?.binding_revision, explicitSenderSession,
   ])
   isActiveRef.current = isActive
   onReadRef.current = onRead
 
+  // A list snapshot can outlive the line. Wait for the canonical device before
+  // deciding whether this local read also belongs on WhatsApp.
+  const validatingReceiptLine = activeDeviceValidationState === 'validating'
+  const receiptDeviceId = !deviceUnavailable && !continuityRestriction && !suspended ? deviceId : undefined
   const markDisplayedIncomingRead = useCallback(async (targetChatId: string, displayedMessages: Message[]) => {
-    if (!isActiveRef.current || !isNearBottomRef.current || activeChatIdRef.current !== targetChatId || document.visibilityState === 'hidden') return
+    if (validatingReceiptLine || !isActiveRef.current || !isNearBottomRef.current || activeChatIdRef.current !== targetChatId || document.visibilityState === 'hidden') return
     if (historyContextRef.current || !isConversationAtLatest(messagesContainerRef.current)) return
     const latest = latestReadBoundary(displayedMessages)
     const unreadCount = chatSnapshotRef.current?.id === targetChatId ? chatSnapshotRef.current.unread_count : 0
@@ -764,7 +768,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     try {
       const token = localStorage.getItem('token')
       const snapshot = chatSnapshotRef.current
-      if (snapshot?.id === targetChatId && snapshot.device_id && snapshot.jid) {
+      if (receiptDeviceId && snapshot?.id === targetChatId && snapshot.device_id === receiptDeviceId && snapshot.jid) {
         const receiptIds = displayedMessages.filter(message =>
           !message.is_from_me && !message.is_revoked && !message.id.startsWith('optimistic-') &&
           message.message_id && ((needsLocalRead && !message.is_read) || failedReadReceipts.has(message.message_id))
@@ -810,7 +814,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
     } finally {
       if (readInFlightRef.current.get(targetChatId) === through) readInFlightRef.current.delete(targetChatId)
     }
-  }, [chatRequest, failedReadReceipts, reconcileChatSnapshot, updateMessages])
+  }, [chatRequest, failedReadReceipts, receiptDeviceId, reconcileChatSnapshot, updateMessages, validatingReceiptLine])
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current

@@ -1,0 +1,14 @@
+{
+  "summary": "Las descargas del historial y los archivos usan la ruta de red del entorno cuando no hay un proxy dedicado. Abrir una conversación sin conexión registra la lectura en Clarín sin solicitar un visto a WhatsApp.",
+  "services": ["backend", "frontend", "mcp-file-egress"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "compatible": true,
+  "checks": [
+    "Verificar la ruta autorizada para descargar historial. MEDIA_SOCKS5_PROXY tiene prioridad. Si falta, se respetan HTTPS_PROXY y NO_PROXY. Una ruta dedicada inválida bloquea las transferencias. Evitar registrar credenciales.",
+    "Abrir una conversación sin conexión, comprobar que el contador local se actualiza y reconectar sin repetir el visto anterior. Comprobar también la lectura en una conversación con línea activa."
+  ],
+  "recovery": "Con autorización independiente, volver al conjunto anterior de imágenes compatibles, conservar sesiones y datos y verificar la conexión. Este ajuste no requiere migraciones."
+}

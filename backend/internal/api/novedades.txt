@@ -2,6 +2,7 @@
 
 ### Conoce a quien escribe
 - En un grupo, toca la foto o el nombre de una persona para abrir su ficha sin salir de la conversación.
+- Si tu línea está desconectada, puedes leer el historial guardado en Clarín sin enviar un visto a WhatsApp.
 
 ### Mira los estados
 - Si ves un aro en la foto de un contacto, tócala para ver sus estados. Cada tramo verde es uno que te falta ver.
