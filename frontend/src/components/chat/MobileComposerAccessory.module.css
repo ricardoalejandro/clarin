@@ -85,6 +85,16 @@
   }
 
   /* The picker scales the active tone only while its horizontal palette is open. */
+  .touch:has(:global(.epr-tone)[style*="scale("]) {
+    --emoji-tabs-gap: 0px;
+  }
+
+  /* A new Recents row above the viewport can trigger a browser scroll
+     adjustment. The picker interprets that as a swipe and closes the tones. */
+  .touch:has(:global(.epr-tone)[style*="scale("]) :global(.epr-body) {
+    overflow-anchor: none;
+  }
+
   .touch:has(:global(.epr-tone)[style*="scale("]) .tabs {
     visibility: hidden;
   }
@@ -100,7 +110,12 @@
 
   .touch :global(.epr-search-container):has(input:is(:focus,:not(:placeholder-shown))) {
     flex: 1;
-    margin-right: 94px;
+    margin-right: var(--emoji-tabs-gap, 94px);
+  }
+
+  /* The library disables category navigation when filtering. */
+  .touch:has(:global(.epr-search-container) input:not(:placeholder-shown)) :global(.epr-category-nav) {
+    display: none;
   }
 
   .touch .tabs button svg {
