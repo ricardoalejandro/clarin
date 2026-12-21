@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/pkg/database"
 	"golang.org/x/crypto/bcrypt"
@@ -95,6 +96,10 @@ func TestTrustedSessionPostgres(t *testing.T) {
 		VALUES($1,$2,$3,$4,$5,'QA','agent',TRUE,FALSE,FALSE)`, userID, a, username, userID.String()+"@example.invalid", string(hash))
 	exec(`INSERT INTO user_accounts(user_id,account_id,role,is_default) VALUES($1,$2,'agent',TRUE),($1,$3,'agent',FALSE)`, userID, a, b)
 	repos := repository.NewRepositories(pool)
+	newAccount := &domain.Account{Name: "QA trusted", Slug: "qa-" + uuid.NewString(), Plan: "free", IsActive: true, MaxDevices: 1}
+	if err := repos.Account.CreateWithSubscription(ctx, newAccount); err != nil || newAccount.TrustedSessionIdleMinutes != 43200 {
+		t.Fatalf("new account missing default trusted policy: %v", err)
+	}
 	cache := &authSessionFakeCache{}
 	auth := &AuthService{repos: repos, cache: cache}
 	if _, _, _, _, _, _, err := auth.LoginWithOptions(ctx, username, password, secret, LoginOptions{Incognito: true}); !errors.Is(err, ErrIncognitoNotAllowed) {
@@ -125,6 +130,19 @@ func TestTrustedSessionPostgres(t *testing.T) {
 		if _, actual, err := repos.Account.SessionPolicy(ctx, b); err != nil || actual != configured {
 			t.Fatalf("policy read lost trusted policy %d: %v", configured, err)
 		}
+	}
+	// Failure of the audit insert must also roll back both policy writes.
+	rejected := 12500
+	if _, err := repos.Account.UpdateSessionPolicy(ctx, b, uuid.New(), 18, &rejected); err == nil {
+		t.Fatal("policy was changed without an audit actor")
+	}
+	if shared, trusted, err := repos.Account.SessionPolicy(ctx, b); err != nil || shared != 30 || trusted != 43200 {
+		t.Fatalf("failed transaction leaked a policy change: %v", err)
+	}
+	var compatible bool
+	if err := pool.QueryRow(ctx, `SELECT a.trusted_session_idle_timeout_minutes=10080 AND p.extended_idle_minutes=43200
+		FROM accounts a JOIN account_trusted_session_policies p ON p.account_id=a.id WHERE a.id=$1`, b).Scan(&compatible); err != nil || !compatible {
+		t.Fatalf("legacy and extended policies disagree: %v", err)
 	}
 	disable := 0
 	if _, err := repos.Account.UpdateSessionPolicy(ctx, b, userID, 15, &disable); err != nil {
