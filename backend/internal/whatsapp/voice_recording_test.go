@@ -44,7 +44,7 @@ func TestVoiceRecordingBrowserToProvider(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := syntheticRecording(t, "sine=frequency=608:duration=1.25", strings.Fields("-metadata title=private-browser-title "+tc.options)...)
-			output, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input))
+			output, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input), int64(len(input)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,7 +59,7 @@ func TestVoiceRecordingBrowserToProvider(t *testing.T) {
 			if err != nil || !envelope.GetPTT() || envelope.GetSeconds() != 2 || envelope.GetMimetype() != VoiceRecordingMIME {
 				t.Fatalf("unexpected voice envelope: %v %+v", err, a)
 			}
-			retry, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input))
+			retry, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input), int64(len(input)))
 			if err != nil || !bytes.Equal(retry, output) {
 				t.Fatalf("same recording cannot deduplicate on retry: %v", err)
 			}
@@ -80,7 +80,7 @@ func TestVoiceRecordingRejectsInvalidMedia(t *testing.T) {
 		{"video", syntheticRecording(t, tone, "-f", "lavfi", "-i", "color=c=black:s=32x32:d=0.15", "-c:v", "mpeg4", "-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov", "-f", "mp4")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(tc.input))
+			out, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(tc.input), int64(len(tc.input)))
 			requireAudioCode(t, err, "audio_invalid")
 			if len(out) > 0 {
 				t.Fatal("returned invalid bytes to storage")
@@ -94,7 +94,7 @@ func TestVoiceRecordingDurationMeasuredFromSamples(t *testing.T) {
 	for _, tc := range []struct{ duration, code string }{{"600", ""}, {"604", "audio_too_long"}} {
 		t.Run(tc.duration, func(t *testing.T) {
 			input := syntheticRecording(t, "anullsrc=r=8000:cl=mono", "-t", tc.duration, "-c:a", "libopus", "-compression_level", "0", "-f", "webm")
-			out, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input))
+			out, err := NormalizeVoiceRecording(t.Context(), bytes.NewReader(input), int64(len(input)))
 			if tc.code != "" {
 				requireAudioCode(t, err, tc.code)
 				if len(out) != 0 {
@@ -121,11 +121,11 @@ func TestVoiceRecordingBoundsAndCleanup(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("PATH", dir)
-	_, err := NormalizeVoiceRecording(t.Context(), strings.NewReader(""))
+	_, err := NormalizeVoiceRecording(t.Context(), strings.NewReader(""), 0)
 	requireAudioCode(t, err, "audio_invalid")
-	_, err = NormalizeVoiceRecording(t.Context(), io.LimitReader(silentRecording{}, MaxVoiceRecordingBytes+1))
+	_, err = NormalizeVoiceRecording(t.Context(), io.LimitReader(silentRecording{}, MaxVoiceRecordingBytes+1), MaxVoiceRecordingBytes+1)
 	requireAudioCode(t, err, "audio_too_large")
-	_, err = NormalizeVoiceRecording(t.Context(), strings.NewReader("test"))
+	_, err = NormalizeVoiceRecording(t.Context(), strings.NewReader("test"), 4)
 	requireAudioCode(t, err, "audio_processor_unavailable")
 	if files, err := os.ReadDir(dir); err != nil || len(files) > 0 {
 		t.Fatal("abandoned recording after failure", err)
@@ -136,12 +136,38 @@ func TestVoiceRecordingBoundsAndCleanup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	_, err = NormalizeVoiceRecording(ctx, strings.NewReader("test"))
+	_, err = NormalizeVoiceRecording(ctx, strings.NewReader("test"), 4)
 	requireAudioCode(t, err, "audio_preparation_timeout")
-	for i := 0; i < cap(voiceRecordingQueue); i++ {
-		voiceRecordingQueue <- struct{}{}
-		defer func() { <-voiceRecordingQueue }()
+	if !voiceRecordingQueue.TryAcquire(voiceQueueBytes) {
+		t.Fatal("failed conversions retained the memory reservation")
 	}
-	_, err = NormalizeVoiceRecording(t.Context(), strings.NewReader("test"))
+	defer voiceRecordingQueue.Release(voiceQueueBytes)
+	_, err = NormalizeVoiceRecording(t.Context(), strings.NewReader("test"), 4)
+	requireAudioCode(t, err, "audio_processor_unavailable")
+}
+
+func TestVoiceRecordingAdmissionBySize(t *testing.T) {
+	if recordingWeight(-1) != MaxVoiceRecordingBytes || recordingWeight(0) != MaxVoiceRecordingBytes {
+		t.Fatal("unknown sizes must reserve a whole voice note")
+	}
+	if cap(voiceRecordingSlots) != 2 {
+		t.Fatal("waiting requests must not increase encoder concurrency")
+	}
+	for i := 0; i < 50; i++ {
+		n := recordingWeight(32 << 10)
+		if !voiceRecordingQueue.TryAcquire(n) {
+			t.Fatalf("short note %d could not wait for an encoder", i+1)
+		}
+		defer voiceRecordingQueue.Release(n)
+	}
+	// 50 MiB already reserved. A large recording cannot overcommit the
+	// remaining 14 MiB even though the queue could fit more short notes.
+	_, err := NormalizeVoiceRecording(t.Context(), strings.NewReader("test"), MaxVoiceRecordingBytes)
+	requireAudioCode(t, err, "audio_processor_unavailable")
+	if !voiceRecordingQueue.TryAcquire(14 << 20) {
+		t.Fatal("short recordings used an unexpected allowance")
+	}
+	defer voiceRecordingQueue.Release(14 << 20)
+	_, err = NormalizeVoiceRecording(t.Context(), strings.NewReader("test"), 1)
 	requireAudioCode(t, err, "audio_processor_unavailable")
 }

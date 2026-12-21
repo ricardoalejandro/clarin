@@ -644,8 +644,10 @@ for (const width of [360, 1366]) {
       await expect(side(3).locator('img')).toHaveCount(0)
       expect(await side(3).evaluate(node => !!node.textContent?.trim() || !!node.querySelector('svg'))).toBe(true)
 
-      const player = row(2).locator('audio')
-      await expect(player).toBeInViewport()
+      const controls = row(2).locator('[data-voice-note-player]')
+      const player = controls.locator('audio')
+      await expect(controls).toBeInViewport()
+      await expect(controls.getByRole('button', { name: 'Reproducir nota de voz' })).toBeInViewport()
       await player.evaluate((audio: HTMLAudioElement) => { audio.muted = true })
       await row(2).getByRole('button', { name: 'Reproducir nota de voz' }).click()
       await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.duration)).toBeCloseTo(1)
@@ -671,7 +673,7 @@ for (const width of [360, 1366]) {
       await expect(clips.last().locator('img')).toHaveAttribute('src', (await clips.nth(1).locator('img').getAttribute('src'))!)
       for (const i of [0, 1, 2]) {
         const avatar = (await clips.nth(i).locator('img').boundingBox())!
-        const audio = (await clips.nth(i).locator('audio').boundingBox())!
+        const audio = (await clips.nth(i).locator('[data-voice-note-player]').boundingBox())!
         expect(i === 0 ? audio.x + audio.width <= avatar.x : avatar.x + avatar.width <= audio.x).toBe(true)
       }
       expect(lineReads).toBe(1)
@@ -814,8 +816,10 @@ voiceTest.describe('Voice notes · Chromium', () => {
     await page.route(url => url.pathname === '/api/chats/media/' + id && url.searchParams.get('slot') === 'audio',
       route => route.fulfill({ contentType: file.type, body: bytes }))
     await qa.open(2)
-    const player = page.locator('[data-whatsapp-message-id="received-note"] audio')
-    await expect(player).toBeInViewport()
+    const controls = page.locator('[data-whatsapp-message-id="received-note"] [data-voice-note-player]')
+    const player = controls.locator('audio')
+    await expect(controls).toBeInViewport()
+    await expect(qa.button('Reproducir nota de voz')).toBeInViewport()
     await player.evaluate((audio: HTMLAudioElement) => { audio.muted = true })
     await qa.button('Reproducir nota de voz').click()
     await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)

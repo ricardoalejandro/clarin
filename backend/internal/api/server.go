@@ -4874,7 +4874,13 @@ func (s *Server) handleDirectUpload(c *fiber.Ctx) error {
 
 	var data []byte
 	if recording {
-		data, err = whatsapp.NormalizeVoiceRecording(c.Context(), src)
+		// Charge the entire multipart request when its length is known.
+		// file.Size is computed by the parser, not provided by the client.
+		buffered := int64(c.Request().Header.ContentLength())
+		if buffered < 0 {
+			buffered = whatsapp.MaxVoiceRecordingBytes
+		}
+		data, err = whatsapp.NormalizeVoiceRecording(c.Context(), src, max(file.Size, buffered))
 		if err != nil {
 			return writeAudioSendError(c, err)
 		}

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // Both upload and manual send enforce these limits. Allow two seconds for
@@ -22,12 +24,22 @@ const (
 	VoiceRecordingMIME       = "audio/ogg; codecs=opus"
 )
 
-// Bound in-flight requests as well as encoder processes. Each queued request
-// can still retain its multipart body while waiting for an encoder slot.
+// Small voice notes can wait for an encoder without consuming a full
+// recording's allowance. Charge at least 1 MiB per request to bound the
+// number of waiting handlers, including when the file is only a few KiB.
+const voiceQueueBytes = 64 << 20
+
 var (
-	voiceRecordingQueue = make(chan struct{}, 8)
+	voiceRecordingQueue = semaphore.NewWeighted(voiceQueueBytes)
 	voiceRecordingSlots = make(chan struct{}, 2)
 )
+
+func recordingWeight(bufferedBytes int64) int64 {
+	if bufferedBytes <= 0 {
+		return MaxVoiceRecordingBytes
+	}
+	return max(1<<20, bufferedBytes)
+}
 
 func recordingInputOptions() []string {
 	return []string{
@@ -78,15 +90,14 @@ func recordingUnavailable() error {
 
 // NormalizeVoiceRecording returns only validated Ogg Opus. The caller must
 // hash, reserve quota and store these bytes, never the original recording.
-func NormalizeVoiceRecording(parent context.Context, src io.Reader) ([]byte, error) {
+func NormalizeVoiceRecording(parent context.Context, src io.Reader, bufferedBytes int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	select {
-	case voiceRecordingQueue <- struct{}{}:
-		defer func() { <-voiceRecordingQueue }()
-	default:
+	weight := recordingWeight(bufferedBytes)
+	if !voiceRecordingQueue.TryAcquire(weight) {
 		return nil, audioPreparationError("audio_processor_unavailable", "Estamos procesando otras notas de voz. Vuelve a intentarlo en unos segundos.")
 	}
+	defer voiceRecordingQueue.Release(weight)
 	select {
 	case voiceRecordingSlots <- struct{}{}:
 		defer func() { <-voiceRecordingSlots }()
