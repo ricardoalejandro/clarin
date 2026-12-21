@@ -11,25 +11,15 @@ import (
 )
 
 func quoteContext(message *waE2E.Message) *waE2E.ContextInfo {
-	// Bound wrapper traversal even for malformed provider payloads.
-	for depth := 0; message != nil && depth < 8; depth++ {
-		switch {
-		case message.GetEphemeralMessage() != nil:
-			message = message.GetEphemeralMessage().GetMessage()
-		case message.GetViewOnceMessage() != nil:
-			message = message.GetViewOnceMessage().GetMessage()
-		case message.GetViewOnceMessageV2() != nil:
-			message = message.GetViewOnceMessageV2().GetMessage()
-		case message.GetDocumentWithCaptionMessage() != nil:
-			message = message.GetDocumentWithCaptionMessage().GetMessage()
-		default:
-			contexts := []*waE2E.ContextInfo{message.GetExtendedTextMessage().GetContextInfo(), message.GetImageMessage().GetContextInfo(), message.GetVideoMessage().GetContextInfo(), message.GetAudioMessage().GetContextInfo(), message.GetDocumentMessage().GetContextInfo(), message.GetStickerMessage().GetContextInfo()}
-			for _, info := range contexts {
-				if info.GetStanzaID() != "" {
-					return info
-				}
-			}
-			return nil
+	env := inspectEnvelope(message)
+	if env.protected() {
+		return nil
+	}
+	message = env.content
+	contexts := []*waE2E.ContextInfo{message.GetExtendedTextMessage().GetContextInfo(), message.GetImageMessage().GetContextInfo(), message.GetVideoMessage().GetContextInfo(), message.GetAudioMessage().GetContextInfo(), message.GetDocumentMessage().GetContextInfo(), message.GetStickerMessage().GetContextInfo()}
+	for _, info := range contexts {
+		if info.GetStanzaID() != "" {
+			return info
 		}
 	}
 	return nil
@@ -48,6 +38,9 @@ func extractQuote(message *waE2E.Message, ownJID string, original *domain.Messag
 		return domain.MessageQuote{}
 	}
 	quote := domain.MessageQuote{MessageID: nonemptyQuote(info.GetStanzaID()), Sender: nonemptyQuote(info.GetParticipant())}
+	if inspectEnvelope(info.GetQuotedMessage()).protected() || (original != nil && original.IsViewOnce) {
+		return quote
+	}
 	if quoted := info.GetQuotedMessage(); quoted != nil {
 		switch {
 		case quoted.GetConversation() != "":

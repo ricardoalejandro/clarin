@@ -447,6 +447,7 @@ func (s *Server) setupRoutes() {
 	// User routes
 	protected.Get("/me", s.handleGetMe)
 	protected.Get("/changelog", s.handleChangelog)
+	protected.Post("/changelog/claim", s.handleClaimChangelog)
 	protected.Get("/me/accounts", s.handleGetMyAccounts)
 	protected.Get("/utilities/access", s.requirePermission(domain.PermUtilities), func(c *fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusNoContent)
@@ -632,8 +633,14 @@ func (s *Server) setupRoutes() {
 	stickers.Post("/saved", s.handleSaveSticker)
 	stickers.Delete("/saved", s.handleDeleteSavedSticker)
 
+	contactStatuses := protected.Group("/whatsapp/contact-statuses", s.requirePermission(domain.PermChats), s.authorizeContactStatuses)
+	contactStatuses.Get("/", s.handleContactStatusList)
+	contactStatuses.Get("/:id", s.handleContactStatus)
+	contactStatuses.Get("/:id/media", s.handleContactStatusMedia)
+	contactStatuses.Post("/:id/view", s.handleContactStatusView)
+
 	// Own WhatsApp statuses. Contact statuses are never exposed by these routes.
-	statuses := protected.Group("/whatsapp/statuses", s.requirePermission(domain.PermChats))
+	statuses := protected.Group("/whatsapp/statuses", s.requirePermission(domain.PermChats), s.ensureWhatsAppStatusFeature)
 	statuses.Get("/", s.handleListOwnWhatsAppStatuses)
 	statuses.Post("/", s.handlePublishOwnWhatsAppStatus)
 	statuses.Get("/:id/media", s.handleGetOwnWhatsAppStatusMedia)
@@ -1974,6 +1981,10 @@ func (s *Server) handleGetMe(c *fiber.Ctx) error {
 			"grace_ends_at":          graceEndsAt,
 			"permissions":            permissions,
 			"kommo_enabled":          kommoEnabled,
+
+			"product_version":         latestProductRelease.version,
+			"product_release_pending": user.SeenProductRelease < latestProductRelease.ordinal,
+			"product_build":           s.version,
 		},
 		"account_count": accountCount,
 		"session":       session,
@@ -2226,6 +2237,7 @@ func (s *Server) applyDeviceRuntimePolicy(device *domain.Device) {
 	// confirm identical behavior across Android, iOS and WhatsApp Web.
 	device.RuntimeCapabilities.CanPublishStatusLink = false
 	device.RuntimeCapabilities.CanSyncOwnStatus = statusEnabled && s.cfg.WhatsAppStatusSyncEnabled
+	device.RuntimeCapabilities.CanViewContactStatuses = device.RuntimeCapabilities.CanSyncOwnStatus && device.ReceiveMessages && device.Deletion == nil && device.DeletionOperationID == nil
 }
 
 func (s *Server) handleGetDevices(c *fiber.Ctx) error {

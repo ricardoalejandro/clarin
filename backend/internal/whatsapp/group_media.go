@@ -15,44 +15,59 @@ import (
 var groupMediaSlots = make(chan struct{}, 2)
 
 func recoverableGroupMedia(message *waE2E.Message) *waE2E.Message {
-	for depth := 0; message != nil && depth < 8; depth++ {
-		switch {
-		case message.EphemeralMessage != nil:
-			message = message.EphemeralMessage.Message
-		case message.DocumentWithCaptionMessage != nil:
-			message = message.DocumentWithCaptionMessage.Message
-		case message.ViewOnceMessage != nil || message.ViewOnceMessageV2 != nil || message.ViewOnceMessageV2Extension != nil:
-			return nil
-		default:
-			switch {
-			case message.ImageMessage != nil:
-				if message.ImageMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
-					return nil
-				}
-				return &waE2E.Message{ImageMessage: message.ImageMessage}
-			case message.VideoMessage != nil:
-				if message.VideoMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
-					return nil
-				}
-				return &waE2E.Message{VideoMessage: message.VideoMessage}
-			case message.AudioMessage != nil:
-				if message.AudioMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
-					return nil
-				}
-				return &waE2E.Message{AudioMessage: message.AudioMessage}
-			case message.DocumentMessage != nil:
-				if message.DocumentMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
-					return nil
-				}
-				return &waE2E.Message{DocumentMessage: message.DocumentMessage}
-			case message.StickerMessage != nil:
-				if message.StickerMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
-					return nil
-				}
-				return &waE2E.Message{StickerMessage: message.StickerMessage}
-			}
+	env := inspectEnvelope(message)
+	if env.protected() || env.content == nil {
+		return nil
+	}
+	message = env.content
+	// Avoid storing thumbnails, captions or embedded replies. A normal media
+	// message can quote restricted content even when the file itself is public.
+	switch {
+	case message.ImageMessage != nil:
+		if message.ImageMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
 			return nil
 		}
+		m := message.ImageMessage
+		return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+			DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256,
+			FileLength: m.FileLength, Mimetype: m.Mimetype,
+		}}
+	case message.VideoMessage != nil:
+		if message.VideoMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
+			return nil
+		}
+		m := message.VideoMessage
+		return &waE2E.Message{VideoMessage: &waE2E.VideoMessage{
+			DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256,
+			FileLength: m.FileLength, Mimetype: m.Mimetype, GifPlayback: m.GifPlayback,
+		}}
+	case message.AudioMessage != nil:
+		if message.AudioMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
+			return nil
+		}
+		m := message.AudioMessage
+		return &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
+			DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256,
+			FileLength: m.FileLength, Mimetype: m.Mimetype, PTT: m.PTT,
+		}}
+	case message.DocumentMessage != nil:
+		if message.DocumentMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
+			return nil
+		}
+		m := message.DocumentMessage
+		return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+			DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256,
+			FileLength: m.FileLength, Mimetype: m.Mimetype, FileName: m.FileName,
+		}}
+	case message.StickerMessage != nil:
+		if message.StickerMessage.GetFileLength() > uint64(groupMediaMaxBytes) {
+			return nil
+		}
+		m := message.StickerMessage
+		return &waE2E.Message{StickerMessage: &waE2E.StickerMessage{
+			DirectPath: m.DirectPath, MediaKey: m.MediaKey, FileSHA256: m.FileSHA256, FileEncSHA256: m.FileEncSHA256,
+			FileLength: m.FileLength, Mimetype: m.Mimetype,
+		}}
 	}
 	return nil
 }
@@ -93,7 +108,7 @@ func (p *DevicePool) RecoverGroupMedia(ctx context.Context, accountID, deviceID,
 	requestCtx, cancel := context.WithTimeout(operationCtx, 40*time.Second)
 	defer cancel()
 	message, err := p.repos.Message.GetByReference(requestCtx, accountID, chatID, messageID.String())
-	if err != nil || message == nil || message.IsRevoked || message.MediaDeleted {
+	if err != nil || message == nil || message.IsRevoked || message.IsViewOnce || message.MediaDeleted {
 		return nil, fmt.Errorf("archivo no disponible")
 	}
 	allowed, authorizationErr := p.repos.Message.MessageDeviceAllowed(requestCtx, accountID, chatID, deviceID, message)
@@ -194,7 +209,8 @@ func (p *DevicePool) loadGroupMediaSnapshot(ctx context.Context, accountID, chat
 }
 
 func recoverableGroupEventMedia(event *events.Message) *waE2E.Message {
-	if event == nil || event.IsViewOnce {
+	event = projectPrivateEvent(event)
+	if event == nil || event.IsViewOnce || event.IsSpoiler {
 		return nil
 	}
 	return recoverableGroupMedia(event.Message)

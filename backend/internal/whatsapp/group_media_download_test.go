@@ -275,7 +275,7 @@ func TestGroupMediaLimitRetainsCaptionAndMetadata(t *testing.T) {
 	}
 	viewOnce := &waE2E.Message{ViewOnceMessageV2Extension: &waE2E.FutureProofMessage{Message: document}}
 	private, err := pool.extractGroupMessageContent(context.Background(), nil, viewOnce, "123@g.us", "private", false)
-	if err != nil || !private.IsViewOnce || private.MediaURL != nil || private.Body != "Original caption" {
+	if err != nil || !private.IsViewOnce || private.MediaURL != nil || private.Body != "" || private.MediaFilename != nil || private.MediaSize != nil {
 		t.Fatal("view-once media was lost or reopened")
 	}
 }

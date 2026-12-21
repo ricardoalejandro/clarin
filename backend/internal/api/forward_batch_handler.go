@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/service"
 	"github.com/naperu/clarin/internal/whatsapp"
 	"go.mau.fi/whatsmeow/types"
 )
@@ -46,7 +47,7 @@ func (s *Server) forwardingEnabled(deviceID uuid.UUID) bool {
 
 func forwardTypedFailureRetry(code string) bool {
 	switch code {
-	case "forward_source_changed", "forward_destination_changed", "forward_source_invalid", "recipient_invalid", "forward_content_unavailable", "forward_capability_unverified", "forwarding_source_unknown", "forwarding_score_unknown", "forward_type_unsupported", "forward_audio_kind_unknown", "share_mode_invalid", "share_variant_invalid", "audio_invalid", "audio_codec_unsupported", "audio_voice_codec_unsupported", "audio_caption_unsupported":
+	case "session_scope_changed", "forward_source_changed", "forward_destination_changed", "forward_source_invalid", "recipient_invalid", "forward_content_unavailable", "forward_capability_unverified", "forwarding_source_unknown", "forwarding_score_unknown", "forward_type_unsupported", "forward_audio_kind_unknown", "share_mode_invalid", "share_variant_invalid", "audio_invalid", "audio_codec_unsupported", "audio_voice_codec_unsupported", "audio_caption_unsupported":
 		return false
 	default:
 		return true
@@ -68,6 +69,7 @@ type forwardBatchRequest struct {
 	ClientOperationID  uuid.UUID   `json:"client_operation_id"`
 	Mode               string      `json:"mode,omitempty"`
 	ContentVariant     string      `json:"content_variant,omitempty"`
+	RetryOf            *uuid.UUID  `json:"retry_of,omitempty"`
 }
 
 type forwardBatchError struct {
@@ -88,6 +90,7 @@ func writeForwardError(c *fiber.Ctx, err error) error {
 	return c.Status(500).JSON(fiber.Map{"success": false, "code": "forward_internal_error", "error": "No se pudo preparar el reenvío. Puedes comprobar su estado sin enviar otra copia."})
 }
 func forwardReceipt(c *fiber.Ctx, op *repository.ForwardOperation) error {
+	c.Set("Cache-Control", "private, no-store")
 	return c.JSON(struct {
 		Success bool `json:"success"`
 		*repository.ForwardOperation
@@ -251,6 +254,17 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 	if !ok {
 		return fiber.ErrUnauthorized
 	}
+	if !manualScopeMatches(c, accountID, userID) {
+		return writeForwardError(c, forwardFailure(409, "session_scope_changed", "Cambió la sesión. Revisa la cuenta antes de reenviar."))
+	}
+	var login string
+	if c.Get("X-Chat-Session-Scope") != "" {
+		claims, ok := c.Locals("claims").(*service.JWTClaims)
+		if !ok || claims == nil || claims.AccountID != accountID || claims.UserID != userID || claims.SessionID == "" {
+			return fiber.ErrUnauthorized
+		}
+		login = claims.SessionID
+	}
 	req, hash, err := canonicalForwardRequest(req)
 	if err != nil {
 		return writeForwardError(c, err)
@@ -276,6 +290,27 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 	if req.Mode == domain.MessageSharingNative && !s.forwardingEnabled(req.DeviceID) {
 		return writeForwardError(c, forwardFailure(503, "forward_capability_unverified", "El reenvío nativo está pendiente de verificación con este dispositivo. Los mensajes y resultados anteriores siguen disponibles."))
 	}
+	// Capture the authenticated login and the WhatsApp session once. Never
+	// replace either with a newer identity while preparing a large upload.
+	var fingerprint string
+	var beforeSend func(context.Context) error
+	if login != "" {
+		fingerprint, err = s.pool.DeviceIdentitySession(c.Context(), accountID, req.DeviceID)
+		if err != nil || fingerprint == "" {
+			return writeForwardError(c, forwardFailure(409, "forward_device_unavailable", "Revisa la conexión de WhatsApp antes de reenviar."))
+		}
+		beforeSend = func(ctx context.Context) error {
+			if err := s.services.Auth.ValidateSessionReadOnly(ctx, login, userID, accountID); err != nil {
+				return fiber.ErrUnauthorized
+			}
+			current := &service.JWTClaims{UserID: userID, AccountID: accountID}
+			if err := s.hydrateAccountScopedClaims(ctx, current); err != nil || !hasModulePermission(current.Permissions, domain.PermChats) {
+				return fiber.ErrForbidden
+			}
+			_, err := s.requireManualDeviceForAccount(ctx, accountID, req.DeviceID)
+			return err
+		}
+	}
 	sourceChat, err := s.repos.Chat.GetByID(c.Context(), req.SourceChatID)
 	if err != nil || sourceChat == nil || sourceChat.AccountID != accountID || sourceChat.DeviceID == nil || *sourceChat.DeviceID != req.DeviceID {
 		return writeForwardError(c, forwardFailure(404, "forward_source_not_found", "El mensaje original no pertenece al dispositivo seleccionado."))
@@ -284,7 +319,7 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 		return writeForwardError(c, forwardFailure(404, "forward_source_not_found", "El mensaje original ya no está disponible."))
 	}
 	source, err := s.repos.Message.GetByReference(c.Context(), accountID, req.SourceChatID, req.SourceMessageID.String())
-	if err != nil || source.ID != req.SourceMessageID {
+	if err != nil || source == nil || source.ID != req.SourceMessageID {
 		return writeForwardError(c, forwardFailure(404, "forward_source_not_found", "El mensaje original ya no está disponible."))
 	}
 	allowed, authErr := s.repos.Message.MessageSharingDeviceAllowed(c.Context(), accountID, sourceChat.ID, req.DeviceID, source, req.Mode)
@@ -337,7 +372,7 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 	if limitErr != nil {
 		return writeForwardError(c, forwardFailure(409, "forward_source_changed", "El mensaje cambió. Prepara nuevamente el envío."))
 	}
-	op := &repository.ForwardOperation{Mode: req.Mode, ContentVariant: req.ContentVariant, SharingLimits: &limits, ID: req.ClientOperationID, AccountID: accountID, UserID: userID, DeviceID: req.DeviceID, SourceChatID: req.SourceChatID, SourceMessageID: req.SourceMessageID, RequestHash: hash, SourceFingerprint: domain.MessageForwardFingerprint(source), Forwarding: source.Forwarding.Normalize(), Results: []repository.ForwardTarget{}}
+	op := &repository.ForwardOperation{RetryOf: req.RetryOf, Mode: req.Mode, ContentVariant: req.ContentVariant, SharingLimits: &limits, ID: req.ClientOperationID, AccountID: accountID, UserID: userID, DeviceID: req.DeviceID, SourceChatID: req.SourceChatID, SourceMessageID: req.SourceMessageID, RequestHash: hash, SourceFingerprint: domain.MessageForwardFingerprint(source), Forwarding: source.Forwarding.Normalize(), Results: []repository.ForwardTarget{}}
 	for _, target := range targets {
 		providerID, reserveErr := s.forwardingTransport().NewWhatsAppMessageID(req.DeviceID)
 		if reserveErr != nil {
@@ -346,6 +381,9 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 		op.Results = append(op.Results, repository.ForwardTarget{ChatID: target.ID, JID: target.JID, ProviderMessageID: providerID, State: "pending"})
 	}
 	created, err := s.repos.Message.CreateForwardOperation(c.Context(), op)
+	if errors.Is(err, repository.ErrForwardRetryUnavailable) {
+		return writeForwardError(c, forwardFailure(409, "forward_retry_unavailable", "Este reintento ya no está disponible. Comprueba el estado del envío."))
+	}
 	if errors.Is(err, repository.ErrForwardOperationConflict) {
 		return writeForwardError(c, forwardFailure(409, "forward_operation_conflict", "Esta operación ya tiene otro contenido."))
 	}
@@ -356,6 +394,7 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 		return writeForwardError(c, err)
 	}
 	if created {
+		var upload whatsapp.ForwardUpload
 		for _, target := range op.Results {
 			claim, claimErr := s.repos.Message.ClaimForwardTarget(c.Context(), accountID, op.ID, target.ChatID)
 			if claimErr != nil {
@@ -368,14 +407,16 @@ func (s *Server) runForwardBatch(c *fiber.Ctx, req forwardBatchRequest) error {
 			freshSource, sourceErr := s.repos.Message.GetByReference(c.Context(), accountID, op.SourceChatID, op.SourceMessageID.String())
 			freshTarget, targetErr := s.repos.Chat.GetByID(c.Context(), target.ChatID)
 			freshSourceAllowed := false
-			if sourceErr == nil {
+			if sourceErr == nil && freshSource != nil {
 				freshSourceAllowed, sourceErr = s.repos.Message.MessageSharingDeviceAllowed(c.Context(), accountID, op.SourceChatID, op.DeviceID, freshSource, op.Mode)
 			}
 			if sourceErr == nil && freshSourceAllowed && targetErr == nil && domain.MessageForwardFingerprint(freshSource) == op.SourceFingerprint {
 				sendCtx, validationErr := s.validateForwardTarget(c.Context(), accountID, op.DeviceID, freshTarget)
-				if validationErr == nil && freshTarget.JID == target.JID {
+				if validationErr == nil && login != "" && s.services.Auth.ValidateSessionReadOnly(sendCtx, login, userID, accountID) != nil {
+					code, safeError, canRetry = "session_scope_changed", "La sesión cambió antes de enviar.", false
+				} else if validationErr == nil && freshTarget.ID == target.ChatID && freshTarget.JID == target.JID {
 					sendCtx, cancel := context.WithTimeout(sendCtx, 90*time.Second)
-					sendCtx = domain.WithMessageSendContext(sendCtx, domain.MessageSendContext{AccountID: accountID, ChatID: target.ChatID, Sender: domain.MessageSender{UserID: &userID, Name: name, Origin: "manual"}, DeferAttention: true, OperationID: &op.ID})
+					sendCtx = domain.WithMessageSendContext(upload.WithContext(sendCtx), domain.MessageSendContext{DeviceSessionFingerprint: fingerprint, BeforeProviderSend: beforeSend, AccountID: accountID, ChatID: target.ChatID, Sender: domain.MessageSender{UserID: &userID, Name: name, Origin: "manual"}, DeferAttention: true, OperationID: &op.ID})
 					message, sendErr := s.forwardingTransport().ShareMessageWithID(sendCtx, op.DeviceID, target.JID, freshSource, target.ProviderMessageID, op.Mode, op.ContentVariant)
 					cancel()
 					if sendErr == nil && message != nil {
@@ -425,6 +466,9 @@ func (s *Server) handleGetForwardBatch(c *fiber.Ctx) error {
 	userID, ok := c.Locals("user_id").(uuid.UUID)
 	if !ok {
 		return fiber.ErrUnauthorized
+	}
+	if !manualScopeMatches(c, accountID, userID) {
+		return fiber.ErrNotFound
 	}
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {

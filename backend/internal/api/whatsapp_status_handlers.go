@@ -52,13 +52,10 @@ func (s *Server) ensureWhatsAppStatusFeature(c *fiber.Ctx) error {
 			"code":    "whatsapp_status_disabled",
 		})
 	}
-	return nil
+	return c.Next()
 }
 
 func (s *Server) handleListOwnWhatsAppStatuses(c *fiber.Ctx) error {
-	if err := s.ensureWhatsAppStatusFeature(c); err != nil {
-		return err
-	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	deviceID, err := uuid.Parse(strings.TrimSpace(c.Query("device_id")))
 	if err != nil {
@@ -152,9 +149,6 @@ func (s *Server) handleGetOwnWhatsAppStatusMedia(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleListOwnWhatsAppStatusViewers(c *fiber.Ctx) error {
-	if err := s.ensureWhatsAppStatusFeature(c); err != nil {
-		return err
-	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	statusID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
@@ -196,9 +190,6 @@ func (s *Server) handleListOwnWhatsAppStatusViewers(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleDeleteOwnWhatsAppStatus(c *fiber.Ctx) error {
-	if err := s.ensureWhatsAppStatusFeature(c); err != nil {
-		return err
-	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	statusID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
@@ -282,29 +273,39 @@ func statusMediaExtension(kind, mimetype, filename string) string {
 	return ".bin"
 }
 
-func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, kind string) (*statusUploadResult, error) {
+func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, kind string, shared *statusSource) (*statusUploadResult, error) {
 	if s.storage == nil {
 		return nil, fiber.NewError(fiber.StatusServiceUnavailable, "Almacenamiento no configurado")
-	}
-	file, err := c.FormFile("media")
-	if err != nil {
-		return nil, fiber.NewError(fiber.StatusBadRequest, "Selecciona una imagen o video")
 	}
 	maxSize := int64(maxStatusImageSize)
 	if kind == "video" {
 		maxSize = int64(maxStatusVideoSize)
 	}
-	if file.Size <= 0 || file.Size > maxSize {
-		return nil, fiber.NewError(fiber.StatusBadRequest, "El archivo supera el límite permitido")
+	var data []byte
+	var err error
+	filename := "estado"
+	if shared != nil {
+		// Reuse the authorized original on the server. Avoid a download and
+		// browser re-upload, retaining separate status inventory and expiry.
+		data, err = s.storage.GetFileLimited(c.Context(), shared.key, maxSize)
+	} else {
+		file, fileErr := c.FormFile("media")
+		if fileErr != nil {
+			return nil, fiber.NewError(fiber.StatusBadRequest, "Selecciona una imagen o video")
+		}
+		if file.Size <= 0 || file.Size > maxSize {
+			return nil, fiber.NewError(fiber.StatusBadRequest, "El archivo supera el límite permitido")
+		}
+		source, openErr := file.Open()
+		if openErr != nil {
+			return nil, fiber.NewError(fiber.StatusBadRequest, "No se pudo leer el archivo")
+		}
+		defer source.Close()
+		filename = file.Filename
+		data, err = io.ReadAll(io.LimitReader(source, maxSize+1))
 	}
-	source, err := file.Open()
-	if err != nil {
-		return nil, fiber.NewError(fiber.StatusBadRequest, "No se pudo leer el archivo")
-	}
-	defer source.Close()
-	data, err := io.ReadAll(io.LimitReader(source, maxSize+1))
-	if err != nil || int64(len(data)) > maxSize {
-		return nil, fiber.NewError(fiber.StatusBadRequest, "No se pudo procesar el archivo")
+	if err != nil || len(data) == 0 || int64(len(data)) > maxSize {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "El archivo no está disponible o supera el límite permitido")
 	}
 	if kind == "video" {
 		// Reject arbitrary input before handing bytes to FFmpeg. The processed
@@ -329,6 +330,17 @@ func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, ki
 			_ = overlaySource.Close()
 			if openErr != nil || len(overlay) > maxStatusOverlaySize {
 				return nil, fiber.NewError(fiber.StatusBadRequest, "No se pudo procesar el diseño del video")
+			}
+		}
+		if shared != nil {
+			if manifest != nil || len(overlay) > 0 {
+				return nil, fiber.NewError(fiber.StatusBadRequest, "Para editar el video, ábrelo en Mis estados")
+			}
+			if err := validateSharedStatusVideo(c.Context(), data); err != nil {
+				if errors.Is(err, errStatusVideoProcessorBusy) {
+					return nil, fiber.NewError(fiber.StatusTooManyRequests, "El editor está ocupado. Inténtalo de nuevo en unos segundos.")
+				}
+				return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "Elige un video MP4 de hasta 60 segundos. Puedes recortarlo en Mis estados.")
 			}
 		}
 		if manifest != nil || len(overlay) > 0 {
@@ -390,13 +402,13 @@ func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, ki
 		return nil, fiber.NewError(fiber.StatusInsufficientStorage, "Límite de almacenamiento alcanzado")
 	}
 
-	extension := statusMediaExtension(kind, mimetype, file.Filename)
+	extension := statusMediaExtension(kind, mimetype, filename)
 	// Candidate keys are unique even for the same hash. The media_assets upsert
 	// chooses one canonical object and the loser is removed below. This also
 	// prevents a new upload from overwriting an object that the retention worker
 	// has already tombstoned and is about to delete.
 	objectKey := storage.PrivateObjectKey(accountID, "statuses", rawContentHash+"-"+uuid.NewString()+extension)
-	if err := s.repos.WhatsAppStatus.PrepareMediaUpload(c.Context(), accountID, objectKey, kind, mimetype, filepath.Base(file.Filename), int64(len(data)), time.Now()); err != nil {
+	if err := s.repos.WhatsAppStatus.PrepareMediaUpload(c.Context(), accountID, objectKey, kind, mimetype, filepath.Base(filename), int64(len(data)), time.Now()); err != nil {
 		return nil, fiber.NewError(fiber.StatusInternalServerError, "No se pudo reservar el archivo")
 	}
 	if _, err := s.storage.UploadObject(c.Context(), objectKey, data, mimetype); err != nil {
@@ -404,7 +416,7 @@ func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, ki
 	}
 	asset, err := s.repos.MediaAsset.Upsert(c.Context(), repository.MediaAssetUpsert{
 		AccountID: accountID, ContentHash: contentHash, ObjectKey: objectKey,
-		MediaType: kind, ContentType: mimetype, Filename: filepath.Base(file.Filename), SizeBytes: int64(len(data)),
+		MediaType: kind, ContentType: mimetype, Filename: filepath.Base(filename), SizeBytes: int64(len(data)),
 	})
 	if err != nil {
 		if deleteErr := s.storage.DeleteFile(c.Context(), objectKey); deleteErr != nil {
@@ -430,7 +442,7 @@ func (s *Server) storeWhatsAppStatusUpload(c *fiber.Ctx, accountID uuid.UUID, ki
 		ON CONFLICT (account_id, object_key) DO UPDATE SET
 			status='active', deleted_at=NULL, size_bytes=EXCLUDED.size_bytes,
 			content_type=EXCLUDED.content_type, updated_at=NOW()
-	`, accountID, objectKey, kind, mimetype, filepath.Base(file.Filename), int64(len(data)))
+	`, accountID, objectKey, kind, mimetype, filepath.Base(filename), int64(len(data)))
 	url := mediaProxyURLFromObjectKey(asset.ObjectKey)
 	size := asset.SizeBytes
 	contentType := asset.ContentType
@@ -458,23 +470,20 @@ func parseStatusFont(value string) *int {
 }
 
 func (s *Server) handlePublishOwnWhatsAppStatus(c *fiber.Ctx) error {
-	if err := s.ensureWhatsAppStatusFeature(c); err != nil {
-		return err
-	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	deviceID, err := uuid.Parse(strings.TrimSpace(c.FormValue("device_id")))
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Selecciona un dispositivo"})
 	}
-	if _, err := s.requireManualDeviceForAccount(c.Context(), accountID, deviceID); err != nil {
+	if device, err := s.requireManualDeviceForAccount(c.Context(), accountID, deviceID); err != nil || getDeviceProvider(device) != domain.DeviceProviderWhatsAppWeb {
 		return c.Status(409).JSON(fiber.Map{"success": false, "error": "El dispositivo no está disponible para publicar estados"})
 	}
 	kind := strings.ToLower(strings.TrimSpace(c.FormValue("kind")))
 	if kind != "text" && kind != "image" && kind != "video" {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Tipo de estado no compatible"})
 	}
-	text := strings.TrimSpace(c.FormValue("text"))
-	caption := strings.TrimSpace(c.FormValue("caption"))
+	text := strings.TrimSpace(statusLineBreaks(c.FormValue("text")))
+	caption := strings.TrimSpace(statusLineBreaks(c.FormValue("caption")))
 	if len([]rune(text)) > maxStatusTextLength || len([]rune(caption)) > maxStatusTextLength {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "El texto es demasiado largo"})
 	}
@@ -482,9 +491,28 @@ func (s *Server) handlePublishOwnWhatsAppStatus(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Escribe el contenido del estado"})
 	}
 
+	var shared *statusSource
+	if c.FormValue("source_message_id") != "" || c.FormValue("source_chat_id") != "" {
+		if !statusShareActorMatches(c, accountID) {
+			return c.Status(409).JSON(fiber.Map{"success": false, "code": "session_scope_changed", "error": "Cambió tu sesión. Vuelve a abrir el mensaje antes de compartirlo."})
+		}
+		shared, err = s.prepareStatusSource(c, accountID, deviceID, kind)
+		if err != nil {
+			return c.Status(409).JSON(fiber.Map{"success": false, "error": errStatusSourceChanged.Error()})
+		}
+		// A retry may arrive while the first request is still running.
+		// Skip expensive storage work. Create's PK is the final atomic guard.
+		existing, lookupErr := s.repos.WhatsAppStatus.GetByID(c.Context(), accountID, shared.operation)
+		if lookupErr != nil {
+			return fiber.ErrServiceUnavailable
+		}
+		if existing != nil {
+			return statusShareAlreadySubmitted(c)
+		}
+	}
 	var upload *statusUploadResult
 	if kind != "text" {
-		upload, err = s.storeWhatsAppStatusUpload(c, accountID, kind)
+		upload, err = s.storeWhatsAppStatusUpload(c, accountID, kind, shared)
 		if err != nil {
 			if fiberErr, ok := err.(*fiber.Error); ok {
 				return c.Status(fiberErr.Code).JSON(fiber.Map{"success": false, "error": fiberErr.Message})
@@ -509,21 +537,39 @@ func (s *Server) handlePublishOwnWhatsAppStatus(c *fiber.Ctx) error {
 	if upload != nil {
 		status.MediaURL, status.MediaMimetype, status.MediaSize, status.MediaAssetID = upload.MediaURL, upload.MediaMimetype, upload.MediaSize, upload.MediaAssetID
 	}
+	if shared != nil {
+		status.ID = shared.operation
+	}
 	if err := s.repos.WhatsAppStatus.Create(c.Context(), status); err != nil {
 		if upload != nil && upload.MediaAssetID != nil {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), statusPersistenceTimeout)
 			defer cleanupCancel()
 			_ = s.repos.WhatsAppStatus.MarkMediaAssetOrphanedIfUnused(cleanupCtx, accountID, *upload.MediaAssetID)
 		}
+		if shared != nil {
+			if existing, _ := s.repos.WhatsAppStatus.GetByID(c.Context(), accountID, shared.operation); existing != nil {
+				return statusShareAlreadySubmitted(c)
+			}
+		}
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo preparar el estado"})
 	}
 
 	publishCtx, publishCancel := context.WithTimeout(context.Background(), statusPublishTimeout)
 	defer publishCancel()
-	result, publishErr := s.pool.PublishStatus(publishCtx, deviceID, whatsapp.StatusPublishRequest{
+	request := whatsapp.StatusPublishRequest{
 		Kind: kind, Text: text, Caption: caption, MediaURL: stringValueOrEmpty(status.MediaURL),
 		BackgroundARGB: uint32Value(status.BackgroundARGB), FontStyle: int32Value(status.FontStyle),
-	})
+	}
+	if shared != nil {
+		request.SessionFingerprint = shared.session
+		request.CheckSource = func(ctx context.Context) error { return s.reauthorizeStatusShare(ctx, *shared) }
+	}
+	result, publishErr := s.pool.PublishStatus(publishCtx, deviceID, request)
+	if shared != nil && publishErr != nil {
+		// Never expose a generic retry for an operation whose line or
+		// source may have been revoked during the upload.
+		return c.Status(502).JSON(fiber.Map{"success": false, "error": "No se pudo confirmar la publicación. Comprueba tus estados antes de volver a compartir."})
+	}
 	if publishErr != nil {
 		log.Printf("[WhatsAppStatus] publish failed account=%s device=%s: %v", accountID, deviceID, publishErr)
 		message := "No se pudo publicar el estado. Puedes reintentarlo."
@@ -607,9 +653,6 @@ func (s *Server) reconcilePublishedWhatsAppStatus(accountID, deviceID, statusID 
 }
 
 func (s *Server) handleRetryOwnWhatsAppStatus(c *fiber.Ctx) error {
-	if err := s.ensureWhatsAppStatusFeature(c); err != nil {
-		return err
-	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	statusID, err := uuid.Parse(c.Params("id"))
 	if err != nil {

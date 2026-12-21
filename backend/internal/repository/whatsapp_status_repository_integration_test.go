@@ -83,8 +83,17 @@ func TestWhatsAppStatusPersistenceAndViewerIsolation(t *testing.T) {
 		AccountID: accountID, DeviceID: deviceID, Source: "clarin", Kind: "text",
 		Status: "pending", ExpiresAt: now.Add(24 * time.Hour),
 	}
+	claim := uuid.New()
+	status.ID = claim
 	if err := repos.WhatsAppStatus.Create(ctx, status); err != nil {
 		t.Fatalf("create pending status: %v", err)
+	}
+	if status.ID != claim {
+		t.Fatal("claim id must be preserved")
+	}
+	replayed := *status
+	if err := repos.WhatsAppStatus.Create(ctx, &replayed); err == nil {
+		t.Fatal("repeated status operation accepted twice")
 	}
 	matchedContactID, err := repos.WhatsAppStatus.FindExistingContactForStatusViewer(ctx, accountID, "51999000111@s.whatsapp.net")
 	if err != nil || matchedContactID == nil || *matchedContactID != contactID {

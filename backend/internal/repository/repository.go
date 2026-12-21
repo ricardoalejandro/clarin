@@ -175,12 +175,12 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*d
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	user := &domain.User{}
 	err := r.db.QueryRow(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name, u.seen_product_release
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		WHERE u.id = $1
 	`, id).Scan(
 		&user.ID, &user.AccountID, &user.Username, &user.Email, &user.PasswordHash,
-		&user.DisplayName, &user.IsAdmin, &user.IsActive, &user.IsSuperAdmin, &user.Role, &user.ErosEnabled, &user.CreatedAt, &user.UpdatedAt, &user.AccountName,
+		&user.DisplayName, &user.IsAdmin, &user.IsActive, &user.IsSuperAdmin, &user.Role, &user.ErosEnabled, &user.CreatedAt, &user.UpdatedAt, &user.AccountName, &user.SeenProductRelease,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil

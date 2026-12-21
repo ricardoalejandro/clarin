@@ -62,7 +62,11 @@ func TestTeamPresenceConnections(t *testing.T) {
 		}
 		time.Sleep(15 * time.Second)
 		p.activity(viewer, interaction(time.Now()))
-		if len(events) != 2 {
+		// The periodic publisher appends under the same lock.
+		p.mu.Lock()
+		count := len(events)
+		p.mu.Unlock()
+		if count != 2 {
 			t.Fatal("routine activity was not coalesced")
 		}
 		time.Sleep(time.Minute)

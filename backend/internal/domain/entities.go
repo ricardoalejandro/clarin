@@ -140,6 +140,8 @@ type User struct {
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 
+	SeenProductRelease int64 `json:"-"`
+
 	// Populated on demand
 	AccountName string        `json:"account_name,omitempty"`
 	Accounts    []UserAccount `json:"accounts,omitempty"`
@@ -318,6 +320,7 @@ type DeviceRuntimeCapabilities struct {
 	CanPublishStatus       bool `json:"can_publish_status"`
 	CanPublishStatusLink   bool `json:"can_publish_status_link"`
 	CanSyncOwnStatus       bool `json:"can_sync_own_status"`
+	CanViewContactStatuses bool `json:"can_view_contact_statuses"`
 }
 
 // Device provider constants

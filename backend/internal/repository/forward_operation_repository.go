@@ -12,8 +12,10 @@ import (
 
 var ErrForwardOperationConflict = errors.New("forward operation conflicts")
 var ErrForwardSourceChanged = errors.New("forward source changed")
+var ErrForwardRetryUnavailable = errors.New("forward retry is no longer available")
 
 type ForwardTarget struct {
+	DestinationName   string          `json:"destination_name,omitempty"`
 	ChatID            uuid.UUID       `json:"chat_id"`
 	State             string          `json:"state"`
 	Code              string          `json:"code,omitempty"`
@@ -24,6 +26,7 @@ type ForwardTarget struct {
 	ProviderMessageID string          `json:"-"`
 }
 type ForwardOperation struct {
+	RetryOf           *uuid.UUID                   `json:"-"`
 	Mode              string                       `json:"mode"`
 	ContentVariant    string                       `json:"content_variant"`
 	SharingLimits     *domain.MessageSharingLimits `json:"sharing_limits,omitempty"`
@@ -124,6 +127,27 @@ func (r *MessageRepository) CreateForwardOperation(ctx context.Context, op *Forw
 		return false, tx.Commit(ctx)
 	}
 	for _, target := range op.Results {
+		if op.RetryOf != nil {
+			// Consume the permission atomically. Two tabs can both display the
+			// same failure, but only one can reserve a new send for this JID.
+			claimed, claimErr := tx.Exec(ctx, `UPDATE message_forward_targets t SET can_retry=FALSE,updated_at=NOW()
+				FROM message_forward_operations o
+				WHERE o.account_id=$1 AND o.user_id=$2 AND o.id=$3 AND o.device_id=$4
+				  AND o.source_chat_id=$5 AND o.source_message_id=$6 AND o.source_fingerprint=$7
+				  AND o.mode=$8 AND o.content_variant=$9
+				  AND t.account_id=o.account_id AND t.operation_id=o.id
+				  AND t.chat_id=$10 AND t.destination_jid=$11 AND t.state='failed' AND t.can_retry
+				  AND NOT EXISTS (SELECT 1 FROM message_forward_targets s
+				    WHERE s.account_id=o.account_id AND s.operation_id=o.id AND s.state NOT IN ('failed','sent'))`,
+				op.AccountID, op.UserID, *op.RetryOf, op.DeviceID, op.SourceChatID, op.SourceMessageID,
+				op.SourceFingerprint, op.Mode, op.ContentVariant, target.ChatID, target.JID)
+			if claimErr != nil {
+				return false, claimErr
+			}
+			if claimed.RowsAffected() != 1 {
+				return false, ErrForwardRetryUnavailable
+			}
+		}
 		result, insertErr := tx.Exec(ctx, `INSERT INTO message_forward_targets(account_id,operation_id,chat_id,destination_jid,provider_message_id) SELECT $1,$2,c.id,c.jid,$5::text FROM chats c WHERE c.account_id=$1 AND c.device_id=$3 AND c.id=$4 AND c.jid=$6::text`, op.AccountID, op.ID, op.DeviceID, target.ChatID, target.ProviderMessageID, target.JID)
 		if insertErr != nil {
 			return false, insertErr
@@ -146,13 +170,27 @@ func (r *MessageRepository) GetForwardOperation(ctx context.Context, accountID, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.db.Query(ctx, `SELECT chat_id,destination_jid,provider_message_id,state,code,safe_error,can_retry FROM message_forward_targets WHERE account_id=$1 AND operation_id=$2 ORDER BY chat_id`, accountID, operationID)
+	// Resolve labels on demand without persisting a contact snapshot. A
+	// removed, merged or reassigned destination must not inherit a retry.
+	rows, err := r.db.Query(ctx, `SELECT t.chat_id,t.destination_jid,t.provider_message_id,t.state,t.code,t.safe_error,
+	    t.can_retry AND c.id IS NOT NULL,
+	    CASE WHEN c.id IS NULL THEN ''
+	         WHEN c.jid LIKE '%@g.us' THEN COALESCE(NULLIF(trim(g.subject),''),NULLIF(trim(c.name),''),'Grupo de WhatsApp')
+	         ELSE COALESCE(NULLIF(trim(p.custom_name),''),NULLIF(trim(p.name),''),NULLIF(trim(c.name),''),
+	           CASE WHEN c.jid LIKE '%@s.whatsapp.net' THEN '+'||split_part(c.jid,'@',1) ELSE 'Contacto de WhatsApp' END)
+	    END
+	    FROM message_forward_targets t
+	    LEFT JOIN chats c ON c.account_id=t.account_id AND c.id=t.chat_id AND c.device_id=$3
+	      AND c.jid=t.destination_jid AND COALESCE(c.canonical_chat_id,c.id)=c.id
+	    LEFT JOIN contacts p ON p.account_id=c.account_id AND p.id=c.contact_id
+	    LEFT JOIN chat_groups g ON g.account_id=c.account_id AND g.chat_id=c.id
+	    WHERE t.account_id=$1 AND t.operation_id=$2 ORDER BY t.chat_id`, accountID, operationID, op.DeviceID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var target ForwardTarget
-		if err = rows.Scan(&target.ChatID, &target.JID, &target.ProviderMessageID, &target.State, &target.Code, &target.Error, &target.CanRetry); err != nil {
+		if err = rows.Scan(&target.ChatID, &target.JID, &target.ProviderMessageID, &target.State, &target.Code, &target.Error, &target.CanRetry, &target.DestinationName); err != nil {
 			rows.Close()
 			return nil, err
 		}

@@ -10,8 +10,9 @@ import (
 // Only the already-delivered ExtendedText payload is inspected. Do not fetch
 // the URL, remote thumbnail path, favicon or embedded video metadata.
 func receivedLinkPreview(message *waE2E.Message, viewOnce bool) (*domain.MessageLinkPreview, []byte) {
-	message, wrappedViewOnce := unwrapGroupMedia(message)
-	if message == nil || viewOnce || wrappedViewOnce {
+	env := inspectEnvelope(message)
+	message = env.content
+	if message == nil || viewOnce || env.protected() {
 		return nil, nil
 	}
 	extended := message.GetExtendedTextMessage()

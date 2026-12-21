@@ -168,3 +168,45 @@ func renderStatusVideo(parent context.Context, input, overlay []byte, manifest *
 	}
 	return result, nil
 }
+
+// Sharing an existing video does not start a second encode. Inspect only
+// the bounded MP4, using the same concurrency budget as the editor. A pipe
+// can report the first fragment's duration instead of the entire clip.
+func validateSharedStatusVideo(parent context.Context, input []byte) error {
+	select {
+	case statusVideoRenderSlots <- struct{}{}:
+		defer func() { <-statusVideoRenderSlots }()
+	case <-parent.Done():
+		return parent.Err()
+	default:
+		return errStatusVideoProcessorBusy
+	}
+	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
+	defer cancel()
+	tmp, err := os.CreateTemp("", "clarin-status-probe-*.mp4")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(input)
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil {
+		return errors.Join(writeErr, closeErr)
+	}
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-max_alloc", "33554432", "-threads", "1", "-max_streams", "8", "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-i", tmp.Name(), "-select_streams", "V:0", "-show_entries", "stream=codec_type:format=duration", "-of", "json")
+	var meta struct {
+		Streams []struct {
+			Kind string `json:"codec_type"`
+		} `json:"streams"`
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+	}
+	out, err := cmd.Output()
+	if err == nil && json.Unmarshal(out, &meta) == nil && len(meta.Streams) == 1 && meta.Streams[0].Kind == "video" {
+		if secs, err := strconv.ParseFloat(meta.Format.Duration, 64); err == nil && secs > 0 && secs <= 60.001 {
+			return nil
+		}
+	}
+	return errors.New("invalid status video duration")
+}
