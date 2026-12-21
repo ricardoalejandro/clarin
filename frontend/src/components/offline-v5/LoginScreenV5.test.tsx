@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -87,6 +87,7 @@ import LoginScreen from '@/components/LoginScreen'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   window.history.replaceState({}, '', '/login')
   mocks.expectation = null
   mocks.runtimeActive = false
@@ -121,6 +122,7 @@ beforeEach(() => {
   })
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({
     success: true,
+    user: { id: 'qa-user', account_id: 'qa-account' },
     login_enabled: true,
     login_turnstile_required: false,
   }), { status: 200, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } })))
@@ -140,7 +142,7 @@ describe('Login normal con copias Offline v5', () => {
       return new Response(JSON.stringify(result), { status: 200, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } })
     })
     render(<LoginScreen />)
-    const trust = screen.getByRole('checkbox', { name: /Confío en este equipo/ })
+    const trust = screen.getByRole('checkbox', { name: /Mantener mi sesión iniciada hasta 30 días/ })
     expect(trust).not.toBeChecked()
     fireEvent.click(trust)
     fireEvent.change(screen.getByPlaceholderText('usuario o correo'), { target: { value: 'synthetic' } })
@@ -154,26 +156,137 @@ describe('Login normal con copias Offline v5', () => {
     expect(JSON.parse(String(request?.body))).not.toHaveProperty('incognito')
   })
 
-  it('requests incognito on the first login and never falls back to a visible session if denied', async () => {
+  const accounts = [
+    { account_id: 'one', account_name: 'Equipo uno', account_slug: 'uno', role: 'admin', is_default: true },
+    { account_id: 'two', account_name: 'Equipo dos', account_slug: 'dos', role: 'admin', is_default: false },
+  ]
+  const challenge = { success: true, requires_account_selection: true, preferred_account_id: 'two',
+    login_ticket: 'synthetic-one-time', expires_in: 180, total: 2, has_more: false, accounts }
+  const session = { scope: 'server', account_id: 'two', incognito: true,
+    idle_timeout_minutes: 30, server_now: '2026-01-01T00:00:00Z',
+    idle_expires_at: '2026-01-01T00:30:00Z', absolute_expires_at: '2026-01-08T00:00:00Z' }
+  const success = { success: true, session, user: { id: 'operator', account_id: session.account_id } }
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' },
+  })
+  async function startLogin(select: () => Response, query?: () => Response) {
     vi.mocked(fetch).mockImplementation(async input => {
-      const login = String(input) === '/api/auth/login'
-      const result = login
-        ? { success: false, code: 'incognito_not_allowed', error: 'Se requiere superadministración.' }
-        : { success: true, login_enabled: true, login_turnstile_required: false }
-      return new Response(JSON.stringify(result), { status: login ? 403 : 200, headers: { 'Content-Type': 'application/json', 'X-Clarin-Response': '1' } })
+      if (String(input) === '/api/auth/login') return reply(challenge)
+      if (String(input) === '/api/auth/login/select') return select()
+      if (String(input) === '/api/auth/login/accounts' && query) return query()
+      return reply({ success: true, login_enabled: true, login_turnstile_required: false })
     })
     render(<LoginScreen />)
-    fireEvent.change(screen.getByPlaceholderText('usuario o correo'), { target: { value: 'synthetic' } })
-    fireEvent.change(screen.getByPlaceholderText('tu contraseña'), { target: { value: 'synthetic-only' } })
-    fireEvent.click(screen.getByText('Opciones de superadministrador'))
-    fireEvent.click(screen.getByRole('checkbox', { name: /Entrar en modo incógnito/ }))
+    expect(screen.queryByText(/superadministrador/i)).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /incógnito/ })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'synthetic' } })
+    fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'synthetic-only' } })
     fireEvent.click(screen.getByRole('button', { name: /^Iniciar sesión$/i }))
-    expect(await screen.findByText('Se requiere superadministración.')).toBeInTheDocument()
-    const logins = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/auth/login')
-    expect(logins).toHaveLength(1)
-    expect(JSON.parse(String(logins[0][1]?.body))).toMatchObject({ incognito: true, trusted_device: false })
+    await screen.findByRole('heading', { name: 'Elige tu cuenta' })
+    expect(screen.getByRole('button', { name: /Elegir cuenta, Equipo dos/ })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Contraseña')).toBeNull()
+    expect(JSON.stringify(localStorage)).not.toContain(challenge.login_ticket)
+    expect(JSON.stringify(sessionStorage)).not.toContain(challenge.login_ticket)
+    expect(document.body.textContent).not.toContain(challenge.login_ticket)
     expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
     expect(mocks.navigateOnline).not.toHaveBeenCalled()
+    const login = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/auth/login')
+    expect(JSON.parse(String(login?.[1]?.body))).not.toHaveProperty('incognito')
+    return screen.getByRole('checkbox', { name: /Entrar en modo incógnito/ })
+  }
+
+  it('validates credentials before choosing a mode and never falls back to a visible session when denied', async () => {
+    const mode = await startLogin(() => reply({ success: false, code: 'incognito_not_allowed', error: 'Se requiere superadministración.' }, 403))
+    expect(mode).not.toBeChecked()
+    fireEvent.click(mode)
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    expect(await screen.findByText('Se requiere superadministración.')).toBeInTheDocument()
+    const choices = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/auth/login/select')
+    expect(choices).toHaveLength(1)
+    expect(JSON.parse(String(choices[0][1]?.body))).toEqual({ login_ticket: challenge.login_ticket, account_id: 'two', incognito: true })
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+    expect(mocks.navigateOnline).not.toHaveBeenCalled()
+  })
+
+  it('signs in invisibly only after confirmation, preserving an authorized callback', async () => {
+    window.history.replaceState({}, '', '/login?next=%2Foauth%2Fauthorize')
+    const mode = await startLogin(() => reply(success))
+    fireEvent.click(mode)
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    await vi.waitFor(() => expect(mocks.navigateOnline).toHaveBeenCalledExactlyOnceWith('/oauth/authorize'))
+    expect(mocks.markAuthTokenRefreshed).toHaveBeenCalledExactlyOnceWith(session)
+    expect(mocks.invalidate).toHaveBeenCalledOnce()
+  })
+
+  it('stages a different account without creating a session or sending credentials again', async () => {
+    await startLogin(() => reply({ ...success, user: { id: 'operator', account_id: 'one' },
+      session: { ...session, account_id: 'one', incognito: false } }))
+    fireEvent.click(screen.getByRole('button', { name: /Elegir cuenta, Equipo dos/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Equipo uno/ }))
+    expect(screen.getByRole('button', { name: /Elegir cuenta, Equipo uno/ })).toBeInTheDocument()
+    expect(mocks.navigateOnline).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/auth/login/select')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    await vi.waitFor(() => expect(mocks.navigateOnline).toHaveBeenCalledOnce())
+    const choice = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/auth/login/select')
+    expect(JSON.parse(String(choice?.[1]?.body))).toEqual({ login_ticket: challenge.login_ticket, account_id: 'one', incognito: false })
+  })
+
+  it('keeps search in the temporary login scope and waits 500 ms after the final keystroke', async () => {
+    const query = vi.fn(() => reply({ success: true, total: 1, has_more: false, accounts: [accounts[0]] }))
+    await startLogin(() => reply(success), query)
+    fireEvent.click(screen.getByRole('button', { name: /Elegir cuenta, Equipo dos/ }))
+    await screen.findByRole('option', { name: /Equipo uno/ })
+    const input = screen.getByRole('combobox')
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(input, { target: { value: 'u' } })
+      fireEvent.change(input, { target: { value: 'uno' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(499) })
+      expect(query).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(query).toHaveBeenCalledOnce()
+      const page = vi.mocked(fetch).mock.calls.find(([url]) => url === '/api/auth/login/accounts')
+      expect(JSON.parse(String(page?.[1]?.body))).toEqual({ login_ticket: challenge.login_ticket, query: 'uno', cursor: '', limit: 50 })
+      expect(screen.getAllByRole('option')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('returns to the public form without retaining a password or visibility choice', async () => {
+    fireEvent.click(await startLogin(() => reply(success)))
+    fireEvent.click(screen.getByRole('button', { name: 'Volver' }))
+    expect(screen.getByLabelText('Contraseña')).toHaveValue('')
+    expect(screen.queryByRole('checkbox', { name: /incógnito/ })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+  })
+
+  it('discards the challenge and password after ticket expiry', async () => {
+    await startLogin(() => reply({ success: false, code: 'login_ticket_expired' }, 401))
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Venció el tiempo')
+    expect(screen.getByLabelText('Contraseña')).toHaveValue('')
+    expect(screen.queryByRole('checkbox', { name: /incógnito/ })).toBeNull()
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+    expect(mocks.navigateOnline).not.toHaveBeenCalled()
+  })
+
+  it('discards a challenge when another tab changes identity', async () => {
+    const { beginAuthIdentityChange } = await import('@/lib/authScope')
+    await startLogin(() => reply(success))
+    act(() => { beginAuthIdentityChange() })
+    expect(screen.getByRole('alert')).toHaveTextContent('La sesión cambió')
+    expect(screen.queryByText('Equipo dos')).toBeNull()
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+  })
+
+  it('rejects a session for another account even if the server reports success', async () => {
+    fireEvent.click(await startLogin(() => reply({ ...success, session: { ...session, account_id: 'other' } })))
+    fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos confirmar la cuenta')
+    expect(mocks.markAuthTokenRefreshed).not.toHaveBeenCalled()
+    expect(mocks.navigateOnline).not.toHaveBeenCalled()
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/auth/logout')).toHaveLength(1)
   })
 
   it('leaves the login document after ordinary online authentication so its CSP cannot block local previews', async () => {

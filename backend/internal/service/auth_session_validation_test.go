@@ -37,6 +37,14 @@ func (c *authSessionFakeCache) Get(_ context.Context, key string) ([]byte, error
 	return c.values[key], nil
 }
 
+func (c *authSessionFakeCache) Take(ctx context.Context, key string) ([]byte, error) {
+	data, err := c.Get(ctx, key)
+	if err == nil {
+		delete(c.values, key)
+	}
+	return data, err
+}
+
 func (c *authSessionFakeCache) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
 	c.setCalls++
 	c.setKeys = append(c.setKeys, key)

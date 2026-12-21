@@ -216,6 +216,9 @@ describe('Offline v5 encrypted browser engine', () => {
   it('consumes a failed online login latch while preserving offline mode', async () => {
     expect(shouldCloseOfflineV5OnlineTransition('/api/auth/login', false)).toBe(true)
     expect(shouldCloseOfflineV5OnlineTransition('/api/auth/login', true)).toBe(false)
+    expect(shouldCloseOfflineV5OnlineTransition('/api/auth/login/accounts', false)).toBe(true)
+    expect(shouldCloseOfflineV5OnlineTransition('/api/auth/login/select', false)).toBe(true)
+    expect(shouldCloseOfflineV5OnlineTransition('/api/auth/login/select', true)).toBe(false)
     expect(shouldCloseOfflineV5OnlineTransition('/api/public/security-config', false)).toBe(false)
     const modes: string[] = []
     await beginOfflineV5OnlineTransition(async () => { modes.push('latch') })

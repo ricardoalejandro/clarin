@@ -297,8 +297,12 @@ export function replaceStaleOfflineLoginWithOnline(
 
 export async function dismissOfflineV5FallbackOffer() { await clearOfflineV5FallbackOffer() }
 
+function isOnlineLoginPath(path: string) {
+  return path === '/api/auth/login' || path === '/api/auth/login/accounts' || path === '/api/auth/login/select'
+}
+
 export function shouldCloseOfflineV5OnlineTransition(pathname: string, responseOK: boolean): boolean {
-  return pathname === '/api/auth/logout' || (pathname === '/api/auth/login' && !responseOK)
+  return pathname === '/api/auth/logout' || (isOnlineLoginPath(pathname) && !responseOK)
 }
 
 function responseFromOffline(value: OfflineV5RouteResponse): Response {
@@ -343,7 +347,7 @@ export async function offlineV5Request(input: RequestInfo | URL, init?: RequestI
   const transitionURL = new URL(serialized.url)
   const transitionMethod = serialized.method.toUpperCase()
   const transitionAllowed = onlineTransitionRequested && (
-    transitionMethod === 'POST' && (transitionURL.pathname === '/api/auth/login' || transitionURL.pathname === '/api/auth/logout')
+    transitionMethod === 'POST' && (isOnlineLoginPath(transitionURL.pathname) || transitionURL.pathname === '/api/auth/logout')
     || transitionMethod === 'GET' && transitionURL.pathname === '/api/public/security-config'
   )
   if (transitionAllowed) {
@@ -354,7 +358,7 @@ export async function offlineV5Request(input: RequestInfo | URL, init?: RequestI
       if (shouldCloseOfflineV5OnlineTransition(transitionURL.pathname, response.ok)) await cancelOfflineV5OnlineTransition().catch(() => undefined)
       return response
     } catch (error) {
-      if (transitionURL.pathname === '/api/auth/login') await cancelOfflineV5OnlineTransition().catch(() => undefined)
+      if (isOnlineLoginPath(transitionURL.pathname)) await cancelOfflineV5OnlineTransition().catch(() => undefined)
       throw error
     }
   }

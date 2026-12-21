@@ -57,6 +57,7 @@ export default function ChatDocumentViewer({ document: descriptor, onClose, susp
   const [phase, setPhase] = useState<ViewerPhase>('downloading')
   const [slow, setSlow] = useState(false)
   const [error, setError] = useState('')
+  const [unavailable, setUnavailable] = useState(false)
   const operationalPortal = useOperationalOverlayPortal()
   useOperationalOverlayRegistration(!suspended, `chat-document-viewer:${descriptor.sessionId}`)
 
@@ -158,6 +159,7 @@ export default function ChatDocumentViewer({ document: descriptor, onClose, susp
     setPageCount(0)
     setZoom(1)
     setDownloadURL('')
+    setUnavailable(false)
     setPhase('downloading')
     setSlow(false)
     setError('')
@@ -201,7 +203,9 @@ export default function ChatDocumentViewer({ document: descriptor, onClose, susp
       const result = await apiBlob(descriptor.src, { signal: controller.signal })
       if (!isCurrent()) return
       if (!result.success || !result.blob) {
-        fail(result.error || 'No se pudo descargar el documento.')
+        const missing = [401, 403, 404, 410].includes(result.status ?? 0)
+        setUnavailable(missing)
+        fail(missing ? 'Este archivo ya no está disponible.' : result.error || 'No se pudo descargar el documento.')
         return
       }
 
@@ -351,7 +355,7 @@ export default function ChatDocumentViewer({ document: descriptor, onClose, susp
             <button type="button" onClick={zoomOut} disabled={!pdf || zoom <= .5} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-30" aria-label="Alejar PDF"><ZoomOut className="h-4 w-4" /></button>
             <span className="hidden min-w-12 text-center text-xs font-bold text-slate-300 sm:block">{Math.round(zoom * 100)}%</span>
             <button type="button" onClick={zoomIn} disabled={!pdf || zoom >= 4} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-30" aria-label="Acercar PDF"><ZoomIn className="h-4 w-4" /></button>
-            <a href={downloadHref} download={descriptor.filename} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400" aria-label={`Descargar ${descriptor.filename}`} title="Descargar"><Download className="h-4 w-4" /></a>
+            {!unavailable && <a href={downloadHref} download={descriptor.filename} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400" aria-label={`Descargar ${descriptor.filename}`} title="Descargar"><Download className="h-4 w-4" /></a>}
             <button type="button" onClick={closeViewer} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-white/75 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400" aria-label="Cerrar visor PDF" title="Cerrar (Esc)"><X className="h-5 w-5" /></button>
           </div>
         </header>
@@ -372,10 +376,10 @@ export default function ChatDocumentViewer({ document: descriptor, onClose, susp
                 <AlertCircle className="mx-auto h-10 w-10 text-rose-400" />
                 <h3 className="mt-3 text-base font-bold">No pudimos mostrar este PDF</h3>
                 <p className="mt-2 text-xs leading-5 text-slate-400">{error}</p>
-                <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {!unavailable && <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <button type="button" onClick={() => setReloadKey(value => value + 1)} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-black text-slate-950 transition hover:bg-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"><RotateCcw className="h-4 w-4" />Reintentar</button>
                   <a href={downloadHref} download={descriptor.filename} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 text-xs font-bold text-white transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Download className="h-4 w-4" />Descargar original</a>
-                </div>
+                </div>}
               </div>
             </div>
           )}

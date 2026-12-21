@@ -396,6 +396,13 @@ func (s *Storage) GetFileRange(ctx context.Context, objectKey string, offset, le
 	return data, nil
 }
 
+// OpenFileWithInfo returns headers and body from one GET. A separate HEAD
+// could describe a different object revision. The caller must close the body.
+func (s *Storage) OpenFileWithInfo(ctx context.Context, key string) (io.ReadCloser, minio.ObjectInfo, error) {
+	reader, info, _, err := (minio.Core{Client: s.client}).GetObject(ctx, s.bucketForObjectKey(key), key, minio.GetObjectOptions{})
+	return reader, info, err
+}
+
 // OpenFileRange returns a streaming body. The caller must close it on success,
 // failure and disconnection; unlike GetFile/GetFileRange this never buffers the
 // full object. Metadata/open errors are checked before committing HTTP headers.

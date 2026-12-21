@@ -6,9 +6,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// Keep the seven-day compatible column authoritative for disabled or short
+// policies. Older binaries can safely read a shorter cap after rollback.
+const trustedSessionIdleSQL = `CASE WHEN a.trusted_session_idle_timeout_minutes = 10080
+	THEN a.trusted_session_extended_idle_minutes ELSE a.trusted_session_idle_timeout_minutes END`
+
 func (r *AccountRepository) SessionPolicy(ctx context.Context, id uuid.UUID) (shared, trusted int, err error) {
-	err = r.db.QueryRow(ctx, `SELECT session_idle_timeout_minutes, trusted_session_idle_timeout_minutes
-		FROM accounts WHERE id=$1 AND is_active`, id).Scan(&shared, &trusted)
+	err = r.db.QueryRow(ctx, `SELECT session_idle_timeout_minutes, `+trustedSessionIdleSQL+`
+		FROM accounts a WHERE id=$1 AND is_active`, id).Scan(&shared, &trusted)
 	return
 }
 
@@ -20,7 +25,7 @@ func (r *AccountRepository) UpdateSessionPolicy(ctx context.Context, id, actorID
 	defer tx.Rollback(ctx)
 
 	var previous, previousTrusted int
-	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes, trusted_session_idle_timeout_minutes FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &previousTrusted); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT session_idle_timeout_minutes, `+trustedSessionIdleSQL+` FROM accounts a WHERE id=$1 FOR UPDATE`, id).Scan(&previous, &previousTrusted); err != nil {
 		return 0, err
 	}
 	// Older clients update only the shared policy. Preserve the locked value.
@@ -31,7 +36,8 @@ func (r *AccountRepository) UpdateSessionPolicy(ctx context.Context, id, actorID
 	if previous == minutes && previousTrusted == next {
 		return next, tx.Commit(ctx)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2, trusted_session_idle_timeout_minutes=$3, updated_at=NOW() WHERE id=$1`, id, minutes, next); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE accounts SET session_idle_timeout_minutes=$2, trusted_session_idle_timeout_minutes=LEAST($3::integer,10080),
+		trusted_session_extended_idle_minutes=GREATEST($3::integer,10080), updated_at=NOW() WHERE id=$1`, id, minutes, next); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `

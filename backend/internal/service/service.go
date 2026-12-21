@@ -83,6 +83,7 @@ func NewServices(repos *repository.Repositories, pool *whatsapp.DevicePool, hub 
 }
 
 type authCache interface {
+	Take(ctx context.Context, key string) ([]byte, error)
 	Get(ctx context.Context, key string) ([]byte, error)
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	Del(ctx context.Context, keys ...string) error
@@ -207,112 +208,35 @@ func (s *AuthService) Login(ctx context.Context, username, password, jwtSecret s
 }
 
 func (s *AuthService) LoginWithOptions(ctx context.Context, username, password, jwtSecret string, options LoginOptions, restrictions ...OfflineReauthIdentity) (string, string, *domain.User, int, AuthSessionSnapshot, *repository.WhiteboardAuthorityMutationEffect, error) {
-	if len(restrictions) > 1 {
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, ErrOfflineIdentityMismatch
-	}
-	if s.cache == nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("session service unavailable")
-	}
+	result, effect, err := s.beginLogin(ctx, username, password, jwtSecret, options, false, restrictions...)
+	return result.Token, result.RefreshToken, result.User, result.AccountCount, result.Session, effect, err
+}
 
-	// Check login rate limiting
-	if s.cache != nil {
-		failKey := loginFailuresKeyPrefix + strings.ToLower(username)
-		data, _ := s.cache.Get(ctx, failKey)
-		if data != nil {
-			var failures int
-			if err := json.Unmarshal(data, &failures); err == nil && failures >= maxLoginAttempts {
-				return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("cuenta bloqueada temporalmente, intente en 15 minutos")
-			}
-		}
-	}
-
-	user, err := s.repos.User.GetByUsername(ctx, username)
-	if err != nil {
-		s.recordLoginFailure(ctx, username)
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
-	}
-	if user == nil {
-		s.recordLoginFailure(ctx, username)
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
-		s.recordLoginFailure(ctx, username)
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
-	}
-	if !user.IsActive {
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("invalid credentials")
-	}
-	// Check the requested continuation only after verifying the real password,
-	// but before account normalization, session writes or token issuance.
-	if len(restrictions) == 1 {
-		if err := restrictions[0].validateUser(user); err != nil {
-			return "", "", nil, 0, AuthSessionSnapshot{}, nil, err
-		}
-	}
-
-	// Clear login failures on success
-	if s.cache != nil {
-		failKey := loginFailuresKeyPrefix + strings.ToLower(username)
-		_ = s.cache.Del(ctx, failKey)
-	}
-
-	// Get user's account assignments
-	authorityEffect, err := s.repos.UserAccount.NormalizeForUserWithAuthorityImpact(ctx, user.ID)
-	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, nil, fmt.Errorf("failed to normalize user accounts: %w", err)
-	}
-	// Normalization can repair legacy global role/admin mirrors. Reload before
-	// minting claims so this login cannot carry the pre-repair authority.
-	user, err = s.repos.User.GetByID(ctx, user.ID)
-	if err != nil || user == nil || !user.IsActive {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("failed to reload normalized user authority")
-	}
-	var membership *domain.UserAccount
-	if len(restrictions) == 1 {
-		if err := restrictions[0].validateUser(user); err != nil {
-			return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
-		}
-		membership, err = s.repos.UserAccount.GetByUserAndAccount(ctx, user.ID, restrictions[0].AccountID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && membership == nil {
-			return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, ErrOfflineIdentityMismatch
-		}
-		if err == nil {
-			active, accountErr := s.repos.Account.IsActive(ctx, restrictions[0].AccountID)
-			if accountErr == nil && !active {
-				return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, ErrOfflineIdentityMismatch
-			}
-			if accountErr != nil {
-				return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("%w: account validation failed", ErrAuthSessionUnavailable)
-			}
-		}
-	} else {
-		membership, err = s.repos.UserAccount.GetPreferredByUserID(ctx, user.ID)
-	}
-	if err != nil {
-		if len(restrictions) == 1 {
-			return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("%w: membership validation failed", ErrAuthSessionUnavailable)
-		}
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("no account assignment available: %w", err)
-	}
+func (s *AuthService) openLogin(ctx context.Context, user *domain.User, membership *domain.UserAccount, jwtSecret string, options LoginOptions, pending *pendingLogin) (BrowserLoginResult, error) {
 	accountCount, err := s.repos.UserAccount.CountByUserID(ctx, user.ID)
 	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("failed to count account assignments: %w", err)
+		return BrowserLoginResult{}, ErrAuthSessionUnavailable
 	}
 	activeAccountID := membership.AccountID
 	activeRole := membership.Role
 
-	// Generate JWT with default account
+	// Generate JWT with the verified account
 	// Admins/super_admins get wildcard; agents get their role's permissions
 	isAdmin, permissions := accountSessionAuthority(user, membership)
 
 	policy, err := s.browserPolicy(ctx, activeAccountID, user.IsSuperAdmin, options)
 	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
+		return BrowserLoginResult{}, err
+	}
+	if pending != nil {
+		if err := s.consumeLoginSelection(ctx, pending); err != nil {
+			return BrowserLoginResult{}, err
+		}
+		policy.expectedGeneration = &pending.Generation
 	}
 	sessionID, session, err := s.createSession(ctx, user.ID, activeAccountID, user.Username, policy)
 	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
+		return BrowserLoginResult{}, err
 	}
 
 	jti := uuid.New().String()
@@ -337,7 +261,8 @@ func (s *AuthService) LoginWithOptions(ctx context.Context, username, password, 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString([]byte(jwtSecret))
 	if err != nil {
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("failed to sign token: %w", err)
+		_ = s.cache.Del(ctx, sessionKeyPrefix+sessionID)
+		return BrowserLoginResult{}, ErrAuthSessionUnavailable
 	}
 
 	// Generate refresh token and store in Redis
@@ -352,7 +277,7 @@ func (s *AuthService) LoginWithOptions(ctx context.Context, username, password, 
 	rtJSON, _ := json.Marshal(rtData)
 	if err := s.storeRefreshCredential(ctx, refreshToken, rtJSON, session.absoluteDeadline()); err != nil {
 		_ = s.cache.Del(ctx, sessionKeyPrefix+sessionID)
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, err
+		return BrowserLoginResult{}, err
 	}
 
 	// Update user fields to match active account
@@ -362,10 +287,16 @@ func (s *AuthService) LoginWithOptions(ctx context.Context, username, password, 
 	if err := s.repos.UserAccount.MarkSelected(ctx, user.ID, activeAccountID); err != nil {
 		_ = s.cache.Del(ctx, refreshTokenKeyPrefix+refreshToken)
 		_ = s.cache.Del(ctx, sessionKeyPrefix+sessionID)
-		return "", "", nil, 0, AuthSessionSnapshot{}, authorityEffect, fmt.Errorf("failed to remember selected account: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BrowserLoginResult{}, ErrLoginAccountUnavailable
+		}
+		return BrowserLoginResult{}, ErrAuthSessionUnavailable
 	}
 
-	return tokenString, refreshToken, user, accountCount, session.snapshot(sessionID, activeAccountID), authorityEffect, nil
+	return BrowserLoginResult{
+		Token: tokenString, RefreshToken: refreshToken, User: user, AccountCount: accountCount,
+		Permissions: append([]string{}, permissions...), Session: session.snapshot(sessionID, activeAccountID),
+	}, nil
 }
 
 func (s *AuthService) SwitchAccount(ctx context.Context, source *JWTClaims, targetAccountID uuid.UUID, oldRefreshToken, jwtSecret string) (string, string, *domain.User, AuthSessionSnapshot, error) {
@@ -646,13 +577,25 @@ func (s *AuthService) GetUser(ctx context.Context, userID uuid.UUID) (*domain.Us
 	return s.repos.User.GetByID(ctx, userID)
 }
 
-// Logout revokes the current JWT and deletes the refresh token from Redis
-func (s *AuthService) Logout(ctx context.Context, claims *JWTClaims, refreshToken string) {
+// BrowserSessionRef identifies one login without retaining its credentials.
+// It is never an authorization grant.
+type BrowserSessionRef struct {
+	AccountID, UserID uuid.UUID
+	Scope             string
+}
+
+func (claims *JWTClaims) BrowserSessionRef() BrowserSessionRef {
+	return BrowserSessionRef{claims.AccountID, claims.UserID, authSessionCorrelation(claims.SessionID, claims.AccountID)}
+}
+
+// Logout revokes the current JWT and deletes the refresh token from Redis.
+// Only a successful session deletion can cut short the WS reconnect grace.
+func (s *AuthService) Logout(ctx context.Context, claims *JWTClaims, refreshToken string) *BrowserSessionRef {
 	if s.cache == nil {
 		if claims != nil {
 			recordAuthSessionDiagnostic(claims.SessionID, claims.UserID, claims.AccountID, nil, "unavailable")
 		}
-		return
+		return nil
 	}
 	// Blacklist the JWT by its jti for its remaining lifetime
 	if claims != nil && claims.ID != "" && claims.ExpiresAt != nil {
@@ -670,14 +613,18 @@ func (s *AuthService) Logout(ctx context.Context, claims *JWTClaims, refreshToke
 			recordAuthSessionDiagnostic(claims.SessionID, claims.UserID, claims.AccountID, nil, "unavailable")
 		} else {
 			recordAuthSessionDiagnostic(claims.SessionID, claims.UserID, claims.AccountID, nil, "logout")
+			ref := claims.BrowserSessionRef()
+			return &ref
 		}
 	}
+	return nil
 }
 
-func (s *AuthService) LogoutByRefreshToken(ctx context.Context, refreshToken string) {
+func (s *AuthService) LogoutByRefreshToken(ctx context.Context, refreshToken string) *BrowserSessionRef {
 	if s.cache == nil || refreshToken == "" {
-		return
+		return nil
 	}
+	var ended *BrowserSessionRef
 	data, _ := s.cache.Get(ctx, refreshTokenKeyPrefix+refreshToken)
 	if data != nil {
 		var rt refreshTokenData
@@ -688,10 +635,12 @@ func (s *AuthService) LogoutByRefreshToken(ctx context.Context, refreshToken str
 				recordAuthSessionDiagnostic(rt.SessionID, userID, accountID, nil, "unavailable")
 			} else {
 				recordAuthSessionDiagnostic(rt.SessionID, userID, accountID, nil, "logout")
+				ended = &BrowserSessionRef{accountID, userID, authSessionCorrelation(rt.SessionID, accountID)}
 			}
 		}
 	}
 	_ = s.cache.Del(ctx, refreshTokenKeyPrefix+refreshToken)
+	return ended
 }
 
 // BlacklistJTI blacklists a JWT's JTI for its remaining lifetime (used on token refresh)
@@ -847,6 +796,9 @@ func (s *AuthService) createSession(ctx context.Context, userID, accountID uuid.
 	invalidationMarker, err := s.cache.Get(ctx, userSessionInvalidatedPrefix+userID.String())
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: failed to read session invalidation state", ErrAuthSessionUnavailable)
+	}
+	if policy.expectedGeneration != nil && string(invalidationMarker) != *policy.expectedGeneration {
+		return "", nil, ErrLoginTicketExpired
 	}
 	data := &authSessionData{
 		UserID: userID.String(), AccountID: accountID.String(), Username: username,

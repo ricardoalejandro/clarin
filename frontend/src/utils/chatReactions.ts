@@ -51,6 +51,22 @@ export function getReactionActorKey(reaction: Pick<Reaction, 'id' | 'sender_jid'
   return `unknown:${reaction.id || reaction.emoji}`
 }
 
+type ReactionMessage = Pick<Message, 'message_id' | 'account_id' | 'chat_id' | 'device_id'>
+type ReactionTarget = Pick<Reaction, 'target_message_id' | 'account_id' | 'chat_id' | 'device_id'>
+
+export function matchesReactionTarget(message: ReactionMessage, reaction: ReactionTarget): boolean {
+  return reaction.target_message_id === message.message_id
+    && (!reaction.account_id || !message.account_id || reaction.account_id === message.account_id)
+    && (!reaction.chat_id || !message.chat_id || reaction.chat_id === message.chat_id)
+    && (!reaction.device_id || !message.device_id || reaction.device_id === message.device_id)
+}
+
+// Scope before deduplication: "from me" identifies one WhatsApp line, not all
+// devices that happen to see a provider message with the same stanza ID.
+export function reactionsForMessage(message: ReactionMessage & Pick<Message, 'reactions'>): Reaction[] {
+  return message.reactions?.filter(reaction => matchesReactionTarget(message, reaction)) ?? []
+}
+
 export function dedupeReactions(reactions: Reaction[] = []): Reaction[] {
   const deduped: Reaction[] = []
   const actorIndexes = new Map<string, number>()
@@ -220,7 +236,7 @@ export function updateMessageReactionProjection(
 ): Message[] {
   return messages.map(message => {
     if (message.message_id !== targetMessageId && message.id !== targetMessageId) return message
-    const reactions = typeof updater === 'function' ? updater(message.reactions) : updater
+    const reactions = typeof updater === 'function' ? updater(reactionsForMessage(message)) : updater
     return { ...message, reactions }
   })
 }
@@ -244,7 +260,7 @@ export function mergeCanonicalReactionSnapshot(
 export function normalizeAuthoritativeMessageReactions(message: Message): Message {
   // Backend omits empty slices for compact JSON. Every HTTP message payload is
   // nevertheless authoritative, so omission means the canonical empty set.
-  return { ...message, reactions: message.reactions ?? [] }
+  return { ...message, reactions: reactionsForMessage(message) }
 }
 
 export function reconcilePendingReactionBaseline(

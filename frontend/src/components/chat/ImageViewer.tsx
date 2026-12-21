@@ -15,6 +15,7 @@ interface ImageViewerProps {
   alt?: string
   messageId?: string
   providerId?: string
+  mediaSize?: number
   album?: {
     items: Message[]
     index: number
@@ -25,7 +26,7 @@ interface ImageViewerProps {
   onClose: () => void
 }
 
-export default function ImageViewer({ src, alt, isOpen, onClose, messageId, providerId, album }: ImageViewerProps) {
+export default function ImageViewer({ src, alt, isOpen, onClose, messageId, providerId, album, mediaSize }: ImageViewerProps) {
   const [rotation, setRotation] = useState(0)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [attempt, setAttempt] = useState(0)
@@ -35,10 +36,10 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
   const previous = album?.items[album.index - 1]
   const next = album?.items[album.index + 1]
   const enabled = isOpen && phase !== 'error'
-  const source = useChatMedia(src, video ? 'video' : 'full', enabled, messageId, video ? item?.media_size : undefined, item?.message_id || providerId)
+  const { src: source, issue, retry } = useChatMedia(src, video ? 'video' : 'full', enabled, messageId, item?.media_size ?? mediaSize, item?.message_id || providerId, { priority: 'viewer' })
   // Warm just the two neighboring stills, never whole albums or video files.
-  useChatMedia(canonicalChatMediaUrl(previous?.media_url), 'full', enabled && previous?.message_type === 'image', previous?.id, undefined, previous?.message_id)
-  useChatMedia(canonicalChatMediaUrl(next?.media_url), 'full', enabled && next?.message_type === 'image', next?.id, undefined, next?.message_id)
+  useChatMedia(canonicalChatMediaUrl(previous?.media_url), 'full', enabled && previous?.message_type === 'image', previous?.id, previous?.media_size, previous?.message_id, { priority: 'prefetch' })
+  useChatMedia(canonicalChatMediaUrl(next?.media_url), 'full', enabled && next?.message_type === 'image', next?.id, next?.media_size, next?.message_id, { priority: 'prefetch' })
   const imageSessionKey = `${isOpen}:${messageId}:${src}:${attempt}`
   const gestureStart = useRef<{ id: number; x: number; y: number } | null>(null)
   const navigate = useCallback((offset: number) => {
@@ -122,10 +123,10 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
   }, [src, isOpen, messageId])
 
   useEffect(() => {
-    if (!isOpen || phase !== 'loading') return
+    if (!isOpen || phase !== 'loading' || issue) return
     const timeout = window.setTimeout(() => setPhase('error'), 30_000)
     return () => window.clearTimeout(timeout)
-  }, [attempt, isOpen, phase, src, messageId])
+  }, [attempt, isOpen, phase, src, messageId, issue])
 
   const isCompactTouchViewer = useCallback(() => (
     typeof window !== 'undefined'
@@ -205,8 +206,9 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
   const rotate = () => setRotation(value => value + 90)
 
   const handleDownload = () => {
+    if (!source) return
     const link = document.createElement('a')
-    link.href = source || src
+    link.href = source
     link.download = item?.media_filename || alt || (album ? `${mediaLabel}-${album.index + 1}` : 'imagen')
     document.body.appendChild(link)
     link.click()
@@ -226,7 +228,7 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
           <span data-testid="image-viewer-scale" className="hidden min-w-[50px] px-1 text-center text-sm text-white/70 min-[375px]:inline">{Math.round(view.scale * 100)}%</span>
           <button type="button" onClick={rotate} className="flex h-11 w-11 items-center justify-center rounded-xl text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-auto sm:w-auto sm:rounded-lg sm:p-2" title="Rotar (R)" aria-label="Rotar imagen"><RotateCw className="h-5 w-5" /></button>
           </>}
-          <button type="button" onClick={handleDownload} disabled={phase !== 'ready'} className="flex h-11 w-11 items-center justify-center rounded-xl text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-40 sm:h-auto sm:w-auto sm:rounded-lg sm:p-2" title="Descargar" aria-label={`Descargar ${mediaLabel}`}><Download className="h-5 w-5" /></button>
+          <button type="button" onClick={handleDownload} disabled={phase !== 'ready' || !source} className="flex h-11 w-11 items-center justify-center rounded-xl text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-40 sm:h-auto sm:w-auto sm:rounded-lg sm:p-2" title="Descargar" aria-label={`Descargar ${mediaLabel}`}><Download className="h-5 w-5" /></button>
           <button type="button" onClick={closeViewer} className="flex h-11 w-11 items-center justify-center rounded-xl text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-auto sm:w-auto sm:rounded-lg sm:p-2" title="Cerrar (Esc)" aria-label="Cerrar visor"><X className="h-6 w-6" /></button>
         </div>
       </div>
@@ -254,8 +256,8 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
         data-image-y={view.y}
         onClick={event => { if (event.target === event.currentTarget && !isCompactTouchViewer()) closeViewer() }}
       >
-        {phase === 'loading' && <div className="pointer-events-none absolute flex items-center gap-2 text-sm text-white/80" role="status"><Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden />Cargando {mediaLabel}…</div>}
-        {phase === 'error' ? <div className="flex flex-col items-center gap-3 px-6 text-center text-white" role="alert" onPointerDown={event => event.stopPropagation()}><AlertCircle className="h-7 w-7 text-white/70" aria-hidden /><p className="text-sm">No se pudo cargar {video ? 'el video' : 'la imagen'}.</p><button type="button" onClick={() => { setAttempt(value => value + 1); setPhase('loading') }} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-semibold hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><RefreshCw className="h-4 w-4" aria-hidden />Reintentar {mediaLabel}</button></div> : source && (video ? (
+        {phase === 'loading' && !issue && <div className="pointer-events-none absolute flex items-center gap-2 text-sm text-white/80" role="status"><Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden />Cargando {mediaLabel}…</div>}
+        {phase === 'error' || issue ? <div className="flex flex-col items-center gap-3 px-6 text-center text-white" role="alert" onPointerDown={event => event.stopPropagation()}><AlertCircle className="h-7 w-7 text-white/70" aria-hidden /><p className="text-sm">{issue === 'unavailable' ? 'Archivo no disponible.' : `No se pudo cargar ${video ? 'el video' : 'la imagen'}.`}</p>{issue !== 'unavailable' && <button type="button" onClick={() => { retry(); setAttempt(value => value + 1); setPhase('loading') }} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-semibold hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><RefreshCw className="h-4 w-4" aria-hidden />Reintentar {mediaLabel}</button>}</div> : source && (video ? (
           <video key={imageSessionKey} ref={videoRef} src={source} controls playsInline preload="metadata" aria-label="Video del álbum"
             className="max-h-full max-w-full object-contain"
             onLoadedMetadata={() => { if (imageSessionRef.current === imageSessionKey) setPhase('ready') }}

@@ -1,3 +1,4 @@
+import { confirmFixtureAccount } from './helpers/isolated-native-login'
 import { test, expect, type BrowserContext, type Page, type TestInfo } from '@playwright/test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -88,6 +89,7 @@ async function login(page: Page, credential: Credential, existingPage = false) {
   const response = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/auth/login' && reply.request().method() === 'POST', { timeout: 30_000 })
   await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click()
   const loginResponse = await response
+  await confirmFixtureAccount(page, loginResponse)
   console.log('QA stage: real online login response', JSON.stringify({ status: loginResponse.status(), trusted: loginResponse.headers()['x-clarin-response'] === '1' }))
   await expect(page).toHaveURL(/\/dashboard(?:\?|$)/, { timeout: 30_000 })
   console.log('QA stage: online login complete')

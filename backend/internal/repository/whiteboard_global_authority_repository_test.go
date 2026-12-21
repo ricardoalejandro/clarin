@@ -317,6 +317,7 @@ func TestLegacyUserNormalizationReturnsItsCommittedAuthorityEffect(t *testing.T)
 	}
 
 	serviceSource := globalAuthoritySource(t, "../service/service.go")
+	serviceSource += "\n" + globalAuthoritySource(t, "../service/browser_login.go")
 	if strings.Count(serviceSource, ".NormalizeForUserWithAuthorityImpact(") != 1 ||
 		strings.Contains(serviceSource, ".NormalizeForUser(") {
 		t.Fatal("lazy normalization gained an unreported service callsite")

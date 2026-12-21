@@ -1,5 +1,7 @@
 import { createContext } from 'react'
 
+export const ChatMediaActive = createContext(true)
+
 // The dashboard already obtained the authenticated owner from /me. Never
 // infer an account from the first chat returned or from a socket message.
 export const ChatInboxSession = createContext<{

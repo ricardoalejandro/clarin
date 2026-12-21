@@ -9,6 +9,7 @@ import {
   markReactionRealtimeConfirmation,
   mergeCanonicalReactionSnapshot,
   normalizeAuthoritativeMessageReactions,
+  reactionsForMessage,
   reconcilePendingReactionBaseline,
   settleReactionIntent,
   shouldApplyReactionEvent,
@@ -20,6 +21,16 @@ const own: Reaction = { id: 'own-1', target_message_id: 'message-1', sender_jid:
 const contact: Reaction = { id: 'contact-1', target_message_id: 'message-1', sender_jid: 'contact', emoji: '❤️', is_from_me: false }
 
 describe('chat reaction reconciliation', () => {
+  it.each(['whatsapp_web', 'whatsapp_cloud_api'] as const)('scopes %s before choosing to add or remove', provider => {
+    const target = { message_id: 'message-1', chat_id: 'chat', account_id: 'account', device_id: 'line' }
+    const foreign = ['chat_id', 'account_id', 'device_id', 'target_message_id'].map(field => ({ ...own, provider, [field]: 'other' }))
+    const reactions = reactionsForMessage({ ...target, reactions: [contact, ...foreign] })
+    expect(reactions).toEqual([contact])
+    expect(hasOwnReaction(reactions, '👍')).toBe(false)
+    const valid = { ...own, ...target, provider, emoji: '👏🏽' }
+    expect(hasOwnReaction(reactionsForMessage({ ...target, reactions: [valid, ...foreign] }), '👏🏽')).toBe(true)
+  })
+
   it('replaces one actor reaction without duplicating its optimistic and realtime forms', () => {
     const optimistic = applyReactionMutation([own, contact], {
       targetMessageId: 'message-1', senderJid: '__clarin_self__', senderName: 'Tú', emoji: '😂', isFromMe: true,

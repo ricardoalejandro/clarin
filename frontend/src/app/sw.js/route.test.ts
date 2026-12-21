@@ -72,6 +72,12 @@ describe('offline v5 canonical application service worker', () => {
     await expect(runtime.protectOfflineV5API(new Request('https://clarin.example/api/auth/login', { method: 'POST' })))
       .resolves.toHaveProperty('status', 200)
     expect(network).toHaveBeenCalledTimes(3)
+    for (const path of ['accounts', 'select']) {
+      const url = 'https://clarin.example/api/auth/login/' + path
+      expect((await runtime.protectOfflineV5API(new Request(url, { method: 'POST' }))).status).toBe(200)
+      expect((await runtime.protectOfflineV5API(new Request(url))).status).toBe(503)
+    }
+    expect((await runtime.protectOfflineV5API(new Request('https://clarin.example/api/auth/login/other', { method: 'POST' }))).status).toBe(503)
 
     await runtime.writeMeta('v5', {
       enabled: true,
@@ -83,7 +89,8 @@ describe('offline v5 canonical application service worker', () => {
       pwa_generations: [],
     })
     expect((await runtime.protectOfflineV5API(new Request('https://clarin.example/api/auth/login', { method: 'POST' }))).status).toBe(503)
-    expect(network).toHaveBeenCalledTimes(3)
+    expect((await runtime.protectOfflineV5API(new Request('https://clarin.example/api/auth/login/select', { method: 'POST' }))).status).toBe(503)
+    expect(network).toHaveBeenCalledTimes(5)
   })
 
   it('publishes only a complete hash-verified v5 generation and retains two rollback generations', async () => {

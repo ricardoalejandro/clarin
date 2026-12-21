@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { completeFixtureLogin } from '../qa/fixture-login.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -37,7 +38,8 @@ export async function seedLab() {
   };
   const login = async credential => {
     cookie = '';
-    const user = await request('/api/auth/login', 'POST', { ...credential, turnstile_token: 'XXXX.DUMMY.TOKEN.XXXX' });
+    const challenge = await request('/api/auth/login', 'POST', { ...credential, turnstile_token: 'XXXX.DUMMY.TOKEN.XXXX' });
+    const user = await completeFixtureLogin(challenge, data => request('/api/auth/login/select', 'POST', data));
     if (!cookie || user.user?.username !== credential.username) throw new Error('Unexpected QA login identity');
     return user.user;
   };

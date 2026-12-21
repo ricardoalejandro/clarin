@@ -1,3 +1,13 @@
+## 2026-12-20
+
+### Reacciones y archivos en Chats
+- Pulsa una reacción para ver quién la envió. En un álbum también verás a qué foto o vídeo corresponde. Para añadir o cambiar la tuya, elige «Reaccionar».
+- Las imágenes visibles tienen prioridad al cambiar de conversación. Si una vista previa falla por una interrupción temporal, puedes volver a intentarlo desde el mensaje.
+
+### Sesión y equipo
+- En tu equipo personal puedes mantener la sesión iniciada hasta 30 días, según la configuración de tu cuenta. La web y la aplicación instalada comprueban tu sesión al volver.
+- El panel Equipo aprovecha mejor el espacio y permite buscar personas en equipos grandes. La salida se refleja al cerrar la última sesión conectada.
+
 ## 2026-11-20
 
 ### Más espacio en Utilitarios

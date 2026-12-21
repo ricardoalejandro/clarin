@@ -354,3 +354,114 @@ test('team count follows real-time changes and loads offline users and reports o
   await expect(dialog).toHaveCount(0)
   expect(qa.sends).toHaveLength(0)
 })
+
+for (const touch of [false, true]) {
+  test.describe(touch ? 'Touch' : 'Desktop', () => {
+    test.use({ hasTouch: touch })
+    test('viewing reactions never sends one, including on a shared line', async ({ page }) => {
+      await page.setViewportSize({ width: touch ? 375 : 1440, height: 800 })
+      const qa = await fixture(page)
+      const chat = qa.chats[0]
+      const msg = qa.history.get(chat.id)![0]
+      const reaction = {
+        id: 'peer', chat_id: chat.id, target_message_id: msg.message_id,
+        sender_jid: chat.jid, emoji: '❤️', is_from_me: false, timestamp: now,
+      }
+      Object.assign(msg, {
+        account_id: chat.account_id, chat_id: chat.id, device_id: device.id,
+        reactions: [reaction, { ...reaction, id: 'self', sender_jid: 'self', emoji: '👍', is_from_me: true }],
+      })
+      const writes: string[] = []
+      await page.route('**/api/messages/react', route => {
+        const body = route.request().postDataJSON()
+        writes.push(body.emoji)
+        return route.fulfill({ json: { success: true, removed: body.emoji === '', operation_id: body.operation_id } })
+      })
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.locator('[data-chat-row-id="chat-1"]').click()
+      const summary = page.getByRole('button', { name: /Ver quién reaccionó con ❤️/ })
+      const modal = page.getByRole('dialog', { name: 'Reacciones', exact: true })
+      if (touch) await summary.tap()
+      else await summary.dblclick()
+      await expect(modal).toBeInViewport()
+      await expect(modal.getByText('Contacto QA 1')).toBeVisible()
+      await expect(modal.getByText('Esta línea')).toBeVisible()
+      await modal.getByRole('button', { name: /❤️ 1/ }).click()
+      await expect(modal.getByRole('listitem')).toHaveCount(1)
+      await modal.getByRole('button', { name: /Todas/ }).click()
+      await expect(modal.getByRole('listitem')).toHaveCount(2)
+      qa.signal('message_reaction', { ...reaction, device_id: 'other', sender_jid: 'foreign', emoji: '😮' })
+      qa.signal('message_reaction', { ...reaction, device_id: device.id, emoji: '👏', timestamp: new Date().toISOString() })
+      await expect(modal.getByText('👏', { exact: true }).last()).toBeVisible()
+      await expect(modal.getByRole('listitem')).toHaveCount(2)
+      await modal.getByRole('button', { name: 'Cerrar reacciones' }).click()
+      const own = page.getByRole('button', { name: /Ver quién reaccionó con 👍/ })
+      await own.press('Enter')
+      await expect(modal.getByRole('button', { name: 'Cerrar reacciones' })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(modal).toBeHidden()
+      await expect(own).toBeFocused()
+      expect(writes).toEqual([])
+      if (touch) {
+        const surface = page.locator('[data-whatsapp-message-id="incoming-chat-1"] [role="group"]').first()
+        await surface.dispatchEvent('pointerdown', { pointerType: 'touch', button: 0 })
+        await expect(page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })).toBeVisible()
+        await surface.dispatchEvent('pointerup', { pointerType: 'touch', button: 0 })
+      } else {
+        await page.getByRole('button', { name: 'Reaccionar al mensaje' }).click()
+      }
+      await page.getByRole('button', { name: 'Quitar reacción 👍' }).click()
+      await expect(own).toHaveCount(0)
+      await expect.poll(() => writes).toEqual([''])
+      await expect(page.getByRole('button', { name: /Ver quién reaccionó con 👏/ })).toBeVisible()
+      expect(qa.sends).toHaveLength(0)
+    })
+  })
+}
+
+test('team roster keeps the header and search visible, with notices above the dialog on small and large screens', async ({ page }) => {
+  test.setTimeout(60_000)
+  const qa = await fixture(page)
+  const stamp = new Date().toISOString()
+  const members = Array.from({ length: 50 }, (_, i) => ({
+    user_id: 'staff-' + i, name: i === 0 ? 'Nélida Gómez' : i === 1 ? 'NombreLargo'.repeat(8) : 'Persona ' + i,
+    last_activity_at: stamp, connected_at: stamp, offline: i > 4,
+  }))
+  await page.route('**/api/team-presence**', route => route.fulfill({ json: {
+    success: true, account_id: 'account-qa', viewer_id: 'advisor-qa', away_minutes: 10, server_now: stamp,
+    revision: 1, can_report: true, members: route.request().url().includes('include_offline') ? members : members.slice(0, 5),
+  } }))
+  await page.goto(baseURL + '/dashboard/chats')
+  const trigger = page.getByRole('button', { name: 'Equipo · 5 conectados' })
+  await trigger.click()
+  const dialog = page.getByRole('dialog', { name: 'Equipo' })
+  const region = dialog.getByRole('region', { name: 'Miembros del equipo' })
+  const search = dialog.getByRole('textbox', { name: 'Buscar en el equipo' })
+  await expect(region.getByRole('listitem')).toHaveCount(50)
+  for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 720 })
+    await expect(search).toBeInViewport()
+    await expect(dialog.getByRole('button', { name: 'Cerrar equipo' })).toBeInViewport()
+    const panel = await dialog.boundingBox()
+    expect(panel?.width).toBe(width < 640 ? width : 592)
+    expect(panel?.height).toBeLessThanOrEqual(width < 640 ? 663 : 612)
+    expect(await region.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight > node.clientHeight)).toBe(true)
+    await region.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await expect(region.getByRole('listitem').last()).toBeInViewport()
+    await expect(search).toBeInViewport()
+  }
+  await search.fill('nelida')
+  await expect(region.getByRole('listitem')).toHaveCount(1)
+  await expect(region.locator('mark')).toHaveText('Nélida')
+  await dialog.getByRole('button', { name: 'Limpiar búsqueda del equipo' }).click()
+  await expect(region.getByRole('listitem')).toHaveCount(50)
+  qa.signal('team_presence', { revision: 2, action: 'leave', member: members[0] })
+  const notice = page.getByRole('status').filter({ hasText: 'Nélida Gómez se desconectó' })
+  await expect(notice).toBeVisible()
+  const layer = await dialog.evaluate(node => Number(getComputedStyle(node.parentElement!).zIndex))
+  expect(await notice.evaluate(node => Number(getComputedStyle(node).zIndex))).toBeGreaterThan(layer)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Equipo · 4 conectados' })).toBeFocused()
+  expect(qa.sends).toHaveLength(0)
+})

@@ -36,14 +36,26 @@ describe('AccountSessionPolicy', () => {
     const input = screen.getByRole('textbox', { name: /De confianza/ })
     const submit = screen.getByRole('button', { name: 'Guardar plazo' })
     expect(input).toHaveValue('10080')
-    fireEvent.change(input, { target: { value: '10081' } })
+    fireEvent.change(input, { target: { value: '43201' } })
     fireEvent.click(submit)
-    expect(screen.getByRole('alert')).toHaveTextContent('entre 5 y 10080')
+    expect(screen.getByRole('alert')).toHaveTextContent('entre 5 y 43200')
     expect(save).not.toHaveBeenCalled()
     fireEvent.change(input, { target: { value: '0' } })
     fireEvent.click(submit)
     expect(save).toHaveBeenCalledWith('/api/admin/accounts/b/session-policy', { session_idle_timeout_minutes: 30, trusted_session_idle_timeout_minutes: 0 })
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(30, 0))
+  })
+
+  it('accepts the full personal-device window while retaining the shared cutoff', async () => {
+    const save = vi.mocked(apiPut)
+    save.mockClear()
+    save.mockResolvedValue({ success: true, data: { session_idle_timeout_minutes: 20, trusted_session_idle_timeout_minutes: 43200 } })
+    const onSaved = vi.fn()
+    render(<AccountSessionPolicy accountId="c" minutes={20} trustedMinutes={10080} disabled={false} onBusyChange={vi.fn()} onSaved={onSaved} />)
+    fireEvent.change(screen.getByRole('textbox', { name: /De confianza/ }), { target: { value: '43200' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar plazo' }))
+    expect(save).toHaveBeenCalledWith('/api/admin/accounts/c/session-policy', { session_idle_timeout_minutes: 20, trusted_session_idle_timeout_minutes: 43200 })
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(20, 43200))
   })
 
   it('shows the effective current session separately without exposing another account session', () => {

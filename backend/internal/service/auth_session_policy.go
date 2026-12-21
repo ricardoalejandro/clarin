@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/pkg/cache"
 )
@@ -31,9 +32,10 @@ type LoginOptions struct {
 }
 
 type browserSessionPolicy struct {
-	minutes   int
-	trusted   bool
-	incognito bool
+	expectedGeneration *string
+	minutes            int
+	trusted            bool
+	incognito          bool
 }
 
 func validBrowserTimeout(minutes int, trusted bool) bool {
@@ -48,6 +50,9 @@ func (s *AuthService) browserPolicy(ctx context.Context, accountID uuid.UUID, su
 		return browserSessionPolicy{}, ErrIncognitoNotAllowed
 	}
 	shared, trusted, err := s.repos.Account.SessionPolicy(ctx, accountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return browserSessionPolicy{}, ErrLoginAccountUnavailable
+	}
 	if err != nil || !domain.ValidSessionIdleTimeoutMinutes(shared) || (trusted != 0 && !domain.ValidTrustedSessionIdleMinutes(trusted)) {
 		return browserSessionPolicy{}, fmt.Errorf("%w: account session policy lookup failed", ErrAuthSessionUnavailable)
 	}

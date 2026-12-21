@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { ChatMediaActive } from './chatInboxSession'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { Message } from '@/types/chat'
 import { canonicalChatMediaUrl } from '@/utils/chatMediaUrl'
@@ -58,7 +59,7 @@ export function ConversationWindow({ ref, rows, anchor, viewport, active = true,
     return children(detail ?? row.first, row.index, album)
   }
 
-  return <>
+  return <ChatMediaActive.Provider value={active}>
     {leading && <div className="flex justify-center"><button type="button" onClick={loadEarlier} className="min-h-11 rounded-xl bg-white px-3 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50">Cargar mensajes anteriores</button></div>}
     {groups.length <= 100 ? groups.map(renderRow)
       : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
@@ -73,7 +74,7 @@ export function ConversationWindow({ ref, rows, anchor, viewport, active = true,
         })
       } }}
       onClose={() => open('')} />}
-  </>
+  </ChatMediaActive.Provider>
 }
 
 type MeasuredProps = Pick<Props, 'ref' | 'viewport' | 'anchor'> & {

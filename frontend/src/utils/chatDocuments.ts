@@ -2,6 +2,7 @@ import type { Message } from '@/types/chat'
 
 export interface ChatDocumentDescriptor {
   sessionId: string
+  messageId?: string
   src: string
   filename: string
   mimeType?: string
@@ -29,9 +30,16 @@ export function isPdfChatDocument(document: Pick<ChatDocumentFields, 'media_file
 export function chatDocumentDescriptor(message: ChatDocumentFields, src: string): ChatDocumentDescriptor {
   return {
     sessionId: `${message.id || message.message_id}:${src}`,
+    messageId: message.id,
     src,
     filename: message.media_filename?.trim() || 'Documento',
     mimeType: message.media_mimetype,
     size: message.media_size,
   }
+}
+
+export function isChatDocumentCurrent(document: ChatDocumentDescriptor, messages: Message[]) {
+  return !document.messageId || messages.some(message => message.id === document.messageId
+    && message.message_type === 'document' && !!message.media_url
+    && !message.media_deleted && !message.is_revoked && !message.is_view_once)
 }

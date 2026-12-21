@@ -13,12 +13,12 @@ func TestMessageLinkPreviewObjectKey(t *testing.T) {
 	prefix := account.String() + "/link-previews/"
 	hash := strings.Repeat("a", 64)
 	for _, key := range []string{prefix + hash + ".jpg", prefix + hash + "-" + uuid.NewString() + ".jpg"} {
-		if !validLinkPreviewObjectKey(account, key) {
+		if !ValidLinkPreviewObjectKey(account, key) {
 			t.Fatal("valid owned preview key rejected")
 		}
 	}
 	for _, key := range []string{prefix + "../photo.jpg", prefix + hash + ".jpg?external=1", prefix + hash + "/other.jpg", uuid.NewString() + "/link-previews/" + hash + ".jpg", prefix + hash + ".svg", prefix + hash + "-invalid.jpg"} {
-		if validLinkPreviewObjectKey(account, key) {
+		if ValidLinkPreviewObjectKey(account, key) {
 			t.Fatal("unsafe or foreign preview key accepted")
 		}
 	}

@@ -38,7 +38,7 @@ import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import ChatDocumentViewer from './ChatDocumentViewer'
 import MessageBubble from './MessageBubble'
 import { groupChatMessages } from './messageGrouping'
-import { latestReadBoundary, observedIncomingBoundary, mergeChatSnapshot, isConversationAtLatest, followConversationLatest, sendOnEnter, captureConversationAnchor, restoreConversationAnchor, representsMessage, type ConversationAnchor } from './chatExperience'
+import { chatViewerOwnsEscape, latestReadBoundary, observedIncomingBoundary, mergeChatSnapshot, isConversationAtLatest, followConversationLatest, sendOnEnter, captureConversationAnchor, restoreConversationAnchor, representsMessage, type ConversationAnchor } from './chatExperience'
 import ConversationSearchBar from './ConversationSearchBar'
 import { mergeSearchWindow, rememberSearchPage, SEARCH_PAGE_SIZE, type ConversationSearchPage } from './conversationSearch'
 import EmojiPicker from './EmojiPicker'
@@ -54,6 +54,7 @@ import { usePersonalChatPins } from './usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
 import ForwardMessageModal from './ForwardMessageModal'
 import MessageInfoDialog from './MessageInfoDialog'
+import { QuickReactionButtons } from './MessageReactions'
 import QuickReplySequenceEditor from './QuickReplySequenceEditor'
 import { freezeQuickReplySequence } from '@/utils/quickReplySend'
 import QuickReplyPicker from './QuickReplyPicker'
@@ -70,6 +71,7 @@ import {
   markReactionRealtimeConfirmation,
   mergeCanonicalReactionSnapshot,
   normalizeAuthoritativeMessageReactions,
+  reactionsForMessage,
   reconcilePendingReactionBaseline,
   settleReactionIntent,
   shouldApplyReactionEvent,
@@ -81,7 +83,7 @@ import {
 import { getMessageReactionAvailability } from '@/utils/chatCapabilities'
 import { transferredFiles, type ChatMediaType } from '@/utils/chatAttachments'
 import { chatMediaIdentity } from '@/utils/chatMediaUrl'
-import type { ChatDocumentDescriptor } from '@/utils/chatDocuments'
+import { isChatDocumentCurrent, type ChatDocumentDescriptor } from '@/utils/chatDocuments'
 import type { PendingQuickReplyAttachment, QuickReply, QuickReplyComposerDraft, QuickReplyPage, QuickReplyRealtimePayload } from '@/types/quick-reply'
 import {
   buildQuickReplyComposerSelection,
@@ -519,7 +521,11 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const quickReplyReviewRef = useRef<HTMLDivElement>(null)
   useAccessibleDialog(quickReplyReviewOpen && !suspended, quickReplyReviewRef, () => setQuickReplyReviewOpen(false))
   useChatHistoryLayer(quickReplyReviewOpen && !suspended, '__clarinQuickReplyReview', () => setQuickReplyReviewOpen(false))
-  useChatHistoryLayer(Boolean(viewDocument) && !suspended, '__clarinDocumentViewer', () => setViewDocument(null))
+  const documentVisible = !!viewDocument && isChatDocumentCurrent(viewDocument, searchWindowMessages || messages)
+  useChatHistoryLayer(documentVisible && !suspended, '__clarinDocumentViewer', () => setViewDocument(null))
+  useEffect(() => {
+    if (viewDocument && !documentVisible) setViewDocument(null)
+  }, [viewDocument, documentVisible])
   const [quickReplyDraft, setQuickReplyDraft] = useState<QuickReplyComposerDraft | null>(null)
   const draftCacheRef = useRef(new Map<string, { text: string; mentions: MentionRange[]; quick: QuickReplyComposerDraft | null; quote: Message | null; attachment: AttachmentDraft | null }>())
   const draftOwnerRef = useRef(chatId)
@@ -950,7 +956,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   useEffect(() => {
     if (!compactActions || !activePopup || suspended) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chatViewerOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       closeMobileAccessory({ consumeHistory: false })
@@ -1430,7 +1436,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   useEffect(() => {
     if (!showSearch || suspended || activePopup || showHeaderMenu || showQuickReply || showSelectionMenu) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('[data-chat-overlay="image-viewer"]')) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chatViewerOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       closeSearch()
@@ -2184,7 +2190,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
           }
         } else if (eventType === 'message_reaction' && payload) {
           // Incoming reaction from contact or self echo
-          if (chat && payload.chat_id === chat.id) {
+          if (chat && payload.chat_id === chat.id && (!payload.device_id || payload.device_id === (deviceId || chat.device_id))) {
             const targetMsgId: string = payload.target_message_id
             const emoji: string = payload.emoji
             const senderJid: string = payload.sender_jid || ''
@@ -3233,9 +3239,10 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
 
     const queueKey = reactionQueueKey(targetChatId, latestMessage.message_id)
     const previousQueue = reactionQueuesRef.current.get(queueKey)
+    const reactions = reactionsForMessage(latestMessage)
     const visibleOwnEmoji = previousQueue?.queued?.desiredEmoji
       ?? previousQueue?.inFlight?.desiredEmoji
-      ?? (hasOwnReaction(latestMessage.reactions, emoji) ? emoji : '')
+      ?? (hasOwnReaction(reactions, emoji) ? emoji : '')
     const desiredEmoji = visibleOwnEmoji === emoji ? '' : emoji
     const sequence = ++reactionOperationSequenceRef.current
     const operationId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -3248,7 +3255,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       targetMessageId: latestMessage.message_id,
       startedAt: new Date().toISOString(),
     }
-    const enqueued = enqueueReactionIntent(latestMessage.reactions, previousQueue, input)
+    const enqueued = enqueueReactionIntent(reactions, previousQueue, input)
     reactionQueuesRef.current.set(queueKey, enqueued.queue)
     updateReactionProjectionsForChat(targetChatId, latestMessage.message_id, reactions => (
       enqueueReactionIntent(reactions, previousQueue, input).reactions
@@ -3345,6 +3352,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
   const visibleMessages = activeChatIdRef.current === chatId
     ? searchWindowMessages || (stagedPhotos.length && stagedPhotos[0].chat_id === chatId ? [...messages, ...stagedPhotos] : messages)
     : []
+  const imageMessage = viewImage && viewImageId ? visibleMessages.find(row => row.id === viewImageId) : undefined
   const selectedReactionAvailability = selectedMessage
     ? getMessageReactionAvailability({
         message: selectedMessage,
@@ -3440,26 +3448,17 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
              <div ref={selectionSheetRef} tabIndex={-1} data-chat-overlay="selection-menu" role="menu" aria-label="Acciones del mensaje seleccionado" className="pointer-events-auto fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-h-[min(72dvh,28rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.dialog }}>
                {selectedReactionAvailability && <>
                  <p className="px-3 pb-2 pt-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Reaccionar</p>
-                 <div className="grid grid-cols-6 gap-1 px-1 pb-2" role="group" aria-label="Reacciones rápidas">
-                   {['👍', '❤️', '😂', '😮', '😢', '🙏'].map(emoji => (
-                     <button
-                       key={emoji}
-                       type="button"
-                       onClick={() => {
-                         if (!selectedReactionAvailability.allowed) return
-                         setShowSelectionMenu(false)
-                         void handleReactMessage(selectedMessage, emoji)
-                       }}
-                       disabled={!selectedReactionAvailability.allowed}
-                       title={selectedReactionAvailability.reason}
-                       className="flex h-11 items-center justify-center rounded-xl text-2xl hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
-                       aria-label={selectedReactionAvailability.allowed
-                         ? `Reaccionar con ${emoji}`
-                         : `No se puede reaccionar con ${emoji}: ${selectedReactionAvailability.reason}`}
-                     >
-                       {emoji}
-                     </button>
-                   ))}
+                 <div className="grid grid-cols-6 gap-y-1 pb-2" role="group" aria-label="Reacciones rápidas">
+                   <QuickReactionButtons
+                     mobile
+                     message={selectedMessage}
+                     disabledReason={selectedReactionAvailability.allowed ? undefined : selectedReactionAvailability.reason || 'Esta conversación es de solo lectura.'}
+                     onChoose={emoji => {
+                       if (!selectedReactionAvailability.allowed) return
+                       setShowSelectionMenu(false)
+                       handleReactMessage(selectedMessage, emoji)
+                     }}
+                   />
                  </div>
                  {!selectedReactionAvailability.allowed && selectedReactionAvailability.reason && (
                    <p className="mx-1 mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800" role="status">
@@ -3985,11 +3984,11 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
          {compactActions && composerAccessory}
 
          {/* Image Viewer */}
-         {!suspended && viewImage && (!viewImageId || visibleMessages.some(message => message.id === viewImageId && !message.is_revoked && !message.is_view_once && !message.media_deleted && message.media_url)) && (
-             <ImageViewer src={viewImage} messageId={viewImageId} providerId={visibleMessages.find(row => row.id === viewImageId)?.message_id} isOpen={!!viewImage} onClose={() => setViewImage(null)} />
+         {!suspended && viewImage && (!viewImageId || (imageMessage?.media_url && !imageMessage.is_revoked && !imageMessage.is_view_once && !imageMessage.media_deleted)) && (
+             <ImageViewer src={viewImage} messageId={viewImageId} providerId={imageMessage?.message_id} mediaSize={imageMessage?.media_size} isOpen={!!viewImage} onClose={() => setViewImage(null)} />
          )}
 
-         {!suspended && viewDocument && (
+         {!suspended && documentVisible && viewDocument && (
            <ChatDocumentViewer key={viewDocument.sessionId} document={viewDocument} onClose={closeMessageDocument} />
          )}
 

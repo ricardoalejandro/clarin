@@ -170,6 +170,40 @@ func runMediaAccessSessionIntegrationChecks(t *testing.T, db *pgxpool.Pool, stor
 		}
 		get(raw, expiredToken, false, http.StatusNotFound, nil, nil)
 	})
+	t.Run("direct current reference avoids catalogue and revocation cannot fall back", func(t *testing.T) {
+		key, _, id := f.media(f.account, "legacy", "current.pdf", true)
+		target := mediaProxyURLFromObjectKey(key)
+		expected := readObject(key)
+		before := mediaCatalogBudget.total.Load()
+		get(target, owner.token, true, http.StatusOK, expected, nil)
+		if mediaCatalogBudget.total.Load() != before {
+			t.Fatal("live legacy document reached generic catalogue")
+		}
+		f.exec("UPDATE messages SET is_revoked=true WHERE account_id=$1 AND id=$2", f.account, id)
+		get(target, owner.token, true, http.StatusNotFound, nil, nil)
+		f.exec("UPDATE messages SET is_revoked=false, is_view_once=true WHERE account_id=$1 AND id=$2", f.account, id)
+		get(target, owner.token, true, http.StatusNotFound, nil, nil)
+		f.exec("UPDATE messages SET is_view_once=false,mcp_hide_after=now()-interval '1 minute' WHERE account_id=$1 AND id=$2", f.account, id)
+		get(target, owner.token, true, http.StatusNotFound, nil, nil)
+		f.exec("UPDATE messages SET mcp_hide_after=NULL WHERE account_id=$1 AND id=$2", f.account, id)
+		get(target, owner.token, true, http.StatusOK, expected, nil)
+		get(target, otherToken, true, http.StatusNotFound, nil, nil)
+	})
+	t.Run("saved sticker is an independent live use", func(t *testing.T) {
+		key, _, id := f.media(f.account, "legacy", "saved.webp", true)
+		target := mediaProxyURLFromObjectKey(key)
+		expected := readObject(key)
+		f.exec("UPDATE messages SET is_revoked=true WHERE account_id=$1 AND id=$2", f.account, id)
+		f.exec("INSERT INTO saved_stickers(account_id,media_url) VALUES($1,$2)", f.account, target)
+		before := mediaCatalogBudget.total.Load()
+		get(target, owner.token, true, http.StatusOK, expected, nil)
+		if mediaCatalogBudget.total.Load() != before {
+			t.Fatal("saved sticker reached generic catalogue")
+		}
+		get(target, otherToken, true, http.StatusNotFound, nil, nil)
+		f.exec("DELETE FROM saved_stickers WHERE account_id=$1 AND media_url=$2", f.account, target)
+		get(target, owner.token, true, http.StatusNotFound, nil, nil)
+	})
 	t.Run("storage native cookie HEAD and range download", func(t *testing.T) {
 		target := "/api/storage/content?object_key=" + url.QueryEscape(key)
 		req := httptest.NewRequest(http.MethodHead, target+"&download=1", nil)

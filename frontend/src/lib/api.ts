@@ -1,7 +1,7 @@
 // API helper for Clarin frontend
 import { beginAuthIdentityChange, completeAuthIdentityChange, getAuthScope, isAuthIdentityChanging, isAuthScopeSynchronized, subscribeAuthScope } from '@/lib/authScope'
 import { fetchAuthCookie } from '@/lib/authCookieLock'
-import { parseOnlineSession, sessionDeadline, type OnlineSession } from './onlineSession'
+import { parseOnlineSession, sessionDeadline, sessionTimerDelay, verifiedSessionDenial, type OnlineSession } from './onlineSession'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || ''
 const SESSION_MARKER = 'cookie-session'
@@ -244,7 +244,7 @@ export async function logoutFromBrowser(
 }
 
 export async function tryRefreshTokenOutcome(
-  options: { redirectOnIdle?: boolean } = {},
+  options: { redirectOnIdle?: boolean; onDenied?: (reason: 'idle' | 'expired') => void } = {},
 ): Promise<AuthRefreshOutcome> {
   const scope = getAuthScope()
   if (isAuthIdentityChanging(scope)) return 'unavailable'
@@ -278,6 +278,9 @@ export async function tryRefreshTokenOutcome(
       if (!requestIsCurrent(scope, controller.signal)) return 'unavailable'
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
+          const denial = await res.json().catch(() => null)
+          if (!requestIsCurrent(scope, controller.signal) || !verifiedSessionDenial(res, denial)) return 'unavailable'
+          options.onDenied?.(denial.code === 'session_idle_expired' ? 'idle' : 'expired')
           if (expectedScope) {
             if (hasNewerSessionScope(expectedScope)) return 'unavailable'
             // The activity check owns confirmation and the scoped login notice.
@@ -364,7 +367,7 @@ function scheduleIdleCheck() {
     const warning = onlineDeadline.reason === 'idle' && remaining <= 60_000
     if (!warning) setSessionNotice('none')
     else if (sessionNotice !== 'continuing' && sessionNotice !== 'continue-error') setSessionNotice('warning')
-    _idleTimer = setTimeout(scheduleIdleCheck, Math.max(1, remaining - (!warning && onlineDeadline.reason === 'idle' ? 60_000 : 0)))
+    _idleTimer = setTimeout(scheduleIdleCheck, sessionTimerDelay(remaining - (!warning && onlineDeadline.reason === 'idle' ? 60_000 : 0)))
     return
   }
   const remaining = getRemainingIdleMs()
@@ -435,6 +438,10 @@ async function sendActivityHeartbeat() {
   }
 }
 
+function resumeSessionVerification() {
+  if (_idleInitialized && !_offlineRuntimeActive && sessionNotice === 'unavailable') void retryOnlineSession()
+}
+
 export function initIdleTimeout() {
   if (typeof window === 'undefined' || _idleInitialized || _offlineRuntimeActive) return
   _idleInitialized = true
@@ -452,7 +459,10 @@ export function initIdleTimeout() {
     }
   })
   _storageListener = (event: StorageEvent) => {
+    // A suspended tab can receive a backlog spanning logout and a new
+    // login. Never let a delayed event clear or replace the newer session.
     if (event.key === SESSION_SYNC_KEY && onlineSession) {
+      if (event.newValue !== localStorage.getItem(SESSION_SYNC_KEY)) return
       const incoming = readSessionSync(event.newValue)
       if (!incoming) return
       if (incoming.session.scope !== onlineSession.scope) {
@@ -463,6 +473,7 @@ export function initIdleTimeout() {
       return
     }
     if (event.key === LOGOUT_EVENT_KEY) {
+      if (localStorage.getItem('token') || event.newValue !== localStorage.getItem(LOGOUT_EVENT_KEY)) return
       let reason = event.newValue?.split(':').pop()
       try {
         const message = JSON.parse(event.newValue || 'null')
@@ -476,6 +487,7 @@ export function initIdleTimeout() {
     if (event.key === LAST_ACTIVITY_KEY) scheduleIdleCheck()
   }
   window.addEventListener('storage', _storageListener)
+  window.addEventListener('online', resumeSessionVerification)
   scheduleIdleCheck()
   _heartbeatTimer = setInterval(() => {
     void sendActivityHeartbeat()
@@ -494,6 +506,7 @@ export function clearIdleTimeout() {
   if (typeof window !== 'undefined') {
     activityEvents.forEach(evt => window.removeEventListener(evt, handleUserActivity))
     if (_storageListener) window.removeEventListener('storage', _storageListener)
+    window.removeEventListener('online', resumeSessionVerification)
   }
   _storageListener = null
   _idleAuthUnsubscribe?.()
@@ -516,12 +529,20 @@ async function fetchOnlineSession(scope: string, identityScope: string, interact
   })
   let response = await request()
   let data = await response.json().catch(() => null)
+  if ((response.status === 401 || response.status === 403) && !verifiedSessionDenial(response, data)) return { status: 503, data: null }
   if (response.status === 401 && data?.code !== 'session_idle_expired' && requestIsCurrent(identityScope, signal)) {
-    const outcome = await tryRefreshTokenOutcome()
+    const outcome = await tryRefreshTokenOutcome({ onDenied: reason => {
+      if (reason === 'idle') data.code = 'session_idle_expired'
+    } })
     if (outcome === 'refreshed' && requestIsCurrent(identityScope, signal)) {
       response = await request()
       data = await response.json().catch(() => null)
-    } else if (outcome === 'unavailable' && data?.code !== 'session_expired') {
+      // Another tab can rotate the new access JWT before this retry.
+      if ((response.status === 401 || response.status === 403) && (!verifiedSessionDenial(response, data)
+        || (response.status === 401 && data?.code !== 'session_idle_expired'))) {
+        return { status: 503, data: null }
+      }
+    } else if (outcome === 'unavailable') {
       return { status: 503, data: null }
     }
   }
@@ -576,6 +597,13 @@ function checkOnlineSession(interaction: boolean, lock = false): Promise<boolean
     }
   })()
   return request.result
+}
+
+// A resource may reject a stale access JWT just rotated in another tab. Do
+// not revoke the shared cookie or replay the operation a second time.
+function ambiguousAccessRejection() {
+  if (_idleInitialized && onlineSession) void checkOnlineSession(false)
+  return { success: false, error: 'No se pudo verificar la sesión temporalmente', status: 503 }
 }
 
 export function continueOnlineSession() {
@@ -712,18 +740,17 @@ export async function api<T>(
             if (recordActivity) markAuthActivity()
             return { success: true, data: retryData as T, status: retryRes.status }
           }
-          if (retryRes.status !== 401) {
-            return {
-              success: false,
-              data: retryData as T,
-              error: retryData?.error || `Error ${retryRes.status}`,
-              status: retryRes.status,
-            }
+          if (retryRes.status === 401) return ambiguousAccessRejection()
+          return {
+            success: false,
+            data: retryData as T,
+            error: retryData?.error || `Error ${retryRes.status}`,
+            status: retryRes.status,
           }
         } else if (refreshOutcome === 'unavailable') {
           return { success: false, error: 'No se pudo verificar la sesión temporalmente', status: 503 }
         }
-        // Refresh was rejected, or the freshly issued credential was rejected.
+        // Only a verified rejection of the refresh credential ends a session.
         await logoutFromBrowser('expired')
         return { success: false, error: 'Sesión expirada', status: res.status }
       }
@@ -794,10 +821,7 @@ export async function apiBlob(endpoint: string, options: { signal?: AbortSignal;
       }
       response = await request()
       if (!isCurrent()) return cancelledRequest()
-      if (response.status === 401) {
-        await logoutFromBrowser('expired')
-        return { success: false, error: 'Sesión expirada', status: 401 }
-      }
+      if (response.status === 401) return ambiguousAccessRejection()
     }
     if (!response.ok) {
       const payload = await response.json().catch(() => undefined) as { error?: string } | undefined
@@ -854,10 +878,7 @@ export async function apiUpload<T = any>(endpoint: string, formData: FormData, o
       if (refreshOutcome === 'refreshed') {
         res = await doFetch()
         if (!isCurrent()) return cancelledRequest()
-        if (res.status === 401) {
-          await logoutFromBrowser('expired')
-          return { success: false, error: 'Sesión expirada', status: 401 }
-        }
+        if (res.status === 401) return ambiguousAccessRejection()
       } else if (refreshOutcome === 'expired') {
         await logoutFromBrowser('expired')
         return { success: false, error: 'Sesión expirada', status: 401 }
@@ -979,6 +1000,19 @@ function _sharedSend(data: string) {
   }
 }
 
+// A background tab can still be waiting on the exponential backoff after
+// connectivity returns. Consume that one retry, never create a second WS.
+function _retrySharedConnection() {
+  if (_sharedReconnectTimer === null) return
+  clearTimeout(_sharedReconnectTimer)
+  _sharedReconnectTimer = null
+  if (_sharedRefCount > 0 && !_sharedIntentionallyClosed) _sharedConnect()
+}
+
+function _resumeSharedConnection() {
+  if (!document.hidden && navigator.onLine) _retrySharedConnection()
+}
+
 function _sharedConnect() {
   if (typeof window === 'undefined') return
 
@@ -991,6 +1025,10 @@ function _sharedConnect() {
   // Don't create a new connection if one is already open/connecting
   if (_sharedWS && (_sharedWS.readyState === WebSocket.OPEN || _sharedWS.readyState === WebSocket.CONNECTING)) {
     return
+  }
+  if (_sharedReconnectTimer !== null) {
+    clearTimeout(_sharedReconnectTimer)
+    _sharedReconnectTimer = null
   }
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -1035,7 +1073,7 @@ function _sharedConnect() {
     const delay = Math.min(1000 * Math.pow(2, _sharedReconnectAttempts), 30000)
     _sharedReconnectAttempts++
     console.log(`WebSocket reconnecting in ${delay / 1000}s...`)
-    _sharedReconnectTimer = setTimeout(_sharedConnect, delay)
+    _sharedReconnectTimer = setTimeout(_retrySharedConnection, delay)
   }
 }
 
@@ -1053,6 +1091,10 @@ export function subscribeWebSocket(
   if (onDisconnect) _sharedDisconnectListeners.add(onDisconnect)
 
   _sharedRefCount++
+  if (_sharedRefCount === 1 && typeof window !== 'undefined') {
+    window.addEventListener('online', _resumeSharedConnection)
+    document.addEventListener('visibilitychange', _resumeSharedConnection)
+  }
   _sharedIntentionallyClosed = false
   if (!_sharedAuthUnsubscribe) _sharedAuthUnsubscribe = subscribeAuthScope(() => {
     if (_sharedReconnectTimer) { clearTimeout(_sharedReconnectTimer); _sharedReconnectTimer = null }
@@ -1079,6 +1121,10 @@ export function subscribeWebSocket(
 
     if (_sharedRefCount <= 0) {
       _sharedRefCount = 0
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', _resumeSharedConnection)
+        document.removeEventListener('visibilitychange', _resumeSharedConnection)
+      }
       _sharedAuthUnsubscribe?.(); _sharedAuthUnsubscribe = null
       _sharedIntentionallyClosed = true
       if (_sharedReconnectTimer) {

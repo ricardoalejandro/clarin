@@ -34,7 +34,7 @@ func (s *Server) hydrateAccountScopedClaims(ctx context.Context, claims *service
 	if err != nil {
 		return err
 	}
-	if !active {
+	if !active || (claims.Incognito && !globalSuperAdmin) {
 		return pgx.ErrNoRows
 	}
 	claims.Role = role

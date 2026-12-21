@@ -388,6 +388,9 @@ func (s *Server) setupRoutes() {
 	// Auth routes (no auth required)
 	auth := api.Group("/auth")
 	auth.Post("/login", s.handleLogin)
+	selectionLimit := limiter.New(limiter.Config{Max: 180, Expiration: time.Minute, KeyGenerator: clientIP})
+	auth.Post("/login/accounts", selectionLimit, s.handleLoginAccounts)
+	auth.Post("/login/select", selectionLimit, s.handleLoginSelect)
 	auth.Post("/refresh", s.handleRefreshToken)
 	auth.Post("/whiteboard-session", s.handleBootstrapWhiteboardSession)
 	auth.Post("/logout", s.handleLogout)
@@ -1727,10 +1730,13 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "invalid_offline_reauth_context"})
 	}
 
-	token, refreshToken, user, accountCount, session, authorityEffect, err := s.services.Auth.LoginWithOptions(c.Context(), username, req.Password, s.cfg.JWTSecret,
+	result, authorityEffect, err := s.services.Auth.BeginBrowserLogin(c.Context(), username, req.Password, s.cfg.JWTSecret,
 		service.LoginOptions{TrustedDevice: req.TrustedDevice, Incognito: req.Incognito}, restrictions...)
 	s.notifyWhiteboardAuthorityEffect(authorityEffect)
 	if err != nil {
+		if errors.Is(err, service.ErrLoginAccountUnavailable) {
+			return writeLoginSelectionError(c, err)
+		}
 		if errors.Is(err, service.ErrIncognitoNotAllowed) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"success": false, "code": "incognito_not_allowed", "error": err.Error()})
 		}
@@ -1749,39 +1755,7 @@ func (s *Server) handleLogin(c *fiber.Ctx) error {
 		s.recordSecurityEvent(c.Context(), eventType, username, c, map[string]interface{}{"reason": err.Error()})
 		return c.Status(401).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
-	s.recordSecurityEventWithRefs(c.Context(), "login_success", username, c, &user.AccountID, &user.ID, map[string]interface{}{
-		"account_name": user.AccountName,
-	})
-
-	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
-
-	// Build permissions for response (mirrors JWT logic)
-	// Per-account admin/super_admin gets full access
-	activeRole := user.Role
-	isAdmin := domain.HasAccountAdminAuthority(activeRole, user.IsSuperAdmin)
-	permissions := []string{domain.PermAll}
-	if !isAdmin {
-		permissions, _ = s.repos.UserAccount.GetUserPermissions(c.Context(), user.ID, user.AccountID)
-	}
-	session.ServerNow = time.Now().UTC()
-
-	return c.JSON(fiber.Map{
-		"success": true,
-		"user": fiber.Map{
-			"id":             user.ID,
-			"username":       user.Username,
-			"email":          user.Email,
-			"display_name":   user.DisplayName,
-			"is_admin":       isAdmin,
-			"is_super_admin": user.IsSuperAdmin,
-			"role":           user.Role,
-			"account_id":     user.AccountID,
-			"account_name":   user.AccountName,
-			"permissions":    permissions,
-		},
-		"account_count": accountCount,
-		"session":       session,
-	})
+	return s.writeBrowserLogin(c, result)
 }
 
 func (s *Server) clearAuthCookies(c *fiber.Ctx) {
@@ -1827,9 +1801,9 @@ func (s *Server) handleLogout(c *fiber.Ctx) error {
 	}
 
 	if claims != nil {
-		s.services.Auth.Logout(c.Context(), claims, refreshToken)
+		s.teamPresence.logout(s.services.Auth.Logout(c.Context(), claims, refreshToken))
 	} else {
-		s.services.Auth.LogoutByRefreshToken(c.Context(), refreshToken)
+		s.teamPresence.logout(s.services.Auth.LogoutByRefreshToken(c.Context(), refreshToken))
 	}
 
 	s.clearAuthCookies(c)
@@ -1900,17 +1874,23 @@ func (s *Server) handleGetMe(c *fiber.Ctx) error {
 	userID := c.Locals("user_id").(uuid.UUID)
 	accountID := c.Locals("account_id").(uuid.UUID)
 	user, err := s.services.Auth.GetUser(c.Context(), userID)
-	if err != nil || user == nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return writeAccountAuthorityFailure(c, err)
+	}
+	if user == nil || !user.IsActive {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "User not found"})
 	}
 
 	membership, membershipErr := s.repos.UserAccount.GetByUserAndAccount(c.Context(), userID, accountID)
-	if membershipErr != nil {
+	if membershipErr != nil && !errors.Is(membershipErr, pgx.ErrNoRows) {
+		return writeAccountAuthorityFailure(c, membershipErr)
+	}
+	if membership == nil {
 		return c.Status(403).JSON(fiber.Map{"success": false, "error": "Account access revoked"})
 	}
 	accountCount, countErr := s.repos.UserAccount.CountByUserID(c.Context(), userID)
 	if countErr != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudieron cargar las cuentas"})
+		return writeAuthValidationFailure(c, service.ErrAuthSessionUnavailable)
 	}
 	activeAccountName := membership.AccountName
 
@@ -5061,6 +5041,10 @@ func (s *Server) handleMediaProxy(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "File not found"})
 	}
 	allowed, err := s.authorizeOrdinaryMediaChecked(c, objectKey)
+	if errors.Is(err, errMediaCatalogBusy) {
+		c.Set("Retry-After", "1")
+		return storageSelfServiceError(c, fiber.StatusTooManyRequests, "media_busy", "Hay varias descargas en curso. Inténtalo en un momento.")
+	}
 	if err != nil {
 		return storageSelfServiceError(c, 503, "storage_unavailable", "No se pudo comprobar el archivo. Inténtalo de nuevo.")
 	}
@@ -15623,10 +15607,12 @@ func (s *Server) handleWebSocket(c *websocket.Conn) {
 	// Re-read the canonical Redis session immediately before the atomic hub
 	// registration barrier. If invalidation won before this read it fails here;
 	// if invalidation races after the read, RegisterAtAuthorityEpoch rejects it.
+	admission := s.teamPresence.beginJoin(claims)
 	validationCtx, validationCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	session, validationErr := s.services.Auth.SessionSnapshot(validationCtx, claims.SessionID, claims.UserID, claims.AccountID)
 	validationCancel()
 	if validationErr != nil {
+		s.teamPresence.cancelJoin(admission)
 		closeCode := websocket.ClosePolicyViolation
 		closeReason := "session invalidated"
 		if errors.Is(validationErr, service.ErrAuthSessionUnavailable) {
@@ -15650,12 +15636,13 @@ func (s *Server) handleWebSocket(c *websocket.Conn) {
 		return current.Deadline(), 0
 	})
 	if !s.hub.RegisterAtAuthorityEpoch(client, authorityEpoch) {
+		s.teamPresence.cancelJoin(admission)
 		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "authority changed"), time.Now().Add(time.Second))
 		_ = c.Close()
 		return
 	}
 
-	leaveTeam := s.teamPresence.join(claims, session)
+	leaveTeam := s.teamPresence.join(admission, claims, session)
 	defer leaveTeam()
 	go client.WritePump()
 	client.ReadPump()
@@ -16875,6 +16862,12 @@ func (s *Server) handleSwitchAccount(c *fiber.Ctx) error {
 		return c.Status(403).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 
+	// This switch has already revoked the old browser session. Preserve
+	// reconnect grace for a visible reload of the very same account.
+	if claims.AccountID != targetAccountID || session.Incognito {
+		previous := claims.BrowserSessionRef()
+		s.teamPresence.logout(&previous)
+	}
 	s.setAuthCookies(c, token, refreshToken, session.AbsoluteExpiresAt)
 
 	// Compute permissions for response — per-account admin gets full access

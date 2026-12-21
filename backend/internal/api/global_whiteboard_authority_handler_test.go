@@ -206,7 +206,7 @@ func TestLoginPublishesLazyNormalizationEffectEvenWhenLaterLoginWorkFails(t *tes
 	t.Parallel()
 	serverSource := globalAuthorityHandlerSource(t, "server.go")
 	login := boundedGlobalAuthorityHandler(t, serverSource, "handleLogin", "handleLogout")
-	mutation := strings.Index(login, "s.services.Auth.Login")
+	mutation := strings.Index(login, "s.services.Auth.BeginBrowserLogin(")
 	notify := strings.Index(login, "s.notifyWhiteboardAuthorityEffect(authorityEffect)")
 	errorBranch := strings.Index(login, "if err != nil")
 	if mutation < 0 || notify <= mutation || errorBranch <= notify {
@@ -216,6 +216,9 @@ func TestLoginPublishesLazyNormalizationEffectEvenWhenLaterLoginWorkFails(t *tes
 	registration := globalAuthorityHandlerSource(t, "auth_registration_handler.go")
 	mutation = strings.Index(registration, "s.services.Auth.Login")
 	notify = strings.Index(registration, "s.notifyWhiteboardAuthorityEffect(authorityEffect)")
+	if mutation < 0 {
+		t.Fatal("registration login is missing")
+	}
 	errorBranch = strings.Index(registration[mutation:], "if err != nil")
 	if mutation < 0 || notify <= mutation || errorBranch < 0 || mutation+errorBranch <= notify {
 		t.Fatal("registration login must publish a committed normalization effect before its error branch")

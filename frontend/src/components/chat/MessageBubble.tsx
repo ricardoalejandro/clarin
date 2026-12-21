@@ -4,16 +4,19 @@ import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 
 import { createPortal } from 'react-dom'
 import { Check, CheckCheck, Download, FileText, Clock, AlertCircle, RefreshCw, Reply, Forward, Star, SmilePlus, BarChart3, Trash2, MapPin, Phone, Eye, Ban, Pencil, Plus, ChevronDown, Loader2, Info, Copy } from 'lucide-react'
 import { highlightFormattedText } from './chatSearchText'
+import { chatViewerOwnsEscape } from './chatExperience'
 import { renderFormattedText } from '@/lib/whatsappFormat'
-import { Message, Reaction, PollOption } from '@/types/chat'
+import { Message, PollOption } from '@/types/chat'
 import { splitEmojiSegments } from '@/utils/appleEmoji'
 import dynamic from 'next/dynamic'
 import { canonicalChatMediaUrl, chatMediaIdentity } from '@/utils/chatMediaUrl'
 import { chatDocumentDescriptor, isPdfChatDocument, type ChatDocumentDescriptor } from '@/utils/chatDocuments'
-import { dedupeReactions } from '@/utils/chatReactions'
+import MessageReactions, { QuickReactionButtons } from './MessageReactions'
 import styles from './MessageBubble.module.css'
 import { displayMentionText, groupMessageAuthor, participantName } from '@/utils/chatGroups'
 import ChatMessageMedia from './ChatMessageMedia'
+import ChatInlineImage from './ChatInlineImage'
+import { mediaRequest } from './chatMediaPath'
 import MessageLinkPreview from './MessageLinkPreview'
 import { forwardingLabel, forwardActionIssue } from './messageForwarding'
 import { hasUnavailableGroupText } from './messageContent'
@@ -77,13 +80,6 @@ interface MessageBubbleProps {
   groupedWithPrevious?: boolean
 }
 
-// Convert MinIO public URL to backend proxy URL
-const getProxyUrl = (url: string | undefined): string => {
-  const proxyUrl = canonicalChatMediaUrl(url)
-  if (!proxyUrl && url) console.warn('[getProxyUrl] Unrecognized media URL:', url)
-  return proxyUrl
-}
-
 // Format quoted sender name for display
 const formatQuotedSender = (sender?: string, isFromMe?: boolean): string => {
   if (!sender) return ''
@@ -106,7 +102,6 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     try { await onRecoverMedia(message) } catch (cause) { if (!(cause instanceof DOMException && cause.name === 'AbortError')) setRecoverMediaError(cause instanceof Error ? cause.message : 'No se pudo recuperar el archivo.') }
     finally { recoverInFlight.current = false; setRecoveringMedia(false) }
   }
-  const [stickerLoadError, setStickerLoadError] = useState(false)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [showFullPicker, setShowFullPicker] = useState(false)
   const [showContextMenu, setShowContextMenu] = useState(false)
@@ -126,8 +121,6 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
   const operationalPortal = useOperationalOverlayPortal()
   const overlayOpen = showEmojiPicker || showFullPicker || showContextMenu
   useOperationalOverlayRegistration(overlayOpen, `message-actions:${message.id}`)
-
-  const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
   const cancelLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -266,7 +259,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       }
     }
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || chatViewerOwnsEscape()) return
       e.preventDefault()
       e.stopPropagation()
       closeAllPickers(true)
@@ -308,9 +301,6 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     }
   }, [positionContextMenu, positionQuickReactions, showContextMenu, showEmojiPicker, showFullPicker])
 
-  useEffect(() => {
-    setStickerLoadError(false)
-  }, [message.media_url])
 
   // Use contactName (resolved by parent via getChatDisplayName) as the sender name for incoming messages
   const senderDisplayName = !message.is_from_me
@@ -410,7 +400,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       return null
     }
 
-    const proxyUrl = getProxyUrl(message.media_url)
+    const proxyUrl = canonicalChatMediaUrl(message.media_url)
 
     switch (message.message_type) {
       case 'image':
@@ -420,7 +410,8 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
 
       case 'document': {
-        const descriptor = chatDocumentDescriptor(message, proxyUrl)
+        const documentUrl = mediaRequest(proxyUrl, 'document', message.id)?.path ?? proxyUrl
+        const descriptor = chatDocumentDescriptor(message, documentUrl)
         const opensPreview = isPdfChatDocument(message) && Boolean(onDocumentClick)
         const content = (
           <>
@@ -455,7 +446,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
           )
         }
         return (
-          <a href={proxyUrl} download={descriptor.filename} className={className} aria-label={`Descargar ${descriptor.filename}`}>
+          <a href={descriptor.src} download={descriptor.filename} className={className} aria-label={`Descargar ${descriptor.filename}`}>
             {content}
           </a>
         )
@@ -468,21 +459,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         const canSaveSticker = !!onToggleStickerFavorite && !isOptimistic && !message.media_url.startsWith('blob:')
         return (
           <div className="group/sticker relative">
-            {stickerLoadError ? (
-              <div className="flex h-40 w-40 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-500">
-                <AlertCircle className="h-6 w-6" />
-                <span className="text-xs font-medium">Sticker no disponible</span>
-              </div>
-            ) : (
-              <img
-                src={proxyUrl}
-                alt="Sticker"
-                loading="lazy"
-                decoding="async"
-                className="h-40 w-40 object-contain"
-                onError={() => setStickerLoadError(true)}
-              />
-            )}
+            <ChatInlineImage key={`${message.id}:${proxyUrl}`} src={proxyUrl} variant="sticker" messageId={message.id} providerId={message.message_id} />
             {canSaveSticker && (
               <button
                 type="button"
@@ -619,45 +596,6 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     )
   }
 
-  const renderReactions = () => {
-    if (!message.reactions || message.reactions.length === 0) return null
-
-    // Group reactions by emoji
-    const grouped: Record<string, { emoji: string; count: number; hasOwn: boolean }> = {}
-    for (const r of dedupeReactions(message.reactions)) {
-      if (!grouped[r.emoji]) {
-        grouped[r.emoji] = { emoji: r.emoji, count: 0, hasOwn: false }
-      }
-      grouped[r.emoji].count++
-      if (r.is_from_me) grouped[r.emoji].hasOwn = true
-    }
-
-    return (
-      <div className={`flex flex-wrap gap-1 mt-1 ${message.is_from_me ? 'justify-end' : 'justify-start'}`}>
-        {Object.values(grouped).map((g) => (
-          <button
-            key={g.emoji}
-            type="button"
-            onClick={() => onReact?.(message, g.emoji)}
-            aria-disabled={!onReact}
-            aria-label={onReact
-              ? `${g.hasOwn ? 'Quitar' : 'Reaccionar con'} ${g.emoji}${g.count > 1 ? `, ${g.count} reacciones` : ''}`
-              : `Reacciones no disponibles: ${reactionUnavailableReason || 'Esta conversación es solo lectura.'}`}
-            title={onReact ? undefined : reactionUnavailableReason || 'Esta conversación es solo lectura.'}
-            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-xs border transition-colors ${
-              g.hasOwn
-                ? 'bg-green-100 border-green-300 hover:bg-green-200'
-                : 'bg-gray-100 border-gray-200 hover:bg-gray-200'
-            }`}
-          >
-            <span aria-hidden className="text-base leading-none">{g.emoji}</span>
-            {g.count > 1 && <span className="text-gray-600">{g.count}</span>}
-          </button>
-        ))}
-      </div>
-    )
-  }
-
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const renderStatus = () => {
     if (!message.is_from_me) return null
@@ -760,6 +698,8 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       onClickCapture={event => {
         if (!suppressClickRef.current) return
         suppressClickRef.current = false
+        // Some touch browsers never dispatch the click following a long press.
+        if ((event.target as HTMLElement).closest('[data-chat-reactions]')) return
         event.preventDefault()
         event.stopPropagation()
       }}
@@ -889,7 +829,13 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         </div>
 
         {/* Reactions display */}
-        {renderReactions()}
+        {Boolean(message.reactions?.length) && (
+          <MessageReactions
+            key={[message.account_id, message.chat_id, message.device_id, message.id, message.message_id].join(':')}
+            message={message}
+            contactName={isGroup ? undefined : contactName}
+          />
+        )}
       </div>
 
       {/* WhatsApp Web-style hover trigger bar — emoji + chevron at top-right of bubble */}
@@ -1034,17 +980,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
           className="pointer-events-auto fixed flex items-center gap-0.5 overflow-x-auto rounded-full border border-gray-100 bg-white px-2 py-1.5 shadow-xl"
           style={{ top: quickReactionPos.top, left: quickReactionPos.left, maxWidth: quickReactionPos.maxWidth, zIndex: OPERATIONAL_OVERLAY_LAYERS.picker }}
         >
-          {QUICK_EMOJIS.map((e) => (
-            <button
-              type="button"
-              key={e}
-              onClick={() => { onReact?.(message, e); closeAllPickers(true) }}
-              className={`${styles.reactionOption} rounded-full transition-all hover:scale-110 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500`}
-              aria-label={`Reaccionar con ${e}`}
-            >
-              <span aria-hidden className="text-2xl leading-none">{e}</span>
-            </button>
-          ))}
+          <QuickReactionButtons message={message} onChoose={emoji => { onReact?.(message, emoji); closeAllPickers(true) }} />
           <div className="w-px h-6 bg-gray-200 mx-0.5" />
           <button
             ref={plusBtnRef}

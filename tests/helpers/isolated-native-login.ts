@@ -1,4 +1,4 @@
-import {expect, type BrowserContext, type Page} from '@playwright/test'
+import {expect, type BrowserContext, type Page, type Response} from '@playwright/test'
 
 type AuthState = Awaited<ReturnType<BrowserContext['storageState']>>
 const sessions = new Map<string, AuthState>()
@@ -26,7 +26,22 @@ export async function isolatedNativeLogin(page: Page, base: string, actor: {user
   try { await page.getByPlaceholder('tu contraseña').fill(actor.password) } catch { throw new Error('Unable to fill private QA login') }
   const signed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login' && response.request().method() === 'POST')
   await page.getByRole('button', {name: 'Iniciar sesión', exact: true}).click()
-  expect((await signed).status()).toBe(200)
+  await confirmFixtureAccount(page, await signed)
   await page.waitForURL(/\/dashboard(?:\/|$|\?)/)
   sessions.set(key, await page.context().storageState())
+}
+
+
+// A superadmin is still unauthenticated until the account is confirmed.
+// Exercise the same picker as a person, without logging the ticket.
+export async function confirmFixtureAccount(page: Page, response: Response) {
+  const url = new URL(response.url())
+  if (!['localhost', '127.0.0.1'].includes(url.hostname) || url.origin !== new URL(page.url()).origin) {
+    throw new Error('Only isolated loopback browser QA')
+  }
+  expect(response.status()).toBe(200)
+  if (!(await response.json()).requires_account_selection) return
+  const selected = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/auth/login/select' && reply.request().method() === 'POST')
+  await page.getByRole('button', {name: 'Entrar', exact: true}).click()
+  expect((await selected).status()).toBe(200)
 }

@@ -14,7 +14,7 @@ import { formatPhone, getChatDisplayName } from '@/utils/chat'
 import MessageBubble from '@/components/chat/MessageBubble'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { insertTextAtSelection } from '@/lib/whatsappEditor'
-import { applyReactionMutation, dedupeReactions, hasOwnReaction, SELF_REACTION_ACTOR } from '@/utils/chatReactions'
+import { applyReactionMutation, hasOwnReaction, matchesReactionTarget, reactionsForMessage, SELF_REACTION_ACTOR } from '@/utils/chatReactions'
 import { canReactToCloudMessage } from '@/lib/cloudChatCapabilities'
 
 interface CloudChat extends Chat {
@@ -271,18 +271,20 @@ export default function ChatAPIPage() {
 
   useEffect(() => {
     const unsubscribe = subscribeWebSocket((event) => {
-      const payload = event as { event?: string; data?: { chat_id?: string; message?: Message; target_message_id?: string; sender_jid?: string; sender_name?: string; emoji?: string; is_from_me?: boolean; removed?: boolean } }
+      const payload = event as { event?: string; account_id?: string; data?: { account_id?: string; device_id?: string; chat_id?: string; message?: Message; target_message_id?: string; sender_jid?: string; sender_name?: string; emoji?: string; is_from_me?: boolean; removed?: boolean } }
       const chatID = payload.data?.chat_id
       if (payload.event === 'new_message' && chatID && payload.data?.message) {
         if (chatID === selectedChatIDRef.current && (payload.data.message as Message & { provider?: string }).provider === 'whatsapp_cloud_api') {
           setMessages(current => current.some(message => message.message_id === payload.data?.message?.message_id) ? current : [...current, payload.data!.message!])
         }
         void loadChats(true)
-      } else if (payload.event === 'message_reaction' && chatID === selectedChatIDRef.current && payload.data?.target_message_id) {
+      } else if (payload.event === 'message_reaction' && chatID && chatID === selectedChatIDRef.current && payload.data?.target_message_id) {
         const data = payload.data
-        setMessages(current => current.map(message => message.message_id !== data.target_message_id ? message : ({
+        if (payload.account_id && data.account_id && payload.account_id !== data.account_id) return
+        const target = { ...data, target_message_id: payload.data.target_message_id, account_id: data.account_id || payload.account_id }
+        setMessages(current => current.map(message => !matchesReactionTarget(message, target) ? message : ({
           ...message,
-          reactions: applyReactionMutation(message.reactions, {
+          reactions: applyReactionMutation(reactionsForMessage(message), {
             targetMessageId: data.target_message_id!, senderJid: data.sender_jid, senderName: data.sender_name,
             emoji: data.emoji || '', isFromMe: !!data.is_from_me, removed: !!data.removed,
           }),
@@ -368,14 +370,18 @@ export default function ChatAPIPage() {
 
   const reactToCloudMessage = async (message: Message, emoji: string) => {
     if (!selectedChat || !canReactToCloudMessage(message, windowOpen)) return
-    const requestedEmoji = hasOwnReaction(message.reactions, emoji) ? '' : emoji
-    const previousReactions = dedupeReactions(message.reactions)
-    const requestSeq = (reactionRequestSeqRef.current.get(message.message_id) || 0) + 1
-    reactionRequestSeqRef.current.set(message.message_id, requestSeq)
+    const target = { chat_id: selectedChat.id, account_id: selectedChat.account_id, device_id: selectedChat.device_id, target_message_id: message.message_id }
+    const matches = (item: Message) => item.id === message.id && matchesReactionTarget(item, target)
+    if (selectedChatIDRef.current !== target.chat_id || !matches(message)) return
+    const previousReactions = reactionsForMessage(message)
+    const requestedEmoji = hasOwnReaction(previousReactions, emoji) ? '' : emoji
+    const key = target.chat_id + ':' + message.id
+    const requestSeq = (reactionRequestSeqRef.current.get(key) || 0) + 1
+    reactionRequestSeqRef.current.set(key, requestSeq)
     setFeedback('')
-    setMessages(current => current.map(item => item.message_id !== message.message_id ? item : ({
+    setMessages(current => current.map(item => !matches(item) ? item : ({
       ...item,
-      reactions: applyReactionMutation(item.reactions, {
+      reactions: applyReactionMutation(reactionsForMessage(item), {
         targetMessageId: message.message_id, senderJid: SELF_REACTION_ACTOR, senderName: 'Tú',
         emoji: requestedEmoji, isFromMe: true, removed: requestedEmoji === '',
       }),
@@ -384,8 +390,8 @@ export default function ChatAPIPage() {
       emoji: requestedEmoji,
       operation_id: `${Date.now()}-${requestSeq}`,
     })
-    if (response.success || reactionRequestSeqRef.current.get(message.message_id) !== requestSeq) return
-    setMessages(current => current.map(item => item.message_id === message.message_id ? { ...item, reactions: previousReactions } : item))
+    if (response.success || selectedChatIDRef.current !== target.chat_id || reactionRequestSeqRef.current.get(key) !== requestSeq) return
+    setMessages(current => current.map(item => matches(item) ? { ...item, reactions: previousReactions } : item))
     setFeedback(response.error || 'No se pudo actualizar la reacción')
   }
 
