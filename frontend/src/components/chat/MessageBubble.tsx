@@ -13,8 +13,9 @@ import { canonicalChatMediaUrl, chatMediaIdentity } from '@/utils/chatMediaUrl'
 import { chatDocumentDescriptor, isPdfChatDocument, type ChatDocumentDescriptor } from '@/utils/chatDocuments'
 import MessageReactions, { QuickReactionButtons } from './MessageReactions'
 import styles from './MessageBubble.module.css'
-import { displayMentionText, groupMessageAuthor, participantName } from '@/utils/chatGroups'
+import { displayMentionText, participantName } from '@/utils/chatGroups'
 import ChatMessageMedia from './ChatMessageMedia'
+import { AudioSender, GroupAuthor, GroupSenderGutter } from './ChatSender'
 import ChatInlineImage from './ChatInlineImage'
 import { mediaRequest } from './chatMediaPath'
 import MessageLinkPreview from './MessageLinkPreview'
@@ -304,7 +305,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
 
   // Use contactName (resolved by parent via getChatDisplayName) as the sender name for incoming messages
   const senderDisplayName = !message.is_from_me
-    ? (isGroup ? groupMessageAuthor(message) : contactName || message.from_name)
+    ? contactName || message.from_name
     : undefined
 
   const formatTime = (timestamp: string) => {
@@ -407,7 +408,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       case 'video':
       case 'gif':
       case 'audio':
-        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
+        return <ChatMessageMedia key={`${message.id}:${proxyUrl}`} src={proxyUrl} kind={message.message_type} audioSender={message.message_type === 'audio' && !message.is_from_me ? <AudioSender message={message} /> : undefined} messageId={isOptimistic ? undefined : message.id} providerId={message.message_id} size={message.media_size} originalGIF={message.media_mimetype === 'image/gif' || /\.gif(?:$|\?)/i.test(message.media_url)} onOpen={message.message_type === 'image' && onMediaClick ? () => onMediaClick(proxyUrl, 'image', message.id) : undefined} />
 
       case 'document': {
         const documentUrl = mediaRequest(proxyUrl, 'document', message.id)?.path ?? proxyUrl
@@ -713,8 +714,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       role={compactSelection ? 'group' : undefined}
       aria-label={compactSelection ? (selected ? 'Mensaje seleccionado' : 'Mantén presionado para ver acciones del mensaje') : undefined}
     >
+      {isGroup && !message.is_from_me && <GroupSenderGutter message={message} continued={groupedWithPrevious} />}
       {/* Wrapper for message bubble + hover controls + reaction popup */}
-      <div className={`relative max-w-[85%] sm:max-w-[70%] ${hasPersistentTouchAction ? styles.touchActionWrapper : ''}`}>
+      <div className={`relative min-w-0 max-w-[85%] sm:max-w-[70%] ${hasPersistentTouchAction ? styles.touchActionWrapper : ''}`}>
       <div
         className={`${
           message.message_type === 'sticker'
@@ -734,12 +736,11 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
                   }`
         }`}
       >
-        {/* Sender name for incoming messages (hidden for emoji-only like WhatsApp Web) */}
-        {!groupedWithPrevious && !message.is_from_me && (isGroup || !isEmojiOnly) && (senderDisplayName || message.from_name) && (
-          <p className={`text-xs text-emerald-700 font-medium mb-0.5 ${hasVisualMedia ? 'px-3 pt-1.5' : ''}`}>
-            {senderDisplayName || message.from_name}
-          </p>
-        )}
+        {!groupedWithPrevious && !message.is_from_me && (isGroup
+          ? <GroupAuthor message={message} className={hasVisualMedia ? 'px-3 pt-1.5 mb-0.5' : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'} />
+          : !isEmojiOnly && senderDisplayName && (
+            <p className={`text-xs text-emerald-700 font-medium mb-0.5 ${hasVisualMedia ? 'px-3 pt-1.5' : ''}`}>{senderDisplayName}</p>
+          ))}
 
         {forwardedLabel && <p data-whatsapp-ignore="true" className={`mb-1 flex items-start gap-1 break-words text-[12px] italic text-slate-500 ${hasVisualMedia ? 'px-3 pt-1' : message.message_type === 'sticker' ? 'rounded-md bg-white/90 px-2 py-1' : ''}`} aria-label={forwardedLabel}><Forward className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{forwardedLabel}</p>}
 

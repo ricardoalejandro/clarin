@@ -246,6 +246,10 @@ func (s *Server) handleGetGroupParticipantAbout(c *fiber.Ctx) error {
 
 func (s *Server) handleGetGroupParticipantAvatar(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "private, no-store")
+	c.Set(fiber.HeaderVary, "Cookie, Authorization")
+	if c.Context().QueryArgs().Has("device_id") {
+		return s.serveGroupSenderPreview(c, s.pool.GroupSenderPreview)
+	}
 	scope, err := s.loadGroupParticipantScope(c, false)
 	if err != nil {
 		return err
@@ -254,6 +258,14 @@ func (s *Server) handleGetGroupParticipantAvatar(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"success": false, "code": "photo_unavailable", "error": "El dispositivo de este grupo no está conectado"})
 	}
 	data, err := s.pool.GroupParticipantPhoto(c.Context(), scope.Chat.AccountID, scope.Profile.DeviceID, scope.Chat.JID, scope.Profile.Participant, c.QueryBool("preview"))
+	return sendGroupParticipantPhoto(c, data, err)
+}
+
+func sendGroupParticipantPhoto(c *fiber.Ctx, data []byte, err error) error {
+	if errors.Is(err, whatsapp.ErrGroupPhotoBusy) {
+		c.Set("Retry-After", "1")
+		return c.SendStatus(fiber.StatusTooManyRequests)
+	}
 	if err != nil {
 		status, code, message := fiber.StatusBadGateway, "photo_unavailable", "WhatsApp no pudo entregar la foto"
 		switch whatsapp.ProfilePictureErrorCode(err) {

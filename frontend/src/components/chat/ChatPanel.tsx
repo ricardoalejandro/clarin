@@ -3565,7 +3565,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                       <p>Los mensajes nuevos de este grupo aparecerán aquí.</p>
                     </div>
                   )}
-                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} viewport={messagesContainerRef}
+                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} chat={chat} viewport={messagesContainerRef}
                     active={isActive} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
                     loadEarlier={!searchWindowMessages && !loading && !loadingMore && !historyError && hasMoreMessages ? loadOlderMessages : undefined}>
                     {(msg, idx, album) => {
@@ -3606,7 +3606,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                               <MessageBubble
                                 message={msg}
                                 highlightQuery={activeSearchMessageId === msg.id ? inboxMatchQuery || (showSearch && !searchLoading ? searchQuery.trim() : '') : ''}
-                                groupedWithPrevious={groupChatMessages(visibleMessages[idx - 1], msg)}
+                                groupedWithPrevious={Boolean(album && isGroupChat(chat)) || groupChatMessages(visibleMessages[idx - 1], msg)}
                                 contactName={isGroupChat(chat) ? undefined : contactName}
                                 isGroup={isGroupChat(chat)}
                                 onRecoverMedia={isGroupChat(chat) ? recoverMessageMedia : undefined}

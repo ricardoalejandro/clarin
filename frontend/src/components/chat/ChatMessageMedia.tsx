@@ -1,12 +1,13 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useChatMedia } from './useChatMedia'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 
 interface Props {
   src: string
   kind: 'image' | 'video' | 'gif' | 'audio'
+  audioSender?: ReactNode
   originalGIF?: boolean
   messageId?: string
   providerId?: string
@@ -40,7 +41,7 @@ export function useMediaActivation(initial: boolean, retain = true) {
 
 // Once activated, a player retains its source while scrolling. In particular,
 // moving an already playing video outside the viewport must not interrupt it.
-export default function ChatMessageMedia({ src, kind, originalGIF, onOpen, messageId, providerId, size }: Props) {
+export default function ChatMessageMedia({ src, kind, audioSender, originalGIF, onOpen, messageId, providerId, size }: Props) {
   const playerRef = useRef<HTMLMediaElement>(null)
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -74,7 +75,7 @@ export default function ChatMessageMedia({ src, kind, originalGIF, onOpen, messa
   }
 
   const frame = kind === 'audio'
-    ? 'mb-1 w-[280px] max-w-full'
+    ? audioSender ? 'mb-1 w-[336px] max-w-full' : 'mb-1 w-[280px] max-w-full'
     : isImage
       ? `relative w-[330px] max-w-full overflow-hidden bg-slate-100 ${loaded && !failed ? '' : 'min-h-48'}`
       : 'relative aspect-video w-[330px] max-w-full overflow-hidden bg-black'
@@ -98,7 +99,10 @@ export default function ChatMessageMedia({ src, kind, originalGIF, onOpen, messa
           {activated && source && <img key={attempt} src={source} alt={label === 'imagen' ? 'Imagen' : 'GIF'} loading="lazy" decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} className={`block w-full transition-opacity duration-150 motion-reduce:transition-none ${loaded ? 'opacity-100' : 'opacity-0'}`} />}
         </div>
       ) : kind === 'audio' ? (
-        <audio ref={playerRef as React.RefObject<HTMLAudioElement>} key={attempt} src={source} controls preload="none" className="h-11 w-full" aria-label="Mensaje de audio" onError={() => setFailed(true)} />
+        <div className="flex min-w-0 items-center gap-2">
+          <audio ref={playerRef as React.RefObject<HTMLAudioElement>} key={attempt} src={source} controls preload="none" className="h-11 min-w-0 flex-1" aria-label="Mensaje de audio" onError={() => setFailed(true)} />
+          {audioSender}
+        </div>
       ) : (
         <>
           {!activated && <button type="button" onClick={() => setActivated(true)} className="absolute inset-0 flex items-center justify-center text-sm font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400">Cargar {label}</button>}

@@ -509,3 +509,141 @@ test.describe('Touch keyboard', () => {
     expect(qa.sends).toHaveLength(0)
   })
 })
+
+for (const width of [360, 1366]) {
+  test.describe(`Group messages at ${width}px`, () => {
+    test.use({ viewport: { width, height: 800 }, hasTouch: width === 360, serviceWorkers: 'block' })
+
+    test('group sender avatars identify each block and share the voice message photo', async ({ page }) => {
+      const qa = await fixture(page)
+      const expires = new Date(Date.now() + 30 * 86400000).toISOString()
+      await page.route('**/api/me', route => route.fulfill({ json: {
+        success: true, accounts: [],
+        user: { id: 'advisor-qa', username: 'qa', display_name: 'Asesora QA', role: 'admin', is_admin: true, account_id: accountID, account_name: 'Cuenta QA', permissions: ['chats'] },
+        session: {
+          account_id: accountID, scope: 'qa-group-avatars', incognito: false, trusted_device: true, idle_timeout_minutes: 43200,
+          server_now: new Date().toISOString(), idle_expires_at: expires, absolute_expires_at: expires,
+        },
+      } }))
+
+      const ana = { from_jid: '51900000002@s.whatsapp.net', from_name: 'Ana Torres' }
+      const luis = { from_jid: '51900000003@s.whatsapp.net', from_name: 'Luis Vega' }
+      const chat = qa.chats[0]
+      const group = { subject: 'Equipo de coordinación', kind: 'group', participant_count: 3, membership_status: 'member', announce: false, can_send: true, synced_at: now }
+      Object.assign(chat, {
+        name: group.subject, kind: 'group', jid: '12000000000@g.us', group,
+        unread_count: 0, needs_reply: false, waiting_since: null,
+        last_message: 'Nos vemos mañana.', last_message_from_name: ana.from_name, last_message_from_me: false,
+      })
+
+      // One second of PCM in a WAV container. Exercise the native player without a network asset.
+      const rate = 8000
+      const wav = Buffer.alloc(44 + rate * 2)
+      wav.write('RIFF', 0)
+      wav.writeUInt32LE(wav.length - 8, 4)
+      wav.write('WAVEfmt ', 8)
+      wav.writeUInt32LE(16, 16)
+      wav.writeUInt16LE(1, 20)
+      wav.writeUInt16LE(1, 22)
+      wav.writeUInt32LE(rate, 24)
+      wav.writeUInt32LE(rate * 2, 28)
+      wav.writeUInt16LE(2, 32)
+      wav.writeUInt16LE(16, 34)
+      wav.write('data', 36)
+      wav.writeUInt32LE(wav.length - 44, 40)
+      for (let i = 0; i < rate; i++) wav.writeInt16LE(Math.round(1200 * Math.sin(2 * Math.PI * 440 * i / rate)), 44 + i * 2)
+      const messages = [
+        { ...ana, body: 'Ya tenemos la agenda.' },
+        { ...ana, body: 'Les dejo una nota de voz.' },
+        { ...ana, body: '', message_type: 'audio', media_url: `/api/media/file/${accountID}/uploads/qa-voice.wav`, media_mimetype: 'audio/wav', media_size: wav.length, audio_ptt: true },
+        { ...luis, body: '¡Gracias, Ana! Confirmo mi asistencia.' },
+        { ...ana, body: chat.last_message },
+      ].map((message, i) => ({
+        id: `10000000-0000-4000-8000-00000000000${i}`, message_id: `group-qa-${i}`,
+        account_id: accountID, chat_id: chat.id, device_id: device.id,
+        is_from_me: false, is_read: true, status: 'delivered', message_type: 'text',
+        timestamp: new Date(Date.parse(now) + i * 5000).toISOString(), ...message,
+      }))
+      qa.history.set(chat.id, messages)
+      await page.route(url => url.pathname === `/api/chats/media/${messages[2].id}` && url.searchParams.get('slot') === 'audio',
+        route => route.fulfill({ contentType: 'audio/wav', body: wav }))
+
+      const jpeg = await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 96
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = '#fddaba'
+        ctx.fillRect(0, 0, 96, 96)
+        ctx.fillStyle = '#9e4565'
+        for (const [y, radius] of [[35, 19], [99, 39]]) {
+          ctx.beginPath()
+          ctx.arc(48, y, radius, 0, 2 * Math.PI)
+          ctx.fill()
+        }
+        return canvas.toDataURL('image/jpeg').split(',')[1]
+      })
+      const avatarPath = (jid: string) => `/api/chats/${chat.id}/group/participants/${encodeURIComponent(jid)}/avatar`
+      const requested: string[] = []
+      await page.route('**/group/participants/*/avatar**', route => {
+        const url = new URL(route.request().url())
+        requested.push(url.pathname)
+        expect(url.searchParams.get('device_id')).toBe(device.id)
+        expect(url.searchParams.get('preview')).toBe('true')
+        return url.pathname === avatarPath(ana.from_jid)
+          ? route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(jpeg, 'base64') })
+          : route.fulfill({ status: 404, json: { success: false, code: 'photo_not_set' } })
+      })
+
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.locator('[data-chat-row-id="chat-1"]').click()
+      const viewport = page.locator('[data-chat-messages-viewport]')
+      const row = (i: number) => viewport.locator(`[data-whatsapp-message-id="group-qa-${i}"]`)
+      const side = (i: number) => row(i).locator('[data-sender-avatar="row"]')
+      const authors = viewport.locator('[data-chat-author]')
+      await expect(authors).toHaveText([ana.from_name, luis.from_name, ana.from_name])
+      const styles = await authors.evaluateAll(nodes => nodes.map(node => {
+        const { color, fontWeight } = getComputedStyle(node)
+        return { color, weight: Number(fontWeight) }
+      }))
+      expect(styles.every(style => style.weight >= 700)).toBe(true)
+      expect(styles[0].color).not.toBe(styles[1].color)
+      expect(styles[0].color).toBe(styles[2].color)
+      for (const index of [0, 3, 4]) {
+        await expect(side(index)).toBeInViewport()
+        const avatar = (await side(index).boundingBox())!
+        const name = (await row(index).locator('[data-chat-author]').boundingBox())!
+        expect(avatar.x + avatar.width).toBeLessThanOrEqual(name.x + 1)
+      }
+      for (const index of [1, 2]) await expect(side(index)).toHaveCount(0)
+      const photo = side(0).locator('img')
+      await expect.poll(() => photo.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+      const src = (await photo.getAttribute('src'))!
+      await expect(side(4).locator('img')).toHaveAttribute('src', src)
+      await expect(row(2).locator('[data-sender-avatar="audio"] img')).toHaveAttribute('src', src)
+      await expect(side(3).locator('img')).toHaveCount(0)
+      expect(await side(3).evaluate(node => !!node.textContent?.trim() || !!node.querySelector('svg'))).toBe(true)
+
+      const player = row(2).locator('audio')
+      await expect(player).toBeInViewport()
+      const duration = await player.evaluate(async (audio: HTMLAudioElement) => {
+        audio.muted = true
+        await audio.play()
+        return audio.duration
+      })
+      expect(duration).toBeCloseTo(1)
+      await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(0)
+      await player.evaluate((audio: HTMLAudioElement) => audio.pause())
+      expect(await viewport.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+      await page.mouse.move(0, 0)
+      await page.screenshot({ path: `test-results/chat-group-authors-${width}.png` })
+
+      if (width === 360) await page.getByRole('button', { name: 'Volver a la lista de chats', exact: true }).click()
+      await page.locator('[data-chat-row-id="chat-2"]').click()
+      await expect(viewport.getByText('Necesito información', { exact: true })).toBeVisible()
+      await expect(viewport.locator('[data-sender-avatar]')).toHaveCount(0)
+      expect(requested.sort()).toEqual([avatarPath(ana.from_jid), avatarPath(luis.from_jid)].sort())
+      expect(qa.sends).toHaveLength(0)
+    })
+  })
+}
