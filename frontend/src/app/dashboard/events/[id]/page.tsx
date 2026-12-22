@@ -1925,7 +1925,7 @@ export default function EventDetailPage() {
         <div className={`${isCompactLayout ? 'flex-1 min-w-[10rem]' : 'min-w-0'} flex items-center gap-2 group/name`}>
           <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: event.color }} />
           <h1 className="min-w-0 truncate text-lg font-bold text-slate-900 max-sm:text-base" title={event.name}>{event.name}</h1>
-          <span className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full flex-shrink-0">{totalParticipantCount}</span>
+          <span role="status" aria-label="Participantes del evento" className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full flex-shrink-0">{totalParticipantCount}</span>
         </div>
 
         <button onClick={()=>{setConfigurationSection('data');setShowEventConfiguration(true)}} disabled={eventIsReadOnly} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40"><Settings className="h-3.5 w-3.5"/>Configurar</button>

@@ -512,8 +512,8 @@ func eventRulePreviewFingerprint(eventID uuid.UUID, cfg EventRuleConfig, matched
 	impact.Fingerprint = membershipFingerprint(impact.RuleRevision, cfg, matched)
 	payload, _ := json.Marshal(struct {
 		EventID uuid.UUID
-		Impact EventMembershipImpact
-		Roster []byte
+		Impact  EventMembershipImpact
+		Roster  []byte
 	}{eventID, impact, roster})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])

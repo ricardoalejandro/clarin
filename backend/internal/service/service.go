@@ -2342,8 +2342,8 @@ func (s *CampaignService) ProcessNextRecipient(ctx context.Context, campaignID u
 
 // EventService handles event operations
 type EventService struct {
-	repos *repository.Repositories
-	hub   *ws.Hub
+	repos            *repository.Repositories
+	hub              *ws.Hub
 	invalidateEvents func(uuid.UUID)
 }
 
