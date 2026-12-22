@@ -160,6 +160,8 @@ La migración de arranque debe ser idempotente y ejecutarse desde `Migrate()`:
 10. Crear índices para lifecycle, papelera, duplicados, etapas y participantes activos por contacto.
 11. Las cuentas nuevas reciben `strict` en la transacción de alta. Las cuentas que ya tienen una política conservan su configuración. En `audit_only` las reglas permiten simular incorporaciones y retiros sin modificar la participación automática.
 
+La migración nunca debe inferir como ganado términos ambiguos como “Confirmado” o “Inscrito” en pipelines históricos; una clasificación incorrecta altera métricas y requiere decisión humana.
+
 ### Activación administrativa de una cuenta existente
 
 En el contenedor de backend, ejecutar `/app/clarin event-membership preview <ID_CUENTA>`. Revisar las coincidencias de cada evento activo con reglas, incluidas las altas, reactivaciones y bajas. Los eventos sin reglas conservan la selección manual. La operación también admite cuentas sin eventos.
@@ -167,8 +169,6 @@ En el contenedor de backend, ejecutar `/app/clarin event-membership preview <ID_
 Para una cuenta autorizada y sin reactivaciones ni bajas, usar `/app/clarin event-membership apply <ID_CUENTA> <HUELLA>` con la huella de esa simulación. La confirmación verifica el impacto de nuevo, activa la política de toda la cuenta y registra el cambio una sola vez. Si cambia la selección, revisar una nueva simulación. Si se pierde la respuesta, consultar la política y la auditoría antes de actuar.
 
 El proceso periódico de 60 segundos incorpora las coincidencias pendientes, invalida la caché y notifica a las sesiones conectadas. Comprobar las altas en el historial y repetir la consulta tras otro ciclo para descartar duplicados. Restaurar una imagen del servicio conserva la política y las participaciones guardadas.
-
-La migración nunca debe inferir como ganado términos ambiguos como “Confirmado” o “Inscrito” en pipelines históricos; una clasificación incorrecta altera métricas y requiere decisión humana.
 
 ## 8. Criterios de aceptación
 

@@ -37,6 +37,17 @@ func TestEventMembershipRollout(t *testing.T) {
 	if _, err := r.EnableAutomaticMembership(ctx, f.account, empty.Fingerprint); !errors.Is(err, ErrEventRulePreviewStale) {
 		t.Fatal("accepted another account's review")
 	}
+	t.Run("concurrent writer", func(t *testing.T) {
+		lock, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback(ctx)
+		logbookExec(t, lock, "SELECT pg_advisory_xact_lock(hashtext($1::text))", a)
+		if _, err := r.EnableAutomaticMembership(ctx, a, empty.Fingerprint); !errors.Is(err, ErrEventRulePreviewStale) {
+			t.Fatal("expected another review after concurrent writes")
+		}
+	})
 	for i := range 2 {
 		res, err := r.EnableAutomaticMembership(ctx, a, empty.Fingerprint)
 		if err != nil || res.Mode != "strict" || res.Enabled != (i == 0) {

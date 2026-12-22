@@ -41,8 +41,14 @@ func (r *EventRepository) EnableAutomaticMembership(ctx context.Context, account
 	}
 	defer tx.Rollback(ctx)
 	if confirmation != "" {
-		if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1::text))", accountID); err != nil {
+		// A blocking lock can outlive this transaction's original snapshot.
+		// Require another review instead of applying from that old snapshot.
+		var locked bool
+		if err = tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtext($1::text))", accountID).Scan(&locked); err != nil {
 			return empty, err
+		}
+		if !locked {
+			return empty, ErrEventRulePreviewStale
 		}
 	}
 	var updated time.Time
