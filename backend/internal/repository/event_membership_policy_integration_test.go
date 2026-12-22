@@ -1,0 +1,134 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/domain"
+)
+
+func TestEventMembershipPolicyAndContactSync(t *testing.T) {
+	pool := eventLogbookPool(t)
+	ctx := context.Background()
+	f := eventLogbookFixture(t, pool)
+	repo := &EventRepository{db: pool}
+	logbookExec(t, pool, `DELETE FROM event_participants WHERE event_id=$1`, f.event)
+	logbookExec(t, pool, `DELETE FROM event_membership_policy_state WHERE account_id=$1`, f.account)
+	if mode, err := repo.GetMembershipPolicy(ctx, f.account); err != nil || mode != "strict" {
+		t.Fatalf("missing policy fallback: %q, %v", mode, err)
+	}
+	if mode, err := repo.GetMembershipPolicy(ctx, uuid.New()); !errors.Is(err, pgx.ErrNoRows) || mode != "" {
+		t.Fatalf("missing account granted a mode: %q, %v", mode, err)
+	}
+	tag, contact := uuid.New(), uuid.New()
+	logbookExec(t, pool, `INSERT INTO tags(id,account_id,name,color) VALUES($1,$2,'Synthetic','#aabbcc')`, tag, f.account)
+	logbookExec(t, pool, `INSERT INTO contacts(id,account_id,jid,name) VALUES($1,$2,'synthetic@test.invalid','Test')`, contact, f.account)
+	cfg := EventRuleConfig{Includes: []uuid.UUID{tag}}
+	preview, err := repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil || preview.PolicyMode != "strict" || preview.EventStatus != "active" || preview.Applied {
+		t.Fatalf("new account preview: %+v, %v", preview, err)
+	}
+	if _, err := repo.PreviewEventRule(ctx, f.event, uuid.New(), cfg); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("event preview escaped account: %v", err)
+	}
+	saved, err := repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil)
+	if err != nil || !saved.Applied || saved.Created != 0 {
+		t.Fatalf("save before tag: %+v, %v", saved, err)
+	}
+	logbookExec(t, pool, `INSERT INTO contact_tags(contact_id,tag_id) VALUES($1,$2)`, contact, tag)
+	changes, err := repo.ReconcileContactMembership(ctx, f.account, contact, "contact_tag_change")
+	if err != nil || len(changes) != 1 || changes[0].Created != 1 || changes[0].EventID != f.event {
+		t.Fatalf("tag assignment: %+v, %v", changes, err)
+	}
+	repeated, err := repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, false, "worker", nil)
+	if err != nil || !repeated.Applied || repeated.Created+repeated.Activated+repeated.Deactivated != 0 || repeated.Unchanged != 1 {
+		t.Fatalf("worker duplicated assignment: %+v, %v", repeated, err)
+	}
+	logbookExec(t, pool, `DELETE FROM contact_tags WHERE contact_id=$1 AND tag_id=$2`, contact, tag)
+	removed, err := repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, false, "worker", nil)
+	if err != nil || removed.Deactivated != 1 {
+		t.Fatalf("worker removal: %+v, %v", removed, err)
+	}
+	preview, err = repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.SetMembershipPolicy(ctx, f.account, "audit_only", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil); !errors.Is(err, ErrEventRulePreviewStale) {
+		t.Fatalf("mode changed but preview remained valid: %v", err)
+	}
+	logbookExec(t, pool, `INSERT INTO contact_tags(contact_id,tag_id) VALUES($1,$2)`, contact, tag)
+	preview, err = repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil || preview.Activated != 1 || preview.PolicyMode != "audit_only" {
+		t.Fatalf("audit preview: %+v, %v", preview, err)
+	}
+	saved, err = repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil)
+	if err != nil || saved.Applied || saved.Activated != 0 || saved.Matched != 1 {
+		t.Fatalf("audit save: %+v, %v", saved, err)
+	}
+	if changes, err = repo.ReconcileContactMembership(ctx, f.account, contact, "contact_tag_change"); err != nil || len(changes) != 0 {
+		t.Fatalf("audit assignment: %+v, %v", changes, err)
+	}
+	if _, err = repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, false, "worker", nil); !errors.Is(err, ErrEventMembershipAuditOnly) {
+		t.Fatalf("worker failed to preserve audit policy: %v", err)
+	}
+	restored, err := repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, true, "manual_reconcile", nil)
+	if err != nil || restored.Activated != 1 || restored.Created != 0 || !restored.Applied {
+		t.Fatalf("reactivation: %+v, %v", restored, err)
+	}
+	var participants, history int
+	if err = pool.QueryRow(ctx, `SELECT COUNT(DISTINCT participant_id), COUNT(*) FROM crm_audit_events
+		WHERE account_id=$1 AND event_id=$2 AND contact_id=$3 AND category='event_membership'`, f.account, f.event, contact).Scan(&participants, &history); err != nil || participants != 1 || history != 3 {
+		t.Fatalf("membership audit: %d participants, %d entries, %v", participants, history, err)
+	}
+}
+
+func TestEventMembershipPreviewLifecycleAndSwappedRoster(t *testing.T) {
+	pool := eventLogbookPool(t)
+	ctx := context.Background()
+	f := eventLogbookFixture(t, pool)
+	repo := &EventRepository{db: pool}
+	tag := uuid.New()
+	logbookExec(t, pool, `INSERT INTO tags(id,account_id,name,color) VALUES($1,$2,'Synthetic','#aabbcc')`, tag, f.account)
+	logbookExec(t, pool, `UPDATE events SET status='draft' WHERE account_id=$1 AND id=$2`, f.account, f.event)
+	logbookExec(t, pool, `UPDATE event_participants SET membership_state='inactive' WHERE event_id=$1 AND id=$2`, f.event, f.alpha)
+	cfg := EventRuleConfig{Includes: []uuid.UUID{tag}}
+	preview, err := repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil || preview.EventStatus != domain.EventStatusDraft || preview.Deactivated != 1 {
+		t.Fatalf("draft preview: %+v, %v", preview, err)
+	}
+	saved, err := repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil)
+	if err != nil || saved.Applied || saved.Deactivated != 0 {
+		t.Fatalf("draft save changed participants: %+v, %v", saved, err)
+	}
+	if _, err := repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, true, "manual_reconcile", nil); !errors.Is(err, ErrEventStatusConflict) {
+		t.Fatalf("draft reconciliation accepted: %v", err)
+	}
+	preview, err = repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logbookExec(t, pool, `UPDATE events SET status='active' WHERE account_id=$1 AND id=$2`, f.account, f.event)
+	if _, err = repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil); !errors.Is(err, ErrEventRulePreviewStale) {
+		t.Fatalf("draft preview accepted after activation: %v", err)
+	}
+	preview, err = repo.PreviewEventRule(ctx, f.event, f.account, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logbookExec(t, pool, `UPDATE event_participants SET membership_state=CASE WHEN id=$2 THEN 'active' ELSE 'inactive' END WHERE event_id=$1`, f.event, f.alpha)
+	if _, err = repo.SaveEventRule(ctx, f.event, f.account, cfg, preview.RuleRevision, preview.Fingerprint, nil); !errors.Is(err, ErrEventRulePreviewStale) {
+		t.Fatalf("participants changed with equal counts: %v", err)
+	}
+	for _, status := range []string{"completed", "cancelled"} {
+		logbookExec(t, pool, `UPDATE events SET status=$3 WHERE account_id=$1 AND id=$2`, f.account, f.event, status)
+		if _, err = repo.ReconcileCurrentEvent(ctx, f.event, f.account, true, true, "manual_reconcile", nil); !errors.Is(err, ErrEventMembershipFrozen) {
+			t.Fatalf("closed event %s was reconciled: %v", status, err)
+		}
+	}
+}
