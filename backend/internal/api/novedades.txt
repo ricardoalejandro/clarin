@@ -1,3 +1,10 @@
+## 2026-12-22 · v1.0.71
+
+### Inscribe contactos por etiqueta
+- En Eventos, abre Configuración y entra en Reglas para comprobar si tu cuenta tiene activa la inscripción automática. Las cuentas nuevas la tienen desde el inicio.
+- Revisa cuántos contactos cumplen la regla antes de guardarla. Al aplicarla verás cuántos se incorporaron, se reactivaron o pasaron al historial.
+- Cuando cambies las etiquetas de un contacto desde su ficha, verás la participación actualizada en el evento activo sin recargar la página.
+
 ## 2026-12-21 · v1.0.70
 
 ### Conoce a quien escribe
