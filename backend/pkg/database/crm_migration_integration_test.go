@@ -569,7 +569,10 @@ func TestCRMMigrationDirtyAndIdempotent(t *testing.T) {
 	`, accountID, deviceID, chat.ID); err != nil {
 		t.Fatal(err)
 	}
-	if messages, total, err := chatRepos.Message.SearchByChat(ctx, otherAccountID, chat.ID, "secret", 20, 0); err != nil || total != 0 || len(messages) != 0 {
+	if messages, total, err := chatRepos.Message.SearchByChat(ctx, accountID, chat.ID, "secret", 20, 0); err != nil || total != 1 || len(messages) != 1 {
+		t.Fatalf("owner could not find own message: total=%d len=%d err=%v", total, len(messages), err)
+	}
+	if messages, total, err := chatRepos.Message.SearchByChat(ctx, otherAccountID, chat.ID, "secret", 20, 0); err != pgx.ErrNoRows || total != 0 || len(messages) != 0 {
 		t.Fatalf("message search crossed account boundary: total=%d len=%d err=%v", total, len(messages), err)
 	}
 	if err := chatRepos.Chat.DeleteBatch(ctx, otherAccountID, []uuid.UUID{chat.ID}); err != pgx.ErrNoRows {
