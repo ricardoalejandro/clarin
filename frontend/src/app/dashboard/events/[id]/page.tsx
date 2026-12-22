@@ -19,7 +19,8 @@ import { es } from 'date-fns/locale'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import CreateCampaignModal, { CampaignFormResult } from '@/components/CreateCampaignModal'
 import type { SelectedPerson } from '@/components/ContactSelector'
-import { eventResourceFailure, isEventResourceAbort, loadEventResource, type EventResourceError } from '@/components/events/eventResource'
+import { eventAPIRequest, eventResourceFailure, isEventResourceAbort, loadEventResource, type EventResourceError } from '@/components/events/eventResource'
+import { membershipHistoryLabel, membershipRefreshQueue, restoreParticipantWindow } from '@/components/events/eventMembership'
 import { reconcileEventStageFilters, reconcileEventStageIdentity } from '@/components/events/eventStageReconciliation'
 import EventConfigurationWindow from '@/components/events/EventConfigurationWindow'
 import EventContactPicker from '@/components/events/EventContactPicker'
@@ -560,6 +561,9 @@ export default function EventDetailPage() {
   const participantAbortRef = useRef<AbortController | null>(null)
   const participantGenerationRef = useRef(0)
   const stageAbortRefs = useRef<Map<string, AbortController>>(new Map())
+  const stageWindow = useRef({ key: '', stageData, unassignedData })
+  stageWindow.current.stageData = stageData
+  stageWindow.current.unassignedData = unassignedData
 
   // UI state
   const [viewMode, setViewMode] = useState<'kanban' | 'list' | 'logbook'>(searchParams.get('view') === 'logbook' ? 'logbook' : 'kanban')
@@ -678,6 +682,7 @@ export default function EventDetailPage() {
   const [listHasMore, setListHasMore] = useState(false)
   const [listLoading, setListLoading] = useState(false)
   const listOffsetRef = useRef(0)
+  const listWindowKey = useRef('')
   const listRequestRef = useRef(0)
   const listAbortRef = useRef<AbortController | null>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
@@ -786,15 +791,34 @@ export default function EventDetailPage() {
         if (dateRange.from) params.set('date_from', dateRange.from)
         if (dateRange.to) params.set('date_to', dateRange.to)
       }
-      const res = await fetch(`/api/events/${eventId}/participants/paginated?${params}`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-        signal: abortController.signal,
-      })
+      const key = `${eventId}?${params}`
+      const previous = stageWindow.current
+      const res = await eventAPIRequest(`/api/events/${eventId}/participants/paginated?${params}`, { signal: abortController.signal })
       const data = await res.json()
-      if (requestId === participantRequestRef.current && data.success) {
-        setStageData((data.stages || []).map((s: StageData) => ({ ...s, participants: s.participants || [] })))
-        const ua = data.unassigned || { total_count: 0, participants: [], has_more: false }
-        setUnassignedData({ ...ua, participants: ua.participants || [] })
+      if (requestId === participantRequestRef.current && data.success && !abortController.signal.aborted) {
+        const stages: StageData[] = data.stages || []
+        const ua: typeof unassignedData = data.unassigned || { total_count: 0, participants: [], has_more: false }
+        const loaded = new Map(previous.stageData.map(stage => [stage.id, stage.participants.length]))
+        loaded.set('unassigned', previous.unassignedData.participants.length)
+        for (const [id, column] of [...stages.map(stage => [stage.id, stage] as const), ['unassigned', ua] as const]) {
+          const windowSize = key === previous.key ? loaded.get(id) ?? 0 : 0
+          column.participants = await restoreParticipantWindow<Participant>(column.participants || [], column.total_count, windowSize, async (offset, limit) => {
+            const pageParams = new URLSearchParams(params)
+            pageParams.set('limit', String(limit))
+            pageParams.set('offset', String(offset))
+            const response = await eventAPIRequest(`/api/events/${eventId}/participants/by-stage/${id}?${pageParams}`, { signal: abortController.signal })
+            const page = await response.json()
+            if (!page.success) throw new Error('No se pudo actualizar la etapa.')
+            return page.participants || []
+          })
+          column.has_more = column.participants.length < column.total_count
+        }
+        if (requestId !== participantRequestRef.current || abortController.signal.aborted) return
+        stageWindow.current.key = key
+        setStageData(stages)
+        setUnassignedData(ua)
+        const visible = new Set([...stages, ua].flatMap(column => column.participants.map(item => item.id)))
+        setSelectedIds(ids => ids.size ? new Set([...ids].filter(id => visible.has(id))) : ids)
         setAllTags(data.all_tags || [])
       }
     } catch (err) {
@@ -810,7 +834,7 @@ export default function EventDetailPage() {
 
   const loadMoreForStage = useCallback(async (stageId: string) => {
     if (searchQuery !== debouncedSearch) return
-    if (stageAbortRefs.current.has(stageId)) return
+    if (participantAbortRef.current || stageAbortRefs.current.has(stageId)) return
     const abortController = new AbortController()
     stageAbortRefs.current.set(stageId, abortController)
     const generation = participantGenerationRef.current
@@ -901,14 +925,23 @@ export default function EventDetailPage() {
         if (dateRange.from) params.set('date_from', dateRange.from)
         if (dateRange.to) params.set('date_to', dateRange.to)
       }
-      const res = await fetch(`/api/events/${eventId}/participants?${params}`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-        signal: abortController.signal,
-      })
-      const data = await res.json()
-      if (requestId === listRequestRef.current && data.success) {
-        const participants = data.participants || []
+      const key = `${eventId}?${params}`
+      const readPage = async (offset: number, limit: number) => {
+        params.set('offset', String(offset))
+        params.set('limit', String(limit))
+        const response = await eventAPIRequest(`/api/events/${eventId}/participants?${params}`, { signal: abortController.signal })
+        const data = await response.json()
+        if (!data.success) throw new Error('No se pudo actualizar la lista.')
+        return data
+      }
+      const data = await readPage(offset, 100)
+      if (requestId === listRequestRef.current && !abortController.signal.aborted) {
+        const participants = await restoreParticipantWindow<Participant>(data.participants || [], data.total,
+          reset && listWindowKey.current === key ? listOffsetRef.current : 0,
+          async (next, limit) => (await readPage(next, limit)).participants || [])
+        if (requestId !== listRequestRef.current || abortController.signal.aborted) return
         if (reset) {
+          listWindowKey.current = key
           setListParticipants(participants)
           listOffsetRef.current = participants.length
         } else {
@@ -919,8 +952,8 @@ export default function EventDetailPage() {
           })
           listOffsetRef.current = offset + participants.length
         }
-        setListTotal(data.total || participants.length)
-        setListHasMore(participants.length >= 100)
+        setListTotal(data.total ?? participants.length)
+        setListHasMore(listOffsetRef.current < data.total && participants.length > 0)
       }
     } catch (err) {
       if (abortController.signal.aborted) return
@@ -1614,8 +1647,10 @@ export default function EventDetailPage() {
     if (viewMode === 'list' && event) fetchListParticipants(true)
   }, [viewMode, fetchListParticipants, event])
 
-  // WebSocket — debounce reconciliation events to avoid refresh storms from background sync
-  const participantDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Refreshing the event also refreshes the current board and list via the effects above.
+  // Keep the timer alive when a concurrent contact update re-renders a column.
+  const membershipQueue = useMemo(() => membershipRefreshQueue(() => { void fetchEvent() }), [fetchEvent])
+  useEffect(() => () => membershipQueue.cancel(), [membershipQueue])
   useEffect(() => {
     const unsubscribe = subscribeWebSocket((data: unknown) => {
 	  type ParticipantSocketPayload = {
@@ -1627,7 +1662,7 @@ export default function EventDetailPage() {
 	  }
 	  const msg = data as ParticipantSocketPayload & { event?: string; data?: ParticipantSocketPayload }
 	  const payload: ParticipantSocketPayload = msg.data ?? msg
-      if (msg.event === 'event_update' && payload.event_id === eventId) { void fetchEvent(); return }
+      if ((msg.event === 'event_update' || msg.event === 'event_membership_update') && payload.event_id === eventId) { membershipQueue.schedule(); return }
       if (msg.event === 'event_participant_update' && payload.event_id === eventId && payload.action === 'stages_layout_changed') { applyStageManagementResponse(payload); return }
 	  if (msg.event === 'contact_update') {
 		fetchParticipantsPaginated()
@@ -1671,21 +1706,8 @@ export default function EventDetailPage() {
           if (viewMode === 'list') fetchListParticipants(true)
           return
         }
-		if (payload.action === 'tag_sync_reconcile' || payload.action === 'rule_reconciled' || payload.action === 'membership_reconciled') {
-          // Background sync reconciliation — debounce to avoid refresh storms
-          if (participantDebounceRef.current) clearTimeout(participantDebounceRef.current)
-          participantDebounceRef.current = setTimeout(() => {
-            fetchParticipantsPaginated()
-            fetchEvent()
-            if (viewMode === 'list') fetchListParticipants(true)
-            participantDebounceRef.current = null
-          }, 3000)
-          return
-        }
-        // Direct user actions — refetch immediately
-        fetchParticipantsPaginated()
-        fetchEvent()
-        if (viewMode === 'list') fetchListParticipants(true)
+        membershipQueue.schedule()
+        return
       }
       // Handle interaction updates — invalidate and refetch observations in list view
       if (msg.event === 'interaction_update' && viewMode === 'list') {
@@ -1703,11 +1725,8 @@ export default function EventDetailPage() {
         if (viewMode === 'list') fetchListParticipants(true)
       }
     })
-    return () => {
-      unsubscribe()
-      if (participantDebounceRef.current) clearTimeout(participantDebounceRef.current)
-    }
-	  }, [eventId, fetchParticipantsPaginated, fetchEvent, applyStageManagementResponse, viewMode, fetchListParticipants, listObservations, fetchBatchObservations, stageData, unassignedData])
+    return unsubscribe
+  }, [eventId, fetchParticipantsPaginated, membershipQueue, applyStageManagementResponse, viewMode, fetchListParticipants, listObservations, fetchBatchObservations, stageData, unassignedData])
 
   // Escape key
   useEffect(() => {
@@ -2650,7 +2669,7 @@ export default function EventDetailPage() {
       {viewMode === 'logbook' && <EventLogbooksWorkspace key={eventId} eventId={eventId} eventName={event.name} eventDate={event.event_date} eventEnd={event.event_end} readOnly={eventIsReadOnly} currentFilter={getSnapshotFilterBody()} onBack={()=>setViewMode('kanban')}/>}
       <EventConfigurationWindow open={showEventConfiguration} eventId={eventId} initialSection={configurationSection} onClose={()=>setShowEventConfiguration(false)} onSaved={async (_id, section, result) => {
         if (section === 'stages') applyStageManagementResponse(result)
-        else { await fetchEvent(); await fetchParticipantsPaginated(); if (viewMode === 'list') await fetchListParticipants(true) }
+        else { membershipQueue.cancel(); await fetchEvent() }
       }}/>
 
       {/* ═══ List History Modal ═══ */}
@@ -3186,7 +3205,6 @@ export default function EventDetailPage() {
               ) : (
                 <div className="space-y-2">
                   {membershipHistory.map(entry => {
-                    const labels: Record<string, string> = { created: 'Alta automática', reactivated: 'Reactivado', deactivated: 'Salida del listado activo', created_or_reactivated: 'Alta manual' }
                     const state = entry.after_state || {}
                     const reason = typeof state.reason === 'string' ? state.reason : ''
                     return (
@@ -3194,7 +3212,7 @@ export default function EventDetailPage() {
                         <div className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${entry.action === 'deactivated' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-800">{labels[entry.action] || entry.action}</span>
+                            <span className="text-sm font-semibold text-slate-800">{membershipHistoryLabel(entry.action, entry.source, state.source)}</span>
                             {reason && <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">{reason}</span>}
                             {entry.rule_revision > 0 && <span className="text-[10px] text-violet-600">regla v{entry.rule_revision}</span>}
                           </div>

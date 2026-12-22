@@ -2344,6 +2344,13 @@ func (s *CampaignService) ProcessNextRecipient(ctx context.Context, campaignID u
 type EventService struct {
 	repos *repository.Repositories
 	hub   *ws.Hub
+	invalidateEvents func(uuid.UUID)
+}
+
+// SetCacheInvalidator is wired at server startup. All contact paths share
+// this hook, including profile edits which do not go through the tags API.
+func (s *EventService) SetCacheInvalidator(invalidate func(uuid.UUID)) {
+	s.invalidateEvents = invalidate
 }
 
 func (s *EventService) Create(ctx context.Context, event *domain.Event) error {
@@ -2610,11 +2617,7 @@ func (s *EventService) reconcileWithMatchedContacts(ctx context.Context, eventID
 // aggregates impacts per event, and emits at most one notification per changed
 // event. Full reconciliation remains the recovery/rule-change path.
 func (s *EventService) ReconcileContactsEventMembership(ctx context.Context, accountID uuid.UUID, contactIDs []uuid.UUID) (int, error) {
-	type aggregate struct {
-		added   int
-		removed int
-	}
-	byEvent := make(map[uuid.UUID]aggregate)
+	byEvent := make(map[uuid.UUID]repository.ContactMembershipImpact)
 	seen := make(map[uuid.UUID]struct{}, len(contactIDs))
 	for _, contactID := range contactIDs {
 		if _, duplicate := seen[contactID]; duplicate {
@@ -2623,28 +2626,43 @@ func (s *EventService) ReconcileContactsEventMembership(ctx context.Context, acc
 		seen[contactID] = struct{}{}
 		impacts, err := s.repos.Event.ReconcileContactMembership(ctx, accountID, contactID, "contact_tag_change")
 		if err != nil {
-			return 0, err
+			// Earlier contacts were already committed in separate transactions.
+			return s.notifyTagChanges(accountID, byEvent), err
 		}
 		for _, impact := range impacts {
 			current := byEvent[impact.EventID]
-			current.added += impact.Created + impact.Reactivated
-			current.removed += impact.Deactivated
+			current.Created += impact.Created
+			current.Reactivated += impact.Reactivated
+			current.Deactivated += impact.Deactivated
 			byEvent[impact.EventID] = current
 		}
 	}
+	return s.notifyTagChanges(accountID, byEvent), nil
+}
+
+func (s *EventService) notifyTagChanges(accountID uuid.UUID, byEvent map[uuid.UUID]repository.ContactMembershipImpact) int {
 	addedTotal := 0
+	invalidated := false
 	for eventID, impact := range byEvent {
-		addedTotal += impact.added
-		if s.hub != nil && (impact.added > 0 || impact.removed > 0) {
-			s.hub.BroadcastToAccount(accountID, ws.EventEventParticipantUpdate, map[string]interface{}{
+		added := impact.Created + impact.Reactivated
+		if added == 0 && impact.Deactivated == 0 {
+			continue
+		}
+		if !invalidated && s.invalidateEvents != nil {
+			s.invalidateEvents(accountID)
+			invalidated = true
+		}
+		addedTotal += added
+		if s.hub != nil {
+			s.hub.BroadcastToAccountWithPermission(accountID, domain.PermEvents, ws.EventEventParticipantUpdate, map[string]interface{}{
 				"event_id": eventID,
 				"action":   "tag_sync_reconcile",
-				"added":    impact.added,
-				"removed":  impact.removed,
+				"added":    added,
+				"removed":  impact.Deactivated,
 			})
 		}
 	}
-	return addedTotal, nil
+	return addedTotal
 }
 
 func (s *EventService) ReconcileContactEventMembership(ctx context.Context, accountID, contactID uuid.UUID) (int, error) {
@@ -2697,21 +2715,14 @@ func (s *EventService) ReconcileAllAccountEvents(ctx context.Context, accountID 
 		if errors.Is(reconcileErr, repository.ErrEventMembershipAuditOnly) {
 			continue
 		}
-		added, removed := impact.Created+impact.Activated, impact.Deactivated
 		if reconcileErr != nil {
-			log.Printf("[EVENT-SYNC] Error reconciling event '%s': %v", ewt.Event.Name, reconcileErr)
+			log.Printf("[EVENT-SYNC] Account reconciliation failed (%T)", reconcileErr)
 			continue
 		}
-		if added > 0 || removed > 0 {
-			log.Printf("[EVENT-SYNC] Account %s event '%s': +%d added, -%d removed", accountID, ewt.Event.Name, added, removed)
-			if s.hub != nil {
-				s.hub.BroadcastToAccount(ewt.Event.AccountID, "event_participant_update", map[string]interface{}{
-					"event_id": ewt.Event.ID,
-					"action":   "tag_sync_reconcile",
-					"added":    added,
-					"removed":  removed,
-				})
-			}
+		if impact.Applied {
+			s.notifyTagChanges(accountID, map[uuid.UUID]repository.ContactMembershipImpact{
+				ewt.Event.ID: {Created: impact.Created, Reactivated: impact.Activated, Deactivated: impact.Deactivated},
+			})
 		}
 	}
 }

@@ -1105,8 +1105,8 @@ func (r *EventRepository) ReconcileContactMembership(ctx context.Context, accoun
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1::text))`, accountID); err != nil {
 		return nil, err
 	}
-	var policyMode string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mode FROM event_membership_policy_state WHERE account_id=$1),'audit_only')`, accountID).Scan(&policyMode); err != nil {
+	policyMode, err := eventMembershipMode(ctx, tx, accountID)
+	if err != nil {
 		return nil, err
 	}
 	if !targetedRuleReconciliationEnabled(policyMode) {

@@ -1,0 +1,16 @@
+{
+  "summary": "Las cuentas nuevas inscriben por etiquetas. Eventos distingue el impacto previsto de las altas y retiros aplicados. Las cuentas en auditoría se activan individualmente en una operación separada.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612220001_event_membership_defaults"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Comprobar el valor strict y el disparador de alta en PostgreSQL. Verificar en QA el alta de cuentas nuevas y la conservación de políticas explícitas.",
+    "Probar el alta por etiqueta antes y después de guardar, el retiro y la reactivación, sin duplicados ni cambios en eventos cerrados o manuales.",
+    "Verificar en Reglas la diferencia entre simulación y aplicación, la confirmación obsoleta y los contadores actualizados en vivo.",
+    "Revisar por separado cada cuenta autorizada antes de activar su política. Verificar la auditoría y los participantes tras dos ciclos."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización expresa, restaurar las imágenes anteriores mediante el operador. El esquema ampliado admite el backend anterior. Conservar las políticas y participaciones escritas. Toda corrección de datos requiere revisión aparte."
+}

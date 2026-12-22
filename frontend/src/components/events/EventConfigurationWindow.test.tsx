@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import EventConfigurationWindow from './EventConfigurationWindow'
+import type { EventRuleDraft } from './eventConfiguration'
 
 const { mockApi, socketListeners } = vi.hoisted(() => ({ mockApi: vi.fn(), socketListeners: new Set<(message: unknown) => void>() }))
 vi.mock('@/lib/api', () => ({ api: mockApi, subscribeWebSocket: (listener: (message: unknown) => void) => { socketListeners.add(listener); return () => socketListeners.delete(listener) } }))
@@ -10,7 +11,9 @@ vi.mock('@/components/operational-window/OperationalWindowShell', () => ({ defau
 vi.mock('@/components/task-work/TaskContainerAppearance', () => ({ TaskColorPicker: () => <span>Color</span> }))
 vi.mock('@/components/task-work/TaskSelectPicker', () => ({ TaskSelectPicker: ({ value, options, onChange, label }: { value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; label: string }) => <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select> }))
 vi.mock('./EventStageEditor', () => ({ default: ({ stages, onChange }: { stages: Array<{ name: string }>; onChange: (stages: Array<{ name: string }>) => void }) => <input aria-label="Etapa de prueba" value={stages[0]?.name || ''} onChange={event => onChange(stages.map((stage, index) => index ? stage : { ...stage, name: event.target.value }))} /> }))
-vi.mock('./EventRulesEditor', () => ({ default: () => <span>Reglas cargadas</span> }))
+vi.mock('./EventRulesEditor', () => ({ default: ({ value, onChange }: { value: EventRuleDraft; onChange: (rule: EventRuleDraft) => void }) =>
+  <><span>Reglas cargadas</span><button onClick={() => onChange({ ...value, tags: [{ id: 'tag', name: 'Tarde', color: '#123456' }] })}>Añadir Tarde</button>
+    {value.tags.map(tag => <span key={tag.id}>{tag.name}</span>)}</> }))
 
 const event = { id: 'event-a', name: 'Evento original', color: '#123456', status: 'active', updated_at: '2026-10-12T12:00:00Z' }
 const layout = { success: true, pipeline_id: 'pipeline-a', revision: 2, stages: [{ id: 'stage-a', name: 'Invitados', color: '#123456', position: 0, participant_count: 20 }] }
@@ -100,6 +103,79 @@ describe('event configuration sections', () => {
     await waitFor(() => expect(created).toHaveBeenCalledWith('event-a'))
     expect(JSON.parse(mockApi.mock.calls[0][1].body)).toMatchObject({ status: 'draft', folder_id: 'folder-a' })
     expect(screen.getByRole('tab', { name: 'Etapas' })).toBeEnabled()
+  })
+})
+
+describe('rule application', () => {
+  function rulesFixture(policy: 'strict' | 'audit_only', status = 'active') {
+    const rules = { policy_mode: policy, has_rules: true, rule_revision: 1 }
+    const preview = { ...rules, event_status: status, created: 42, activated: 3, deactivated: 4, unchanged: 1, applied: false, fingerprint: 'impact' }
+    const applied = { ...preview, applied: true, created: 2, activated: 1, deactivated: 0, rule_revision: 2 }
+    let current = { ...event, status }
+    mockApi.mockImplementation(async (url: string, options?: RequestInit) => {
+      const success = (data: object) => ({ success: true, data: { success: true, ...data } })
+      if (url.endsWith('/tags/preview')) return success({ impact: preview })
+      if (url.endsWith('/tags')) {
+        if (options?.method === 'PUT') return success({ impact: policy === 'strict' && status === 'active' ? applied : preview })
+        return success({ ...rules, tags: [] })
+      }
+      if (options?.method === 'PUT') {
+        current = { ...current, status: 'active' }
+        return success({ event: current, membership_impact: policy === 'strict' ? applied : preview })
+      }
+      return success({ event: current })
+    })
+  }
+  async function edit() {
+    render(<EventConfigurationWindow open eventId="event-a" initialSection="rules" onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByText('Añadir Tarde'))
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar impacto' }))
+    return within(await screen.findByRole('alertdialog', { name: 'Impacto de las reglas' }))
+  }
+  it.each([
+    ['audit_only', 'active', 'Guardar reglas', 'Simulación en modo auditoría', 'En modo auditoría no se realizaron altas'],
+    ['strict', 'draft', 'Guardar reglas', 'Estimación para el borrador', 'Reglas guardadas en el borrador'],
+    ['strict', 'active', 'Aplicar reglas', 'Al confirmar se actualizarán', 'Altas 2 · Reactivaciones 1 · Bajas 0'],
+  ] as const)('shows projected and actual changes for %s in %s', async (policy, status, label, confirmation, notice) => {
+    rulesFixture(policy, status)
+    const dialog = await edit()
+    expect(dialog.getByText('42')).toBeVisible()
+    expect(dialog.getByText(new RegExp(confirmation))).toBeVisible()
+    expect(mockApi.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+    fireEvent.click(dialog.getByRole('button', { name: label }))
+    await screen.findByText(new RegExp(notice))
+    expect(screen.queryByText(/Altas 42/)).not.toBeInTheDocument()
+    const writes = mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(writes[0][1].body)).toMatchObject({ expected_rule_revision: 1, preview_fingerprint: 'impact', include_tag_ids: ['tag'] })
+  })
+  it.each(['strict', 'audit_only'] as const)('explains draft activation and uses membership_impact for %s', async policy => {
+    rulesFixture(policy, 'draft')
+    render(<EventConfigurationWindow open eventId="event-a" onClose={vi.fn()} />)
+    fireEvent.change(await screen.findByLabelText('Estado del evento'), { target: { value: 'active' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar datos' }))
+    const dialog = within(await screen.findByRole('alertdialog', { name: 'Activar el evento' }))
+    expect(dialog.getByText(policy === 'strict' ? /Se aplicarán las reglas/ : /cuenta está en modo auditoría/)).toBeVisible()
+    fireEvent.click(dialog.getByRole('button', { name: 'Activar evento' }))
+    await screen.findByText(policy === 'strict' ? /Evento activado.*Altas 2/ : /Evento activado.*modo auditoría/)
+  })
+  it('invalidates a pending confirmation on a remote rule change and preserves the draft', async () => {
+    rulesFixture('strict')
+    await edit()
+    await act(async () => socketListeners.forEach(listener => listener({ event: 'event_update', data: { event_id: 'event-a', action: 'rule_updated', rule_revision: 2 } })))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(screen.getByText('Tarde')).toBeVisible()
+    expect(screen.getByText(/Las reglas cambiaron/)).toBeVisible()
+    expect(mockApi.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
+  })
+  it('keeps the pending edit when the server rejects a stale preview', async () => {
+    rulesFixture('strict')
+    const dialog = await edit()
+    mockApi.mockResolvedValueOnce({ success: false, error: 'Impacto desactualizado', status: 409 })
+    fireEvent.click(dialog.getByRole('button', { name: 'Aplicar reglas' }))
+    await screen.findByText('Impacto desactualizado')
+    expect(screen.getByText('Tarde')).toBeVisible()
+    expect(screen.queryByText(/Reglas aplicadas/)).not.toBeInTheDocument()
   })
 })
 

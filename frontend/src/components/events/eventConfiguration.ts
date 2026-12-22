@@ -3,7 +3,7 @@ import { eventDetailPayload, eventLocalDateTime } from '@/app/dashboard/events/e
 export type EventConfigurationSection = 'data' | 'stages' | 'rules'
 export type EventConfigurationRecord = {
   id: string; updated_at?: string; name: string; description?: string | null; event_date?: string | null; event_end?: string | null
-  location?: string | null; color: string; status: string; pipeline_id?: string | null
+  location?: string | null; color: string; status: string; pipeline_id?: string | null; rule_revision?: number
 }
 export type EventDataDraft = { name: string; description: string; event_date: string; event_end: string; location: string; color: string; status: string }
 export type EventConfigurationStage = { id: string; name: string; color: string; position: number; participant_count: number }
@@ -11,7 +11,33 @@ export type EventStageLayout = { success?: boolean; pipeline_id: string | null; 
 export type EventStageDraft = { key: string; id?: string; name: string; color: string; count: number; deleted?: boolean; moveTo?: string }
 export type EventRuleTag = { id: string; name: string; color: string; negate?: boolean }
 export type EventRuleDraft = { formula_mode: 'OR' | 'AND'; tag_formula_type: 'simple' | 'advanced'; tag_formula: string; tags: EventRuleTag[] }
-export type EventRuleImpact = { created: number; activated: number; deactivated: number; unchanged: number; matched: number; broad_rule: boolean; rule_revision: number; fingerprint: string }
+export type EventRulePolicy = 'audit_only' | 'strict'
+export type EventRuleStatus = { policy_mode?: EventRulePolicy; has_rules?: boolean; rule_revision?: number }
+export type EventRuleImpact = EventRuleStatus & {
+  created: number; activated: number; deactivated: number; unchanged: number; matched: number
+  broad_rule: boolean; rule_revision: number; fingerprint: string; applied: boolean; active_now: number; event_status?: string
+}
+
+export function eventRuleStatus(status: string | undefined, rules: EventRuleStatus) {
+  if (status === 'cancelled' || status === 'completed') return 'Inscripción cerrada'
+  if (rules.policy_mode === 'audit_only') return 'Modo auditoría'
+  if (rules.policy_mode !== 'strict') return 'Inscripción automática sin verificar'
+  if (rules.has_rules === false) return 'Sin reglas de inscripción'
+  if (status === 'draft') return 'Inscripción pendiente de activación'
+  if (status === 'active' && rules.has_rules) return 'Inscripción automática activa'
+  return 'Inscripción automática sin verificar'
+}
+
+export function eventRuleResult(status: string | undefined, impact?: EventRuleImpact, activation = false) {
+  const saved = activation ? 'Evento activado.' : 'Reglas guardadas.'
+  if (impact?.applied === true) {
+    return `${activation ? 'Evento activado. ' : ''}Reglas aplicadas. Altas ${impact.created} · Reactivaciones ${impact.activated} · Bajas ${impact.deactivated}.`
+  }
+  if (impact?.has_rules === false) return `${saved} Sin reglas, las participaciones se mantienen.`
+  if (impact?.policy_mode === 'audit_only') return `${saved} En modo auditoría no se realizaron altas ni bajas automáticas.`
+  if ((impact?.event_status ?? status) === 'draft') return 'Reglas guardadas en el borrador. Las participaciones se mantienen.'
+  return `${saved} No se confirmó la aplicación de las reglas.`
+}
 
 export const emptyEventData = (): EventDataDraft => ({ name: '', description: '', event_date: '', event_end: '', location: '', color: '#3B82F6', status: 'draft' })
 export const emptyEventRule = (): EventRuleDraft => ({ formula_mode: 'OR', tag_formula_type: 'simple', tag_formula: '', tags: [] })

@@ -61,6 +61,9 @@ func TestCRMMigrationDirtyAndIdempotent(t *testing.T) {
 	if err := Migrate(db); err != nil {
 		t.Fatalf("initial migrate: %v", err)
 	}
+	t.Run("EventMembershipDefaults", func(t *testing.T) {
+		testEventMembershipDefaults(t, db)
+	})
 
 	accountID := uuid.New()
 	dirtyPipelineID := uuid.New()
@@ -626,9 +629,7 @@ func TestCRMMigrationDirtyAndIdempotent(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO participant_tags(participant_id,tag_id) VALUES($1,$2)`, legacyLeadParticipantID, membershipTagID); err != nil {
 		t.Fatal(err)
 	}
-	if err := reposForMembership(db).Event.SetMembershipPolicy(ctx, accountID, "strict", nil); err != nil {
-		t.Fatal(err)
-	}
+	assertInt(t, db, `SELECT COUNT(*) FROM event_membership_policy_state WHERE account_id=$1 AND mode='strict'`, 1, accountID)
 	cfg := repository.EventRuleConfig{FormulaType: "simple", FormulaMode: "OR", Includes: []uuid.UUID{membershipTagID}}
 	preview, err := reposForMembership(db).Event.PreviewEventRule(ctx, eventID, accountID, cfg)
 	if err != nil {

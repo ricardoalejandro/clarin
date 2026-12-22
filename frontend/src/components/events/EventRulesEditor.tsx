@@ -4,9 +4,12 @@ import { useEffect, useRef, useState } from 'react'
 import { Loader2, Search, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
-import { type EventRuleDraft, type EventRuleTag } from './eventConfiguration'
+import { eventRuleStatus, type EventRuleDraft, type EventRuleStatus, type EventRuleTag } from './eventConfiguration'
 
-export default function EventRulesEditor({ value, onChange, disabled = false }: { value: EventRuleDraft; onChange: (rule: EventRuleDraft) => void; disabled?: boolean }) {
+export default function EventRulesEditor({ value, onChange, disabled = false, status, saved = {} }: {
+  value: EventRuleDraft; onChange: (rule: EventRuleDraft) => void; disabled?: boolean
+  status?: string; saved?: EventRuleStatus
+}) {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<EventRuleTag[]>([])
   const [searching, setSearching] = useState(false)
@@ -32,8 +35,18 @@ export default function EventRulesEditor({ value, onChange, disabled = false }: 
     onChange({ ...value, tags: [...value.tags.filter(item => item.id !== tag.id), { ...tag, negate: exclude }] })
     setQuery(''); setResults([])
   }
+  const audit = saved.policy_mode === 'audit_only'
+  const active = status === 'active' && saved.policy_mode === 'strict' && saved.has_rules
   return <div className="space-y-5">
-    <div><h3 className="text-base font-semibold text-slate-900">Reglas de incorporación</h3><p className="mt-1 text-sm leading-6 text-slate-500">Las reglas determinan quién puede participar. Revisa el impacto antes de aplicarlas; las salidas conservan su historial.</p></div>
+    <div>
+      <h3 className="text-base font-semibold text-slate-900">Reglas de incorporación</h3>
+      {status !== 'completed' && status !== 'cancelled' && <div className={'mt-2 rounded-xl border px-3 py-2.5 text-sm leading-5 ' + (audit ? 'border-amber-200 bg-amber-50 text-amber-900' : active ? 'border-emerald-100 bg-emerald-50 text-emerald-800' : 'border-slate-200 bg-slate-50 text-slate-700')}>
+        <p className="font-semibold">{eventRuleStatus(status, saved)}</p>
+        {audit && <p>En esta cuenta puedes guardar reglas y revisar coincidencias. Los cambios de etiquetas no inscriben ni retiran contactos automáticamente.</p>}
+        {active && <p>Quienes cumplan las reglas guardadas entrarán al evento. Quienes dejen de cumplirlas pasarán al historial.</p>}
+        {status === 'draft' && saved.has_rules && saved.policy_mode === 'strict' && <p>Las reglas guardadas se aplicarán al activar el evento.</p>}
+      </div>}
+    </div>
     <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1" role="group" aria-label="Tipo de regla">
       {(['simple', 'advanced'] as const).map(mode => <button key={mode} type="button" disabled={disabled} aria-pressed={value.tag_formula_type === mode} onClick={() => onChange({ ...value, tag_formula_type: mode })} className={'min-h-11 rounded-lg px-4 text-sm font-medium ' + (value.tag_formula_type === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500')}>{mode === 'simple' ? 'Por etiquetas' : 'Fórmula avanzada'}</button>)}
     </div>

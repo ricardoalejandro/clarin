@@ -92,6 +92,12 @@ func migrationCommand(args []string) error {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "event-membership" {
+		if err := eventMembershipCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "migrate" {
 		if err := migrationCommand(os.Args[2:]); err != nil {
 			log.Fatal(err)

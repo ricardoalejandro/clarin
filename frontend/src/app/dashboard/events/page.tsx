@@ -13,6 +13,7 @@ import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { cancelEventResource } from '@/components/events/eventCancellation'
 import EventConfigurationWindow from '@/components/events/EventConfigurationWindow'
+import { membershipRefreshQueue } from '@/components/events/eventMembership'
 import { EventStageSummary, type EventStageSummaryItem } from '@/components/events/EventStageSummary'
 import { EventListActions } from '@/components/events/EventListActions'
 import { api, subscribeWebSocket } from '@/lib/api'
@@ -123,7 +124,7 @@ interface EventFolder {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const STATUS_OPTIONS = [
-  { value: 'active', label: 'Activo', desc: 'Sincronizando etiquetas', color: 'bg-emerald-100 text-emerald-700', syncing: true },
+  { value: 'active', label: 'Activo', color: 'bg-emerald-100 text-emerald-700' },
   { value: 'draft', label: 'Borrador', desc: 'Sin sincronizar', color: 'bg-slate-100 text-slate-700', syncing: false },
   { value: 'completed', label: 'Completado', desc: 'Evento finalizado, sin sincronizar', color: 'bg-blue-100 text-blue-700', syncing: false },
   { value: 'cancelled', label: 'Cancelado', desc: 'Evento eliminado, sin sincronizar', color: 'bg-red-100 text-red-700', syncing: false },
@@ -234,15 +235,12 @@ export default function EventsPage() {
     const requestID = ++eventsRequestRef.current
     if (reset) setEventsError('')
     try {
-      if (reset) {
-        offsetRef.current = 0
-        hasMoreRef.current = true
-      }
+      const start = reset ? 0 : offsetRef.current
       const pageItems: Event[] = []
       let serverCount = 0
       do {
         const params = eventListQuery({ search: debouncedSearch, status: statusFilter, includeCancelled,
-          folderID: currentFolderID, limit: Math.min(200, visibleLimit - pageItems.length), offset: offsetRef.current + pageItems.length, sort: sortField ?? 'date', direction: sortDirection })
+          folderID: currentFolderID, limit: Math.min(200, visibleLimit - pageItems.length), offset: start + pageItems.length, sort: sortField ?? 'date', direction: sortDirection })
         const response = await api<{ success: boolean; events?: Event[]; total?: number; error?: string }>(`/api/events?${params}`, { signal: controller.signal })
         if (controller.signal.aborted || requestID !== eventsRequestRef.current) return
         const result = response.data
@@ -266,7 +264,7 @@ export default function EventsPage() {
         }
         const serverTotal = data.total ?? newEvents.length
         setTotal(serverTotal)
-        offsetRef.current += newEvents.length
+        offsetRef.current = start + newEvents.length
         const nextHasMore = offsetRef.current < serverTotal
         hasMoreRef.current = nextHasMore
         setHasMore(nextHasMore)
@@ -318,14 +316,13 @@ export default function EventsPage() {
   useEffect(() => { void fetchFolders() }, [fetchFolders])
   useEffect(() => { void fetchEvents() }, [fetchEvents])
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
+    const queue = membershipRefreshQueue(() => { void fetchEvents(true, true) })
     const unsubscribe = subscribeWebSocket((message: unknown) => {
       const event = (message as { event?: string }).event ?? ''
       if (!['event_update', 'event_participant_update', 'event_stage_update', 'event_membership_update'].includes(event)) return
-      clearTimeout(timer)
-      timer = setTimeout(() => { void fetchEvents(true, true); }, 150)
+      queue.schedule()
     })
-    return () => { unsubscribe(); clearTimeout(timer) }
+    return () => { unsubscribe(); queue.cancel() }
   }, [fetchEvents])
 
   // Infinite scroll for events

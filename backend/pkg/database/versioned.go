@@ -278,6 +278,19 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612220001_event_membership_defaults": `SELECT EXISTS (
+		SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+		WHERE a.attrelid='event_membership_policy_state'::regclass AND a.attname='mode'
+		  AND a.atttypid='text'::regtype AND a.attnotnull AND NOT a.attisdropped
+		  AND pg_get_expr(d.adbin,d.adrelid)='''strict''::text'
+	) AND EXISTS (
+		SELECT FROM pg_trigger WHERE tgrelid='accounts'::regclass AND tgname='init_event_membership_policy'
+		  AND tgenabled='O' AND tgtype=5 AND tgqual IS NULL
+		  AND tgfoid='init_event_membership_policy()'::regprocedure
+	) AND NOT EXISTS (
+		SELECT FROM accounts a LEFT JOIN event_membership_policy_state p ON p.account_id=a.id
+		WHERE p.account_id IS NULL OR p.mode NOT IN ('strict','audit_only')
+	)`,
 	"202612210001_product_release": `SELECT EXISTS (
 		SELECT 1 FROM pg_attribute a
 		JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum

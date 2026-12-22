@@ -6,6 +6,21 @@ const { mockApi } = vi.hoisted(() => ({ mockApi: vi.fn() }))
 vi.mock('@/lib/api', () => ({ api: mockApi }))
 beforeEach(() => { vi.useFakeTimers(); mockApi.mockReset(); mockApi.mockResolvedValue({ success: true, data: { success: true, tags: [] } }) })
 afterEach(() => { cleanup(); vi.useRealTimers() })
+it('distinguishes the saved automatic policy from a draft, audit mode and a closed event', () => {
+  const props = { value: emptyEventRule(), onChange: vi.fn() }
+  const strict = { policy_mode: 'strict' as const, has_rules: true }
+  const view = render(<EventRulesEditor {...props} saved={strict} status="active" />)
+  expect(screen.getByText('Inscripción automática activa')).toBeVisible()
+  view.rerender(<EventRulesEditor {...props} saved={{ ...strict, has_rules: false }} status="active" />)
+  expect(screen.getByText('Sin reglas de inscripción')).toBeVisible()
+  view.rerender(<EventRulesEditor {...props} saved={strict} status="draft" />)
+  expect(screen.getByText('Inscripción pendiente de activación')).toBeVisible()
+  view.rerender(<EventRulesEditor {...props} saved={{ ...strict, policy_mode: 'audit_only' }} status="active" />)
+  expect(screen.getByText('Modo auditoría')).toBeVisible()
+  expect(screen.getByText(/no inscriben ni retiran/)).toBeVisible()
+  view.rerender(<EventRulesEditor {...props} saved={strict} status="completed" />)
+  expect(screen.queryByText('Inscripción automática activa')).not.toBeInTheDocument()
+})
 it('waits exactly 500 ms, aborts predecessors and ignores their late result', async () => {
   let finishFirst!: (value: unknown) => void
   mockApi.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
