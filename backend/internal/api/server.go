@@ -8140,6 +8140,10 @@ func (s *Server) handlePreviewImportCSV(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true, "preview": plan.Summary})
 }
 
+func (result csvImportSummary) hasChanges() bool {
+	return result.Created > 0 || result.Updated > 0
+}
+
 func (s *Server) handleImportCSV(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	userID, _ := c.Locals("user_id").(uuid.UUID)
@@ -8181,12 +8185,11 @@ func (s *Server) handleImportCSV(c *fiber.Ctx) error {
 	result := s.executeCSVImportPlan(c.Context(), accountID, userID, plan)
 	s.recordCSVImportLog(c.Context(), accountID, userID, result)
 
-	if result.Created > 0 || result.Updated > 0 {
+	if result.hasChanges() {
 		s.invalidateLeadsCache(accountID)
 		s.invalidateContactsCache(accountID)
 		s.invalidateTagsCache(accountID)
-	}
-	if result.Created > 0 {
+		// An update-only import can also assign or remove tags.
 		go s.services.Event.ReconcileAllAccountEvents(context.Background(), accountID)
 	}
 

@@ -15,6 +15,17 @@ import (
 	"github.com/naperu/clarin/internal/service"
 )
 
+func TestEventMembershipCSVChanges(t *testing.T) {
+	for _, summary := range []csvImportSummary{{Created: 1}, {Updated: 1}, {Created: 1, Updated: 1}} {
+		if !summary.hasChanges() {
+			t.Fatal("a CSV with new or updated records must trigger event reconciliation")
+		}
+	}
+	if (csvImportSummary{Skipped: 1, Duplicates: 1}).hasChanges() {
+		t.Fatal("skipped rows alone must not trigger reconciliation")
+	}
+}
+
 func TestEventMembershipEnableStrictRequiresActiveAccountAdmin(t *testing.T) {
 	account, user := uuid.New(), uuid.New()
 	for _, claims := range []*service.JWTClaims{
