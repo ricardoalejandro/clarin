@@ -489,13 +489,23 @@ func TestCRMMigrationDirtyAndIdempotent(t *testing.T) {
 	`, accountID, aliasOwnerID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := chatRepos.Contact.GetOrCreate(ctx, accountID, &deviceID, "77911008784537@lid", "51999900111", "Own sender", "Own sender", false); err != repository.ErrContactIdentityConflict {
+	// Without a device, the legacy CRM alias resolver must reject the conflict.
+	if _, err := chatRepos.Contact.GetOrCreate(ctx, accountID, nil, "77911008784537@lid", "51999900111", "Own sender", "Own sender", false); err != repository.ErrContactIdentityConflict {
 		t.Fatalf("mixed own-LID/peer-phone identity was accepted: %v", err)
 	}
 	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE account_id=$1 AND id=$2 AND phone='51999900110'`, 1, accountID, aliasOwnerID)
-	if _, err := chatRepos.Contact.GetOrCreate(ctx, accountID, &deviceID, "77911008784537@lid", "51999900112", "Own sender", "Own sender", false); err != nil {
+	if _, err := chatRepos.Contact.GetOrCreate(ctx, accountID, nil, "77911008784537@lid", "51999900112", "Own sender", "Own sender", false); err != nil {
 		t.Fatalf("non-conflicting alias lookup failed: %v", err)
 	}
+	// Device-scoped resolution must isolate an unverified LID and ignore the
+	// suggested peer phone, even when there is a historical CRM alias.
+	isolated, err := chatRepos.Contact.GetOrCreate(ctx, accountID, &deviceID, "77911008784537@lid", "51999900111", "Own sender", "Own sender", false)
+	if err != nil || isolated == nil || isolated.ID == aliasOwnerID || isolated.ID == peerOwnerID {
+		t.Fatalf("unverified LID was not isolated: %v", err)
+	}
+	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE account_id=$1 AND id=$2 AND jid='77911008784537@lid' AND COALESCE(phone,'')=''`, 1, accountID, isolated.ID)
+	assertInt(t, db, `SELECT COUNT(*) FROM contact_aliases WHERE account_id=$1 AND contact_id=$2 AND normalized_value='77911008784537@lid'`, 1, accountID, aliasOwnerID)
+	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE account_id=$1 AND id=$2 AND phone='51999900111'`, 1, accountID, peerOwnerID)
 	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE account_id=$1 AND id=$2 AND phone='51999900110'`, 1, accountID, aliasOwnerID)
 	if contact, err := chatRepos.Contact.GetByIDForAccount(ctx, otherAccountID, aliasOwnerID); err != nil || contact != nil {
 		t.Fatalf("account-scoped Contact lookup crossed tenant boundary: contact=%v err=%v", contact, err)
