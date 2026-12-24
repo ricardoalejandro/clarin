@@ -3699,14 +3699,15 @@ func migrateLegacy(db *pgxpool.Pool) error {
 		`CREATE OR REPLACE VIEW active_event_participants AS SELECT * FROM event_participants WHERE membership_state='active'`,
 		`CREATE TABLE IF NOT EXISTS event_membership_policy_state (
 			account_id UUID PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
-			mode TEXT NOT NULL DEFAULT 'audit_only' CHECK (mode IN ('audit_only','strict')),
+			mode TEXT NOT NULL DEFAULT 'strict' CHECK (mode IN ('audit_only','strict')),
 			policy_version INTEGER NOT NULL DEFAULT 1,
 			audited_at TIMESTAMPTZ,
 			enabled_at TIMESTAMPTZ,
 			enabled_by UUID REFERENCES users(id) ON DELETE SET NULL,
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)`,
-		`INSERT INTO event_membership_policy_state (account_id) SELECT id FROM accounts ON CONFLICT DO NOTHING`,
+		`INSERT INTO event_membership_policy_state (account_id, mode, enabled_at)
+		 SELECT id, 'strict', NOW() FROM accounts ON CONFLICT (account_id) DO NOTHING`,
 		`CREATE TABLE IF NOT EXISTS crm_audit_events (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

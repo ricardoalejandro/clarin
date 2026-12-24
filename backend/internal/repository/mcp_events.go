@@ -393,7 +393,13 @@ const mcpEventSenderPN = `(CASE WHEN m.from_jid ~ '^[1-9][0-9]{6,14}@s[.]whatsap
 // line (PN or LID). Never infer either from text, contact names or a quote.
 // EXISTS keeps a repeated mention from duplicating an event.
 const mcpEventSenderMatch = ` ('+'||split_part(` + mcpEventSenderPN + `,'@',1)=ANY(event_client.events_authorized_phones)
- AND (
+
+ AND (m.wa_inbound_lid IS NULL OR EXISTS(
+   SELECT FROM whatsapp_peer_identity_aliases native_pair
+   WHERE native_pair.account_id=scope.account_id AND native_pair.device_id=scope.device_id
+   AND native_pair.session_generation=scope.session_generation AND native_pair.lid_jid=m.wa_inbound_lid
+   AND native_pair.pn_jid=` + mcpEventSenderPN + ` AND native_pair.observed_at IS NOT NULL AND native_pair.source_priority>=80
+ )) AND (
    (ch.jid ~ '@(s[.]whatsapp[.]net|lid)$'
     AND ` + mcpEventSenderPN + `=(CASE WHEN ch.jid LIKE '%@s.whatsapp.net' THEN ch.jid ELSE chat_pair.pn_jid END))
    OR (

@@ -33,6 +33,7 @@ func newActiveDeviceContainer(p *DevicePool, accountID, deviceID uuid.UUID, devi
 	c := &activeDeviceContainer{DeviceContainer: device.Container, pool: p, accountID: accountID, deviceID: deviceID, device: device, revocation: make(chan struct{})}
 	c.paired.Store(device.ID != nil)
 	c.captureIdentity(device)
+	device.LIDs = &scopedLIDs{session: c}
 	return c
 }
 
@@ -75,7 +76,11 @@ func savePairedDevice(ctx context.Context, repo pairedSessionRepository, contain
 		// and installs its own container. Restore the guarded wrapper before
 		// the reservation is released, even if the initial insert failed.
 		if active, ok := device.Container.(*activeDeviceContainer); ok && !device.Initialized {
-			defer func() { device.Container = active; guardHistoryContacts(device) }()
+			defer func() {
+				device.Container = active
+				device.LIDs = &scopedLIDs{session: active}
+				guardHistoryContacts(device)
+			}()
 		}
 		return container.PutDevice(ctx, device)
 	})

@@ -128,9 +128,22 @@ func (p *DevicePool) getUserInfoWithIdentity(ctx context.Context, instance *Devi
 		return nil, err
 	}
 	defer finish()
-	results, err := instance.Client.GetUserInfo(work, jids)
+	results, err := instance.Client.GetUserInfo(context.WithValue(work, skipImplicitPairs{}, true), jids)
 	if err != nil {
 		return nil, err
+	}
+	// Do not accept extra associations outside the request.
+	for returned := range results {
+		found := false
+		for _, wanted := range jids {
+			if returned.ToNonAD() == wanted.ToNonAD() {
+				found = true
+				break
+			}
+		}
+		if !found {
+			delete(results, returned)
+		}
 	}
 	// A synchronous send can already own this lease. Never acquire it twice
 	// when a writer is queued, nor transfer it to separate background work.

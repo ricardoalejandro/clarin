@@ -34,6 +34,7 @@ import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { useDeviceAdministration } from '@/components/settings/useDeviceAdministration'
 import { isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import { DeviceActionError, DeviceDeletionNotice } from '@/components/settings/DeviceDeletionNotice'
+import { MCPDeviceReview } from '@/components/settings/MCPDeviceImpact'
 import RemoveDeviceDialog from '@/components/settings/RemoveDeviceDialog'
 import DevicePairingDialog from '@/components/settings/DevicePairingDialog'
 import { cloudDeviceBadges, deviceConnectionPhase, CLOUD_DELETION_UNAVAILABLE, DEVICE_NAME_MAX_LENGTH, deviceNameError, LOCAL_DEVICE_DELETION_MESSAGE } from '@/components/settings/deviceAdministration'
@@ -977,8 +978,10 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState('profile')
+  const [reviewMCP, setReviewMCP] = useState<{id: string; scope: string}>()
   const selectedTab = useRef<HTMLButtonElement>(null)
   useEffect(() => {
+    if (activeTab !== 'mcp') setReviewMCP(undefined)
     // A direct link can open a section beyond the visible tab strip.
     selectedTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [activeTab, loading, user?.mcp_admin])
@@ -2363,6 +2366,15 @@ export default function SettingsPage() {
                 <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{LOCAL_DEVICE_DELETION_MESSAGE}</div>
               )}
 
+              {devFormsCurrent && user?.mcp_admin && !devLoading && !devStale && (
+                <MCPDeviceReview key={devAuthScope + JSON.stringify(devDevices.map(d => [d.id, d.status]))} scope={devAuthScope}
+                  onReview={id => {
+                    if (devAuthScope !== getAuthScope()) return
+                    setReviewMCP({ id, scope: devAuthScope })
+                    setActiveTab('mcp')
+                  }} />
+              )}
+
               {devError && (
                 <div className="mb-3 flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between" role="alert">
                   <span>{devError}{devStale && devDevices.length > 0 && '. Conservamos la última lista disponible.'}</span>
@@ -2603,7 +2615,8 @@ export default function SettingsPage() {
               )}
 
               {devFormsCurrent && removeCandidate && canMutateDevice(removeCandidate.id) && !isApiDevice(removeCandidate) && (
-                <RemoveDeviceDialog name={removeCandidate.name} onCancel={() => setRemoveDeviceId(null)}
+                <RemoveDeviceDialog key={devAuthScope + ':' + removeCandidate.id} deviceId={removeCandidate.id} mcpScope={user?.mcp_admin ? devAuthScope : undefined}
+                  name={removeCandidate.name} onCancel={() => setRemoveDeviceId(null)}
                   onRelink={isPhoneDeviceView ? undefined : () => {
                     setRemoveDeviceId(null)
                     if (devAuthScope === getAuthScope()) handleDevReset(removeCandidate.id)
@@ -2869,7 +2882,7 @@ export default function SettingsPage() {
           )}
 
           {activeTab === 'mcp' && user && (user.mcp_admin && user.account_id
-            ? <AccountMCPPanel key={user.id + ':' + user.account_id} accountId={user.account_id} accountName={account?.id === user.account_id ? account.name : ''} />
+            ? <AccountMCPPanel reviewId={reviewMCP?.scope === devAuthScope ? reviewMCP.id : undefined} key={user.id + ':' + user.account_id} accountId={user.account_id} accountName={account?.id === user.account_id ? account.name : ''} />
             : <p role="alert" className="text-sm text-slate-600">Necesitas administrar esta cuenta para gestionar sus conexiones MCP.</p>)}
           {/* API Keys */}
           {activeTab === 'api-keys' && (

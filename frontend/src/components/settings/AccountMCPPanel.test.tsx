@@ -558,3 +558,32 @@ it('a failed general refresh leaves the open guide retryable without stale assur
   expect(await card.findByRole('status')).toHaveTextContent(/Comprobado el .*Activo/)
   expect(fixture.writes).toEqual([])
 })
+
+it('requires an explicit line selection and acknowledgement before moving Dot to a new binding', async () => {
+  const {fixture, card} = await existingAssistant(['+12025550112'])
+  fixture.connection.sender_device_id = 'retired'
+  fixture.connection.sender_epoch_id = 'previous'
+  fixture.connection.chatgpt_connected = true
+  fixture.connection.events_check = {state:'replaced',checked_at:'2026-12-17T18:00:00Z'}
+  fireEvent.click(screen.getByRole('button',{name:'Actualizar'}))
+  expect(await card.findByText('Línea revinculada')).toBeVisible()
+  expect(card.getByText('ChatGPT conectado')).toBeVisible()
+  expect(card.getByText(/Dot no recibe mensajes/)).toBeVisible()
+  fireEvent.click(card.getByRole('button',{name:'Revisar Dot'}))
+  expect(card.queryByText(/Vuelve a conectarla|Hola, Dot/)).toBeNull()
+  fireEvent.click(card.getByRole('button',{name:'Editar'}))
+  const form = within(card.getByRole('form'))
+  const select = form.getByLabelText('Enviar desde')
+  const save = form.getByRole('button',{name:'Guardar cambios'})
+  expect(select).toHaveValue('previous')
+  expect(save).toBeDisabled()
+  fireEvent.change(select,{target:{value:'e1'}})
+  expect(form.getByText(/entregas pendientes/)).toBeVisible()
+  expect(save).toBeDisabled()
+  fireEvent.click(form.getByRole('checkbox',{name:'Confirmo el cambio de línea'}))
+  expect(fixture.writes).toEqual([])
+  expect(save).toBeEnabled()
+  fireEvent.click(save)
+  await waitFor(() => expect(fixture.writes).toEqual([{allow_send:true, send_only:true,
+    sender_device_id:'line', sender_epoch_id:'e1', events_revision:3}]))
+})

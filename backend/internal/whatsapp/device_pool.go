@@ -233,15 +233,6 @@ func NewDevicePool(cfg *config.Config, repos *repository.Repositories, hub *ws.H
 		return nil, fmt.Errorf("failed to initialize whatsmeow store: %w", err)
 	}
 
-	// Warm up LID mapping cache for @lid -> phone resolution
-	if container.LIDMap != nil {
-		if err := container.LIDMap.FillCache(context.Background()); err != nil {
-			log.Printf("[DevicePool] Warning: failed to fill LID cache: %v", err)
-		} else {
-			log.Printf("[DevicePool] LID mapping cache loaded")
-		}
-	}
-
 	return &DevicePool{
 		devices:             make(map[uuid.UUID]*DeviceInstance),
 		store:               container,
@@ -493,7 +484,7 @@ func (p *DevicePool) connectDevice(ctx context.Context, deviceID uuid.UUID, retr
 		if _, err = p.repos.Chat.BindWhatsAppOwner(ctx, instance.AccountID, instance.ID, client.Store.ID.ToNonAD().String(), client.Store.LID.ToNonAD().String(), deviceSessionFingerprint(client.Store)); err != nil {
 			return fmt.Errorf("initialize conversation owner: %w", err)
 		}
-		if _, err = p.repos.Chat.EnsureWhatsAppIdentitySession(ctx, instance.AccountID, instance.ID, deviceSessionFingerprint(client.Store)); err != nil {
+		if err = p.bindTransportSession(ctx, instance); err != nil {
 			return fmt.Errorf("initialize scoped identity session: %w", err)
 		}
 		// Keep an existing paired but offline device visible as waiting. No
@@ -638,14 +629,14 @@ func (p *DevicePool) handleConnected(ctx context.Context, instance *DeviceInstan
 		return
 	}
 
-	if _, err := p.repos.Chat.EnsureWhatsAppIdentitySession(ctx, instance.AccountID, instance.ID, deviceSessionFingerprint(instance.Client.Store)); err != nil {
-		_ = p.stopDeviceConnection(instance, p.repos.Device)
-		log.Printf("[PeerIdentity] session initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
-		return
-	}
 	if _, err := p.repos.Chat.BindWhatsAppOwner(ctx, instance.AccountID, instance.ID, instance.Client.Store.ID.ToNonAD().String(), instance.Client.Store.LID.ToNonAD().String(), deviceSessionFingerprint(instance.Client.Store)); err != nil {
 		_ = p.stopDeviceConnection(instance, p.repos.Device)
 		log.Printf("[ChatContinuity] owner initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
+		return
+	}
+	if err := p.bindTransportSession(ctx, instance); err != nil {
+		_ = p.stopDeviceConnection(instance, p.repos.Device)
+		log.Printf("[PeerIdentity] session initialization unavailable account=%s device=%s", instance.AccountID, instance.ID)
 		return
 	}
 	// A socket can close while the identity writes above are in progress.
@@ -1225,6 +1216,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		ChatID:        chat.ID,
 		MessageID:     evt.Info.ID,
 		FromJID:       strPtr(senderJID),
+		InboundLID:    inboundPrivateLID(evt.Info.MessageSource),
 		FromName:      strPtr(senderName),
 		Body:          strPtr(body),
 		MessageType:   strPtr(msgType),
@@ -1532,10 +1524,10 @@ func (p *DevicePool) canonicalStatusViewerJID(ctx context.Context, instance *Dev
 	}
 	for _, candidate := range candidates {
 		candidate = candidate.ToNonAD()
-		if candidate.Server != types.HiddenUserServer || isOwn(candidate) || p.store == nil || p.store.LIDMap == nil {
+		if candidate.Server != types.HiddenUserServer || isOwn(candidate) || instance.Client == nil || instance.Client.Store == nil || instance.Client.Store.LIDs == nil {
 			continue
 		}
-		pnJID, err := p.store.LIDMap.GetPNForLID(ctx, candidate)
+		pnJID, err := instance.Client.Store.LIDs.GetPNForLID(ctx, candidate)
 		if err == nil && !pnJID.IsEmpty() && pnJID.Server == types.DefaultUserServer && !isOwn(pnJID) {
 			return pnJID.ToNonAD().String()
 		}
@@ -2052,7 +2044,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 		target.phoneDone, target.noAccess = historyPageBoundary(conversations)
 	}
 	totalConversations := len(conversations)
-	log.Printf("[HistorySync] Received %d conversations for device %s (type=%s)", totalConversations, instance.ID, syncType)
+	log.Printf("[HistorySync] conversations=%d historical_pairs=%d type=%s", totalConversations, len(evt.Data.GetPhoneNumberToLidMappings()), syncType)
 
 	totalSaved := 0
 	totalDuplicates := 0
@@ -2063,7 +2055,8 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 	totalEmpty := 0
 	totalProtocol := 0
 	totalParseErr := 0
-	batchAnchors := map[uuid.UUID]*types.MessageInfo{}
+	var batchAnchor *types.MessageInfo
+	seenPrivate := make(map[uuid.UUID]struct{})
 
 	defer func() {
 		batch.close()
@@ -2078,7 +2071,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 		// Publish only after invalidation. A later parse/write failure cannot
 		// roll back messages committed earlier in this same page.
 		if claimed {
-			p.finishHistoryPage(work, target, batchAnchors[target.ChatID], totalSaved, totalDuplicates, totalQuotesHydrated, totalContentHydrated, completed)
+			p.finishHistoryPage(work, target, batchAnchor, totalSaved, totalDuplicates, totalQuotesHydrated, totalContentHydrated, completed)
 		}
 	}()
 	for _, conv := range conversations {
@@ -2137,8 +2130,11 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				continue
 			}
 		}
+		// Group protocols need their chat and an on-demand request already
+		// has a verified target. A private import may contain only envelopes
+		// or reactions. Defer its first CRM write until there is content.
 		chat := requestedChat
-		if chat == nil {
+		if chat == nil && parsed.Server == types.GroupServer {
 			chat, err = p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, "")
 		}
 		if err != nil {
@@ -2177,13 +2173,14 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				continue
 			}
 
-			if old := batchAnchors[chat.ID]; old == nil || parsedEvt.Info.Timestamp.Before(old.Timestamp) ||
-				(target != nil && parsedEvt.Info.Timestamp.Equal(old.Timestamp) && old.ID == target.Anchor.ID) {
+			// A protocol envelope can still advance a requested cursor.
+			if old := batchAnchor; target != nil && (old == nil || parsedEvt.Info.Timestamp.Before(old.Timestamp) ||
+				(parsedEvt.Info.Timestamp.Equal(old.Timestamp) && old.ID == target.Anchor.ID)) {
 				anchor := parsedEvt.Info
 				if rawID := webMsg.GetKey().GetID(); rawID != "" {
 					anchor.ID = rawID
 				}
-				batchAnchors[chat.ID] = &anchor
+				batchAnchor = &anchor
 			}
 
 			parsedEvt = projectPrivateEvent(parsedEvt)
@@ -2236,14 +2233,6 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				continue
 			}
 
-			if target == nil && strings.HasSuffix(strings.ToLower(chatJID), "@lid") {
-				resolvedChat, resolvedIdentity, resolveErr := p.getOrCreateMessageChat(ctx, instance, parsedEvt.Info.MessageSource, "")
-				if resolveErr == nil && resolvedChat != nil && !resolvedIdentity.JID.IsEmpty() {
-					chat = resolvedChat
-					chatJID = resolvedIdentity.JID.ToNonAD().String()
-				}
-			}
-
 			// Extract message content — pass nil for instance to SKIP media downloads during history sync.
 			// Media downloads block the event handler for too long with hundreds of conversations.
 			// Messages will have type/mimetype metadata but no media URL.
@@ -2256,6 +2245,28 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			if content.Body == "" && content.MessageType == domain.MessageTypeText {
 				totalEmpty++
 				continue
+			}
+
+			if parsed.Server != types.GroupServer && strings.TrimSpace(parsedEvt.Info.ID) == "" {
+				// A missing provider ID cannot be deduplicated or cited.
+				partial = true
+				continue
+			}
+			if chat == nil {
+				if parsed.Server == types.HiddenUserServer && strings.HasSuffix(chatJID, "@lid") {
+					chat, _, err = p.getOrCreateMessageChat(ctx, instance, parsedEvt.Info.MessageSource, "")
+				} else {
+					chat, err = p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, "")
+				}
+				if err != nil || chat == nil {
+					if work.Err() != nil {
+						return false
+					}
+					partial = true
+					log.Printf("[HistorySync] Could not open historical chat device=%s", instance.ID)
+					break
+				}
+				chatJID = chat.JID
 			}
 
 			senderJID := parsedEvt.Info.Sender.ToNonAD().String()
@@ -2335,6 +2346,9 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 					continue
 				}
 				totalDuplicates++
+				if parsed.Server != types.GroupServer && target == nil {
+					seenPrivate[chat.ID] = struct{}{}
+				}
 				p.broadcastForwardingHydration(ctx, instance, msg)
 				p.enrichReceivedLinkPreview(ctx, instance, msg)
 				if parsed.Server == types.GroupServer {
@@ -2348,6 +2362,9 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 
 			if parsed.Server == types.GroupServer {
 				p.rememberGroupMedia(ctx, instance.AccountID, chat.ID, parsedEvt)
+			}
+			if parsed.Server != types.GroupServer && target == nil {
+				seenPrivate[chat.ID] = struct{}{}
 			}
 			if msg.RepairedPlaceholder {
 				totalContentHydrated++
@@ -2365,19 +2382,18 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 	log.Printf("[HistorySync] Processed: saved=%d duplicates=%d groups=%d lidFail=%d empty=%d protocol=%d parseErr=%d conversations=%d",
 		totalSaved, totalDuplicates, totalGroups, totalLIDFail, totalEmpty, totalProtocol, totalParseErr, totalConversations)
 
-	if partial || totalParseErr > 0 {
-		return false
-	}
-	if target == nil && (syncType == "FULL" || syncType == "RECENT" || syncType == "INITIAL_BOOTSTRAP") {
-		seen := make([]uuid.UUID, 0, len(batchAnchors))
-		for id, anchor := range batchAnchors {
-			if anchor != nil && !anchor.IsGroup {
-				seen = append(seen, id)
-			}
+	if len(seenPrivate) > 0 && (syncType == "FULL" || syncType == "RECENT" || syncType == "INITIAL_BOOTSTRAP") {
+		seen := make([]uuid.UUID, 0, len(seenPrivate))
+		for id := range seenPrivate {
+			seen = append(seen, id)
 		}
-		p.recoverPrivateHistories(work, instance, seen)
+		// Persist the handoff before acknowledging a page, including roots
+		// already committed when a different conversation was incomplete.
+		if !p.recoverPrivateHistories(work, instance, seen) {
+			return false
+		}
 	}
-	return true
+	return !partial && totalParseErr == 0
 }
 
 // RequestHistorySync sends an on-demand history sync request for a specific chat.
@@ -3235,6 +3251,9 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 				if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
 					return whatsmeow.SendResponse{}, err
 				}
+				if final, err := p.mcpTransportTarget(ctx, instance, jid, false); err != nil || final != to {
+					return whatsmeow.SendResponse{}, ErrMCPDestinationUnverified
+				}
 				return instance.Client.SendMessage(ctx, to, msg, request)
 			})
 	}
@@ -3251,14 +3270,14 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		return resp, p.sentMessageChatIdentity(ctx, instance, jid, resp), nil
 	}
 
-	if !shouldRetrySendViaLID(jid, resp, err) || p.store == nil || p.store.LIDMap == nil {
+	if !shouldRetrySendViaLID(jid, resp, err) || instance.Client == nil || instance.Client.Store == nil || instance.Client.Store.LIDs == nil {
 		return resp, jid, err
 	}
 
-	lidJID, lidErr := p.store.LIDMap.GetLIDForPN(ctx, jid.ToNonAD())
+	lidJID, lidErr := instance.Client.Store.LIDs.GetLIDForPN(ctx, jid.ToNonAD())
 	if lidErr != nil || lidJID.IsEmpty() {
 		if lidErr != nil {
-			log.Printf("[%s] WhatsApp returned 463 for %s and LID lookup failed: %v", label, jid.ToNonAD().String(), lidErr)
+			log.Printf("[%s] WhatsApp 463 scoped lookup failed", label)
 		}
 		return resp, jid, err
 	}
@@ -3273,13 +3292,13 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 		}
 	}
 
-	log.Printf("[%s] WhatsApp returned 463 for %s, retrying via LID %s", label, jid.ToNonAD().String(), lidJID.ToNonAD().String())
+	log.Printf("[%s] WhatsApp 463 retry via scoped LID", label)
 	if authErr := p.validateManualHandoff(ctx, instance); authErr != nil {
 		return resp, jid, authErr
 	}
 	lidResp, retryErr := instance.Client.SendMessage(ctx, lidJID, msg, request)
 	if retryErr != nil {
-		return resp, jid, fmt.Errorf("%w; LID retry to %s also failed: %v", err, lidJID.ToNonAD().String(), retryErr)
+		return resp, jid, fmt.Errorf("%w; scoped LID retry failed: %v", err, retryErr)
 	}
 	return lidResp, p.sentMessageChatIdentity(ctx, instance, jid, lidResp), nil
 }
@@ -3308,16 +3327,35 @@ func (p *DevicePool) ensureOutboundAllowed(ctx context.Context, instance *Device
 		return repository.ErrChatBindingChanged
 	}
 	identities := []string{recipient.ToNonAD().String(), recipient.User}
-	if p.store != nil && p.store.LIDMap != nil {
-		switch recipient.Server {
-		case types.HiddenUserServer:
-			if phoneJID, err := p.store.LIDMap.GetPNForLID(ctx, recipient.ToNonAD()); err == nil && !phoneJID.IsEmpty() {
-				identities = append(identities, phoneJID.ToNonAD().String(), phoneJID.User)
+	if recipient.Server == types.HiddenUserServer || recipient.Server == types.DefaultUserServer {
+		if instance.Client.Store.LIDs == nil {
+			return ErrMCPDestinationUnverified
+		}
+		var other types.JID
+		var lookupErr error
+		if recipient.Server == types.HiddenUserServer {
+			other, lookupErr = instance.Client.Store.LIDs.GetPNForLID(ctx, recipient.ToNonAD())
+		} else {
+			other, lookupErr = instance.Client.Store.LIDs.GetLIDForPN(ctx, recipient.ToNonAD())
+		}
+		if lookupErr != nil {
+			return ErrMCPDestinationUnverified
+		}
+		if !other.IsEmpty() {
+			identities = append(identities, other.String(), other.User)
+		}
+		// Suppression is intentionally broader than authorization: even a
+		// weak alias can exclude a recipient, but cannot approve an MCP send.
+		local, err := p.repos.Chat.WhatsAppPeerAliases(ctx, instance.AccountID, instance.ID, []string{recipient.ToNonAD().String(), other.String()})
+		if err != nil {
+			return ErrMCPDestinationUnverified
+		}
+		for pn, lid := range local.LIDForPN {
+			if !other.IsEmpty() && ((recipient.Server == types.DefaultUserServer && (pn != recipient.ToNonAD().String() || lid != other.String())) ||
+				(recipient.Server == types.HiddenUserServer && (lid != recipient.ToNonAD().String() || pn != other.String()))) {
+				return ErrMCPDestinationUnverified
 			}
-		case types.DefaultUserServer:
-			if lidJID, err := p.store.LIDMap.GetLIDForPN(ctx, recipient.ToNonAD()); err == nil && !lidJID.IsEmpty() {
-				identities = append(identities, lidJID.ToNonAD().String(), lidJID.User)
-			}
+			identities = append(identities, pn, lid, strings.SplitN(pn, "@", 2)[0], strings.SplitN(lid, "@", 2)[0])
 		}
 	}
 	blocked, err := p.repos.Contact.IsOutboundSuppressed(ctx, instance.AccountID, identities)

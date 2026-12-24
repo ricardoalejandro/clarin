@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -86,6 +87,8 @@ type DeviceDeletion struct {
 	JID, Fingerprint, Phase                      string
 	Attempts                                     int
 	checkpointed                                 bool // Worker acknowledged this attempt before scheduling a storage retry.
+	QueueMS, AgeAtClaimMS                        int64
+	DeleteSQLMS, CommitMS                        int64
 }
 
 func (r *DeviceRepository) Active(ctx context.Context, accountID, deviceID uuid.UUID) error {
@@ -283,17 +286,42 @@ func (r *DeviceRepository) ClaimDeletion(ctx context.Context) (*DeviceDeletion, 
 	 SELECT id FROM devices WHERE delete_operation_id IS NOT NULL AND delete_next_attempt_at<=NOW()
 	 AND (delete_attempts<$2 OR delete_last_error_code IS NULL)
 	 AND (delete_lease_until IS NULL OR delete_lease_until<NOW()) ORDER BY delete_next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1
-	) UPDATE devices d SET delete_lease_token=$1,delete_lease_until=NOW()+INTERVAL '120 seconds',delete_attempts=delete_attempts+1,delete_last_error_code=NULL
-	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.account_id,d.delete_operation_id,COALESCE(d.jid,''),COALESCE(d.delete_session_fingerprint,''),d.delete_phase,d.delete_attempts`, job.LeaseToken, domain.MaxAutomaticDeletionAttempts).Scan(&job.DeviceID, &job.AccountID, &job.OperationID, &job.JID, &job.Fingerprint, &job.Phase, &job.Attempts)
+	) UPDATE devices d SET delete_lease_token=$1,delete_lease_until=clock_timestamp()+INTERVAL '120 seconds',delete_attempts=delete_attempts+1,delete_last_error_code=NULL
+	 FROM candidate c WHERE d.id=c.id RETURNING d.id,d.account_id,d.delete_operation_id,COALESCE(d.jid,''),COALESCE(d.delete_session_fingerprint,''),d.delete_phase,d.delete_attempts,
+	   GREATEST(0,EXTRACT(EPOCH FROM NOW()-d.delete_next_attempt_at)*1000)::bigint,
+	   GREATEST(0,EXTRACT(EPOCH FROM NOW()-d.delete_requested_at)*1000)::bigint`, job.LeaseToken, domain.MaxAutomaticDeletionAttempts).Scan(&job.DeviceID, &job.AccountID, &job.OperationID, &job.JID, &job.Fingerprint, &job.Phase, &job.Attempts, &job.QueueMS, &job.AgeAtClaimMS)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
 	return job, err
 }
 
+// DeviceDeletionSession serializes the worker and asynchronous store callbacks:
+// pgx connections cannot be shared concurrently. Keep all lease checks on the
+// already reserved connection so two workers cannot exhaust a small pool.
+type DeviceDeletionSession struct {
+	mu   sync.Mutex
+	repo *DeviceRepository
+	conn *pgxpool.Conn
+}
+
+func (r *DeviceRepository) DeletionSession(conn *pgxpool.Conn) *DeviceDeletionSession {
+	return &DeviceDeletionSession{repo: r, conn: conn}
+}
+
 func (r *DeviceRepository) VerifyDeletion(ctx context.Context, job *DeviceDeletion) error {
+	return r.DeletionSession(nil).VerifyDeletion(ctx, job)
+}
+
+func (s *DeviceDeletionSession) VerifyDeletion(ctx context.Context, job *DeviceDeletion) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	query := s.repo.db.QueryRow
+	if s.conn != nil {
+		query = s.conn.QueryRow
+	}
 	var valid bool
-	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM devices d WHERE d.account_id=$1 AND d.id=$2 AND d.delete_operation_id=$3 AND d.delete_lease_token=$4 AND d.delete_lease_until>NOW() AND COALESCE(d.jid,'')=$5::text AND COALESCE(d.delete_session_fingerprint,'')=$6::text AND d.delete_phase=$7::text AND NOT EXISTS(SELECT 1 FROM devices other WHERE other.id<>d.id AND other.jid=d.jid AND COALESCE(d.jid,'')<>''))`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint, job.Phase).Scan(&valid)
+	err := query(ctx, `SELECT EXISTS(SELECT 1 FROM devices d WHERE d.account_id=$1 AND d.id=$2 AND d.delete_operation_id=$3 AND d.delete_lease_token=$4 AND d.delete_lease_until>clock_timestamp() AND COALESCE(d.jid,'')=$5::text AND COALESCE(d.delete_session_fingerprint,'')=$6::text AND d.delete_phase=$7::text AND NOT EXISTS(SELECT 1 FROM devices other WHERE other.id<>d.id AND other.jid=d.jid AND COALESCE(d.jid,'')<>''))`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint, job.Phase).Scan(&valid)
 	if err != nil {
 		return err
 	}
@@ -304,7 +332,17 @@ func (r *DeviceRepository) VerifyDeletion(ctx context.Context, job *DeviceDeleti
 }
 
 func (r *DeviceRepository) CheckpointUnlinked(ctx context.Context, job *DeviceDeletion) error {
-	ct, err := r.db.Exec(ctx, `UPDATE devices SET delete_phase='remote_unlinked',delete_last_error_code=NULL WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_lease_until>NOW() AND COALESCE(jid,'')=$5::text AND COALESCE(delete_session_fingerprint,'')=$6::text`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint)
+	return r.DeletionSession(nil).CheckpointUnlinked(ctx, job)
+}
+
+func (s *DeviceDeletionSession) CheckpointUnlinked(ctx context.Context, job *DeviceDeletion) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exec := s.repo.db.Exec
+	if s.conn != nil {
+		exec = s.conn.Exec
+	}
+	ct, err := exec(ctx, `UPDATE devices SET delete_phase='remote_unlinked',delete_last_error_code=NULL WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_lease_until>clock_timestamp() AND COALESCE(jid,'')=$5::text AND COALESCE(delete_session_fingerprint,'')=$6::text`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint)
 	if err != nil {
 		return err
 	}
@@ -333,7 +371,7 @@ func (r *DeviceRepository) CheckpointLocalDetachment(ctx context.Context, job *D
 		return err
 	}
 	ct, err := tx.Exec(ctx, `UPDATE devices d SET delete_phase='local_detached',delete_last_error_code=NULL
-	 WHERE d.account_id=$1 AND d.id=$2 AND d.delete_operation_id=$3 AND d.delete_lease_token=$4 AND d.delete_lease_until>NOW()
+	 WHERE d.account_id=$1 AND d.id=$2 AND d.delete_operation_id=$3 AND d.delete_lease_token=$4 AND d.delete_lease_until>clock_timestamp()
 	 AND COALESCE(d.jid,'')=$5::text AND COALESCE(d.delete_session_fingerprint,'')=$6::text
 	 AND d.delete_phase IN ('pending','local_detached')
 	 AND NOT EXISTS(SELECT 1 FROM devices other WHERE other.id<>d.id AND other.jid=d.jid)
@@ -347,9 +385,14 @@ func (r *DeviceRepository) CheckpointLocalDetachment(ctx context.Context, job *D
 	return tx.Commit(ctx)
 }
 
-func (r *DeviceRepository) Unlinked(ctx context.Context, job *DeviceDeletion) error {
+func (s *DeviceDeletionSession) Unlinked(ctx context.Context, job *DeviceDeletion) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return ErrDeviceSessionConflict
+	}
 	var unlinked bool
-	if err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM devices WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_phase='remote_unlinked' AND delete_lease_until>NOW())`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken).Scan(&unlinked); err != nil {
+	if err := s.conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM devices WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_phase='remote_unlinked' AND delete_lease_until>clock_timestamp())`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken).Scan(&unlinked); err != nil {
 		return err
 	}
 	if !unlinked {
@@ -372,7 +415,7 @@ func (r *DeviceRepository) RetryDeletion(ctx context.Context, job *DeviceDeletio
 	ct, err := r.db.Exec(ctx, `UPDATE devices SET delete_lease_token=NULL,delete_lease_until=NULL,
 		delete_next_attempt_at=CASE WHEN $7::boolean AND delete_phase='remote_unlinked' THEN NOW() ELSE $5::timestamptz END,
 		delete_last_error_code=CASE WHEN $7::boolean AND delete_phase='remote_unlinked' THEN NULL ELSE NULLIF($6::text,'') END
-		WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_lease_until>NOW()`,
+		WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_lease_until>clock_timestamp()`,
 		job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, scheduled, code, reconcile)
 	if err != nil {
 		return err
@@ -398,7 +441,7 @@ func (r *DeviceRepository) RequestDeletionRetry(ctx context.Context, accountID, 
 	// Reading its committed state must not wait on a finalization row lock.
 	var accepted bool
 	err = r.db.QueryRow(ctx, `SELECT COALESCE(delete_operation_id=$3 AND
-		((delete_last_error_code IS NULL AND delete_next_attempt_at IS NOT NULL) OR delete_lease_until>NOW()),false)
+		((delete_last_error_code IS NULL AND delete_next_attempt_at IS NOT NULL) OR delete_lease_until>clock_timestamp()),false)
 		FROM devices WHERE account_id=$1 AND id=$2 AND COALESCE(NULLIF(provider,''),'whatsapp_web')='whatsapp_web'`,
 		accountID, deviceID, operationID).Scan(&accepted)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -414,17 +457,28 @@ func (r *DeviceRepository) RequestDeletionRetry(ctx context.Context, accountID, 
 }
 
 func (r *DeviceRepository) FinishDeletion(ctx context.Context, job *DeviceDeletion) (*domain.DeviceDeletionResult, error) {
-	return r.finishDeletion(ctx, job, nil)
+	return r.finishDeletion(ctx, job, nil, false)
 }
 
 func (r *DeviceRepository) FinishLocalDeletion(ctx context.Context, job *DeviceDeletion, conn *pgxpool.Conn) (*domain.DeviceDeletionResult, error) {
 	if conn == nil {
 		return nil, ErrDeviceSessionConflict
 	}
-	return r.finishDeletion(ctx, job, conn)
+	return r.finishDeletion(ctx, job, conn, true)
 }
 
-func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeletion, reserved *pgxpool.Conn) (*domain.DeviceDeletionResult, error) {
+// The worker already owns the companion lock on this connection. Reuse it
+// without allowing a remote operation to accept a local-only checkpoint.
+func (s *DeviceDeletionSession) FinishRemoteDeletion(ctx context.Context, job *DeviceDeletion) (*domain.DeviceDeletionResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return nil, ErrDeviceSessionConflict
+	}
+	return s.repo.finishDeletion(ctx, job, s.conn, false)
+}
+
+func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeletion, reserved *pgxpool.Conn, allowLocal bool) (*domain.DeviceDeletionResult, error) {
 	var tx pgx.Tx
 	var err error
 	if reserved == nil {
@@ -436,6 +490,13 @@ func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeleti
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Don't hold the device row through the entire 40s attempt when a child
+	// row is locked. Preserve a stricter DB limit and restore it on pool reuse.
+	if _, err = tx.Exec(ctx, `SELECT set_config('lock_timeout','5s',true)
+		WHERE current_setting('lock_timeout')::interval = INTERVAL '0'
+		   OR current_setting('lock_timeout')::interval > INTERVAL '5 seconds'`); err != nil {
+		return nil, err
+	}
 	if reserved != nil {
 		if err = lockDeviceSession(ctx, tx, job.JID); err != nil {
 			return nil, err
@@ -443,13 +504,14 @@ func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeleti
 	}
 	var found uuid.UUID
 	var phase string
-	if err = tx.QueryRow(ctx, `SELECT id,delete_phase FROM devices WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_phase IN ('remote_unlinked','local_detached') AND delete_lease_until>NOW() AND COALESCE(jid,'')=$5::text AND COALESCE(delete_session_fingerprint,'')=$6::text AND NOT EXISTS(SELECT 1 FROM devices other WHERE other.id<>devices.id AND other.jid=devices.jid AND COALESCE(devices.jid,'')<>'') FOR UPDATE`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint).Scan(&found, &phase); err == pgx.ErrNoRows {
+	var leaseUntil time.Time
+	if err = tx.QueryRow(ctx, `SELECT id,delete_phase,delete_lease_until FROM devices WHERE account_id=$1 AND id=$2 AND delete_operation_id=$3 AND delete_lease_token=$4 AND delete_phase IN ('remote_unlinked','local_detached') AND delete_lease_until>clock_timestamp() AND COALESCE(jid,'')=$5::text AND COALESCE(delete_session_fingerprint,'')=$6::text AND NOT EXISTS(SELECT 1 FROM devices other WHERE other.id<>devices.id AND other.jid=devices.jid AND COALESCE(devices.jid,'')<>'') FOR UPDATE`, job.AccountID, job.DeviceID, job.OperationID, job.LeaseToken, job.JID, job.Fingerprint).Scan(&found, &phase, &leaseUntil); err == pgx.ErrNoRows {
 		return nil, ErrDeviceDeletionLeaseLost
 	} else if err != nil {
 		return nil, err
 	}
 	if phase == "local_detached" {
-		if reserved == nil || job.Fingerprint != "" {
+		if !allowLocal || reserved == nil || job.Fingerprint != "" {
 			return nil, ErrDeviceSessionConflict
 		}
 		if job.JID != "" {
@@ -464,16 +526,35 @@ func (r *DeviceRepository) finishDeletion(ctx context.Context, job *DeviceDeleti
 	}
 	// Status inventory is reconciled by the existing durable periodic media GC;
 	// Contact/chat/message objects are preserved and never deleted here.
-	if _, err = tx.Exec(ctx, `DELETE FROM devices WHERE account_id=$1 AND id=$2`, job.AccountID, job.DeviceID); err != nil {
+	started := time.Now()
+	deleted, err := tx.Exec(ctx, `DELETE FROM devices WHERE account_id=$1 AND id=$2 AND delete_lease_until>clock_timestamp()`, job.AccountID, job.DeviceID)
+	job.DeleteSQLMS = time.Since(started).Milliseconds()
+	if err != nil {
 		return nil, err
+	}
+	if deleted.RowsAffected() != 1 {
+		return nil, ErrDeviceDeletionLeaseLost
 	}
 	result := &domain.DeviceDeletionResult{DeviceID: job.DeviceID, OperationID: job.OperationID, DeletionStatus: "completed"}
 	result.CleanupScope = "remote"
 	if phase == "local_detached" || job.JID == "" {
 		result.CleanupScope = "local"
 	}
-	if err = deviceDeletionCounts(ctx, tx, job.AccountID, result); err != nil {
+	// NOW() is frozen at BEGIN. The FK updates above can wait on another
+	// transaction past expiry. Roll back all of them if the lease ran out.
+	var valid bool
+	if err = tx.QueryRow(ctx, `SELECT COUNT(*),COUNT(*) FILTER(WHERE delete_operation_id IS NULL),
+		clock_timestamp() < $2::timestamptz FROM devices WHERE account_id=$1`, job.AccountID, leaseUntil).Scan(&result.DevicesTotal, &result.DevicesAvailable, &valid); err != nil {
 		return nil, err
 	}
-	return result, tx.Commit(ctx)
+	if !valid {
+		return nil, ErrDeviceDeletionLeaseLost
+	}
+	started = time.Now()
+	err = tx.Commit(ctx)
+	job.CommitMS = time.Since(started).Milliseconds()
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }

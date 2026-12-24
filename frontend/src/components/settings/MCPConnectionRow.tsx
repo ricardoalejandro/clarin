@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react'
 import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, TriangleAlert, Users } from 'lucide-react'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionSender, eventDeliveryErrorLabel, eventPhones,
-  dotLabel, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
+  dotLabel, dotLineIssue, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
 } from './accountMCP'
 import { ConnectionSetup, Progress, secondary } from './MCPSetup'
 import { DotActivationGuide } from './DotActivationGuide'
@@ -49,9 +49,10 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const setup = action === 'created' || action === 'setup'
   const guide = action === 'created' || action === 'guide'
   const lineConnected = senderListAvailable ? !!sender : undefined
-  const warnLine = active && (!sender || ['offline', 'unavailable'].includes(c.events_check?.state ?? '')) && (!!phone || c.allow_send)
+  const lineIssue = active && c.events_enabled && checkResult !== 'failed' && !!dotLineIssue(c.events_check?.state)
+  const warnLine = lineIssue || (active && (!sender || c.events_check?.state === 'offline') && (!!phone || c.allow_send))
   const mismatch = active && c.events_enabled && c.events_check?.state === 'session_mismatch'
-  const Identity = mismatch ? TriangleAlert : c.events_enabled ? MessageCircle : Link2
+  const Identity = mismatch || lineIssue ? TriangleAlert : c.events_enabled ? MessageCircle : Link2
   const toggle = (next: ConnectionAction) => onOpen(next === action ? undefined : next)
   useEffect(() => {
     if (previous.current && !action && !locked) {
@@ -78,14 +79,14 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
     {action === 'created' && <div className="px-4 pt-4"><Progress step={4}/></div>}
     <div className="grid min-w-0 items-center gap-x-3 gap-y-2 px-3 py-4 [@container(min-width:500px)]:px-5 [@container(min-width:730px)]:grid-cols-[minmax(0,1fr)_auto]">
       <div className="flex min-w-0 items-start gap-3">
-        <span className={'hidden h-10 w-10 shrink-0 place-items-center rounded-xl [@container(min-width:410px)]:grid ' + (mismatch ? 'bg-amber-50 text-amber-800' : c.events_enabled && active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
+        <span className={'hidden h-10 w-10 shrink-0 place-items-center rounded-xl [@container(min-width:410px)]:grid ' + (mismatch || lineIssue ? 'bg-amber-50 text-amber-800' : c.events_enabled && active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
           <Identity size={20} aria-hidden />
         </span>
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <h3 id={labelId} className="min-w-0 text-base font-semibold text-slate-950"><bdi>{c.name}</bdi></h3>
-            <span className={'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ' + (session && !mismatch ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-700')}>
-              {session && !mismatch && <CircleCheck size={13} aria-hidden />}
+            <span className={'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ' + (session && !mismatch && !lineIssue ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-700')}>
+              {session && !mismatch && !lineIssue && <CircleCheck size={13} aria-hidden />}
               {active ? session ? 'ChatGPT conectado' : 'Sin sesión de ChatGPT' : stateLabels[c.status] || 'No disponible'}
             </span>
           </div>
@@ -106,7 +107,8 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
             {c.events_enabled && c.events_group_mentions && <span className="inline-flex items-center gap-1.5 text-slate-600"><AtSign size={14} aria-hidden className="shrink-0"/>Menciones en grupos</span>}
           </div>}
           {c.file_download_mode === 'trusted' && !editing && <p className="text-xs text-amber-800">Adjuntos de cualquier sitio HTTPS público</p>}
-          {warnLine && (!senderListAvailable || !c.events_check || !c.events_enabled) && <p className="text-[13px] font-medium text-amber-800">{senderListAvailable ? 'Línea desconectada o revinculada' : 'Estado de la línea sin verificar'}</p>}
+          {lineIssue && !editing && <p className="text-[13px] font-medium text-amber-900">Dot no recibe mensajes. Revisa la línea en Editar.</p>}
+          {warnLine && !lineIssue && (!senderListAvailable || !c.events_check || !c.events_enabled) && <p className="text-[13px] font-medium text-amber-800">{senderListAvailable ? 'Línea desconectada o revinculada' : 'Estado de la línea sin verificar'}</p>}
           {active && status === 'error' && !guide && <p className="text-[13px] text-amber-900">{eventDeliveryErrorLabel(c.events_last_error)}</p>}
         </div>
       </div>
@@ -143,7 +145,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
         defaultOrigins={defaultOrigins} locked={locked} onCancel={() => onOpen()} onSave={onUpdate}/>}
       {active && setup && <ConnectionSetup connection={c} session={session} onRefresh={onRefresh} locked={locked}/>}
       {active && guide && <>
-        {action === 'guide' && !session && status !== 'active' && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen('setup')}><Link2 size={15} aria-hidden/>Vincular con ChatGPT</button>}
+        {action === 'guide' && !session && !lineIssue && status !== 'active' && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen('setup')}><Link2 size={15} aria-hidden/>Vincular con ChatGPT</button>}
         <DotActivationGuide connection={c} onRefresh={onRefresh} session={session} checkResult={checkResult} refreshing={locked && checkResult !== 'failed'} lineConnected={lineConnected}/>
       </>}
       {setup && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen()}>Volver a mis conexiones</button>}

@@ -196,7 +196,7 @@ func (p *DevicePool) downloadHistory(work context.Context, d *DeviceInstance, n 
 		return nil, err
 	}
 	defer release()
-	data, err := d.Client.DownloadHistorySync(batch, local, true)
+	data, err := d.Client.DownloadHistorySync(context.WithValue(batch, skipImplicitPairs{}, true), local, true)
 	if err != nil {
 		return nil, err
 	}

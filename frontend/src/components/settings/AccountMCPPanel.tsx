@@ -13,11 +13,11 @@ const base = '/api/settings/mcp'
 const date = (value: string) => new Date(value).toLocaleString('es-PE')
 type Snapshot = { clients: Connection[]; sessions: Session[]; events: Audit[]; senders: Sender[]; senderListAvailable: boolean; defaultOrigins?: string[] }
 
-function AccountConnections({ scope, accountName, accountId }: { scope: string; accountName: string; accountId: string }) {
+function AccountConnections({ scope, accountName, accountId, reviewId }: { scope: string; accountName: string; accountId: string; reviewId?: string }) {
   const [data, setData] = useState<Snapshot | null>(null)
   const [creating, setCreating] = useState(false)
   const [createdId, setCreatedId] = useState('')
-  const [section, setSection] = useState<OpenSection>()
+  const [section, setSection] = useState<OpenSection | undefined>(reviewId ? {id: reviewId, action: 'guide'} : undefined)
   const editing = section?.action === 'edit' || section?.action === 'activate'
   const [stale, setStale] = useState(false)
   const banner = useRef<HTMLParagraphElement>(null)
@@ -195,8 +195,8 @@ function AccountConnections({ scope, accountName, accountId }: { scope: string; 
     </>}
   </section>
 }
-export default function AccountMCPPanel({ accountName, accountId }: { accountName: string; accountId: string }) {
+export default function AccountMCPPanel({ accountName, accountId, reviewId }: { accountName: string; accountId: string; reviewId?: string }) {
   const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   if (scope === 'server' || isAuthIdentityChanging(scope)) return null
-  return <AccountConnections key={scope} scope={scope} accountName={accountName} accountId={accountId} />
+  return <AccountConnections key={scope} scope={scope} accountName={accountName} accountId={accountId} reviewId={reviewId} />
 }

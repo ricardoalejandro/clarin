@@ -54,7 +54,15 @@ type EventMembershipImpact struct {
 	RuleRevision int64  `json:"rule_revision"`
 	Fingerprint  string `json:"fingerprint"`
 	PolicyMode   string `json:"policy_mode"`
+	EventStatus  string `json:"event_status"`
 	Applied      bool   `json:"applied"`
+}
+
+// A preview shows potential changes. A successful write reports only the
+// changes made in that transaction, even when rules are saved for later.
+func (impact *EventMembershipImpact) clearProjectedChanges() {
+	impact.Created, impact.Activated, impact.Deactivated = 0, 0, 0
+	impact.Unchanged = impact.ActiveNow
 }
 
 type EventMembershipAuditEntry struct {
@@ -146,8 +154,8 @@ func (r *EventRepository) ActivateEventAndReconcile(ctx context.Context, event *
 		return EventMembershipImpact{}, ErrEventStatusConflict
 	}
 
-	var policyMode string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mode FROM event_membership_policy_state WHERE account_id=$1),'audit_only')`, event.AccountID).Scan(&policyMode); err != nil {
+	policyMode, err := eventMembershipMode(ctx, tx, event.AccountID)
+	if err != nil {
 		return EventMembershipImpact{}, err
 	}
 	matched := make([]uuid.UUID, 0)
@@ -172,8 +180,12 @@ func (r *EventRepository) ActivateEventAndReconcile(ctx context.Context, event *
 		return EventMembershipImpact{}, err
 	}
 	impact.PolicyMode = policyMode
+	impact.EventStatus = event.Status
 	impact.RuleRevision = revision
 	impact.Fingerprint = membershipFingerprint(revision, config, matched)
+	if !impact.Applied {
+		impact.clearProjectedChanges()
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return EventMembershipImpact{}, err
 	}
@@ -199,13 +211,28 @@ func normalizeRuleConfig(cfg EventRuleConfig) EventRuleConfig {
 	return cfg
 }
 
-func (r *EventRepository) GetMembershipPolicy(ctx context.Context, accountID uuid.UUID) (string, error) {
-	if _, err := r.db.Exec(ctx, `INSERT INTO event_membership_policy_state (account_id) VALUES ($1) ON CONFLICT DO NOTHING`, accountID); err != nil {
+// Use the automatic default only when an existing account has no policy.
+// Missing accounts, malformed policies and database failures must not opt in.
+func eventMembershipMode(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, accountID uuid.UUID) (string, error) {
+	var mode string
+	err := q.QueryRow(ctx, `
+		SELECT CASE WHEN p.account_id IS NULL THEN 'strict' ELSE p.mode END
+		FROM accounts a LEFT JOIN event_membership_policy_state p ON p.account_id=a.id
+		WHERE a.id=$1
+	`, accountID).Scan(&mode)
+	if err != nil {
 		return "", err
 	}
-	var mode string
-	err := r.db.QueryRow(ctx, `SELECT mode FROM event_membership_policy_state WHERE account_id=$1`, accountID).Scan(&mode)
-	return mode, err
+	if mode != "strict" && mode != "audit_only" {
+		return "", errors.New("invalid event membership policy")
+	}
+	return mode, nil
+}
+
+func (r *EventRepository) GetMembershipPolicy(ctx context.Context, accountID uuid.UUID) (string, error) {
+	return eventMembershipMode(ctx, r.db, accountID)
 }
 
 func (r *EventRepository) SetMembershipPolicy(ctx context.Context, accountID uuid.UUID, mode string, actor *uuid.UUID) error {
@@ -420,35 +447,76 @@ func applyMatchedMembership(ctx context.Context, tx pgx.Tx, accountID, eventID u
 			return impact, err
 		}
 	}
+	impact.Created = len(created)
+	impact.Activated = len(reactivated)
+	impact.Deactivated = len(deactivated)
 	impact.Applied = true
 	return impact, nil
 }
 
 func (r *EventRepository) PreviewEventRule(ctx context.Context, eventID, accountID uuid.UUID, cfg EventRuleConfig) (EventMembershipImpact, error) {
-	tx, err := r.db.Begin(ctx)
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
 	defer tx.Rollback(ctx)
 	var revision int64
-	if err := tx.QueryRow(ctx, `SELECT rule_revision FROM events WHERE id=$1 AND account_id=$2`, eventID, accountID).Scan(&revision); err != nil {
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT rule_revision,status FROM events WHERE id=$1 AND account_id=$2`, eventID, accountID).Scan(&revision, &status); err != nil {
 		return EventMembershipImpact{}, err
+	}
+	if status == domain.EventStatusCompleted || status == domain.EventStatusCancelled {
+		return EventMembershipImpact{}, ErrEventMembershipFrozen
 	}
 	cfg = normalizeRuleConfig(cfg)
 	matched, err := queryMatchedContactIDs(ctx, tx, accountID, cfg)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
+	impact, err := previewMembershipTx(ctx, tx, accountID, eventID, cfg, matched, revision, status)
+	if err != nil {
+		return EventMembershipImpact{}, err
+	}
+	return impact, tx.Commit(ctx)
+}
+
+func previewMembershipTx(ctx context.Context, tx pgx.Tx, accountID, eventID uuid.UUID, cfg EventRuleConfig, matched []uuid.UUID, revision int64, status string) (EventMembershipImpact, error) {
 	impact, err := membershipImpact(ctx, tx, eventID, cfg, matched)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
 	impact.RuleRevision = revision
-	impact.Fingerprint = membershipFingerprint(revision, cfg, matched)
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mode FROM event_membership_policy_state WHERE account_id=$1),'audit_only')`, accountID).Scan(&impact.PolicyMode); err != nil {
+	impact.EventStatus = status
+	impact.PolicyMode, err = eventMembershipMode(ctx, tx, accountID)
+	if err != nil {
 		return EventMembershipImpact{}, err
 	}
-	return impact, tx.Commit(ctx)
+	// Counts can remain identical when two participants exchange states.
+	// Bind confirmation to the actual active and reactivatable participants.
+	var roster []byte
+	if err := tx.QueryRow(ctx, `
+		SELECT sha256(convert_to(COALESCE(string_agg(
+			ep.id::text || ':' || COALESCE(ep.contact_id::text,'') || ':' || ep.membership_state,
+			',' ORDER BY ep.id), ''), 'UTF8'))
+		FROM event_participants ep JOIN events e ON e.id=ep.event_id
+		WHERE e.account_id=$1 AND e.id=$2
+		  AND (ep.membership_state='active' OR ep.contact_id=ANY($3::uuid[]))
+	`, accountID, eventID, matched).Scan(&roster); err != nil {
+		return EventMembershipImpact{}, err
+	}
+	impact.Fingerprint = eventRulePreviewFingerprint(eventID, cfg, matched, impact, roster)
+	return impact, nil
+}
+
+func eventRulePreviewFingerprint(eventID uuid.UUID, cfg EventRuleConfig, matched []uuid.UUID, impact EventMembershipImpact, roster []byte) string {
+	impact.Fingerprint = membershipFingerprint(impact.RuleRevision, cfg, matched)
+	payload, _ := json.Marshal(struct {
+		EventID uuid.UUID
+		Impact  EventMembershipImpact
+		Roster  []byte
+	}{eventID, impact, roster})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *EventRepository) SaveEventRule(ctx context.Context, eventID, accountID uuid.UUID, cfg EventRuleConfig, expectedRevision int64, previewFingerprint string, actor *uuid.UUID) (EventMembershipImpact, error) {
@@ -478,12 +546,10 @@ func (r *EventRepository) SaveEventRule(ctx context.Context, eventID, accountID 
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
-	impact, err := membershipImpact(ctx, tx, eventID, cfg, matched)
+	impact, err := previewMembershipTx(ctx, tx, accountID, eventID, cfg, matched, currentRevision, status)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
-	impact.RuleRevision = currentRevision
-	impact.Fingerprint = membershipFingerprint(currentRevision, cfg, matched)
 	if previewFingerprint == "" || impact.Fingerprint != previewFingerprint {
 		return EventMembershipImpact{}, ErrEventRulePreviewStale
 	}
@@ -505,26 +571,21 @@ func (r *EventRepository) SaveEventRule(ctx context.Context, eventID, accountID 
 	}
 	newRevision := currentRevision + 1
 	impact.RuleRevision = newRevision
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mode FROM event_membership_policy_state WHERE account_id=$1),'audit_only')`, accountID).Scan(&impact.PolicyMode); err != nil {
-		return EventMembershipImpact{}, err
-	}
-	if status == "active" && impact.PolicyMode == "strict" && cfg.HasRules() {
-		var stageID *uuid.UUID
-		if pipelineID != nil {
-			var defaultStageID uuid.UUID
-			if err := tx.QueryRow(ctx, `SELECT id FROM event_pipeline_stages WHERE pipeline_id=$1 ORDER BY position,created_at,id LIMIT 1`, *pipelineID).Scan(&defaultStageID); err == nil {
-				stageID = &defaultStageID
-			} else if err != pgx.ErrNoRows {
-				return EventMembershipImpact{}, err
-			}
+	if status == domain.EventStatusActive && shouldApplyActivationRules(impact.PolicyMode, cfg) {
+		stageID, stageErr := defaultEventStageTx(ctx, tx, pipelineID)
+		if stageErr != nil {
+			return EventMembershipImpact{}, stageErr
 		}
-		impact, err = applyMatchedMembership(ctx, tx, accountID, eventID, stageID, cfg, matched, newRevision, "rule_change", actor)
+		applied, err := applyMatchedMembership(ctx, tx, accountID, eventID, stageID, cfg, matched, newRevision, "rule_change", actor)
 		if err != nil {
 			return EventMembershipImpact{}, err
 		}
-		impact.RuleRevision = newRevision
-		impact.PolicyMode = "strict"
-		impact.Fingerprint = membershipFingerprint(currentRevision, cfg, matched)
+		if applied.Created != impact.Created || applied.Activated != impact.Activated || applied.Deactivated != impact.Deactivated {
+			return EventMembershipImpact{}, ErrEventRulePreviewStale
+		}
+		impact.Applied = applied.Applied
+	} else {
+		impact.clearProjectedChanges()
 	}
 	oldState, _ := json.Marshal(map[string]interface{}{"tag_formula_type": oldType, "formula_mode": oldMode, "tag_formula": oldFormula, "rule_revision": currentRevision})
 	newState, _ := json.Marshal(map[string]interface{}{"tag_formula_type": cfg.FormulaType, "formula_mode": cfg.FormulaMode, "tag_formula": cfg.Formula, "include_tag_ids": cfg.Includes, "exclude_tag_ids": cfg.Excludes, "rule_revision": newRevision})
@@ -554,6 +615,19 @@ func (r *EventRepository) ReconcileCurrentEvent(ctx context.Context, eventID, ac
 	if err := tx.QueryRow(ctx, `SELECT tag_formula_type,tag_formula_mode,tag_formula,rule_revision,status,pipeline_id FROM events WHERE id=$1 AND account_id=$2 FOR UPDATE`, eventID, accountID).Scan(&cfg.FormulaType, &cfg.FormulaMode, &cfg.Formula, &revision, &status, &pipelineID); err != nil {
 		return EventMembershipImpact{}, err
 	}
+	if apply && status != domain.EventStatusActive {
+		if status == domain.EventStatusCompleted || status == domain.EventStatusCancelled {
+			return EventMembershipImpact{}, ErrEventMembershipFrozen
+		}
+		return EventMembershipImpact{}, ErrEventStatusConflict
+	}
+	mode, err := eventMembershipMode(ctx, tx, accountID)
+	if err != nil {
+		return EventMembershipImpact{}, err
+	}
+	if apply && mode == "audit_only" && !enableStrict {
+		return EventMembershipImpact{}, ErrEventMembershipAuditOnly
+	}
 	rows, err := tx.Query(ctx, `SELECT tag_id,negate FROM event_tags WHERE event_id=$1`, eventID)
 	if err != nil {
 		return EventMembershipImpact{}, err
@@ -571,53 +645,39 @@ func (r *EventRepository) ReconcileCurrentEvent(ctx context.Context, eventID, ac
 			cfg.Includes = append(cfg.Includes, id)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return EventMembershipImpact{}, err
+	}
 	rows.Close()
 	cfg = normalizeRuleConfig(cfg)
 	matched, err := queryMatchedContactIDs(ctx, tx, accountID, cfg)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
-	impact, err := membershipImpact(ctx, tx, eventID, cfg, matched)
+	if apply && enableStrict && mode != "strict" {
+		if _, err := tx.Exec(ctx, `INSERT INTO event_membership_policy_state(account_id,mode,audited_at,enabled_at,enabled_by,updated_at) VALUES($1,'strict',NOW(),NOW(),$2,NOW()) ON CONFLICT(account_id) DO UPDATE SET mode='strict',audited_at=COALESCE(event_membership_policy_state.audited_at,NOW()),enabled_at=NOW(),enabled_by=$2,updated_at=NOW()`, accountID, actor); err != nil {
+			return EventMembershipImpact{}, err
+		}
+		mode = "strict"
+	}
+	var impact EventMembershipImpact
+	if apply && cfg.HasRules() {
+		stageID, stageErr := defaultEventStageTx(ctx, tx, pipelineID)
+		if stageErr != nil {
+			return EventMembershipImpact{}, stageErr
+		}
+		impact, err = applyMatchedMembership(ctx, tx, accountID, eventID, stageID, cfg, matched, revision, source, actor)
+	} else {
+		impact, err = membershipImpact(ctx, tx, eventID, cfg, matched)
+	}
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}
+	impact.PolicyMode = mode
+	impact.EventStatus = status
 	impact.RuleRevision = revision
 	impact.Fingerprint = membershipFingerprint(revision, cfg, matched)
-	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mode FROM event_membership_policy_state WHERE account_id=$1),'audit_only')`, accountID).Scan(&impact.PolicyMode); err != nil {
-		return EventMembershipImpact{}, err
-	}
-	if apply {
-		if status == "completed" || status == "cancelled" {
-			return EventMembershipImpact{}, ErrEventMembershipFrozen
-		}
-		if enableStrict {
-			if _, err := tx.Exec(ctx, `INSERT INTO event_membership_policy_state(account_id,mode,audited_at,enabled_at,enabled_by,updated_at) VALUES($1,'strict',NOW(),NOW(),$2,NOW()) ON CONFLICT(account_id) DO UPDATE SET mode='strict',audited_at=COALESCE(event_membership_policy_state.audited_at,NOW()),enabled_at=NOW(),enabled_by=$2,updated_at=NOW()`, accountID, actor); err != nil {
-				return EventMembershipImpact{}, err
-			}
-			impact.PolicyMode = "strict"
-		}
-		if impact.PolicyMode != "strict" {
-			return EventMembershipImpact{}, ErrEventMembershipAuditOnly
-		}
-		if cfg.HasRules() {
-			var stageID *uuid.UUID
-			if pipelineID != nil {
-				var defaultStageID uuid.UUID
-				if err := tx.QueryRow(ctx, `SELECT id FROM event_pipeline_stages WHERE pipeline_id=$1 ORDER BY position,created_at,id LIMIT 1`, *pipelineID).Scan(&defaultStageID); err == nil {
-					stageID = &defaultStageID
-				} else if err != pgx.ErrNoRows {
-					return EventMembershipImpact{}, err
-				}
-			}
-			impact, err = applyMatchedMembership(ctx, tx, accountID, eventID, stageID, cfg, matched, revision, source, actor)
-			if err != nil {
-				return EventMembershipImpact{}, err
-			}
-			impact.RuleRevision = revision
-			impact.PolicyMode = "strict"
-			impact.Fingerprint = membershipFingerprint(revision, cfg, matched)
-		}
-	}
 	return impact, tx.Commit(ctx)
 }
 

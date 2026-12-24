@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ leadsEnabled: true, params: new URLSearchParams('tab=devices'), listeners: new Set<(value: unknown) => void>(), router: { replace: vi.fn(), push: vi.fn() } }))
@@ -13,6 +13,8 @@ vi.mock('@/components/WhatsAppAPISettingsPanel', () => ({ default: () => null })
 vi.mock('@/components/pipelines/PipelineStageManager', () => ({ default: () => null }))
 vi.mock('@/components/pipelines/PipelineManagementDialog', () => ({ default: () => null }))
 
+import { getAuthScope, completeAuthIdentityChange } from '@/lib/authScope'
+import { useMCPDeviceImpact } from './MCPDeviceImpact'
 import SettingsPage from '@/app/dashboard/settings/page'
 import { CLOUD_DELETION_UNAVAILABLE, LOCAL_DEVICE_DELETION_MESSAGE } from './deviceAdministration'
 const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response
@@ -32,18 +34,69 @@ beforeEach(() => {
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); mocks.listeners.clear() })
-function fixture(devices: unknown[], mutation: (input: string, options: RequestInit) => Promise<Response>) {
+function fixture(devices: unknown[], mutation: (input: string, options: RequestInit) => Promise<Response>,
+  impact: (url: string) => Promise<Response> = async () => json({success: true, connections: []}), role = 'admin') {
   const request = vi.fn((input: RequestInfo | URL, options: RequestInit = {}) => {
     const url = String(input)
     if (options.method === 'DELETE' || options.method === 'PUT' || options.method === 'POST') return mutation(url, options)
+    if (url.startsWith('/api/settings/mcp/device-impact')) return impact(url)
     if (url === '/api/devices') return Promise.resolve(json({ success: true, devices: [...devices] }))
-    if (url === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'actor', username: 'QA', email: '', account_id: 'synthetic-account', account_name: 'Synthetic Account', role: 'admin', is_admin: true } }))
+    if (url === '/api/me') return Promise.resolve(json({ success: true, user: { id: 'actor', username: 'QA', email: '', account_id: 'synthetic-account', account_name: 'Synthetic Account', role, is_admin: true } }))
     return Promise.resolve(json({ success: false }))
   })
   vi.stubGlobal('fetch', request)
   return request
 }
 describe('device administration controls', () => {
+  it('hides the previous impact immediately when device or account changes without a remount', async () => {
+    const data = (name: string) => json({ success: true, connections: [{ client_id: 'qa', name, deliveries: 1, notices: 0 }] })
+    const fetcher = vi.fn().mockResolvedValueOnce(data('first')).mockResolvedValueOnce(data('second'))
+      .mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetcher)
+    const scope = getAuthScope()
+    const { result, rerender } = renderHook(({ scope, id }) => useMCPDeviceImpact(scope, id),
+      { initialProps: { scope, id: 'first' } })
+    await waitFor(() => expect(result.current?.[0]?.name).toBe('first'))
+    rerender({scope, id:'second'})
+    expect(result.current).toBeUndefined()
+    await waitFor(() => expect(result.current?.[0]?.name).toBe('second'))
+    completeAuthIdentityChange()
+    rerender({scope:getAuthScope(), id:'second'})
+    expect(result.current).toBeUndefined()
+  })
+
+  it('shows impacted connections before removal and reviews a stale binding without mutating it', async () => {
+    const mutate = vi.fn(async () => json({ success: false }))
+    const request = fixture([device], mutate, async url => json({ success: true, connections: [
+      {client_id:'assistant', name:url.includes('?device_id=') ? 'Asistente QA' : 'Dot anterior', notices:1, deliveries:2},
+    ]}))
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByTitle('Eliminar'))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(await dialog.findByRole('note')).toHaveTextContent('Asistente QA · Entregas 2 · Avisos 1')
+    expect(request.mock.calls.some(([url]) => url === '/api/settings/mcp/device-impact?device_id=device-1')).toBe(true)
+    fireEvent.click(dialog.getByRole('button',{name:'Cancelar'}))
+    fireEvent.click(await screen.findByRole('button',{name:'Revisar Dot anterior'}))
+    await waitFor(() => expect(request.mock.calls.some(([url]) => url === '/api/settings/mcp/clients')).toBe(true))
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('does not request or display MCP dependencies for a device manager without account authority', async () => {
+    const impact = vi.fn(async () => json({ success: true, connections: [] }))
+    fixture([device], async () => json({ success: false }), impact, 'user')
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByTitle('Eliminar'))
+    expect(screen.getByRole('button',{name:'Eliminar dispositivo'})).toBeEnabled()
+    expect(impact).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a failed dependency check from an empty list', async () => {
+    fixture([device], async () => json({success:false}), async () => json({success:false},503))
+    render(<SettingsPage />)
+    fireEvent.click(await screen.findByTitle('Eliminar'))
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('No pudimos comprobar')
+  })
+
   it('keeps account controls but hides commercial settings and queries when Leads is disabled', async () => {
     mocks.leadsEnabled = false
     mocks.params = new URLSearchParams('tab=account')
@@ -170,10 +223,12 @@ describe('device administration controls', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(fail).toBe(true)
     fireEvent.click(screen.getByTitle('Eliminar'))
+    await waitFor(() => expect(screen.getByRole('button', {name:'Eliminar dispositivo'})).toBeEnabled())
     fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo confirmar la eliminación')
     expect(screen.getByTitle('Eliminar')).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    await waitFor(() => expect(screen.getByRole('button', {name:'Eliminar dispositivo'})).toBeEnabled())
     fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     const indicator = await screen.findByRole('status', { name: 'Eliminando dispositivo' })
     const card = screen.getByText(device.name).closest('article')!
@@ -220,6 +275,7 @@ describe('device administration controls', () => {
     const request = fixture(rows, async () => json({ success: false, code: 'device_lifecycle_busy', error: 'Internal sync details' }, 503))
     render(<SettingsPage />)
     fireEvent.click(await screen.findByTitle('Eliminar'))
+    await waitFor(() => expect(screen.getByRole('button', {name:'Eliminar dispositivo'})).toBeEnabled())
     fireEvent.click(screen.getByRole('button', {name:'Eliminar dispositivo'}))
     expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo eliminar el dispositivo.')
     expect(screen.queryByText(/Internal sync/)).toBeNull()
@@ -250,7 +306,7 @@ describe('device administration controls', () => {
     expect(screen.getByText('Desconectado')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Conectar' })).toBeEnabled()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(request.mock.calls.filter(([, options]) => options?.method)).toHaveLength(1)
+    expect(request.mock.calls.filter(([, options]) => options?.method && options.method !== 'GET')).toHaveLength(1)
   })
 
   it('renames Cloud channels with name only and retains the editor with a network error', async () => {

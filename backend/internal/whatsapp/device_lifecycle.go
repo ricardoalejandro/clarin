@@ -41,11 +41,12 @@ func (g *deviceGate) RUnlock() { g.permits.Release(1) }
 // A generation belongs to one instance, including when the same companion
 // reconnects. Never identify a session by phone or by the database ID alone.
 type workGeneration struct {
-	instance    *DeviceInstance
-	fingerprint string
-	ctx         context.Context
-	cancel      context.CancelCauseFunc
-	avatars     automaticAvatarQueue
+	instance       *DeviceInstance
+	fingerprint    string
+	ctx            context.Context
+	cancel         context.CancelCauseFunc
+	avatars        automaticAvatarQueue
+	privateHistory privateHistoryWorker
 }
 type workGenerationKey struct{}
 type sessionWork struct {

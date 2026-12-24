@@ -52,7 +52,7 @@ func scanMCPClientWithCheck(row pgx.Row, check *mcpConnectionEvidence) (*domain.
 	if check == nil {
 		fields = append(fields, &c.EventsStatus)
 	} else {
-		fields = append(fields, &c.ChatGPTConnected, &check.checkedAt, &check.lineValid, &check.permission,
+		fields = append(fields, &c.ChatGPTConnected, &check.checkedAt, &check.lineIssue, &check.permission,
 			&check.revision, &check.status, &check.authorized, &check.online, &check.expiresAt, &check.lastDeliveredAt, &check.deliveryError)
 	}
 	err := row.Scan(fields...)

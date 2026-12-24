@@ -1,0 +1,17 @@
+{
+  "summary": "Aísla la identidad de WhatsApp por cuenta, dispositivo y sesión. Revalida el remitente de las respuestas de Dot. Aclara permisos y bajas, evita chats vacíos y reanuda la recuperación de historiales.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612240001_whatsapp_transport_identity", "202612240002_whatsapp_private_history_jobs"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar los índices y las dos migraciones. Mantener sin cambios la tabla global del proveedor y los historiales preexistentes.",
+    "Importar un historial contradictorio en otro dispositivo y en la propia línea. Confirmar el destino en frío y denegar el envío si cambia el remitente.",
+    "Comprobar los permisos de Dot con un administrador de la cuenta y con un usuario de otra cuenta. No trasladar permisos al reemplazar una línea.",
+    "Repetir una página sin mensajes y una con una fuente bloqueada. Comprobar la reanudación sin duplicados y la cancelación al cambiar la sesión.",
+    "Probar el retiro de un dispositivo con una sola conexión disponible, con reserva vencida y con un bloqueo temporal. Conservar la operación durante los reintentos."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización separada, detener los consumidores nuevos y restaurar las imágenes anteriores mediante el operador. Conservar las tablas y columnas aditivas. Una versión anterior no aísla las asociaciones del proveedor. Suspender las importaciones y las respuestas afectadas hasta verificar la identidad. No reenviar operaciones ni restaurar permisos automáticamente."
+}

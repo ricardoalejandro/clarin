@@ -255,6 +255,7 @@ func observePeerAliases(ctx context.Context, tx pgx.Tx, accountID, deviceID uuid
 	changedPN := map[string]bool{}
 	retired := map[string]peerAliasFact{}
 	refreshed := []peerAliasFact{}
+	confirmed := map[string]bool{}
 	for _, in := range observations {
 		if in.PN == "" || in.LID == "" {
 			continue
@@ -262,8 +263,15 @@ func observePeerAliases(ctx context.Context, tx pgx.Tx, accountID, deviceID uuid
 		next := peerAliasFact{PN: in.PN, LID: in.LID, Source: in.Source, Priority: domain.WhatsAppIdentitySourcePriority(in.Source), ObservedAt: in.ObservedAt, ReceivedAt: in.ReceivedAt}
 		oldPN, hasPN := byPN[in.PN]
 		oldLID, hasLID := byLID[in.LID]
+		// Even a dated import is not a new authenticated assignment.
+		if next.Priority < 80 && ((hasPN && oldPN.Priority >= 80 && oldPN.ObservedAt != nil) || (hasLID && oldLID.Priority >= 80 && oldLID.ObservedAt != nil)) {
+			continue
+		}
 		if (hasPN && !domain.WhatsAppIdentityFieldNewer(next.fact(), oldPN.fact())) || (hasLID && !domain.WhatsAppIdentityFieldNewer(next.fact(), oldLID.fact())) {
 			continue
+		}
+		if next.Priority >= 80 && next.ObservedAt != nil {
+			confirmed[next.PN] = true
 		}
 		if hasPN && hasLID && oldPN.PN == next.PN && oldPN.LID == next.LID && oldLID.PN == next.PN && oldLID.LID == next.LID {
 			refreshed = append(refreshed, next)
@@ -286,6 +294,19 @@ func observePeerAliases(ctx context.Context, tx pgx.Tx, accountID, deviceID uuid
 		byPN[in.PN], byLID[in.LID] = next, next
 		changedPN[in.PN] = true
 		changed[in.PN], changed[in.LID] = true, true
+	}
+	// Publish only the winners of this batch, under the same per-line lock
+	// and in the same commit as both alias directions.
+	if generation > 0 && len(confirmed) > 0 {
+		var live []TransportPair
+		for pn := range confirmed {
+			if a, ok := byPN[pn]; ok && a.Priority >= 80 && a.ObservedAt != nil {
+				live = append(live, TransportPair{PN: pn, LID: a.LID})
+			}
+		}
+		if err = confirmTransportPairs(ctx, tx, accountID, deviceID, generation, live); err != nil {
+			return nil, err
+		}
 	}
 	if len(refreshed) > 0 {
 		raw, marshalErr := json.Marshal(refreshed)

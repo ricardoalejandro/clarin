@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/naperu/clarin/internal/domain"
@@ -74,6 +77,40 @@ func TestMCPChatMessagingIntegration(t *testing.T) {
 	exec(`INSERT INTO whatsapp_conversation_owners(id,account_id,own_lid,own_pn) VALUES($1,$2,'qa-owner@lid','15550100000@s.whatsapp.net')`, deviceOwner, account)
 	exec(`INSERT INTO whatsapp_device_owner_epochs(id,account_id,device_id,owner_id,session_fingerprint) VALUES($1,$2,$3,$4,'qa-sender-fp')`, epoch, account, device, deviceOwner)
 	exec(`UPDATE mcp_clients SET sender_device_id=$2,sender_owner_id=$3,sender_epoch_id=$4,sender_phone='+15550100000',sender_revision=1 WHERE id=$1`, client, device, deviceOwner, epoch)
+	t.Run("device impact requires admin authority in the selected account", func(t *testing.T) {
+		server := &Server{repos: repos}
+		for _, tc := range []struct {
+			actor, tenant uuid.UUID
+			id            string
+			status        int
+			visible       bool
+		}{
+			{user, account, device.String(), 200, true},
+			{user, account, uuid.NewString(), 200, false},
+			{user, account, "invalid", 400, false},
+			{user, other, device.String(), 403, false},
+			{uuid.New(), account, device.String(), 403, false},
+			{uuid.Nil, account, device.String(), 401, false},
+		} {
+			app := fiber.New()
+			app.Get("/device-impact", func(c *fiber.Ctx) error {
+				c.Locals("account_id", tc.tenant)
+				c.Locals("user_id", tc.actor)
+				return c.Next()
+			}, server.messagingAdminMiddleware, server.handleMessagingDeviceImpact)
+			res, err := app.Test(httptest.NewRequest("GET", "/device-impact?device_id="+tc.id, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != tc.status || strings.Contains(string(body), client.String()) != tc.visible ||
+				strings.Contains(string(body), "15550100000") || strings.Contains(string(body), session.String()) ||
+				(tc.visible && res.Header.Get("Cache-Control") != "no-store") {
+				t.Fatalf("unexpected device impact status or disclosure (%d)", res.StatusCode)
+			}
+		}
+	})
 	p := repository.MCPChatActor{Account: account, User: user, Client: client, Session: session}
 	chat, e := repos.Chat.GetOrCreate(ctx, account, device, "12@s.whatsapp.net", "Test direct")
 	if e != nil {

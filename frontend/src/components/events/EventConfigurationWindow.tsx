@@ -14,15 +14,41 @@ import EventStageEditor from './EventStageEditor'
 import EventRulesEditor from './EventRulesEditor'
 import EventConfigurationConfirm from './EventConfigurationConfirm'
 import {
-  emptyEventData, emptyEventRule, eventDataDraft, eventConfigurationDataPayload,
+  emptyEventData, emptyEventRule, eventDataDraft, eventConfigurationDataPayload, eventRuleResult,
   eventStageDrafts, eventStagePayload, eventStageSignature, eventRulePayload, eventRuleSignature,
   type EventConfigurationRecord, type EventConfigurationSection, type EventDataDraft,
-  type EventRuleDraft, type EventRuleImpact, type EventRuleTag, type EventStageDraft, type EventStageLayout,
+  type EventRuleDraft, type EventRuleImpact, type EventRuleStatus, type EventStageDraft, type EventStageLayout,
 } from './eventConfiguration'
 
 export type EventConfigurationSaveResult = {
   event?: EventConfigurationRecord; pipeline_id?: string | null; stages?: EventStageLayout['stages']
+  impact?: EventRuleImpact; membership_impact?: EventRuleImpact
   stage_id_map?: Record<string, string>; [key: string]: unknown
+}
+type RuleResponse = EventRuleStatus & Partial<EventRuleDraft> & { success: boolean; event_status?: string }
+
+function RulePreview({ impact, status, busy, error, onCancel, onConfirm }: {
+  impact: EventRuleImpact; status?: string; busy: boolean; error?: string; onCancel: () => void; onConfirm: () => void
+}) {
+  const draft = (impact.event_status ?? status) === 'draft'
+  const audit = impact.policy_mode === 'audit_only'
+  const automatic = (impact.event_status ?? status) === 'active' && impact.policy_mode === 'strict' && impact.has_rules
+  return <EventConfigurationConfirm title="Impacto de las reglas" confirmLabel={automatic ? 'Aplicar reglas' : 'Guardar reglas'} busy={busy} onCancel={onCancel} onConfirm={onConfirm}>
+    {impact.has_rules === false ? <p>Al quitar las reglas se conservan los participantes actuales y el historial. Las etiquetas dejarán de gestionar las inscripciones.</p> : <>
+      <p className="mb-3">{audit
+        ? 'Simulación en modo auditoría. Guardar las reglas no cambiará las participaciones.'
+        : draft
+          ? 'Estimación para el borrador. Al guardar no cambiarán las participaciones. Se volverán a calcular al activar el evento.'
+          : automatic
+            ? 'Al confirmar se actualizarán las participaciones. Las bajas conservarán su historial.'
+            : 'No se pudo verificar la inscripción automática. Estos valores son una estimación.'}</p>
+      <div className="grid grid-cols-2 gap-2">{[['Altas', impact.created], ['Reactivaciones', impact.activated], ['Bajas', impact.deactivated], ['Sin cambios', impact.unchanged]].map(([label, count]) =>
+        <div key={String(label)} className="rounded-xl bg-slate-50 p-3"><p className="break-words text-xs text-slate-600">{label}</p><p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{count}</p></div>
+      )}</div>
+      {impact.broad_rule && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-amber-800">Esta regla es amplia y puede incorporar a todos los contactos que no estén excluidos.</p>}
+    </>}
+    {error && <p role="alert" className="mt-3 text-rose-700">{error}</p>}
+  </EventConfigurationConfirm>
 }
 export interface EventConfigurationWindowProps {
   open: boolean
@@ -63,6 +89,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
   const [rule, setRule] = useState<EventRuleDraft>(emptyEventRule)
   const [ruleBase, setRuleBase] = useState<EventRuleDraft>(emptyEventRule)
   const [ruleLoaded, setRuleLoaded] = useState(false)
+  const [savedRules, setSavedRules] = useState<EventRuleStatus>({})
   const [loading, setLoading] = useState<EventConfigurationSection | null>(null)
   const [saving, setSaving] = useState(false)
   const [errors, setErrors] = useState<Partial<Record<EventConfigurationSection, string>>>({})
@@ -88,6 +115,8 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
   const hasChanges = Object.values(dirty).some(Boolean)
   const currentMetadataDraft = useRef({ dataBase, dirty: dirty.data })
   currentMetadataDraft.current = { dataBase, dirty: dirty.data }
+  const currentRules = useRef({ savedRules, dirty: dirty.rules })
+  currentRules.current = { savedRules, dirty: dirty.rules }
   const readOnly = closedRemotely || isEventContextReadOnly(record?.status)
   useEffect(() => {
     dates.reset()
@@ -97,7 +126,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     busy.current = false
     setActiveId(eventId); setSection(eventId ? initialSection : 'data'); setRecord(null); setClosedRemotely(false)
     setData(emptyEventData()); setDataBase(emptyEventData()); setLayout(null); setStages([])
-    setRule(emptyEventRule()); setRuleBase(emptyEventRule()); setRuleLoaded(false)
+    setRule(emptyEventRule()); setRuleBase(emptyEventRule()); setRuleLoaded(false); setSavedRules({})
     setErrors({}); setConflicts({}); setNotice(''); setSaving(false); setConfirm(null); setImpact(null)
     scrollPositions.current = { data: 0, stages: 0, rules: 0 }
     if (!open || !eventId) { setLoading(null); return }
@@ -128,11 +157,12 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     const currentSection = section, session = generation.current, controller = newController()
     setLoading(currentSection); setErrors(previous => ({ ...previous, [currentSection]: undefined }))
     const path = '/api/events/' + activeId + (currentSection === 'stages' ? '/stages/layout' : '/tags')
-    void request<EventStageLayout & { success: boolean; tags?: EventRuleTag[]; formula_mode?: 'OR' | 'AND'; tag_formula_type?: 'simple' | 'advanced'; tag_formula?: string }>(path, controller.signal).then(result => {
+    void request<EventStageLayout & RuleResponse>(path, controller.signal).then(result => {
       if (generation.current !== session || controller.signal.aborted) return
       if (currentSection === 'stages') { setLayout(result); setStages(eventStageDrafts(result)) }
       else {
         const loaded: EventRuleDraft = { formula_mode: result.formula_mode || 'OR', tag_formula_type: result.tag_formula_type || 'simple', tag_formula: result.tag_formula || '', tags: result.tags || [] }
+        setSavedRules({ policy_mode: result.policy_mode, has_rules: result.has_rules, rule_revision: result.rule_revision })
         setRule(loaded); setRuleBase(loaded); setRuleLoaded(true)
       }
     }).catch(error => {
@@ -178,15 +208,29 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     const nextData = { ...data, event_date: dates.value('event_date', data.event_date), event_end: dates.value('event_end', data.event_end) }
     if (activeId && data.status !== record?.status) {
       if (dirty.stages || dirty.rules) { setErrors(previous => ({ ...previous, data: 'Guarda o descarta los cambios de Etapas y Reglas antes de cambiar el estado.' })); return }
-      if (!confirmed) { setConfirm('lifecycle'); return }
+      if (!confirmed) {
+        if (data.status !== 'active') { setConfirm('lifecycle'); return }
+        void runSave('data', async (controller, session) => {
+          const result = await request<RuleResponse>('/api/events/' + activeId + '/tags', controller.signal)
+          if (generation.current !== session || controller.signal.aborted) return
+          if (result.event_status && result.event_status !== 'draft') throw new ConfigurationError('El estado del evento cambió. Revisa los datos antes de activarlo.', 409)
+          if (result.rule_revision !== savedRules.rule_revision) setRuleLoaded(false)
+          setSavedRules({ policy_mode: result.policy_mode, has_rules: result.has_rules, rule_revision: result.rule_revision })
+          setConfirm('lifecycle')
+        })
+        return
+      }
     }
     setConfirm(null)
     void runSave('data', async (controller, session) => {
       const payload = eventConfigurationDataPayload(nextData, record), isNew = !activeId
-      const result = await request<{ success: boolean; event: EventConfigurationRecord }>('/api/events' + (activeId ? '/' + activeId : ''), controller.signal, activeId ? 'PUT' : 'POST', { ...payload, ...(isNew ? { status: 'draft', folder_id: folderId || null } : { expected_updated_at: record?.updated_at }) })
+      const result = await request<{ success: boolean; event: EventConfigurationRecord; membership_impact?: EventRuleImpact }>('/api/events' + (activeId ? '/' + activeId : ''), controller.signal, activeId ? 'PUT' : 'POST', { ...payload, ...(isNew ? { status: 'draft', folder_id: folderId || null } : { expected_updated_at: record?.updated_at }) })
       if (generation.current !== session || controller.signal.aborted) return
       setRecord(result.event); setData(eventDataDraft(result.event)); setDataBase(eventDataDraft(result.event)); setActiveId(result.event.id)
-      setConflicts(previous => ({ ...previous, data: false })); setNotice(isNew ? 'Borrador creado. Configura etapas y reglas; actívalo desde Datos cuando esté listo.' : 'Datos guardados.')
+      setConflicts(previous => ({ ...previous, data: false }))
+      if (result.membership_impact) setSavedRules(result.membership_impact)
+      setNotice(isNew ? 'Borrador creado. Configura etapas y reglas. Actívalo desde Datos cuando esté listo.'
+        : record?.status === 'draft' && result.event.status === 'active' ? eventRuleResult(result.event.status, result.membership_impact, true) : 'Datos guardados.')
       await reportSaved(result.event.id, 'data', result, session)
       if (isNew && generation.current === session && !controller.signal.aborted) { try { await callbacks.current.onCreated?.(result.event.id) } catch { /* The saved event remains available. */ } }
     })
@@ -220,8 +264,22 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     if (!open || !activeId) return
     let controller: AbortController | undefined
     const unsubscribe = subscribeWebSocket((message: unknown) => {
-      const envelope = message as { event?: string; data?: { event_id?: string }; event_id?: string }
-      if (envelope.event !== 'event_update' || (envelope.data?.event_id ?? envelope.event_id) !== activeId) return
+      type Update = EventRuleStatus & { action?: string; event_id?: string }
+      const envelope = message as Update & { event?: string; data?: Update }
+      const payload = envelope.data ?? envelope
+      if (envelope.event !== 'event_update' || payload.event_id !== activeId) return
+      if (payload.action === 'rule_updated' && !busy.current) {
+        const current = currentRules.current
+        if ((payload.rule_revision ?? 0) > (current.savedRules.rule_revision ?? -1)) {
+          setConfirm(previous => previous === 'lifecycle' ? null : previous)
+          setImpact(null)
+          setNotice('')
+          if (current.dirty) {
+            setErrors(previous => ({ ...previous, rules: 'Las reglas cambiaron en otra sesión. Se conserva tu borrador.' }))
+            setConflicts(previous => ({ ...previous, rules: true }))
+          } else setRuleLoaded(false)
+        }
+      }
       if (controller) { controller.abort(); release(controller) }
       controller = newController()
       const pending = controller, session = generation.current
@@ -244,15 +302,21 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     void runSave('rules', async (controller, session) => {
       const result = await request<{ success: boolean; impact: EventRuleImpact }>('/api/events/' + activeId + '/tags/preview', controller.signal, 'POST', eventRulePayload(rule))
       if (generation.current !== session || controller.signal.aborted) return
+      if (savedRules.rule_revision !== undefined && result.impact.rule_revision !== savedRules.rule_revision) {
+        throw new ConfigurationError('Las reglas cambiaron en otra sesión. Se conserva tu borrador.', 409)
+      }
+      setSavedRules(previous => ({ ...previous, policy_mode: result.impact.policy_mode }))
       setImpact(result.impact)
     })
   }
   const applyRules = () => {
     if (!activeId || !impact || readOnly) return
     void runSave('rules', async (controller, session) => {
-      const result = await request<{ success: boolean; [key: string]: unknown }>('/api/events/' + activeId + '/tags', controller.signal, 'PUT', { ...eventRulePayload(rule), expected_rule_revision: impact.rule_revision, preview_fingerprint: impact.fingerprint, confirm: true })
+      const result = await request<{ success: boolean; impact: EventRuleImpact }>('/api/events/' + activeId + '/tags', controller.signal, 'PUT', { ...eventRulePayload(rule), expected_rule_revision: impact.rule_revision, preview_fingerprint: impact.fingerprint, confirm: true })
       if (generation.current !== session || controller.signal.aborted) return
-      setRuleBase(rule); setImpact(null); setConflicts(previous => ({ ...previous, rules: false })); setNotice('Reglas aplicadas; el historial se conserva.')
+      setSavedRules(result.impact ?? {})
+      setRuleBase(rule); setImpact(null); setConflicts(previous => ({ ...previous, rules: false }))
+      setNotice(eventRuleResult(record?.status, result.impact))
       await refreshMetadata(controller, session)
       await reportSaved(activeId, 'rules', result, session)
     })
@@ -279,7 +343,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
   const statusOptions = record?.status === 'active'
     ? [{ value: 'active', label: 'Activo' }, { value: 'completed', label: 'Completado', description: 'Conservar historial y cerrar edición' }, { value: 'cancelled', label: 'Cancelado', description: 'Cerrar el evento conservando el historial' }]
     : record?.status === 'draft'
-      ? [{ value: 'draft', label: 'Borrador' }, { value: 'active', label: 'Activo', description: 'Aplicar reglas guardadas y abrir participación' }, { value: 'cancelled', label: 'Cancelado' }]
+      ? [{ value: 'draft', label: 'Borrador' }, { value: 'active', label: 'Activo', description: 'Abrir la participación del evento' }, { value: 'cancelled', label: 'Cancelado' }]
       : [{ value: data.status, label: readOnly ? data.status === 'completed' ? 'Completado' : 'Cancelado' : 'Borrador' }]
   const submitLabel = section === 'data' ? activeId ? 'Guardar datos' : 'Crear borrador' : section === 'stages' ? 'Guardar etapas' : 'Revisar impacto'
   return <>
@@ -311,13 +375,19 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
             {activeId && data.status === 'draft' && <button type="button" disabled={saving} onClick={() => changeSection('stages')} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-emerald-700">Continuar con etapas<ChevronRight className="h-4 w-4" /></button>}
           </div>}
           {section === 'stages' && <EventStageEditor stages={stages} disabled={disabled} onChange={next => { setStages(next); setNotice('') }} />}
-          {section === 'rules' && <EventRulesEditor value={rule} disabled={disabled} onChange={next => { setRule(next); setImpact(null); setNotice('') }} />}
+          {section === 'rules' && <EventRulesEditor value={rule} status={record?.status} saved={savedRules} disabled={disabled} onChange={next => { setRule(next); setImpact(null); setNotice('') }} />}
         </>}
       </div>
     </OperationalWindowShell>
     {open && confirm === 'discard' && <EventConfigurationConfirm title="Descartar cambios pendientes" confirmLabel="Descartar y cerrar" destructive onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); callbacks.current.onClose() }}><p>Se descartarán únicamente los borradores sin guardar de {sections.filter(item => dirty[item.id]).map(item => item.label).join(', ')}. Los cambios ya guardados se conservarán.</p></EventConfigurationConfirm>}
     {open && confirm === 'reload' && <EventConfigurationConfirm title="Recargar la sección" confirmLabel="Reemplazar mi borrador" onCancel={() => setConfirm(null)} onConfirm={reloadSection}><p>El borrador de {sections.find(item => item.id === section)?.label} se reemplazará por la versión actual del servidor. Los borradores de las otras secciones se conservan.</p></EventConfigurationConfirm>}
-    {open && confirm === 'lifecycle' && <EventConfigurationConfirm title={data.status === 'active' ? 'Activar el evento' : 'Cerrar el evento'} confirmLabel={data.status === 'active' ? 'Activar evento' : data.status === 'completed' ? 'Completar evento' : 'Cancelar evento'} onCancel={() => setConfirm(null)} onConfirm={() => saveData(true)}><p>{data.status === 'active' ? 'Se aplicarán las reglas guardadas y se actualizarán las participaciones correspondientes. Revisa que las etapas y reglas estén listas.' : 'El evento conservará sus participaciones y bitácoras como historial. Después del cierre no se podrá modificar ni reabrir.'}</p></EventConfigurationConfirm>}
-    {open && impact && <EventConfigurationConfirm title="Impacto de las reglas" confirmLabel="Aplicar reglas" busy={saving} onCancel={() => { if (!saving) setImpact(null) }} onConfirm={applyRules}><div className="grid grid-cols-2 gap-2">{[['Nuevas participaciones', impact.created], ['Se reactivarán', impact.activated], ['Pasarán a historial', impact.deactivated], ['Sin cambios', impact.unchanged]].map(([label, count]) => <div key={String(label)} className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{count}</p></div>)}</div>{impact.broad_rule && <p className="mt-3 rounded-xl bg-amber-50 p-3 text-amber-800">Esta regla es amplia y puede incorporar a todos los contactos que no estén excluidos.</p>}<p className="mt-3">Las participaciones que salgan conservarán su historial. Quitar todas las reglas no reactiva automáticamente a los inactivos.</p>{errors.rules && <p role="alert" className="mt-3 text-rose-700">{errors.rules}</p>}</EventConfigurationConfirm>}
+    {open && confirm === 'lifecycle' && <EventConfigurationConfirm title={data.status === 'active' ? 'Activar el evento' : 'Cerrar el evento'} confirmLabel={data.status === 'active' ? 'Activar evento' : data.status === 'completed' ? 'Completar evento' : 'Cancelar evento'} onCancel={() => setConfirm(null)} onConfirm={() => saveData(true)}>
+      <p>{data.status !== 'active' ? 'El evento conservará sus participaciones y bitácoras como historial. Después del cierre no se podrá modificar ni reabrir.'
+        : savedRules.policy_mode === 'audit_only' ? 'Esta cuenta está en modo auditoría. Activar el evento no inscribirá ni retirará contactos automáticamente.'
+        : savedRules.has_rules === false ? 'El evento se activará sin reglas de inscripción. Podrás agregar contactos manualmente.'
+        : savedRules.policy_mode === 'strict' ? 'Se aplicarán las reglas guardadas. Los contactos que las cumplan entrarán al evento y quienes dejen de cumplirlas pasarán al historial.'
+        : 'Se activará el evento. No se pudo verificar la inscripción automática.'}</p>
+    </EventConfigurationConfirm>}
+    {open && impact && <RulePreview impact={impact} status={record?.status} busy={saving} error={errors.rules} onCancel={() => { if (!saving) setImpact(null) }} onConfirm={applyRules} />}
   </>
 }

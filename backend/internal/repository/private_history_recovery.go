@@ -130,20 +130,21 @@ type privateHistoryReview struct {
 	total, matched, conflicts, unresolved, unread int
 }
 
+const privateHistoryCandidateFilter = ` WHERE c.account_id=$1 AND c.device_id=$2 AND c.canonical_chat_id IS NULL
+   AND c.whatsapp_owner_id IS NOT NULL AND c.binding_state='verified_continuity'
+   AND (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid')
+   AND EXISTS(SELECT FROM chats h WHERE h.account_id=c.account_id AND h.contact_id=c.contact_id
+     AND h.channel_key='whatsapp_web' AND h.device_id IS NULL AND h.whatsapp_owner_id IS NULL
+     AND h.canonical_chat_id IS NULL AND h.binding_state='pending')`
+
 // Only consider chats just visited by this history transfer. Never enumerate
 // the account or perform one query per conversation on a large initial sync.
 func (r *ChatRepository) PrivateHistoryCandidates(ctx context.Context, account, device uuid.UUID, seen []uuid.UUID) ([]uuid.UUID, error) {
 	if len(seen) == 0 {
 		return nil, nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT c.id FROM chats c
- WHERE c.account_id=$1 AND c.device_id=$2 AND c.id=ANY($3::uuid[]) AND c.canonical_chat_id IS NULL
-   AND c.whatsapp_owner_id IS NOT NULL AND c.binding_state='verified_continuity'
-   AND (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid')
-   AND EXISTS(SELECT FROM chats h WHERE h.account_id=c.account_id AND h.contact_id=c.contact_id
-     AND h.channel_key='whatsapp_web' AND h.device_id IS NULL AND h.whatsapp_owner_id IS NULL
-     AND h.canonical_chat_id IS NULL AND h.binding_state='pending')
- ORDER BY c.id`, account, device, seen)
+	rows, err := r.db.Query(ctx, `SELECT c.id FROM chats c`+privateHistoryCandidateFilter+`
+ AND c.id=ANY($3::uuid[]) ORDER BY c.id`, account, device, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +165,19 @@ func reviewPrivateHistory(ctx context.Context, tx pgx.Tx, account, device, chat 
 // this device's history. No generic root ever receives a device or becomes a
 // sender. All physical chat and message IDs, receipts and preferences survive.
 func (r *ChatRepository) RecoverPrivateHistory(ctx context.Context, account, device, chat uuid.UUID, pn, lid string) (string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	result, err := recoverPrivateHistoryTx(ctx, tx, account, device, chat, pn, lid)
+	if err != nil || result != "recovered" {
+		return result, err
+	}
+	return result, tx.Commit(ctx)
+}
+
+func recoverPrivateHistoryTx(ctx context.Context, tx pgx.Tx, account, device, chat uuid.UUID, pn, lid string) (string, error) {
 	fp, _ := ctx.Value(companionSessionKey{}).(string)
 	if fp == "" {
 		return "", ErrWhatsAppIdentitySessionChanged
@@ -172,15 +186,9 @@ func (r *ChatRepository) RecoverPrivateHistory(ctx context.Context, account, dev
 	if pn == "" || lid == "" {
 		return "insufficient", nil
 	}
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback(ctx)
-
 	var owner uuid.UUID
 	var jid string
-	err = tx.QueryRow(ctx, `SELECT o.id,c.jid FROM devices d
+	err := tx.QueryRow(ctx, `SELECT o.id,c.jid FROM devices d
  JOIN whatsapp_device_owner_epochs e ON e.account_id=d.account_id AND e.device_id=d.id AND e.ended_at IS NULL
  JOIN whatsapp_conversation_owners o ON o.account_id=e.account_id AND o.id=e.owner_id
  JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id AND c.whatsapp_owner_id=o.id
@@ -194,8 +202,11 @@ func (r *ChatRepository) RecoverPrivateHistory(ctx context.Context, account, dev
 		return "", err
 	}
 	peer, err := verifiedPrivatePeerTx(ctx, tx, account, device, jid)
-	if err != nil || peer == nil {
+	if err != nil {
 		return "", err
+	}
+	if peer == nil {
+		return "insufficient", nil
 	}
 	// Same row order as markConversationAsRead. A second run sees the result
 	// under these locks, never an old decision made outside the transaction.
@@ -239,9 +250,6 @@ func (r *ChatRepository) RecoverPrivateHistory(ctx context.Context, account, dev
 	}
 	if collapsed != review.matched {
 		return "", ErrChatBindingChanged
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return "", err
 	}
 	return "recovered", nil
 }

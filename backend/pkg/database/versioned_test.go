@@ -137,7 +137,9 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
         CREATE TABLE contacts(custom_name text, name text, last_name text, short_name text, push_name text, company text);
-        CREATE TABLE chats(canonical_chat_id uuid, name text);
+        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
+        CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
+        CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE messages(id uuid,account_id uuid,timestamp timestamptz,body text,media_filename text,is_revoked boolean,is_view_once boolean);
         INSERT INTO messages(account_id,body) SELECT id,'¡Sí, Muñoz!' FROM accounts;
         CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
@@ -214,7 +216,33 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202612200001_trusted_activity')
         AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612210001_product_release')
         AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612210001)`)
-	exec(`ALTER TABLE users DROP COLUMN seen_product_release`)
+	// Existing policies include a reviewed exception, an enabled account,
+	// and the previous implicit default. Only the two missing rows may change.
+	exec(`ALTER TABLE users DROP COLUMN seen_product_release;
+		CREATE TABLE event_membership_policy_state (
+			account_id uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+			mode text NOT NULL DEFAULT 'audit_only' CHECK (mode IN ('audit_only','strict')),
+			policy_version integer NOT NULL DEFAULT 1,
+			audited_at timestamptz, enabled_at timestamptz, enabled_by uuid,
+			updated_at timestamptz NOT NULL DEFAULT NOW()
+		);
+		INSERT INTO event_membership_policy_state(account_id,mode,audited_at,enabled_at) VALUES
+			('00000000-0000-4000-8000-000000000068','audit_only','2026-01-01 UTC',NULL),
+			('00000000-0000-4000-8000-000000000069','strict','2026-02-01 UTC','2026-02-02 UTC'),
+			('00000000-0000-4000-8000-000000000070','audit_only',NULL,NULL);
+		ALTER TABLE event_membership_policy_state ADD CONSTRAINT reject_backfill CHECK (false) NOT VALID`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("expected event policy backfill to fail")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202612210001_product_release')
+		AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612220001_event_membership_defaults')
+		AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612220001)
+		AND to_regprocedure('init_event_membership_policy()') IS NULL
+		AND (SELECT count(*)=3 FROM event_membership_policy_state)
+		AND EXISTS(SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+			WHERE a.attrelid='event_membership_policy_state'::regclass AND a.attname='mode'
+			AND pg_get_expr(d.adbin,d.adrelid)='''audit_only''::text')`)
+	exec(`ALTER TABLE event_membership_policy_state DROP CONSTRAINT reject_backfill`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -236,6 +264,33 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612170004_mcp_dot_reconnect'`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612190003_team_presence'`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612210001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612220001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612220001_event_membership_defaults'`)
+	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
+	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
+	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
+	check(`SELECT NOT EXISTS(SELECT FROM whatsapp_transport_pairs) AND NOT EXISTS(SELECT FROM whatsapp_private_history_jobs)`)
+	// The previous server's startup insert must preserve all existing choices.
+	exec(`INSERT INTO event_membership_policy_state (account_id) SELECT id FROM accounts ON CONFLICT DO NOTHING`)
+	check(`SELECT count(*)=5
+		AND count(*) FILTER (WHERE mode='strict' AND enabled_at IS NOT NULL AND audited_at IS NULL)=2
+		AND count(*) FILTER (WHERE account_id='00000000-0000-4000-8000-000000000068'
+			AND mode='audit_only' AND audited_at='2026-01-01 UTC' AND enabled_at IS NULL)=1
+		AND count(*) FILTER (WHERE account_id='00000000-0000-4000-8000-000000000069'
+			AND mode='strict' AND audited_at='2026-02-01 UTC' AND enabled_at='2026-02-02 UTC')=1
+		AND count(*) FILTER (WHERE account_id='00000000-0000-4000-8000-000000000070'
+			AND mode='audit_only' AND audited_at IS NULL AND enabled_at IS NULL)=1
+		FROM event_membership_policy_state`)
+	exec(`ALTER TABLE accounts DISABLE TRIGGER init_event_membership_policy`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("disabled account event policy trigger accepted")
+	}
+	exec(`ALTER TABLE accounts ENABLE TRIGGER init_event_membership_policy;
+		ALTER TABLE event_membership_policy_state ALTER COLUMN mode SET DEFAULT 'audit_only'`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("unexpected event membership default accepted")
+	}
+	exec(`ALTER TABLE event_membership_policy_state ALTER COLUMN mode SET DEFAULT 'strict'`)
 	check(`SELECT count(*)=1 AND bool_and(seen_product_release=0) FROM users WHERE is_admin`)
 	exec(`UPDATE users SET seen_product_release=70 WHERE is_admin;
 		INSERT INTO users(is_admin) VALUES(false);
@@ -290,6 +345,8 @@ func TestVersionedPostgres(t *testing.T) {
 		t.Fatal("extension accepted without an account")
 	}
 	exec(`INSERT INTO accounts(id) VALUES ('00000000-0000-4000-8000-000000000067')`)
+	check(`SELECT mode='strict' AND enabled_at IS NOT NULL AND audited_at IS NULL AND enabled_by IS NULL
+		FROM event_membership_policy_state WHERE account_id='00000000-0000-4000-8000-000000000067'`)
 	check(`SELECT trusted_session_idle_timeout_minutes=10080 AND p.account_id IS NULL
 		 FROM accounts a LEFT JOIN account_trusted_session_policies p ON p.account_id=a.id
 		 WHERE id='00000000-0000-4000-8000-000000000067'`)
@@ -309,6 +366,7 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`DELETE FROM accounts WHERE id IN ('00000000-0000-4000-8000-000000000067', '00000000-0000-4000-8000-000000000068',
 		'00000000-0000-4000-8000-000000000069', '00000000-0000-4000-8000-000000000070')`)
 	check(`SELECT NOT EXISTS (SELECT FROM account_trusted_session_policies)`)
+	check(`SELECT count(*)=2 AND bool_and(mode='strict') FROM event_membership_policy_state`)
 	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)
 	exec(`ALTER TABLE mcp_event_code_grants ALTER COLUMN reconnect_binding SET DEFAULT ''::bytea`)
 	if _, err := MigrationStatus(ctx, db); err == nil {

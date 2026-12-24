@@ -180,6 +180,22 @@ func (cfg messagingSenderConfig) selection() (*repository.MCPSenderSelection, bo
 func (s *Server) liveMessagingSender(id uuid.UUID) bool {
 	return s.pool != nil && s.pool.IsDeviceConnected(id)
 }
+func (s *Server) handleMessagingDeviceImpact(c *fiber.Ctx) error {
+	var device *uuid.UUID
+	if raw := c.Query("device_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			return mcpFail(c, 400, "Dispositivo no válido.")
+		}
+		device = &id
+	}
+	impact, err := s.repos.MCP.MessagingDeviceImpact(c.Context(), messagingAccount(c), device)
+	if err != nil {
+		return mcpDBFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "connections": impact})
+}
+
 func (s *Server) handleMessagingSenders(c *fiber.Ctx) error {
 	senders, err := s.repos.MCP.ListMessagingSenders(c.Context(), messagingAccount(c))
 	if err != nil {

@@ -269,3 +269,15 @@ it.each([
   if (state === 'unavailable') expect(copy).toBeNull()
   else expect(copy).toBeEnabled()
 })
+
+it.each([
+  ['retired', /equipo que se eliminó/],
+  ['replaced', /nueva vinculación/],
+  ['incomplete', /Falta completar/],
+] as const)('prioritizes %s over reconnecting an offline transport or authorizing the wrong session', (state, hint) => {
+  render(<DotActivationGuide connection={{ ...assistant, events_status:'active', notice_team:true,
+    events_check:{state,checked_at:'2026-12-14T17:00:00Z'} }} session={false} lineConnected={false} />)
+  expect(screen.getByText(hint)).toBeVisible()
+  expect(screen.queryByText(/Vuelve a conectarla|Hola, Dot|No hay una sesión|Para usar avisos/)).toBeNull()
+  expect(screen.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
+})

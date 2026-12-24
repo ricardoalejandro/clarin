@@ -211,12 +211,13 @@ func NewServer(cfg *config.Config, services *service.Services, repos *repository
 		whiteboardCheckpoints: make(map[string]*whiteboardCheckpointEntry),
 	}
 
+	if services != nil && services.Event != nil {
+		services.Event.SetCacheInvalidator(server.invalidateEventsCache)
+	}
 	if services != nil && services.Automation != nil {
 		services.Automation.SetContactTagsChanged(func(ctx context.Context, accountID, contactID uuid.UUID) {
 			if _, err := server.services.Event.ReconcileContactEventMembership(ctx, accountID, contactID); err != nil {
-				log.Printf("[EVENT-SYNC] Automation tag reconciliation failed contact=%s", contactID)
-			} else {
-				server.invalidateEventsCache(accountID)
+				log.Printf("[EVENT-SYNC] Automation tag reconciliation failed (%T)", err)
 			}
 			contact, err := server.repos.ContactProfile.Get(ctx, accountID, contactID)
 			if err == nil {
@@ -1463,6 +1464,7 @@ func (s *Server) setupRoutes() {
 	// Messaging connections are administered solely within the authenticated account.
 	accountMCP := protected.Group("/settings/mcp", s.messagingAdminMiddleware)
 	accountMCP.Get("/senders", s.handleMessagingSenders)
+	accountMCP.Get("/device-impact", s.handleMessagingDeviceImpact)
 	accountMCP.Get("/clients", s.handleMessagingClients)
 	accountMCP.Get("/clients/:id", s.handleMessagingClient)
 	accountMCP.Post("/clients", s.handleMessagingClientCreate)
@@ -6713,9 +6715,7 @@ func (s *Server) handleCreateLead(c *fiber.Ctx) error {
 	}
 	s.afterCanonicalContactProfileChange(accountID, contact)
 	if _, err := s.services.Event.ReconcileContactEventMembership(c.Context(), accountID, contact.ID); err != nil {
-		log.Printf("[EVENT-SYNC] Manual lead tag reconciliation failed contact=%s", contact.ID)
-	} else {
-		s.invalidateEventsCache(accountID)
+		log.Printf("[EVENT-SYNC] Manual lead tag reconciliation failed (%T)", err)
 	}
 
 	// Push new lead to Kommo (async, only if pipeline is Kommo-connected)
@@ -8141,6 +8141,10 @@ func (s *Server) handlePreviewImportCSV(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true, "preview": plan.Summary})
 }
 
+func (result csvImportSummary) hasChanges() bool {
+	return result.Created > 0 || result.Updated > 0
+}
+
 func (s *Server) handleImportCSV(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	userID, _ := c.Locals("user_id").(uuid.UUID)
@@ -8182,12 +8186,11 @@ func (s *Server) handleImportCSV(c *fiber.Ctx) error {
 	result := s.executeCSVImportPlan(c.Context(), accountID, userID, plan)
 	s.recordCSVImportLog(c.Context(), accountID, userID, result)
 
-	if result.Created > 0 || result.Updated > 0 {
+	if result.hasChanges() {
 		s.invalidateLeadsCache(accountID)
 		s.invalidateContactsCache(accountID)
 		s.invalidateTagsCache(accountID)
-	}
-	if result.Created > 0 {
+		// An update-only import can also assign or remove tags.
 		go s.services.Event.ReconcileAllAccountEvents(context.Background(), accountID)
 	}
 
@@ -9903,9 +9906,7 @@ func (s *Server) handleUpdateContact(c *fiber.Ctx) error {
 	if body.Tags != nil {
 		s.invalidateTagsCache(accountID)
 		if _, err := s.services.Event.ReconcileContactEventMembership(c.Context(), contact.AccountID, contact.ID); err != nil {
-			log.Printf("[EVENT-SYNC] Immediate contact update reconciliation failed for contact %s: %v", contact.ID, err)
-		} else {
-			s.invalidateEventsCache(contact.AccountID)
+			log.Printf("[EVENT-SYNC] Immediate contact update reconciliation failed (%T)", err)
 		}
 	}
 
@@ -10241,9 +10242,7 @@ func (s *Server) handleCreateContact(c *fiber.Ctx) error {
 	if patch.TagIDsSet {
 		s.invalidateTagsCache(accountID)
 		if _, err := s.services.Event.ReconcileContactEventMembership(c.Context(), accountID, contact.ID); err != nil {
-			log.Printf("[EVENT-SYNC] Contact creation reconciliation failed contact=%s", contact.ID)
-		} else {
-			s.invalidateEventsCache(accountID)
+			log.Printf("[EVENT-SYNC] Contact creation reconciliation failed (%T)", err)
 		}
 	}
 	s.afterCanonicalContactProfileChange(accountID, contact)
@@ -10305,11 +10304,9 @@ func (s *Server) handleCreateContactsBulk(c *fiber.Ctx) error {
 	if len(reconcileIDs) > 0 {
 		s.invalidateTagsCache(accountID)
 		added, err := s.services.Event.ReconcileContactsEventMembership(c.Context(), accountID, reconcileIDs)
+		eventParticipantsAdded = added
 		if err != nil {
-			log.Printf("[EVENT-SYNC] Bulk contact reconciliation failed account=%s", accountID)
-		} else {
-			eventParticipantsAdded = added
-			s.invalidateEventsCache(accountID)
+			log.Printf("[EVENT-SYNC] Bulk contact reconciliation failed (%T)", err)
 		}
 	}
 	s.invalidateContactsCache(accountID)
@@ -10521,10 +10518,9 @@ func (s *Server) handleAssignTag(c *fiber.Ctx) error {
 	if contactID != nil {
 		added, reconcileErr := s.services.Event.ReconcileContactEventMembership(c.Context(), accountID, *contactID)
 		if reconcileErr != nil {
-			log.Printf("[EVENT-SYNC] Immediate tag assignment reconciliation failed for contact %s: %v", *contactID, reconcileErr)
+			log.Printf("[EVENT-SYNC] Immediate tag assignment reconciliation failed (%T)", reconcileErr)
 		} else {
 			eventParticipantsAdded = added
-			s.invalidateEventsCache(accountID)
 		}
 	}
 	if req.EntityType == "lead" {
@@ -10575,9 +10571,7 @@ func (s *Server) handleRemoveTag(c *fiber.Ctx) error {
 	// out-of-rule participant disappears from the active roster immediately.
 	if contactID != nil {
 		if _, reconcileErr := s.services.Event.ReconcileContactEventMembership(c.Context(), accountID, *contactID); reconcileErr != nil {
-			log.Printf("[EVENT-SYNC] Immediate tag removal reconciliation failed for contact %s: %v", *contactID, reconcileErr)
-		} else {
-			s.invalidateEventsCache(accountID)
+			log.Printf("[EVENT-SYNC] Immediate tag removal reconciliation failed (%T)", reconcileErr)
 		}
 	}
 	if req.EntityType == "lead" {
@@ -12024,12 +12018,6 @@ func (s *Server) handleUpdateEvent(c *fiber.Ctx) error {
 			return writeEventMembershipError(c, activateErr)
 		}
 		membershipImpact = &impact
-		if impact.Applied && impact.Created+impact.Activated+impact.Deactivated > 0 && s.hub != nil {
-			s.hub.BroadcastToAccount(accountID, ws.EventEventParticipantUpdate, map[string]interface{}{
-				"event_id": event.ID.String(), "action": "event_activated_reconciled",
-				"added": impact.Created + impact.Activated, "removed": impact.Deactivated,
-			})
-		}
 	} else {
 		updated, updateErr := s.services.Event.UpdateWithExpectedStatus(c.Context(), event, originalStatus)
 		if updateErr != nil {
@@ -12041,6 +12029,9 @@ func (s *Server) handleUpdateEvent(c *fiber.Ctx) error {
 	}
 	s.invalidateEventsCache(event.AccountID)
 	if s.hub != nil {
+		if membershipImpact != nil {
+			s.broadcastEventMembership(accountID, event.ID, "event_activated_reconciled", *membershipImpact)
+		}
 		s.hub.BroadcastToAccount(accountID, "event_update", map[string]interface{}{"event_id": event.ID.String(), "action": "configuration_updated", "updated_at": event.UpdatedAt})
 	}
 	response := fiber.Map{"success": true, "event": event}
@@ -12093,12 +12084,15 @@ func (s *Server) handleGetEventTags(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid event ID"})
 	}
 	event, err := s.services.Event.GetByID(c.Context(), eventID)
-	if err != nil || event == nil || event.AccountID != accountID {
+	if err != nil {
+		return writeEventMembershipError(c, err)
+	}
+	if event == nil || event.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Event not found"})
 	}
 	tags, err := s.services.Event.GetEventTags(c.Context(), eventID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return writeEventMembershipError(c, err)
 	}
 	if tags == nil {
 		tags = make([]*domain.Tag, 0)
@@ -12111,7 +12105,14 @@ func (s *Server) handleGetEventTags(c *fiber.Ctx) error {
 	if formulaType == "" {
 		formulaType = "simple"
 	}
-	policyMode, _ := s.services.Event.GetMembershipPolicy(c.Context(), accountID)
+	policyMode, err := s.services.Event.GetMembershipPolicy(c.Context(), accountID)
+	if err != nil {
+		return writeEventMembershipError(c, err)
+	}
+	semantics := "Las reglas se aplican en los eventos activos. Quien deja de cumplirlas pasa al historial."
+	if policyMode == "audit_only" {
+		semantics = "Las reglas se guardan en modo auditoría. Las altas y bajas automáticas están desactivadas."
+	}
 	return c.JSON(fiber.Map{
 		"success":              true,
 		"tags":                 tags,
@@ -12121,7 +12122,8 @@ func (s *Server) handleGetEventTags(c *fiber.Ctx) error {
 		"rule_revision":        event.RuleRevision,
 		"has_rules":            (formulaType == "advanced" && strings.TrimSpace(event.TagFormula) != "") || len(tags) > 0,
 		"policy_mode":          policyMode,
-		"membership_semantics": "Las reglas son obligatorias para todas las altas; quien deja de cumplir queda inactivo con historial.",
+		"event_status":         event.Status,
+		"membership_semantics": semantics,
 	})
 }
 
@@ -12196,7 +12198,8 @@ func (s *Server) parseEventRulePayload(ctx context.Context, accountID uuid.UUID,
 	if len(allTagIDs) > 0 {
 		var validTagCount int
 		if err := s.repos.DB().QueryRow(ctx, `SELECT COUNT(DISTINCT id) FROM tags WHERE account_id=$1 AND id=ANY($2)`, accountID, allTagIDs).Scan(&validTagCount); err != nil {
-			return repository.EventRuleConfig{}, err
+			log.Printf("[EVENT-SYNC] Could not validate tags (%T)", err)
+			return repository.EventRuleConfig{}, fiber.NewError(500, "No se pudieron validar las etiquetas. Vuelve a intentarlo.")
 		}
 		if validTagCount != len(allTagIDs) {
 			return repository.EventRuleConfig{}, fmt.Errorf("una o más etiquetas no pertenecen a la cuenta")
@@ -12205,16 +12208,26 @@ func (s *Server) parseEventRulePayload(ctx context.Context, accountID uuid.UUID,
 	return repository.EventRuleConfig{FormulaType: formulaType, FormulaMode: mode, Formula: strings.TrimSpace(req.TagFormula), Includes: includes, Excludes: excludes}, nil
 }
 
+func writeEventRuleInputError(c *fiber.Ctx, err error) error {
+	var serverErr *fiber.Error
+	if errors.As(err, &serverErr) {
+		return c.Status(serverErr.Code).JSON(fiber.Map{"success": false, "error": serverErr.Message})
+	}
+	return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
+}
+
 func writeEventMembershipError(c *fiber.Ctx, err error) error {
 	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return c.Status(404).JSON(fiber.Map{"success": false, "error": "No se encontró el evento en esta cuenta."})
 	case errors.Is(err, repository.ErrEventRuleVersionConflict):
 		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_RULE_VERSION_CONFLICT", "error": "La regla cambió desde la previsualización"})
 	case errors.Is(err, repository.ErrEventRulePreviewStale):
-		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_RULE_VERSION_CONFLICT", "error": "Los contactos o etiquetas cambiaron; vuelve a previsualizar"})
+		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_RULE_VERSION_CONFLICT", "error": "Cambió el estado del evento, el modo de inscripción o el impacto de la regla. Vuelve a previsualizar."})
 	case errors.Is(err, repository.ErrEventMembershipFrozen):
 		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_MEMBERSHIP_FROZEN", "error": "El evento completado o cancelado conserva su membresía histórica"})
 	case errors.Is(err, repository.ErrEventMembershipAuditOnly):
-		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_MEMBERSHIP_AUDIT_ONLY", "error": "La cuenta sigue en modo auditoría; habilita strict al aplicar"})
+		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_MEMBERSHIP_AUDIT_ONLY", "error": "La cuenta está en modo auditoría. Un administrador debe habilitar la inscripción automática."})
 	case errors.Is(err, repository.ErrEventConfigurationConflict):
 		return c.Status(409).JSON(fiber.Map{"success": false, "code": "EVENT_CONFIGURATION_CONFLICT", "error": "El evento cambió mientras editabas. Revisa la versión actual antes de guardar."})
 	case errors.Is(err, repository.ErrEventStatusConflict):
@@ -12222,7 +12235,8 @@ func writeEventMembershipError(c *fiber.Ctx, err error) error {
 	case strings.Contains(err.Error(), "EVENT_RULE_TAG_OVERLAP"):
 		return c.Status(422).JSON(fiber.Map{"success": false, "code": "EVENT_RULE_TAG_OVERLAP", "error": "Una etiqueta no puede incluirse y excluirse a la vez"})
 	default:
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		log.Printf("[EVENT-SYNC] Event operation failed (%T)", err)
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo completar la operación del evento. Vuelve a intentarlo."})
 	}
 }
 
@@ -12232,17 +12246,13 @@ func (s *Server) handlePreviewEventTags(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid event ID"})
 	}
-	event, err := s.services.Event.GetByID(c.Context(), eventID)
-	if err != nil || event == nil || event.AccountID != accountID {
-		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Event not found"})
-	}
 	var req eventRulePayload
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
 	}
 	cfg, err := s.parseEventRulePayload(c.Context(), accountID, req)
 	if err != nil {
-		return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return writeEventRuleInputError(c, err)
 	}
 	impact, err := s.services.Event.PreviewEventRule(c.Context(), eventID, accountID, cfg)
 	if err != nil {
@@ -12259,10 +12269,6 @@ func (s *Server) handleSetEventTags(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid event ID"})
 	}
-	event, err := s.services.Event.GetByID(c.Context(), eventID)
-	if err != nil || event == nil || event.AccountID != accountID {
-		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Event not found"})
-	}
 	var req eventRulePayload
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -12272,7 +12278,7 @@ func (s *Server) handleSetEventTags(c *fiber.Ctx) error {
 	}
 	cfg, err := s.parseEventRulePayload(c.Context(), accountID, req)
 	if err != nil {
-		return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return writeEventRuleInputError(c, err)
 	}
 	impact, err := s.services.Event.SaveEventRule(c.Context(), eventID, accountID, cfg, *req.ExpectedRuleRevision, req.PreviewFingerprint, &userID)
 	if err != nil {
@@ -12280,9 +12286,23 @@ func (s *Server) handleSetEventTags(c *fiber.Ctx) error {
 	}
 	s.invalidateEventsCache(accountID)
 	if s.hub != nil {
-		s.hub.BroadcastToAccount(accountID, ws.EventEventParticipantUpdate, map[string]interface{}{"event_id": eventID.String(), "action": "rule_reconciled", "added": impact.Created + impact.Activated, "removed": impact.Deactivated, "rule_revision": impact.RuleRevision})
+		s.hub.BroadcastToAccountWithPermission(accountID, domain.PermEvents, "event_update", map[string]interface{}{
+			"event_id": eventID.String(), "action": "rule_updated", "rule_revision": impact.RuleRevision,
+			"policy_mode": impact.PolicyMode, "applied": impact.Applied,
+		})
+		s.broadcastEventMembership(accountID, eventID, "rule_reconciled", impact)
 	}
 	return c.JSON(fiber.Map{"success": true, "impact": impact, "rule_revision": impact.RuleRevision})
+}
+
+func (s *Server) broadcastEventMembership(accountID, eventID uuid.UUID, action string, impact repository.EventMembershipImpact) {
+	if s.hub == nil || !impact.Applied || impact.Created+impact.Activated+impact.Deactivated == 0 {
+		return
+	}
+	s.hub.BroadcastToAccountWithPermission(accountID, domain.PermEvents, ws.EventEventParticipantUpdate, map[string]interface{}{
+		"event_id": eventID.String(), "action": action, "rule_revision": impact.RuleRevision,
+		"added": impact.Created + impact.Activated, "removed": impact.Deactivated,
+	})
 }
 
 func (s *Server) handleReconcileEventMembership(c *fiber.Ctx) error {
@@ -12301,15 +12321,20 @@ func (s *Server) handleReconcileEventMembership(c *fiber.Ctx) error {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
 		}
 	}
+	if req.Apply && req.EnableStrict {
+		// The auth middleware reloads the active account membership for every request.
+		claims, _ := c.Locals("claims").(*service.JWTClaims)
+		if claims == nil || claims.AccountID != accountID || claims.UserID != userID || !domain.HasAccountAdminAuthority(claims.Role, claims.IsSuperAdmin) {
+			return c.Status(403).JSON(fiber.Map{"success": false, "code": "EVENT_POLICY_ADMIN_REQUIRED", "error": "Solo un administrador puede activar la inscripción automática de la cuenta."})
+		}
+	}
 	impact, err := s.services.Event.ReconcileCurrentEvent(c.Context(), eventID, accountID, req.Apply, req.EnableStrict, "manual_reconcile", &userID)
 	if err != nil {
 		return writeEventMembershipError(c, err)
 	}
 	if req.Apply {
 		s.invalidateEventsCache(accountID)
-		if s.hub != nil {
-			s.hub.BroadcastToAccount(accountID, ws.EventEventParticipantUpdate, map[string]interface{}{"event_id": eventID.String(), "action": "membership_reconciled", "added": impact.Created + impact.Activated, "removed": impact.Deactivated})
-		}
+		s.broadcastEventMembership(accountID, eventID, "membership_reconciled", impact)
 	}
 	return c.JSON(fiber.Map{"success": true, "impact": impact})
 }
@@ -15771,41 +15796,18 @@ func (s *Server) runEventTagSync(ctx context.Context) {
 		default:
 		}
 
-		// Get default stage for the event
-		var stageID *uuid.UUID
-		if ewt.Event.PipelineID != nil {
-			stages, _ := s.services.Event.GetPipelineStages(ctx, *ewt.Event.PipelineID)
-			if len(stages) > 0 {
-				stageID = &stages[0].ID
-			}
-		}
-
-		var added, removed int
-		var reconcileErr error
-		if ewt.Event.TagFormulaType == "advanced" && ewt.Event.TagFormula != "" {
-			added, removed, reconcileErr = s.services.Event.ReconcileEventParticipantsAdvanced(
-				ctx, ewt.Event.ID, ewt.Event.AccountID, ewt.Event.TagFormula, stageID,
-			)
-		} else {
-			added, removed, reconcileErr = s.services.Event.ReconcileEventParticipants(
-				ctx, ewt.Event.ID, ewt.Event.AccountID, ewt.Event.TagFormulaMode, ewt.Includes, ewt.Excludes, stageID,
-			)
-		}
-		if reconcileErr != nil {
-			log.Printf("[EVENT-SYNC] Error reconciling event '%s': %v", ewt.Event.Name, reconcileErr)
+		// The transaction re-reads the current rule and destination stage.
+		impact, reconcileErr := s.services.Event.ReconcileCurrentEvent(ctx, ewt.Event.ID, ewt.Event.AccountID, true, false, "worker", nil)
+		if errors.Is(reconcileErr, repository.ErrEventMembershipAuditOnly) || errors.Is(reconcileErr, repository.ErrEventMembershipFrozen) {
 			continue
 		}
-		if added > 0 || removed > 0 {
-			log.Printf("[EVENT-SYNC] Event '%s': +%d added, -%d removed", ewt.Event.Name, added, removed)
+		if reconcileErr != nil {
+			log.Printf("[EVENT-SYNC] Scheduled reconciliation failed (%T)", reconcileErr)
+			continue
+		}
+		if impact.Applied && impact.Created+impact.Activated+impact.Deactivated > 0 {
 			s.invalidateEventsCache(ewt.Event.AccountID)
-			if s.hub != nil {
-				s.hub.BroadcastToAccount(ewt.Event.AccountID, "event_participant_update", map[string]interface{}{
-					"event_id": ewt.Event.ID,
-					"action":   "tag_sync_reconcile",
-					"added":    added,
-					"removed":  removed,
-				})
-			}
+			s.broadcastEventMembership(ewt.Event.AccountID, ewt.Event.ID, "tag_sync_reconcile", impact)
 		}
 	}
 }

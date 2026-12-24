@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/naperu/clarin/internal/repository"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
@@ -35,8 +36,13 @@ func TestDeletionStalledWebsocketLeavesSessionUntouched(t *testing.T) {
 		device, calls := deletionTestStore(), []string{}
 		fingerprint := deviceSessionFingerprint(device)
 		device.Container = checkpointStoreFake{calls: &calls}
-		client := whatsmeow.NewClient(device, nil)
+		shared := &store.NoopStore{Error: errors.New("shared mapping store not allowed")}
+		device.LIDs = shared
+		client := newDeletionClient(device, nil)
 		defer client.Disconnect()
+		if isolated, ok := client.Store.LIDs.(*store.NoopStore); !ok || isolated == shared || isolated.Error != nil {
+			t.Fatal("logout connection retained the shared mapping store")
+		}
 		err := connectDeletionClient(ctx, client, stalledDeletionTransport{})
 		if !client.ManualHistorySyncDownload || client.DisableManualHistorySyncReceipt {
 			t.Fatal("cleanup must suppress background history downloads and keep provider receipts")
@@ -48,6 +54,50 @@ func TestDeletionStalledWebsocketLeavesSessionUntouched(t *testing.T) {
 			t.Fatal("failed upgrade affected the stored session or scheduled another client")
 		}
 	})
+}
+
+func TestDeletionAttemptTimeoutIncludesLifecycleWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := uuid.New()
+		current := &DeviceInstance{ID: id}
+		pool := &DevicePool{devices: map[uuid.UUID]*DeviceInstance{id: current}}
+		gate := pool.deviceLifecycleLock(id)
+		gate.RLock()
+		defer gate.RUnlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		var timing deletionTiming
+		_, err := pool.runDeletionAttempt(ctx, &repository.DeviceDeletion{DeviceID: id}, &timing)
+		timing.finish()
+		if !errors.Is(err, context.DeadlineExceeded) || timing.failureCode(err) != "whatsapp_cleanup_lifecycle_timeout" || timing.ms["lifecycle"] != 40000 {
+			t.Fatalf("lifecycle wait exceeded the attempt budget: %v", err)
+		}
+		if current.retired || pool.devices[id] != current {
+			t.Fatal("cancelled wait retired the active device")
+		}
+	})
+}
+
+func TestDeletionAttemptDiagnostics(t *testing.T) {
+	for _, tt := range []struct {
+		stage string
+		cause error
+		want  string
+	}{
+		{"provider", whatsmeow.ErrIQTimedOut, "whatsapp_cleanup_provider_timeout"},
+		{"finalize", context.DeadlineExceeded, "whatsapp_cleanup_sql_timeout"},
+		{"finalize", &pgconn.PgError{Code: "55P03"}, "whatsapp_cleanup_sql_lock"},
+		{"finalize", &pgconn.PgError{Code: "57014"}, "whatsapp_cleanup_sql_cancelled"},
+		{"store", context.DeadlineExceeded, "whatsapp_cleanup_storage_timeout"},
+		{"reservation", context.DeadlineExceeded, "whatsapp_cleanup_reservation_timeout"},
+		{"reservation", errDeletionReservation, "whatsapp_cleanup_reservation_busy"},
+		{"reservation", repository.ErrDeviceDeletionLeaseLost, "whatsapp_cleanup_lease_lost"},
+	} {
+		timing := deletionTiming{stage: tt.stage}
+		if code := timing.failureCode(tt.cause); code != tt.want {
+			t.Errorf("stage %s: got %s, want %s", tt.stage, code, tt.want)
+		}
+	}
 }
 
 func TestDeletionWaitsForStoreAfterProviderLogout(t *testing.T) {
