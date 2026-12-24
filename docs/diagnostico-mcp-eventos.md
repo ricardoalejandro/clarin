@@ -2,7 +2,25 @@
 
 La consulta adjunta permite saber si Clarín conserva el mensaje, si lo puso en cola para una suscripción y si el destino confirmó la recepción. Se ejecuta una sola vez en PostgreSQL. No despliega código, reinicia servicios, reenvía mensajes ni cambia permisos.
 
-## Ejecución
+## Comprobar una cuenta después de actualizar Clarín
+
+Desde la versión 1.0.72, el backend reconstruye las asociaciones de cada línea al iniciar su sesión. Usa las relaciones verificadas y fechadas de esa cuenta, dispositivo y sesión. Una referencia antigua de otro historial no autoriza envíos. Si una comprobación actual contradice el destinatario, Clarín detiene la respuesta. Conserva las fichas y evita modificar la tabla compartida de WhatsMeow.
+
+Después de aplicar las migraciones y conectar las líneas, el operador puede ejecutar [esta comprobación opcional](../scripts/qa/check-whatsapp-dot.sh) desde la raíz del proyecto. Sustituye el UUID de ejemplo por el de la cuenta. La consulta es de solo lectura y devuelve únicamente cantidades. No concede permisos, envía mensajes ni requiere instalar nada.
+
+```bash
+ssh vps_kvm2 'bash -s -- 00000000-0000-4000-8000-000000000001' < scripts/qa/check-whatsapp-dot.sh
+```
+
+Con PostgreSQL 16 y un rol de lectura ya configurado también puedes usar `bash scripts/qa/check-whatsapp-dot.sh --psql UUID_CUENTA`. Si aparece `no rows returned`, comprueba la cuenta y la base seleccionada. Una instalación anterior a las migraciones de esta versión carece de la tabla de destinos por sesión.
+
+1. Comprueba que `lineas_conectadas` coincide con las líneas de WhatsApp Web esperadas. Si faltan líneas o `lineas_sin_sesion_verificada` supera cero, revisa Dispositivos. Las líneas desconectadas quedan fuera del recuento de pares.
+2. `pares_verificados` cuenta relaciones locales de teléfono e identificador interno con fecha y prioridad suficiente. `pares_sin_coincidencia` debe ser cero. Si persiste alguna diferencia, revisa la línea antes de intentar otro envío. El recuento excluye referencias históricas sin verificar. Cero pares tampoco acredita que un destinatario esté disponible.
+3. Compara `conexiones_con_eventos` con `con_permiso_y_suscripcion`. La segunda cifra exige una suscripción vigente con permiso efectivo en esa misma sesión. Si esperas usar Dot y ambas cifras son cero, revisa la configuración. El panel **Configuración → Conexiones MCP → Comprobar suscripción** identifica la conexión concreta y avisa si la suscripción corresponde a una sesión anterior.
+4. Si aparece **Línea revinculada** o **Línea retirada**, sigue la [guía de reconexión](mcp-mensajeria.md). Un administrador debe seleccionar la línea en la conexión existente, revisar los números autorizados y renovar el permiso y la suscripción. Si ya aparece **Activo**, conserva la configuración.
+5. Para confirmar la entrega, usa un mensaje nuevo desde un número autorizado y comprueba que llegue una única respuesta por la línea prevista. Los recuentos no acreditan la entrega. Si falla, sigue el diagnóstico de un mensaje que se detalla abajo. Evita reenviar automáticamente los mensajes anteriores.
+
+## Seguir un mensaje concreto
 
 Usa [el script de diagnóstico](../scripts/qa/trace-mcp-event.sh) desde un equipo autorizado. Requiere PostgreSQL 16 y el esquema de números y menciones de Dot. Solo lee el mensaje que coincida con los tres parámetros y los registros relacionados. No lo instales en el servidor ni lo incorpores al arranque.
 

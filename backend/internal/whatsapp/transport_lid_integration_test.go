@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go.mau.fi/whatsmeow/store"
 	"os"
 	"strings"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"google.golang.org/protobuf/proto"
@@ -93,6 +93,31 @@ func TestScopedTransportFullMCP(t *testing.T) {
 	}
 	ok(shared.LIDMap.PutLIDMapping(ctx, lidB, pn)) // deliberately contradictory legacy store
 	setObserved(a, "usync_check")
+	// Simulate upgrading an existing, paired line. The new transport table
+	// starts empty while the line already has both verified and historic data.
+	hint := types.NewJID("12025550177", types.DefaultUserServer)
+	hintLID := types.NewJID("880000077", types.HiddenUserServer)
+	ok(p.observePeerIdentities(ctx, a, []domain.WhatsAppPeerObservation{peerObservation(hint, hintLID, "history_contact", nil, nil)}))
+	var historical int
+	ok(db.QueryRow(ctx, `SELECT count(*) FROM whatsapp_peer_identity_aliases
+		WHERE account_id=$1 AND device_id=$2 AND pn_jid=$3 AND observed_at IS NULL`,
+		a.AccountID, a.ID, hint.String()).Scan(&historical))
+	if historical != 1 {
+		t.Fatal("missing historical fixture")
+	}
+	_, e = db.Exec(ctx, "DELETE FROM whatsapp_transport_pairs WHERE account_id=$1 AND device_id=$2", a.AccountID, a.ID)
+	ok(e)
+	a.Client.Store.LIDs = &scopedLIDs{session: a.sessionContainer}
+	ok(p.bindTransportSession(ctx, a))
+	if v, err := a.Client.Store.LIDs.GetLIDForPN(ctx, hint); err != nil || !v.IsEmpty() {
+		t.Fatal("unverified history was promoted on upgrade", err)
+	}
+	if v, err := a.Client.Store.LIDs.GetPNForLID(ctx, lidA); err != nil || v != pn {
+		t.Fatal("verified identity missing after upgrade", err)
+	}
+	if v, err := a.Client.Store.LIDs.GetPNForLID(ctx, lidB); err != nil || !v.IsEmpty() {
+		t.Fatal("shared identity imported on upgrade", err)
+	}
 	chat, e := p.repos.Chat.GetOrCreate(ctx, a.AccountID, a.ID, pn.String(), "Test")
 	ok(e)
 	if chat.JID != pn.String() {

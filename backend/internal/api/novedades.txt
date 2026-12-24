@@ -1,3 +1,13 @@
+## 2026-12-24 · v1.0.72
+
+### Conversaciones en la línea correcta
+- Al conectar otra línea de WhatsApp, puedes seguir respondiendo en tus chats. Clarín comprueba el destinatario en la línea que elegiste.
+- Si vuelves a vincular el mismo número, Clarín recupera los chats que reconoce como tuyos. Si la sincronización se interrumpe, continúa desde donde quedó.
+
+### Revisa la conexión de Dot
+- Antes de retirar un dispositivo, verás qué conexiones y avisos dependen de él.
+- Si cambiaste la línea de Dot, abre Configuración → Conexiones MCP. Allí verás si falta elegir la línea, dar permiso o activar la suscripción.
+
 ## 2026-12-22 · v1.0.71
 
 ### Inscribe contactos por etiqueta
