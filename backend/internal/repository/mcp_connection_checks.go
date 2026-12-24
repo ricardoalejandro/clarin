@@ -35,7 +35,22 @@ WITH permissions AS (
 	WHERE s.account_id=$1 AND s.event_name=$2
 	ORDER BY s.client_id, s.events_revision DESC, (s.status='active') DESC, s.updated_at DESC, s.id
 )
-SELECT c.*, base.client_id IS NOT NULL, NOW(), d.id IS NOT NULL AND d.status IS DISTINCT FROM 'logged_out',
+SELECT c.*, base.client_id IS NOT NULL, NOW(),
+       CASE WHEN NOT c.events_enabled THEN ''
+            WHEN c.sender_device_id IS NULL OR c.sender_epoch_id IS NULL OR c.sender_phone=''
+              OR COALESCE(cardinality(c.events_authorized_phones),0)=0 THEN 'incomplete'
+            WHEN line.device_id IS NOT NULL AND d.status IS DISTINCT FROM 'logged_out' THEN ''
+            -- A new verified binding is only a recovery hint. Never select it,
+            -- grant it permission, or infer ownership from a phone alone.
+            WHEN EXISTS (
+              SELECT FROM mcp_clients original
+              JOIN mcp_verified_chat_lines candidate ON candidate.account_id=original.account_id
+                AND candidate.owner_id=original.sender_owner_id AND candidate.phone=original.sender_phone
+                AND candidate.epoch_id<>original.sender_epoch_id AND candidate.device_status='connected'
+              WHERE original.account_id=c.account_id AND original.id=c.id
+            ) THEN 'replaced'
+            WHEN d.id IS NULL THEN 'retired'
+            ELSE 'unavailable' END,
        consent.client_id IS NOT NULL, sub.events_revision,
        CASE WHEN sub.status='active' AND sub.expires_at>NOW() AND sub.online AND EXISTS (
          SELECT FROM permissions newer
@@ -63,7 +78,7 @@ LEFT JOIN (SELECT DISTINCT account_id,client_id FROM permissions) consent
   ON consent.account_id=c.account_id AND consent.client_id=c.id
 LEFT JOIN mcp_selected_chat_lines line
   ON line.account_id=c.account_id AND line.client_id=c.id AND line.device_id=c.sender_device_id
-LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=line.device_id
+LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=c.sender_device_id
 LEFT JOIN subscriptions sub ON sub.account_id=c.account_id AND sub.client_id=c.id`
 
 const mcpConnectionChecksSQL = mcpConnectionCheckProjectionSQL + ` ORDER BY c.created_at DESC,c.id`
@@ -75,7 +90,8 @@ func (r *MCPRepository) GetMessagingClientWithCheck(ctx context.Context, account
 
 type mcpConnectionEvidence struct {
 	checkedAt                  time.Time
-	lineValid, permission      bool
+	lineIssue                  string
+	permission                 bool
 	revision                   *int64
 	status                     string
 	authorized, online         bool
@@ -91,13 +107,13 @@ func (e mcpConnectionEvidence) apply(c *domain.MCPClient) {
 	check := &domain.MCPEventsCheck{CheckedAt: e.checkedAt}
 	c.EventsCheck, c.EventsStatus = check, "pending"
 	switch {
-	case !e.lineValid:
-		check.State = "unavailable"
-	case e.revision != nil && *e.revision != c.EventsRevision:
+	case e.lineIssue != "":
+		check.State = e.lineIssue
+	case !e.permission && e.revision != nil && *e.revision != c.EventsRevision:
 		check.State = "changed"
 	case !e.permission:
 		check.State = "permission"
-	case !e.authorized || e.revision == nil || e.expiresAt == nil || (e.status != "active" && e.status != "error" && e.status != "session_mismatch"):
+	case !e.authorized || e.revision == nil || *e.revision != c.EventsRevision || e.expiresAt == nil || (e.status != "active" && e.status != "error" && e.status != "session_mismatch"):
 		check.State = "missing"
 	default:
 		check.ExpiresAt, check.LastDeliveredAt = e.expiresAt, e.lastDeliveredAt

@@ -62,7 +62,7 @@ func (p *DevicePool) scopedPeerPhoneJID(ctx context.Context, instance *DeviceIns
 	return phoneIdentityJID(pn)
 }
 
-// Incoming PN messages may have SenderAlt filled from whatsmeow's shared
+// Incoming PN messages may have SenderAlt filled from the SDK
 // encryption cache after wire parsing. It cannot establish a new local pair.
 func messageSourceWithVerifiedPNAlt(source types.MessageSource, verifiedLID types.JID) types.MessageSource {
 	if !source.IsFromMe && source.Sender.Server == types.DefaultUserServer && source.SenderAlt.Server == types.HiddenUserServer && source.SenderAlt.ToNonAD() != verifiedLID.ToNonAD() {
@@ -79,7 +79,11 @@ func (p *DevicePool) messageSourceWithScopedPNAlt(ctx context.Context, instance 
 	if p != nil && p.repos != nil && p.repos.Chat != nil && instance != nil {
 		aliases, err := p.repos.Chat.WhatsAppPeerAliases(ctx, instance.AccountID, instance.ID, []string{source.Sender.ToNonAD().String()})
 		if err == nil {
-			verified, _ = types.ParseJID(aliases.LIDForPN[source.Sender.ToNonAD().String()])
+			pn := source.Sender.ToNonAD().String()
+			fact := aliases.AliasFields[pn]
+			if fact.ObservedAt != nil && domain.WhatsAppIdentitySourcePriority(fact.Source) >= 80 {
+				verified, _ = types.ParseJID(aliases.LIDForPN[pn])
+			}
 		}
 	}
 	return messageSourceWithVerifiedPNAlt(source, verified)

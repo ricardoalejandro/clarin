@@ -1464,6 +1464,7 @@ func (s *Server) setupRoutes() {
 	// Messaging connections are administered solely within the authenticated account.
 	accountMCP := protected.Group("/settings/mcp", s.messagingAdminMiddleware)
 	accountMCP.Get("/senders", s.handleMessagingSenders)
+	accountMCP.Get("/device-impact", s.handleMessagingDeviceImpact)
 	accountMCP.Get("/clients", s.handleMessagingClients)
 	accountMCP.Get("/clients/:id", s.handleMessagingClient)
 	accountMCP.Post("/clients", s.handleMessagingClientCreate)

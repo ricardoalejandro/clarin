@@ -33,10 +33,12 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
   const shared = usesSharedDot(events)
   const restricted = eventAccess(access, events)
   const changesMode = wasShared !== shared
+  const changesLine = initial.events_enabled && events.enabled && connectionAccess(initial).epoch !== restricted.epoch
+  const needsConfirmation = changesLine || changesMode
   const payload = editedClientPayload(initial, restricted, senders, policy, events)
   const stale = initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
     initial.notice_revision !== connection.notice_revision || initial.notice_members_revision !== connection.notice_members_revision
-  const canSave = !locked && !stale && payload && (!changesMode || confirmed)
+  const canSave = !locked && !stale && payload && (!needsConfirmation || confirmed)
   const dirty = JSON.stringify([access, policy, events]) !== JSON.stringify([connectionAccess(initial), connectionFilePolicy(initial), connectionEventSettings(initial)])
   const cancel = () => {
     if (locked) return
@@ -77,19 +79,26 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
         }} />
       {initial.events_enabled && !events.enabled && <p className="text-[13px] font-medium text-amber-900">Al guardar se cancelarán la suscripción de Dot y las entregas pendientes.</p>}
       <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>
-      {changesMode && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">
-        <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />Cambian los permisos de esta conexión</p>
-        <p>{shared && noticesEnabled(events)
-          ? 'Dot podrá responder y enviar los avisos privados seleccionados. Se desactivarán el envío libre y la consulta del historial general.'
-          : shared
-          ? 'Dot solo podrá responder en el chat que recibió el mensaje. Esta conexión no podrá consultar el historial general ni iniciar envíos a otros destinos.'
-          : access.profile === 'read'
-            ? 'Con este cambio, ChatGPT podrá consultar el historial de chats de esta cuenta.'
-            : 'Con este cambio, ChatGPT podrá iniciar envíos a otros destinatarios.' + (access.profile === 'read_send' ? ' También podrá leer el historial de la cuenta.' : '')}</p>
-        <p>Se cerrarán las sesiones actuales. Tendrás que volver a autorizar la conexión en ChatGPT{events.enabled ? ' y renovar la suscripción de Dot' : ''}.</p>
+      {needsConfirmation && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">
+        <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />{changesMode ? 'Cambian los permisos de esta conexión' : 'Vas a cambiar la línea de Dot'}</p>
+        {changesLine && <>
+          <p>Se cancelarán la suscripción anterior y sus entregas pendientes. Si hay un envío en curso, comprueba el resultado antes de repetirlo.</p>
+          {(noticesEnabled(initial) || noticesEnabled(events)) && <p>Revisa los avisos privados pendientes. La nueva línea necesita su propia autorización.</p>}
+          {!changesMode && <p>Vuelve a autorizar esta conexión en ChatGPT y solicita una nueva suscripción de Dot.</p>}
+        </>}
+        {changesMode && <>
+          <p>{shared && noticesEnabled(events)
+            ? 'Dot podrá responder y enviar los avisos privados seleccionados. Se desactivarán el envío libre y la consulta del historial general.'
+            : shared
+            ? 'Dot solo podrá responder en el chat que recibió el mensaje. Esta conexión no podrá consultar el historial general ni iniciar envíos a otros destinos.'
+            : access.profile === 'read'
+              ? 'Con este cambio, ChatGPT podrá consultar el historial de chats de esta cuenta.'
+              : 'Con este cambio, ChatGPT podrá iniciar envíos a otros destinatarios.' + (access.profile === 'read_send' ? ' También podrá leer el historial de la cuenta.' : '')}</p>
+          <p>Se cerrarán las sesiones actuales. Tendrás que volver a autorizar la conexión en ChatGPT{events.enabled ? ' y renovar la suscripción de Dot' : ''}.</p>
+        </>}
         <label className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold">
           <input type="checkbox" className="h-4 w-4 shrink-0 accent-amber-800" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-          Confirmo el cambio de permisos
+          {changesMode ? 'Confirmo el cambio de permisos' : 'Confirmo el cambio de línea'}
         </label>
       </div>}
     </fieldset>

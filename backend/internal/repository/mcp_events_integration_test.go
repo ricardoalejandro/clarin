@@ -451,3 +451,37 @@ func TestMCPEventsReadFailureDoesNotCancelQueue(t *testing.T) {
 		t.Fatal("following event blocked", err)
 	}
 }
+
+func TestMCPEventsNativeSenderMustStillMatch(t *testing.T) {
+	f := newTimeQueryFixture(t)
+	line := eventTestLine(t, f)
+	eventTestSubscribe(t, f, line, "native-sender")
+	const pn = "51900000001"
+	const lid = "880000001@lid"
+	incoming := func(m *domain.Message) { m.InboundLID = lid }
+	f.exec(t, `INSERT INTO whatsapp_identity_scopes(account_id,device_id,session_fingerprint,session_generation) VALUES($1,$2,$3,1)`, line.actor.Account, line.device, line.epoch.String())
+	f.exec(t, `INSERT INTO whatsapp_peer_identity_aliases(account_id,device_id,pn_jid,lid_jid,source,source_priority,received_at,session_generation)
+        VALUES($1,$2,$3,$4,'history_contact',30,now(),1)`, line.actor.Account, line.device, pn+"@s.whatsapp.net", lid)
+	eventTestMessage(t, f, line, pn, true, incoming)
+	if eventTestCount(t, f) != 0 {
+		t.Fatal("history-only alias authorized event")
+	}
+	f.exec(t, `UPDATE whatsapp_peer_identity_aliases SET observed_at=now(), source='message',source_priority=80 WHERE device_id=$1`, line.device)
+	eventTestMessage(t, f, line, pn, true, incoming)
+	if eventTestCount(t, f) != 1 {
+		t.Fatal("direct event missing")
+	}
+	f.exec(t, `UPDATE whatsapp_peer_identity_aliases SET lid_jid='880000002@lid' WHERE device_id=$1`, line.device)
+	eventTestMessage(t, f, line, pn, true, incoming)
+	if eventTestCount(t, f) != 1 {
+		t.Fatal("new person inherited old authorization")
+	}
+	var allowed bool
+	if err := f.db.QueryRow(f.ctx, `SELECT EXISTS(SELECT FROM mcp_event_outbox o `+mcpEventMessageJoins+` WHERE `+mcpEventMessageEligible+`)`).Scan(&allowed); err != nil || allowed {
+		t.Fatal("old event eligible after reassignment", err)
+	}
+	ctx := context.WithValue(f.ctx, mcpEventReplyKey{}, mcpEventReply{inboundLID: lid})
+	if !MCPEventPeerMatches(ctx, lid) || MCPEventPeerMatches(ctx, "880000002@lid") {
+		t.Fatal("event redirected")
+	}
+}

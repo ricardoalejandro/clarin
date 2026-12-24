@@ -84,6 +84,9 @@ func (r *ChatRepository) EnsureWhatsAppIdentitySession(ctx context.Context, acco
 			return 0, err
 		}
 	} else {
+		if _, err = tx.Exec(ctx, `DELETE FROM whatsapp_transport_pairs WHERE account_id=$1 AND device_id=$2`, accountID, deviceID); err != nil {
+			return 0, err
+		}
 		if _, err = tx.Exec(ctx, `DELETE FROM whatsapp_peer_identity_fields WHERE account_id=$1 AND device_id=$2`, accountID, deviceID); err != nil {
 			return 0, err
 		}

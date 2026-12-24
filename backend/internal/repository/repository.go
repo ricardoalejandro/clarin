@@ -2295,9 +2295,9 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 		                      quoted_message_id, quoted_body, quoted_sender, quoted_is_from_me,
 		                      poll_question, poll_max_selections,
 		                      is_revoked, is_view_once, latitude, longitude,
-		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits,mcp_hide_after,album_id,album_index)
+		                      contact_name, contact_phone, contact_vcard, provider, template_name, sender, attention_through_at, attention_through_id, defer_attention, send_operation_id, group_mentions, media_unavailable_reason,link_preview,link_preview_media_asset_id,forwarding,forwarding_source,audio_ptt,sharing_limits,mcp_hide_after,album_id,album_index,wa_inbound_lid)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb,$46::timestamptz,$47::text,$48::integer)
+		        $22, $23, $24, $25, $26, $27, $28, $29, $30, COALESCE(NULLIF($31::text, ''), 'whatsapp_web'), $32, $33, $34, $35, $36, $37, $38::jsonb, $39,$40::jsonb,$41,$42::jsonb,$43::text,$44::boolean,$45::jsonb,$46::timestamptz,$47::text,$48::integer,NULLIF($49::text,''))
 		ON CONFLICT (chat_id, message_id) DO NOTHING
 		RETURNING id, created_at,body,is_revoked,is_edited,link_preview,link_preview_media_asset_id,link_preview_version
 	`, msg.AccountID, msg.DeviceID, msg.ChatID, msg.MessageID, msg.FromJID, msg.FromName, msg.Body,
@@ -2307,7 +2307,7 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 			msg.PollQuestion, msg.PollMaxSelections,
 			msg.IsRevoked, msg.IsViewOnce, msg.Latitude, msg.Longitude,
 			msg.ContactName, msg.ContactPhone, msg.ContactVCard, msg.Provider, msg.TemplateName,
-			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits, msg.MCPHideAfter, msg.AlbumID, msg.AlbumIndex,
+			msg.Sender, msg.AttentionThroughAt, msg.AttentionThroughID, msg.DeferAttention, msg.SendOperationID, msg.Mentions, msg.MediaUnavailableReason, msg.LinkPreview, msg.LinkPreviewMediaAssetID, msg.Forwarding, msg.ForwardingSource, msg.AudioPTT, msg.SharingLimits, msg.MCPHideAfter, msg.AlbumID, msg.AlbumIndex, msg.InboundLID,
 		).Scan(&msg.ID, &msg.CreatedAt, &msg.Body, &msg.IsRevoked, &msg.IsEdited, &msg.LinkPreview, &msg.LinkPreviewMediaAssetID, &msg.LinkPreviewVersion)
 	}
 	tx, err := r.db.Begin(ctx)

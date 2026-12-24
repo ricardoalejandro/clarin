@@ -137,7 +137,9 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
         CREATE TABLE contacts(custom_name text, name text, last_name text, short_name text, push_name text, company text);
-        CREATE TABLE chats(canonical_chat_id uuid, name text);
+        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
+        CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
+        CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE messages(id uuid,account_id uuid,timestamp timestamptz,body text,media_filename text,is_revoked boolean,is_view_once boolean);
         INSERT INTO messages(account_id,body) SELECT id,'¡Sí, Muñoz!' FROM accounts;
         CREATE TABLE api_keys (account_id UUID, key_hash TEXT)`)
@@ -264,6 +266,10 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612210001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612220001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612220001_event_membership_defaults'`)
+	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
+	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
+	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
+	check(`SELECT NOT EXISTS(SELECT FROM whatsapp_transport_pairs) AND NOT EXISTS(SELECT FROM whatsapp_private_history_jobs)`)
 	// The previous server's startup insert must preserve all existing choices.
 	exec(`INSERT INTO event_membership_policy_state (account_id) SELECT id FROM accounts ON CONFLICT DO NOTHING`)
 	check(`SELECT count(*)=5

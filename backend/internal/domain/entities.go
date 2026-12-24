@@ -632,6 +632,7 @@ type OpportunitySummary struct {
 
 // Message represents a WhatsApp message
 type Message struct {
+	InboundLID              string                `json:"-"` // Native private sender before phone normalization, never inferred.
 	AlbumID                 *string               `json:"album_id,omitempty"`
 	AlbumIndex              *int32                `json:"album_index,omitempty"`
 	MCPHideAfter            *time.Time            `json:"-"`

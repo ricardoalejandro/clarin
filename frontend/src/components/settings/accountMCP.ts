@@ -1,7 +1,7 @@
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 
 export interface DotCheck {
-  state: 'active' | 'offline' | 'expired' | 'permission' | 'unavailable' | 'error' | 'missing' | 'changed' | 'session_mismatch'
+  state: 'active' | 'offline' | 'expired' | 'permission' | 'unavailable' | 'retired' | 'replaced' | 'incomplete' | 'error' | 'missing' | 'changed' | 'session_mismatch'
   checked_at: string
   expires_at?: string
   last_delivered_at?: string
@@ -234,8 +234,18 @@ export function connectionEventStatus(connection: Connection): keyof typeof even
 
 const dotLabels: Record<DotCheck['state'], string> = {
   active: 'Activo', offline: 'Vinculado · WhatsApp desconectado', unavailable: 'Revisar línea',
+  retired: 'Línea retirada', replaced: 'Línea revinculada', incomplete: 'Configuración incompleta',
   expired: 'Suscripción vencida', permission: 'Revisar permiso', missing: 'Sin suscripción',
   changed: 'Revisar cambios', error: 'Error', session_mismatch: 'Suscripción en otra sesión',
+}
+
+export function dotLineIssue(state?: DotCheck['state']) {
+  switch (state) {
+    case 'retired': return 'Dot sigue asociado a un equipo que se eliminó. Vincula el equipo correcto en Dispositivos antes de elegirlo en Editar.'
+    case 'replaced': return 'Hay una nueva vinculación para el mismo titular. En Editar, selecciona en «Enviar desde» la línea que reconoces. Los permisos anteriores no se transfieren.'
+    case 'incomplete': return 'Falta completar la configuración. En Editar, revisa la línea de envío y los números autorizados.'
+    case 'unavailable': return 'La línea elegida ya no está disponible. Revisa el dispositivo y selecciona su línea en Editar.'
+  }
 }
 
 export function dotLabel(connection: Connection, lineConnected?: boolean) {

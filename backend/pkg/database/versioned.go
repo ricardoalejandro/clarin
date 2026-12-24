@@ -278,6 +278,13 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612240001_whatsapp_transport_identity": `SELECT EXISTS (
+        SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='messages' AND column_name='wa_inbound_lid' AND data_type='text'
+    ) AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid=to_regclass('whatsapp_transport_pairs') AND contype IN ('p','u') AND convalidated)`,
+	"202612240002_whatsapp_private_history_jobs": `SELECT to_regclass('whatsapp_private_history_jobs_due') IS NOT NULL
+        AND to_regclass('whatsapp_private_history_jobs_lease') IS NOT NULL
+        AND (SELECT count(*)=14 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='whatsapp_private_history_jobs'
+            AND column_name IN ('account_id','device_id','epoch_id','session_generation','owner_id','chat_id','evidence_version','state','attempts','projection_attempts','last_error_code','next_attempt_at','lease_id','updated_at'))`,
 	"202612220001_event_membership_defaults": `SELECT EXISTS (
 		SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 		WHERE a.attrelid='event_membership_policy_state'::regclass AND a.attname='mode'

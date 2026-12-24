@@ -26,7 +26,11 @@ func TestMCPConnectionEvidence(t *testing.T) {
 		{"offline", "pending", func(e *mcpConnectionEvidence) { e.online = false }, true},
 		{"expired", "pending", func(e *mcpConnectionEvidence) { e.expiresAt = &now }, true},
 		{"permission", "pending", func(e *mcpConnectionEvidence) { e.permission = false }, false},
-		{"unavailable", "pending", func(e *mcpConnectionEvidence) { e.lineValid = false }, false},
+		{"unavailable", "pending", func(e *mcpConnectionEvidence) { e.lineIssue = "unavailable" }, false},
+		{"incomplete", "pending", func(e *mcpConnectionEvidence) { e.lineIssue = "incomplete" }, false},
+		{"replaced", "pending", func(e *mcpConnectionEvidence) { e.lineIssue = "replaced" }, false},
+		{"retired", "pending", func(e *mcpConnectionEvidence) { e.lineIssue = "retired" }, false},
+		{"missing", "pending", func(e *mcpConnectionEvidence) { e.revision = &older }, false},
 		{"error", "error", func(e *mcpConnectionEvidence) { e.status = "error" }, true},
 		{"missing", "pending", func(e *mcpConnectionEvidence) { e.authorized = false }, false},
 		{"missing", "pending", func(e *mcpConnectionEvidence) { e.status = "closed" }, false},
@@ -34,7 +38,7 @@ func TestMCPConnectionEvidence(t *testing.T) {
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			c := &domain.MCPClient{EventsEnabled: true, EventsRevision: revision}
-			e := mcpConnectionEvidence{checkedAt: now, lineValid: true, permission: true, revision: &revision,
+			e := mcpConnectionEvidence{checkedAt: now, permission: true, revision: &revision,
 				status: "active", authorized: true, online: true, expiresAt: &expiry, lastDeliveredAt: &now}
 			tc.change(&e)
 			e.apply(c)

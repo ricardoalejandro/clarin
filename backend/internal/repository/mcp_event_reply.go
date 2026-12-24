@@ -15,8 +15,8 @@ import (
 type mcpEventReplyKey struct{}
 
 type mcpEventReply struct {
-	eventID, jid  string
-	chat, message uuid.UUID
+	eventID, jid, inboundLID string
+	chat, message            uuid.UUID
 }
 
 func eventReplyFromContext(ctx context.Context) mcpEventReply {
@@ -66,7 +66,7 @@ func (r *Repositories) BindMCPEventReply(ctx context.Context, p MCPChatActor, ev
 
 func lookupMCPEventReply(ctx context.Context, db mcpSendQueryer, p MCPChatActor, eventID string, lock bool) (mcpEventReply, error) {
 	reply := mcpEventReply{eventID: eventID}
-	q := `SELECT ch.id,m.id,ch.jid FROM mcp_event_outbox o ` + mcpEventMessageJoins + `
+	q := `SELECT ch.id,m.id,ch.jid,COALESCE(m.wa_inbound_lid,'') FROM mcp_event_outbox o ` + mcpEventMessageJoins + `
 	 WHERE o.event_id=$1 AND g.account_id=$2 AND g.client_id=$3 AND g.user_id=$4 AND g.session_id=$5
 	 AND event_client.events_replies_only AND event_client.send_only
 	 AND o.status IN ('sending','delivered') AND s.expires_at>clock_timestamp()
@@ -76,7 +76,7 @@ func lookupMCPEventReply(ctx context.Context, db mcpSendQueryer, p MCPChatActor,
 		// after waiting for other reservations and serialize with revocation.
 		q += " FOR SHARE OF s,o,m"
 	}
-	err := db.QueryRow(ctx, q, eventID, p.Account, p.Client, p.User, p.Session).Scan(&reply.chat, &reply.message, &reply.jid)
+	err := db.QueryRow(ctx, q, eventID, p.Account, p.Client, p.User, p.Session).Scan(&reply.chat, &reply.message, &reply.jid, &reply.inboundLID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mcpEventReply{}, ErrMCPEventUnauthorized
 	}
