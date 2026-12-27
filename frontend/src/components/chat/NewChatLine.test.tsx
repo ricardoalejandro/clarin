@@ -9,6 +9,20 @@ beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false, addEventLi
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('new chat sender', () => {
+  it('never drops an explicitly selected LID contact when opening by username', async () => {
+    const created = vi.fn()
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response({ success: true, proof: 'proof', expires: 42 }))
+      .mockResolvedValueOnce(response({ success: true, chat_id: 'linked' }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<NewChatModal isOpen devices={devices} preferredDeviceId="b" onClose={vi.fn()} onChatCreated={created}
+      initialContact={{ id: 'contact', jid: '123456789@lid', whatsapp_username: 'test.account', name: 'Name', custom_name: null, push_name: null, avatar_url: null, phone: null }} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Vincular y abrir/ }))
+    await waitFor(() => expect(created).toHaveBeenCalledWith('linked', 'b'))
+    for (const [, init] of fetcher.mock.calls) {
+      expect(JSON.parse(init.body)).toMatchObject({ device_id: 'b', contact_id: 'contact', username: '@test.account' })
+    }
+  })
   it('does not silently replace an unavailable selection with the first connected device', () => {
     render(<NewChatModal isOpen devices={devices} preferredDeviceId="offline" onClose={vi.fn()} onChatCreated={vi.fn()} />)
     expect(screen.getByLabelText('Dispositivo de WhatsApp')).toHaveValue('')

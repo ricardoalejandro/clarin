@@ -1,0 +1,16 @@
+{
+  "summary": "Ficha común de contacto, historial compartido, acceso por usuario de WhatsApp, etapas desde Chats, reglas y reactivación de eventos, selección y traslado en bloque en los dos tableros.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "data",
+  "migrations": ["202612280001_contact_observation_history"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar un respaldo previo. Medir el volumen y los tiempos de bloqueo en una copia, comparar recuentos de interacciones por cuenta, origen y contacto y revisar las filas ambiguas sin reasignar.",
+    "Probar que una nota de un lead se ve en el contacto, los demás leads, eventos y programas y que sobrevive al borrado del lead. Comprobar los permisos de notas académicas, autor y fijados.",
+    "Verificar etiquetas, sincronización de Google, apertura de chat por línea y usuario con y sin clave en una cuenta de prueba. Comprobar la respuesta al alternar contactos y al maximizar.",
+    "Revisar fórmulas, inscripción en la primera etapa, baja al retirar una etiqueta, conservación al completar y reactivación explícita. Validar cambios de etapa por selección y por columnas filtradas en ambos tableros."
+  ],
+  "compatible": false,
+  "recovery": "Conservar el historial en Contacto, incluidas las escrituras posteriores a la actualización. El código anterior que consulta notas por lead_id no puede reconstruir la propiedad histórica. Priorizar una corrección hacia adelante. Una restauración completa requiere un respaldo previo verificado, conciliación de escrituras nuevas y autorización independiente."
+}

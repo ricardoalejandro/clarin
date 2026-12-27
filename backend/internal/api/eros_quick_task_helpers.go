@@ -135,8 +135,8 @@ func (s *Server) quickFollowupPriority(ctx context.Context, accountID, actorID u
 		) chat_stats ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT MAX(i.created_at) AS last_interaction_at
-			FROM interactions i
-			WHERE i.account_id=l.account_id AND (i.lead_id=l.id OR i.contact_id=l.contact_id)
+			FROM `+repository.ContactObservationRowsSQL+` i
+			WHERE i.account_id=l.account_id AND (i.contact_id=l.contact_id OR (i.contact_id IS NULL AND l.contact_id IS NULL AND i.lead_id=l.id))
 		) interaction_stats ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) FILTER (WHERE t.status='pending' AND t.due_at<NOW()) AS overdue_count,

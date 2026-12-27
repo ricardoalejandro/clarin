@@ -4199,7 +4199,7 @@ func (r *ContactRepository) mergeEventParticipants(ctx context.Context, tx pgx.T
 	`
 	if _, err := tx.Exec(ctx, pairs+`
 		UPDATE interactions i
-		SET participant_id = pairs.dst_id, contact_id = $2::uuid
+		SET participant_id = pairs.dst_id, contact_id = COALESCE(i.contact_id,$2::uuid)
 		FROM pairs
 		WHERE i.account_id = $1 AND i.participant_id = pairs.src_id
 	`, accountID, keepID, mergeIDs); err != nil {
@@ -4508,6 +4508,15 @@ func (r *ContactRepository) mergeProgramParticipants(ctx context.Context, tx pgx
 		SET participant_id = pairs.dst_id, contact_id = $2::uuid, updated_at = NOW()
 		FROM pairs
 		WHERE pn.account_id = $1 AND pn.participant_id = pairs.src_id
+	`, accountID, keepID, mergeIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, pairs+`
+		UPDATE interactions i
+		SET program_participant_id=pairs.dst_id, contact_id=$2::uuid
+		FROM pairs
+		WHERE i.account_id=$1 AND i.program_participant_id=pairs.src_id
+		  AND (i.contact_id IS NULL OR i.contact_id=$2::uuid OR i.contact_id=ANY($3::uuid[]))
 	`, accountID, keepID, mergeIDs); err != nil {
 		return err
 	}
@@ -5101,19 +5110,27 @@ func (r *LeadRepository) GetSummariesByContactID(ctx context.Context, accountID,
 }
 
 func (r *LeadRepository) Delete(ctx context.Context, accountID, id uuid.UUID) error {
-	cmd, err := r.db.Exec(ctx, `DELETE FROM leads WHERE account_id = $1 AND id = $2`, accountID, id)
-	if err != nil {
-		return err
-	}
-	if cmd.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return nil
+	return r.deleteRows(ctx, accountID, "l.id=$2", true, id)
 }
 
 func (r *LeadRepository) DeleteBatch(ctx context.Context, accountID uuid.UUID, ids []uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM leads WHERE account_id = $1 AND id = ANY($2)`, accountID, ids)
-	return err
+	return r.deleteRows(ctx, accountID, "l.id=ANY($2::uuid[])", false, ids)
+}
+
+func (r *LeadRepository) deleteRows(ctx context.Context, accountID uuid.UUID, filter string, requireMatch bool, args ...any) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	cmd, err := deleteLeadRows(ctx, tx, accountID, filter, args...)
+	if err != nil {
+		return err
+	}
+	if requireMatch && cmd.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return tx.Commit(ctx)
 }
 
 // GetContactIDForLead returns the contact_id linked to a lead, or nil.
@@ -5127,8 +5144,7 @@ func (r *LeadRepository) GetContactIDForLead(ctx context.Context, leadID uuid.UU
 }
 
 func (r *LeadRepository) DeleteAll(ctx context.Context, accountID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM leads WHERE account_id = $1`, accountID)
-	return err
+	return r.deleteRows(ctx, accountID, "TRUE", false)
 }
 
 // ArchiveLead sets or clears the archived flag on a lead.
@@ -6704,17 +6720,9 @@ func (r *EventRepository) UpdateWithExpectedStatus(ctx context.Context, e *domai
 	return true, nil
 }
 
-func (r *EventRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	// Cascade deletes participants and interactions via FK
-	_, err := r.db.Exec(ctx, `DELETE FROM interactions WHERE event_id = $1`, id)
-	if err != nil {
-		return err
-	}
-	_, err = r.db.Exec(ctx, `DELETE FROM event_participants WHERE event_id = $1`, id)
-	if err != nil {
-		return err
-	}
-	_, err = r.db.Exec(ctx, `DELETE FROM events WHERE id = $1`, id)
+func (r *EventRepository) Delete(ctx context.Context, accountID, id uuid.UUID) error {
+	// Participants cascade. Both provenance FKs on interactions are SET NULL.
+	_, err := r.db.Exec(ctx, `DELETE FROM events WHERE id = $1 AND account_id=$2`, id, accountID)
 	return err
 }
 
@@ -6882,10 +6890,11 @@ func (r *EventRepository) GetStageNameCounts(ctx context.Context, eventID uuid.U
 
 func (r *EventRepository) GetByContactID(ctx context.Context, accountID, contactID uuid.UUID) ([]*domain.Event, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT DISTINCT e.id, e.account_id, e.folder_id, e.pipeline_id, e.name, e.description, e.event_date, e.event_end, e.location, e.status, e.color, e.tag_formula_mode, e.tag_formula, e.tag_formula_type, e.rule_revision, e.created_by, e.created_at, e.updated_at
+		SELECT e.id, e.account_id, e.folder_id, e.pipeline_id, e.name, e.description, e.event_date, e.event_end, e.location, e.status, e.color, e.tag_formula_mode, e.tag_formula, e.tag_formula_type, e.rule_revision, e.created_by, e.created_at, e.updated_at
 		FROM events e
-		JOIN event_participants ep ON ep.event_id = e.id
-		WHERE e.account_id = $1 AND ep.contact_id = $2 AND ep.membership_state='active'
+		WHERE e.account_id = $1 AND EXISTS (
+			SELECT 1 FROM event_participants ep JOIN contacts c ON c.id=ep.contact_id AND c.account_id=e.account_id
+			WHERE ep.event_id=e.id AND ep.contact_id=$2 AND ep.membership_state='active')
 		ORDER BY COALESCE(e.event_date, e.created_at) DESC
 	`, accountID, contactID)
 	if err != nil {
@@ -8517,6 +8526,19 @@ func (r *ParticipantRepository) LinkContact(ctx context.Context, accountID, even
 	if !contactValid {
 		return fmt.Errorf("participant or contact not found in account")
 	}
+	// Only first-time ownership of a participant can claim unlinked notes.
+	// Relinking a participant never moves existing history between contacts.
+	if _, err := tx.Exec(ctx, `
+		UPDATE interactions i
+		SET contact_id=$4,source_label=CASE WHEN btrim(i.source_label)='' THEN 'Evento · '||e.name ELSE i.source_label END
+		FROM event_participants ep JOIN events e ON e.id=ep.event_id
+		WHERE i.account_id=$1 AND e.account_id=$1 AND e.id=$2 AND ep.id=$3
+		  AND ep.contact_id IS NULL AND ep.lead_id IS NULL AND ep.membership_state='active'
+		  AND i.participant_id=ep.id AND (i.event_id IS NULL OR i.event_id=e.id)
+		  AND i.contact_id IS NULL AND i.lead_id IS NULL AND i.program_participant_id IS NULL
+	`, accountID, eventID, participantID, contactID); err != nil {
+		return err
+	}
 	result, err := tx.Exec(ctx, `UPDATE event_participants SET contact_id=$1,updated_at=NOW() WHERE id=$2 AND event_id=$3 AND membership_state='active'`, contactID, participantID, eventID)
 	if err != nil {
 		return err
@@ -8527,9 +8549,8 @@ func (r *ParticipantRepository) LinkContact(ctx context.Context, accountID, even
 	return tx.Commit(ctx)
 }
 
-func (r *ParticipantRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	_, _ = r.db.Exec(ctx, `DELETE FROM interactions WHERE participant_id = $1`, id)
-	_, err := r.db.Exec(ctx, `DELETE FROM event_participants WHERE id = $1`, id)
+func (r *ParticipantRepository) Delete(ctx context.Context, accountID, id uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM event_participants ep USING events e WHERE ep.id=$1 AND e.id=ep.event_id AND e.account_id=$2`, id, accountID)
 	return err
 }
 
@@ -8585,20 +8606,28 @@ func (r *InteractionRepository) Create(ctx context.Context, i *domain.Interactio
 	return r.db.QueryRow(ctx, `
 		WITH inserted AS (
 			INSERT INTO interactions (id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at, program_id, program_session_id, program_participant_id, source_label)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text)
-			RETURNING id, created_by
+			SELECT $1,$2,ct.id,
+			       CASE WHEN $7::varchar='note' AND ct.id IS NOT NULL THEN NULL ELSE l.id END,
+			       $5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
+			       CASE WHEN $18::text<>'' THEN $18 WHEN l.id IS NOT NULL THEN 'Oportunidad · ' || l.title ELSE '' END
+			FROM (SELECT $3::uuid AS requested_contact,$4::uuid AS requested_lead) request
+			LEFT JOIN leads l ON l.id=request.requested_lead AND l.account_id=$2
+			LEFT JOIN contacts ct ON ct.id=COALESCE(request.requested_contact,l.contact_id) AND ct.account_id=$2
+			WHERE (request.requested_lead IS NULL OR l.id IS NOT NULL AND (request.requested_contact IS NULL OR l.contact_id=request.requested_contact))
+			  AND (COALESCE(request.requested_contact,l.contact_id) IS NULL OR ct.id IS NOT NULL)
+			RETURNING id,created_by,contact_id,lead_id,source_label
 		)
-		SELECT inserted.id,
+		SELECT inserted.id,inserted.contact_id,inserted.lead_id,inserted.source_label,
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''))
 		FROM inserted
 		LEFT JOIN users u ON u.id=inserted.created_by
-	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel).Scan(&i.ID, &i.CreatedByName)
+	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel).Scan(&i.ID, &i.ContactID, &i.LeadID, &i.SourceLabel, &i.CreatedByName)
 }
 
 func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountID, participantID uuid.UUID) ([]*domain.Interaction, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
-		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
+		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
 		LEFT JOIN users u ON u.id = i.created_by
@@ -8622,34 +8651,7 @@ func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountI
 }
 
 func (r *InteractionRepository) GetByContactID(ctx context.Context, accountID, contactID uuid.UUID, limit, offset int) ([]*domain.Interaction, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
-		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name, e.name as event_name,
-		       i.program_id, i.program_session_id, i.program_participant_id, COALESCE(i.source_label, '')
-		FROM interactions i
-		LEFT JOIN users u ON u.id = i.created_by
-		LEFT JOIN events e ON e.id = i.event_id
-		WHERE i.account_id = $1 AND i.contact_id = $2
-		ORDER BY i.created_at DESC
-		LIMIT $3 OFFSET $4
-	`, accountID, contactID, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var interactions []*domain.Interaction
-	for rows.Next() {
-		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.EventName, &it.ProgramID, &it.ProgramSessionID, &it.ProgramParticipantID, &it.SourceLabel); err != nil {
-			return nil, err
-		}
-		interactions = append(interactions, it)
-	}
-	return interactions, nil
+	return (&ContactProfileRepository{db: r.db}).ListObservations(ctx, accountID, contactID, limit, offset)
 }
 
 func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eventID uuid.UUID, limit, offset int) ([]*domain.Interaction, error) {
@@ -8658,7 +8660,7 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 	}
 	rows, err := r.db.Query(ctx, `
 		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
-		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
+		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
 		LEFT JOIN users u ON u.id = i.created_by
@@ -8699,35 +8701,35 @@ func (r *InteractionRepository) GetByLeadID(ctx context.Context, accountID, lead
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
-		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
-		       COALESCE(i.source_label, '')
-		FROM interactions i
-		LEFT JOIN users u ON u.id = i.created_by
-		WHERE i.account_id = $1 AND i.lead_id = $2
-		ORDER BY i.created_at DESC
-		LIMIT $3 OFFSET $4
-	`, accountID, leadID, limit, offset)
+	rows, err := r.db.Query(ctx, observationProjectionSQL+`
+		JOIN leads l ON l.id=$2 AND l.account_id=i.account_id
+		WHERE i.account_id=$1 AND (i.contact_id=l.contact_id OR
+			(i.contact_id IS NULL AND l.contact_id IS NULL AND i.lead_id=l.id))
+		`+observationOrderSQL+` LIMIT $3 OFFSET $4`, accountID, leadID, min(limit, 200), max(offset, 0))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var interactions []*domain.Interaction
 	for rows.Next() {
-		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+		item, err := scanObservation(rows, uuid.Nil, false)
+		if err != nil {
 			return nil, err
 		}
-		interactions = append(interactions, it)
+		interactions = append(interactions, item)
 	}
-	return interactions, nil
+	return interactions, rows.Err()
 }
 
-func (r *InteractionRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM interactions WHERE id = $1`, id)
-	return err
+func (r *InteractionRepository) Delete(ctx context.Context, accountID, id, userID uuid.UUID, isAdmin bool) error {
+	cmd, err := r.db.Exec(ctx, `DELETE FROM interactions WHERE id=$1 AND account_id=$2 AND type='note' AND ($4 OR created_by=$3)`, id, accountID, userID, isAdmin)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() != 1 {
+		return ErrContactProfileObservationForbidden
+	}
+	return nil
 }
 
 // GetCallsByLeadID returns all call-type interactions for a lead, ordered by created_at ASC.

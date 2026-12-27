@@ -67,6 +67,18 @@ func TestOpenUsernameChat(t *testing.T) {
 	reject(second, current, username, selected.ID, ErrWhatsAppIdentitySessionChanged)
 	reject(device, current, username, foreign.ID, ErrContactIdentityConflict)
 	reject(device, current, "Different.Alias", selected.ID, ErrContactIdentityConflict)
+	if err := chats.CheckUsernameContact(ctx, account, selected.ID, "persona.prueba"); err != nil {
+		t.Fatal(err)
+	}
+	integrityExec(t, pool, `UPDATE contacts SET do_not_contact=true WHERE account_id=$1 AND id=$2`, account, selected.ID)
+	if err := chats.CheckUsernameContact(ctx, account, selected.ID, username); !errors.Is(err, ErrUsernameContactBlocked) {
+		t.Fatal("a blocked contact was eligible for a lookup")
+	}
+	reject(device, current, username, selected.ID, ErrUsernameContactBlocked)
+	integrityExec(t, pool, `UPDATE contacts SET do_not_contact=false WHERE account_id=$1 AND id=$2`, account, selected.ID)
+	integrityExec(t, pool, `INSERT INTO contact_phones (contact_id,phone) VALUES($1,'51911111111')`, selected.ID)
+	reject(device, current, username, selected.ID, ErrContactIdentityConflict)
+	integrityExec(t, pool, `DELETE FROM contact_phones WHERE contact_id=$1`, selected.ID)
 	privatePeerCounts(t, pool, account, 1, 0, 0)
 	privatePeerCounts(t, pool, other, 1, 0, 0)
 
@@ -91,6 +103,16 @@ func TestOpenUsernameChat(t *testing.T) {
 		return chat.ID
 	}
 	first := open(selected, device)
+	// A retry after linking must re-check the declared handle and CRM block
+	// even when a canonical chat is already an exact transport match.
+	reject(device, current, "Changed.Alias", selected.ID, ErrContactIdentityConflict)
+	integrityExec(t, pool, `UPDATE contacts SET do_not_contact=true WHERE account_id=$1 AND id=$2`, account, selected.ID)
+	reject(device, current, username, selected.ID, ErrUsernameContactBlocked)
+	integrityExec(t, pool, `UPDATE contacts SET do_not_contact=false WHERE account_id=$1 AND id=$2`, account, selected.ID)
+	const unrelated = "987654321012347@lid"
+	if bad, err := chats.OpenUsernameChat(ctx, account, device, unrelated, current, username, &selected.ID); bad != nil || !errors.Is(err, ErrContactIdentityConflict) {
+		t.Fatalf("a different LID replaced the selected parent: %v", err)
+	}
 	duplicate := manual(account, "Same declared username")
 	reject(device, current, username, duplicate.ID, ErrContactIdentityConflict)
 	unchanged, err := profiles.Get(ctx, account, duplicate.ID)

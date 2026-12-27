@@ -15,6 +15,17 @@ type WhatsAppHandle struct {
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.]{1,33}[a-zA-Z0-9_]$`)
 var usernameLetter = regexp.MustCompile(`[a-zA-Z]`)
 var usernameDomain = regexp.MustCompile(`(?i)\.(com|net|org|int|edu|gov|mil|arpa|html?|txt|xml)$`)
+var usernameContactAddress = regexp.MustCompile(`^(manual_[a-f0-9-]+@clarin[.]contact|[0-9]{1,32}@lid|[0-9]{7,15}@s[.]whatsapp[.]net)$`)
+
+// CanLookupWhatsAppUsername only permits verification. A previous private
+// address must match the live result before a conversation may be opened.
+func (c *Contact) CanLookupWhatsAppUsername() bool {
+	if c == nil || c.IsGroup || c.DoNotContact || (c.Phone != nil && strings.TrimSpace(*c.Phone) != "") || len(c.ExtraPhones) != 0 {
+		return false
+	}
+	_, err := NormalizeWhatsAppUsername(c.WhatsAppUsername)
+	return err == nil && usernameContactAddress.MatchString(c.JID)
+}
 
 func NormalizeWhatsAppUsername(raw string) (string, error) {
 	value := strings.TrimPrefix(strings.TrimSpace(raw), "@")

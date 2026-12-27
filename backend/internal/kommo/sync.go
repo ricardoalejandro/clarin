@@ -1648,8 +1648,10 @@ func (s *SyncService) upsertLead(ctx context.Context, accountID uuid.UUID, kl Ko
 		// Create observation explaining what happened
 		obsNotes := fmt.Sprintf("Oportunidad marcada como %s en Kommo. Se registró como cierre comercial en Clarin; la preferencia de contacto no fue modificada.", statusLabel)
 		_, _ = s.db.Exec(ctx, `
-			INSERT INTO interactions (id, account_id, lead_id, contact_id, type, notes, created_at)
-			VALUES (gen_random_uuid(), $1, $2, (SELECT contact_id FROM leads WHERE id = $2), 'note', $3, NOW())
+			INSERT INTO interactions (id, account_id, lead_id, contact_id, type, notes, created_at,source_label)
+			SELECT gen_random_uuid(),l.account_id,CASE WHEN c.id IS NULL THEN l.id END,c.id,'note',$3,NOW(),'Kommo · '||l.title
+			FROM leads l LEFT JOIN contacts c ON c.account_id=l.account_id AND c.id=l.contact_id
+			WHERE l.account_id=$1 AND l.id=$2
 		`, accountID, existingLeadID, obsNotes)
 		log.Printf("[Kommo Sync] Lead %s (Kommo %d) transitioned to %s", existingLeadID, kommoID, statusLabel)
 		// Broadcast updates
@@ -2018,10 +2020,13 @@ func (s *SyncService) syncCallsFromKommo(ctx context.Context, accountID, leadID 
 
 		// Upsert: use kommo_call_slot unique index for dedup
 		_, err := s.db.Exec(ctx, `
-			INSERT INTO interactions (id, account_id, contact_id, lead_id, type, notes, kommo_call_slot, created_at)
-			VALUES (gen_random_uuid(), $1, $2, $3, 'call', $4, $5, NOW())
+			INSERT INTO interactions (id, account_id, contact_id, lead_id, type, notes, kommo_call_slot, created_at,source_label)
+			SELECT gen_random_uuid(),l.account_id,c.id,l.id,'call',$4,$5,NOW(),'Kommo · '||l.title
+			FROM leads l LEFT JOIN contacts c ON c.account_id=l.account_id AND c.id=l.contact_id
+			WHERE l.account_id=$1 AND l.id=$3 AND ($2::uuid IS NULL OR c.id=$2)
 			ON CONFLICT (lead_id, kommo_call_slot) WHERE kommo_call_slot IS NOT NULL
-			DO UPDATE SET notes = EXCLUDED.notes
+			DO UPDATE SET notes=EXCLUDED.notes,contact_id=COALESCE(interactions.contact_id,EXCLUDED.contact_id)
+			WHERE interactions.account_id=EXCLUDED.account_id AND (interactions.contact_id IS NULL OR interactions.contact_id=EXCLUDED.contact_id)
 		`, accountID, contactID, leadID, notes, slotNum)
 		if err != nil {
 			log.Printf("[Kommo Sync] Error syncing call slot %d for lead %s: %v", slotNum, leadID, err)
@@ -2043,10 +2048,13 @@ func (s *SyncService) syncCallsFromKommo(ctx context.Context, accountID, leadID 
 		slotNum := KommoCallSlotCount + 1 // slot 11 = overflow
 
 		_, err := s.db.Exec(ctx, `
-			INSERT INTO interactions (id, account_id, contact_id, lead_id, type, notes, kommo_call_slot, created_at)
-			VALUES (gen_random_uuid(), $1, $2, $3, 'call', $4, $5, NOW())
+			INSERT INTO interactions (id, account_id, contact_id, lead_id, type, notes, kommo_call_slot, created_at,source_label)
+			SELECT gen_random_uuid(),l.account_id,c.id,l.id,'call',$4,$5,NOW(),'Kommo · '||l.title
+			FROM leads l LEFT JOIN contacts c ON c.account_id=l.account_id AND c.id=l.contact_id
+			WHERE l.account_id=$1 AND l.id=$3 AND ($2::uuid IS NULL OR c.id=$2)
 			ON CONFLICT (lead_id, kommo_call_slot) WHERE kommo_call_slot IS NOT NULL
-			DO UPDATE SET notes = EXCLUDED.notes
+			DO UPDATE SET notes=EXCLUDED.notes,contact_id=COALESCE(interactions.contact_id,EXCLUDED.contact_id)
+			WHERE interactions.account_id=EXCLUDED.account_id AND (interactions.contact_id IS NULL OR interactions.contact_id=EXCLUDED.contact_id)
 		`, accountID, contactID, leadID, notes, slotNum)
 		if err != nil {
 			log.Printf("[Kommo Sync] Error syncing 'Otras llamadas' for lead %s: %v", leadID, err)

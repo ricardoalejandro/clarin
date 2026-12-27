@@ -2370,14 +2370,8 @@ func migrateLegacy(db *pgxpool.Pool) error {
 		 WHERE cht.chat_id=ch.id AND cht.tag_id=t.id AND ch.account_id<>t.account_id`,
 		endEventContactDataMigration,
 
-		// Event membership is participant/contact based. Preserve interaction
-		// history on the contact before retiring legacy lead provenance from every
-		// participant row. The nullable column remains temporarily for rolling
-		// compatibility, but active code never writes it.
-		`UPDATE interactions i SET contact_id=ep.contact_id
-		 FROM event_participants ep JOIN events e ON e.id=ep.event_id
-		 WHERE i.participant_id=ep.id AND i.account_id=e.account_id
-		   AND i.contact_id IS NULL AND ep.contact_id IS NOT NULL`,
+		// Contact history uses the participant contact, not its legacy lead.
+		// The nullable column remains temporarily for rolling compatibility.
 		`UPDATE event_participants SET lead_id=NULL WHERE lead_id IS NOT NULL`,
 		`DROP INDEX IF EXISTS idx_event_participants_auto_sync`,
 		`DROP INDEX IF EXISTS idx_event_participants_lead`,
@@ -2576,13 +2570,6 @@ func migrateLegacy(db *pgxpool.Pool) error {
 		`INSERT INTO dynamic_links (dynamic_id, slug, is_active)
 		 SELECT d.id, d.slug, d.is_active FROM dynamics d
 		 WHERE NOT EXISTS (SELECT 1 FROM dynamic_links dl WHERE dl.dynamic_id = d.id)`,
-
-		// ─── Backfill: link orphaned interactions to their lead's contact ──
-		`UPDATE interactions i SET contact_id = l.contact_id
-		 FROM leads l
-		 WHERE i.lead_id = l.id
-		   AND i.contact_id IS NULL
-		   AND l.contact_id IS NOT NULL`,
 
 		// ─── Google Contacts integration ──
 		`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS google_email TEXT`,

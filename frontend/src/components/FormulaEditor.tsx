@@ -1,6 +1,10 @@
 'use client'
 
 import { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react'
+import { api } from '@/lib/api'
+import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
+import { tagPickerSearchPath } from './tags/tagPickerSearch'
+import { useOperationalOverlayPortal, useOperationalOverlayRegistration, OPERATIONAL_OVERLAY_LAYERS } from '@/components/operational-window/OperationalOverlayContext'
 import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2 } from 'lucide-react'
 
@@ -17,6 +21,7 @@ interface FormulaEditorProps {
   tags: TagOption[]
   placeholder?: string
   rows?: number
+  eventCatalog?: boolean
   compact?: boolean
   onValidChange?: (isValid: boolean) => void
 }
@@ -89,6 +94,7 @@ function tokenize(input: string): Token[] {
     // Unknown token → error
     const errStart = i
     while (i < input.length && !/[\s()"']/.test(input[i])) i++
+    if (i === errStart) i++
     tokens.push({ type: 'error', value: input.slice(errStart, i), start: errStart, end: i })
   }
   return tokens
@@ -122,7 +128,7 @@ function matchesPattern(tagName: string, pattern: string): boolean {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function FormulaEditor({ value, onChange, tags, placeholder, rows = 4, compact = false, onValidChange }: FormulaEditorProps) {
+export default function FormulaEditor({ value, onChange, tags, placeholder, rows = 4, compact = false, eventCatalog = false, onValidChange }: FormulaEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const suggestionsRef = useRef<HTMLDivElement>(null)
@@ -146,7 +152,7 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
   const analyzed: AnalyzedToken[] = useMemo(() => {
     return tokens.map(token => {
       if (token.type !== 'string' || !token.value) return { ...token, tagStatus: 'na' as const }
-      if (tags.length === 0) return { ...token, tagStatus: 'na' as const }
+      if (eventCatalog || tags.length === 0) return { ...token, tagStatus: 'na' as const }
 
       const lv = token.value.toLowerCase()
       if (token.isLike) {
@@ -161,7 +167,7 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
       const match = tags.find(t => t.name.toLowerCase() === lv)
       return { ...token, tagStatus: match ? 'exists' as const : 'not-found' as const, matchedTag: match || undefined }
     })
-  }, [tokens, tags])
+  }, [tokens, tags, eventCatalog])
 
   // ─── Syntax Errors ─────────────────────────────────────────────────────────
 
@@ -197,13 +203,28 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
 
   const cursorCtx = useMemo(() => getCursorContext(value, cursorPos), [value, cursorPos])
 
+  const portal = useOperationalOverlayPortal()
+  const [matches, setMatches] = useState<TagOption[]>([])
+  const partial = cursorCtx.inQuotes ? cursorCtx.partial.trim() : ''
+  useEffect(() => {
+    if (!eventCatalog) return
+    setMatches([])
+    if (!partial) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      const result = await api<{tags: TagOption[]}>(tagPickerSearchPath({catalogContext: 'event_rules'}, partial), {signal: controller.signal})
+      if (!controller.signal.aborted && result.success && Array.isArray(result.data?.tags)) setMatches(result.data.tags)
+    }, SEARCH_DEBOUNCE_MS)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [eventCatalog, partial])
   const suggestions = useMemo(() => {
     if (!cursorCtx.inQuotes) return []
     const partial = cursorCtx.partial.toLowerCase()
-    return tags
+    return (eventCatalog ? matches.filter(tag => !tag.name.includes('"')) : tags)
       .filter(t => !partial || t.name.toLowerCase().includes(partial))
       .slice(0, 10)
-  }, [cursorCtx, tags])
+  }, [cursorCtx, tags, matches, eventCatalog])
+  useOperationalOverlayRegistration(showSuggestions && suggestions.length > 0, listboxId)
 
   useEffect(() => {
     if (cursorCtx.inQuotes && suggestions.length > 0) {
@@ -345,6 +366,7 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
       {/* Textarea with autocomplete */}
       <div className="relative" ref={wrapperRef}>
         <textarea
+          aria-label={eventCatalog ? "Fórmula de incorporación" : undefined}
           ref={textareaRef}
           value={value}
           onChange={handleChange}
@@ -385,6 +407,7 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
           data-formula-suggestions="true"
           className="fixed z-[120] flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/15"
           style={{
+            zIndex: portal ? OPERATIONAL_OVERLAY_LAYERS.picker : undefined,
             left: suggestionPosition.left,
             top: suggestionPosition.top,
             width: suggestionPosition.width,
@@ -429,7 +452,7 @@ export default function FormulaEditor({ value, onChange, tags, placeholder, rows
             ))}
           </div>
         </div>,
-        document.body,
+        portal || document.body,
       )}
 
       {/* Token analysis strip */}

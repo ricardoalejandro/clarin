@@ -51,6 +51,7 @@ interface OpenWhatsAppChatOptions {
   invoker?: HTMLElement | null
   sessionKey?: string | null
   contactId?: string | null
+  linked?: { chatId: string; deviceId: string; contactId: string }
 }
 
 const INITIAL_STATE: WhatsAppChatLauncherState = {
@@ -213,6 +214,8 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
 
   const open = useCallback(async (rawPhone: string, options: OpenWhatsAppChatOptions = {}) => {
     if (suspendedRef.current || isAuthIdentityChanging()) return
+    const linked = options.linked
+    if (linked && (!linked.chatId || !linked.deviceId || !linked.contactId || linked.contactId !== contactIdRef.current)) return
     if (options.sessionKey !== undefined) sessionKeyRef.current = options.sessionKey
     if (options.contactId !== undefined) contactIdRef.current = options.contactId
     invokerRef.current = options.invoker || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -230,12 +233,26 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
         contactId: request.contactId,
         signal: request.controller.signal,
       })
-      if (!isCurrent(request.generation, request.sessionKey)) return
+      if (!isCurrent(request.generation, request.sessionKey) || request.contactId !== (contactIdRef.current || null)) return
       if (!resolution.success) {
         reportError(request.generation, request.sessionKey, resolution.error || 'No se pudo resolver la conversación')
         return
       }
       resolution.devices = resolution.devices.filter(device => device.history_only || (!deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id)))
+      if (linked) {
+        // The username endpoint has already linked a verified recipient. Re-read
+        // its exact canonical chat, never create by phone or pick a different line.
+        const matches = (chat?: Chat | null) => chat?.id === linked.chatId && chat.contact_id === linked.contactId &&
+          chat.kind === 'direct' && chat.device_id === linked.deviceId
+        const selected = resolution.devices.find(option => option.id === linked.deviceId && matches(option.existing_chat))
+        if (selected) {
+          resolution.devices = [selected]
+          resolution.mode = 'open_direct'
+        } else if (resolution.mode !== 'read_only' || !matches(resolution.chat)) {
+          reportError(request.generation, request.sessionKey, 'La conversación quedó vinculada, pero cambió la línea o el historial. Vuelve a comprobar el contacto.')
+          return
+        }
+      }
       if (!resolution.devices.length && resolution.mode !== 'read_only') resolution.mode = resolution.chat ? 'read_only' : 'no_device'
       const base: Omit<WhatsAppChatLauncherState, 'phase'> = {
         phone,
@@ -277,6 +294,9 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     }
   }, [beginRequest, invalidate, isCurrent, openWithDevice, reportError])
 
+  const openLinkedUsername = useCallback((chatId: string, deviceId: string, contactId: string) =>
+    open('', { linked: { chatId, deviceId, contactId } }), [open])
+
   const selectDevice = useCallback((device: WhatsAppDeviceOption) => {
     if (suspendedRef.current || stateRef.current.phase !== 'choosing_device') return
     const current = stateRef.current.devices.find(candidate => candidate.id === device.id && candidate.existing_chat?.id === device.existing_chat?.id)
@@ -294,7 +314,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     setState(current => ({ ...current, phone, phase: 'idle', availability: 'checking', error: '', notice: '' }))
     try {
       const resolution = await resolveWhatsAppChat(phone, { contactId: request.contactId, signal: request.controller.signal })
-      if (!isCurrent(request.generation, request.sessionKey)) return
+      if (!isCurrent(request.generation, request.sessionKey) || request.contactId !== (contactIdRef.current || null)) return
       if (!resolution.success) { reportError(request.generation, request.sessionKey, resolution.error || 'No pudimos comprobar los canales disponibles.'); return }
       const devices = resolution.devices.filter(device => device.history_only || (!deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id)))
       const canSend = devices.some(device => !device.history_only)
@@ -385,11 +405,14 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     readOnly: visibleState.phase === 'read_only',
     pending: whatsappLauncherIsPending(visibleState.phase),
     checkingAvailability: visibleState.availability === 'checking',
+    canStartUsername: !!contactId && visibleState.availability === 'unavailable' &&
+      !visibleState.chat && !visibleState.phone && !visibleState.devices.length,
     messageDisabled: visibleState.availability === 'unknown' || visibleState.availability === 'checking' || visibleState.availability === 'unavailable' || visibleState.availability === 'error',
     messageLabel: visibleState.availability === 'history' ? 'Ver conversación' : 'Mensaje',
     showDeviceSelector: visibleState.phase === 'choosing_device',
     crmPhase: whatsappLauncherCrmPhase(visibleState.phase),
     open,
+    openLinkedUsername,
     prepare,
     selectDevice,
     openHistorical,

@@ -47,8 +47,11 @@ import FormulaEditor from '@/components/FormulaEditor'
 import type { ContactProfileContact } from '@/types/contact-profile'
 import { exportToExcel, exportToCSV } from '@/utils/eventExport'
 import { generateWordReport, type ReportStyle, type DetailLevel } from '@/utils/eventWordReport'
-import { subscribeWebSocket } from '@/lib/api'
-import { useKanbanPan } from '@/lib/useKanbanPan'
+import { api, subscribeWebSocket } from '@/lib/api'
+import { MoveColumnButton, useKanbanMove } from '@/components/crm-detail/useKanbanMove'
+import { useKanbanCardSelection } from '@/components/crm-detail/useKanbanCardSelection'
+import { stageID as kanbanStageID } from '@/components/crm-detail/kanbanSelection'
+import CrmPipelineViewport from '@/components/crm-detail/CrmPipelineViewport'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useContainerWidth } from '@/components/responsive/useContainerWidth'
 import { isEventContextReadOnly } from '../eventForm'
@@ -233,7 +236,7 @@ interface ParticipantCardProps {
   selectionMode: boolean
   canDrag?: boolean
   canDelete?: boolean
-  onToggleSelection: (id: string) => void
+  onToggleSelection: (id: string, shift?: boolean) => void
   onOpenDetail: (p: Participant) => void
   onDelete: (id: string) => void
   onAccessibleDrop: (id: string, stageId: string, operationId?: string) => void
@@ -250,6 +253,7 @@ const ParticipantCard = memo(function ParticipantCard({
   onToggleSelection, onOpenDetail, onDelete, onAccessibleDrop, selectedCount,
   stageOptions, onStageChange, compactLayout,
 }: ParticipantCardProps) {
+  const selection = useKanbanCardSelection(canDrag, selectionMode, shift => onToggleSelection(p.id, shift), () => onOpenDetail(p))
   const accessibleDrag = useCrmPipelineCardDrag({
     entityId: p.id,
     label: p.name || 'Participante',
@@ -272,15 +276,15 @@ const ParticipantCard = memo(function ParticipantCard({
         : isDetailActive ? 'border-emerald-400 ring-2 ring-emerald-200 bg-emerald-50/50'
         : 'border-slate-100'
       } ${isDragged || accessibleDrag.isDragging ? 'opacity-[0.22]' : ''}`}
-      onClick={() => { selectionMode ? onToggleSelection(p.id) : onOpenDetail(p) }}
+      {...selection}
     >
       <span id={`participant-drag-help-${p.id}`} className="sr-only" aria-live="polite">{accessibleDrag.instructions}</span>
       {accessibleDrag.overlay}
       <div className="group flex min-w-0 items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {canDrag && (!selectionMode || isSelected) && <button ref={accessibleDrag.setActivatorNodeRef} {...accessibleDrag.listeners} {...accessibleDrag.attributes} type="button" data-no-crm-drag onClick={event => event.stopPropagation()} aria-label={`Mover ${p.name || 'participante'}`} className="inline-flex h-8 w-7 shrink-0 touch-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-emerald-50 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:cursor-grabbing"><GripVertical className="h-4 w-4" /></button>}
+          {canDrag && (!selectionMode || isSelected) && <button ref={accessibleDrag.setActivatorNodeRef} {...accessibleDrag.listeners} {...accessibleDrag.attributes} type="button" data-no-crm-drag onClick={event => event.stopPropagation()} aria-label={`Mover ${p.name || 'participante'}`} className="inline-flex h-8 w-7 max-sm:h-11 max-sm:w-11 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-emerald-50 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:cursor-grabbing"><GripVertical className="h-4 w-4" /></button>}
           {selectionMode ? (
-            <button onClick={(e) => { e.stopPropagation(); onToggleSelection(p.id) }} className={`p-0.5 ${compactLayout ? 'min-h-11 min-w-11 flex items-center justify-center' : ''}`} aria-label={isSelected ? 'Quitar participante de la selección' : 'Seleccionar participante'}>
+            <button type="button" role="checkbox" aria-checked={isSelected} onClick={(e) => { e.stopPropagation(); onToggleSelection(p.id, e.shiftKey) }} className={`p-0.5 ${compactLayout ? 'min-h-11 min-w-11 flex items-center justify-center' : ''}`} aria-label={isSelected ? 'Quitar participante de la selección' : 'Seleccionar participante'}>
               {isSelected ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <div className="w-4 h-4 rounded border-2 border-slate-300" />}
             </button>
           ) : (
@@ -355,12 +359,13 @@ const ParticipantCard = memo(function ParticipantCard({
 
 // ─── Virtualized Kanban Column ───────────────────────────────────────────────
 interface VirtualColumnProps {
+  onMoveColumn?: (id: string) => void
   column: { id: string; name: string; color: string; participants: Participant[] }
   totalCount: number; hasMore: boolean; loadingMore: boolean
   onLoadMore: () => void
   selectedIds: Set<string>; detailParticipantId: string | null
   draggedId: string | null; dragOverColumn: string | null; selectionMode: boolean
-  onToggleSelection: (id: string) => void; onOpenDetail: (p: Participant) => void
+  onToggleSelection: (id: string, shift?: boolean) => void; onOpenDetail: (p: Participant) => void
   onDelete: (id: string) => void
   onAccessibleDrop: (id: string, stageId: string, operationId?: string) => void
   onRenameStage?: (stageId: string, newName: string) => void
@@ -378,7 +383,7 @@ interface VirtualColumnProps {
 }
 
 const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
-  column, totalCount, hasMore, loadingMore, onLoadMore,
+  column, totalCount, hasMore, loadingMore, onLoadMore, onMoveColumn,
   selectedIds, detailParticipantId, draggedId, dragOverColumn, selectionMode,
   onToggleSelection, onOpenDetail, onDelete, onAccessibleDrop,
   onRenameStage, onColorStage, onDeleteStage, canManageStage = false, canDragParticipants = true,
@@ -466,6 +471,7 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
               <span className="text-[10px] text-slate-500 font-medium tabular-nums">{column.participants.length}/</span>
             )}
             <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white tabular-nums" style={{ backgroundColor: column.color }}>{totalCount}</span>
+            {onMoveColumn && totalCount > 0 && <MoveColumnButton name={column.name} onMove={() => onMoveColumn(column.id)} />}
             {canManageStage && onDeleteStage && (
               <button
                 onClick={() => onDeleteStage(column.id, column.name, totalCount)}
@@ -495,10 +501,10 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
       <div
         ref={node => { parentRef.current = node; stageDrop.setNodeRef(node) }}
         data-crm-pipeline-stage={column.id}
-        className={`relative bg-slate-50/80 p-2 flex-1 overflow-y-auto kanban-col-scroll transition-colors ${
+        className={`relative bg-slate-50/80 p-2 flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain kanban-col-scroll transition-colors ${
           canDragParticipants && (stageDrop.isOver || dragOverColumn === column.id) ? 'ring-2 ring-inset' : ''
         }`}
-        style={{ minHeight: 200, backgroundColor: stageDrop.isOver ? `${column.color}12` : undefined, '--tw-ring-color': `${column.color}99` } as React.CSSProperties}
+        style={{ backgroundColor: stageDrop.isOver ? `${column.color}12` : undefined, '--tw-ring-color': `${column.color}99` } as React.CSSProperties}
       >
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
           {virtualizer.getVirtualItems().map((vi) => {
@@ -510,7 +516,7 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
                     participant={p}
                     isSelected={selectedIds.has(p.id)}
                     isDetailActive={detailParticipantId === p.id}
-                    isDragged={draggedId === p.id}
+                    isDragged={draggedId === p.id || Boolean(draggedId && selectedIds.has(draggedId) && selectedIds.has(p.id))}
                     selectionMode={selectionMode}
                     onToggleSelection={onToggleSelection}
                     onOpenDetail={onOpenDetail}
@@ -594,7 +600,8 @@ export default function EventDetailPage() {
   // Selection & drag
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [selectionMode, setSelectionMode] = useState(false)
-  const [bulkMoving, setBulkMoving] = useState(false)
+  const [kanbanError, setKanbanError] = useState('')
+  const refreshBoardRef = useRef<() => Promise<unknown>>(async () => {})
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null)
 
@@ -711,12 +718,7 @@ export default function EventDetailPage() {
 
 
 
-  const kanbanRef = useRef<HTMLDivElement>(null)
-  const topScrollRef = useRef<HTMLDivElement>(null)
-  const syncingScroll = useRef(false)
 
-  // Ctrl+drag kanban panning
-  useKanbanPan(kanbanRef, topScrollRef)
 
   // ─── Fetch Functions ─────────────────────────────────────────────────────────
   const [eventLoadError, setEventLoadError] = useState<EventResourceError | null>(null)
@@ -764,6 +766,33 @@ export default function EventDetailPage() {
     }
   }, [eventId])
 
+  const kanbanQuery = useMemo(() => {
+    const params = new URLSearchParams()
+    params.set('per_stage', '50')
+    if (debouncedSearch) params.set('search', debouncedSearch)
+    if (appliedFormulaType === 'advanced' && appliedFormulaText) {
+      params.set('tag_formula', appliedFormulaText)
+    } else {
+      if (filterTagNames.size > 0) params.set('tag_names', Array.from(filterTagNames).join(','))
+      if (filterTagNames.size > 0 || excludeFilterTagNames.size > 0) params.set('tag_mode', tagFilterMode)
+      if (excludeFilterTagNames.size > 0) params.set('exclude_tag_names', Array.from(excludeFilterTagNames).join(','))
+    }
+    if (filterStageIds.size > 0) params.set('stage_ids', Array.from(filterStageIds).join(','))
+    if (filterHasPhone) params.set('has_phone', 'true')
+    const dateRange = resolveParticipantDatePreset(filterDatePreset, filterDateFrom, filterDateTo)
+    if (dateRange) {
+      params.set('date_field', filterDateField)
+      if (dateRange.from) params.set('date_from', dateRange.from)
+      if (dateRange.to) params.set('date_to', dateRange.to)
+    }
+    return params.toString()
+  }, [eventId, searchQuery, debouncedSearch, filterTagNames, excludeFilterTagNames, tagFilterMode, filterStageIds, filterHasPhone, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo])
+  const [loadedKanbanQuery, setLoadedKanbanQuery] = useState('')
+  useEffect(() => {
+    setSelectedIds(new Set())
+    if (viewMode !== 'kanban') setSelectionMode(false)
+  }, [kanbanQuery, viewMode, eventId])
+
   const fetchParticipantsPaginated = useCallback(async () => {
     if (searchQuery !== debouncedSearch) return
     participantAbortRef.current?.abort()
@@ -775,24 +804,7 @@ export default function EventDetailPage() {
     const requestId = ++participantRequestRef.current
     participantGenerationRef.current += 1
     try {
-      const params = new URLSearchParams()
-      params.set('per_stage', '50')
-      if (debouncedSearch) params.set('search', debouncedSearch)
-      if (appliedFormulaType === 'advanced' && appliedFormulaText) {
-        params.set('tag_formula', appliedFormulaText)
-      } else {
-        if (filterTagNames.size > 0) params.set('tag_names', Array.from(filterTagNames).join(','))
-        if (filterTagNames.size > 0 || excludeFilterTagNames.size > 0) params.set('tag_mode', tagFilterMode)
-        if (excludeFilterTagNames.size > 0) params.set('exclude_tag_names', Array.from(excludeFilterTagNames).join(','))
-      }
-      if (filterStageIds.size > 0) params.set('stage_ids', Array.from(filterStageIds).join(','))
-      if (filterHasPhone) params.set('has_phone', 'true')
-      const dateRange = resolveParticipantDatePreset(filterDatePreset, filterDateFrom, filterDateTo)
-      if (dateRange) {
-        params.set('date_field', filterDateField)
-        if (dateRange.from) params.set('date_from', dateRange.from)
-        if (dateRange.to) params.set('date_to', dateRange.to)
-      }
+      const params = new URLSearchParams(kanbanQuery)
       const key = `${eventId}?${params}`
       const previous = stageWindow.current
       const res = await eventAPIRequest(`/api/events/${eventId}/participants/paginated?${params}`, { signal: abortController.signal })
@@ -816,6 +828,8 @@ export default function EventDetailPage() {
           column.has_more = column.participants.length < column.total_count
         }
         if (requestId !== participantRequestRef.current || abortController.signal.aborted) return
+        setKanbanError('')
+        setLoadedKanbanQuery(kanbanQuery)
         stageWindow.current.key = key
         setStageData(stages)
         setUnassignedData(ua)
@@ -825,14 +839,14 @@ export default function EventDetailPage() {
       }
     } catch (err) {
       if (abortController.signal.aborted) return
-      console.error('Failed to fetch participants:', err)
+      setKanbanError('No pudimos actualizar los participantes.')
     } finally {
       if (requestId === participantRequestRef.current) {
         if (participantAbortRef.current === abortController) participantAbortRef.current = null
         setLoading(false)
       }
     }
-  }, [eventId, searchQuery, debouncedSearch, filterTagNames, excludeFilterTagNames, tagFilterMode, filterStageIds, filterHasPhone, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo])
+  }, [kanbanQuery, eventId, searchQuery, debouncedSearch])
 
   const loadMoreForStage = useCallback(async (stageId: string) => {
     if (searchQuery !== debouncedSearch) return
@@ -1055,7 +1069,6 @@ export default function EventDetailPage() {
   const isCompactLayout = pageWidth > 0 && pageWidth < 768
   const renderedStageData = stageData
 
-  const kanbanColumnCount = renderedStageData.length + (unassignedData.total_count > 0 ? 1 : 0)
 
   const allFilteredParticipants = useMemo(() => {
     if (viewMode === 'list') return listParticipants
@@ -1129,82 +1142,10 @@ export default function EventDetailPage() {
     }
   }, [eventId, pipelineStages, stageData, unassignedData, listParticipants, detailParticipant])
 
-  const handleBulkMove = useCallback(async (targetStageId: string, operationId?: string) => {
-    if (selectedIds.size === 0) return
-    setBulkMoving(true)
-    const ids = Array.from(selectedIds)
-    const clearingStage = targetStageId === CRM_PIPELINE_UNASSIGNED_STAGE_ID
-    const stage = clearingStage ? undefined : pipelineStages.find(s => s.id === targetStageId) || stageData.find(s => s.id === targetStageId)
-    const stageSnapshot = stageData
-    const unassignedSnapshot = unassignedData
-    const listSnapshot = listParticipants
-    const selectionSnapshot = new Set(selectedIds)
-    const optimistic = moveCrmPipelineItems({
-      columns: stageSnapshot.map(column => ({ id: column.id, totalCount: column.total_count, items: column.participants })),
-      unassigned: { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, totalCount: unassignedSnapshot.total_count, items: unassignedSnapshot.participants },
-    }, ids, targetStageId, participant => participant.id, participant => ({ ...participant, stage_id: clearingStage ? null : targetStageId, stage_name: stage?.name || null, stage_color: stage?.color || null }))
-    setStageData(stageSnapshot.map((column, index) => ({ ...column, participants: optimistic.snapshot.columns[index].items, total_count: optimistic.snapshot.columns[index].totalCount })))
-    setUnassignedData({ ...unassignedSnapshot, participants: optimistic.snapshot.unassigned.items, total_count: optimistic.snapshot.unassigned.totalCount })
-    setListParticipants(listSnapshot.map(participant => selectedIds.has(participant.id) ? { ...participant, stage_id: clearingStage ? null : targetStageId, stage_name: stage?.name || null, stage_color: stage?.color || null } : participant))
-    setSelectedIds(new Set())
-    setSelectionMode(false)
-    try {
-      ownStageChangeRef.current = true
-      if (operationId) {
-        ownStageOperationIdsRef.current.add(operationId)
-        window.setTimeout(() => ownStageOperationIdsRef.current.delete(operationId), 5000)
-      }
-      if (ownStageTimerRef.current) clearTimeout(ownStageTimerRef.current)
-      ownStageTimerRef.current = setTimeout(() => { ownStageChangeRef.current = false }, 3000)
-      const response = await fetch(`/api/events/${eventId}/participants/bulk-stage`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${getToken()}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ participant_ids: ids, stage_id: clearingStage ? null : targetStageId, operation_id: operationId }),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok || !data.success) {
-        ownStageChangeRef.current = false
-        setStageData(stageSnapshot)
-        setUnassignedData(unassignedSnapshot)
-        setListParticipants(listSnapshot)
-        setSelectedIds(selectionSnapshot)
-        setSelectionMode(true)
-        alert(data.error || 'No se pudieron mover los participantes. Restauramos tarjetas, selección y contadores.')
-        return false
-      }
-      if (Array.isArray(data.participants)) {
-        const canonicalById = new Map((data.participants as Array<Partial<Participant> & { id: string }>).map(participant => [participant.id, participant]))
-        setStageData(current => current.map(column => ({ ...column, participants: column.participants.map(participant => canonicalById.has(participant.id) ? { ...participant, ...canonicalById.get(participant.id) } : participant) })))
-        setListParticipants(current => current.map(participant => canonicalById.has(participant.id) ? { ...participant, ...canonicalById.get(participant.id) } : participant))
-        setDetailParticipant(current => current && canonicalById.has(current.id) ? { ...current, ...canonicalById.get(current.id) } : current)
-      }
-      return true
-    } catch {
-      ownStageChangeRef.current = false
-      setStageData(stageSnapshot)
-      setUnassignedData(unassignedSnapshot)
-      setListParticipants(listSnapshot)
-      setSelectedIds(selectionSnapshot)
-      setSelectionMode(true)
-      alert('No se pudo conectar para mover los participantes. Restauramos tarjetas, selección y contadores.')
-      return false
-    }
-    finally { setBulkMoving(false) }
-  }, [selectedIds, eventId, pipelineStages, stageData, unassignedData, listParticipants])
-
   const handleAccessibleDragSession = useCallback((participantId: string | null, stageId: string | null) => {
     setDraggedId(participantId)
     setDragOverColumn(stageId)
   }, [])
-
-  const handleAccessibleParticipantDrop = useCallback((participantId: string, targetStageId: string, operationId?: string) => {
-    if (selectedIds.has(participantId) && selectedIds.size > 1) {
-      void handleBulkMove(targetStageId, operationId)
-      return
-    }
-    const participant = findParticipantById(participantId)
-    if (participant && participant.stage_id !== targetStageId) void handleStageChange(participantId, targetStageId, operationId)
-  }, [findParticipantById, handleBulkMove, handleStageChange, selectedIds])
 
   const applyStageManagementResponse = useCallback((data: any) => {
     if (typeof data.revision === 'number' && data.revision < stageRevisionRef.current) return
@@ -1360,14 +1301,6 @@ export default function EventDetailPage() {
       tags: person.tags?.map(tag => ({ ...tag, account_id: '', created_at: '' })),
     })
   }, [eventId, openDetailPanel])
-
-  const toggleSelection = useCallback((id: string) => {
-    setSelectedIds(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-  }, [])
 
   // ─── WhatsApp ──────────────────────────────────────────────────────────────
   const handleSendWhatsApp = (phone: string) => { void whatsappChat.open(phone) }
@@ -1672,6 +1605,7 @@ export default function EventDetailPage() {
 		return
 	  }
 	  if (msg.event === 'event_participant_update' && payload.event_id === eventId) {
+        if (payload.action === 'board_stage_changed') { void refreshBoardRef.current(); return }
         if (payload.action === 'stage_changed' || payload.action === 'bulk_stage_changed') {
           const canonical = payload.participant ? [payload.participant] : payload.participants || []
           if (canonical.length > 0) {
@@ -1733,7 +1667,7 @@ export default function EventDetailPage() {
   // Escape key
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.key !== 'Escape' || e.defaultPrevented || draggedId) return
       if (document.querySelector('[data-task-editor-modal], [data-task-detail-window], [data-operational-picker-backdrop], [data-operational-confirmation]')) return
 
       // These dialogs own their Escape handling (focus trap + topmost popover).
@@ -1769,7 +1703,7 @@ export default function EventDetailPage() {
     showMembershipHistory, showGoogleSyncModal, googleSyncing, showExportModal,
     exporting, showDeviceSelector, showCampaignModal, creatingCampaign,
     showInlineChat, showMoreMenu, showFilterDropdown,
-    showDetailPanel, selectionMode, viewMode, router, folderParam,
+    showDetailPanel, selectionMode, viewMode, router, folderParam, draggedId,
     closeInlineChatAndRestoreFocus, resetInlineChatState,
   ])
 
@@ -1820,20 +1754,6 @@ export default function EventDetailPage() {
     finally { setGoogleSyncing(false) }
   }
 
-  // Scroll sync for kanban
-  const handleTopScroll = () => {
-    if (syncingScroll.current) return
-    syncingScroll.current = true
-    if (kanbanRef.current && topScrollRef.current) kanbanRef.current.scrollLeft = topScrollRef.current.scrollLeft
-    syncingScroll.current = false
-  }
-  const handleKanbanScroll = () => {
-    if (syncingScroll.current) return
-    syncingScroll.current = true
-    if (kanbanRef.current && topScrollRef.current) topScrollRef.current.scrollLeft = kanbanRef.current.scrollLeft
-    syncingScroll.current = false
-  }
-
   // List virtualizer
   const listVirtualizer = useVirtualizer({
     count: listParticipants.length,
@@ -1868,6 +1788,60 @@ export default function EventDetailPage() {
   const searchPending = searchQuery !== debouncedSearch
   const tagSearchPending = tagSearchQuery !== debouncedTagSearchQuery
   const displayStages = pipelineStages.length > 0 ? pipelineStages : stageData.map(s => ({ id: s.id, pipeline_id: s.pipeline_id, name: s.name, color: s.color, position: s.position }))
+  const canMoveKanban = viewMode === 'kanban' && !eventIsReadOnly && Boolean(displayStages.length)
+  const boardReady = loadedKanbanQuery === kanbanQuery && !searchPending
+  const boardColumns = [
+    ...renderedStageData.map(column => ({ id: column.id, name: column.name, total: column.total_count, cards: column.participants })),
+    ...(unassignedData.total_count ? [{ id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', total: unassignedData.total_count, cards: unassignedData.participants }] : []),
+  ]
+  const boardRefresh = useRef(0)
+  refreshBoardRef.current = async () => {
+    const generation = ++boardRefresh.current
+    const detailId = showDetailPanel && detailParticipant?.id
+    const refreshDetail = async () => {
+      if (!detailId) return
+      const response = await api<{ participant: Participant }>(`/api/events/${eventId}/participants/${detailId}`)
+      const item = response.data?.participant
+      if (generation === boardRefresh.current && response.success && item?.id === detailId) {
+        setDetailParticipant(current => current?.id === item.id ? {
+          ...current, stage_id: item.stage_id, stage_name: item.stage_name, stage_color: item.stage_color,
+        } : current)
+      }
+    }
+    await Promise.all([fetchParticipantsPaginated(), viewMode === 'list' && fetchListParticipants(true), refreshDetail()])
+  }
+  const kanbanMove = useKanbanMove({
+    eventId, query: kanbanQuery, enabled: canMoveKanban, ready: boardReady,
+    columns: boardColumns, destinations: displayStages, selected: selectedIds, setSelected: setSelectedIds,
+    setSelectionMode, refresh: () => refreshBoardRef.current(),
+    optimistic: (ids, target) => {
+      const changes = {
+        stage_id: kanbanStageID(target.id), stage_name: kanbanStageID(target.id) ? target.name : null,
+        stage_color: kanbanStageID(target.id) ? target.color : null,
+      }
+      const { snapshot } = moveCrmPipelineItems({
+        columns: stageData.map(column => ({ id: column.id, totalCount: column.total_count, items: column.participants })),
+        unassigned: { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, totalCount: unassignedData.total_count, items: unassignedData.participants },
+      }, ids, target.id, item => item.id, item => ({ ...item, ...changes }))
+      const next = stageData.map((column, index) => ({ ...column, participants: snapshot.columns[index].items, total_count: snapshot.columns[index].totalCount }))
+      const nextUnassigned = { ...unassignedData, participants: snapshot.unassigned.items, total_count: snapshot.unassigned.totalCount }
+      setStageData(next)
+      setUnassignedData(nextUnassigned)
+      return () => {
+        setStageData(current => current === next ? stageData : current)
+        setUnassignedData(current => current === nextUnassigned ? unassignedData : current)
+      }
+    },
+  })
+  const moveColumn = canMoveKanban && boardReady && !kanbanMove.busy ? kanbanMove.moveColumn : undefined
+  useEffect(() => {
+    if (eventIsReadOnly) { setSelectionMode(false); setSelectedIds(new Set()) }
+  }, [eventIsReadOnly])
+  const handleAccessibleParticipantDrop = (id: string, targetId: string, operationId?: string) => {
+    if (selectedIds.has(id) && selectedIds.size > 1) kanbanMove.drag(targetId, operationId)
+    else if (findParticipantById(id)) void handleStageChange(id, targetId, operationId)
+  }
+
   const allUniqueTags = allTags
 
   if (!event && eventLoadError) {
@@ -1930,7 +1904,7 @@ export default function EventDetailPage() {
           <span role="status" aria-label="Participantes del evento" className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full flex-shrink-0">{totalParticipantCount}</span>
         </div>
 
-        <button onClick={()=>{setConfigurationSection('data');setShowEventConfiguration(true)}} disabled={eventIsReadOnly} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40"><Settings className="h-3.5 w-3.5"/>Configurar</button>
+        <button onClick={()=>{setConfigurationSection('data');setShowEventConfiguration(true)}} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-40"><Settings className="h-3.5 w-3.5"/>Configurar</button>
         {viewMode !== 'logbook' && <button onClick={()=>{setViewMode('logbook');setSelectionMode(false);setSelectedIds(new Set())}} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 hover:border-emerald-300 hover:text-emerald-700"><BookOpen className="h-3.5 w-3.5"/>Bitácoras</button>}
 
 		<button onClick={openMembershipHistory} className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:border-emerald-300 hover:text-emerald-700 transition max-sm:min-h-11" title="Ver altas, salidas y reactivaciones">
@@ -2481,15 +2455,14 @@ export default function EventDetailPage() {
         </div>
       )}
 
+      {viewMode === 'kanban' && kanbanError && <div role="alert" className="flex items-center gap-3 bg-rose-50 px-4 py-2 text-sm text-rose-800">{kanbanError}
+        <button type="button" className="font-semibold underline" onClick={() => void fetchParticipantsPaginated()}>Reintentar</button>
+      </div>}
+      {kanbanMove.surface}
       {/* ═══ Kanban View ═══ */}
       {viewMode === 'kanban' && (
-        <CrmPipelineDndContext stages={[...displayStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={eventIsReadOnly}>
-        <div className="flex-1 min-h-0 flex flex-col animate-view-enter">
-          <div ref={topScrollRef} onScroll={handleTopScroll} className="overflow-x-auto kanban-scroll-top flex-shrink-0" style={{ height: 12 }}>
-            <div style={{ width: `${kanbanColumnCount * 288}px`, height: 1 }} />
-          </div>
-          <div ref={kanbanRef} onScroll={handleKanbanScroll} className="overflow-x-auto flex-1 min-h-0 kanban-scroll">
-            <div className="flex gap-3 h-full" style={{ minWidth: `${kanbanColumnCount * 288}px` }}>
+        <CrmPipelineDndContext selectionKey={JSON.stringify([kanbanQuery, ...selectedIds])} stages={[...displayStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={!canMoveKanban || !boardReady || kanbanMove.busy}>
+        <CrmPipelineViewport>
               {renderedStageData.map((stageItem) => (
                 <VirtualKanbanColumn
                   key={stageItem.id}
@@ -2503,11 +2476,12 @@ export default function EventDetailPage() {
                   draggedId={draggedId}
                   dragOverColumn={dragOverColumn}
                   selectionMode={selectionMode}
-                  onToggleSelection={toggleSelection}
+                  onToggleSelection={kanbanMove.toggle}
+                  onMoveColumn={moveColumn}
                   onOpenDetail={openDetailPanel}
                   onDelete={handleDeleteParticipant}
                   onAccessibleDrop={handleAccessibleParticipantDrop}
-                  canDragParticipants={!eventIsReadOnly}
+                  canDragParticipants={!eventIsReadOnly && !kanbanMove.busy}
                   stageOptions={displayStages}
                   onParticipantStageChange={handleStageChange}
                   compactLayout={isCompactLayout}
@@ -2526,20 +2500,19 @@ export default function EventDetailPage() {
                   draggedId={draggedId}
                   dragOverColumn={dragOverColumn}
                   selectionMode={selectionMode}
-                  onToggleSelection={toggleSelection}
+                  onToggleSelection={kanbanMove.toggle}
+                  onMoveColumn={moveColumn}
                   onOpenDetail={openDetailPanel}
                   onDelete={handleDeleteParticipant}
                   onAccessibleDrop={handleAccessibleParticipantDrop}
                   canManageStage={false}
-                  canDragParticipants={!eventIsReadOnly}
+                  canDragParticipants={!eventIsReadOnly && !kanbanMove.busy}
                   stageOptions={displayStages}
                   onParticipantStageChange={handleStageChange}
                   compactLayout={isCompactLayout}
                 />
               )}
-            </div>
-          </div>
-        </div>
+        </CrmPipelineViewport>
         </CrmPipelineDndContext>
       )}
 
@@ -2703,9 +2676,9 @@ export default function EventDetailPage() {
           defaultMode="docked"
           defaultWidth={1120}
           defaultHeight={820}
-          minWidth={560}
+          minWidth={384}
           minHeight={520}
-          dockedWidth={760}
+          dockedWidth={440}
           temporaryMode={crmMessageTemporaryMode(whatsappChat.crmPhase)}
           motionProfile="smooth"
           align="right"
@@ -2766,6 +2739,8 @@ export default function EventDetailPage() {
                 checkingMessage={whatsappChat.checkingAvailability}
                 messageLabel={whatsappChat.messageLabel}
                 onPrepareMessage={whatsappChat.prepare}
+                canStartUsername={whatsappChat.canStartUsername}
+                onUsernameLinked={whatsappChat.openLinkedUsername}
                 onRetryMessage={whatsappChat.canRetry ? whatsappChat.retry : undefined}
                 onContactChange={(contact) => {
                   updateParticipantInStages(detailParticipant.id, participant => mergeContactProfileIntoParticipant(participant, contact))
@@ -2792,7 +2767,6 @@ export default function EventDetailPage() {
                     onRetryRelatedLeads={() => openDetailPanel(detailParticipant)}
                   />
                 )}
-                contextActivity={<ScopedActivityPanel scope={{ kind: 'event_participant', eventId, participantId: detailParticipant.id, contactId: detailParticipant.contact_id }} description="Solo registros ligados directamente a esta participación." readOnly={eventIsReadOnly || detailParticipant.membership_state === 'inactive'} onChange={() => { if (viewMode === 'list') { setListObservations(new Map()); setLoadingListObs(new Set()) } }} />}
                 relatedTasks={<RelatedTasksPanel scope={{ contactId: detailParticipant.contact_id, eventId }} readOnly={eventIsReadOnly || detailParticipant.membership_state === 'inactive'} />}
               />
             ) : (
@@ -3327,39 +3301,12 @@ export default function EventDetailPage() {
       )}
 
       {/* ═══ Floating Bulk Action Bar ═══ */}
-      {selectionMode && (
+      {selectionMode && !eventIsReadOnly && (
         <div className={`${isCompactLayout ? 'inset-x-3 bottom-[max(.75rem,env(safe-area-inset-bottom))] w-auto translate-x-0' : 'bottom-6 left-1/2 -translate-x-1/2 max-w-[95vw]'} fixed z-50 flex items-center gap-2 bg-white border border-slate-200 px-4 py-2.5 rounded-2xl shadow-2xl shadow-slate-300/40 flex-wrap`}>
           <span className="text-sm font-semibold text-slate-800 tabular-nums whitespace-nowrap">
             {selectedIds.size > 0 ? `${selectedIds.size} seleccionado${selectedIds.size !== 1 ? 's' : ''}` : 'Toca participantes para seleccionarlos'}
           </span>
-          {selectedIds.size > 0 && (
-            <>
-              <div className="w-px h-5 bg-slate-200 mx-1" />
-              <span className="text-xs text-slate-400 whitespace-nowrap">Mover a:</span>
-              {isCompactLayout ? (
-                <select
-                  defaultValue=""
-                  onChange={event => { if (event.target.value) handleBulkMove(event.target.value) }}
-                  disabled={bulkMoving}
-                  className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-700 disabled:opacity-50"
-                  aria-label="Mover participantes seleccionados a una etapa"
-                >
-                  <option value="" disabled>Elegir etapa</option>
-                  {displayStages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}
-                </select>
-              ) : displayStages.map(s => (
-                <button key={s.id} onClick={() => handleBulkMove(s.id)} disabled={bulkMoving}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all disabled:opacity-50 hover:opacity-80"
-                  style={{ backgroundColor: hexBgLight(s.color), color: s.color }}
-                >
-                  <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: s.color }} />
-                  {s.name}
-                  {bulkMoving && <Loader2 className="w-3 h-3 animate-spin ml-1" />}
-                </button>
-              ))}
-              <div className="w-px h-5 bg-slate-200 mx-1" />
-            </>
-          )}
+          {canMoveKanban && kanbanMove.controls}
           <button onClick={() => { setSelectedIds(new Set()); setSelectionMode(false) }} className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors max-sm:min-h-11 max-sm:min-w-11 max-sm:flex max-sm:items-center max-sm:justify-center" title="Salir de selección" aria-label="Salir de selección">
             <X className="w-4 h-4" />
           </button>

@@ -14,6 +14,8 @@ import (
 
 func tagSearchContextPermission(value string) (permission string, commercial, automation bool) {
 	switch value {
+	case "event_rules":
+		return domain.PermEvents, false, false
 	case "contact_create":
 		return domain.PermContacts, false, false
 	case "lead_create", "lead_import":

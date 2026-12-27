@@ -1,5 +1,5 @@
 import type { ContactProfileContext } from '@/types/contact-profile'
-export type TagCatalogContext = 'contact_create' | 'lead_create' | 'lead_import' | 'automation'
+export type TagCatalogContext = 'contact_create' | 'lead_create' | 'lead_import' | 'automation' | 'event_rules'
 export function tagPickerSearchPath(source: { contactId?: string; context?: ContactProfileContext; catalogContext?: TagCatalogContext }, query: string, ids?: string[]) {
   if (source.catalogContext) {
     const params = new URLSearchParams({ context_type: source.catalogContext, q: query, limit: '20' })

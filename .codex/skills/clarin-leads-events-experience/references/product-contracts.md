@@ -3,10 +3,10 @@
 ## Entity And Activity Scope
 
 - `Contact` owns identity, communication coordinates, avatar, Contact tags, notes, custom fields, do-not-contact state, and cross-module history.
-- `Lead` is a child opportunity. It owns pipeline/stage, lifecycle, commercial properties, and interactions written with its `lead_id`.
-- `event_participant` is one Contact's contextual membership in one Evento. It owns event stage, membership provenance/state, and interactions written with its `participant_id` and `event_id`.
-- Display direct Lead or participant observations separately from canonical Contact history. Every heading and composer states its scope.
-- A completed/cancelled Evento is read-only for event-context writes while historical Contact data remains readable.
+- A Lead owns its pipeline, stage, lifecycle and commercial properties.
+- An event participant owns the stage and membership state of one Contact in one Evento.
+- Save observations on the verified Contact and show one history with author, timestamp and source across all linked opportunities, event memberships, chats and programs. Keep unlinked records isolated until ownership is established. Preserve operational call and academic references.
+- Preserve completed and cancelled events as snapshots. On explicit reactivation of a completed event, re-evaluate current tags under the existing policy. Preserve existing stages and place new matches in the first stage.
 
 ## Operational Detail
 
@@ -14,7 +14,7 @@
 - Preserve preferred floating geometry independently from viewport clamps. Persist only manual floating geometry by account, user, and surface.
 - Put opportunity/Evento context and stage in the outer header, then render canonical Contact identity once in a compact fixed strip.
 - Keep Observation, Message, and Edit actions above the first scroll boundary. Task creation belongs inside Related tasks.
-- Use one vertical scroll owner and this ordered accordion stack: Contact information, Contact tags, direct observations, general Contact history, opportunity/Evento context, related tasks, integrations. Direct and general observations remain separate but contiguous. The first three start open; the rest start collapsed.
+- Use one shared Contact surface. Keep basic identity, quick edits, tags, Google Contacts and a single observation stream visible before secondary details. Show the authorized line in Chats. Preserve drafts, focus and scroll across expansion and restoration.
 - Do not use Summary/Activity tabs or a competing activity rail. Accordion state survives maximize/restore and chat, then resets to defaults on entity change.
 - Opening chat forces a temporary maximized mode without persisting it. At 980 measured pixels or more, show compact detail beside chat; below it, chat replaces detail with a return action. Closing restores mode, preferred geometry, scroll, accordion state, and focus exactly.
 - Give each visible pane one primary vertical scroll owner and restore focus when child windows close.
@@ -25,7 +25,7 @@
 - The Contact editor remains the place for identity and extensive fields; tag and observation work never requires opening it.
 - Birth dates and Contact custom fields of type date use the shared operational picker in date-only mode. Display localized `dd/mm/aaaa`, preserve exact `YYYY-MM-DD` or null, expose direct month/year navigation, and omit time, timezone, all-day, and relative due-date actions. Selection updates only the editor draft; Guardar contacto remains the sole write.
 - A Lead or participant without canonical Contact uses the same date-only control for its historical birth date. Do not apply it to Evento dates, filters, or bitácora fields as an accidental scope expansion.
-- Direct observation composers accept `note` and `call`, expose Nota/Llamada visibly, submit with Ctrl/Cmd+Enter, and return/render `created_by_name`. Resolve explicit creators independently of their primary account with `display_name -> username -> email`; only identified system/import sources may replace an unavailable author, while contextual source labels never masquerade as people.
+- Keep the Contact composer free-form and support Ctrl/Cmd+Enter. Preserve existing interaction types, provenance, authors and timestamps. Keep academic history read-only outside its source.
 - Observation history is lazy and independently collapsible. Its count and add action remain visible while collapsed, and saving one observation leaves the composer available.
 - `scope=participant` returns only direct interactions whose `participant_id` matches the account-scoped participant. The legacy aggregate participant query remains the compatibility default.
 

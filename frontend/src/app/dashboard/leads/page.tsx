@@ -11,7 +11,11 @@ import { useOperationalDateFields } from '@/components/operational-date/useOpera
 import { customFieldFilterDateKey, customFieldFilterRowKey, useCustomFieldFilterRows } from '@/components/contact-details/useCustomFieldFilterRows'
 import { Search, Plus, Phone, Mail, User, UserPlus, Tag, Calendar, MoreVertical, MoreHorizontal, MessageCircle, Trash2, Edit, ChevronDown, ChevronLeft, ChevronRight, Filter, CheckSquare, Square, MinusSquare, XCircle, Clock, FileText, X, Maximize2, Upload, Building2, Save, Edit2, Settings, Pencil, EyeOff, GripVertical, RefreshCw, Radio, LayoutGrid, List, ChevronUp, Code, AlertCircle, AlertTriangle, CheckCircle2, Archive, ShieldBan, ArchiveRestore, ShieldOff, Download, Loader2 } from 'lucide-react'
 import { formatDistanceToNow, format } from 'date-fns'
-import { useKanbanPan } from '@/lib/useKanbanPan'
+import { restoreParticipantWindow } from '@/components/events/eventMembership'
+import { MoveColumnButton, useKanbanMove } from '@/components/crm-detail/useKanbanMove'
+import { useKanbanCardSelection } from '@/components/crm-detail/useKanbanCardSelection'
+import { stageID as kanbanStageID } from '@/components/crm-detail/kanbanSelection'
+import CrmPipelineViewport from '@/components/crm-detail/CrmPipelineViewport'
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '@/lib/useDebouncedValue'
 import { es } from 'date-fns/locale'
 import FormulaEditor from '@/components/FormulaEditor'
@@ -104,12 +108,13 @@ function mergeContactProfileIntoLead(lead: Lead, contact: ContactProfileContact)
 
 // --- Memoized LeadCard component (avoids re-rendering all cards on any state change) ---
 interface LeadCardProps {
+  selectedCount: number
   lead: Lead
   isSelected: boolean
   isDetailActive: boolean
   isDragged: boolean
   selectionMode: boolean
-  onToggleSelection: (id: string) => void
+  onToggleSelection: (id: string, shift?: boolean) => void
   onOpenDetail: (lead: Lead) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
@@ -121,18 +126,20 @@ interface LeadCardProps {
 }
 
 const LeadCard = memo(function LeadCard({
-  lead, isSelected, isDetailActive, isDragged, selectionMode,
+  lead, isSelected, isDetailActive, isDragged, selectionMode, selectedCount,
   onToggleSelection, onOpenDetail, onDelete, onRestore, onLifecycleAction, stageOptions, onStageChange, isTrash, onAccessibleDrop,
 }: LeadCardProps) {
   const trashRemainingDays = isTrash && lead.deleted_at
     ? Math.max(0, 30 - Math.floor((Date.now() - new Date(lead.deleted_at).getTime()) / (24 * 60 * 60 * 1000)))
     : null
+  const selection = useKanbanCardSelection(true, selectionMode, shift => onToggleSelection(lead.id, shift), () => onOpenDetail(lead))
   const accessibleDrag = useCrmPipelineCardDrag({
     entityId: lead.id,
     label: lead.name || lead.title || 'Lead',
     currentStageId: lead.stage_id || CRM_PIPELINE_UNASSIGNED_STAGE_ID,
     stages: stageOptions,
-    disabled: selectionMode || isTrash,
+    disabled: (selectionMode && !isSelected) || isTrash,
+    count: isSelected ? selectedCount : 1,
     singular: 'lead',
     plural: 'leads',
     onCommit: (stageId, operationId) => {
@@ -153,15 +160,15 @@ const LeadCard = memo(function LeadCard({
         : isDetailActive ? 'border-emerald-400 ring-2 ring-emerald-200 bg-emerald-50/50'
         : 'border-slate-100'
       } ${isDragged || accessibleDrag.isDragging ? 'opacity-[0.22]' : ''}`}
-      onClick={() => { selectionMode ? onToggleSelection(lead.id) : onOpenDetail(lead) }}
+      {...selection}
     >
       <span id={`lead-drag-help-${lead.id}`} className="sr-only" aria-live="polite">{accessibleDrag.instructions}</span>
       {accessibleDrag.overlay}
       <div className="group flex min-w-0 items-start justify-between gap-1">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {!selectionMode && !isTrash && <button ref={accessibleDrag.setActivatorNodeRef} {...accessibleDrag.listeners} {...accessibleDrag.attributes} type="button" data-no-crm-drag onClick={event => event.stopPropagation()} aria-label={`Mover ${lead.name || lead.title || 'lead'}`} className="inline-flex h-8 w-7 shrink-0 touch-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-emerald-50 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:cursor-grabbing"><GripVertical className="h-4 w-4" /></button>}
+          {(!selectionMode || isSelected) && !isTrash && <button ref={accessibleDrag.setActivatorNodeRef} {...accessibleDrag.listeners} {...accessibleDrag.attributes} type="button" data-no-crm-drag onClick={event => event.stopPropagation()} aria-label={`Mover ${lead.name || lead.title || 'lead'}`} className="inline-flex h-8 w-7 max-sm:h-11 max-sm:w-11 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-slate-300 transition hover:bg-emerald-50 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:cursor-grabbing"><GripVertical className="h-4 w-4" /></button>}
           {selectionMode ? (
-            <button onClick={(e) => { e.stopPropagation(); onToggleSelection(lead.id) }} className="p-0.5">
+            <button type="button" role="checkbox" aria-checked={isSelected} aria-label={`Seleccionar ${lead.name}`} onClick={(e) => { e.stopPropagation(); onToggleSelection(lead.id, e.shiftKey) }} className="p-0.5 max-sm:min-h-11 max-sm:min-w-11">
               {isSelected ? <CheckSquare className="w-4 h-4 text-emerald-600" /> : <Square className="w-4 h-4 text-slate-300" />}
             </button>
           ) : (
@@ -248,6 +255,7 @@ const LeadCard = memo(function LeadCard({
 
 // --- Virtualized Kanban Column with Infinite Scroll ---
 interface VirtualColumnProps {
+  onMoveColumn?: (id: string) => void
   column: { id: string; name: string; color: string; leads: Lead[] }
   totalCount: number
   hasMore: boolean
@@ -258,7 +266,7 @@ interface VirtualColumnProps {
   draggedLeadId: string | null
   dragOverColumn: string | null
   selectionMode: boolean
-  onToggleSelection: (id: string) => void
+  onToggleSelection: (id: string, shift?: boolean) => void
   onOpenDetail: (lead: Lead) => void
   onDelete: (id: string) => void
   onRestore: (id: string) => void
@@ -270,7 +278,7 @@ interface VirtualColumnProps {
 }
 
 const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
-  column, totalCount, hasMore, loadingMore, onLoadMore,
+  column, totalCount, hasMore, loadingMore, onLoadMore, onMoveColumn,
   selectedIds, detailLeadId, draggedLeadId, dragOverColumn, selectionMode,
   onToggleSelection, onOpenDetail, onDelete, onAccessibleDrop,
   onRestore, onLifecycleAction, stageOptions, onStageChange, isTrash,
@@ -305,23 +313,24 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
         className="px-3 py-2.5 rounded-t-xl sticky top-0 z-10 shrink-0"
         style={{ background: `linear-gradient(135deg, ${column.color}30, ${column.color}18)`, borderBottom: `3px solid ${column.color}`, boxShadow: `0 2px 8px ${column.color}20` }}
       >
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-bold tracking-wide uppercase text-slate-800">{column.name}</span>
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span title={column.name} className="min-w-0 truncate text-sm font-bold tracking-wide uppercase text-slate-800">{column.name}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
             {column.leads.length < totalCount && (
               <span className="text-[10px] text-slate-500 font-medium tabular-nums">{column.leads.length}/</span>
             )}
             <span className="text-xs px-2 py-0.5 rounded-full font-bold text-white tabular-nums" style={{ backgroundColor: column.color }}>{totalCount}</span>
+            {onMoveColumn && totalCount > 0 && <MoveColumnButton name={column.name} onMove={() => onMoveColumn(column.id)} />}
           </div>
         </div>
       </div>
       <div
         ref={node => { parentRef.current = node; stageDrop.setNodeRef(node) }}
         data-crm-pipeline-stage={column.id}
-        className={`relative bg-slate-50/80 p-2 flex-1 overflow-y-auto kanban-col-scroll transition-colors ${
+        className={`relative bg-slate-50/80 p-2 flex-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-y-contain kanban-col-scroll transition-colors ${
           stageDrop.isOver || dragOverColumn === column.id ? 'ring-2 ring-inset' : ''
         }`}
-        style={{ minHeight: 200, backgroundColor: stageDrop.isOver ? `${column.color}12` : undefined, '--tw-ring-color': `${column.color}99` } as React.CSSProperties}
+        style={{ backgroundColor: stageDrop.isOver ? `${column.color}12` : undefined, '--tw-ring-color': `${column.color}99` } as React.CSSProperties}
       >
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
           {virtualizer.getVirtualItems().map((virtualItem) => {
@@ -342,9 +351,10 @@ const VirtualKanbanColumn = memo(function VirtualKanbanColumn({
                 <div className="pb-2">
                   <LeadCard
                     lead={lead}
+                    selectedCount={selectedIds.size}
                     isSelected={selectedIds.has(lead.id)}
                     isDetailActive={detailLeadId === lead.id}
-                    isDragged={draggedLeadId === lead.id}
+                    isDragged={draggedLeadId === lead.id || Boolean(draggedLeadId && selectedIds.has(draggedLeadId) && selectedIds.has(lead.id))}
                     selectionMode={selectionMode}
                     onToggleSelection={onToggleSelection}
                     onOpenDetail={onOpenDetail}
@@ -630,14 +640,16 @@ export default function LeadsPage() {
   const [expandedListLeadId, setExpandedListLeadId] = useState<string | null>(null)
   const [listHistoryLead, setListHistoryLead] = useState<Lead | null>(null)
 
-  const kanbanRef = useRef<HTMLDivElement>(null)
-  const topScrollRef = useRef<HTMLDivElement>(null)
   const listScrollRef = useRef<HTMLDivElement>(null)
   const listOffsetRef = useRef(0)
   const filterDropdownRef = useRef<HTMLDivElement>(null)
   const filterDialogRef = useRef<HTMLDivElement>(null)
-  const syncingScroll = useRef(false)
   const activePipelineIdRef = useRef<string | null>(null)
+  const stageWindow = useRef({ key: '', stageData, unassignedData })
+  stageWindow.current.stageData = stageData
+  stageWindow.current.unassignedData = unassignedData
+  const stageAbortRefs = useRef(new Map<string, AbortController>())
+  const countsRequestRef = useRef(0)
   const kanbanRequestRef = useRef(0)
   const listRequestRef = useRef(0)
   const kanbanSearchAbortRef = useRef<AbortController | null>(null)
@@ -717,8 +729,6 @@ export default function LeadsPage() {
     })
   }, [activePipeline?.id])
 
-  // Ctrl+drag kanban panning
-  useKanbanPan(kanbanRef, topScrollRef)
 
   // Click outside to close dropdowns
   useEffect(() => {
@@ -759,6 +769,7 @@ export default function LeadsPage() {
   }, [])
 
   const fetchLeadCounts = useCallback(async () => {
+    const requestId = ++countsRequestRef.current
     const token = localStorage.getItem('token')
     try {
       const params = new URLSearchParams()
@@ -767,7 +778,7 @@ export default function LeadsPage() {
         headers: { Authorization: `Bearer ${token}` },
       })
       const data = await res.json()
-      if (data.success) {
+      if (data.success && requestId === countsRequestRef.current) {
         setLeadCounts({
           active: data.open ?? data.active ?? 0,
           won: data.won || 0,
@@ -782,35 +793,48 @@ export default function LeadsPage() {
     }
   }, [activePipeline])
 
+  const kanbanQuery = useMemo(() => {
+    const params = new URLSearchParams()
+    params.set('status_filter', statusFilter)
+    params.set('lifecycle', statusFilter === 'active' ? 'open' : statusFilter)
+    if (activePipeline) params.set('pipeline_id', activePipeline.id)
+    params.set('per_stage', '50')
+    if (debouncedSearchTerm) params.set('search', debouncedSearchTerm)
+    if (appliedFormulaType === 'advanced' && appliedFormulaText) {
+      params.set('tag_formula', appliedFormulaText)
+    } else {
+      if (filterTagNames.size > 0) params.set('tag_names', Array.from(filterTagNames).join(','))
+      if (filterTagNames.size > 0 || excludeFilterTagNames.size > 0) params.set('tag_mode', tagFilterMode)
+      if (excludeFilterTagNames.size > 0) params.set('exclude_tag_names', Array.from(excludeFilterTagNames).join(','))
+    }
+    if (filterStageIds.size > 0) params.set('stage_ids', Array.from(filterStageIds).join(','))
+    filterDeviceIds.forEach(id => params.append('device_ids', id))
+    const dateRange = resolveDatePreset(filterDatePreset, filterDateFrom, filterDateTo)
+    if (dateRange) {
+      params.set('date_field', filterDateField)
+      if (dateRange.from) params.set('date_from', dateRange.from)
+      if (dateRange.to) params.set('date_to', dateRange.to)
+    }
+    return params.toString()
+  }, [statusFilter, activePipeline, debouncedSearchTerm, filterTagNames, excludeFilterTagNames, tagFilterMode, filterStageIds, filterDeviceIds, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo])
+  const [loadedKanbanQuery, setLoadedKanbanQuery] = useState('')
+  useEffect(() => {
+    setSelectedIds(new Set())
+    setSelectionMode(false)
+  }, [kanbanQuery, viewMode, hiddenStageIds])
+
   const fetchLeadsPaginated = useCallback(async () => {
     kanbanSearchAbortRef.current?.abort()
+    stageAbortRefs.current.forEach(controller => controller.abort())
+    stageAbortRefs.current.clear()
+    setLoadingMoreStages(new Set())
     const controller = new AbortController()
     kanbanSearchAbortRef.current = controller
     const requestId = ++kanbanRequestRef.current
     const token = localStorage.getItem('token')
     setResultsError('')
     try {
-      const params = new URLSearchParams()
-      params.set('status_filter', statusFilter)
-      params.set('lifecycle', statusFilter === 'active' ? 'open' : statusFilter)
-      if (activePipeline) params.set('pipeline_id', activePipeline.id)
-      params.set('per_stage', '50')
-      if (debouncedSearchTerm) params.set('search', debouncedSearchTerm)
-      if (appliedFormulaType === 'advanced' && appliedFormulaText) {
-        params.set('tag_formula', appliedFormulaText)
-      } else {
-        if (filterTagNames.size > 0) params.set('tag_names', Array.from(filterTagNames).join(','))
-        if (filterTagNames.size > 0 || excludeFilterTagNames.size > 0) params.set('tag_mode', tagFilterMode)
-        if (excludeFilterTagNames.size > 0) params.set('exclude_tag_names', Array.from(excludeFilterTagNames).join(','))
-      }
-      if (filterStageIds.size > 0) params.set('stage_ids', Array.from(filterStageIds).join(','))
-      filterDeviceIds.forEach(id => params.append('device_ids', id))
-      const dateRange = resolveDatePreset(filterDatePreset, filterDateFrom, filterDateTo)
-      if (dateRange) {
-        params.set('date_field', filterDateField)
-        if (dateRange.from) params.set('date_from', dateRange.from)
-        if (dateRange.to) params.set('date_to', dateRange.to)
-      }
+      const params = new URLSearchParams(kanbanQuery)
       const res = await fetch(`/api/leads/paginated?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
@@ -818,9 +842,29 @@ export default function LeadsPage() {
       const data = await res.json()
       if (requestId !== kanbanRequestRef.current || controller.signal.aborted) return
       if (data.success) {
-        setStageData((data.stages || []).map((s: StageData) => ({ ...s, leads: s.leads || [] })))
-        const ua = data.unassigned || { total_count: 0, leads: [], has_more: false }
-        setUnassignedData({ ...ua, leads: ua.leads || [] })
+        const stages: StageData[] = data.stages || []
+        const ua: typeof unassignedData = data.unassigned || { total_count: 0, leads: [], has_more: false }
+        const previous = stageWindow.current
+        const sizes = new Map(previous.stageData.map(stage => [stage.id, stage.leads.length]))
+        sizes.set('unassigned', previous.unassignedData.leads.length)
+        for (const [id, column] of [...stages.map(stage => [stage.id, stage] as const), ['unassigned', ua] as const]) {
+          const loaded = previous.key === kanbanQuery ? sizes.get(id) ?? 0 : 0
+          column.leads = await restoreParticipantWindow<Lead>(column.leads || [], column.total_count, loaded, async (offset, limit) => {
+            const next = new URLSearchParams(params)
+            next.set('limit', String(limit))
+            next.set('offset', String(offset))
+            const response = await fetch(`/api/leads/by-stage/${id}?${next}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+            const page = await response.json()
+            if (!page.success) throw new Error('No se pudo actualizar la etapa.')
+            return page.leads || []
+          })
+          column.has_more = column.leads.length < column.total_count
+        }
+        if (requestId !== kanbanRequestRef.current || controller.signal.aborted) return
+        stageWindow.current.key = kanbanQuery
+        setLoadedKanbanQuery(kanbanQuery)
+        setStageData(stages)
+        setUnassignedData(ua)
         setAllTags(data.all_tags || [])
         setHiddenByStatus(data.hidden_by_status || 0)
       } else setResultsError(data.error || 'No pudimos cargar las oportunidades.')
@@ -829,9 +873,12 @@ export default function LeadsPage() {
       console.error('Failed to fetch leads:', err)
       setResultsError('No pudimos cargar las oportunidades. Revisa tu conexión e inténtalo otra vez.')
     } finally {
-      if (requestId === kanbanRequestRef.current) setLoading(false)
+      if (requestId === kanbanRequestRef.current) {
+        kanbanSearchAbortRef.current = null
+        setLoading(false)
+      }
     }
-  }, [statusFilter, activePipeline, debouncedSearchTerm, filterTagNames, excludeFilterTagNames, tagFilterMode, filterStageIds, filterDeviceIds, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo])
+  }, [kanbanQuery])
 
   const fetchListLeads = useCallback(async (reset: boolean = false) => {
     listSearchAbortRef.current?.abort()
@@ -896,7 +943,9 @@ export default function LeadsPage() {
   }, [statusFilter, activePipeline, debouncedSearchTerm, filterTagNames, excludeFilterTagNames, tagFilterMode, filterStageIds, filterDeviceIds, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo, cfVisibleIds, cfFilters])
 
   const loadMoreForStage = useCallback(async (stageId: string) => {
-    if (loadingMoreStages.has(stageId)) return
+    if (kanbanSearchAbortRef.current || stageAbortRefs.current.has(stageId)) return
+    const controller = new AbortController()
+    stageAbortRefs.current.set(stageId, controller)
     setLoadingMoreStages(prev => new Set(prev).add(stageId))
     const token = localStorage.getItem('token')
     try {
@@ -904,34 +953,18 @@ export default function LeadsPage() {
       const currentLeads = isUnassigned
         ? unassignedData.leads
         : stageData.find(s => s.id === stageId)?.leads || []
-      const params = new URLSearchParams()
-      params.set('status_filter', statusFilter)
-      params.set('lifecycle', statusFilter === 'active' ? 'open' : statusFilter)
+      const params = new URLSearchParams(kanbanQuery)
       params.set('offset', String(currentLeads.length))
       params.set('limit', '50')
-      if (activePipeline) params.set('pipeline_id', activePipeline.id)
-      if (debouncedSearchTerm) params.set('search', debouncedSearchTerm)
-      if (appliedFormulaType === 'advanced' && appliedFormulaText) {
-        params.set('tag_formula', appliedFormulaText)
-      } else {
-        if (filterTagNames.size > 0) params.set('tag_names', Array.from(filterTagNames).join(','))
-        if (filterTagNames.size > 0 || excludeFilterTagNames.size > 0) params.set('tag_mode', tagFilterMode)
-        if (excludeFilterTagNames.size > 0) params.set('exclude_tag_names', Array.from(excludeFilterTagNames).join(','))
-      }
-      filterDeviceIds.forEach(id => params.append('device_ids', id))
-      const dateRange = resolveDatePreset(filterDatePreset, filterDateFrom, filterDateTo)
-      if (dateRange) {
-        params.set('date_field', filterDateField)
-        if (dateRange.from) params.set('date_from', dateRange.from)
-        if (dateRange.to) params.set('date_to', dateRange.to)
-      }
       const endpoint = isUnassigned ? 'unassigned' : stageId
       const res = await fetch(`/api/leads/by-stage/${endpoint}?${params}`, {
+        signal: controller.signal,
         headers: { Authorization: `Bearer ${token}` },
       })
       const data = await res.json()
-      if (data.success) {
-        const newLeads = data.leads || []
+      if (data.success && !controller.signal.aborted) {
+        const seen = new Set(currentLeads.map(item => item.id))
+        const newLeads = (data.leads || []).filter((lead: Lead) => !seen.has(lead.id))
         if (isUnassigned) {
           setUnassignedData(prev => ({ ...prev, leads: [...prev.leads, ...newLeads], has_more: data.has_more }))
         } else {
@@ -939,11 +972,13 @@ export default function LeadsPage() {
         }
       }
     } catch (err) {
-      console.error('Failed to load more leads:', err)
+      if (!controller.signal.aborted) setResultsError('No se pudo cargar la siguiente página.')
     } finally {
+      if (stageAbortRefs.current.get(stageId) !== controller) return
+      stageAbortRefs.current.delete(stageId)
       setLoadingMoreStages(prev => { const next = new Set(prev); next.delete(stageId); return next })
     }
-  }, [loadingMoreStages, stageData, unassignedData, activePipeline, debouncedSearchTerm, filterTagNames, excludeFilterTagNames, tagFilterMode, filterDeviceIds, appliedFormulaType, appliedFormulaText, filterDateField, filterDatePreset, filterDateFrom, filterDateTo])
+  }, [stageData, unassignedData, kanbanQuery])
 
   // Helper: update a single lead across all stage data
   const updateLeadInStages = useCallback((leadId: string, updater: (lead: Lead) => Lead) => {
@@ -1125,6 +1160,8 @@ export default function LeadsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedSearchTerm])
 
+  const refreshBoardRef = useRef<() => Promise<unknown>>(async () => {})
+
   // WebSocket: listen for lead_update events — delta updates for paginated data
   useEffect(() => {
     const unsubscribe = subscribeWebSocket((data: unknown) => {
@@ -1134,6 +1171,11 @@ export default function LeadsPage() {
         if (contactId) void refreshLoadedContact(contactId)
       }
       if (msg.event === 'lead_update') {
+        if (msg.action === 'board_stage_changed') {
+          const pipelineId = (msg as { pipeline_id?: string }).pipeline_id
+          if (pipelineId === activePipeline?.id || viewMode === 'list') void refreshBoardRef.current()
+          return
+        }
         if (msg.action === 'created' && msg.lead) {
           const lead = msg.lead!
           // Add to appropriate stage if it matches current pipeline
@@ -1375,24 +1417,6 @@ export default function LeadsPage() {
       window.visualViewport?.removeEventListener('scroll', updatePosition)
     }
   }, [showFilterDropdown])
-
-  // Sync horizontal scroll between top scrollbar and kanban
-  const handleTopScroll = () => {
-    if (syncingScroll.current) return
-    syncingScroll.current = true
-    if (kanbanRef.current && topScrollRef.current) {
-      kanbanRef.current.scrollLeft = topScrollRef.current.scrollLeft
-    }
-    syncingScroll.current = false
-  }
-  const handleKanbanScroll = () => {
-    if (syncingScroll.current) return
-    syncingScroll.current = true
-    if (kanbanRef.current && topScrollRef.current) {
-      topScrollRef.current.scrollLeft = kanbanRef.current.scrollLeft
-    }
-    syncingScroll.current = false
-  }
 
   const toggleStageVisibility = (stageId: string) => {
     setHiddenStageIds(prev => {
@@ -1978,11 +2002,6 @@ export default function LeadsPage() {
     setSelectedIds(newSelected)
   }
 
-  const selectAll = () => {
-    const leads = viewMode === 'list' ? listLeads : allLoadedLeads
-    setSelectedIds(new Set(leads.map(l => l.id)))
-  }
-
   const openDetailPanel = (lead: Lead) => {
     if (showDetailPanel && detailLead?.id !== lead.id && !canLeaveDetail()) return
     resetInlineChatState()
@@ -2353,6 +2372,8 @@ export default function LeadsPage() {
     const handleEscapeKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         if (document.querySelector('[data-task-editor-modal], [data-task-detail-window], [data-operational-picker-backdrop], [data-operational-confirmation]')) return
+        if (draggedLeadId) return
+        if (selectionMode) { e.preventDefault(); setSelectionMode(false); setSelectedIds(new Set()); return }
         if (lifecycleRequest) return // handled by the accessible lifecycle dialog
         if (showDeviceSelector) { closeInlineChatAndRestoreFocus(); return }
         if (showStageModal) { setShowStageModal(false); return }
@@ -2365,7 +2386,7 @@ export default function LeadsPage() {
     }
     window.addEventListener('keydown', handleEscapeKey)
     return () => window.removeEventListener('keydown', handleEscapeKey)
-  }, [closeInlineChatAndRestoreFocus, resetInlineChatState, lifecycleRequest, showDeviceSelector, showStageModal, showAddModal, showEditModal, showFilterDropdown, showInlineChat, showDetailPanel, discardFilterDraft])
+  }, [draggedLeadId, selectionMode, closeInlineChatAndRestoreFocus, resetInlineChatState, lifecycleRequest, showDeviceSelector, showStageModal, showAddModal, showEditModal, showFilterDropdown, showInlineChat, showDetailPanel, discardFilterDraft])
 
   // Tags for filter dropdown (from server response)
   const allUniqueTags = useMemo(() =>
@@ -2585,6 +2606,67 @@ export default function LeadsPage() {
     if (statusFilter === 'lost') return stage.stage_type === 'lost'
     return stage.total_count > 0
   }), [stageData, hiddenStageIds, statusFilter])
+
+  const canMoveKanban = viewMode === 'kanban' && Boolean(activePipeline && activePipeline.id !== '__no_pipeline__' && statusFilter !== 'trash')
+  const boardReady = loadedKanbanQuery === kanbanQuery && !searchPending
+  const boardColumns = [
+    ...visibleStages.map(column => ({ id: column.id, name: column.name, total: column.total_count, cards: column.leads })),
+    ...(unassignedData.total_count ? [{ id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', total: unassignedData.total_count, cards: unassignedData.leads }] : []),
+  ]
+  const boardRefresh = useRef(0)
+  refreshBoardRef.current = async () => {
+    const generation = ++boardRefresh.current
+    const detailId = showDetailPanel && detailLead?.id
+    const refreshDetail = async () => {
+      if (!detailId) return
+      const response = await api<{ lead: Lead }>(`/api/leads/${detailId}`)
+      const item = response.data?.lead
+      if (generation === boardRefresh.current && response.success && item?.id === detailId) {
+        setDetailLead(current => current?.id === item.id ? {
+          ...current, stage_id: item.stage_id, stage_name: item.stage_name, stage_color: item.stage_color,
+          stage_position: item.stage_position, status: item.status, closed_at: item.closed_at, closed_by: item.closed_by, close_reason: item.close_reason,
+        } : current)
+      }
+    }
+    await Promise.all([fetchLeadsPaginated(), fetchLeadCounts(), viewMode === 'list' && fetchListLeads(true), refreshDetail()])
+  }
+  const kanbanMove = useKanbanMove({
+    query: kanbanQuery, enabled: canMoveKanban, ready: boardReady,
+    columns: boardColumns, destinations: allStages, selected: selectedIds, setSelected: setSelectedIds,
+    setSelectionMode, refresh: () => refreshBoardRef.current(),
+    optimistic: (ids, target) => {
+      const changes = {
+        stage_id: kanbanStageID(target.id), stage_name: kanbanStageID(target.id) ? target.name : null,
+        stage_color: kanbanStageID(target.id) ? target.color : null,
+      }
+      const { snapshot } = moveCrmPipelineItems({
+        columns: stageData.map(column => ({ id: column.id, totalCount: column.total_count, items: column.leads })),
+        unassigned: { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, totalCount: unassignedData.total_count, items: unassignedData.leads },
+      }, ids, target.id, item => item.id, item => ({ ...item, ...changes }))
+      const next = stageData.map((column, index) => ({ ...column, leads: snapshot.columns[index].items, total_count: snapshot.columns[index].totalCount }))
+      const nextUnassigned = { ...unassignedData, leads: snapshot.unassigned.items, total_count: snapshot.unassigned.totalCount }
+      setStageData(next)
+      setUnassignedData(nextUnassigned)
+      return () => {
+        setStageData(current => current === next ? stageData : current)
+        setUnassignedData(current => current === nextUnassigned ? unassignedData : current)
+      }
+    },
+  })
+  const moveColumn = canMoveKanban && boardReady && !kanbanMove.busy ? kanbanMove.moveColumn : undefined
+  const selectAll = () => {
+    const visible = viewMode === 'list' ? listLeads : boardColumns.flatMap(column => column.cards)
+    setSelectedIds(new Set(visible.map(item => item.id)))
+  }
+  useEffect(() => {
+    if (viewMode !== 'kanban' || !selectedIds.size || !boardReady) return
+    const loaded = new Set([...visibleStages.flatMap(column => column.leads), ...unassignedData.leads].map(item => item.id))
+    if (Array.from(selectedIds).some(id => !loaded.has(id))) setSelectedIds(new Set([...selectedIds].filter(id => loaded.has(id))))
+  }, [viewMode, selectedIds, boardReady, visibleStages, unassignedData])
+  const handleAccessibleLeadDrop = (lead: Lead, target: PipelineStage, operationId?: string) => {
+    if (selectedIds.has(lead.id) && selectedIds.size > 1) kanbanMove.drag(target.id, operationId)
+    else void requestLeadStageChange(lead, target, operationId)
+  }
 
   // List virtualizer
   const listVirtualizer = useVirtualizer({
@@ -3331,15 +3413,16 @@ export default function LeadsPage() {
         </div>
 
         {/* Actions area */}
-        <div className={`flex min-w-0 items-center gap-2 shrink-0 ${selectionMode ? 'w-full overflow-x-auto pb-1 sm:w-auto sm:overflow-visible sm:pb-0' : 'ml-auto'}`}>
+        <div className={`flex min-w-0 items-center gap-2 shrink-0 ${selectionMode ? 'w-full flex-wrap pb-1 sm:pb-0' : 'ml-auto'}`}>
           {selectionMode ? (
             <>
               <span className="flex items-center px-2 py-1.5 text-xs text-slate-500 font-medium whitespace-nowrap">
                 {selectedIds.size} sel.
               </span>
               <button onClick={selectAll} className="min-h-10 px-3 text-xs border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-600 font-medium">
-                Todos
+                Seleccionar cargados
               </button>
+              {canMoveKanban && kanbanMove.controls}
               {statusFilter === 'trash' && (
                 <button onClick={handleRestoreSelected} disabled={selectedIds.size === 0 || deleting} className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><ArchiveRestore className="h-3.5 w-3.5" />Restaurar</button>
               )}
@@ -3622,25 +3705,11 @@ export default function LeadsPage() {
         </div>
       )}
 
+      {kanbanMove.surface}
       {/* Pipeline Kanban — Virtualized */}
       {viewMode === 'kanban' && (
-      <CrmPipelineDndContext stages={[...allStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={statusFilter === 'trash'}>
-      <div className="relative flex flex-1 min-h-0 flex-col">
-      {/* Top synced scrollbar */}
-      <div
-        ref={topScrollRef}
-        onScroll={handleTopScroll}
-        className="overflow-x-auto kanban-scroll-top flex-shrink-0"
-        style={{ height: 12 }}
-      >
-        <div style={{ width: `${(visibleStages.length + (unassignedData.total_count > 0 ? 1 : 0)) * 288}px`, height: 1 }} />
-      </div>
-      <div
-        ref={kanbanRef}
-        onScroll={handleKanbanScroll}
-        className="overflow-x-auto flex-1 min-h-0 kanban-scroll"
-      >
-        <div className="flex gap-3 h-full" style={{ minWidth: `${(visibleStages.length + (unassignedData.total_count > 0 ? 1 : 0)) * 288}px` }}>
+      <CrmPipelineDndContext selectionKey={JSON.stringify([kanbanQuery, ...selectedIds])} stages={[...allStages.map(stage => ({ id: stage.id, name: stage.name, color: stage.color })), { id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, name: 'Sin etapa', color: '#64748b' }]} onSessionChange={handleAccessibleDragSession} disabled={!canMoveKanban || !boardReady || kanbanMove.busy}>
+      <CrmPipelineViewport>
           {visibleStages.map((stageItem) => (
             <VirtualKanbanColumn
               key={stageItem.id}
@@ -3654,7 +3723,8 @@ export default function LeadsPage() {
               draggedLeadId={draggedLeadId}
               dragOverColumn={dragOverColumn}
               selectionMode={selectionMode}
-                    onToggleSelection={toggleSelection}
+              onToggleSelection={kanbanMove.toggle}
+              onMoveColumn={moveColumn}
               onOpenDetail={openDetailPanel}
               onDelete={handleDeleteLead}
               onRestore={handleRestoreLead}
@@ -3662,7 +3732,7 @@ export default function LeadsPage() {
               stageOptions={allStages}
               onStageChange={requestLeadStageChange}
               isTrash={statusFilter === 'trash'}
-              onAccessibleDrop={requestLeadStageChange}
+              onAccessibleDrop={handleAccessibleLeadDrop}
             />
           ))}
           {/* Unassigned column */}
@@ -3684,7 +3754,8 @@ export default function LeadsPage() {
               draggedLeadId={draggedLeadId}
               dragOverColumn={dragOverColumn}
               selectionMode={selectionMode}
-              onToggleSelection={toggleSelection}
+              onToggleSelection={kanbanMove.toggle}
+              onMoveColumn={moveColumn}
               onOpenDetail={openDetailPanel}
               onDelete={handleDeleteLead}
               onRestore={handleRestoreLead}
@@ -3692,12 +3763,10 @@ export default function LeadsPage() {
               stageOptions={allStages}
               onStageChange={requestLeadStageChange}
               isTrash={statusFilter === 'trash'}
-              onAccessibleDrop={requestLeadStageChange}
+              onAccessibleDrop={handleAccessibleLeadDrop}
             />
           )}
-        </div>
-      </div>
-      </div>
+      </CrmPipelineViewport>
       </CrmPipelineDndContext>
       )}
 
@@ -4191,9 +4260,9 @@ export default function LeadsPage() {
           defaultMode="docked"
           defaultWidth={1120}
           defaultHeight={820}
-          minWidth={560}
+          minWidth={384}
           minHeight={520}
-          dockedWidth={760}
+          dockedWidth={440}
           temporaryMode={crmMessageTemporaryMode(whatsappChat.crmPhase)}
           motionProfile="smooth"
           align="right"
@@ -4352,18 +4421,18 @@ export default function LeadsPage() {
                 checkingMessage={whatsappChat.checkingAvailability}
                 messageLabel={whatsappChat.messageLabel}
                 onPrepareMessage={whatsappChat.prepare}
+                canStartUsername={whatsappChat.canStartUsername}
+                onUsernameLinked={whatsappChat.openLinkedUsername}
                     onRetryMessage={whatsappChat.canRetry ? whatsappChat.retry : undefined}
                     onContactChange={reconcileContactProfile}
                     onObservationChange={() => {
                       if (viewMode === 'list') {
-                        setListObservations(current => { const next = new Map(current); next.delete(detailLead.id); return next })
-                        setLoadingListObs(current => { const next = new Set(current); next.delete(detailLead.id); return next })
-                        fetchBatchObservations([detailLead.id])
+                        setListObservations(new Map())
+                        setLoadingListObs(new Set())
                       }
                     }}
                     contextSummary={leadContextPanel}
                     contextDetails={opportunityPanel}
-                    contextActivity={<ScopedActivityPanel scope={{ kind: 'lead', leadId: detailLead.id, contactId: detailLead.contact_id }} description="Solo actividad vinculada a esta oportunidad." onChange={() => { if (viewMode === 'list') { setListObservations(current => { const next = new Map(current); next.delete(detailLead.id); return next }); fetchBatchObservations([detailLead.id]) } }} />}
                     relatedTasks={<RelatedTasksPanel scope={{ contactId: detailLead.contact_id, leadId: detailLead.id }} />}
                     hideHeader
                   />

@@ -88,6 +88,18 @@ func shouldApplyActivationRules(policyMode string, config EventRuleConfig) bool 
 // rule membership in the same transaction. In audit_only accounts activation
 // still succeeds, but the calculated impact remains unapplied by design.
 func (r *EventRepository) ActivateEventAndReconcile(ctx context.Context, event *domain.Event, actor *uuid.UUID) (EventMembershipImpact, error) {
+	return r.activateFrom(ctx, event, actor, domain.EventStatusDraft)
+}
+
+// Reopening is an explicit, versioned action. Regular updates still reject writes to closed events.
+func (r *EventRepository) ReactivateCompleted(ctx context.Context, event *domain.Event, actor *uuid.UUID) (EventMembershipImpact, error) {
+	if event == nil || event.Status != domain.EventStatusCompleted || event.ExpectedUpdatedAt == nil {
+		return EventMembershipImpact{}, ErrEventStatusConflict
+	}
+	return r.activateFrom(ctx, event, actor, domain.EventStatusCompleted)
+}
+
+func (r *EventRepository) activateFrom(ctx context.Context, event *domain.Event, actor *uuid.UUID, expectedStatus string) (EventMembershipImpact, error) {
 	if event == nil {
 		return EventMembershipImpact{}, fmt.Errorf("event is required")
 	}
@@ -110,7 +122,7 @@ func (r *EventRepository) ActivateEventAndReconcile(ctx context.Context, event *
 	`, event.ID, event.AccountID).Scan(&currentStatus, &revision, &config.FormulaType, &config.FormulaMode, &config.Formula, &currentUpdatedAt); err != nil {
 		return EventMembershipImpact{}, err
 	}
-	if currentStatus != domain.EventStatusDraft {
+	if currentStatus != expectedStatus {
 		return EventMembershipImpact{}, ErrEventStatusConflict
 	}
 
@@ -145,8 +157,8 @@ func (r *EventRepository) ActivateEventAndReconcile(ctx context.Context, event *
 	event.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	result, err := tx.Exec(ctx, `
 		UPDATE events SET name=$1,description=$2,event_date=$3,event_end=$4,location=$5,status='active',color=$6,pipeline_id=$7,updated_at=$8
-		WHERE id=$9 AND account_id=$10 AND status='draft'
-	`, event.Name, event.Description, event.EventDate, event.EventEnd, event.Location, event.Color, event.PipelineID, event.UpdatedAt, event.ID, event.AccountID)
+		WHERE id=$9 AND account_id=$10 AND status=$11
+	`, event.Name, event.Description, event.EventDate, event.EventEnd, event.Location, event.Color, event.PipelineID, event.UpdatedAt, event.ID, event.AccountID, expectedStatus)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}

@@ -2550,9 +2550,9 @@ export default function ContactsPage() {
           defaultMode="docked"
           defaultWidth={1040}
           defaultHeight={800}
-          minWidth={560}
+          minWidth={384}
           minHeight={520}
-          dockedWidth={560}
+          dockedWidth={440}
           temporaryMode={crmMessageTemporaryMode(whatsappChat.crmPhase)}
           motionProfile="smooth"
           align="right"
@@ -2601,6 +2601,8 @@ export default function ContactsPage() {
                 checkingMessage={whatsappChat.checkingAvailability}
                 messageLabel={whatsappChat.messageLabel}
                 onPrepareMessage={whatsappChat.prepare}
+                canStartUsername={whatsappChat.canStartUsername}
+                onUsernameLinked={whatsappChat.openLinkedUsername}
                 onRetryMessage={whatsappChat.canRetry ? whatsappChat.retry : undefined}
                 onContactChange={(contact) => {
                   setSelectedContact(current => current?.id === contact.id ? { ...current, ...contact } as Contact : current)

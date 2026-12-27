@@ -448,11 +448,11 @@ func buildOperationalLeadBaseSQL(filters OperationalLeadFilters, cursor *operati
 	}
 
 	if filters.InteractionState != OperationalPresenceAny {
-		interactionPredicate := "filter_i.account_id = l.account_id AND (filter_i.lead_id = l.id OR filter_i.contact_id = l.contact_id)"
+		interactionPredicate := "filter_i.account_id = l.account_id AND (filter_i.contact_id = l.contact_id OR (filter_i.contact_id IS NULL AND l.contact_id IS NULL AND filter_i.lead_id = l.id))"
 		if len(filters.InteractionTypes) > 0 {
 			interactionPredicate += " AND filter_i.type = ANY(" + b.addArg(filters.InteractionTypes) + ")"
 		}
-		interactionExists := "EXISTS (SELECT 1 FROM interactions filter_i WHERE " + interactionPredicate + ")"
+		interactionExists := "EXISTS (SELECT 1 FROM " + repository.ContactObservationRowsSQL + " filter_i WHERE " + interactionPredicate + ")"
 		if filters.InteractionState == OperationalPresenceNone {
 			b.where = append(b.where, "NOT "+interactionExists)
 		} else {
@@ -571,8 +571,8 @@ func operationalLateralJoins(required map[string]bool, taskActorExpression strin
 	if required["interactions"] {
 		joins.WriteString(` LEFT JOIN LATERAL (
 			SELECT COUNT(*)::int AS interaction_count, MAX(i.created_at) AS last_interaction_at
-			FROM interactions i
-			WHERE i.account_id = l.account_id AND (i.lead_id = l.id OR i.contact_id = l.contact_id)
+			FROM ` + repository.ContactObservationRowsSQL + ` i
+			WHERE i.account_id = l.account_id AND (i.contact_id = l.contact_id OR (i.contact_id IS NULL AND l.contact_id IS NULL AND i.lead_id = l.id))
 		) interaction_stats ON true `)
 	}
 	if required["tasks"] {
@@ -608,7 +608,7 @@ func operationalLateralJoins(required map[string]bool, taskActorExpression strin
 			SELECT MAX(activity_at) AS last_activity_at FROM (
 				SELECT l.updated_at AS activity_at
 				UNION ALL SELECT MAX(activity_message.timestamp) FROM chats activity_chat JOIN messages activity_message ON activity_message.chat_id = activity_chat.id AND activity_message.account_id = l.account_id AND NOT COALESCE(activity_message.is_revoked, false) WHERE activity_chat.account_id = l.account_id AND activity_chat.contact_id = l.contact_id
-				UNION ALL SELECT MAX(activity_interaction.created_at) FROM interactions activity_interaction WHERE activity_interaction.account_id = l.account_id AND (activity_interaction.lead_id = l.id OR activity_interaction.contact_id = l.contact_id)
+				UNION ALL SELECT MAX(activity_interaction.created_at) FROM ` + repository.ContactObservationRowsSQL + ` activity_interaction WHERE activity_interaction.account_id = l.account_id AND (activity_interaction.contact_id = l.contact_id OR (activity_interaction.contact_id IS NULL AND l.contact_id IS NULL AND activity_interaction.lead_id = l.id))
 				` + activityTaskBranch + `
 			) activity_values
 		) activity_stats ON true `)

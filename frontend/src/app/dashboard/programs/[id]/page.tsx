@@ -492,13 +492,10 @@ export default function ProgramDetailPage() {
   const [programLifecyclePending, setProgramLifecyclePending] = useState(false);
 
   // Participant detail panel
-  const [loadingLead, setLoadingLead] = useState(false);
   const [selectedContact, setSelectedContact] = useState<ContactProfileContact | null>(null);
+  const [expandedParticipant, setExpandedParticipant] = useState(false);
   const [selectedParticipantID, setSelectedParticipantID] = useState<string | null>(null);
   const [participantDetailOpen, setParticipantDetailOpen] = useState(false);
-  const [participantDetailError, setParticipantDetailError] = useState('');
-  const participantDetailRequestRef = useRef<AbortController | null>(null);
-  const participantDetailSequence = useRef(0);
   const participantDetailDialogRef = useRef<HTMLDivElement>(null);
   const participantSurfaceRef = useRef<ContactDetailSurfaceHandle>(null);
   const participantDetailReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -567,12 +564,12 @@ export default function ProgramDetailPage() {
 
   // WhatsApp inline chat
   const whatsappChat = useWhatsAppChatLauncher({
-    suspended: mobileWorkspace,
+    suspended: isAttendanceOpen,
     sessionKey: selectedParticipantID,
     contactId: selectedContact?.id || null,
   });
   const showInlineChat = whatsappChat.chatOpen;
-  const visibleInlineChat = showInlineChat && !mobileWorkspace;
+  const visibleInlineChat = showInlineChat && !isAttendanceOpen;
   const showDeviceSelector = whatsappChat.showDeviceSelector;
   const inlineChatId = whatsappChat.chat?.id || '';
   const inlineChatDeviceId = whatsappChat.device?.id || whatsappChat.chat?.device_id || '';
@@ -764,10 +761,7 @@ export default function ProgramDetailPage() {
   }, []);
 
   const forceCloseParticipantDetail = useCallback(() => {
-    participantDetailRequestRef.current?.abort();
-    participantDetailSequence.current += 1;
     setParticipantDetailOpen(false);
-    setParticipantDetailError('');
     setSelectedContact(null);
     resetWhatsAppChat();
     setSelectedParticipantID(null);
@@ -777,6 +771,7 @@ export default function ProgramDetailPage() {
   }, [resetWhatsAppChat]);
 
   const closeParticipantDetailAfterContactCheck = useCallback(() => {
+    setExpandedParticipant(false);
     if (enrollmentDirty || outcomeDateDirty) {
       setConfirmAction({ message: 'Hay cambios de fechas sin guardar. ¿Deseas descartarlos?', onConfirm: () => { setConfirmAction(null); setEnrollmentDirty(false); setOutcomeDateDirty(false); forceCloseParticipantDetail(); } });
       return;
@@ -1161,7 +1156,7 @@ export default function ProgramDetailPage() {
       if (confirmAction) { setConfirmAction(null); return; }
       if (adminConfirmAction && !adminConfirmationSuspended) { setAdminConfirmAction(null); return; }
       if (showSectionPicker) { setShowSectionPicker(false); return; }
-      if (!mobileWorkspace && (showDeviceSelector || showInlineChat)) { closeWhatsAppChat(); return; }
+      if (showDeviceSelector || showInlineChat) { closeWhatsAppChat(); return; }
       if (attendanceConflicts.length > 0) { closeAttendanceConflicts(); return; }
       if (attendanceObservationParticipant) { closeAttendanceObservationHistory(); return; }
       if (observationParticipant) { closeObservationHistory(); return; }
@@ -1451,47 +1446,23 @@ export default function ProgramDetailPage() {
   };
 
   // Participant detail — programs are contact-only by spec (001-program-contacts-only)
-  const openParticipantDetail = async (participantID: string, contactID: string, returnFocus?: HTMLElement | null) => {
-    participantDetailRequestRef.current?.abort();
+  // The shared surface loads the authorized profile once and owns cancellation and retry.
+  const openParticipantDetail = (participantID: string, contactID: string, returnFocus?: HTMLElement | null) => {
     resetWhatsAppChat();
-    const controller = new AbortController();
-    participantDetailRequestRef.current = controller;
-    const requestID = ++participantDetailSequence.current;
     if (returnFocus !== undefined) participantDetailReturnFocusRef.current = returnFocus;
+    const source = participants.find(item => item.id === participantID && item.contact_id === contactID);
     setSelectedParticipantID(participantID);
-    setSelectedContact(null);
+    setSelectedContact({
+      id: contactID, name: source?.contact_name, phone: source?.contact_phone,
+      avatar_url: source?.avatar_url, avatar_revision: source?.avatar_revision,
+      structured_tags: [], extra_phones: [], custom_field_values: [],
+    });
     setParticipantDetailOpen(true);
-    setParticipantDetailError('');
-    setLoadingLead(true);
-    try {
-      const params = new URLSearchParams({ context_type: 'program_participant', context_id: participantID });
-      const res = await fetch(`/api/contact-profiles/${contactID}?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token()}` },
-        signal: controller.signal,
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.contact) throw new Error(data.error || 'No se pudo cargar el contacto.');
-      if (controller.signal.aborted || requestID !== participantDetailSequence.current) return;
-      setSelectedContact(data.contact);
-    } catch (error) {
-      if (controller.signal.aborted || requestID !== participantDetailSequence.current) return;
-      setParticipantDetailError(error instanceof Error ? error.message : 'No se pudo cargar el participante.');
-    } finally {
-      if (!controller.signal.aborted && requestID === participantDetailSequence.current) setLoadingLead(false);
-    }
   };
 
   const handleParticipantClick = (participant: ProgramParticipant, returnFocus?: HTMLElement | null) => {
     if (!participant.contact_id) return;
     void openParticipantDetail(participant.id, participant.contact_id, returnFocus);
-  };
-
-  const retryParticipantDetail = () => {
-    if (!selectedParticipantID) return;
-    const participant = participants.find(item => item.id === selectedParticipantID);
-    const healthParticipant = health?.participants.find(item => item.participant_id === selectedParticipantID);
-    const contactID = participant?.contact_id || healthParticipant?.contact_id;
-    if (contactID) void openParticipantDetail(selectedParticipantID, contactID);
   };
 
   const reconcileProgramContact = useCallback((updated: ContactProfileContact) => {
@@ -1582,12 +1553,12 @@ export default function ProgramDetailPage() {
     }
     if (event.event !== 'contact_update') return;
     const contactID = contactIdFromRealtimeEvent(message);
-    if (contactID) void refreshLoadedParticipantContact(contactID);
-  }), [effectiveAccountID, refreshLoadedParticipantContact, programId, fetchProgramData, fetchAcademicData, academicDirty, visibleTab, fetchStats, selectedMonthsKey]);
+    if (contactID && contactID !== selectedContact?.id) void refreshLoadedParticipantContact(contactID);
+  }), [effectiveAccountID, refreshLoadedParticipantContact, selectedContact?.id, programId, fetchProgramData, fetchAcademicData, academicDirty, visibleTab, fetchStats, selectedMonthsKey]);
 
   // WhatsApp chat
   const handleSendWhatsApp = (phone: string) => {
-    if (!adminAllowedRef.current || programIdentityRef.current !== programIdentity) return;
+    if (isAttendanceOpen || programIdentityRef.current !== programIdentity) return;
     if (!requireOnline('Abrir WhatsApp')) return;
     void whatsappChat.open(phone);
   };
@@ -2967,7 +2938,6 @@ export default function ProgramDetailPage() {
                                       {(p.contact_name || '?').charAt(0).toUpperCase()}
                                     </div>
                                     <span className={`font-medium ${isSelected ? 'text-emerald-800' : 'text-slate-800'}`}>{p.contact_name || 'Sin nombre'}</span>
-                                    {isSelected && loadingLead && <span className="text-xs text-emerald-500">...</span>}
                                   </div>
                                 </td>
                               );
@@ -4231,11 +4201,11 @@ export default function ProgramDetailPage() {
             className="absolute inset-0 bg-black/30"
             onClick={closeParticipantDetail}
           />
-          <div ref={participantDetailDialogRef} role="dialog" aria-modal="true" aria-label="Detalle del participante" tabIndex={-1} className={`relative h-[var(--app-height,100dvh)] border-l border-slate-200 bg-white pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none transition-[width] duration-200 motion-reduce:transition-none lg:pl-0 lg:pr-0 ${visibleInlineChat ? 'w-full pt-[env(safe-area-inset-top)] lg:w-[85vw] lg:max-w-6xl lg:pt-0' : 'w-full max-w-md'}`}>
+          <div ref={participantDetailDialogRef} role="dialog" aria-modal="true" aria-label="Detalle del participante" tabIndex={-1} className={`relative h-[var(--app-height,100dvh)] border-l border-slate-200 bg-white pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-2xl outline-none transition-[width] duration-150 motion-reduce:transition-none lg:pl-0 lg:pr-0 ${visibleInlineChat || expandedParticipant ? 'w-full pt-[env(safe-area-inset-top)] lg:w-[85vw] lg:max-w-6xl lg:pt-0' : 'w-full max-w-md'}`}>
             <OperationalOverlayBoundary hostZIndex={95}>
               <CrmDetailWorkspace
                 chatOpen={showInlineChat && Boolean(inlineChatId)}
-                chatSuspended={mobileWorkspace}
+                chatSuspended={isAttendanceOpen}
                 onBackToDetail={closeWhatsAppChat}
                 chat={showInlineChat && inlineChatId ? (
                   <ChatPanel
@@ -4244,9 +4214,9 @@ export default function ProgramDetailPage() {
                     device={whatsappChat.device || undefined}
                     expectedContactId={selectedContact?.id || undefined}
                     initialChat={whatsappChat.chat || undefined}
-                    suspended={mobileWorkspace}
-                    isActive={!mobileWorkspace}
-                    readOnly={mobileWorkspace || whatsappChat.readOnly}
+                    suspended={isAttendanceOpen}
+                    isActive={!isAttendanceOpen}
+                    readOnly={whatsappChat.readOnly}
                     readOnlyReason={whatsappChat.readOnlyReason}
                     onClose={closeWhatsAppChat}
                     className="h-full"
@@ -4254,17 +4224,7 @@ export default function ProgramDetailPage() {
                 ) : undefined}
                 detail={(
                   <div className="flex h-full flex-col bg-white">
-              {loadingLead && !selectedContact ? (
-                <div className="flex h-full flex-col">
-                  <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4"><div className="h-4 w-40 animate-pulse rounded bg-slate-200" /><button type="button" onClick={closeParticipantDetail} className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100" aria-label="Cerrar"><X className="h-4 w-4" /></button></div>
-                  <div className="space-y-5 p-6"><div className="mx-auto h-16 w-16 animate-pulse rounded-full bg-slate-200" /><div className="mx-auto h-5 w-44 animate-pulse rounded bg-slate-200" /><div className="h-28 animate-pulse rounded-xl bg-slate-100" /><div className="h-40 animate-pulse rounded-xl bg-slate-100" /></div>
-                </div>
-              ) : participantDetailError ? (
-                <div className="flex h-full flex-col">
-                  <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4"><h2 className="text-sm font-semibold text-slate-900">Detalle del participante</h2><button type="button" onClick={closeParticipantDetail} className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100" aria-label="Cerrar"><X className="h-4 w-4" /></button></div>
-                  <div className="flex flex-1 items-center justify-center p-6"><div className="text-center"><AlertCircle className="mx-auto h-9 w-9 text-red-400" /><p className="mt-3 font-medium text-slate-800">No se pudo cargar el participante</p><p className="mt-1 text-sm text-slate-500">{participantDetailError}</p><button type="button" onClick={retryParticipantDetail} className="mt-4 min-h-11 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">Reintentar</button></div></div>
-                </div>
-              ) : selectedContact && selectedParticipantID ? (
+              {selectedContact && selectedParticipantID ? (
                 <ContactDetailSurface
                   ref={participantSurfaceRef}
                   contactId={selectedContact.id}
@@ -4273,18 +4233,21 @@ export default function ProgramDetailPage() {
                   title="Detalle del participante"
                   subtitle={program.name}
                   onClose={closeParticipantDetailAfterContactCheck}
-                  readOnly={mobileWorkspace}
-                  onAddContextObservation={mobileWorkspace ? () => { void openObservationHistory(selectedParticipantID, true); } : undefined}
+                  readOnly={isAttendanceOpen}
+                  expanded={expandedParticipant}
+                  onExpand={() => setExpandedParticipant(current => !current)}
                   onContactChange={handleParticipantContactChange}
-                  onSendMessage={mobileWorkspace || showInlineChat ? undefined : handleSendWhatsApp}
+                  onSendMessage={showInlineChat ? undefined : handleSendWhatsApp}
                   sendingMessage={whatsappChat.pending}
                 messageError={whatsappChat.error}
                 messageNotice={whatsappChat.notice}
                 messageDisabled={whatsappChat.messageDisabled}
                 checkingMessage={whatsappChat.checkingAvailability}
                 messageLabel={whatsappChat.messageLabel}
-                onPrepareMessage={mobileWorkspace ? undefined : whatsappChat.prepare}
-                  onRetryMessage={!mobileWorkspace && whatsappChat.canRetry ? whatsappChat.retry : undefined}
+                onPrepareMessage={whatsappChat.prepare}
+                canStartUsername={whatsappChat.canStartUsername}
+                onUsernameLinked={whatsappChat.openLinkedUsername}
+                  onRetryMessage={whatsappChat.canRetry ? whatsappChat.retry : undefined}
                   contextContent={(
                     <div className="pb-[calc(1rem+env(safe-area-inset-bottom))]">
                       <section className="border-b border-slate-200 px-4 py-4" aria-labelledby="program-participation-title">
@@ -4347,15 +4310,15 @@ export default function ProgramDetailPage() {
       )}
 
       <WhatsAppDevicePicker
-        open={showDeviceSelector && !mobileWorkspace}
+        open={showDeviceSelector && !isAttendanceOpen}
         idPrefix="program-participant"
         phone={whatsappChat.phone}
         devices={whatsappChat.devices}
         existingChat={whatsappChat.chat}
         historicalPhone={whatsappChat.historicalPhone}
         busy={whatsappChat.pending}
-        onSelect={option => { if (adminAllowedRef.current && programIdentityRef.current === programIdentity) void whatsappChat.selectDevice(option); }}
-        onOpenHistorical={whatsappChat.chat ? () => { if (adminAllowedRef.current && programIdentityRef.current === programIdentity) whatsappChat.openHistorical(); } : undefined}
+        onSelect={option => { if (!isAttendanceOpen && programIdentityRef.current === programIdentity) void whatsappChat.selectDevice(option); }}
+        onOpenHistorical={whatsappChat.chat ? () => { if (!isAttendanceOpen && programIdentityRef.current === programIdentity) whatsappChat.openHistorical(); } : undefined}
         onCancel={closeWhatsAppChat}
       />
 

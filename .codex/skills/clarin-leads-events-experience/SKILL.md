@@ -21,8 +21,8 @@ Build Leads and Eventos as one coherent CRM experience without merging their dom
 ### 1. Preserve CRM Entity Truth
 
 - Render Contact-owned identity, phones, email, avatar, tags, notes, custom fields, and cross-module history once through `ContactDetailSurface`.
-- Keep Lead-owned pipeline, stage, lifecycle, commercial fields, and direct opportunity observations in a Lead context surface.
-- Keep event stage, membership state/source, event-specific actions, and direct participant observations in an event-participant context surface.
+- Keep pipeline, stage, lifecycle and commercial fields in the selected Lead context.
+- Keep stage, membership provenance, and event-specific actions on the event participant.
 - Never adapt an event participant into a fake Lead to reuse a detail form. Use typed contextual components and explicit IDs.
 - Keep Kommo API actions dormant unless the user explicitly requests reactivation.
 
@@ -31,7 +31,7 @@ Build Leads and Eventos as one coherent CRM experience without merging their dom
 - Use the shared operational-window contract for complex CRM detail: docked by default, floating/resizable, maximized, remembered safe geometry, and full-screen mobile.
 - Put the opportunity or Evento context and current stage in the outer header, then render the Contact once in a fixed compact operational strip.
 - Keep `Observacion`, `Mensaje`, and `Editar` as the primary actions. Put `Tarea` inside the related-tasks section instead of competing in the first action row.
-- Use one vertical scroll owner and this accordion order: Contact information, Contact tags, direct observations, general Contact history, contextual opportunity/event data, related tasks, integrations. Direct and general observations remain separate but contiguous; open the first three by default and collapse the rest.
+- Use one shared Contact surface. Keep basic identity, quick edits, tags, Google Contacts and a single observation stream visible before secondary details. Show the authorized line in Chats. Preserve drafts, focus and scroll across expansion and restoration.
 - Do not split this workflow into Summary/Activity tabs or a competing activity rail. Preserve accordion state, scroll, and drafts through window-mode and chat changes; reset defaults when the selected entity changes.
 - Give accordion groups restrained but distinct icons, accents, and tints so their boundaries remain obvious without visual noise.
 - Edit Contact birth dates and Contact custom fields of type date with the shared operational date-only picker. Preserve exact `YYYY-MM-DD`, provide direct month/year navigation, and never expose task due-date semantics such as time, timezone, all-day, or relative shortcuts. Apply the same control to honest historical Lead/participant identity when no canonical Contact exists.
@@ -42,8 +42,8 @@ Build Leads and Eventos as one coherent CRM experience without merging their dom
 
 - Edit Contact tags directly from the visible chip row. Search a bounded remote catalog at exactly 500 ms, abort predecessors, reject stale completions, gate global creation by permission, and roll back a failed add/remove.
 - Keep the observation composer independent from history expansion. Always expose its count and add action.
-- Direct observations support explicit `Nota` and `Llamada` types, submit with Ctrl/Cmd+Enter, and render type, timestamp, and author. Missing users use an honest origin such as Sistema, Importacion, or Usuario no disponible.
-- Label and query activity by explicit scope: Contact history, this opportunity, or this event participation. Never silently merge them.
+- Keep the Contact composer free-form and support Ctrl/Cmd+Enter. Preserve existing interaction types, provenance, authors and timestamps. Keep academic history read-only outside its source.
+- Save observations on the verified Contact and show one history with author, timestamp and source across all linked opportunities, event memberships, chats and programs. Keep unlinked records isolated until ownership is established. Preserve operational call and academic references.
 - Render related work through Clarin Work components and actor-authorized APIs. Do not use legacy task forms/lists as a second task experience.
 - Opening `Mensaje` temporarily maximizes the CRM window. At 980 measured pixels or more, render compact detail and chat side by side; below that, replace detail with chat and a clear return action. Closing chat restores the exact prior mode, preferred geometry, scroll, accordion state, and invoker focus.
 

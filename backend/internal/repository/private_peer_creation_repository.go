@@ -106,7 +106,11 @@ func (r *ChatRepository) OpenUsernameChat(ctx context.Context, account, device u
 	if session == "" || !strings.HasSuffix(lid, "@lid") {
 		return nil, ErrWhatsAppIdentitySessionChanged
 	}
+	ctx = WithCompanionSession(ctx, session)
 	result, handled, err := createVerifiedPrivatePeer(ctx, r.db, account, device, lid, "", "", privatePeerOptions{wantChat: true, preserveNames: true, usernameSession: session, username: username, selectedContact: contact})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrWhatsAppIdentitySessionChanged
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +140,9 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		return nil, false, nil
 	}
 	if opts.usernameSession != "" {
+		if !strings.HasPrefix(peer.channel, "whatsapp_web_owner:") {
+			return nil, true, ErrWhatsAppIdentitySessionChanged
+		}
 		if err = requireWhatsAppIdentitySessionTx(ctx, tx, accountID, deviceID, opts.usernameSession); err != nil {
 			return nil, true, err
 		}
@@ -169,13 +176,15 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 	}
 	result := &privatePeerCreation{}
 	if id := opts.selectedContact; id != nil {
+		if len(candidates) > 0 && (len(candidates) != 1 || candidates[0].id != *id) {
+			return nil, true, ErrContactIdentityConflict
+		}
+		if err := checkUsernameContact(ctx, tx, accountID, *id, opts.username, true); err != nil {
+			return nil, true, err
+		}
 		// Only a still-unlinked placeholder explicitly chosen from its own
 		// profile can be claimed. A matching typed handle alone is never proof.
-		if len(candidates) > 0 {
-			if len(candidates) != 1 || candidates[0].id != *id {
-				return nil, true, ErrContactIdentityConflict
-			}
-		} else {
+		if len(candidates) == 0 {
 			tag, e := tx.Exec(ctx, `UPDATE contacts c SET jid=$3,device_id=$4 WHERE account_id=$1 AND id=$2
  AND NOT is_group AND jid ~ '^manual_[a-f0-9-]+@clarin[.]contact$' AND COALESCE(phone,'')=''
  AND lower(whatsapp_username)=lower($5::text)
@@ -188,6 +197,8 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 				return nil, true, ErrContactIdentityConflict
 			}
 			candidates = append(candidates, privateContactCandidate{id: *id, jid: peer.requested})
+		} else if !strings.EqualFold(candidates[0].jid, peer.lid) && !(peer.verified && strings.EqualFold(candidates[0].jid, peer.pn)) {
+			return nil, true, ErrContactIdentityConflict
 		}
 	}
 	ambiguous := len(candidates) > 1
@@ -267,6 +278,15 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 	if _, err = applyDurableSuppressionToContact(ctx, tx, accountID, result.contactID); err != nil {
 		return nil, true, err
 	}
+	if opts.usernameSession != "" {
+		var blocked bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(do_not_contact,FALSE) FROM contacts WHERE account_id=$1 AND id=$2`, accountID, result.contactID).Scan(&blocked); err != nil {
+			return nil, true, err
+		}
+		if blocked {
+			return nil, true, ErrUsernameContactBlocked
+		}
+	}
 	if opts.wantChat {
 		chatJID := peer.pn
 		if chatJID == "" {
@@ -315,7 +335,7 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 			}
 			if opts.usernameSession != "" {
 				var sameDevice bool
-				if err = tx.QueryRow(ctx, `SELECT device_id IS NOT DISTINCT FROM $2 FROM chats WHERE id=$1`, chosen.id, deviceID).Scan(&sameDevice); err != nil {
+				if err = tx.QueryRow(ctx, `SELECT device_id IS NOT DISTINCT FROM $2 AND canonical_chat_id IS NULL AND binding_state='verified_continuity' FROM chats WHERE id=$1 AND account_id=$3`, chosen.id, deviceID, accountID).Scan(&sameDevice); err != nil {
 					return nil, true, err
 				}
 				if !sameDevice {

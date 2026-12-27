@@ -75,8 +75,14 @@ func (s *Server) resolveContactConversations(c *fiber.Ctx, accountID uuid.UUID, 
 		if validWhatsAppPhone(phone) {
 			return false, nil // Preserve number validation and sender confirmation for new chats.
 		}
+		notice := "Aún no hay una conversación vinculada. Registra un teléfono o un usuario de WhatsApp en la ficha."
+		if contact.DoNotContact {
+			notice = "Este contacto está marcado como No contactar."
+		} else if !s.contactAvatarCallerHasPermission(c, domain.PermContacts) {
+			notice = "No hay una conversación vinculada. Para vincular un usuario de WhatsApp necesitas permiso de Contactos."
+		}
 		return true, c.JSON(fiber.Map{"success": true, "contact_id": contactID, "devices": []contactChatOption{},
-			"mode": "no_device", "notice": "Aún no hay una conversación vinculada. Para iniciar una nueva, busca el @usuario en Chats o registra un teléfono."})
+			"mode": "no_device", "notice": notice})
 	}
 	devices, err := s.services.Device.GetByAccountID(c.Context(), accountID)
 	if err != nil {

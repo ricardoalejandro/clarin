@@ -4,8 +4,8 @@
 
 - Test Lead with and without canonical Contact; participant with and without Contact; zero/one/many opportunities; long names/phones/fields; no/many tags, observations, and tasks.
 - At 320, 375, 768, 833x818, 1024, 1081x818, 1280, and 1440 px and zoom 80-150%, verify Contact, context/stage, tags, Observation, and Message remain identifiable without scrolling.
-- Assert the accordion order and defaults exactly: Contact, tags, direct observations, general history, context, related tasks, integrations. Contact, tags and direct observations start open; general history and the remaining sections start closed. Changing modes/chat preserves state; changing entity resets it.
-- Confirm there are no Summary/Activity tabs, no competing activity rail, no duplicated identity, and no Google integration block before the primary CRM work.
+- Verify directly visible Contact fields, tags, Google Contacts and the two-row history preview. Check that expansion preserves draft and context.
+- Confirm there is one identity and one observation composer per linked Contact. Check the verified line and the current stage.
 - Exercise docked, floating, every resize edge/corner, reset, maximize/restore, double-click, mobile conversion, remembered geometry, backdrop strength, board interaction, Escape, and focus restoration.
 - Open chat with less/more than 980 px measured space and verify temporary maximize, split versus reversible subview, and exact restoration of mode, geometry, scroll, accordion state, and focus.
 - Confirm one scroll owner per pane and no clipped picker, task window, confirmation, or final action.
@@ -16,8 +16,8 @@
 
 - Add/remove the first, middle, and last tag; fail each request; switch Contact mid-request; verify pending feedback, exact rollback, stale-response rejection, and canonical reconciliation.
 - With fake timers assert no remote tag search at 499 ms and one final search at 500 ms; clear/select remains immediate and global creation follows permission.
-- Keep Contact, Lead, and event-participant histories visibly distinct. A direct participant query must exclude Contact-only and other-event interactions.
-- Create both Nota and Llamada, submit through Ctrl/Cmd+Enter, and verify type, timestamp, returned author name, and honest fallbacks for system/imported/unavailable users.
+- Record a Contact observation in one Lead. Verify every linked surface sees it once with its original author, timestamp and origin. Delete the Lead and verify the observation survives.
+- Submit free text through Ctrl/Cmd+Enter, check original call types, authors, unavailable-user fallbacks and access boundaries.
 - Add while history is collapsed, retry a failed add, switch entities rapidly, and preserve correct count/composer scope.
 - Resolve authors whose primary account differs from the active account, then verify display-name/username/email fallback, unavailable/deleted users, system/import origin, contextual source labels, and cross-account isolation.
 - Verify completed/cancelled Eventos expose history but reject or disable event-context writes.

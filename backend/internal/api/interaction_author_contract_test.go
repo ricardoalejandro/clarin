@@ -19,16 +19,14 @@ func TestCRMInteractionQueriesPreserveAuthorSourceAndAccountIsolation(t *testing
 		t.Fatalf("read server.go: %v", err)
 	}
 	source := string(raw)
-	authorFallback := "COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''))"
-
-	if got := strings.Count(source, authorFallback); got < 3 {
-		t.Fatalf("CRM endpoint author fallback appears %d times, want at least 3", got)
-	}
+	// Batch requests now share one repository projection, rather than
+	// rebuilding separate, source-specific timelines in these handlers.
 	for _, invariant := range []string{
-		"COALESCE(i.source_label, '') AS source_label",
-		"i.account_id = $2 AND i.lead_id = ANY($1)",
-		"JOIN leads l ON l.id = i.lead_id AND l.account_id = $2",
+		"s.repos.Interaction.BatchLeadObservations(",
+		"s.repos.Interaction.BatchParticipantObservations(",
+		"s.services.Interaction.GetByContactID(",
 		"directParticipantInteractionWhere()",
+		"i.transfer_author_name) AS created_by_name",
 	} {
 		if !strings.Contains(source, invariant) {
 			t.Fatalf("CRM interaction endpoint contract lost %q", invariant)

@@ -132,3 +132,50 @@ func TestEventMembershipPreviewLifecycleAndSwappedRoster(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletedEventReactivationReconcilesOnlyOnConfirmation(t *testing.T) {
+	pool := eventLogbookPool(t)
+	ctx := context.Background()
+	f := eventLogbookFixture(t, pool)
+	repo := &EventRepository{db: pool}
+	tag := uuid.New()
+	logbookExec(t, pool, "INSERT INTO tags(id,account_id,name,color) VALUES($1,$2,'Tarde','#123456')", tag, f.account)
+	logbookExec(t, pool, "INSERT INTO event_tags(event_id,tag_id,negate) VALUES($1,$2,false)", f.event, tag)
+	logbookExec(t, pool, "UPDATE events SET status='completed' WHERE id=$1", f.event)
+	logbookExec(t, pool, "UPDATE event_participants SET stage_id=$1 WHERE id=$2", f.secondStage, f.alpha)
+	var first uuid.UUID
+	if err := pool.QueryRow(ctx, "SELECT contact_id FROM event_participants WHERE id=$1", f.alpha).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	added := uuid.New()
+	logbookExec(t, pool, "INSERT INTO contacts(id,account_id,jid,name) VALUES($1,$2,'new@test.invalid','New')", added, f.account)
+	logbookExec(t, pool, "INSERT INTO contact_tags(contact_id,tag_id) VALUES($1,$3),($2,$3)", first, added, tag)
+	if updates, err := repo.ReconcileContactMembership(ctx, f.account, added, "contact_tag_change"); err != nil || len(updates) > 0 {
+		t.Fatalf("closed event was modified: %+v %v", updates, err)
+	}
+	event, err := repo.GetByID(ctx, f.event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := event.UpdatedAt.Add(-1000000000)
+	event.ExpectedUpdatedAt = &stale
+	if _, err = repo.ReactivateCompleted(ctx, event, nil); !errors.Is(err, ErrEventConfigurationConflict) {
+		t.Fatalf("stale reactivation: %v", err)
+	}
+	expected := event.UpdatedAt
+	event.ExpectedUpdatedAt = &expected
+	impact, err := repo.ReactivateCompleted(ctx, event, nil)
+	if err != nil || !impact.Applied || impact.Created != 1 || impact.Deactivated != 1 {
+		t.Fatalf("reactivation: %+v %v", impact, err)
+	}
+	for contact, want := range map[uuid.UUID]uuid.UUID{first: f.secondStage, added: f.firstStage} {
+		var actual uuid.UUID
+		err = pool.QueryRow(ctx, "SELECT stage_id FROM event_participants WHERE event_id=$1 AND contact_id=$2 AND membership_state='active'", f.event, contact).Scan(&actual)
+		if err != nil || actual != want {
+			t.Fatalf("stage = %v, want %v: %v", actual, want, err)
+		}
+	}
+	if _, err = repo.ReactivateCompleted(ctx, event, nil); !errors.Is(err, ErrEventStatusConflict) {
+		t.Fatalf("duplicate reactivation: %v", err)
+	}
+}

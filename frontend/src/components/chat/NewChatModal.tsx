@@ -1062,7 +1062,7 @@ export default function NewChatModal({ isOpen, onClose, devices, initialContact,
                     {(!selectedContact || !selectedContact.phone) && (
                       <WhatsAppUsernameSearch
                         query={selectedContact ? whatsappUsername(selectedContact) : searchTerm}
-                        contactId={selectedContact?.jid?.endsWith('@clarin.contact') ? selectedContact.id : undefined}
+                        contactId={selectedContact?.id}
                         devices={compatibleDevices.filter(line => !selectedDevice || line.id === selectedDevice)}
                         onOpen={(id, line) => { onChatCreated(id, line); onClose() }}
                       />

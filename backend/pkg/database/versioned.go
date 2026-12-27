@@ -278,6 +278,14 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612280001_contact_observation_history": `SELECT EXISTS (
+        SELECT FROM pg_index WHERE indrelid='interactions'::regclass
+          AND indexrelid=to_regclass('interactions_contact_history') AND indisvalid AND indisready AND indislive
+          AND pg_get_indexdef(indexrelid) LIKE '%USING btree (account_id, contact_id, %type%note%is_pinned% DESC, pinned_at DESC NULLS LAST, created_at DESC, id DESC)%'
+          AND pg_get_expr(indpred,indrelid)='(contact_id IS NOT NULL)') AND EXISTS (
+        SELECT FROM pg_index WHERE indrelid='program_participant_notes'::regclass
+          AND indexrelid=to_regclass('program_participant_notes_contact_history') AND indisvalid AND indisready AND indislive
+          AND pg_get_indexdef(indexrelid) LIKE '%USING btree (account_id, contact_id, created_at DESC, id DESC)')`,
 	"202612270001_contact_whatsapp_username": `SELECT to_regclass('contacts_whatsapp_username_search') IS NOT NULL AND EXISTS (
  SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='contacts' AND column_name='whatsapp_username' AND character_maximum_length=35 AND is_nullable='YES')`,
 	"202612240001_whatsapp_transport_identity": `SELECT EXISTS (

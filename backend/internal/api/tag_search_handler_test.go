@@ -17,7 +17,7 @@ func TestTagSearchContextPermissions(t *testing.T) {
 	for _, test := range []struct {
 		context, permission    string
 		commercial, automation bool
-	}{{"contact_create", domain.PermContacts, false, false}, {"lead_create", domain.PermLeads, true, false}, {"lead_import", domain.PermLeads, true, false}, {"automation", domain.PermAutomations, true, true}, {"other", "", false, false}} {
+	}{{"contact_create", domain.PermContacts, false, false}, {"event_rules", domain.PermEvents, false, false}, {"lead_create", domain.PermLeads, true, false}, {"lead_import", domain.PermLeads, true, false}, {"automation", domain.PermAutomations, true, true}, {"other", "", false, false}} {
 		permission, commercial, automation := tagSearchContextPermission(test.context)
 		if permission != test.permission || commercial != test.commercial || automation != test.automation {
 			t.Fatalf("unexpected context authority: %s", test.context)

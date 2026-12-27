@@ -103,16 +103,16 @@ func (s *AuthService) SetCache(c *cache.Cache) {
 }
 
 const (
-	jwtAccessTTL                 = 1 * time.Hour      // Access token lives 1 hour
+	jwtAccessTTL                 = 1 * time.Hour       // Access token lives 1 hour
 	refreshTokenTTL              = 30 * 24 * time.Hour // Upper bound for revocation markers and trusted logins
-	loginLockoutTTL              = 15 * time.Minute   // Lockout after max failed attempts
-	maxLoginAttempts             = 5                  // Failed attempts before lockout
-	refreshTokenKeyPrefix        = "refresh:"         // Redis key prefix for refresh tokens
-	jwtBlacklistKeyPrefix        = "jwtblk:"          // Redis key prefix for JWT blacklist
-	loginFailuresKeyPrefix       = "loginfail:"       // Redis key prefix for login failures
-	userInvalidatedPrefix        = "userinv:"         // Redis key prefix for invalidated users
-	userSessionInvalidatedPrefix = "usersessinv:"     // Generation marker for long-lived login sessions
-	sessionKeyPrefix             = "session:"         // Redis key prefix for active login sessions
+	loginLockoutTTL              = 15 * time.Minute    // Lockout after max failed attempts
+	maxLoginAttempts             = 5                   // Failed attempts before lockout
+	refreshTokenKeyPrefix        = "refresh:"          // Redis key prefix for refresh tokens
+	jwtBlacklistKeyPrefix        = "jwtblk:"           // Redis key prefix for JWT blacklist
+	loginFailuresKeyPrefix       = "loginfail:"        // Redis key prefix for login failures
+	userInvalidatedPrefix        = "userinv:"          // Redis key prefix for invalidated users
+	userSessionInvalidatedPrefix = "usersessinv:"      // Generation marker for long-lived login sessions
+	sessionKeyPrefix             = "session:"          // Redis key prefix for active login sessions
 )
 
 // Keep the existing cap for legacy and shared sessions. An explicit trusted
@@ -166,11 +166,11 @@ type refreshTokenData struct {
 // refresh credential. It intentionally carries no role or permission snapshot;
 // callers must resolve current membership and resource authorization.
 type AuthSessionIdentity struct {
-	UserID    uuid.UUID
-	AccountID uuid.UUID
-	SessionID string
-	Username  string
-	CreatedAt time.Time
+	UserID            uuid.UUID
+	AccountID         uuid.UUID
+	SessionID         string
+	Username          string
+	CreatedAt         time.Time
 	AbsoluteExpiresAt time.Time
 }
 
@@ -2381,8 +2381,8 @@ func (s *EventService) ActivateAndReconcile(ctx context.Context, event *domain.E
 	return s.repos.Event.ActivateEventAndReconcile(ctx, event, actor)
 }
 
-func (s *EventService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repos.Event.Delete(ctx, id)
+func (s *EventService) Delete(ctx context.Context, accountID, id uuid.UUID) error {
+	return s.repos.Event.Delete(ctx, accountID, id)
 }
 
 func (s *EventService) GetByContactID(ctx context.Context, accountID, contactID uuid.UUID) ([]*domain.Event, error) {
@@ -2451,8 +2451,8 @@ func (s *EventService) BulkUpdateParticipantStatus(ctx context.Context, accountI
 	return s.repos.Participant.BulkUpdateStatus(ctx, accountID, eventID, ids, status)
 }
 
-func (s *EventService) DeleteParticipant(ctx context.Context, id uuid.UUID) error {
-	return s.repos.Participant.Delete(ctx, id)
+func (s *EventService) DeleteParticipant(ctx context.Context, accountID, id uuid.UUID) error {
+	return s.repos.Participant.Delete(ctx, accountID, id)
 }
 
 func (s *EventService) GetUpcomingActions(ctx context.Context, accountID uuid.UUID, limit int) ([]*domain.EventParticipant, error) {
@@ -2783,8 +2783,8 @@ func (s *InteractionService) GetByLeadID(ctx context.Context, accountID, leadID 
 	return s.repos.Interaction.GetByLeadID(ctx, accountID, leadID, limit, offset)
 }
 
-func (s *InteractionService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repos.Interaction.Delete(ctx, id)
+func (s *InteractionService) Delete(ctx context.Context, accountID, id, userID uuid.UUID, isAdmin bool) error {
+	return s.repos.Interaction.Delete(ctx, accountID, id, userID, isAdmin)
 }
 
 // QuickReplyService handles quick reply / canned response operations
