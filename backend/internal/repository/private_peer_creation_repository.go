@@ -93,10 +93,15 @@ type privateContactCandidate struct {
 	exactRoute bool
 }
 
+type privatePeerOptions struct {
+	wantChat      bool
+	preserveNames bool
+}
+
 // createVerifiedPrivatePeer serializes exact Web creates and reuses a unique verified representation. Existing divergent
 // CRM identities or two histories remain separate and keep their exact routes.
 // It never deletes or moves Contact, Lead, Chat, Message or media records.
-func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID, deviceID uuid.UUID, jid, name, pushName string, wantChat bool) (*privatePeerCreation, bool, error) {
+func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID, deviceID uuid.UUID, jid, name, pushName string, opts privatePeerOptions) (*privatePeerCreation, bool, error) {
 	if deviceID == uuid.Nil || canonicalPeerAddress(jid) == "" {
 		return nil, false, nil
 	}
@@ -208,15 +213,16 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		confirmedPhone = ""
 	}
 	if _, err = tx.Exec(ctx, `UPDATE contacts SET device_id=COALESCE(device_id,$3),
- name=COALESCE(NULLIF($4::text,''),name),push_name=COALESCE(NULLIF($5::text,''),push_name),
+ name=CASE WHEN $7::bool AND BTRIM(name)<>'' THEN name ELSE COALESCE(NULLIF($4::text,''),name) END,
+ push_name=COALESCE(NULLIF($5::text,''),push_name),
  phone=COALESCE(NULLIF(phone,''),NULLIF($6::text,'')),updated_at=NOW()
- WHERE account_id=$1 AND id=$2`, accountID, result.contactID, deviceID, name, pushName, confirmedPhone); err != nil {
+ WHERE account_id=$1 AND id=$2`, accountID, result.contactID, deviceID, name, pushName, confirmedPhone, opts.preserveNames); err != nil {
 		return nil, true, err
 	}
 	if _, err = applyDurableSuppressionToContact(ctx, tx, accountID, result.contactID); err != nil {
 		return nil, true, err
 	}
-	if wantChat {
+	if opts.wantChat {
 		chatJID := peer.pn
 		if chatJID == "" {
 			chatJID = peer.requested
@@ -270,8 +276,9 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		err = tx.QueryRow(ctx, `INSERT INTO chats(account_id,device_id,contact_id,jid,name,channel_key)
  VALUES($1,$2,$3,$4::text,NULLIF($5::text,''),$6::text)
  ON CONFLICT(account_id,channel_key,jid) DO UPDATE SET device_id=EXCLUDED.device_id,
- name=COALESCE(NULLIF(EXCLUDED.name,''),chats.name),updated_at=NOW()
- RETURNING id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,unread_count,is_archived,is_pinned,created_at,updated_at`, accountID, deviceID, result.contactID, chatJID, name, peer.channel).Scan(&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name, &chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived, &chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt)
+ name=CASE WHEN $7::bool AND BTRIM(chats.name)<>'' THEN chats.name ELSE COALESCE(NULLIF(EXCLUDED.name,''),chats.name) END,
+ updated_at=NOW()
+ RETURNING id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,unread_count,is_archived,is_pinned,created_at,updated_at`, accountID, deviceID, result.contactID, chatJID, name, peer.channel, opts.preserveNames).Scan(&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name, &chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived, &chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt)
 		if err != nil {
 			return nil, true, err
 		}

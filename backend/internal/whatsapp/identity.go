@@ -23,6 +23,9 @@ func messagePeerCandidates(source types.MessageSource) []types.JID {
 		// the chat, with RecipientAlt carrying its alternate PN/LID address.
 		return []types.JID{source.RecipientAlt, source.Chat}
 	}
+	if !privatePeerIsSender(source) {
+		return []types.JID{source.Chat}
+	}
 	// For incoming DMs SenderAlt is the strongest explicit PN counterpart.
 	return []types.JID{source.SenderAlt, source.Sender, source.Chat}
 }
@@ -136,7 +139,10 @@ func (p *DevicePool) getOrCreateMessageChat(
 	// diverge. The repository may reuse one verified representation, but may
 	// never merge Contacts or delete another history as a receive side effect.
 	chatJID := privateMessageChatJID(source, identity)
-	chat, err := p.repos.Chat.GetOrCreate(ctx, instance.AccountID, instance.ID, chatJID, name)
+	if !privatePeerIsSender(source) || name == "-" {
+		name = ""
+	}
+	chat, err := p.repos.Chat.GetOrCreateFromMessage(ctx, instance.AccountID, instance.ID, chatJID, name)
 	return chat, identity, err
 }
 

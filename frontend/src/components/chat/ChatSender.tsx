@@ -3,6 +3,7 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Mic, UserRound } from 'lucide-react'
 import type { Chat, Message } from '@/types/chat'
+import { privateWhatsAppAuthorLabel } from '@/utils/chat'
 import { groupMessageAuthor, isGroupChat } from '@/utils/chatGroups'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
@@ -104,6 +105,13 @@ function useTone(message: Message) {
   return author ? tones[colors.get(author) ?? preferredTone(author)] : neutral
 }
 
+export function PrivateWhatsAppAuthor({ message, className = '' }: { message: Message; className?: string }) {
+  const label = privateWhatsAppAuthorLabel(message.sender)
+  if (!label) return null
+  const color = message.sender?.whatsapp_author === 'unverified' ? 'text-amber-800' : 'text-emerald-800'
+  return <p data-whatsapp-ignore="true" className={`break-words text-xs font-semibold leading-4 ${color} ${className}`}>{label}</p>
+}
+
 export function GroupAuthor({ message, className = '' }: { message: Message; className?: string }) {
   const [color] = useTone(message)
   const action = useSenderAction(message)
@@ -138,7 +146,7 @@ function SenderAvatar({ message, placement }: AvatarProps) {
   }
   const action = useSenderAction(message)
   const photo = useSenderPhoto(scope)
-  const contact = !group && !message.is_from_me && eligible ? chat : undefined
+  const contact = !group && !message.is_from_me && eligible && !privateWhatsAppAuthorLabel(message.sender) ? chat : undefined
   const src = contact?.contact_avatar_url || photo.src
   const [failed, setFailed] = useState('')
   const label = group ? message.from_name : contact?.contact_custom_name || contact?.contact_name || contact?.name

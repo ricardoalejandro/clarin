@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatInboxSession } from './chatInboxSession'
 import { AudioSender, ChatSenders, GroupAuthor } from './ChatSender'
 import { MediaAlbum } from './MediaAlbum'
+import { conversationRows } from './mediaAlbums'
 import MessageBubble from './MessageBubble'
 import type { Chat, Message } from '@/types/chat'
 
@@ -35,6 +36,36 @@ function contrastWithWhite(color: string) {
 }
 
 describe('Sender identity on the chat canvas', () => {
+  it('labels only explicit private WhatsApp authors without changing the message side', () => {
+    const sender = { origin: 'whatsapp_external', name: 'Agente de WhatsApp' }
+    const row = { ...incoming(1), sender }
+    const { container, rerender } = render(<MessageBubble message={row} />)
+    expect(screen.queryByText('Agente de WhatsApp')).toBeNull()
+    rerender(<MessageBubble message={{ ...row, is_from_me: true, sender: { ...sender, whatsapp_author: 'agent' } }} />)
+    expect(screen.getByText('Agente de WhatsApp')).toHaveAttribute('data-whatsapp-ignore', 'true')
+    expect(container.firstElementChild).toHaveClass('justify-end')
+    const uncertain: Message = { ...row, sender: { ...sender, whatsapp_author: 'unverified' } }
+    rerender(<MessageBubble message={uncertain} groupedWithPrevious contactName="Ana CRM" />)
+    expect(screen.getByText('Autor sin confirmar')).toBeInTheDocument()
+    expect(screen.queryByText(/Ana/)).toBeNull()
+    expect(container.firstElementChild).toHaveClass('justify-start')
+    rerender(<MessageBubble message={uncertain} isGroup />)
+    expect(screen.getByText('Ana')).toBeInTheDocument()
+    expect(screen.queryByText('Autor sin confirmar')).toBeNull()
+  })
+
+  it('keeps private album labels scoped to photos with the same authorship', () => {
+    const photo: Message = { ...incoming(1), body: '', message_type: 'image', media_url: '/api/media/file/synthetic/1', sender: { origin: 'history' } }
+    const uncertain: Message = { ...photo, id: 'm2', message_id: 'w2', sender: { origin: 'history', whatsapp_author: 'unverified' } }
+    const rows = [photo, uncertain, { ...uncertain, id: 'm3', message_id: 'w3' }]
+    expect(conversationRows(rows).map(row => row.index)).toEqual([0, 1])
+    expect(conversationRows(rows, true)).toHaveLength(1)
+    const { rerender } = render(<MediaAlbum items={rows.slice(1)} onOpen={vi.fn()} />)
+    expect(screen.getByText('Autor sin confirmar')).toBeInTheDocument()
+    rerender(<MediaAlbum items={rows} isGroup onOpen={vi.fn()} />)
+    expect(screen.queryByText('Autor sin confirmar')).toBeNull()
+  })
+
   it('opens the same authorized profile from the sender name and both avatars, without opening the message', () => {
     const open = vi.fn()
     const select = vi.fn()
@@ -123,6 +154,9 @@ describe('Sender identity on the chat canvas', () => {
     rerender(show(dm, { ...voice, device_id: 'another' }))
     expect(img()).toBeNull()
     rerender(show(dm, { ...voice, is_from_me: true }))
+    expect(img()).toBeNull()
+    expect(container).not.toHaveTextContent('A')
+    rerender(show(dm, { ...voice, sender: { origin: 'history', whatsapp_author: 'unverified' } }))
     expect(img()).toBeNull()
     expect(container).not.toHaveTextContent('A')
     rerender(show(dm, voice))

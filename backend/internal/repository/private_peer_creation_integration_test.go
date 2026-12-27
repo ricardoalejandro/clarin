@@ -41,6 +41,60 @@ func privatePeerCounts(t *testing.T, pool *pgxpool.Pool, account uuid.UUID, want
 	}
 }
 
+func TestPrivatePeerMessagePreservesNames(t *testing.T) {
+	pool := programSurveyIntegrityPool(t)
+	ctx := context.Background()
+	const pn, lid = "51900000009@s.whatsapp.net", "7009@lid"
+	// Noncanonical legacy addresses bypass the verified PN/LID resolver.
+	const legacy = "51900000009@test.invalid"
+	for _, tc := range []struct {
+		path, first, next string
+	}{
+		{"verified", pn, lid},
+		{"exact", pn, pn},
+		{"legacy", legacy, legacy},
+		{"legacyAlias", legacy, legacy},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			account, device := privatePeerFixture(t, pool)
+			if tc.path == "verified" {
+				privatePeerProof(t, pool, account, device, pn, lid)
+			}
+			r := NewRepositories(pool).Chat
+			first, err := r.GetOrCreateFromMessage(ctx, account, device, tc.first, "")
+			if err != nil || first == nil || first.ContactID == nil {
+				t.Fatalf("create private chat: %v", err)
+			}
+			if tc.path == "legacyAlias" {
+				integrityExec(t, pool, `INSERT INTO contact_aliases(account_id,contact_id,alias_type,alias_value,normalized_value)
+					VALUES($1,$2,'jid',$3::text,$3::text)`, account, *first.ContactID, legacy)
+			}
+			check := func(push, wantName, wantCustom, wantPush, wantChat string) {
+				t.Helper()
+				got, err := r.GetOrCreateFromMessage(ctx, account, device, tc.next, push)
+				if err != nil || got == nil || got.ID != first.ID || got.ContactID == nil || *got.ContactID != *first.ContactID {
+					t.Fatalf("private chat identity changed: %v", err)
+				}
+				var name, custom, pushed, chatName string
+				if err := pool.QueryRow(ctx, `SELECT c.name,COALESCE(c.custom_name,''),c.push_name,ch.name
+					FROM chats ch JOIN contacts c ON c.account_id=ch.account_id AND c.id=ch.contact_id
+					WHERE ch.account_id=$1 AND ch.device_id=$2 AND ch.id=$3`, account, device, got.ID).Scan(&name, &custom, &pushed, &chatName); err != nil {
+					t.Fatal(err)
+				}
+				if name != wantName || custom != wantCustom || pushed != wantPush || chatName != wantChat || got.Name == nil || *got.Name != wantChat {
+					t.Fatalf("unexpected contact, custom, push or chat name: %q, %q, %q, %q", name, custom, pushed, chatName)
+				}
+			}
+			check("Cliente", "Cliente", "", "Cliente", "Cliente")
+			check("Otro perfil", "Cliente", "", "Otro perfil", "Cliente")
+			integrityExec(t, pool, `UPDATE contacts SET name='Origen',custom_name='Manual' WHERE account_id=$1 AND id=$2`, account, *first.ContactID)
+			check("Nuevo perfil", "Origen", "Manual", "Nuevo perfil", "Cliente")
+			check("   ", "Origen", "Manual", "Nuevo perfil", "Cliente")
+			privatePeerCounts(t, pool, account, 1, 1, 0)
+		})
+	}
+}
+
 func TestPrivatePeerCreationReusesSingleLIDHistoryAndContactAcrossRestart(t *testing.T) {
 	pool := programSurveyIntegrityPool(t)
 	account, device := privatePeerFixture(t, pool)

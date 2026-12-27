@@ -568,6 +568,7 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		p.handleDisconnected(ctx, instance, p.repos.Device)
 
 	case *events.Message:
+		evt = sessionForMessages(instance).project(projectPrivateEvent(evt))
 		if evt.Info.Chat.Server != types.BroadcastServer {
 			p.observePeerMessage(ctx, instance, evt)
 		}
@@ -583,11 +584,15 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		p.handlePresence(ctx, instance, evt)
 
 	case *events.PushName:
-		p.observePeerPushName(ctx, instance, evt)
-		p.handlePushName(ctx, instance, evt)
+		if acceptProfileEvent(evt.JID, evt.Message) {
+			p.observePeerPushName(ctx, instance, evt)
+			p.handlePushName(ctx, instance, evt)
+		}
 
 	case *events.BusinessName:
-		p.observePeerBusinessName(ctx, instance, evt)
+		if acceptProfileEvent(evt.JID, evt.Message) {
+			p.observePeerBusinessName(ctx, instance, evt)
+		}
 	case *events.AppState:
 		p.observePeerIdentities(ctx, instance, peerAppStateObservations(evt))
 	case *events.AppStateSyncComplete:
@@ -1191,9 +1196,10 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	senderName := evt.Info.PushName
 	isFromMe := evt.Info.IsFromMe
 
-	// Get or create chat - only use sender name for incoming messages (not our own)
+	// Only the verified peer can supply a profile name for this chat.
+	fromPeer := peerAuthoredMessage(evt)
 	chatName := ""
-	if !isFromMe {
+	if fromPeer {
 		chatName = senderName
 	}
 	chat, identity, err := p.getOrCreateMessageChat(ctx, instance, evt.Info.MessageSource, chatName)
@@ -1202,7 +1208,7 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		return
 	}
 	chatJID := identity.JID.ToNonAD().String()
-	if !isFromMe && !identity.JID.IsEmpty() {
+	if fromPeer && !identity.JID.IsEmpty() {
 		senderJID = identity.JID.ToNonAD().String()
 	}
 
@@ -1263,13 +1269,16 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		}
 	}
 
-	if msg.IsFromMe && msg.Sender == nil {
-		msg.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
+	if msg.IsFromMe || !fromPeer {
+		msg.Sender = privateMessageSender(evt, "whatsapp_external")
+		if !msg.IsFromMe {
+			msg.InboundLID = ""
+		}
 	}
 	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
 	// Only a newly delivered provider event can enter the Dot bridge. History
 	// synchronization and unavailable-message repairs use the ordinary store path.
-	if canTriggerIncoming(evt) && !evt.Info.IsFromMe && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
+	if fromPeer && canTriggerIncoming(evt) && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
 		ctx = repository.WithMCPEventIncoming(ctx)
 	}
 	if err := p.repos.Message.Create(ctx, msg); err != nil {
@@ -1311,12 +1320,12 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	// Automatic profile-photo retrieval is a one-shot creation behavior. The
 	// repository claim rejects existing contacts and duplicate incoming events;
 	// every later refresh must be explicitly requested by a user.
-	if contact != nil && chat.ContactCreated && !isFromMe {
+	if contact != nil && chat.ContactCreated && fromPeer {
 		p.queueInitialContactAvatar(instance, contact.ID, contactJID)
 	}
 
 	// Automatic opportunity work is optional; never interrupt message persistence/broadcast.
-	if canTriggerIncoming(evt) && !isFromMe && leadPolicyErr == nil && leadPolicy.AllowsAutomaticEvent(leadPolicy.Version, evt.Info.Timestamp) && chat.ContactID != nil {
+	if fromPeer && canTriggerIncoming(evt) && leadPolicyErr == nil && leadPolicy.AllowsAutomaticEvent(leadPolicy.Version, evt.Info.Timestamp) && chat.ContactID != nil {
 		newLead := &domain.Lead{AccountID: instance.AccountID, ContactID: chat.ContactID, JID: contactJID, Source: strPtr("whatsapp")}
 		if pipelineID, stageID, err := p.repos.Pipeline.ResolveIncomingLeadDestination(ctx, instance.AccountID); err == nil {
 			newLead.PipelineID = pipelineID
@@ -1343,7 +1352,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		"is_from_me":  isFromMe,
 	})
 
-	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t", instance.AccountID, instance.ID, msg.ID, msg.IsFromMe)
+	// Keep the provider evidence discoverable without logging content, names
+	// or WhatsApp addresses. Text and timing are never evidence of authorship.
+	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t peer=%t bot=%t routed=%t initiated=%t device_copy=%t history=%t",
+		instance.AccountID, instance.ID, msg.ID, msg.IsFromMe, fromPeer, evt.Info.Sender.IsBot(), routedBot(evt.Info),
+		aiInitiated(evt.Message), evt.Info.DeviceSentMeta != nil, evt.SourceWebMsg != nil)
 }
 
 func (p *DevicePool) handleOwnStatus(ctx context.Context, instance *DeviceInstance, evt *events.Message) bool {
@@ -1921,7 +1934,6 @@ func (p *DevicePool) handlePushName(ctx context.Context, instance *DeviceInstanc
 		return
 	}
 	jid := evt.JID.ToNonAD().String()
-	log.Printf("[PushName] %s -> %s", jid, evt.NewPushName)
 
 	// Update contact push name
 	contact, _ := p.repos.Contact.GetByJID(ctx, instance.AccountID, jid)
@@ -2183,7 +2195,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				batchAnchor = &anchor
 			}
 
-			parsedEvt = projectPrivateEvent(parsedEvt)
+			parsedEvt = sessionForMessages(instance).project(projectPrivateEvent(parsedEvt))
 			// Skip reactions, polls, protocol messages — only regular content
 			if parsedEvt.Message == nil {
 				totalProtocol++
@@ -2270,7 +2282,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			}
 
 			senderJID := parsedEvt.Info.Sender.ToNonAD().String()
-			if !parsedEvt.Info.IsFromMe {
+			if !parsedEvt.Info.IsFromMe && (parsedEvt.Info.Chat.Server == types.GroupServer || peerAuthoredMessage(parsedEvt)) {
 				resolvedIdentity := p.resolveMessagePeerIdentity(ctx, instance, parsedEvt.Info.MessageSource)
 				if !resolvedIdentity.JID.IsEmpty() {
 					senderJID = resolvedIdentity.JID.ToNonAD().String()
@@ -2320,7 +2332,7 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 				msg.Mentions = groupMessageMentions(parsedEvt.Message)
 			}
 			msg.IsRead = true
-			msg.Sender = &domain.MessageSender{Origin: "history"}
+			msg.Sender = privateMessageSender(parsedEvt, "history")
 			if historyLinkPreviewAllowed(parsedEvt) {
 				preview, thumbnail := receivedLinkPreview(parsedEvt.Message, msg.IsViewOnce)
 				msg.LinkPreview = preview

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatPhone, getChatDisplayName, isPendingChatIdentity, reconcileChatIdentity } from '@/utils/chat'
+import { formatPhone, getChatDisplayName, getReplyAuthor, isPendingChatIdentity, reconcileChatIdentity } from '@/utils/chat'
 import type { Chat } from '@/types/chat'
 
 const chat = (id: string, jid: string, overrides: Partial<Chat> = {}): Chat => ({
@@ -10,6 +10,26 @@ const chat = (id: string, jid: string, overrides: Partial<Chat> = {}): Chat => (
   last_message_at: '2026-08-15T15:00:00Z',
   unread_count: 0,
   ...overrides,
+})
+
+describe('reply preview author', () => {
+  it('prefers a manual name in private chats and preserves ordinary sender fallbacks', () => {
+    const direct = chat('direct', '123@s.whatsapp.net', { contact_custom_name: ' Ana CRM ', name: 'Perfil' })
+    const message = { is_from_me: false, from_name: 'Ana WhatsApp' }
+    expect(getReplyAuthor(direct, message)).toBe('Ana CRM')
+    expect(getReplyAuthor({ ...direct, contact_custom_name: '' }, message)).toBe('Ana WhatsApp')
+    expect(getReplyAuthor({ ...direct, contact_custom_name: '' }, { is_from_me: false })).toBe('Perfil')
+    expect(getReplyAuthor(direct, { ...message, is_from_me: true })).toBe('ti')
+    expect(getReplyAuthor({ ...direct, jid: '123@g.us' }, message)).toBe('Ana WhatsApp')
+  })
+
+  it('does not attribute flagged messages to the customer or operator', () => {
+    const direct = chat('direct', '123@s.whatsapp.net', { contact_custom_name: 'Ana CRM' })
+    const message = { from_name: 'Perfil', is_from_me: false, sender: { origin: 'history', whatsapp_author: 'unverified' as const } }
+    expect(getReplyAuthor(direct, message)).toBe('Autor sin confirmar')
+    expect(getReplyAuthor(direct, { ...message, is_from_me: true, sender: { origin: 'whatsapp_external', whatsapp_author: 'agent' } })).toBe('Agente de WhatsApp')
+    expect(getReplyAuthor({ ...direct, jid: '123@g.us' }, message)).toBe('Perfil')
+  })
 })
 
 describe('pending WhatsApp chat identity', () => {

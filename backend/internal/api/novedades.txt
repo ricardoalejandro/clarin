@@ -1,3 +1,9 @@
+## 2026-12-26 · v1.0.73
+
+### Nombres y autores en los chats privados de WhatsApp
+- Cuando llega un mensaje, Clarín conserva el nombre que guardaste para el contacto. El nombre del perfil de WhatsApp se mantiene por separado.
+- En los mensajes nuevos puedes distinguir al agente de WhatsApp cuando se confirma que actuó desde tu línea. Si los datos del remitente se contradicen, verás «Autor sin confirmar».
+
 ## 2026-12-24 · v1.0.72
 
 ### Conversaciones en la línea correcta
