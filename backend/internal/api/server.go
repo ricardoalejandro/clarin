@@ -566,7 +566,7 @@ func (s *Server) setupRoutes() {
 	chats.Get("/resolve-whatsapp", s.handleResolveWhatsAppChat)
 	chats.Get("/resolve-whatsapp/:phone", s.handleResolveWhatsAppChat)
 	chats.Get("/find-by-phone/:phone", s.handleFindChatByPhone)
-	// Chat operators need a phone-only contact lookup even when their role does
+	// Chat operators need a limited phone and username lookup even when their role does
 	// not grant access to the full Contacts module.
 	chats.Get("/contacts/search", s.handleSearchChatContacts)
 	chats.Get("/messages/search", s.handleInboxMessageSearch)
@@ -2885,7 +2885,7 @@ func (s *Server) handleFindChatByPhone(c *fiber.Ctx) error {
 }
 
 // handleSearchChatContacts is deliberately narrower than the Contacts module:
-// chat operators receive only the identity fields needed to choose a phone.
+// chat operators receive only the fields needed to choose the recipient.
 // Tags, custom fields, notes and advanced filters are never exposed here.
 func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
@@ -5438,6 +5438,11 @@ func (s *Server) handleGetLeads(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.leads(leads)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	result := fiber.Map{"success": true, "leads": leads}
 
 	// Store in Redis cache (60s TTL — longer to improve hit rate)
@@ -6961,6 +6966,11 @@ func (s *Server) handleGetLead(c *fiber.Ctx) error {
 	tags, _ := s.services.Tag.GetByEntity(c.Context(), "lead", lead.ID)
 	lead.StructuredTags = tags
 
+	targets := usernameTargets{}
+	targets.leads([]*domain.Lead{lead})
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	result := fiber.Map{"success": true, "lead": lead}
 	if s.cache != nil {
 		if data, err := json.Marshal(result); err == nil {
@@ -9812,6 +9822,9 @@ func (s *Server) handleGetContact(c *fiber.Ctx) error {
 	tags, _ := s.services.Tag.GetByEntity(c.Context(), "contact", contact.ID)
 	contact.StructuredTags = tags
 
+	if err := s.loadUsernames(c, usernameTargets{contact.ID: {&contact.WhatsAppHandle}}); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{"success": true, "contact": contact})
 }
 
@@ -10056,6 +10069,7 @@ func (s *Server) handleGetContactLeads(c *fiber.Ctx) error {
 	defer rows.Close()
 
 	type contactLead struct {
+		domain.WhatsAppHandle
 		ID           uuid.UUID     `json:"id"`
 		AccountID    uuid.UUID     `json:"account_id"`
 		ContactID    *uuid.UUID    `json:"contact_id"`
@@ -10099,6 +10113,13 @@ func (s *Server) handleGetContactLeads(c *fiber.Ctx) error {
 		leads = append(leads, cl)
 	}
 
+	targets := usernameTargets{}
+	for i := range leads {
+		targets[contactID] = append(targets[contactID], &leads[i].WhatsAppHandle)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{"success": true, "leads": leads})
 }
 
