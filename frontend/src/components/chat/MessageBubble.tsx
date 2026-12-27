@@ -180,19 +180,22 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     const viewport = visualViewportBounds()
     const margin = 8
     const menuWidth = contextMenuRef.current?.offsetWidth || 190
-    const maxHeight = Math.max(132, viewport.height - margin * 2)
-    const menuHeight = Math.min(contextMenuRef.current?.offsetHeight || 240, maxHeight)
     const viewportRight = viewport.left + viewport.width
     const viewportBottom = viewport.top + viewport.height
+    const below = point?.y ?? ((anchorRect?.bottom || 0) + 4)
+    const above = point?.y ?? ((anchorRect?.top || 0) - 4)
+    const spaceBelow = viewportBottom - margin - below
+    const spaceAbove = above - viewport.top - margin
+    const naturalHeight = (contextMenuRef.current?.scrollHeight || 238) + 2
+    const openAbove = naturalHeight > spaceBelow && spaceAbove > spaceBelow
+    const maxHeight = Math.max(1, Math.min(viewport.height - margin * 2, openAbove ? spaceAbove : spaceBelow))
+    const menuHeight = Math.min(naturalHeight, maxHeight)
     let left = point
       ? point.x
       : message.is_from_me
         ? (anchorRect?.right || 0) - menuWidth
         : anchorRect?.left || 0
-    let top = point ? point.y : (anchorRect?.bottom || 0) + 4
-    if (top + menuHeight > viewportBottom - margin) {
-      top = point ? point.y - menuHeight : (anchorRect?.top || 0) - menuHeight - 4
-    }
+    let top = openAbove ? above - menuHeight : below
     left = Math.max(viewport.left + margin, Math.min(left, viewportRight - menuWidth - margin))
     top = Math.max(viewport.top + margin, Math.min(top, viewportBottom - menuHeight - margin))
     setMenuPos({ top, left, maxHeight })
@@ -277,11 +280,15 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
 
   // Menus live in a body portal so the message scroller cannot clip them.
   useLayoutEffect(() => {
-    if (showContextMenu) positionContextMenu()
+    if (!showContextMenu) return
+    positionContextMenu()
+    contextMenuRef.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
   }, [positionContextMenu, showContextMenu])
 
   useLayoutEffect(() => {
-    if (showEmojiPicker && !showFullPicker) positionQuickReactions()
+    if (!showEmojiPicker || showFullPicker) return
+    positionQuickReactions()
+    emojiPickerRef.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
   }, [positionQuickReactions, showEmojiPicker, showFullPicker])
 
   useEffect(() => {
@@ -573,7 +580,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     if (message.message_type !== 'contact') return null
 
     return (
-      <div className="mb-1 min-w-[200px]">
+      <div className="mb-1 min-w-[min(200px,100%)]">
         <div className="flex items-center gap-3 p-2 bg-slate-50 rounded-lg">
           <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center flex-shrink-0">
             <Phone className="w-5 h-5 text-slate-500" />
@@ -607,9 +614,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
 
     switch (message.status) {
       case 'read':
-        return <CheckCheck className="w-4 h-4 text-blue-500" aria-label={isGroup ? 'Hay recibos de lectura confirmados' : 'Leído en WhatsApp'} role="img" />
+        return <CheckCheck className="h-4 w-4 text-[#168fc0]" aria-label={isGroup ? 'Hay recibos de lectura confirmados' : 'Leído en WhatsApp'} role="img" />
       case 'delivered':
-        return <CheckCheck className="w-4 h-4 text-gray-400" aria-label="Entregado" role="img" />
+        return <CheckCheck className="h-4 w-4" aria-label="Entregado" role="img" />
       case 'sending':
         if (message.send_phase === 'uncertain' && onRetry) {
           return <button type="button" onClick={() => onRetry(message)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-amber-700 hover:bg-amber-50 focus-visible:ring-2 focus-visible:ring-amber-500" aria-label="Comprobar el estado del envío"><Clock className="h-4 w-4" aria-hidden /><span role="status">Sin confirmar</span> · Comprobar</button>
@@ -622,11 +629,11 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
           </button> : <span className="inline-flex items-center gap-1 text-xs text-red-600" role="status"><AlertCircle className="h-4 w-4" aria-hidden />No se envió</span>
         )
       default:
-        return <Check className="w-4 h-4 text-gray-400" aria-label="Enviado" role="img" />
+        return <Check className="h-4 w-4" aria-label="Enviado" role="img" />
     }
   }
 
-  const hasVisualMedia = !!message.media_url && ['image', 'video', 'gif'].includes(message.message_type || '') && !message.is_view_once
+  const hasVisualMedia = !!message.media_url && ['image', 'video', 'gif'].includes(message.message_type || '') && !message.is_view_once && !message.media_deleted
   const isOptimistic = (message.id || '').startsWith('optimistic-')
   const hasMessageActions = Boolean(
     onReact || reactionUnavailableReason || onReply || onForward
@@ -654,35 +661,65 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     const textSegments = segments.filter(s => s.type === 'text' && s.value.trim().length > 0)
     return emojiSegments.length >= 2 && emojiSegments.length <= 3 && textSegments.length === 0
   })()
-  const hasPersistentTouchAction = !compactSelection && !isOptimistic && hasMessageActions
-  const authorClassName = hasVisualMedia ? 'px-3 pt-1.5 mb-0.5'
+  const showActions = !compactSelection && !isOptimistic && hasMessageActions
+  const direction = message.is_from_me ? 'out' : 'in'
+  const rowClass = `${styles.messageContainer} ${message.is_from_me ? 'justify-end' : 'justify-start'}`
+  const hasGutter = isGroup && !message.is_from_me
+  const freeStanding = isEmojiOnly || message.message_type === 'sticker'
+  const displayBody = !unavailableGroupText && message.message_type !== 'sticker' && message.message_type !== 'poll' &&
+    message.body && !(message.message_type === 'audio' && /^\[audio\]$/i.test(message.body.trim()))
+  const hasText = displayBody && !isEmojiOnly && !isMultiEmojiOnly
+  // A delivery issue may need a multiline explanation and several buttons.
+  const hasQueueFeedback = message.is_from_me && (message.status === 'failed' || message.status === 'sending' || message.send_phase === 'uncertain')
+  const inlineTime = Boolean(hasText && !hasQueueFeedback)
+  const insetMenu = hasText && message.message_type === 'text' && !message.quoted_message_id && !message.link_preview &&
+    !/^(?:```|[-*>] |\d{1,2}\. )/.test(message.body || '')
+  const authorClassName = hasVisualMedia ? 'px-1.5 pt-0.5 mb-0.5'
     : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'
 
   // Revoked message — show "deleted" placeholder
   if (message.is_revoked) {
     return (
-      <div className={`group flex ${message.is_from_me ? 'justify-end' : 'justify-start'}`}>
-        <div className={`max-w-[85%] sm:max-w-[70%] px-3 py-1.5 rounded-xl shadow-sm ${
-          message.is_from_me ? 'bg-[#d9fdd3] rounded-br-none' : 'bg-white rounded-bl-none'
-        }`}>
+      <div className={rowClass} data-chat-direction={direction} data-sender-gutter={hasGutter || undefined}>
+        {hasGutter && <GroupSenderGutter message={message} continued />}
+        <div className={`${styles.messageWrapper} ${styles.bubble}`} data-tail={!groupedWithPrevious || undefined}>
           {!isGroup && <PrivateWhatsAppAuthor message={message} className="mb-0.5" />}
-          <div className="flex items-center gap-1.5">
-            <Ban className="w-3.5 h-3.5 text-slate-400" />
-            <p className="text-slate-400 italic text-[14px]">
+          <div className={styles.messageText}>
+            <Ban className="mr-1.5 inline-block h-3.5 w-3.5 align-text-bottom text-slate-500" />
+            <span className="italic text-slate-500">
               {message.is_from_me ? 'Eliminaste este mensaje' : 'Se eliminó este mensaje'}
-            </p>
-          </div>
-          <div className="flex items-center justify-end gap-1 mt-0.5">
-            <span className="text-[11px] text-slate-400">{formatTime(message.timestamp)}</span>
+            </span>
+            <time className={`${styles.stamp} ${styles.inlineStamp}`} dateTime={message.timestamp}>{formatTime(message.timestamp)}</time>
           </div>
         </div>
       </div>
     )
   }
 
+  const stamp = (
+    <span
+      data-whatsapp-ignore="true"
+      data-chat-stamp={inlineTime ? 'inline' : 'footer'}
+      className={`${styles.stamp} ${inlineTime ? styles.inlineStamp : styles.footerStamp} ${freeStanding && !hasQueueFeedback ? styles.detachedStamp : ''}`}
+    >
+      {message.is_edited && <span className="italic">editado</span>}
+      <time dateTime={message.timestamp}>{formatTime(message.timestamp)}</time>
+      {renderStatus()}
+      {onDiscardSend && (message.status === 'failed' || message.send_phase === 'uncertain') && (
+        confirmDiscard ? <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+          {message.send_phase === 'uncertain' && <span>Puede que WhatsApp ya lo haya enviado. Quitar de la cola no anula el envío.</span>}
+          <button type="button" className="min-h-11 rounded-lg px-2 font-medium text-red-700 hover:bg-red-50" onClick={() => onDiscardSend(message)}>Quitar de la cola y continuar</button>
+          <button type="button" className="min-h-11 rounded-lg px-2 text-slate-700 hover:bg-slate-100" onClick={() => setConfirmDiscard(false)}>Cancelar</button>
+        </span> : <button type="button" aria-label="Quitar de la cola" title="Quitar de la cola" className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={() => setConfirmDiscard(true)}><Trash2 className="h-4 w-4" /></button>
+      )}
+    </span>
+  )
+
   return (
     <div
-      className={`${styles.messageContainer} ${compactSelection ? styles.compactSelectionSurface : ''} group flex rounded-xl transition-colors ${message.is_from_me ? 'justify-end' : 'justify-start'} ${selected ? 'bg-emerald-200/65 ring-2 ring-inset ring-emerald-500/40' : ''}`}
+      data-chat-direction={direction}
+      data-sender-gutter={hasGutter || undefined}
+      className={`${rowClass} ${compactSelection ? styles.compactSelectionSurface : ''} group rounded-xl transition-colors ${selected ? 'bg-emerald-200/65 ring-2 ring-inset ring-emerald-500/40' : ''}`}
       onPointerDown={beginLongPress}
       onPointerMove={moveLongPress}
       onPointerUp={finishLongPress}
@@ -721,27 +758,15 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
       role={compactSelection ? 'group' : undefined}
       aria-label={compactSelection ? (selected ? 'Mensaje seleccionado' : 'Mantén presionado para ver acciones del mensaje') : undefined}
     >
-      {isGroup && !message.is_from_me && <GroupSenderGutter message={message} continued={groupedWithPrevious} />}
-      {/* Wrapper for message bubble + hover controls + reaction popup */}
-      <div className={`relative min-w-0 max-w-[85%] sm:max-w-[70%] ${hasPersistentTouchAction ? styles.touchActionWrapper : ''}`}>
+      {hasGutter && <GroupSenderGutter message={message} continued={groupedWithPrevious} />}
+      <div className={styles.messageWrapper}
+        data-menu={showActions ? (insetMenu ? 'inside' : 'outside') : undefined}
+        data-can-react={showActions && Boolean(onReact || reactionUnavailableReason) || undefined}
+      >
       <div
-        className={`${
-          message.message_type === 'sticker'
-            ? 'p-1'
-            : isEmojiOnly
-              ? 'py-0.5'
-              : hasVisualMedia
-                ? `max-w-[330px] rounded-xl shadow-sm overflow-hidden ${
-                    message.is_from_me
-                      ? `bg-[#d9fdd3] ${groupedWithPrevious ? '' : 'rounded-br-none'}`
-                      : `bg-white ${groupedWithPrevious ? '' : 'rounded-bl-none'}`
-                  }`
-                : `px-3 py-1.5 rounded-xl shadow-sm ${
-                    message.is_from_me
-                      ? `bg-[#d9fdd3] ${groupedWithPrevious ? '' : 'rounded-br-none'}`
-                      : `bg-white ${groupedWithPrevious ? '' : 'rounded-bl-none'}`
-                  }`
-        }`}
+        data-chat-bubble=""
+        data-tail={!groupedWithPrevious && !freeStanding || undefined}
+        className={freeStanding ? 'py-0.5' : `${styles.bubble} ${hasVisualMedia ? styles.visual : ''}`}
       >
         {!isGroup && message.sender?.whatsapp_author && (
           <PrivateWhatsAppAuthor message={message} className={authorClassName} />
@@ -750,7 +775,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
           <GroupAuthor message={message} className={authorClassName} />
         )}
 
-        {forwardedLabel && <p data-whatsapp-ignore="true" className={`mb-1 flex items-start gap-1 break-words text-[12px] italic text-slate-500 ${hasVisualMedia ? 'px-3 pt-1' : message.message_type === 'sticker' ? 'rounded-md bg-white/90 px-2 py-1' : ''}`} aria-label={forwardedLabel}><Forward className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{forwardedLabel}</p>}
+        {forwardedLabel && <p data-whatsapp-ignore="true" className={`mb-1 flex items-start gap-1 break-words text-[12px] italic text-slate-500 ${hasVisualMedia ? 'px-1.5 pt-1' : message.message_type === 'sticker' ? 'rounded-md bg-white/90 px-2 py-1' : ''}`} aria-label={forwardedLabel}><Forward className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{forwardedLabel}</p>}
 
         {/* Quoted message */}
         {message.quoted_message_id && (
@@ -774,8 +799,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         {/* Text body */}
         {message.link_preview && <MessageLinkPreview message={message} />}
         {unavailableGroupText && <p className="text-sm italic text-slate-500">Mensaje no disponible</p>}
-        {!unavailableGroupText && message.body && message.message_type !== 'sticker' && message.message_type !== 'poll' &&
-          !(message.message_type === 'audio' && /^\[audio\]$/i.test(message.body.trim())) && (
+        {displayBody && message.body && (
           isEmojiOnly ? (
             <div className={`flex flex-wrap gap-1 ${message.is_from_me ? 'justify-end' : 'justify-start'}`}>
               {splitEmojiSegments(message.body.trim()).filter(s => s.type === 'emoji').map((seg, i) => (
@@ -789,8 +813,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
               ))}
             </div>
           ) : (
-            <p
-              className={`${styles.messageText} text-slate-900 whitespace-pre-wrap break-words ${hasVisualMedia ? 'px-3 pt-1' : ''}`}
+            <div
+              data-chat-message-text=""
+              className={styles.messageText}
               onCopy={(e) => {
                 const sel = window.getSelection()
                 if (!sel || sel.rangeCount === 0) return
@@ -802,8 +827,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
                 }
               }}
             >
-              {highlightFormattedText(renderFormattedText(displayMentionText(message.body, message.mentions)), highlightQuery)}
-            </p>
+              <div className="inline">{highlightFormattedText(renderFormattedText(displayMentionText(message.body, message.mentions)), highlightQuery)}</div>
+              {inlineTime && stamp}
+            </div>
           )
         )}
 
@@ -812,45 +838,19 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
           <span className="sr-only">Imagen</span>
         )}
 
-        {/* Timestamp and status */}
-        <div className={`flex flex-wrap items-center justify-end gap-1 mt-0.5 ${
-          message.message_type === 'sticker'
-            ? 'bg-black/30 rounded-full px-2 py-0.5 w-fit ml-auto'
-            : isEmojiOnly
-              ? 'bg-slate-200/80 rounded-full px-2 py-0.5 w-fit ml-auto'
-              : hasVisualMedia ? 'px-3 pb-1.5' : ''
-        }`}>
-          {message.is_edited && (
-            <span className={`text-[10px] italic ${message.message_type === 'sticker' ? 'text-white/70' : 'text-slate-400'}`}>
-              editado
-            </span>
-          )}
-          <span className={`text-[11px] ${message.message_type === 'sticker' ? 'text-white' : 'text-slate-500'}`}>
-            {formatTime(message.timestamp)}
-          </span>
-          {renderStatus()}
-          {onDiscardSend && (message.status === 'failed' || message.send_phase === 'uncertain') && (
-            confirmDiscard ? <span className="inline-flex flex-wrap items-center gap-1 text-xs">
-              {message.send_phase === 'uncertain' && <span>Puede que WhatsApp ya lo haya enviado. Quitar de la cola no anula el envío.</span>}
-              <button type="button" className="min-h-11 rounded-lg px-2 font-medium text-red-700 hover:bg-red-50" onClick={() => onDiscardSend(message)}>Quitar de la cola y continuar</button>
-              <button type="button" className="min-h-11 rounded-lg px-2 text-slate-700 hover:bg-slate-100" onClick={() => setConfirmDiscard(false)}>Cancelar</button>
-            </span> : <button type="button" aria-label="Quitar de la cola" title="Quitar de la cola" className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={() => setConfirmDiscard(true)}><Trash2 className="h-4 w-4" /></button>
-          )}
-        </div>
-
-        {/* Reactions display */}
-        {Boolean(message.reactions?.length) && (
-          <MessageReactions
-            key={[message.account_id, message.chat_id, message.device_id, message.id, message.message_id].join(':')}
-            message={message}
-            contactName={isGroup ? undefined : contactName}
-          />
-        )}
+        {!inlineTime && stamp}
       </div>
 
-      {/* WhatsApp Web-style hover trigger bar — emoji + chevron at top-right of bubble */}
-      {!compactSelection && !isOptimistic && hasMessageActions && (
-        <div data-open={showContextMenu || showEmojiPicker} className={`${styles.messageActions} ${message.is_from_me ? styles.messageActionsFromMe : styles.messageActionsIncoming} absolute right-1 top-1 z-10 flex items-center rounded-md transition-opacity duration-150 ${message.is_from_me ? 'bg-[#d9fdd3]/90' : 'bg-white/90'}`}>
+      {Boolean(message.reactions?.length) && (
+        <MessageReactions
+          key={[message.account_id, message.chat_id, message.device_id, message.id, message.message_id].join(':')}
+          message={message}
+          contactName={isGroup ? undefined : contactName}
+        />
+      )}
+
+      {showActions && (
+        <div data-open={showContextMenu || showEmojiPicker} className={styles.messageActions}>
           {(onReact || reactionUnavailableReason) && <button
             ref={reactionBtnRef}
             type="button"
@@ -862,13 +862,13 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
               setShowContextMenu(false)
             }}
             aria-disabled={!onReact}
-            className={`${styles.messageActionButton} ${styles.reactionTrigger} rounded-md text-slate-500 transition-colors hover:bg-black/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 aria-disabled:cursor-not-allowed aria-disabled:text-slate-300`}
+            className={`${styles.messageActionButton} ${styles.reactionTrigger} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 aria-disabled:cursor-not-allowed aria-disabled:text-slate-300`}
             title={reactionUnavailableReason || 'Reaccionar'}
             aria-label={reactionUnavailableReason ? `Reacciones no disponibles: ${reactionUnavailableReason}` : 'Reaccionar al mensaje'}
             aria-haspopup={onReact ? 'dialog' : undefined}
             aria-expanded={onReact ? showEmojiPicker : undefined}
           >
-            <SmilePlus className="w-4 h-4" />
+            <SmilePlus className="h-[18px] w-[18px]" />
           </button>}
           <button
             ref={chevronBtnRef}
@@ -880,13 +880,13 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
               setShowContextMenu(!showContextMenu)
               setShowEmojiPicker(false)
             }}
-            className={`${styles.messageActionButton} rounded-md text-slate-500 transition-colors hover:bg-black/5 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500`}
+            className={`${styles.messageActionButton} ${styles.menuTrigger} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500`}
             title="Más opciones"
             aria-label="Más acciones del mensaje"
             aria-haspopup="menu"
             aria-expanded={showContextMenu}
           >
-            <ChevronDown className="w-4 h-4" />
+            <ChevronDown className="h-[18px] w-[18px]" />
           </button>
         </div>
       )}
@@ -896,8 +896,20 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         <div
           ref={contextMenuRef}
           role="menu"
+          aria-label="Acciones del mensaje"
+          onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+            const actions = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'))
+            if (!actions.length) return
+            event.preventDefault()
+            event.stopPropagation()
+            const index = actions.indexOf(document.activeElement as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? actions.length - 1 :
+              (index + (event.key === 'ArrowUp' ? -1 : 1) + actions.length) % actions.length
+            actions[next].focus()
+          }}
           data-chat-overlay="message-menu"
-          className="pointer-events-auto fixed min-w-[190px] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
+          className="pointer-events-auto fixed min-w-[min(190px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-xl"
           style={{ ...menuPos, zIndex: OPERATIONAL_OVERLAY_LAYERS.menu }}
         >
           {(onReact || reactionUnavailableReason) && <button

@@ -31,7 +31,7 @@ import { useGroupIdentityRecovery } from '@/components/chat/useGroupIdentityReco
 import { hasGroupMemberHistoryLayer } from '@/components/chat/groupParticipantIdentity'
 import { usePersonalChatPins } from '@/components/chat/usePersonalChatPins'
 import { applyChatPin } from '@/utils/chatPins'
-import { isGroupChat } from '@/utils/chatGroups'
+import { chatPreviewFromMessage, isGroupChat } from '@/utils/chatGroups'
 import ChatListRowContent from '@/components/chat/ChatListRowContent'
 import ContactStatusViewer from '@/components/chat/ContactStatusViewer'
 import { useContactStatuses } from '@/components/chat/useContactStatuses'
@@ -46,16 +46,13 @@ import { announceChatConversationActive, useChatMobileChrome } from '@/component
 import { appendChatLines, matchesChatLine, reconcileChatDeviceFilters, WITHOUT_DEVICE } from '@/components/chat/deviceFilters'
 import { chatReadError } from '@/components/chat/chatReadError'
 
-const LEFT_PANEL_DEFAULT = 360
-const LEFT_PANEL_MIN = 320
-const LEFT_PANEL_MAX = 420
-const RIGHT_PANEL_DEFAULT = 380
-const RIGHT_PANEL_MIN = 340
-const RIGHT_PANEL_MAX = 440
-const CHAT_PANEL_MIN = 480
-const PANEL_SEPARATOR_WIDTH = 8
-const WIDE_PANEL_SEPARATORS_WIDTH = PANEL_SEPARATOR_WIDTH * 2
-const COMPACT_WORKSPACE_MAX = LEFT_PANEL_MIN + CHAT_PANEL_MIN + PANEL_SEPARATOR_WIDTH
+import {
+  chatWorkspace, LIST_ROW_HEIGHT, LEFT_PANEL_MIN, LEFT_PANEL_MAX, RIGHT_PANEL_DEFAULT,
+  RIGHT_PANEL_MIN, RIGHT_PANEL_MAX, CHAT_PANEL_MIN, PANEL_SEPARATOR_WIDTH,
+  WIDE_PANEL_SEPARATORS_WIDTH, COMPACT_WORKSPACE_MAX,
+} from '@/components/chat/chatLayout'
+import styles from './Inbox.module.css'
+
 const ROW_MENU_WIDTH = 208
 const ROW_MENU_HEIGHT = 260
 const VIEWPORT_MARGIN = 8
@@ -64,7 +61,6 @@ const CHAT_EVENT_DEDUPE_WINDOW = 30_000
 const SNAPSHOT_MAX_AGE_MS = 60_000
 const SNAPSHOT_LIMIT = 12
 
-type LayoutMode = 'compact' | 'medium' | 'wide'
 type ResizePanel = 'left' | 'right'
 type CompactSurface = 'list' | 'conversation' | 'details'
 type CompactHistoryState = {
@@ -74,27 +70,6 @@ type CompactHistoryState = {
 }
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max))
-
-const chatPreviewFromMessage = (message: Partial<Message>) => {
-  if (message.message_type === 'audio') {
-    if (message.audio_ptt) return '🎙️ Nota de voz'
-    if (message.is_view_once) return '🎵 Audio'
-  }
-  const body = message.body?.trim()
-  if (body) return body
-  switch (message.message_type) {
-    case 'image': return '📷 Imagen'
-    case 'video': return '🎥 Video'
-    case 'gif': return 'GIF'
-    case 'audio': return '🎵 Audio'
-    case 'document': return '📄 Documento'
-    case 'sticker': return 'Sticker'
-    case 'location': return '📍 Ubicación'
-    case 'contact': return '👤 Contacto'
-    case 'poll': return '📊 Encuesta'
-    default: return 'Nuevo mensaje'
-  }
-}
 
 const sameChatSnapshot = (current: Chat | undefined, next: Chat) => {
   if (!current) return false
@@ -352,6 +327,20 @@ function ScopedChatsPage() {
     ? localMatches(search.preview, paginationQueryKeyRef.current === chatQueryKey ? chats : [])
     : chats, [chats, chatQueryKey, localMatches, previewing, search.preview])
 
+  const ambiguousChats = useMemo(() => {
+    const first = new Map<string, string>()
+    const duplicates = new Set<string>()
+    for (const chat of visibleChats) {
+      const name = getChatDisplayName(chat).toLowerCase()
+      const other = first.get(name)
+      if (other) {
+        duplicates.add(other)
+        duplicates.add(chat.id)
+      } else first.set(name, chat.id)
+    }
+    return duplicates
+  }, [visibleChats])
+
   // A cursor and its rows belong to one filter/auth snapshot. Clear them before
   // the new scope paints, so scrolling cannot cancel its first page with an old cursor.
   useLayoutEffect(() => {
@@ -402,7 +391,7 @@ function ScopedChatsPage() {
 
   // Responsive, resizable workspace
   const [containerWidth, setContainerWidth] = useState(1440)
-  const [leftPanelWidth, setLeftPanelWidth] = useState(LEFT_PANEL_DEFAULT)
+  const [preferredListWidth, setLeftPanelWidth] = useState<number | null>(null)
   const [rightPanelWidth, setRightPanelWidth] = useState(RIGHT_PANEL_DEFAULT)
   const resizingRef = useRef<{ panel: ResizePanel; startX: number; startWidth: number } | null>(null)
 
@@ -450,7 +439,7 @@ function ScopedChatsPage() {
     count: visibleChats.length,
     getScrollElement: () => chatListRef.current,
     getItemKey: rowKey,
-    estimateSize: () => 64,
+    estimateSize: () => LIST_ROW_HEIGHT,
     overscan: 6,
   })
   const virtualRows = chatVirtualizer.getVirtualItems()
@@ -474,8 +463,7 @@ function ScopedChatsPage() {
     }
   }, [visibleChats, chatQueryKey, chatVirtualizer])
 
-  const inlineDetailsWidth = leftPanelWidth + CHAT_PANEL_MIN + rightPanelWidth + WIDE_PANEL_SEPARATORS_WIDTH
-  const layoutMode: LayoutMode = containerWidth < COMPACT_WORKSPACE_MAX ? 'compact' : containerWidth >= inlineDetailsWidth ? 'wide' : 'medium'
+  const { listWidth: leftPanelWidth, mode: layoutMode } = chatWorkspace(containerWidth, preferredListWidth, rightPanelWidth)
 
   useEffect(() => {
     const active = Boolean(selectedChat) && compactSurface !== 'list'
@@ -643,7 +631,7 @@ function ScopedChatsPage() {
   useEffect(() => {
     const element = pageRef.current
     if (!element) return
-    const updateWidth = () => setContainerWidth(element.getBoundingClientRect().width)
+    const updateWidth = () => setContainerWidth(element.clientWidth || element.getBoundingClientRect().width)
     updateWidth()
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', updateWidth)
@@ -664,19 +652,6 @@ function ScopedChatsPage() {
       // Storage can be unavailable in hardened browser contexts; defaults remain usable.
     }
   }, [])
-
-  // Keep persisted widths valid after any container resize and preserve the chat
-  // canvas minimum whenever three columns are visible.
-  useEffect(() => {
-    if (layoutMode === 'compact') return
-    const reservedRight = layoutMode === 'wide' && showContactInfo
-      ? rightPanelWidth + WIDE_PANEL_SEPARATORS_WIDTH
-      : PANEL_SEPARATOR_WIDTH
-    setLeftPanelWidth(current => clamp(current, LEFT_PANEL_MIN, Math.max(LEFT_PANEL_MIN, Math.min(LEFT_PANEL_MAX, containerWidth - reservedRight - CHAT_PANEL_MIN))))
-    if (layoutMode === 'wide' && showContactInfo) {
-      setRightPanelWidth(current => clamp(current, RIGHT_PANEL_MIN, Math.max(RIGHT_PANEL_MIN, Math.min(RIGHT_PANEL_MAX, containerWidth - leftPanelWidth - CHAT_PANEL_MIN - WIDE_PANEL_SEPARATORS_WIDTH))))
-    }
-  }, [containerWidth, layoutMode, showContactInfo, leftPanelWidth, rightPanelWidth])
 
   // Close panels on Escape
   useEffect(() => {
@@ -1273,7 +1248,7 @@ function ScopedChatsPage() {
   }, [applyMessageToChatList, closeRowMenu, fetchDevices, filterHasReaction, filterDevices, debouncedSearch, chatKind, pins.scope, reconcileChatUnread, scheduleChatReconciliation, inboxView])
 
   const panelBounds = useCallback((panel: ResizePanel) => {
-    const width = pageRef.current?.getBoundingClientRect().width || containerWidth
+    const width = pageRef.current?.clientWidth || containerWidth
     if (panel === 'left') {
       const reserved = layoutMode === 'wide' && showContactInfo
         ? rightPanelWidth + CHAT_PANEL_MIN + WIDE_PANEL_SEPARATORS_WIDTH
@@ -1341,6 +1316,7 @@ function ScopedChatsPage() {
     let next: number | null = null
     if (event.key === 'ArrowLeft') next = current + (panel === 'left' ? -step : step)
     else if (event.key === 'ArrowRight') next = current + (panel === 'left' ? step : -step)
+    else if (event.key === 'Enter') { event.preventDefault(); resetPanelWidth(panel); return }
     else if (event.key === 'Home') next = panel === 'left' ? bounds.min : bounds.max
     else if (event.key === 'End') next = panel === 'left' ? bounds.max : bounds.min
     if (next === null) return
@@ -1349,7 +1325,13 @@ function ScopedChatsPage() {
   }
 
   const resetPanelWidth = (panel: ResizePanel) => {
-    updatePanelWidth(panel, panel === 'left' ? LEFT_PANEL_DEFAULT : RIGHT_PANEL_DEFAULT)
+    if (panel === 'left') setLeftPanelWidth(null)
+    else setRightPanelWidth(RIGHT_PANEL_DEFAULT)
+    try {
+      localStorage.removeItem(`clarin:chats:${panel}-panel-width`)
+    } catch {
+      // The current session can still use adaptive sizing without storage.
+    }
   }
 
   const toggleRowMenu = (chatId: string, trigger: HTMLButtonElement) => {
@@ -1576,21 +1558,26 @@ function ScopedChatsPage() {
     >
       {/* Sidebar - Chat List */}
       <div
-        className={`min-h-0 shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white ${layoutMode === 'compact' && compactSurface !== 'list' ? 'hidden' : 'flex'}`}
+        className={`${styles.inbox} clarin-messaging min-h-0 shrink-0 flex-col overflow-hidden bg-white ${layoutMode === 'compact' && compactSurface !== 'list' ? 'hidden' : 'flex'}`}
         style={{ width: layoutMode === 'compact' ? '100%' : leftPanelWidth }}
       >
-         <div data-chat-list-header className="shrink-0 space-y-1 border-b border-slate-200/70 bg-white px-2.5 py-1 sm:py-1.5">
+         <div data-chat-list-header className={styles.header}>
             {!collapseMobileListToolbar && (selectionMode ? (
-              <div className="flex h-11 items-center justify-between gap-2 sm:h-10">
+              <div className={`${styles.toolbar} justify-between`}>
                 <div className="flex min-w-0 items-center gap-1"><button type="button" onClick={() => { setSelectionMode(false); setSelectedChats(new Set()) }} className="flex h-10 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Salir de selección"><X className="h-4 w-4" /></button><span className="text-xs font-semibold text-slate-700">{selectedChats.size} seleccionados</span></div>
                 <div className="flex items-center gap-1"><button type="button" onClick={toggleSelectAll} disabled={visibleChats.length === 0} className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-40" aria-label={selectedChats.size === visibleChats.length && visibleChats.length > 0 ? 'Quitar selección de chats cargados' : 'Seleccionar todos los chats cargados'} title={'Solo chats cargados (' + visibleChats.length + ')'}><CheckSquare className="h-4 w-4" /></button><button type="button" onClick={requestSelectedChatsDeletion} disabled={deleting || selectedChats.size === 0 || Boolean(selectionDeleteIssue)} title={selectionDeleteIssue || undefined} aria-describedby={selectionDeleteIssue ? 'consolidated-delete-hint' : undefined} className="flex h-10 w-10 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 disabled:opacity-40" aria-label="Eliminar chats seleccionados"><Trash2 className="h-4 w-4" /></button></div>
               </div>
             ) : (
-              <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
-                <DeviceSelector devices={devices} selectedDeviceIds={filterDevices} onDeviceChange={changeDeviceFilter} className="min-w-0 flex-1" compact />
+              <div className={styles.toolbar}>
+                <h2>Chats</h2>
+                <DeviceSelector devices={devices} selectedDeviceIds={filterDevices} onDeviceChange={changeDeviceFilter} className={`${styles.line} min-w-0 flex-1`} compact />
                 <TeamPresence />
-                <button type="button" onClick={() => setShowNewChatModal(true)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 sm:h-10 sm:w-10" aria-label="Nuevo chat" title="Nuevo chat"><Plus className="h-4 w-4" /></button>
-                <button ref={toolbarMenuTriggerRef} type="button" onClick={() => setShowToolbarMenu(value => !value)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-10 sm:w-9" aria-label="Más acciones de chats" aria-haspopup="menu" aria-expanded={showToolbarMenu}>{syncingGroups ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreVertical className="h-4 w-4" />}</button>
+                <button ref={toolbarMenuTriggerRef} type="button" onClick={() => setShowToolbarMenu(value => !value)} className="grid size-10 shrink-0 place-items-center focus-visible:ring-2 focus-visible:ring-emerald-600" aria-label="Más acciones de chats" aria-haspopup="menu" aria-expanded={showToolbarMenu}>
+                  {syncingGroups ? <Loader2 className="size-5 animate-spin" /> : <MoreVertical className="size-5" />}
+                </button>
+                <button type="button" onClick={() => setShowNewChatModal(true)} className={`${styles.add} grid size-10 shrink-0 place-items-center focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2`} aria-label="Nuevo chat" title="Nuevo chat">
+                  <Plus className="size-[22px]" />
+                </button>
                 {showToolbarMenu && <ConversationMenu anchor={toolbarMenuTriggerRef} label="Acciones de chats" onClose={() => setShowToolbarMenu(false)}>
                   <button type="button" role="menuitem" onClick={() => { setShowOwnStatuses(true); setShowToolbarMenu(false) }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm text-slate-700 hover:bg-emerald-50"><Sparkles className="h-4 w-4 text-slate-500" />Mis estados</button>
                   <button type="button" role="menuitem" onClick={() => { setSelectionMode(true); setSelectedChats(new Set()); setShowToolbarMenu(false) }} className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm text-slate-700 hover:bg-slate-50"><ListChecks className="h-4 w-4 text-slate-500" />Seleccionar chats</button>
@@ -1598,9 +1585,9 @@ function ScopedChatsPage() {
                 </ConversationMenu>}
               </div>
             ))}
-            <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
+            <div className={styles.search}>
+              <Search aria-hidden className="size-[18px] shrink-0" />
               <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input ref={searchInputRef} type="text" title="Busca chats, contactos, mensajes o un @usuario de WhatsApp" placeholder="Chats, contactos y mensajes" maxLength={100} value={searchTerm}
                   aria-label="Buscar chats"
                   onChange={event => search.change(event.target.value)}
@@ -1613,17 +1600,21 @@ function ScopedChatsPage() {
                     }
                     if (event.key === 'Escape' && searchTerm) { event.preventDefault(); event.stopPropagation(); search.change('') }
                   }}
-                  onFocus={() => setListSearchFocused(true)} onBlur={() => setListSearchFocused(false)} aria-busy={searchPending || loading} className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-14 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:bg-white focus:ring-2 focus:ring-emerald-500/20 sm:h-10" />
+                  onFocus={() => setListSearchFocused(true)} onBlur={() => setListSearchFocused(false)} aria-busy={searchPending || loading}
+                  className={`h-10 w-full bg-transparent text-sm outline-none ${searchTerm ? 'pr-16' : ''}`} />
                 {(searchPending || Boolean(debouncedSearch && loading)) && <Loader2 aria-label="Esperando para buscar chats" className="absolute right-9 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-emerald-500" />}
                 {searchTerm && <button type="button" onClick={() => { search.change(''); searchInputRef.current?.focus() }} aria-label="Limpiar búsqueda de chats" className="absolute right-0.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
               </div>
-              <button ref={filterTriggerRef} type="button" onClick={openFilterDraft} aria-label={'Abrir filtros de chats' + (activeMobileFilterCount ? ', ' + activeMobileFilterCount + ' activo' : '')} aria-haspopup="dialog" aria-expanded={showMobileFilters} className={'relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-10 sm:w-9 ' + (activeMobileFilterCount ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-100')}><SlidersHorizontal className="h-4 w-4" />{activeMobileFilterCount > 0 && <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-600" aria-hidden />}</button>
+              <button ref={filterTriggerRef} type="button" onClick={openFilterDraft} aria-label={'Abrir filtros de chats' + (activeMobileFilterCount ? ', ' + activeMobileFilterCount + ' activo' : '')} aria-haspopup="dialog" aria-expanded={showMobileFilters}
+                className={`relative grid size-11 shrink-0 place-items-center rounded-full sm:size-9 ${activeMobileFilterCount ? 'text-emerald-700' : 'hover:bg-black/5'}`}>
+                <SlidersHorizontal className="size-[18px]" />
+                {activeMobileFilterCount > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-emerald-600" aria-hidden />}
+              </button>
             </div>
-            {!collapseMobileListToolbar && <div className="flex min-w-0 items-center gap-1">
-              <div className="flex min-w-0 flex-1 items-center gap-0.5" role="group" aria-label="Vista de la bandeja">
-                {([['all', 'Todos'], ['unread', 'No leídos'], ['pending', 'Pendientes']] as const).map(([view, label]) => <button key={view} type="button" onClick={() => setInboxView(view)} disabled={chatKind === 'group' && view === 'pending'} aria-describedby={chatKind === 'group' && view === 'pending' ? 'group-pending-hint' : undefined} aria-pressed={inboxView === view} title={view === 'pending' ? 'Primero quienes esperan más tiempo. Leer no marca la conversación como atendida.' : undefined} className={'h-11 min-w-0 flex-1 rounded-lg px-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-35 sm:h-9 ' + (inboxView === view ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800')}>{label}</button>)}
+            {!collapseMobileListToolbar && <div className={styles.filters}>
+              <div role="group" aria-label="Vista de la bandeja">
+                {([['all', 'Todos'], ['unread', 'No leídos'], ['pending', 'Pendientes']] as const).map(([view, label]) => <button key={view} type="button" onClick={() => setInboxView(view)} disabled={chatKind === 'group' && view === 'pending'} aria-describedby={chatKind === 'group' && view === 'pending' ? 'group-pending-hint' : undefined} aria-pressed={inboxView === view} title={view === 'pending' ? 'Primero quienes esperan más tiempo. Leer no marca la conversación como atendida.' : undefined}>{label}</button>)}
               </div>
-              <span aria-hidden className="h-4 w-px shrink-0 bg-slate-200" />
               <ChatKindSelector value={chatKind} onChange={selectChatKind} />
             </div>}
             {chatKind === 'group' && !collapseMobileListToolbar && <p id="group-pending-hint" className="text-[11px] leading-4 text-slate-400">Los grupos no generan pendientes.</p>}
@@ -1673,12 +1664,11 @@ function ScopedChatsPage() {
             ) : loading && visibleChats.length === 0 ? (
             <div className="px-2">
               {[0, 1, 2, 3, 4, 5].map(i => (
-                <div key={i} className="flex min-h-16 items-center gap-2.5 border-b border-slate-100 bg-white px-2 py-1 animate-pulse">
+                <div key={i} className="flex items-center gap-4 bg-white px-3 motion-safe:animate-pulse" style={{ height: LIST_ROW_HEIGHT }}>
                   <div className="h-11 w-11 rounded-full bg-slate-100" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="h-3.5 w-2/3 rounded bg-slate-100" />
                     <div className="h-3 w-full rounded bg-slate-100" />
-                    <div className="h-2.5 w-1/3 rounded bg-slate-100" />
                   </div>
                 </div>
               ))}
@@ -1704,7 +1694,7 @@ function ScopedChatsPage() {
                         ref={chatVirtualizer.measureElement}
                         data-index={virtualRow.index}
                         data-chat-row-id={chat.id}
-                        style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualRow.start}px)` }}
+                        style={{ position: 'absolute', top: 0, left: 9, right: 9, height: LIST_ROW_HEIGHT, transform: `translateY(${virtualRow.start}px)` }}
                         onContextMenu={(e) => {
                           e.preventDefault()
                           setSelectionMode(true)
@@ -1732,7 +1722,9 @@ function ScopedChatsPage() {
                         tabIndex={0}
                         aria-current={selectedChat?.id === chat.id ? 'true' : undefined}
                         aria-label={`Conversación con ${getChatDisplayName(chat)}`}
-                        className={`group relative flex min-h-16 cursor-pointer items-center gap-2.5 border-b border-l-4 px-2 py-1 pr-11 sm:pr-9 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${selectedChat?.id === chat.id ? 'border-b-emerald-200 border-l-emerald-600 bg-emerald-100 shadow-[inset_0_0_0_1px_rgba(5,150,105,0.12)] hover:bg-emerald-100' : 'border-b-slate-100 border-l-transparent hover:bg-slate-50'}`}
+                        data-checked={selectionMode && selectedChats.has(chat.id)}
+                        data-open={openRowMenuId === chat.id || undefined}
+                        className={styles.row}
                     >
                         {selectionMode && (
                           <label className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl hover:bg-slate-100 focus-within:ring-2 focus-within:ring-emerald-500" onClick={event => event.stopPropagation()}>
@@ -1747,11 +1739,13 @@ function ScopedChatsPage() {
                         )}
 
                         <ChatListRowContent chat={chat} query={search.preview}
+                          showLine={filterDevices.length !== 1}
+                          ambiguous={ambiguousChats.has(chat.id)}
                           statuses={selectionMode ? undefined : statuses.get(chat.id)}
                           onOpenStatuses={statuses.open} />
 
                         {!selectionMode && (
-                          <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
+                          <div className={styles.rowMenu}>
                             <button
                               id={`chat-row-menu-trigger-${chat.id}`}
                               type="button"
@@ -1760,12 +1754,12 @@ function ScopedChatsPage() {
                                 event.stopPropagation()
                                 toggleRowMenu(chat.id, event.currentTarget)
                               }}
-                              className="touch-action-visible inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 opacity-100 transition hover:bg-white/90 hover:text-slate-700 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:h-9 sm:w-9 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                              className="grid size-8 place-items-center rounded-full text-neutral-600 hover:bg-black/5 focus-visible:ring-2 focus-visible:ring-emerald-600 [@media(pointer:coarse)]:size-11"
                               aria-label={`Acciones para ${getChatDisplayName(chat)}`}
                               aria-haspopup="menu"
                               aria-expanded={openRowMenuId === chat.id}
                             >
-                              <MoreVertical className="h-4 w-4" />
+                              <ChevronDown className="size-5" />
                             </button>
                             {openRowMenuId === chat.id && rowMenuPosition && typeof document !== 'undefined' && createPortal(
                               <div
@@ -1828,7 +1822,7 @@ function ScopedChatsPage() {
             onDoubleClick={() => resetPanelWidth('left')}
             className="group relative z-10 shrink-0 cursor-col-resize touch-none bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
             style={{ width: PANEL_SEPARATOR_WIDTH }}
-            title="Arrastra para ajustar. Doble clic para restablecer."
+            title="Arrastra para ajustar. Doble clic o Enter para restablecer."
         >
           <span aria-hidden="true" className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200 transition-all group-hover:w-1 group-hover:bg-emerald-300 group-active:bg-emerald-500" />
         </div>
@@ -1874,12 +1868,12 @@ function ScopedChatsPage() {
               </div>
         )}
         {(!selectedChat || compactSurface === 'list' || outsideDeviceFilter) && (
-            <div className="flex flex-1 flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.08)_1px,transparent_1px)] bg-[length:22px_22px] p-8 text-center text-slate-400">
-                <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200 bg-white shadow-sm">
-                    <MessageCircle className="h-7 w-7 text-emerald-500" />
+            <div className="flex flex-1 flex-col items-center justify-center clarin-messaging bg-[#f7f5f3] p-8 text-center">
+                <div className="mb-5 grid size-[76px] place-items-center rounded-full bg-[#e4eee8]">
+                    <MessageCircle strokeWidth={1.6} className="size-9 text-emerald-800" />
                 </div>
-                <p className="text-sm font-semibold text-slate-700">Selecciona una conversación</p>
-                <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">Consulta mensajes, datos del contacto y oportunidades sin perder el contexto del CRM.</p>
+                <p className="text-[22px] font-medium tracking-tight text-neutral-900">Selecciona una conversación</p>
+                <p className="mt-2 max-w-xs text-sm leading-relaxed text-neutral-600">Abre un chat de la lista o inicia uno nuevo para enviar un mensaje.</p>
             </div>
         )}
       </div>
@@ -1900,7 +1894,7 @@ function ScopedChatsPage() {
             onDoubleClick={() => resetPanelWidth('right')}
             className="group relative z-10 shrink-0 cursor-col-resize touch-none bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
             style={{ width: PANEL_SEPARATOR_WIDTH }}
-            title="Arrastra para ajustar. Doble clic para restablecer."
+            title="Arrastra para ajustar. Doble clic o Enter para restablecer."
           >
             <span aria-hidden="true" className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-slate-200 transition-all group-hover:w-1 group-hover:bg-emerald-300 group-active:bg-emerald-500" />
           </div>}

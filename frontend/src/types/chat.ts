@@ -169,6 +169,8 @@ export interface Chat extends WhatsAppHandle {
   pin_version?: number
   last_message_from_name?: string
   last_message_from_me?: boolean
+  /** Latest visible message kind, including voice and revoked, even without a caption. */
+  last_message_type?: string
   last_incoming_message_id?: string | null
   last_incoming_at?: string | null
   state_version?: number

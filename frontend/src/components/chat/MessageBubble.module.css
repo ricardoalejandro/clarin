@@ -1,16 +1,280 @@
-.messageActions {
-  opacity: 1;
+/* The usable line can be much narrower than the browser, e.g. in a CRM drawer. */
+.messageContainer {
+  container: chat-line / inline-size;
+  display: flex;
+  align-items: flex-start;
+  --bubble-color: #fff;
+}
+
+.messageContainer[data-chat-direction='out'] {
+  --bubble-color: #d9fdd3;
+}
+
+.messageContainer[data-sender-gutter] {
+  --sender-space: calc(40px + var(--chat-group-avatar-offset, 0px));
+}
+
+.messageWrapper {
+  position: relative;
+  min-width: 0;
+  max-width: min(var(--bubble-limit, 88%), calc(100% - var(--sender-space, 0px) - var(--action-space, 0px)));
+  overflow-wrap: anywhere;
+}
+
+@container chat-line (min-width: 440px) {
+  .messageWrapper {
+    --bubble-limit: 75%;
+  }
+}
+
+@container chat-line (min-width: 720px) {
+  .messageWrapper {
+    --bubble-limit: 65%;
+  }
+}
+
+.bubble {
+  position: relative;
+  padding: 6px 8px 8px 9px;
+  border-radius: 7.5px;
+  background: var(--bubble-color);
+  color: #0a0a0a;
+  box-shadow: 0 1px 0.5px rgb(11 20 26 / 13%);
+}
+
+.bubble[data-tail]::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  top: 0;
+  width: 7px;
+  height: 12px;
+  background: inherit;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 3% 13%);
+}
+
+.messageContainer[data-chat-direction='in'] .bubble[data-tail] {
+  border-top-left-radius: 0;
+}
+
+.messageContainer[data-chat-direction='in'] .bubble[data-tail]::before {
+  right: 100%;
+}
+
+.messageContainer[data-chat-direction='out'] .bubble[data-tail] {
+  border-top-right-radius: 0;
+}
+
+.messageContainer[data-chat-direction='out'] .bubble[data-tail]::before {
+  left: 100%;
+  transform: scaleX(-1);
+}
+
+.visual {
+  padding: 3px;
+}
+
+.visual > [data-chat-media] {
+  border-radius: 5px;
+}
+
+.visual > .messageText {
+  padding: 5px 5px 5px 6px;
 }
 
 .messageText {
-  font-size: 14.5px;
-  line-height: 19px;
+  display: flow-root;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14.2px;
+  line-height: 20px;
 }
 
-@media (hover: none), (pointer: coarse), (max-width: 639px) {
+.stamp {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 16px;
+  color: rgb(0 0 0 / 60%);
+  user-select: none;
+}
+
+/* A final float uses the remaining inline space, or wraps the entire receipt
+   to a new line. No character estimates, duplicate timestamp or DOM measuring. */
+.inlineStamp {
+  float: right;
+  margin: 6px 0 -2px 6px;
+  white-space: nowrap;
+}
+
+.footerStamp {
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.visual > .footerStamp {
+  padding: 1px 5px 2px;
+}
+
+.detachedStamp {
+  width: fit-content;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 90%);
+}
+
+.messageWrapper > [data-chat-reactions] {
+  position: relative;
+  margin: -3px 0 2px;
+  contain: inline-size;
+}
+
+.reactionSummary {
+  min-height: 44px;
+  min-width: 44px;
+  box-shadow: 0 1px 2px rgb(11 20 26 / 14%);
+}
+
+.compactSelectionSurface {
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.messageActions {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+
+.messageActionButton,
+.reactionOption {
+  align-items: center;
+  display: inline-flex;
+  height: 44px;
+  justify-content: center;
+  width: 44px;
+  flex-shrink: 0;
+}
+
+.messageActionButton {
+  position: absolute;
+  pointer-events: auto;
+  top: 50%;
+  transform: translateY(-50%);
+  color: rgb(11 20 26 / 70%);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: 0 1px 3px rgb(11 20 26 / 14%);
+}
+
+.messageActionButton:hover:not([aria-disabled='true']) {
+  color: #111b21;
+  background: white;
+}
+
+.messageActionButton[aria-disabled='true'] {
+  color: #6a7378;
+}
+
+.messageContainer[data-chat-direction='in'] .messageActionButton {
+  left: calc(100% + var(--action-offset, 4px));
+}
+
+.messageContainer[data-chat-direction='out'] .messageActionButton {
+  right: calc(100% + var(--action-offset, 4px));
+}
+
+/* On non-compact tablets the menu stays visible outside the content. */
+@media (hover: none), (pointer: coarse) {
   .messageText {
     font-size: 15px;
     line-height: 21px;
+  }
+
+  .messageWrapper[data-menu] {
+    min-height: 44px;
+    --action-space: 48px;
+  }
+
+  .reactionTrigger {
+    display: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .messageActions {
+    opacity: 0;
+  }
+
+  .messageActionButton {
+    width: 28px;
+    height: 28px;
+    pointer-events: none;
+  }
+
+  .messageContainer:hover .messageActions,
+  .messageContainer:focus-within .messageActions,
+  .messageActions[data-open='true'] {
+    opacity: 1;
+  }
+
+  .messageContainer:hover .messageActionButton,
+  .messageContainer:focus-within .messageActionButton,
+  .messageActions[data-open='true'] .messageActionButton {
+    pointer-events: auto;
+  }
+
+  .messageWrapper[data-menu] {
+    --action-space: 34px;
+  }
+
+  /* Reserve just the first line for the chevron, without reflow on hover. */
+  .messageWrapper[data-menu='inside'] .messageText:first-child::before {
+    content: '';
+    float: right;
+    width: 22px;
+    height: 18px;
+  }
+
+  .messageWrapper[data-menu='inside'] .bubble > :first-child:not(.messageText) {
+    max-width: calc(100% - 22px);
+    margin-right: 22px;
+  }
+
+  .messageContainer[data-chat-direction] .messageWrapper[data-menu='inside'] .menuTrigger {
+    top: 2px;
+    left: auto;
+    right: 1px;
+    transform: none;
+    width: 24px;
+    height: 24px;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  /* Quotes, links, media, favorites and player controls own the full surface. */
+  .messageWrapper[data-menu='outside'][data-can-react] {
+    --action-space: 66px;
+  }
+
+  .messageWrapper[data-menu='outside'][data-can-react] .menuTrigger {
+    --action-offset: 36px;
+  }
+
+  .reactionOption {
+    height: 36px;
+    width: 36px;
+  }
+
+  .reactionSummary {
+    min-height: 24px;
+    min-width: 30px;
   }
 }
 
@@ -20,86 +284,5 @@
   .reactionOption {
     transition: none !important;
     animation: none !important;
-  }
-}
-
-.compactSelectionSurface {
-  -webkit-touch-callout: none;
-  touch-action: pan-y;
-  user-select: none;
-}
-
-.messageActionButton {
-  align-items: center;
-  display: inline-flex;
-  height: 44px;
-  justify-content: center;
-  width: 44px;
-}
-
-.reactionOption {
-  align-items: center;
-  display: inline-flex;
-  height: 44px;
-  justify-content: center;
-  width: 44px;
-}
-
-.reactionSummary {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-@media (hover: none), (pointer: coarse) {
-  .touchActionWrapper {
-    max-width: min(85%, calc(100% - 48px));
-  }
-
-  .messageActionsIncoming {
-    right: -48px;
-  }
-
-  .messageActionsFromMe {
-    left: -48px;
-    right: auto;
-  }
-
-  .reactionTrigger {
-    display: none;
-  }
-}
-
-@media (hover: none) and (min-width: 640px), (pointer: coarse) and (min-width: 640px) {
-  .touchActionWrapper {
-    max-width: min(70%, calc(100% - 48px));
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .messageActions {
-    /* Keep text unobstructed at rest; pointer hover and keyboard focus reveal
-       the controls. Touch keeps its separate, always visible action target. */
-    opacity: 0;
-  }
-
-  .messageContainer:hover .messageActions,
-  .messageContainer:focus-within .messageActions,
-  .messageActions[data-open='true'] {
-    opacity: 1;
-  }
-
-  .messageActionButton {
-    height: 28px;
-    width: 28px;
-  }
-
-  .reactionOption {
-    height: 36px;
-    width: 36px;
-  }
-
-  .reactionSummary {
-    min-height: 26px;
-    min-width: 32px;
   }
 }

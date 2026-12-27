@@ -8,16 +8,8 @@ import { groupMessageAuthor, isGroupChat } from '@/utils/chatGroups'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { ChatInboxSession, ChatMediaActive } from './chatInboxSession'
 import { useSenderPhoto, type PhotoScope } from './useSenderPhoto'
+import { preferredTone, tones } from './chatAvatarTones'
 
-// Light member-label content and outline pairs. Keep contrasting hues adjacent.
-// github.com/Gokerwow/wrap-it-app/blob/19594b0/extension/tokens.json#L948-L1057
-// github.com/auanasgheps/whatsapp-backup-tools/blob/f783a36/wab_viewer/chat_viewer/css/00_tokens_and_resets.css#L116-L125
-const tones = [
-  ['#BC285D', '#FFEBF1'], ['#0372A4', '#DEF3FC'], ['#855D29', '#FFF7E5'],
-  ['#533FC7', '#EFEBFF'], ['#03776D', '#DFF6F5'], ['#AF4C2B', '#FFEBE6'],
-  ['#025AB7', '#E1F0FF'], ['#704931', '#FCEDE3'], ['#B80531', '#FDE8EB'],
-  ['#18744A', '#E7FCE3'],
-] as const
 const neutral = ['#6A6C6C', '#F4F4F4'] as const
 const empty = new Map<string, number>()
 type Assignments = ReadonlyMap<string, number>
@@ -61,12 +53,6 @@ function useSenderAction(message: Message) {
       if (active && (!owner.scope || owner.scope === scope) && !isAuthIdentityChanging(scope)) open({ scope, accountId, chatId, deviceId, jid, name, button: event.currentTarget })
     },
   }
-}
-
-function preferredTone(jid: string) {
-  let hash = 0
-  for (let i = 0; i < jid.length; i++) hash = (Math.imul(hash, 31) + jid.charCodeAt(i)) >>> 0
-  return hash % tones.length
 }
 
 // Resolve collisions for the first ten participants. Beyond that the fallback
@@ -152,7 +138,7 @@ function SenderAvatar({ message, placement }: AvatarProps) {
   const label = group ? message.from_name : contact?.contact_custom_name || contact?.contact_name || contact?.name
   const first = label?.trim().match(/^\p{L}/u)?.[0]?.toLocaleUpperCase('es')
   const avatar = <span ref={photo.ref} data-sender-avatar={placement} aria-hidden="true" data-whatsapp-ignore="true"
-    className={`relative inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold ring-1 ring-black/5 ${audio ? 'h-10 w-10 text-base sm:h-12 sm:w-12' : 'h-7 w-7 text-xs sm:h-8 sm:w-8 sm:text-sm'}`}
+    className={`relative inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold ring-1 ring-black/5 ${audio ? 'h-10 w-10 text-base sm:h-12 sm:w-12' : 'h-7 w-7 text-xs'}`}
     style={{ color, backgroundColor }}>
     {src && src !== failed
       ? <img key={src} src={src} alt="" decoding="async" draggable={false} className="h-full w-full rounded-full object-cover" onError={() => setFailed(src)} />
@@ -166,7 +152,7 @@ function SenderAvatar({ message, placement }: AvatarProps) {
 
 // A continuation lines up with the preceding bubble without fetching another photo.
 export function GroupSenderGutter({ message, continued }: { message: Message; continued?: boolean }) {
-  return <div className="flex w-[34px] shrink-0 items-start sm:w-10">
+  return <div className="flex w-10 shrink-0 items-start" style={{ marginLeft: 'var(--chat-group-avatar-offset, 0px)' }}>
     {!continued && !message.is_revoked && <SenderAvatar placement="row" message={message} />}
   </div>
 }

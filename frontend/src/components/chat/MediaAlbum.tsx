@@ -7,6 +7,7 @@ import { useChatMedia } from './useChatMedia'
 import { useMediaActivation } from './ChatMessageMedia'
 import MessageReactions from './MessageReactions'
 import { GroupAuthor, GroupSenderGutter, PrivateWhatsAppAuthor } from './ChatSender'
+import styles from './MessageBubble.module.css'
 
 type AlbumProps = {
   items: Message[]
@@ -53,10 +54,11 @@ export const MediaAlbum = memo(function MediaAlbum({ items, author, isGroup, con
   const caption = items.find(item => item.body?.trim())?.body
   const last = items[items.length - 1]
   return (
-    <div className={`flex ${first.is_from_me ? 'justify-end' : 'justify-start'}`}>
+    <div className={`${styles.messageContainer} ${first.is_from_me ? 'justify-end' : 'justify-start'}`} data-chat-direction={first.is_from_me ? 'out' : 'in'} data-sender-gutter={isGroup && !first.is_from_me || undefined}>
       {isGroup && !first.is_from_me && <GroupSenderGutter message={first} continued={continued} />}
       <div ref={containerRef} role="group" aria-label={`Álbum de ${items.length} ${label}`}
-        className={`min-w-0 w-[330px] max-w-[85%] rounded-xl p-1 shadow-sm sm:max-w-[70%] ${first.is_from_me ? 'rounded-br-none bg-[#d9fdd3]' : 'rounded-bl-none bg-white'}`}>
+        data-tail={!continued || undefined}
+        className={`${styles.messageWrapper} ${styles.bubble} ${styles.visual} w-[330px]`}>
         {!isGroup && <PrivateWhatsAppAuthor message={first} className="px-2 pb-1" />}
         {isGroup && !first.is_from_me && !continued && <GroupAuthor message={first} className="px-2 pb-1" />}
         {forwarded && <p className="px-2 pb-1 text-xs italic text-slate-600">{forwarded}</p>}
@@ -64,7 +66,7 @@ export const MediaAlbum = memo(function MediaAlbum({ items, author, isGroup, con
           {items.slice(0, 4).map((item, index) => <Tile key={item.id + item.media_url} item={item} index={index} count={items.length} focused={focused?.id === item.id} active={active} onOpen={onOpen} />)}
         </div>
         {caption && !focused && <p className="line-clamp-2 whitespace-pre-wrap break-words px-2 pt-1 text-sm text-slate-900">{caption}</p>}
-        <div className="flex items-center justify-between gap-1 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
           <button type="button" onClick={() => onOpen(focused?.id ?? first.id)} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 font-medium text-emerald-800 hover:bg-emerald-100 focus-visible:ring-2 focus-visible:ring-emerald-600">
             <Images className="h-4 w-4" aria-hidden />{items.length} {label}
           </button>
@@ -76,7 +78,7 @@ export const MediaAlbum = memo(function MediaAlbum({ items, author, isGroup, con
               contactName={author}
             />
           )}
-          <time className="pr-2 text-[11px] text-slate-600" dateTime={last.timestamp}>{new Date(last.timestamp).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}</time>
+          <time className={`${styles.stamp} pr-1`} dateTime={last.timestamp}>{new Date(last.timestamp).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}</time>
         </div>
         {onCollapse && <button type="button" onClick={onCollapse} className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100"><ChevronUp className="h-4 w-4" aria-hidden />Ocultar mensaje</button>}
       </div>

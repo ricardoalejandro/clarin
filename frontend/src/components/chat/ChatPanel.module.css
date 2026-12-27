@@ -1,0 +1,174 @@
+.panel {
+  min-width: 0;
+  /* The original wallpaper has an opaque paper colour. Tint the tile, not
+     the messages, and continue the same pattern underneath the composer. */
+  background-color: #f5f1eb;
+  background-image: linear-gradient(#fffeFA99, #fffeFA99), url('/whatsapp-chat-background.png');
+  background-repeat: repeat;
+}
+
+.header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 64px;
+  padding: 6px 16px;
+  color: #161919;
+  background: white;
+  box-shadow: 0 1px 2px rgb(43 35 18 / 5%);
+}
+
+.header[data-compact] {
+  min-height: 56px;
+  gap: 2px;
+  padding-inline: 6px;
+}
+
+.headerAction,
+.action {
+  display: inline-flex;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: #252727;
+}
+
+.headerAction:hover,
+.action:hover,
+.headerAction[aria-pressed='true'],
+.headerAction[aria-expanded='true'],
+.action[aria-expanded='true'] {
+  background: #f2f3f2;
+}
+
+.headerAction:focus-visible,
+.action:focus-visible,
+.jump:focus-visible {
+  outline: 2px solid #008069;
+  outline-offset: -2px;
+}
+
+.viewport {
+  --chat-group-avatar-offset: 0px;
+  overflow-anchor: none;
+  padding: 12px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(90 83 70 / 27%) transparent;
+}
+
+.viewport[data-width='compact'] {
+  padding-inline: 12px;
+}
+
+.viewport[data-width='wide'] {
+  /* Group avatars occupy the leading gutter, keeping incoming text aligned. */
+  --chat-group-avatar-offset: -40px;
+  padding-inline: clamp(48px, 7.5%, 64px);
+}
+
+.day {
+  display: block;
+  width: fit-content;
+  margin: 0 auto 12px;
+  padding: 5px 12px;
+  border-radius: 9px;
+  background: #fff;
+  color: #555853;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(35 31 21 / 12%);
+}
+
+.jump {
+  position: absolute;
+  bottom: 12px;
+  right: 18px;
+  z-index: 20;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 50%;
+  background: white;
+  color: #565c5a;
+  box-shadow: 0 2px 6px rgb(43 35 18 / 16%);
+}
+
+.jump:hover { color: #151817; }
+
+.count {
+  position: absolute;
+  top: -8px;
+  right: -4px;
+  min-width: 21px;
+  padding: 2px 5px;
+  border-radius: 20px;
+  background: #148553;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+}
+
+.composer {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin: 0 12px max(12px, env(safe-area-inset-bottom));
+  padding: 4px 8px;
+  border-radius: 28px;
+  background: white;
+  box-shadow: 0 1px 4px rgb(34 31 22 / 10%), 0 0 1px rgb(34 31 22 / 8%);
+}
+
+.composer:has([role='textbox']:focus-visible) {
+  box-shadow: 0 0 0 1px rgb(0 128 105 / 40%), 0 1px 5px rgb(34 31 22 / 10%);
+}
+
+.composer[data-chat-composer='desktop'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0 8px 4px;
+}
+
+.editor { min-width: 0; flex: 1; }
+
+.composer[data-chat-composer='desktop'] .editor { grid-column: 1 / -1; }
+
+.composer[data-compact] {
+  align-items: flex-end;
+  margin: 0 5px max(4px, env(safe-area-inset-bottom));
+  padding: 4px;
+}
+
+.quickReplies {
+  width: auto;
+  gap: 6px;
+  padding-inline: 12px;
+  border-radius: 22px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.action:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.action.primary {
+  background: #008764;
+  color: white;
+}
+
+.action.primary:enabled:hover { background: #007857; }
+.action.primary:focus-visible { outline-color: white; outline-offset: -4px; }

@@ -18,6 +18,57 @@ const baseMessage: Message = {
 }
 
 describe('MessageBubble message actions', () => {
+  it('keeps the receipt inline, preserving message-only copy and the start of a run', () => {
+    const sent = { ...baseMessage, is_from_me: true, body: '*Hola* equipo', status: 'read', is_edited: true }
+    const { container, rerender } = render(<MessageBubble message={sent} onReply={vi.fn()} />)
+    const bubble = container.querySelector('[data-chat-bubble]')!
+    expect(bubble).toHaveAttribute('data-tail')
+    const text = bubble.querySelector('[data-chat-message-text]')!
+    const stamp = text.querySelector('[data-chat-stamp="inline"]')!
+    expect(stamp).toHaveTextContent('editado')
+    expect(stamp.querySelector('time')).toHaveAttribute('datetime', sent.timestamp)
+    expect(stamp).toContainElement(screen.getByLabelText('Leído en WhatsApp'))
+    const selection = window.getSelection()!
+    selection.selectAllChildren(text)
+    const setData = vi.fn()
+    fireEvent.copy(text, { clipboardData: { setData } })
+    selection.removeAllRanges()
+    expect(setData).toHaveBeenCalledWith('text/plain', '*Hola* equipo')
+    rerender(<MessageBubble message={sent} groupedWithPrevious onReply={vi.fn()} />)
+    expect(bubble).not.toHaveAttribute('data-tail')
+    expect(bubble.querySelectorAll('time')).toHaveLength(1)
+  })
+
+  it('keeps queue actions and reaction summaries outside the text', () => {
+    const onRetry = vi.fn()
+    const failed = { ...baseMessage, is_from_me: true, status: 'failed' }
+    const { container, rerender } = render(<MessageBubble message={failed} onRetry={onRetry} />)
+    const bubble = container.querySelector('[data-chat-bubble]')!
+    expect(bubble.querySelector('[data-chat-message-text] [data-chat-stamp]')).toBeNull()
+    expect(bubble.querySelector('[data-chat-stamp="footer"]')).toContainElement(screen.getByRole('button', { name: /Reintentar envío/ }))
+    rerender(<MessageBubble message={{ ...baseMessage, reactions: [{
+      id: 'one', target_message_id: baseMessage.message_id, sender_jid: 'user', emoji: '👍', is_from_me: true, timestamp: baseMessage.timestamp,
+    }] }} />)
+    const reaction = screen.getByRole('button', { name: /Ver quién reaccionó/ })
+    expect(bubble).not.toContainElement(reaction)
+    expect(reaction).toBeVisible()
+  })
+
+  it('navigates the action menu by keyboard and returns focus on Escape', async () => {
+    render(<MessageBubble message={baseMessage} onReply={vi.fn()} onCopy={vi.fn()} />)
+    const opener = screen.getByRole('button', { name: 'Más acciones del mensaje' })
+    fireEvent.click(opener)
+    const reply = screen.getByRole('menuitem', { name: 'Responder' })
+    const copy = screen.getByRole('menuitem', { name: 'Copiar' })
+    expect(reply).toHaveFocus()
+    fireEvent.keyDown(reply, { key: 'ArrowUp' })
+    expect(copy).toHaveFocus()
+    fireEvent.keyDown(copy, { key: 'Home' })
+    expect(reply).toHaveFocus()
+    fireEvent.keyDown(reply, { key: 'Escape' })
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
   it('shows the Instagram ad beside a reply without appending its URL to the sender text', () => {
     const card = { origin: 'ad', platform: 'instagram', title: 'Taller de agosto', description: 'Inscripciones abiertas', url: 'https://fb.me/taller', thumbnail_url: null } as const
     const entry = { ...baseMessage, body: 'Quiero información', link_preview: card }
