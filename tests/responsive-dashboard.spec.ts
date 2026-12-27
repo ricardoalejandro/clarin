@@ -1753,6 +1753,143 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect.poll(() => composer.evaluate(element => document.activeElement === element)).toBe(true)
   })
 
+  test('Chats conserva la respuesta y abre solo el destino explícito del anuncio de Instagram', async ({ page }) => {
+    test.skip(!useMockSession, 'Usa un mensaje y un anuncio sintéticos')
+    test.setTimeout(90_000)
+    await authenticate(page)
+    const url = 'https://www.instagram.com/p/example/'
+    const requests: string[] = []
+    await page.context().route('https://www.instagram.com/**', async route => {
+      requests.push(route.request().url())
+      await route.fulfill({ body: 'Destino de prueba' })
+    })
+    await page.route('**/api/chats/chat-1/messages*', async route => {
+      const data = mockApiPayload(new URL(route.request().url())) as { messages: Array<Record<string, unknown>> }
+      const card = { origin: 'ad', platform: 'instagram', title: 'Formación de agosto', url, description: 'Información '.repeat(50), thumbnail_url: null }
+      const messages = [{ ...data.messages[0], link_preview: card, body: 'Deseo más información', link_preview_version: 0 }]
+      await route.fulfill({ json: { success: true, messages } })
+    })
+    await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
+    const card = page.locator('[data-link-preview]')
+    const link = card.getByRole('link', { name: /Anuncio de Instagram/ })
+    await expect(link).toHaveAttribute('href', url)
+    for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 800 })
+      await expectInsideVisualViewport(page, card)
+      await expect(page.getByText('Deseo más información', { exact: true }).last()).toBeVisible()
+      expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+    expect(requests).toEqual([])
+    await link.focus()
+    const opened = page.waitForEvent('popup')
+    await link.press('Enter')
+    const tab = await opened
+    await expect(tab).toHaveURL(url)
+    await tab.close()
+    expect(requests).toEqual([url])
+  })
+
+  test('La respuesta al estado se prepara en privado y requiere un envío explícito', async ({ page }) => {
+    test.skip(!useMockSession, 'La prueba intercepta todas las respuestas y no usa una línea real')
+    test.setTimeout(90_000)
+    await authenticate(page)
+    const sent: unknown[] = []
+    const item = { id: 'opaque', chat_id: 'chat-1', device_id: 'device-1', kind: 'text', viewed: true,
+      posted_at: new Date().toISOString(), expires_at: new Date(Date.now() + 300_000).toISOString() }
+    await page.route('**/api/me', route => route.fulfill({ json: {
+      ...mockApiPayload(new URL(route.request().url())), session: {
+        account_id: 'account-responsive', scope: 'test', idle_timeout_minutes: 30, server_now: new Date().toISOString(),
+        idle_expires_at: new Date(Date.now() + 1_800_000).toISOString(), absolute_expires_at: new Date(Date.now() + 7_200_000).toISOString(),
+      },
+    } }))
+    await page.route('**/api/devices*', route => route.fulfill({ json: { success: true, devices: [{
+      id: 'device-1', name: 'Canal QA', phone: '51999999999', status: 'connected', provider: 'whatsapp_web', receive_messages: true,
+      runtime_capabilities: { ...mockWhatsAppRuntimeCapabilities, can_view_contact_statuses: true, can_reply_contact_status: true },
+    }] } }))
+    await page.route('**/api/whatsapp/contact-statuses**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/opaque/reply')) {
+        const payload = route.request().postDataJSON()
+        sent.push(payload)
+        return route.fulfill({ json: { success: true, operation_id: payload.client_operation_id, message: {
+          id: 'reply', message_id: 'provider-reply', chat_id: 'chat-1', device_id: 'device-1', status: 'sent', is_from_me: true,
+        } } })
+      }
+      if (path.endsWith('/opaque')) return route.fulfill({ json: { success: true, status: { ...item, text: 'Texto efímero' } } })
+      return route.fulfill({ json: { success: true, statuses: [item] } })
+    })
+    await page.setViewportSize({ width: 375, height: 720 })
+    await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: /Ver estados de/ }).click({ timeout: 12_000 })
+    const input = page.getByRole('textbox', { name: 'Responder en privado' })
+    await input.fill('Hola')
+    await input.press('Shift+Tab')
+    await expect(page.getByRole('button', { name: 'Emojis de respuesta' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: 'Insertar 👏' }).click()
+    await expect(input).toHaveValue('Hola👏')
+    expect(sent).toHaveLength(0)
+    await page.getByRole('button', { name: 'Enviar respuesta privada' }).click()
+    await expect(page.getByText('Respuesta privada enviada')).toBeVisible()
+    expect(sent).toEqual([{ chat_id: 'chat-1', device_id: 'device-1', to: '51999999999@s.whatsapp.net', body: 'Hola👏', client_operation_id: expect.any(String) }])
+  })
+
+  test('El álbum centra las flechas laterales y captura Ctrl + rueda en todo el visor de imagen', async ({ page }) => {
+    test.skip(!useMockSession, 'Se usa un álbum de prueba local')
+    test.setTimeout(90_000)
+    await authenticate(page)
+    await page.route('**/api/chats/chat-1/messages*', async route => {
+      const data = mockApiPayload(new URL(route.request().url())) as { messages: Array<Record<string, unknown>> }
+      const first = data.messages.find(message => message.message_type === 'image')!
+      const messages = [1, 2, 3].map(index => ({
+        ...first, id: 'photo-' + index, message_id: 'album-' + index,
+        album_id: 'wa:photos', album_index: index - 1, reactions: [],
+      }))
+      await route.fulfill({ json: { success: true, messages } })
+    })
+    await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
+    const opener = page.getByRole('button', { name: 'Abrir foto 2 de 3' })
+    await opener.click()
+    const viewer = page.getByRole('dialog', { name: 'Visor de álbum' })
+    const surface = viewer.getByTestId('image-viewer-surface')
+    const left = viewer.getByRole('button', { name: 'Anterior' })
+    const right = viewer.getByRole('button', { name: 'Siguiente' })
+    await expect(viewer.getByRole('button', { name: 'Descargar imagen' })).toBeEnabled()
+    for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+      await page.setViewportSize({ width, height: width < 768 ? 630 : 800 })
+      await expectInsideVisualViewport(page, viewer)
+      const box = (await surface.boundingBox())!
+      for (const [arrow, side] of [[left, -1], [right, 1]] as const) {
+        const rect = (await arrow.boundingBox())!
+        expect(rect.width).toBeGreaterThanOrEqual(44)
+        expect(Math.abs(rect.y + rect.height / 2 - box.y - box.height / 2)).toBeLessThan(2)
+        expect((rect.x + rect.width / 2 - box.x - box.width / 2) * side).toBeGreaterThan(box.width / 4)
+      }
+    }
+    await right.hover()
+    await expect(viewer.getByText('Siguiente (→)')).toHaveCSS('opacity', '1')
+    const pageScale = () => page.evaluate(() => [devicePixelRatio, innerWidth, visualViewport?.scale])
+    const before = await pageScale()
+    for (const target of [surface, left, viewer.getByRole('button', { name: 'Ver mensaje' }), viewer.getByRole('button', { name: 'Cerrar visor' })]) {
+      const initial = Number(await surface.getAttribute('data-image-scale'))
+      await target.hover()
+      await page.keyboard.down('Control')
+      try { await page.mouse.wheel(0, -80) } finally { await page.keyboard.up('Control') }
+      await expect.poll(async () => Number(await surface.getAttribute('data-image-scale'))).toBeGreaterThan(initial)
+      expect(await pageScale()).toEqual(before)
+    }
+    await page.keyboard.press('ArrowLeft')
+    await expect(left).toBeDisabled()
+    await page.keyboard.press('ArrowRight')
+    await expect(viewer.getByText('2 de 3')).toBeVisible()
+    await right.click()
+    await expect(right).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(opener).toBeFocused()
+  })
+
   test('El visor móvil captura pinch sobre la foto sin deshabilitar el zoom del documento', async ({ page }) => {
     test.setTimeout(60_000)
     await page.setViewportSize({ width: 375, height: 812 })

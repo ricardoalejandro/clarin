@@ -321,6 +321,7 @@ type DeviceRuntimeCapabilities struct {
 	CanPublishStatusLink   bool `json:"can_publish_status_link"`
 	CanSyncOwnStatus       bool `json:"can_sync_own_status"`
 	CanViewContactStatuses bool `json:"can_view_contact_statuses"`
+	CanReplyContactStatus  bool `json:"can_reply_contact_status"`
 }
 
 // Device provider constants
@@ -343,6 +344,7 @@ const (
 
 // Contact represents a WhatsApp contact
 type Contact struct {
+	WhatsAppHandle
 	ID                 uuid.UUID  `json:"id"`
 	AccountID          uuid.UUID  `json:"account_id"`
 	DeviceID           *uuid.UUID `json:"device_id,omitempty"`
@@ -521,6 +523,7 @@ type ContactFilter struct {
 
 // Chat represents a conversation
 type Chat struct {
+	WhatsAppHandle
 	CanonicalChatID                *uuid.UUID  `json:"canonical_chat_id,omitempty"`
 	AliasChatIDs                   []uuid.UUID `json:"alias_chat_ids,omitempty"`
 	WhatsAppOwnerID                *uuid.UUID  `json:"-"`
@@ -918,6 +921,7 @@ const (
 
 // Lead represents a potential customer
 type Lead struct {
+	WhatsAppHandle
 	ID             uuid.UUID              `json:"id"`
 	AccountID      uuid.UUID              `json:"account_id"`
 	ContactID      *uuid.UUID             `json:"contact_id,omitempty"`
@@ -1234,6 +1238,7 @@ func CanTransitionEventStatus(from, to string) bool {
 
 // EventParticipant represents a contact participating in an event
 type EventParticipant struct {
+	WhatsAppHandle
 	ID                  uuid.UUID  `json:"id"`
 	EventID             uuid.UUID  `json:"event_id"`
 	ContactID           *uuid.UUID `json:"contact_id,omitempty"`
@@ -2267,6 +2272,7 @@ type Program struct {
 
 // ProgramParticipant represents a contact enrolled in a program
 type ProgramParticipant struct {
+	WhatsAppHandle
 	ID        uuid.UUID `json:"id"`
 	ProgramID uuid.UUID `json:"program_id"`
 	ContactID uuid.UUID `json:"contact_id"`
@@ -2553,6 +2559,7 @@ type ProgramParticipantNote struct {
 }
 
 type ProgramHealthParticipant struct {
+	WhatsAppHandle
 	ParticipantID      uuid.UUID  `json:"participant_id"`
 	ContactID          uuid.UUID  `json:"contact_id"`
 	Name               string     `json:"name"`
@@ -2744,6 +2751,7 @@ type EventLogbook struct {
 
 // EventLogbookEntry represents a participant's state snapshot in a logbook
 type EventLogbookEntry struct {
+	WhatsAppHandle
 	ID              uuid.UUID  `json:"id"`
 	LogbookID       uuid.UUID  `json:"logbook_id"`
 	ParticipantID   uuid.UUID  `json:"participant_id"`

@@ -102,3 +102,59 @@ func TestContactStatusDenyUnboundActor(t *testing.T) {
 		}
 	}
 }
+
+func TestContactStatusReplyRequiresPinnedScope(t *testing.T) {
+	s := &Server{}
+	device, account, chat, status := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	revision := int64(9)
+	app := fiber.New()
+	app.Post("/:id/reply", func(c *fiber.Ctx) error {
+		c.Locals("contact_status_device", device)
+		c.Locals("account_id", account)
+		c.Locals("contact_status_can_reply", c.Get("X-Case") != "unsupported")
+		m := &manualSend{chat: chat, device: device, account: account, queued: true, revision: &revision, recipient: "123@lid"}
+		switch c.Get("X-Case") {
+		case "different-device":
+			m.device = uuid.New()
+		case "different-account":
+			m.account = uuid.New()
+		case "different-chat":
+			m.chat = uuid.New()
+		case "missing-revision":
+			m.revision = nil
+		case "broadcast":
+			m.recipient = "status@broadcast"
+		case "group":
+			m.recipient = "123@g.us"
+		case "unscoped":
+			m.queued = false
+		}
+		c.Locals("manual_send", m)
+		return c.Next()
+	}, s.validateContactStatusReply, func(c *fiber.Ctx) error {
+		if c.Locals("contact_status_ref") != (contactStatusRef{account, device, chat, status}) || c.Locals("contact_status_text") != "👏" {
+			return fiber.ErrBadRequest
+		}
+		return c.SendStatus(204)
+	})
+	for name, want := range map[string]int{"valid": 204, "unsupported": 409, "different-device": 400, "different-account": 400, "different-chat": 400, "missing-revision": 400, "broadcast": 400, "group": 400, "unscoped": 400, "empty": 422, "too-long": 422} {
+		body := "👏"
+		if name == "empty" {
+			body = " "
+		}
+		if name == "too-long" {
+			body = strings.Repeat("a", 4097)
+		}
+		req := httptest.NewRequest("POST", "/"+status.String()+"/reply?chat_id="+chat.String(), strings.NewReader(`{"body":"`+body+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Case", name)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s got %d, want %d", name, res.StatusCode, want)
+		}
+	}
+}

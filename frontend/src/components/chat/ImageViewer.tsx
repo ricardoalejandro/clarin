@@ -26,6 +26,25 @@ interface ImageViewerProps {
   onClose: () => void
 }
 
+function AlbumArrow({ direction, disabled, navigate }: {
+  direction: -1 | 1
+  disabled: boolean
+  navigate: (offset: number) => void
+}) {
+  const back = direction === -1
+  const Icon = back ? ChevronLeft : ChevronRight
+  return (
+    <button type="button" aria-label={back ? 'Anterior' : 'Siguiente'} aria-keyshortcuts={back ? 'ArrowLeft' : 'ArrowRight'}
+      disabled={disabled} onClick={() => navigate(direction)}
+      className="group pointer-events-auto relative mx-2 sm:mx-5 inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-black/60 text-white shadow-sm ring-1 ring-inset ring-white/25 transition-colors enabled:hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-30 motion-reduce:transition-none">
+      <Icon size={26} aria-hidden />
+      <span aria-hidden className={`pointer-events-none absolute ${back ? 'left-full ml-2' : 'right-full mr-2'} whitespace-nowrap rounded-lg bg-black/85 px-2.5 py-1.5 text-xs opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none`}>
+        {back ? 'Anterior (←)' : 'Siguiente (→)'}
+      </span>
+    </button>
+  )
+}
+
 export default function ImageViewer({ src, alt, isOpen, onClose, messageId, providerId, album, mediaSize }: ImageViewerProps) {
   const [rotation, setRotation] = useState(0)
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -136,7 +155,7 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
 
   const minimumScale = useCallback(() => isCompactTouchViewer() ? 1 : 0.25, [isCompactTouchViewer])
 
-  const gestures = useImageViewportGestures({ sourceKey: imageSessionKey, active: isOpen && !video, viewportRef: surfaceRef, contentRef: imageRef, minScale: minimumScale, maxScale: 5, rotation, wheelMode: 'always', doubleTapZoom: true })
+  const gestures = useImageViewportGestures({ sourceKey: imageSessionKey, active: isOpen && !video, viewportRef: surfaceRef, contentRef: imageRef, minScale: minimumScale, maxScale: 5, rotation, wheelMode: 'always', wheelScopeRef: dialogRef, doubleTapZoom: true })
   const view = gestures.transform
   const viewRef = useRef(view)
   viewRef.current = view
@@ -176,7 +195,7 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
           return
         }
       }
-      if (video && event.key !== 'Escape') return
+      if ((video || event.altKey || event.ctrlKey || event.metaKey) && event.key !== 'Escape') return
       switch (event.key) {
         case 'Escape':
           event.preventDefault()
@@ -233,54 +252,59 @@ export default function ImageViewer({ src, alt, isOpen, onClose, messageId, prov
         </div>
       </div>
 
-      <div
-        ref={surfaceRef}
-        data-testid="image-viewer-surface"
-        className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden overscroll-none ${video ? '' : 'cursor-grab active:cursor-grabbing'}`}
-        {...(video ? { style: { touchAction: 'pan-y' } } : gestures.viewportProps)}
-        onPointerDownCapture={event => {
-          gestureStart.current = album && event.pointerType === 'touch' && event.isPrimary && view.scale === 1
-            ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null
-        }}
-        onPointerCancelCapture={() => { gestureStart.current = null }}
-        onPointerUpCapture={event => {
-          const start = gestureStart.current
-          gestureStart.current = null
-          if (start?.id !== event.pointerId || view.scale !== 1) return
-          const direction = albumSwipe(event.clientX - start.x, event.clientY - start.y)
-          if (direction) navigate(direction)
-        }}
-        data-image-viewport
-        data-image-scale={view.scale}
-        data-image-x={view.x}
-        data-image-y={view.y}
-        onClick={event => { if (event.target === event.currentTarget && !isCompactTouchViewer()) closeViewer() }}
-      >
-        {phase === 'loading' && !issue && <div className="pointer-events-none absolute flex items-center gap-2 text-sm text-white/80" role="status"><Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden />Cargando {mediaLabel}…</div>}
-        {phase === 'error' || issue ? <div className="flex flex-col items-center gap-3 px-6 text-center text-white" role="alert" onPointerDown={event => event.stopPropagation()}><AlertCircle className="h-7 w-7 text-white/70" aria-hidden /><p className="text-sm">{issue === 'unavailable' ? 'Archivo no disponible.' : `No se pudo cargar ${video ? 'el video' : 'la imagen'}.`}</p>{issue !== 'unavailable' && <button type="button" onClick={() => { retry(); setAttempt(value => value + 1); setPhase('loading') }} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-semibold hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><RefreshCw className="h-4 w-4" aria-hidden />Reintentar {mediaLabel}</button>}</div> : source && (video ? (
-          <video key={imageSessionKey} ref={videoRef} src={source} controls playsInline preload="metadata" aria-label="Video del álbum"
-            className="max-h-full max-w-full object-contain"
-            onLoadedMetadata={() => { if (imageSessionRef.current === imageSessionKey) setPhase('ready') }}
-            onError={() => { if (imageSessionRef.current === imageSessionKey) setPhase('error') }} />
-        ) : <img
-          key={imageSessionKey}
-          ref={imageRef}
-          src={source}
-          alt={alt || 'Imagen'}
-          className={`max-h-[90%] max-w-[90%] select-none object-contain will-change-transform transition-opacity duration-150 motion-reduce:transition-none ${phase === 'ready' ? 'opacity-100' : 'opacity-0'}`}
-          style={gestures.transformStyle}
-          onLoad={() => { if (imageSessionRef.current === imageSessionKey) { setPhase('ready'); gestures.reclamp() } }}
-          onError={() => { if (imageSessionRef.current === imageSessionKey) setPhase('error') }}
-          draggable={false}
-        />)}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={surfaceRef}
+          data-testid="image-viewer-surface"
+          className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden overscroll-none ${video ? '' : 'cursor-grab active:cursor-grabbing'}`}
+          {...(video ? { style: { touchAction: 'pan-y' } } : gestures.viewportProps)}
+          onPointerDownCapture={event => {
+            gestureStart.current = album && event.pointerType === 'touch' && event.isPrimary && view.scale === 1
+              ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null
+          }}
+          onPointerCancelCapture={() => { gestureStart.current = null }}
+          onPointerUpCapture={event => {
+            const start = gestureStart.current
+            gestureStart.current = null
+            if (start?.id !== event.pointerId || view.scale !== 1) return
+            const direction = albumSwipe(event.clientX - start.x, event.clientY - start.y)
+            if (direction) navigate(direction)
+          }}
+          data-image-viewport
+          data-image-scale={view.scale}
+          data-image-x={view.x}
+          data-image-y={view.y}
+          onClick={event => { if (event.target === event.currentTarget && !isCompactTouchViewer()) closeViewer() }}
+        >
+          {phase === 'loading' && !issue && <div className="pointer-events-none absolute flex items-center gap-2 text-sm text-white/80" role="status"><Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden />Cargando {mediaLabel}…</div>}
+          {phase === 'error' || issue ? <div className="flex flex-col items-center gap-3 px-6 text-center text-white" role="alert" onPointerDown={event => event.stopPropagation()}><AlertCircle className="h-7 w-7 text-white/70" aria-hidden /><p className="text-sm">{issue === 'unavailable' ? 'Archivo no disponible.' : `No se pudo cargar ${video ? 'el video' : 'la imagen'}.`}</p>{issue !== 'unavailable' && <button type="button" onClick={() => { retry(); setAttempt(value => value + 1); setPhase('loading') }} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-white/10 px-4 text-sm font-semibold hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><RefreshCw className="h-4 w-4" aria-hidden />Reintentar {mediaLabel}</button>}</div> : source && (video ? (
+            <video key={imageSessionKey} ref={videoRef} src={source} controls playsInline preload="metadata" aria-label="Video del álbum"
+              className="max-h-full max-w-full object-contain"
+              onLoadedMetadata={() => { if (imageSessionRef.current === imageSessionKey) setPhase('ready') }}
+              onError={() => { if (imageSessionRef.current === imageSessionKey) setPhase('error') }} />
+          ) : <img
+            key={imageSessionKey}
+            ref={imageRef}
+            src={source}
+            alt={alt || 'Imagen'}
+            className={`max-h-[90%] max-w-[90%] select-none object-contain will-change-transform transition-opacity duration-150 motion-reduce:transition-none ${phase === 'ready' ? 'opacity-100' : 'opacity-0'}`}
+            style={gestures.transformStyle}
+            onLoad={() => { if (imageSessionRef.current === imageSessionKey) { setPhase('ready'); gestures.reclamp() } }}
+            onError={() => { if (imageSessionRef.current === imageSessionKey) setPhase('error') }}
+            draggable={false}
+          />)}
+        </div>
+
+        {album && <div className="safe-area-x pointer-events-none absolute inset-0 flex items-center justify-between">
+          <AlbumArrow direction={-1} disabled={!previous} navigate={navigate} />
+          <AlbumArrow direction={1} disabled={!next} navigate={navigate} />
+        </div>}
       </div>
 
       {album ? <div className="safe-area-bottom shrink-0 bg-black/60 text-sm text-white">
         {item?.body && <div className="mx-auto max-h-[20dvh] max-w-2xl overflow-y-auto whitespace-pre-wrap break-words px-4 py-1 text-center">{item.body}</div>}
-        <div className="mx-auto flex w-full max-w-md items-center justify-between gap-2 px-3 py-1">
-          <button type="button" aria-label="Anterior" disabled={!previous} onClick={() => navigate(-1)} className="inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white disabled:opacity-30"><ChevronLeft aria-hidden /></button>
+        <div className="flex justify-center px-3 py-1">
           <button type="button" onClick={() => { closeViewer(); album.onShowMessage() }} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white"><MessageSquare className="h-4 w-4" aria-hidden />Ver mensaje</button>
-          <button type="button" aria-label="Siguiente" disabled={!next} onClick={() => navigate(1)} className="inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white disabled:opacity-30"><ChevronRight aria-hidden /></button>
         </div>
       </div> : <div className="safe-area-bottom shrink-0 py-2 text-center text-xs text-white/45">
         <span className="sm:hidden">Pellizca para ampliar · Arrastra para mover · Doble toque para acercar</span>

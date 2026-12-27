@@ -119,7 +119,18 @@ func (r *ContactProfileRepository) createManualTx(ctx context.Context, tx pgx.Tx
 			patch.PhoneSet = false
 		}
 	}
-	if patch.TagIDsSet {
+	if patch.TagIDsSet && patch.TagIDs != nil {
+		// Manual creation can reuse a Contact. Lock it before reading the current
+		// associations so a concurrent profile edit cannot be lost. UpdateTx
+		// deduplicates and validates every ID in this account before committing.
+		var prior []uuid.UUID
+		if err = tx.QueryRow(ctx, `SELECT ARRAY(SELECT ct.tag_id FROM contact_tags ct
+			JOIN tags t ON t.id=ct.tag_id AND t.account_id=c.account_id WHERE ct.contact_id=c.id ORDER BY ct.tag_id)
+			FROM contacts c WHERE c.account_id=$1 AND c.id=$2 FOR UPDATE`, accountID, id).Scan(&prior); err != nil {
+			return nil, err
+		}
+		patch.TagIDs = append(prior, patch.TagIDs...)
+	} else if patch.TagIDsSet {
 		patch.TagIDs, err = resolveContactTagNamesTx(ctx, tx, accountID, names, canCreate)
 		if err != nil {
 			return nil, err

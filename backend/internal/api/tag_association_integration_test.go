@@ -43,6 +43,8 @@ func TestTagAssociationAPIIntegration(t *testing.T) {
 		return c.Next()
 	})
 	app.Get("/tags/search", s.handleSearchTags)
+	app.Post("/contacts", s.handleCreateContact)
+	app.Get("/contact-profiles/:contactId", s.handleGetContactProfile)
 	app.Post("/leads", s.handleCreateLead)
 	app.Post("/automations", s.handleCreateAutomation)
 	app.Patch("/automations/:id/toggle", s.handleToggleAutomation)
@@ -82,6 +84,73 @@ func TestTagAssociationAPIIntegration(t *testing.T) {
 	if status != 403 {
 		t.Fatal("automation context bypassed")
 	}
+	t.Run("new contact with only a WhatsApp username and tags", func(t *testing.T) {
+		status, result := call("POST", "/contacts", map[string]any{"whatsapp_username": "@Nombre.123", "tag_ids": []string{own.String()}}, domain.PermContacts)
+		if status != 201 {
+			t.Fatalf("alias-only contact creation: %d %v", status, result)
+		}
+		saved := result["contact"].(map[string]any)
+		id := saved["id"].(string)
+		path := "/contact-profiles/" + id
+		status, result = call("GET", path, nil, domain.PermContacts)
+		if status != 200 {
+			t.Fatalf("read alias-only profile: %d %v", status, result)
+		}
+		profile := result["contact"].(map[string]any)
+		if profile["whatsapp_username"] != "Nombre.123" || profile["phone"] != nil || !strings.HasSuffix(profile["jid"].(string), "@clarin.contact") || len(profile["structured_tags"].([]any)) != 1 {
+			t.Fatalf("invalid alias-only profile: %v", profile)
+		}
+		if result["capabilities"].(map[string]any)["can_lookup_whatsapp_username"] != false {
+			t.Fatal("lookup offered without chat access")
+		}
+		status, result = call("PATCH", path, map[string]any{"whatsapp_username": "@Editado_1"}, domain.PermAll)
+		if status != 200 || result["contact"].(map[string]any)["whatsapp_username"] != "Editado_1" || result["capabilities"].(map[string]any)["can_lookup_whatsapp_username"] != true {
+			t.Fatalf("edit alias or permissions: %d %v", status, result)
+		}
+		status, result = call("PATCH", path, map[string]any{"whatsapp_username": nil}, domain.PermAll)
+		if status != 200 || result["contact"].(map[string]any)["whatsapp_username"] != nil || result["capabilities"].(map[string]any)["can_lookup_whatsapp_username"] != false {
+			t.Fatalf("clear username: %d %v", status, result)
+		}
+	})
+	t.Run("new contact keeps selected tags on reload and repeat", func(t *testing.T) {
+		second := uuid.New()
+		exec(`INSERT INTO tags(id,account_id,name,color) VALUES($1,$2,'Second tag','#123456')`, second, account)
+		payload := map[string]any{"name": "Manual", "phone": "51912345678", "tags": []string{"Ignored missing"}}
+		var id uuid.UUID
+		for index, tags := range [][]string{{own.String(), own.String()}, {second.String()}, {}} {
+			payload["tag_ids"] = tags
+			status, data := call("POST", "/contacts", payload, domain.PermContacts)
+			if status != 201 {
+				t.Fatalf("save %d: status=%d data=%v", index, status, data)
+			}
+			created := data["contact"].(map[string]any)
+			if index == 0 {
+				id = uuid.MustParse(created["id"].(string))
+			}
+			expected := min(index+1, 2)
+			if created["id"] != id.String() || len(created["structured_tags"].([]any)) != expected {
+				t.Fatalf("wrong contact or missing selection on save %d", index)
+			}
+			canonical, err := repos.ContactProfile.Get(ctx, account, id)
+			if err != nil || len(canonical.StructuredTags) != expected || len(canonical.Tags) != expected {
+				t.Fatalf("missing persisted tags on save %d: %v", index, err)
+			}
+		}
+		for _, ids := range []any{nil, []string{"not-a-uuid"}, []string{own.String(), foreign.String()}} {
+			status, _ := call("POST", "/contacts", map[string]any{"name": "Rejected", "tag_ids": ids}, domain.PermContacts)
+			if status != 422 {
+				t.Fatalf("invalid tag selection accepted: status=%d", status)
+			}
+		}
+		var partial bool
+		if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=$1 AND name='Rejected')`, account).Scan(&partial); err != nil || partial {
+			t.Fatalf("partial contact persisted: %v", err)
+		}
+		status, data := call("POST", "/contacts", map[string]any{"name": "Legacy", "tags": []string{"Visible tag"}}, domain.PermContacts)
+		if status != 201 || len(data["contact"].(map[string]any)["structured_tags"].([]any)) != 1 {
+			t.Fatalf("legacy tag association: %d %v", status, data)
+		}
+	})
 	status, data = call("POST", "/leads", map[string]any{"name": "Created", "tag_ids": []string{own.String()}, "tags": []string{"Ignored missing"}}, domain.PermLeads)
 	if status != 201 {
 		t.Fatalf("lead selected existing tag: %d %v", status, data)

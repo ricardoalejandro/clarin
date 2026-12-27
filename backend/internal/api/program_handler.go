@@ -579,6 +579,13 @@ func (s *Server) handleListParticipants(c *fiber.Ctx) error {
 		participants = make([]*domain.ProgramParticipant, 0)
 	}
 
+	targets := usernameTargets{}
+	for _, p := range participants {
+		targets[p.ContactID] = append(targets[p.ContactID], &p.WhatsAppHandle)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(participants)
 }
 
@@ -1712,6 +1719,13 @@ func (s *Server) handleGetProgramHealth(c *fiber.Ctx) error {
 	}
 	if health == nil {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Program not found"})
+	}
+	targets := usernameTargets{}
+	for _, p := range health.Participants {
+		targets[p.ContactID] = append(targets[p.ContactID], &p.WhatsAppHandle)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
 	}
 	return c.JSON(fiber.Map{"success": true, "health": health})
 }

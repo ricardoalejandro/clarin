@@ -78,7 +78,7 @@ describe('image viewer', () => {
   })
 })
 
-it('consumes native Ctrl-wheel and preserves normal wheel zoom only on the image surface', () => {
+it('zooms once per Ctrl-wheel anywhere in the dialog and keeps normal wheel zoom on the image surface', () => {
   const view = render(<ImageViewer src="/gesture.jpg" isOpen onClose={vi.fn()} />)
   const viewport = screen.getByTestId('image-viewer-surface')
   const ordinary = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 })
@@ -88,7 +88,16 @@ it('consumes native Ctrl-wheel and preserves normal wheel zoom only on the image
   const modified = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 })
   fireEvent(viewport, modified)
   expect(modified.defaultPrevented).toBe(true)
-  expect(Number(viewport.dataset.imageScale)).toBeGreaterThan(1.15)
+  expect(Number(viewport.dataset.imageScale)).toBeCloseTo(1.15 * Math.exp(.2))
+  const header = screen.getByRole('button', { name: 'Cerrar visor' })
+  const headerZoom = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 100 })
+  fireEvent(header, headerZoom)
+  expect(headerZoom.defaultPrevented).toBe(true)
+  expect(Number(viewport.dataset.imageScale)).toBeCloseTo(1.15)
+  const scroll = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 })
+  fireEvent(header, scroll)
+  expect(scroll.defaultPrevented).toBe(false)
+  expect(Number(viewport.dataset.imageScale)).toBeCloseTo(1.15)
   const outside = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 })
   fireEvent(document.body, outside)
   expect(outside.defaultPrevented).toBe(false)

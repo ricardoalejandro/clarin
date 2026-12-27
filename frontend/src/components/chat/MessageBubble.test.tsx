@@ -18,6 +18,21 @@ const baseMessage: Message = {
 }
 
 describe('MessageBubble message actions', () => {
+  it('shows the Instagram ad beside a reply without appending its URL to the sender text', () => {
+    const card = { origin: 'ad', platform: 'instagram', title: 'Taller de agosto', description: 'Inscripciones abiertas', url: 'https://fb.me/taller', thumbnail_url: null } as const
+    const entry = { ...baseMessage, body: 'Quiero información', link_preview: card }
+    const { rerender } = render(<MessageBubble message={entry} />)
+    const link = screen.getByRole('link', { name: /Anuncio de Instagram.*Taller de agosto.*fb.me/ })
+    expect(link).toHaveAttribute('href', card.url)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('Quiero información')).toBeVisible()
+    rerender(<MessageBubble message={{ ...entry, link_preview: { ...card, url: '' } }} />)
+    expect(screen.getByText('Anuncio de Instagram')).toBeVisible()
+    expect(screen.queryByRole('link')).toBeNull()
+    rerender(<MessageBubble message={{ ...entry, is_revoked: true }} />)
+    expect(screen.queryByText(card.title)).toBeNull()
+  })
   it('offers an explicit status check for an uncertain text', () => {
     const check = vi.fn()
     render(<MessageBubble message={{ ...baseMessage, is_from_me: true, status: 'sending', send_phase: 'uncertain' }} onRetry={check} />)

@@ -136,7 +136,7 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
-        CREATE TABLE contacts(custom_name text, name text, last_name text, short_name text, push_name text, company text);
+        CREATE TABLE contacts(account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text);
         CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
         CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
@@ -269,6 +269,9 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612270001 AND is_applied`)
+	exec(`INSERT INTO contacts(account_id,name,whatsapp_username) SELECT id,'Control','ejemplo.1' FROM accounts LIMIT 2`)
+	check(`SELECT count(distinct account_id)=2 FROM contacts WHERE lower(whatsapp_username)='ejemplo.1'`)
 	check(`SELECT NOT EXISTS(SELECT FROM whatsapp_transport_pairs) AND NOT EXISTS(SELECT FROM whatsapp_private_history_jobs)`)
 	// The previous server's startup insert must preserve all existing choices.
 	exec(`INSERT INTO event_membership_policy_state (account_id) SELECT id FROM accounts ON CONFLICT DO NOTHING`)

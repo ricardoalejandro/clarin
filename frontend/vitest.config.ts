@@ -19,6 +19,7 @@ export default defineConfig({
       'src/utils/chatGroupsPins.test.ts',
       'src/utils/chatMentions.test.ts',
       'src/utils/quickReplySend.test.ts',
+      'src/utils/whatsappUsernameExport.test.ts',
       'src/lib/useDebouncedValue.test.tsx',
       'src/lib/searchRequestLifecycle.test.ts',
       'src/lib/cloudChatCapabilities.test.ts',

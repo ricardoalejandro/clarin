@@ -11,6 +11,7 @@ import {
   TableLayoutType,
 } from 'docx'
 import { saveAs } from 'file-saver'
+import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -23,7 +24,7 @@ interface ReportEvent {
   participant_counts?: Record<string, number>
 }
 
-interface ReportParticipant {
+interface ReportParticipant extends WhatsAppHandle {
   id: string; name: string; last_name?: string; short_name?: string
   phone?: string; email?: string; age?: number; status: string
   notes?: string; invited_at?: string; confirmed_at?: string
@@ -563,21 +564,24 @@ export async function generateWordReport(options: ReportOptions): Promise<void> 
       const rows = group.map((p, i) => new TableRow({
         children: [
           dataCell((i + 1).toString(), cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 500 }),
-          dataCell(`${p.name}${p.last_name ? ' ' + p.last_name : ''}`, cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 3500 }),
-          dataCell(p.phone || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2000 }),
+          dataCell(`${p.name}${p.last_name ? ' ' + p.last_name : ''}`, cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 3000 }),
+          dataCell(p.phone || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1800 }),
+          dataCell(whatsappUsername(p) || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2500 }),
           dataCell((p.tags || []).map(t => t.name).join(', ') || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2000 }),
         ],
       }))
 
       allChildren.push(new Table({
-        width: { size: 8000, type: WidthType.DXA },
+        width: { size: 9800, type: WidthType.DXA },
+        columnWidths: [500, 3000, 1800, 2500, 2000],
         layout: TableLayoutType.FIXED,
         rows: [
           new TableRow({
             children: [
               headerCell('#', cfg, 500),
-              headerCell('Nombre', cfg, 3500),
-              headerCell('Teléfono', cfg, 2000),
+              headerCell('Nombre', cfg, 3000),
+              headerCell('Teléfono', cfg, 1800),
+              headerCell('Usuario de WhatsApp', cfg, 2500),
               headerCell('Etiquetas', cfg, 2000),
             ],
           }),
@@ -589,25 +593,28 @@ export async function generateWordReport(options: ReportOptions): Promise<void> 
       const rows = group.map((p, i) => new TableRow({
         children: [
           dataCell((i + 1).toString(), cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 400, size: cfg.smallSize }),
-          dataCell(`${p.name}${p.last_name ? ' ' + p.last_name : ''}`, cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2400, size: cfg.smallSize }),
-          dataCell(p.phone || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1400, size: cfg.smallSize }),
-          dataCell(p.email || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2000, size: cfg.smallSize }),
-          dataCell(p.age ? p.age.toString() : '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 500, size: cfg.smallSize }),
+          dataCell(`${p.name}${p.last_name ? ' ' + p.last_name : ''}`, cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 2050, size: cfg.smallSize }),
+          dataCell(p.phone || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1550, size: cfg.smallSize }),
+          dataCell(whatsappUsername(p) || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1950, size: cfg.smallSize }),
+          dataCell(p.email || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1800, size: cfg.smallSize }),
+          dataCell(p.age ? p.age.toString() : '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 550, size: cfg.smallSize }),
           dataCell((p.tags || []).map(t => t.name).join(', ') || '—', cfg, { bg: i % 2 === 0 ? cfg.altRowBg : 'FFFFFF', width: 1500, size: cfg.smallSize }),
         ],
       }))
 
       allChildren.push(new Table({
-        width: { size: 8200, type: WidthType.DXA },
+        width: { size: 9800, type: WidthType.DXA },
+        columnWidths: [400, 2050, 1550, 1950, 1800, 550, 1500],
         layout: TableLayoutType.FIXED,
         rows: [
           new TableRow({
             children: [
               headerCell('#', cfg, 400),
-              headerCell('Nombre', cfg, 2400),
-              headerCell('Teléfono', cfg, 1400),
-              headerCell('Email', cfg, 2000),
-              headerCell('Edad', cfg, 500),
+              headerCell('Nombre', cfg, 2050),
+              headerCell('Teléfono', cfg, 1550),
+              headerCell('Usuario de WhatsApp', cfg, 1950),
+              headerCell('Email', cfg, 1800),
+              headerCell('Edad', cfg, 550),
               headerCell('Etiquetas', cfg, 1500),
             ],
           }),
@@ -668,6 +675,8 @@ export async function generateWordReport(options: ReportOptions): Promise<void> 
         // Info line
         const infoParts: string[] = []
         if (p.phone) infoParts.push(`📱 ${p.phone}`)
+        const handle = whatsappUsername(p)
+        if (handle) infoParts.push(`WhatsApp ${handle}`)
         if (p.email) infoParts.push(`📧 ${p.email}`)
         if (p.age) infoParts.push(`🎂 ${p.age} años`)
         if (p.tags && p.tags.length) infoParts.push(`🏷️ ${p.tags.map(t => t.name).join(', ')}`)

@@ -80,7 +80,7 @@ export function groupStatuses(items: ContactStatus[], owner: StatusOwner, device
   return groups
 }
 
-export function statusPath(item: ContactStatus, action: '' | '/view' | '/media' = '') {
+export function statusPath(item: Pick<ContactStatus, 'id' | 'device_id' | 'chat_id'>, action: '' | '/view' | '/media' | '/reply' = '') {
   const query = new URLSearchParams({ device_id: item.device_id, chat_id: item.chat_id })
   return `/${encodeURIComponent(item.id)}${action}?${query}`
 }

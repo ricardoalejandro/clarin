@@ -1,3 +1,5 @@
+import type { WhatsAppHandle } from '@/lib/whatsappUsername';
+
 export type ProgramHealthViewColumn = 'health' | 'attendance' | 'signals' | 'enrolled_at' | 'tenure';
 
 export interface Program {
@@ -54,7 +56,7 @@ export interface ProgramFolder {
   program_count?: number;
 }
 
-export interface ProgramParticipant {
+export interface ProgramParticipant extends WhatsAppHandle {
   id: string;
   program_id: string;
   contact_id: string;
@@ -269,7 +271,7 @@ export interface ProgramParticipantNote {
   created_by_name?: string;
 }
 
-export interface ProgramHealthParticipant {
+export interface ProgramHealthParticipant extends WhatsAppHandle {
   participant_id: string;
   contact_id: string;
   name: string;

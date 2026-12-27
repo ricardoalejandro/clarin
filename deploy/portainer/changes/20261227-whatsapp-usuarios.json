@@ -1,0 +1,17 @@
+{
+  "summary": "Agrega búsqueda por usuario de WhatsApp Web y exportación en CRM, conserva etiquetas al crear contactos, recupera conversaciones desde sus fichas y muestra el origen de anuncios. Incorpora respuestas privadas a estados, controles del visor de fotos y el compilador TypeScript 7.1.2.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612270001_contact_whatsapp_username"],
+  "configuration": ["WHATSAPP_STATUS_REPLY_DEVICE_IDS"],
+  "storage": true,
+  "checks": [
+    "Verificar la columna opcional e índice de usuario, la instalación limpia del frontend, el paquete nativo de TypeScript y la compilación con Next.js.",
+    "Buscar por nombre, teléfono, mensaje y @usuario. Comprobar la línea y sesión antes de abrir el resultado, sin duplicar el contacto ni revelar un teléfono oculto.",
+    "Crear un contacto con etiqueta, abrir su historial desde Leads y Eventos y comprobar los usuarios en las exportaciones.",
+    "Comprobar con dos dispositivos de prueba los mensajes que llegan desde anuncios, las miniaturas privadas, las respuestas a estados y la recepción en el destinatario. Mantener vacía la lista de líneas habilitadas hasta validar cada remitente.",
+    "Verificar navegación, teclado y zoom en el visor de fotos. Confirmar aislamiento de los recursos al cambiar de cuenta."
+  ],
+  "compatible": true,
+  "recovery": "Deshabilitar las respuestas a estados dejando la lista de líneas vacía. Con autorización independiente restaurar las imágenes anteriores de los servicios y conservar la columna aditiva, el índice y los recursos multimedia. Evitar reenvíos. Las versiones anteriores pueden omitir el origen de los anuncios."
+}

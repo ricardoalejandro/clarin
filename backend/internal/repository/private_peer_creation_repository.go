@@ -94,8 +94,26 @@ type privateContactCandidate struct {
 }
 
 type privatePeerOptions struct {
-	wantChat      bool
-	preserveNames bool
+	wantChat        bool
+	preserveNames   bool
+	usernameSession string
+	username        string
+	selectedContact *uuid.UUID
+}
+
+// OpenUsernameChat consumes a fresh WhatsApp LID, never a guessed address.
+func (r *ChatRepository) OpenUsernameChat(ctx context.Context, account, device uuid.UUID, lid, session, username string, contact *uuid.UUID) (*domain.Chat, error) {
+	if session == "" || !strings.HasSuffix(lid, "@lid") {
+		return nil, ErrWhatsAppIdentitySessionChanged
+	}
+	result, handled, err := createVerifiedPrivatePeer(ctx, r.db, account, device, lid, "", "", privatePeerOptions{wantChat: true, preserveNames: true, usernameSession: session, username: username, selectedContact: contact})
+	if err != nil {
+		return nil, err
+	}
+	if !handled || result == nil || result.chat == nil {
+		return nil, ErrWhatsAppIdentitySessionChanged
+	}
+	return result.chat, nil
 }
 
 // createVerifiedPrivatePeer serializes exact Web creates and reuses a unique verified representation. Existing divergent
@@ -116,6 +134,11 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 	}
 	if peer == nil {
 		return nil, false, nil
+	}
+	if opts.usernameSession != "" {
+		if err = requireWhatsAppIdentitySessionTx(ctx, tx, accountID, deviceID, opts.usernameSession); err != nil {
+			return nil, true, err
+		}
 	}
 	phone := phoneFromJID(peer.pn)
 	addresses := privatePeerAddresses(peer)
@@ -145,6 +168,28 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		return nil, true, err
 	}
 	result := &privatePeerCreation{}
+	if id := opts.selectedContact; id != nil {
+		// Only a still-unlinked placeholder explicitly chosen from its own
+		// profile can be claimed. A matching typed handle alone is never proof.
+		if len(candidates) > 0 {
+			if len(candidates) != 1 || candidates[0].id != *id {
+				return nil, true, ErrContactIdentityConflict
+			}
+		} else {
+			tag, e := tx.Exec(ctx, `UPDATE contacts c SET jid=$3,device_id=$4 WHERE account_id=$1 AND id=$2
+ AND NOT is_group AND jid ~ '^manual_[a-f0-9-]+@clarin[.]contact$' AND COALESCE(phone,'')=''
+ AND lower(whatsapp_username)=lower($5::text)
+ AND NOT EXISTS(SELECT 1 FROM chats WHERE contact_id=c.id)
+ AND NOT EXISTS(SELECT 1 FROM contact_phones WHERE contact_id=c.id)`, accountID, *id, peer.requested, deviceID, opts.username)
+			if e != nil {
+				return nil, true, e
+			}
+			if tag.RowsAffected() != 1 {
+				return nil, true, ErrContactIdentityConflict
+			}
+			candidates = append(candidates, privateContactCandidate{id: *id, jid: peer.requested})
+		}
+	}
 	ambiguous := len(candidates) > 1
 	if ambiguous {
 		// Never let an alias chosen by LIMIT 1 steal a legacy exact identity.
@@ -267,6 +312,15 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		if chosen != nil {
 			if chosen.contact != result.contactID {
 				return nil, true, ErrChatContactConflict
+			}
+			if opts.usernameSession != "" {
+				var sameDevice bool
+				if err = tx.QueryRow(ctx, `SELECT device_id IS NOT DISTINCT FROM $2 FROM chats WHERE id=$1`, chosen.id, deviceID).Scan(&sameDevice); err != nil {
+					return nil, true, err
+				}
+				if !sameDevice {
+					return nil, true, ErrChatContactConflict
+				}
 			}
 			chatJID = chosen.jid
 		} else if len(existing) > 0 && !ambiguous {

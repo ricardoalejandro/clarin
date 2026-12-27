@@ -141,8 +141,29 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     request?: ReturnType<typeof beginRequest>,
     confirmed = false,
   ) => {
-    if (suspendedRef.current || isAuthIdentityChanging() || isDeviceDeleting(deviceOption) || deletingDeviceIdsRef.current.has(deviceOption.id) || disconnectedDeviceIdsRef.current.has(deviceOption.id)) return
+    if (suspendedRef.current || isAuthIdentityChanging()) return
+    if (!deviceOption.history_only && (isDeviceDeleting(deviceOption) || deletingDeviceIdsRef.current.has(deviceOption.id) || disconnectedDeviceIdsRef.current.has(deviceOption.id))) return
     const activeRequest = request || beginRequest()
+    if (deviceOption.existing_chat) {
+      // ChatPanel fetches the authoritative chat and sender before enabling
+      // any send. Opening here must never reassign a line or start a new chat.
+      if (!activeRequest.contactId || deviceOption.existing_chat.contact_id !== activeRequest.contactId || !usableWhatsAppDevice(deviceOption)) {
+        reportError(activeRequest.generation, activeRequest.sessionKey, 'La conversación cambió. Vuelve a comprobar el contacto.')
+        return
+      }
+      const history = deviceOption.history_only === true
+      setState(current => ({
+        ...current, phase: history ? 'read_only' : 'chat', phone, chat: deviceOption.existing_chat!,
+        device: history ? null : chatDeviceFromOption(deviceOption), devices: [], error: '', notice: '',
+        availability: history ? 'history' : 'available',
+        readOnlyReason: history ? 'Historial de solo lectura. No hay una línea de WhatsApp verificada disponible para enviar.' : '',
+      }))
+      return
+    }
+    if (!phone) {
+      reportError(activeRequest.generation, activeRequest.sessionKey, 'Para iniciar otra conversación hace falta un teléfono válido.')
+      return
+    }
     setState(current => ({
       ...current,
       phase: 'opening_chat',
@@ -196,7 +217,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     if (options.contactId !== undefined) contactIdRef.current = options.contactId
     invokerRef.current = options.invoker || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     const phone = cleanWhatsAppPhone(rawPhone)
-    if (!phone) {
+    if (!phone && (!contactIdRef.current || rawPhone.trim())) {
       invalidate()
       onErrorRef.current?.('El contacto no tiene un teléfono válido')
       setState({ ...INITIAL_STATE, phase: 'error', error: 'El contacto no tiene un teléfono válido' })
@@ -214,7 +235,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
         reportError(request.generation, request.sessionKey, resolution.error || 'No se pudo resolver la conversación')
         return
       }
-      resolution.devices = resolution.devices.filter(device => !deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id))
+      resolution.devices = resolution.devices.filter(device => device.history_only || (!deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id)))
       if (!resolution.devices.length && resolution.mode !== 'read_only') resolution.mode = resolution.chat ? 'read_only' : 'no_device'
       const base: Omit<WhatsAppChatLauncherState, 'phase'> = {
         phone,
@@ -249,7 +270,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
         setState({ ...base, phase: 'choosing_device' })
         return
       }
-      setState({ ...base, phase: 'no_device', notice: 'Para enviar mensajes, conecta un dispositivo de WhatsApp Web.' })
+      setState({ ...base, phase: 'no_device', notice: resolution.notice || 'Para enviar mensajes, conecta un dispositivo de WhatsApp Web.' })
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
       reportError(request.generation, request.sessionKey, 'No se pudo conectar con WhatsApp')
@@ -258,7 +279,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
 
   const selectDevice = useCallback((device: WhatsAppDeviceOption) => {
     if (suspendedRef.current || stateRef.current.phase !== 'choosing_device') return
-    const current = stateRef.current.devices.find(candidate => candidate.id === device.id)
+    const current = stateRef.current.devices.find(candidate => candidate.id === device.id && candidate.existing_chat?.id === device.existing_chat?.id)
     if (!current || !usableWhatsAppDevice(current)) return
     void openWithDevice(current, stateRef.current.phone, undefined, true)
   }, [openWithDevice])
@@ -266,7 +287,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
   const prepare = useCallback(async (rawPhone: string) => {
     const phone = cleanWhatsAppPhone(rawPhone)
     preparedPhoneRef.current = phone
-    if (!phone || !sessionKeyRef.current || isAuthIdentityChanging()) return
+    if ((!phone && !contactIdRef.current) || !sessionKeyRef.current || isAuthIdentityChanging()) return
     // Availability is read-only: it must never create/reassign a chat or open a window.
     if (['chat', 'read_only', 'resolving', 'opening_chat', 'choosing_device'].includes(stateRef.current.phase)) return
     const request = beginRequest()
@@ -275,8 +296,14 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
       const resolution = await resolveWhatsAppChat(phone, { contactId: request.contactId, signal: request.controller.signal })
       if (!isCurrent(request.generation, request.sessionKey)) return
       if (!resolution.success) { reportError(request.generation, request.sessionKey, resolution.error || 'No pudimos comprobar los canales disponibles.'); return }
-      const devices = resolution.devices.filter(device => !deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id))
-      setState(current => ({ ...current, phase: 'idle', phone, chat: resolution.chat || null, devices, historicalPhone: resolution.historical_phone || '', availability: devices.length ? 'available' : resolution.chat ? 'history' : 'unavailable', notice: devices.length ? '' : resolution.chat ? 'Puedes consultar esta conversación. Para enviar mensajes, conecta un dispositivo de WhatsApp Web.' : 'Para enviar mensajes, conecta un dispositivo de WhatsApp Web.', error: '' }))
+      const devices = resolution.devices.filter(device => device.history_only || (!deletingDeviceIdsRef.current.has(device.id) && !disconnectedDeviceIdsRef.current.has(device.id)))
+      const canSend = devices.some(device => !device.history_only)
+      const hasHistory = !!resolution.chat || devices.some(device => device.history_only)
+      setState(current => ({
+        ...current, phase: 'idle', phone, chat: resolution.chat || null, devices, historicalPhone: resolution.historical_phone || '',
+        availability: canSend ? 'available' : hasHistory ? 'history' : 'unavailable',
+        notice: resolution.notice || (canSend ? '' : hasHistory ? 'Puedes consultar el historial. Para enviar mensajes, conecta un dispositivo de WhatsApp Web.' : 'Para enviar mensajes, conecta un dispositivo de WhatsApp Web.'), error: '',
+      }))
     } catch (error) {
       if (request.controller.signal.aborted) return
       reportError(request.generation, request.sessionKey, 'No pudimos comprobar los canales disponibles. Intenta nuevamente.')
@@ -347,7 +374,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
   const close = useCallback(() => { reset(true); stateRef.current = INITIAL_STATE; void prepareRef.current(preparedPhoneRef.current) }, [reset])
   const clear = useCallback(() => reset(false), [reset])
   const retry = useCallback(() => {
-    if (!state.phone) return
+    if (!state.phone && !contactIdRef.current) return
     void prepare(state.phone)
   }, [prepare, state.phone])
 
@@ -367,7 +394,7 @@ export default function useWhatsAppChatLauncher({ sessionKey, contactId, onError
     selectDevice,
     openHistorical,
     retry,
-    canRetry: (visibleState.availability === 'error' || visibleState.availability === 'unavailable' || visibleState.availability === 'history') && Boolean(visibleState.phone),
+    canRetry: (visibleState.availability === 'error' || visibleState.availability === 'unavailable' || visibleState.availability === 'history') && Boolean(visibleState.phone || contactId),
     close,
     reset: clear,
   }

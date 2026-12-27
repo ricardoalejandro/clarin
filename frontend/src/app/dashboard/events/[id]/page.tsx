@@ -1,5 +1,6 @@
 'use client'
 
+import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
 import type { ContactDetailSurfaceHandle } from '@/components/contact-details/ContactDetailSurface'
 
 import { useEffect, useState, useCallback, useMemo, useRef, memo } from 'react'
@@ -106,7 +107,7 @@ interface TagItem {
   id: string; account_id: string; name: string; color: string; created_at: string
 }
 
-interface Participant {
+interface Participant extends WhatsAppHandle {
   id: string; event_id: string; contact_id?: string; name: string
   last_name?: string; short_name?: string; phone?: string; email?: string
   age?: number; status: string; notes?: string; dni?: string; birth_date?: string
@@ -307,6 +308,7 @@ const ParticipantCard = memo(function ParticipantCard({
         )}
       </div>
       {p.short_name && <p className="text-[11px] text-slate-400 italic mt-0.5 ml-9">{p.short_name}</p>}
+      {whatsappUsername(p) && <p className="mt-1 truncate text-xs text-emerald-700">{whatsappUsername(p)}</p>}
       {p.phone && (
         <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-slate-500"><Phone className="h-3 w-3 shrink-0" /><span className="truncate">{p.phone}</span></div>
       )}
@@ -2577,7 +2579,7 @@ export default function EventDetailPage() {
                             </div>
                             <div className="min-w-0">
                               <p className="text-[13px] font-medium text-slate-900 truncate">{p.name || 'Sin nombre'} {p.last_name || ''}</p>
-                              {p.phone && <p className="text-[11px] text-slate-500 mt-0.5">{p.phone}</p>}
+                              {(p.phone || whatsappUsername(p)) && <p className="text-[11px] text-slate-500 mt-0.5">{[p.phone, whatsappUsername(p)].filter(Boolean).join(' · ')}</p>}
                             </div>
                           </div>
                         </div>
@@ -2720,6 +2722,7 @@ export default function EventDetailPage() {
                 chatId={inlineChatId}
                 deviceId={inlineChatDeviceId}
                 device={whatsappChat.device || undefined}
+                expectedContactId={detailParticipant.contact_id || undefined}
                 initialChat={whatsappChat.chat || undefined}
                 readOnly={whatsappChat.readOnly}
                 readOnlyReason={whatsappChat.readOnlyReason}

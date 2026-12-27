@@ -24,18 +24,19 @@ func validEventDateRange(start, end *time.Time) bool {
 }
 
 type manualContactRequest struct {
-	Phone     string   `json:"phone"`
-	Name      string   `json:"name"`
-	LastName  string   `json:"last_name"`
-	Email     string   `json:"email"`
-	Company   string   `json:"company"`
-	Notes     string   `json:"notes"`
-	DNI       string   `json:"dni"`
-	BirthDate string   `json:"birth_date"`
-	Address   string   `json:"address"`
-	Distrito  string   `json:"distrito"`
-	Ocupacion string   `json:"ocupacion"`
-	Tags      []string `json:"tags"`
+	WhatsAppUsername string   `json:"whatsapp_username"`
+	Phone            string   `json:"phone"`
+	Name             string   `json:"name"`
+	LastName         string   `json:"last_name"`
+	Email            string   `json:"email"`
+	Company          string   `json:"company"`
+	Notes            string   `json:"notes"`
+	DNI              string   `json:"dni"`
+	BirthDate        string   `json:"birth_date"`
+	Address          string   `json:"address"`
+	Distrito         string   `json:"distrito"`
+	Ocupacion        string   `json:"ocupacion"`
+	Tags             []string `json:"tags"`
 }
 
 func (b manualContactRequest) profilePatch() (repository.ContactProfilePatch, error) {
@@ -56,6 +57,13 @@ func (b manualContactRequest) profilePatch() (repository.ContactProfilePatch, er
 		}
 	}
 	p := repository.ContactProfilePatch{TagIDsSet: b.Tags != nil}
+	if strings.TrimSpace(b.WhatsAppUsername) != "" {
+		name, err := domain.NormalizeWhatsAppUsername(b.WhatsAppUsername)
+		if err != nil {
+			return p, err
+		}
+		p.WhatsAppUsernameSet, p.WhatsAppUsername = true, name
+	}
 	for _, field := range []struct {
 		value  string
 		set    *bool

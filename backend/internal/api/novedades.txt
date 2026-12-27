@@ -1,3 +1,12 @@
+## 2026-12-27 · v1.0.74
+
+### WhatsApp y contactos
+- En Chats y Nuevo chat, escribe @usuario para consultar una línea de WhatsApp Web compatible. Puedes guardar un contacto sin teléfono, asignarle etiquetas al crearlo y exportar su usuario.
+- «Ver mensajes» en la ficha permite abrir conversaciones existentes aunque WhatsApp oculte el número.
+- Cuando WhatsApp incluye el anuncio o la publicación que originó una conversación, verás su referencia junto al mensaje. La imagen y el enlace dependen de la información recibida.
+- En las líneas habilitadas puedes responder a un estado con texto o un emoji por privado.
+- Usa las flechas laterales o las teclas ← y → para recorrer las fotos. Con Ctrl y la rueda del ratón puedes ampliar la imagen sin cambiar el zoom de la página.
+
 ## 2026-12-26 · v1.0.73
 
 ### Nombres y autores en los chats privados de WhatsApp

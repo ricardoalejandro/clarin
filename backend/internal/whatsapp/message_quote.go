@@ -16,8 +16,12 @@ func quoteContext(message *waE2E.Message) *waE2E.ContextInfo {
 		return nil
 	}
 	message = env.content
-	contexts := []*waE2E.ContextInfo{message.GetExtendedTextMessage().GetContextInfo(), message.GetImageMessage().GetContextInfo(), message.GetVideoMessage().GetContextInfo(), message.GetAudioMessage().GetContextInfo(), message.GetDocumentMessage().GetContextInfo(), message.GetStickerMessage().GetContextInfo()}
-	for _, info := range contexts {
+	for _, info := range messageContexts(message) {
+		// Replies to statuses can arrive again as linked-device echoes or
+		// history. Never hydrate the original status into a durable quote.
+		if info.GetRemoteJID() == types.StatusBroadcastJID.String() {
+			return nil
+		}
 		if info.GetStanzaID() != "" {
 			return info
 		}

@@ -1,3 +1,4 @@
+import { whatsappUsername } from '@/lib/whatsappUsername'
 import type { Chat, Message } from '@/types/chat'
 import { isGroupChat } from './chatGroups'
 import { orderInbox } from './chatInbox'
@@ -46,7 +47,7 @@ export const getChatDisplayName = (chat: Chat): string => {
   if (nm) return nm
   const pn = cleanName(chat.name)
   if (pn) return pn
-  return formatPhone(chat.jid, chat.contact_phone) || (isPendingChatIdentity(chat) ? 'Contacto de WhatsApp' : chat.jid)
+  return whatsappUsername(chat) || formatPhone(chat.jid, chat.contact_phone) || (isPendingChatIdentity(chat) ? 'Contacto de WhatsApp' : chat.jid)
 }
 
 export function privateWhatsAppAuthorLabel(sender: Message['sender']) {

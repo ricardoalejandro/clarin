@@ -49,6 +49,21 @@ function PickerHarness({ onSelect = vi.fn() }: { onSelect?: (value: WhatsAppDevi
 }
 
 describe('WhatsAppDevicePicker', () => {
+  it('distinguishes two conversations on one line without showing private identifiers', () => {
+    const onSelect = vi.fn()
+    const conversations: WhatsAppDeviceOption[] = ['123456789', '987654321'].map(id => ({
+      ...device, existing_chat: {
+        id, jid: id + '@lid', kind: 'direct', device_id: device.id, binding_state: 'verified_continuity',
+        name: '', last_message: '', last_message_at: '', unread_count: 0,
+      },
+    }))
+    render(<WhatsAppDevicePicker open idPrefix="multiple" phone="" devices={conversations} onSelect={onSelect} onCancel={vi.fn()} />)
+    expect(screen.queryByText(/123456789|987654321|@lid/)).toBeNull()
+    expect(screen.getByRole('button', { name: /Conversación 1/ })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /Conversación 2/ }))
+    expect(onSelect).toHaveBeenCalledWith(conversations[1])
+  })
+
   it('requires a deliberate confirmation for one channel with different or unknown history', () => {
     const onSelect = vi.fn()
     render(<WhatsAppDevicePicker open idPrefix="confirm" phone="51911111111" devices={[{ ...device, requires_confirmation: true, historical_relation: 'different_number' }]} historicalPhone="51922222222" existingChat={{ id: 'history', jid: '51911111111@s.whatsapp.net', name: 'History', last_message: '', last_message_at: '', unread_count: 0 }} onSelect={onSelect} onCancel={vi.fn()} />)

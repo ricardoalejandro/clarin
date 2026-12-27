@@ -1,5 +1,6 @@
 'use client'
 
+import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, MessageSquare, UserRound } from 'lucide-react'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
@@ -89,7 +90,7 @@ function SearchSection({ kind, ...props }: Props & { kind: Section }) {
     return () => { controller.current?.abort(); controller.current = null }
   }, [load])
 
-  const visibleContacts = contacts.filter(contact => contact.phone && !props.contactIds.has(contact.id))
+  const visibleContacts = contacts.filter(contact => (contact.phone || whatsappUsername(contact)) && !props.contactIds.has(contact.id))
   const visibleMessages = messages.filter(hit => !props.removed.has(hit.chat_id))
   if (!loading && !error && !next && !visibleContacts.length && kind === 'contacts') return null
   return <section aria-label={sectionName[kind]} className="border-t border-slate-200">
@@ -102,7 +103,7 @@ function SearchSection({ kind, ...props }: Props & { kind: Section }) {
         <UserRound aria-hidden className="ml-2 h-4 w-4 shrink-0 text-slate-500" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-slate-800"><SearchHighlight text={name || 'Contacto'} query={props.query} /></span>
-          <span className="block truncate text-xs text-slate-600"><SearchHighlight text={contact.phone || ''} query={props.query} /></span>
+          <span className="block truncate text-xs text-slate-600"><SearchHighlight text={contact.phone || whatsappUsername(contact)} query={props.query} /></span>
         </span>
         <span className="text-xs font-medium text-emerald-700">Nuevo chat</span>
       </button>

@@ -45,6 +45,8 @@ type ContactProfileCustomFieldPatch struct {
 // ContactProfilePatch preserves the distinction between an omitted field and
 // an explicit JSON null. Handlers set <Field>Set only when the key was sent.
 type ContactProfilePatch struct {
+	WhatsAppUsernameSet  bool
+	WhatsAppUsername     string
 	NameSet              bool
 	Name                 *string
 	CustomNameSet        bool
@@ -101,7 +103,7 @@ func scanContactProfile(row pgx.Row) (*domain.Contact, error) {
 		&contact.Source, &contact.IsGroup, &contact.CreatedAt, &contact.UpdatedAt,
 		&contact.GoogleSync, &contact.GoogleResourceName, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
 		&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason,
-		&contact.LeadCount,
+		&contact.LeadCount, &contact.WhatsAppUsername, &contact.ObservedUsername,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, ErrContactProfileNotFound
@@ -119,7 +121,7 @@ const contactProfileSelect = `
 	       c.source,c.is_group,c.created_at,c.updated_at,
 	       COALESCE(c.google_sync,FALSE),c.google_resource_name,c.google_synced_at,c.google_sync_error,
 	       COALESCE(c.do_not_contact,FALSE),c.do_not_contact_at,c.do_not_contact_by,COALESCE(c.do_not_contact_reason,''),
-	       (SELECT COUNT(*) FROM leads l WHERE l.account_id=c.account_id AND l.contact_id=c.id)
+	       (SELECT COUNT(*) FROM leads l WHERE l.account_id=c.account_id AND l.contact_id=c.id),COALESCE(c.whatsapp_username,''),` + contactObservedUsernameSQL + `
 	FROM contacts c
 	WHERE c.account_id=$1 AND c.id=$2`
 
@@ -247,6 +249,9 @@ func (r *ContactProfileRepository) hydrate(ctx context.Context, querier contactP
 }
 
 func applyContactProfilePatch(contact *domain.Contact, patch ContactProfilePatch) {
+	if patch.WhatsAppUsernameSet {
+		contact.WhatsAppUsername = patch.WhatsAppUsername
+	}
 	if patch.NameSet {
 		contact.Name = patch.Name
 	}
@@ -751,11 +756,11 @@ func (r *ContactProfileRepository) updateTx(ctx context.Context, tx pgx.Tx, acco
 		UPDATE contacts SET
 			name=$3,custom_name=$4,last_name=$5,short_name=$6,phone=$7,email=$8,
 			company=$9,age=$10,dni=$11,birth_date=$12,address=$13,distrito=$14,
-			ocupacion=$15,notes=$16,tags=$17,updated_at=NOW()
+			ocupacion=$15,notes=$16,tags=$17,whatsapp_username=NULLIF($18::text,''),updated_at=NOW()
 		WHERE account_id=$1 AND id=$2
 	`, accountID, contactID, contact.Name, contact.CustomName, contact.LastName, contact.ShortName,
 		contact.Phone, contact.Email, contact.Company, contact.Age, contact.DNI, contact.BirthDate,
-		contact.Address, contact.Distrito, contact.Ocupacion, contact.Notes, contact.Tags); err != nil {
+		contact.Address, contact.Distrito, contact.Ocupacion, contact.Notes, contact.Tags, contact.WhatsAppUsername); err != nil {
 		return nil, err
 	}
 

@@ -168,6 +168,28 @@ func TestChatLinkPreviewIntegration(t *testing.T) {
 			}
 		})
 	}
+	t.Run("private referral without body link", func(t *testing.T) {
+		m := makeMessage(direct.ID, "preview-instagram")
+		body := "Me interesa"
+		m.Body = &body
+		m.LinkPreview = &domain.MessageLinkPreview{Origin: "ad", Platform: "instagram", Title: "Curso", URL: "https://fb.me/example"}
+		if err := repos.Message.Create(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+		rows, _, err := repos.Message.SearchByChat(ctx, account, direct.ID, body, 5, 0)
+		if err != nil || len(rows) != 1 || rows[0].LinkPreview == nil || rows[0].LinkPreview.Origin != "ad" || rows[0].LinkPreview.URL != "https://fb.me/example" {
+			t.Fatal("search lost private message attribution", err)
+		}
+		if changed, err := repos.Message.EnrichLinkPreview(ctx, m); err != nil || changed {
+			t.Fatal("replay changed a complete referral", err)
+		}
+		if err := repos.Message.EditInChat(ctx, account, direct.ID, m.MessageID, "Cambio"); err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := repos.Message.EnrichLinkPreview(ctx, m); err != nil || changed {
+			t.Fatal("old referral restored after edit", err)
+		}
+	})
 	t.Run("edit before original and revoke", func(t *testing.T) {
 		const providerID = "late-original"
 		editedBody := "Updated https://example.test/new"

@@ -39,6 +39,53 @@ const connectedDevice = {
 }
 
 describe('useWhatsAppChatLauncher', () => {
+  const linked = {
+    ...connectedDevice,
+    runtime_capabilities: { ...connectedDevice.runtime_capabilities, can_start_chat: false, can_check_whatsapp: false },
+    existing_chat: { id: 'existing', device_id: connectedDevice.id, contact_id: 'contact-1', kind: 'direct', jid: '81512001@lid', binding_state: 'verified_continuity' },
+  }
+
+  it.each(['', '51911111111'])('opens the verified private conversation without a new-chat write, phone %s', async phone => {
+    const fetcher = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => response({ success: true, devices: [linked], mode: 'open_direct' }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => useWhatsAppChatLauncher({ sessionKey: 'lead', contactId: 'contact-1' }))
+    await act(async () => { await result.current.prepare(phone) })
+    expect(result.current.availability).toBe('available')
+    await act(async () => { await result.current.open(phone) })
+    expect(result.current.chat?.id).toBe('existing')
+    expect(result.current.readOnly).toBe(false)
+    expect(fetcher.mock.calls).toHaveLength(2)
+    for (const [url, options] of fetcher.mock.calls) {
+      expect(url).toBe(`/api/chats/resolve-whatsapp${phone ? '/' + phone : ''}?contact_id=contact-1`)
+      expect(options?.method).not.toBe('POST')
+    }
+  })
+
+  it('distinguishes conversations on one line and never opens another contact', async () => {
+    const second = { ...linked, existing_chat: { ...linked.existing_chat, id: 'second' } }
+    const foreign = { ...linked, existing_chat: { ...linked.existing_chat, contact_id: 'foreign' } }
+    const fetcher = vi.fn(() => response({ success: true, devices: [foreign, linked, second], mode: 'choose_device' }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => useWhatsAppChatLauncher({ sessionKey: 'participant', contactId: 'contact-1' }))
+    await act(async () => { await result.current.open('') })
+    expect(result.current.devices).toHaveLength(2)
+    act(() => result.current.selectDevice(result.current.devices[1]))
+    expect(result.current.chat?.id).toBe('second')
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
+
+  it('keeps unavailable linked histories read only and never invents a phone', async () => {
+    const archived = { ...linked, status: 'disconnected', history_only: true }
+    const fetcher = vi.fn(() => response({ success: true, devices: [archived, linked], mode: 'choose_device' }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => useWhatsAppChatLauncher({ sessionKey: 'participant', contactId: 'contact-1' }))
+    await act(async () => { await result.current.open('') })
+    act(() => result.current.selectDevice(result.current.devices[0]))
+    expect(result.current.readOnly).toBe(true)
+    expect(result.current.phone).toBe('')
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
+
   it('pauses a late direct resolution and creates only after a resumed explicit channel choice', async () => {
     const resolution = deferredResponse()
     const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => response({ success: true, chat: { id: 'chat-paused', device_id: connectedDevice.id, jid: '51911111111@s.whatsapp.net' } }))

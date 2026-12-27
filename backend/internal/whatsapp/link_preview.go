@@ -35,6 +35,10 @@ func historyLinkPreviewAllowed(event *events.Message) bool {
 
 func (p *DevicePool) attachReceivedLinkPreview(ctx context.Context, msg *domain.Message, message *waE2E.Message, viewOnce bool) {
 	preview, thumbnail := receivedLinkPreview(message, viewOnce || msg.IsViewOnce)
+	p.attachPreview(ctx, msg, preview, thumbnail)
+}
+
+func (p *DevicePool) attachPreview(ctx context.Context, msg *domain.Message, preview *domain.MessageLinkPreview, thumbnail []byte) {
 	msg.LinkPreview, msg.LinkPreviewMediaAssetID = preview, nil
 	if preview == nil || len(thumbnail) == 0 || len(thumbnail) > 1<<20 || p.storage == nil {
 		return

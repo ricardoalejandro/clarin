@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import { saveAs } from 'file-saver'
 import type { Program, ProgramParticipant } from '@/types/program'
+import { whatsappUsername } from '@/lib/whatsappUsername'
 
 const STATUS_LABELS: Record<ProgramParticipant['status'], string> = {
   active: 'Activo',
@@ -27,16 +28,17 @@ export function exportProgramParticipants(program: Program, participants: Progra
     '#': index + 1,
     'Nombre': participant.contact_name || '',
     'Teléfono': participant.contact_phone || '',
+    'Usuario de WhatsApp': whatsappUsername(participant),
     'Estado': STATUS_LABELS[participant.status] || participant.status,
     'Fecha de inscripción': formatEnrollmentDate(participant.enrolled_at),
     'Etapa': participant.stage_name || '',
   }))
 
   const worksheet = XLSX.utils.json_to_sheet(rows, {
-    header: ['#', 'Nombre', 'Teléfono', 'Estado', 'Fecha de inscripción', 'Etapa'],
+    header: ['#', 'Nombre', 'Teléfono', 'Usuario de WhatsApp', 'Estado', 'Fecha de inscripción', 'Etapa'],
   })
-  worksheet['!cols'] = [{ wch: 6 }, { wch: 30 }, { wch: 20 }, { wch: 16 }, { wch: 21 }, { wch: 24 }]
-  worksheet['!autofilter'] = { ref: `A1:F${Math.max(rows.length + 1, 1)}` }
+  worksheet['!cols'] = [{ wch: 6 }, { wch: 30 }, { wch: 20 }, { wch: 26 }, { wch: 16 }, { wch: 21 }, { wch: 24 }]
+  worksheet['!autofilter'] = { ref: `A1:G${Math.max(rows.length + 1, 1)}` }
 
   // XLSX must receive an explicit string cell so leading + signs and zeroes are
   // never interpreted as numeric phone data by Excel.

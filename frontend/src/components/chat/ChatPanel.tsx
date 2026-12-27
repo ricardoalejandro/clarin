@@ -1,5 +1,6 @@
 'use client'
 
+import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useContext, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -177,6 +178,8 @@ interface ChatPanelProps {
   deviceId?: string
   device?: Device
   initialChat?: Chat
+  /** CRM panels must remain bound to the selected Contact. */
+  expectedContactId?: string
   onClose?: () => void
   className?: string
   readOnly?: boolean
@@ -275,7 +278,7 @@ export default function ChatPanel(props: ChatPanelProps) {
   </div>
 }
 
-function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, device, initialChat, onClose, className = '', readOnly = false, readOnlyReason: explicitReadOnlyReason, onContactInfoToggle, contactInfoOpen, onRequestDelete, onTogglePin, pinPending, isActive: requestedActive = true, suspended = false, onRead, onNext, attentionMode, focusRequest, explicitSenderSession = 0, participantChatActive = false, onOpenGroupParticipantChat, onDetailsHandleChange }: ChatPanelProps & { participantChatActive?: boolean; onOpenGroupParticipantChat?: (chat: Chat) => void; onDetailsHandleChange?: (handle: ChatDetailsHandle | null) => void }) {
+function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: initialDeviceId, device, initialChat, onClose, className = '', readOnly = false, readOnlyReason: explicitReadOnlyReason, onContactInfoToggle, contactInfoOpen, onRequestDelete, onTogglePin, pinPending, isActive: requestedActive = true, suspended = false, onRead, onNext, attentionMode, focusRequest, explicitSenderSession = 0, participantChatActive = false, onOpenGroupParticipantChat, onDetailsHandleChange }: ChatPanelProps & { participantChatActive?: boolean; onOpenGroupParticipantChat?: (chat: Chat) => void; onDetailsHandleChange?: (handle: ChatDetailsHandle | null) => void }) {
   const suspendedRef = useRef(suspended)
   suspendedRef.current = suspended
   const isActive = requestedActive && !suspended
@@ -2025,6 +2028,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       const data = await response.json().catch(() => ({}))
       if (obsolete()) return
       if (!response.ok || !data.success || !data.chat ||
+        (expectedContactId && data.chat.contact_id !== expectedContactId) ||
         (actor && !matchesInboxAccount(actor.accountId, data.chat, data.device)) ||
         (data.chat.account_id && pinnedSenderRef.current.accountId && data.chat.account_id !== pinnedSenderRef.current.accountId) ||
         (data.chat.id !== targetChatId && !verifiedChatContinuity(data.chat, chatSnapshotRef.current))) {
@@ -2319,6 +2323,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
       if (!isCurrent()) return
       const expected = pinnedSenderRef.current
       if (!res.ok || !data?.success || !data.chat
+        || (expectedContactId && data.chat.contact_id !== expectedContactId)
         || (actor && !matchesInboxAccount(actor.accountId, data.chat, data.device))
         || (expected.accountId && data.chat.account_id && expected.accountId !== data.chat.account_id)
         || (data.chat.id !== targetChatId && !verifiedChatContinuity(data.chat, {
@@ -3483,7 +3488,9 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                         <h3 className="truncate font-semibold text-sm text-slate-900 leading-tight">
                             {getChatDisplayName(chat)}
                         </h3>
-                        {chat.identity_pending ? (
+                        {whatsappUsername(chat) ? (
+                          <p className="truncate text-xs text-slate-500">{whatsappUsername(chat) === getChatDisplayName(chat) ? 'WhatsApp' : whatsappUsername(chat)}</p>
+                        ) : chat.identity_pending ? (
                           <p className="truncate text-xs font-medium text-amber-700" title="WhatsApp aún no informó el número; puedes responder en esta conversación.">Identidad pendiente · puedes responder</p>
                         ) : (
                           <p className="text-xs text-slate-500">{isGroupChat(chat) ? (chat.group?.participant_count != null ? chat.group.participant_count + (chat.group.participant_count === 1 ? ' participante' : ' participantes') : 'Grupo de WhatsApp') : 'Ver detalles'}</p>

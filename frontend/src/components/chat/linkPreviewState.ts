@@ -12,7 +12,12 @@ export function localPreviewThumbnail(value: unknown): string | null {
 
 export function visibleLinkPreview(message: Message) {
   const preview = message.link_preview
-  if (!preview || message.is_revoked || message.is_view_once || !message.body) return null
+  if (!preview || message.is_revoked || message.is_view_once) return null
+  if (preview.origin) {
+    if (message.is_from_me) return null
+    return visibleReferral(preview)
+  }
+  if (!message.body) return null
   const href = safeWebHref(preview.url)
   if (!href || !formattedWebHrefs(message.body).includes(href)) return null
   const title = typeof preview.title === 'string' ? preview.title.trim() : ''
@@ -20,11 +25,39 @@ export function visibleLinkPreview(message: Message) {
   const thumbnail = localPreviewThumbnail(preview.thumbnail_url)
   if (!title && !description && !thumbnail) return null
   return {
+    label: '',
     href,
     domain: new URL(href).host,
     title,
     description,
     thumbnail,
+  }
+}
+
+const referralHosts = new Set([
+  'instagram.com', 'www.instagram.com', 'instagr.am', 'facebook.com', 'www.facebook.com', 'm.facebook.com',
+  'fb.me', 'fb.watch', 'wa.me', 'whatsapp.com', 'www.whatsapp.com',
+])
+
+function visibleReferral(preview: MessageLinkPreview) {
+  const platform = preview.platform === 'instagram' ? 'Instagram'
+    : preview.platform === 'facebook' ? 'Facebook' : preview.platform === 'whatsapp' ? 'WhatsApp' : ''
+  const origin = preview.origin
+  if (!origin || !['ad', 'post', 'referral', 'source'].includes(origin)) return null
+  if (origin === 'source' && !platform) return null
+  const kind = origin === 'ad' ? 'Anuncio' : origin === 'post' ? 'Publicación' : ''
+  const label = kind ? (platform ? `${kind} de ${platform}` : kind) : (platform ? `Desde ${platform}` : 'Origen del mensaje')
+  const candidate = origin === 'source' ? null : safeWebHref(preview.url)
+  const url = candidate ? new URL(candidate) : null
+  const target = url && url.protocol === 'https:' && referralHosts.has(url.host)
+    && url.pathname !== '/' && url.pathname.toLowerCase() !== '/l.php' ? url : null
+  return {
+    label,
+    href: target?.href ?? null,
+    domain: target?.host ?? '',
+    title: origin !== 'source' && typeof preview.title === 'string' ? preview.title.trim() : '',
+    description: origin !== 'source' && typeof preview.description === 'string' ? preview.description.trim() : '',
+    thumbnail: origin === 'source' ? null : localPreviewThumbnail(preview.thumbnail_url),
   }
 }
 

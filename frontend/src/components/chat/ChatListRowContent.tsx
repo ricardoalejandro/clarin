@@ -1,3 +1,4 @@
+import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useChatTyping } from './chatTyping'
 import { SearchHighlight } from './chatSearchText'
 import { memo } from 'react'
@@ -20,6 +21,7 @@ interface RowProps {
 export default memo(function ChatListRowContent({ chat, query, statuses, onOpenStatuses }: RowProps) {
   const writing = useChatTyping(chat)
   const name = getChatDisplayName(chat)
+  const username = whatsappUsername(chat)
   const avatar = chatAvatar(chat)
   const phone = formatPhone(chat.jid, chat.contact_phone)
   const unread = chat.unread_count > 0
@@ -67,11 +69,12 @@ export default memo(function ChatListRowContent({ chat, query, statuses, onOpenS
       <p className="truncate text-xs leading-4 text-slate-600">{writing ? <span className="font-medium text-emerald-700">{writing === 'recording' ? 'Grabando audio…' : 'Escribiendo…'}</span> : chatPreview(chat)}</p>
       <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-slate-500">
         {chat.device_name && <span title={chat.device_name} className="max-w-[45%] truncate rounded bg-slate-100 px-1 font-medium text-slate-600">{chat.device_name}</span>}
+        {username && username !== name && <span className="truncate text-emerald-700" title={username}><SearchHighlight text={username} query={query} /></span>}
         {phone && phone !== name && <span className="truncate" title={phone}><SearchHighlight text={phone} query={query} /></span>}
         {chat.lead_is_blocked && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-red-50 px-1 font-medium text-red-700">
           <ShieldBan className="h-3 w-3" />Bloqueado
         </span>}
-        {isPendingChatIdentity(chat) && <span title="WhatsApp aún no informó el número de este contacto. La conversación sigue disponible." className="inline-flex min-w-0 items-center gap-0.5 rounded bg-amber-50 px-1 font-medium text-amber-800">
+        {!username && isPendingChatIdentity(chat) && <span title="WhatsApp aún no informó el número de este contacto. La conversación sigue disponible." className="inline-flex min-w-0 items-center gap-0.5 rounded bg-amber-50 px-1 font-medium text-amber-800">
           <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate">Identidad pendiente</span>
         </span>}
       </div>

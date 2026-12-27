@@ -9,6 +9,25 @@ const update: LinkPreviewUpdate = { chat_id: 'chat', device_id: 'device', messag
 const thumbnail = `/api/media/file/00000000-0000-4000-8000-000000000000/link-previews/${'a'.repeat(64)}.jpg`
 
 describe('received link preview projection', () => {
+  it('keeps attribution separate from ordinary links and accepts late QR context once', () => {
+    const card: MessageLinkPreview = { ...preview, url: 'https://fb.me/ad', origin: 'ad', platform: 'instagram', thumbnail_url: thumbnail }
+    const incoming = { ...message, body: 'Me interesa', link_preview: null, link_preview_version: 0 }
+    const event = { ...update, body_snapshot: incoming.body, link_preview: card, link_preview_version: 1 }
+    const enriched = updateLinkPreviewProjection([incoming], event)
+    expect(visibleLinkPreview(enriched[0])).toMatchObject({ label: 'Anuncio de Instagram', href: card.url, thumbnail })
+    expect(updateLinkPreviewProjection(enriched, event)).toBe(enriched)
+    expect(visibleLinkPreview({ ...enriched[0], is_from_me: true })).toBeNull()
+    expect(visibleLinkPreview({ ...enriched[0], is_view_once: true })).toBeNull()
+    expect(visibleLinkPreview(updateRevokedMessageProjection(enriched, { message_id: message.message_id })[0])).toBeNull()
+    expect(visibleLinkPreview({ ...enriched[0], link_preview: { ...card, origin: undefined } })).toBeNull()
+    expect(visibleLinkPreview({ ...enriched[0], body: '', link_preview: { ...card, origin: 'post' } })).toMatchObject({ label: 'Publicación de Instagram' })
+    expect(visibleLinkPreview({ ...enriched[0], link_preview: { ...card, origin: 'source' } })).toMatchObject({ label: 'Desde Instagram', href: null, thumbnail: null, title: '' })
+  })
+
+  it.each(['javascript:alert(1)', 'https://instagram.com.invalid/p/a', 'https://evil@instagram.com/p/a', 'http://instagram.com/p/a', 'https://facebook.com/l.php?u=x', 'https://instagram.com:8443/p/x'])('does not open unsafe social metadata %s', url => {
+    const card: MessageLinkPreview = { ...preview, url, origin: 'ad', thumbnail_url: 'https://track.invalid/image.jpg' }
+    expect(visibleLinkPreview({ ...message, link_preview: card })).toMatchObject({ label: 'Anuncio', href: null, thumbnail: null })
+  })
   it('changes only metadata, by local UUID, retaining read/reaction/mention state and other references', () => {
     const current = { ...message, reactions: [], mentions: [{ jid: 'member', name: 'Ana' }] }
     const unrelated = { ...message, id: 'other', body: 'Otro mensaje' }

@@ -1,6 +1,8 @@
 'use client'
 
 import type { ContactDetailSurfaceHandle } from '@/components/contact-details/ContactDetailSurface'
+import { whatsappUsername } from '@/lib/whatsappUsername'
+import { csvTextRows } from '@/utils/csvExport'
 
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from 'react'
 import { createPortal } from 'react-dom'
@@ -194,6 +196,7 @@ const LeadCard = memo(function LeadCard({
           />
         )}
       </div>
+      {whatsappUsername(lead) && <p className="mt-1 truncate text-xs text-emerald-700">{whatsappUsername(lead)}</p>}
       {lead.phone && (
         <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs text-slate-500"><Phone className="h-3 w-3 shrink-0" /><span className="truncate">{lead.phone}</span></div>
       )}
@@ -2443,6 +2446,7 @@ export default function LeadsPage() {
         'Apellido': l.last_name || '',
         'Nombre corto': l.short_name || '',
         'Teléfono': l.phone || '',
+        'Usuario de WhatsApp': whatsappUsername(l),
         'Email': l.email || '',
         'Empresa': l.company || '',
         'Pipeline': activePipeline?.name || '',
@@ -2460,7 +2464,7 @@ export default function LeadsPage() {
         utils.book_append_sheet(wb, ws, 'Leads')
         writeFile(wb, `leads_${format(new Date(), 'yyyy-MM-dd')}.xlsx`)
       } else {
-        const ws = utils.json_to_sheet(rows)
+        const ws = utils.json_to_sheet(csvTextRows(rows))
         const csv = utils.sheet_to_csv(ws)
         const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
         const url = URL.createObjectURL(blob)
@@ -3820,7 +3824,7 @@ export default function LeadsPage() {
                             </div>
                             <div className="min-w-0">
                               <p className="truncate text-[13px] font-semibold text-slate-900">{lead.name || 'Sin nombre'}</p>
-                              <p className="mt-0.5 truncate text-[11px] text-slate-500">{lead.phone || 'Sin teléfono'}</p>
+                              <p className="mt-0.5 truncate text-[11px] text-slate-500">{[lead.phone, whatsappUsername(lead)].filter(Boolean).join(' · ') || 'Sin teléfono'}</p>
                             </div>
                           </div>
                         </div>
@@ -4207,6 +4211,7 @@ export default function LeadsPage() {
                 chatId={inlineChatId}
                 deviceId={inlineChatDeviceId}
                 device={whatsappChat.device || undefined}
+                expectedContactId={detailLead.contact_id || undefined}
                 initialChat={whatsappChat.chat || undefined}
                 readOnly={whatsappChat.readOnly}
                 readOnlyReason={whatsappChat.readOnlyReason}

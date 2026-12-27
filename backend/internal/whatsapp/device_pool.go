@@ -1188,6 +1188,8 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 	} else if contactMsg := evt.Message.GetContactMessage(); contactMsg != nil {
 		msgType = domain.MessageTypeContact
 		body = contactMsg.GetDisplayName()
+	} else {
+		body = interactiveResponseText(evt.Message)
 	}
 
 	// Resolve the peer before any CRM identity write. WhatsApp may address the
@@ -1275,7 +1277,8 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 			msg.InboundLID = ""
 		}
 	}
-	p.attachReceivedLinkPreview(ctx, msg, evt.Message, evt.IsViewOnce)
+	card, thumbnail := eventLinkPreview(evt)
+	p.attachPreview(ctx, msg, card, thumbnail)
 	// Only a newly delivered provider event can enter the Dot bridge. History
 	// synchronization and unavailable-message repairs use the ordinary store path.
 	if fromPeer && canTriggerIncoming(evt) && evt.SourceWebMsg == nil && evt.UnavailableRequestID == "" && !evt.IsEdit {
@@ -2251,10 +2254,17 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			content := p.extractMessageContent(ctx, nil, parsedEvt.Message, chatJID, parsedEvt.Info.ID)
 			if parsedEvt.Info.Chat.Server == types.GroupServer {
 				content, _ = p.extractGroupMessageContent(ctx, nil, parsedEvt.Message, chatJID, parsedEvt.Info.ID, parsedEvt.IsViewOnce)
+			} else if content.Body == "" && content.MessageType == domain.MessageTypeText {
+				content.Body = interactiveResponseText(parsedEvt.Message)
 			}
 
-			// Skip empty text messages (media messages without URL are kept — they have type info)
-			if content.Body == "" && content.MessageType == domain.MessageTypeText {
+			var card *domain.MessageLinkPreview
+			var thumbnail []byte
+			if historyLinkPreviewAllowed(parsedEvt) && !content.IsViewOnce {
+				card, thumbnail = eventLinkPreview(parsedEvt)
+			}
+			// A referral can be delivered without an accompanying caption.
+			if content.Body == "" && content.MessageType == domain.MessageTypeText && card == nil {
 				totalEmpty++
 				continue
 			}
@@ -2333,16 +2343,13 @@ func (p *DevicePool) handleHistorySync(work context.Context, instance *DeviceIns
 			}
 			msg.IsRead = true
 			msg.Sender = privateMessageSender(parsedEvt, "history")
-			if historyLinkPreviewAllowed(parsedEvt) {
-				preview, thumbnail := receivedLinkPreview(parsedEvt.Message, msg.IsViewOnce)
-				msg.LinkPreview = preview
-				if preview != nil && len(thumbnail) > 0 && p.storage != nil {
-					batch.close()
-					p.attachReceivedLinkPreview(work, msg, parsedEvt.Message, parsedEvt.IsViewOnce)
-					ctx, err = batch.next()
-					if err != nil {
-						return false
-					}
+			msg.LinkPreview = card
+			if card != nil && len(thumbnail) > 0 && p.storage != nil {
+				batch.close()
+				p.attachPreview(work, msg, card, thumbnail)
+				ctx, err = batch.next()
+				if err != nil {
+					return false
 				}
 			}
 			if err := p.repos.Message.Create(ctx, msg); err != nil {
@@ -3179,12 +3186,12 @@ func (p *DevicePool) SendMessage(ctx context.Context, deviceID uuid.UUID, to, bo
 		jid = types.NewJID(to, types.DefaultUserServer)
 	}
 
-	// Create message
-	msg := &waE2E.Message{
-		Conversation: proto.String(body),
-	}
+	return p.sendTextMessage(ctx, instance, jid, body, &waE2E.Message{Conversation: proto.String(body)})
+}
 
-	// Send message
+// The provider envelope may carry an ephemeral status reference. Only the
+// agent's text belongs in conversation history, previews and socket events.
+func (p *DevicePool) sendTextMessage(ctx context.Context, instance *DeviceInstance, jid types.JID, body string, msg *waE2E.Message) (*domain.Message, error) {
 	resp, _, err := p.sendMessageWithLIDFallback(ctx, instance, jid, msg, "SendMessage")
 	if err != nil {
 		instance.mu.Lock()

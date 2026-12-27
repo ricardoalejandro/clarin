@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -49,7 +50,7 @@ SELECT c.jid, COALESCE(m.message_type,'text'),
        m.mcp_hide_after IS NULL AND NOT COALESCE(copies.expiring,false),
        CASE WHEN $3::text='link_preview' THEN m.link_preview->>'thumbnail_url' ELSE m.media_url END,
        CASE WHEN $3::text='link_preview' THEN m.body END,
-       CASE WHEN $3::text='link_preview' THEN m.link_preview->>'url' END,
+       CASE WHEN $3::text='link_preview' THEN m.link_preview END,
        a.object_key
 FROM messages m
 JOIN chats source ON source.account_id=m.account_id AND source.id=m.chat_id
@@ -105,9 +106,10 @@ WHERE m.account_id=$1::uuid AND m.id=COALESCE((
 
 func (s *Server) resolveChatMedia(ctx context.Context, account, id uuid.UUID, slot string) (key string, cacheable, thumb bool, err error) {
 	var jid, kind string
-	var raw, body, target, assetKey *string
+	var raw, body, assetKey *string
+	var previewJSON []byte
 	err = s.repos.DB().QueryRow(ctx, chatMediaLookup, account, id, slot).
-		Scan(&jid, &kind, &cacheable, &raw, &body, &target, &assetKey)
+		Scan(&jid, &kind, &cacheable, &raw, &body, &previewJSON, &assetKey)
 	if err != nil {
 		return "", false, false, err
 	}
@@ -124,8 +126,10 @@ func (s *Server) resolveChatMedia(ctx context.Context, account, id uuid.UUID, sl
 		return "", false, false, pgx.ErrNoRows
 	}
 	if slot == "link_preview" {
-		if assetKey == nil || body == nil || target == nil || !repository.ValidLinkPreviewObjectKey(account, key) ||
-			domain.ReceivedMessageLinkPreview(*body, *target, "", "") == nil {
+		var preview domain.MessageLinkPreview
+		if assetKey == nil || body == nil || !repository.ValidLinkPreviewObjectKey(account, key) ||
+			json.Unmarshal(previewJSON, &preview) != nil || preview.Origin == "source" ||
+			(preview.Origin != "" && domain.IsGroupJID(jid)) || domain.ValidatedMessagePreview(*body, preview) == nil {
 			return "", false, false, pgx.ErrNoRows
 		}
 	} else if assetKey == nil {

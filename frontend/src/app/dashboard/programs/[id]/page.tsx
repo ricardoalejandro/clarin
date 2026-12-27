@@ -1,5 +1,6 @@
 "use client";
 
+import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useRouter } from 'next/navigation';
@@ -656,7 +657,7 @@ export default function ProgramDetailPage() {
   const filteredHealthParticipants = useMemo(() => {
     const source = health?.participants || [];
     const filtered = normalizedParticipantQuery
-      ? source.filter(participant => normalizeParticipantSearch(`${participant.name || ''} ${participant.phone || ''}`).includes(normalizedParticipantQuery))
+      ? source.filter(participant => normalizeParticipantSearch(`${participant.name || ''} ${participant.phone || ''} ${whatsappUsername(participant)}`).includes(normalizedParticipantQuery))
       : source;
     return sortProgramHealthParticipants(filtered, healthSort, health?.as_of_date || limaDateInputValue());
   }, [health?.as_of_date, health?.participants, healthSort, normalizedParticipantQuery]);
@@ -2738,7 +2739,7 @@ export default function ProgramDetailPage() {
                             <ContactPhotoPreview ownerKey={`contact:${p.contact_id}`} url={p.avatar_url} name={p.name || 'Sin nombre'} sizeClassName="h-11 w-11" />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-sm font-semibold text-slate-800">{p.name || 'Sin nombre'}</span>
-                              <span className="block truncate text-xs text-slate-400">{p.phone || 'Sin teléfono'}</span>
+                              <span className="block truncate text-xs text-slate-400">{[p.phone, whatsappUsername(p)].filter(Boolean).join(' · ') || 'Sin teléfono'}</span>
                               <span className={`mt-0.5 inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : p.status === 'completed' ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-700'}`}>{p.status === 'active' ? 'Activo' : p.status === 'completed' ? 'Completado' : 'Retirado'}</span>
                             </span>
                           </button>
@@ -2754,7 +2755,7 @@ export default function ProgramDetailPage() {
                             <ContactPhotoPreview ownerKey={`contact:${p.contact_id}`} url={p.avatar_url} name={p.name || 'Sin nombre'} sizeClassName="h-12 w-12" />
                             <button type="button" onClick={event => { event.stopPropagation(); void openParticipantDetail(p.participant_id, p.contact_id, event.currentTarget); }} className="min-w-0 flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
                               <span className="block truncate font-semibold text-slate-800">{p.name || 'Sin nombre'}</span>
-                              <span className="block truncate text-xs text-slate-400">{p.phone || 'Sin teléfono'}</span>
+                              <span className="block truncate text-xs text-slate-400">{[p.phone, whatsappUsername(p)].filter(Boolean).join(' · ') || 'Sin teléfono'}</span>
                               <span className={`mt-1 inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : p.status === 'completed' ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-700'}`}>{p.status === 'active' ? 'Activo' : p.status === 'completed' ? 'Completado' : 'Retirado'}</span>
                             </button>
                             <div onClick={event => event.stopPropagation()} className="flex shrink-0 items-center gap-0.5">
@@ -2795,7 +2796,7 @@ export default function ProgramDetailPage() {
                                 <ContactPhotoPreview ownerKey={`contact:${p.contact_id}`} url={p.avatar_url} name={p.name || 'Sin nombre'} />
                                 <button type="button" onClick={event => { event.stopPropagation(); void openParticipantDetail(p.participant_id, p.contact_id, event.currentTarget); }} className="min-w-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
                                   <span className="block truncate font-medium text-slate-800">{p.name || 'Sin nombre'}</span>
-                                  <span className="block text-xs text-slate-400">{p.phone || 'Sin teléfono'}</span>
+                                  <span className="block text-xs text-slate-400">{[p.phone, whatsappUsername(p)].filter(Boolean).join(' · ') || 'Sin teléfono'}</span>
                                   <span className={`inline-flex mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium ${p.status === 'active' ? 'bg-emerald-50 text-emerald-700' : p.status === 'completed' ? 'bg-blue-50 text-blue-700' : 'bg-red-50 text-red-700'}`}>{p.status === 'active' ? 'Activo' : p.status === 'completed' ? 'Completado' : 'Retirado'}</span>
                                 </button>
                               </div>
@@ -4241,6 +4242,7 @@ export default function ProgramDetailPage() {
                     chatId={inlineChatId}
                     deviceId={inlineChatDeviceId}
                     device={whatsappChat.device || undefined}
+                    expectedContactId={selectedContact?.id || undefined}
                     initialChat={whatsappChat.chat || undefined}
                     suspended={mobileWorkspace}
                     isActive={!mobileWorkspace}

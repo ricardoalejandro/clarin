@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -52,6 +53,7 @@ func (s *Server) authorizeContactStatuses(c *fiber.Ctx) error {
 		return contactStatusError(c, whatsapp.ErrDeviceDisconnected)
 	}
 	c.Locals("contact_status_device", deviceID)
+	c.Locals("contact_status_can_reply", device.RuntimeCapabilities.CanReplyContactStatus)
 	return c.Next()
 }
 
@@ -139,4 +141,53 @@ func (s *Server) handleContactStatusView(c *fiber.Ctx) error {
 		return contactStatusError(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true, "viewed": true})
+}
+
+// The URL holds the opaque status handle. The immutable manual-send body
+// and headers must refer to that same chat and line before claiming a send.
+func (s *Server) validateContactStatusReply(c *fiber.Ctx) error {
+	if c.Locals("contact_status_can_reply") != true {
+		return c.Status(409).JSON(fiber.Map{"success": false, "code": "status_reply_unsupported", "error": "Esta línea no admite respuestas a estados."})
+	}
+	ref, err := parseContactStatusRef(c)
+	if err != nil {
+		return err
+	}
+	m, _ := c.Locals("manual_send").(*manualSend)
+	if m == nil || !m.queued || m.account != ref.account || m.device != ref.device || m.chat != ref.chat ||
+		m.revision == nil || (!strings.HasSuffix(m.recipient, "@s.whatsapp.net") && !strings.HasSuffix(m.recipient, "@lid")) {
+		return fiber.ErrBadRequest
+	}
+	var req struct {
+		Body string `json:"body"`
+	}
+	if c.BodyParser(&req) != nil || strings.TrimSpace(req.Body) == "" || utf8.RuneCountInString(req.Body) > 4096 || strings.ContainsRune(req.Body, 0) {
+		return c.Status(422).JSON(fiber.Map{"success": false, "code": "invalid_status_reply", "error": "Escribe una respuesta de hasta 4096 caracteres."})
+	}
+	c.Locals("contact_status_ref", ref)
+	c.Locals("contact_status_text", strings.TrimSpace(req.Body))
+	return c.Next()
+}
+
+func (s *Server) handleContactStatusReply(c *fiber.Ctx) error {
+	ref := c.Locals("contact_status_ref").(contactStatusRef)
+	m := c.Locals("manual_send").(*manualSend)
+	ctx, cancel := context.WithTimeout(c.Context(), 35*time.Second)
+	defer cancel()
+	if err := s.ensureOutboundContactAllowed(ctx, ref.account, m.recipient); err != nil {
+		if rejection, ok := err.(*fiber.Error); ok {
+			return c.Status(rejection.Code).JSON(fiber.Map{"success": false, "code": "do_not_contact", "error": rejection.Message})
+		}
+		return fiber.ErrInternalServerError
+	}
+	message, err := s.pool.ReplyContactStatus(ctx, ref.account, ref.device, ref.chat, ref.id, c.Locals("contact_status_text").(string))
+	if err != nil {
+		if errors.Is(err, whatsapp.ErrOutboundSuppressed) {
+			return c.Status(409).JSON(fiber.Map{"success": false, "code": "do_not_contact", "error": "Este contacto está marcado como No contactar."})
+		}
+		// The manual-send ledger owns uncertain results after handoff.
+		return contactStatusError(c, err)
+	}
+	s.invalidateChatCaches(ref.account, &ref.chat)
+	return manualSendSuccess(c, message)
 }

@@ -170,6 +170,7 @@ services:
       # Own statuses remain disabled until each capability is proven with a real WhatsApp Web device.
       WHATSAPP_STATUS_ENABLED: ${WHATSAPP_STATUS_ENABLED:-true}
       WHATSAPP_STATUS_SYNC_ENABLED: ${WHATSAPP_STATUS_SYNC_ENABLED:-true}
+      WHATSAPP_STATUS_REPLY_DEVICE_IDS: ${WHATSAPP_STATUS_REPLY_DEVICE_IDS:-}
       PUBLIC_URL: "https://clarin.naperu.cloud"
       # AI Assistant (Eros)
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

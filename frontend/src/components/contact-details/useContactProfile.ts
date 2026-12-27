@@ -19,7 +19,14 @@ function preserveNewerAvatar(previous: ContactProfileContact | null, incoming: C
 
 function normalizeContact(contact: Partial<ContactProfileContact> | null | undefined): ContactProfileContact | null {
   if (!contact?.id) return null
-  return { ...contact, id: contact.id, structured_tags: Array.isArray(contact.structured_tags) ? contact.structured_tags : [], extra_phones: Array.isArray(contact.extra_phones) ? contact.extra_phones : [], custom_field_values: Array.isArray(contact.custom_field_values) ? contact.custom_field_values : [] }
+  return {
+    ...contact, id: contact.id,
+    // Optional handle fields omitted by a fresh profile must clear old list projections.
+    whatsapp_username: contact.whatsapp_username, observed_whatsapp_username: contact.observed_whatsapp_username,
+    structured_tags: Array.isArray(contact.structured_tags) ? contact.structured_tags : [],
+    extra_phones: Array.isArray(contact.extra_phones) ? contact.extra_phones : [],
+    custom_field_values: Array.isArray(contact.custom_field_values) ? contact.custom_field_values : [],
+  }
 }
 
 export function mergeContactObservations(previous: Observation[], incoming: Observation[]) {

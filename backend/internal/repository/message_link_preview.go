@@ -34,10 +34,13 @@ func validateMessageLinkPreviewTx(ctx context.Context, tx pgx.Tx, msg *domain.Me
 		msg.LinkPreview, msg.LinkPreviewMediaAssetID = nil, nil
 		return nil
 	}
-	preview := domain.ReceivedMessageLinkPreview(*msg.Body, msg.LinkPreview.URL, msg.LinkPreview.Title, msg.LinkPreview.Description)
+	preview := domain.ValidatedMessagePreview(*msg.Body, *msg.LinkPreview)
 	if preview == nil {
 		msg.LinkPreview, msg.LinkPreviewMediaAssetID = nil, nil
 		return nil
+	}
+	if preview.Origin == "source" {
+		msg.LinkPreviewMediaAssetID = nil
 	}
 	if msg.LinkPreviewMediaAssetID != nil {
 		var key string
@@ -274,9 +277,9 @@ func (r *MessageRepository) HydrateLinkPreviews(ctx context.Context, accountID, 
 		if len(raw) > 0 && !revoked && !viewOnce && body != nil {
 			var stored domain.MessageLinkPreview
 			if json.Unmarshal(raw, &stored) == nil {
-				preview = domain.ReceivedMessageLinkPreview(*body, stored.URL, stored.Title, stored.Description)
+				preview = domain.ValidatedMessagePreview(*body, stored)
 			}
-			if preview != nil && key != nil && ValidLinkPreviewObjectKey(accountID, *key) {
+			if preview != nil && preview.Origin != "source" && key != nil && ValidLinkPreviewObjectKey(accountID, *key) {
 				path := "/api/media/file/" + *key
 				preview.ThumbnailURL = &path
 			}

@@ -17,6 +17,7 @@ export function matchLoadedChats(rows: Chat[], query: string) {
   if (!terms.length) return []
   return rows.filter(chat => {
     const names = [chat.group?.subject, chat.name, chat.contact_name, chat.contact_custom_name]
+    if (query.trimStart().startsWith('@')) names.push(chat.whatsapp_username, chat.observed_whatsapp_username)
     if (!isGroupChat(chat)) names.push(formatPhone(chat.jid, chat.contact_phone))
     const keys = names.map(name => chatSearchKey(name || ''))
     return terms.every(term => keys.some(key => key.includes(term)))

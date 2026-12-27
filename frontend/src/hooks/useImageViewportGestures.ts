@@ -14,6 +14,8 @@ export type ImageViewportGestureOptions = {
   onScaleChange?: (scale: number) => void
   rotation?: number
   wheelMode?: 'modifier' | 'always'
+  /** Include the active dialog's margins and controls for Ctrl/Cmd+wheel only. */
+  wheelScopeRef?: RefObject<HTMLElement | null>
   panEnabled?: boolean
   doubleTapZoom?: boolean
 }
@@ -87,13 +89,16 @@ export function useImageViewportGestures(options: ImageViewportGestureOptions) {
     if (!options.active) return
     const viewport = options.viewportRef.current
     if (!viewport) return
+    const wheelScope = options.wheelScopeRef?.current ?? viewport
     const wheel = (event: WheelEvent) => {
-      if (!config.current.active || (config.current.wheelMode !== 'always' && !event.ctrlKey && !event.metaKey)) return
+      if (!config.current.active || event.defaultPrevented) return
+      const modified = event.ctrlKey || event.metaKey
+      if (!modified && (config.current.wheelMode !== 'always' || !viewport.contains(event.target as Node))) return
       if (event.cancelable) event.preventDefault()
       event.stopPropagation()
       if (!event.deltaY) return
       const normalized = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? Math.max(1, viewport.clientHeight) : 1)
-      const requested = event.ctrlKey || event.metaKey ? current.current.scale * Math.exp(-Math.max(-250, Math.min(250, normalized)) * .002) : current.current.scale + (normalized > 0 ? -.15 : .15)
+      const requested = modified ? current.current.scale * Math.exp(-Math.max(-250, Math.min(250, normalized)) * .002) : current.current.scale + (normalized > 0 ? -.15 : .15)
       zoomTo(requested, event.clientX, event.clientY)
     }
     const gestureStart = (event: Event) => {
@@ -111,7 +116,7 @@ export function useImageViewportGestures(options: ImageViewportGestureOptions) {
     const gestureEnd = (event: Event) => { if (event.cancelable) event.preventDefault(); safariGesture.current = null }
     const touchMove = (event: TouchEvent) => { if (event.touches.length >= 2 && event.cancelable) event.preventDefault() }
     const resize = () => { clearPointers(); reclamp() }
-    viewport.addEventListener('wheel', wheel, { passive: false })
+    wheelScope.addEventListener('wheel', wheel, { passive: false })
     viewport.addEventListener('gesturestart', gestureStart, { passive: false })
     viewport.addEventListener('gesturechange', gestureChange, { passive: false })
     viewport.addEventListener('gestureend', gestureEnd, { passive: false })
@@ -124,7 +129,7 @@ export function useImageViewportGestures(options: ImageViewportGestureOptions) {
     if (options.contentRef.current) observer?.observe(options.contentRef.current)
     return () => {
       clearPointers(); observer?.disconnect()
-      viewport.removeEventListener('wheel', wheel)
+      wheelScope.removeEventListener('wheel', wheel)
       viewport.removeEventListener('gesturestart', gestureStart)
       viewport.removeEventListener('gesturechange', gestureChange)
       viewport.removeEventListener('gestureend', gestureEnd)
@@ -133,7 +138,7 @@ export function useImageViewportGestures(options: ImageViewportGestureOptions) {
       window.removeEventListener('orientationchange', resize)
       window.visualViewport?.removeEventListener('resize', resize)
     }
-  }, [options.active, options.sourceKey, options.viewportRef, options.contentRef, clearPointers, reclamp, zoomTo])
+  }, [options.active, options.sourceKey, options.viewportRef, options.contentRef, options.wheelScopeRef, clearPointers, reclamp, zoomTo])
 
   const capture = useCallback((id: number) => { try { config.current.viewportRef.current?.setPointerCapture(id) } catch { /* Synthetic or ended pointer. */ } }, [])
   const startGesture = useCallback(() => {

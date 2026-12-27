@@ -48,6 +48,7 @@ func TestLogbookShortNameIdentityConvergesAcrossCaptureAndExport(t *testing.T) {
 		t.Fatalf("entry search lost short-name identity: %#v", entries)
 	}
 	// CSV and XLSX export both consume this stream.
+	logbookExec(t, pool, `UPDATE contacts c SET whatsapp_username='ana_handle' FROM event_participants ep WHERE ep.contact_id=c.id AND ep.id=$1`, f.alpha)
 	var exported []*domain.EventLogbookEntry
 	err = r.StreamEntries(ctx, f.account, f.event, lb.ID, lb.Version, func(entry *domain.EventLogbookEntry) error {
 		exported = append(exported, entry)
@@ -56,7 +57,7 @@ func TestLogbookShortNameIdentityConvergesAcrossCaptureAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(exported) != 1 || exported[0].ParticipantID != f.alpha || exported[0].ParticipantName != "Ana" {
+	if len(exported) != 1 || exported[0].ParticipantID != f.alpha || exported[0].ParticipantName != "Ana" || exported[0].WhatsAppUsername != "ana_handle" {
 		t.Fatalf("export identity differs from captured audience: %#v", exported)
 	}
 }

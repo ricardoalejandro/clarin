@@ -1,3 +1,5 @@
+import { validateWhatsAppUsername } from '@/lib/whatsappUsername'
+
 export const contactCreationLimits = {
   phone: 50,
   name: 255,
@@ -11,6 +13,7 @@ export const contactCreationLimits = {
 
 export interface ContactCreationForm {
   phone: string
+  whatsapp_username?: string
   name: string
   last_name: string
   email: string
@@ -29,7 +32,9 @@ const fieldLabels: Record<keyof typeof contactCreationLimits, string> = {
 }
 
 export function validateContactCreation(form: ContactCreationForm): string | null {
-  if (!form.phone.trim() && !form.name.trim()) return 'Se requiere teléfono o nombre'
+  const usernameError = validateWhatsAppUsername(form.whatsapp_username ?? '')
+  if (usernameError) return usernameError
+  if (!form.phone.trim() && !form.name.trim() && !form.whatsapp_username?.trim()) return 'Ingresa un usuario de WhatsApp, teléfono o nombre.'
   for (const field of Object.keys(contactCreationLimits) as (keyof typeof contactCreationLimits)[]) {
     if (Array.from((form[field] ?? '').trim()).length > contactCreationLimits[field]) {
       return `${fieldLabels[field]} admite como máximo ${contactCreationLimits[field]} caracteres.`

@@ -22,6 +22,9 @@ func logbookCSVText(value string) string {
 	}
 	return value
 }
+
+var logbookParticipantHeaders = []string{"Participación", "Contacto actual", "Teléfono actual", "Usuario de WhatsApp", "Etapa capturada", "Nota de bitácora", "Clave de etapa histórica"}
+
 func logbookExportRow(e *domain.EventLogbookEntry) []string {
 	phone := ""
 	if e.ParticipantPhone != nil {
@@ -31,14 +34,21 @@ func logbookExportRow(e *domain.EventLogbookEntry) []string {
 	if stage == "" {
 		stage = "Sin etapa"
 	}
-	return []string{e.ParticipantID.String(), e.ParticipantName, phone, stage, e.Notes, e.CaptureStageKey}
+	handle := strings.TrimLeft(strings.TrimSpace(e.ObservedUsername), "@")
+	if handle == "" {
+		handle = strings.TrimLeft(strings.TrimSpace(e.WhatsAppUsername), "@")
+	}
+	if handle != "" {
+		handle = "@" + handle
+	}
+	return []string{e.ParticipantID.String(), e.ParticipantName, phone, handle, stage, e.Notes, e.CaptureStageKey}
 }
 
 type logbookEntryStream func(context.Context, func(*domain.EventLogbookEntry) error) error
 
 func writeLogbookCSV(ctx context.Context, w io.Writer, lb *domain.EventLogbook, stream logbookEntryStream) error {
 	csvw := csv.NewWriter(w)
-	header := []string{"Fecha de bitácora", "Título", "Capturada el", "Participación", "Contacto actual", "Teléfono actual", "Etapa capturada", "Nota de bitácora", "Clave de etapa histórica"}
+	header := append([]string{"Fecha de bitácora", "Título", "Capturada el"}, logbookParticipantHeaders...)
 	if err := csvw.Write(header); err != nil {
 		return err
 	}
@@ -95,11 +105,11 @@ func writeLogbookXLSX(ctx context.Context, w io.Writer, lb *domain.EventLogbook,
 	if err != nil {
 		return err
 	}
-	if err = writer.SetColWidth(1, 6, 30); err != nil {
+	if err = writer.SetColWidth(1, len(logbookParticipantHeaders), 30); err != nil {
 		return err
 	}
 	header := []interface{}{}
-	for _, value := range []string{"Participación", "Contacto actual", "Teléfono actual", "Etapa capturada", "Nota de bitácora", "Clave de etapa histórica"} {
+	for _, value := range logbookParticipantHeaders {
 		header = append(header, excelize.Cell{StyleID: headerStyle, Value: value})
 	}
 	if err = writer.SetRow("A1", header); err != nil {
