@@ -23,10 +23,11 @@ export function isAlbumMedia(message: Message) {
   )
 }
 
-function joins(first: Message, previous: Message, next: Message) {
+function joins(first: Message, previous: Message, next: Message, isGroup: boolean) {
   if (first.account_id !== next.account_id || first.chat_id !== next.chat_id || first.device_id !== next.device_id ||
     first.is_from_me !== next.is_from_me || first.from_jid !== next.from_jid ||
     first.sender?.user_id !== next.sender?.user_id || first.sender?.origin !== next.sender?.origin ||
+    (!isGroup && first.sender?.whatsapp_author !== next.sender?.whatsapp_author) ||
     first.forwarding?.state !== next.forwarding?.state || first.album_id !== next.album_id) return false
 
   const start = new Date(first.timestamp)
@@ -40,7 +41,7 @@ function joins(first: Message, previous: Message, next: Message) {
 
 // Never mutate, replace, or count a group as one persisted message. The
 // chronological source still owns pagination, read boundaries and search.
-export function conversationRows(messages: Message[]): AlbumRow[] {
+export function conversationRows(messages: Message[], isGroup = false): AlbumRow[] {
   const rows: AlbumRow[] = []
   for (let index = 0; index < messages.length;) {
     const first = messages[index]
@@ -48,7 +49,7 @@ export function conversationRows(messages: Message[]): AlbumRow[] {
     rows.push(row)
     index++
     if (!isAlbumMedia(first)) continue
-    while (index < messages.length && isAlbumMedia(messages[index]) && joins(first, messages[index - 1], messages[index])) {
+    while (index < messages.length && isAlbumMedia(messages[index]) && joins(first, messages[index - 1], messages[index], isGroup)) {
       row.items ??= [first]
       row.items.push(messages[index++])
     }

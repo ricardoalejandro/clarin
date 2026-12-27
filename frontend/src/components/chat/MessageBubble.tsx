@@ -15,7 +15,7 @@ import MessageReactions, { QuickReactionButtons } from './MessageReactions'
 import styles from './MessageBubble.module.css'
 import { displayMentionText, participantName } from '@/utils/chatGroups'
 import ChatMessageMedia from './ChatMessageMedia'
-import { AudioSender, GroupAuthor, GroupSenderGutter } from './ChatSender'
+import { AudioSender, GroupAuthor, GroupSenderGutter, PrivateWhatsAppAuthor } from './ChatSender'
 import ChatInlineImage from './ChatInlineImage'
 import { mediaRequest } from './chatMediaPath'
 import MessageLinkPreview from './MessageLinkPreview'
@@ -655,6 +655,8 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
     return emojiSegments.length >= 2 && emojiSegments.length <= 3 && textSegments.length === 0
   })()
   const hasPersistentTouchAction = !compactSelection && !isOptimistic && hasMessageActions
+  const authorClassName = hasVisualMedia ? 'px-3 pt-1.5 mb-0.5'
+    : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'
 
   // Revoked message — show "deleted" placeholder
   if (message.is_revoked) {
@@ -663,6 +665,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
         <div className={`max-w-[85%] sm:max-w-[70%] px-3 py-1.5 rounded-xl shadow-sm ${
           message.is_from_me ? 'bg-[#d9fdd3] rounded-br-none' : 'bg-white rounded-bl-none'
         }`}>
+          {!isGroup && <PrivateWhatsAppAuthor message={message} className="mb-0.5" />}
           <div className="flex items-center gap-1.5">
             <Ban className="w-3.5 h-3.5 text-slate-400" />
             <p className="text-slate-400 italic text-[14px]">
@@ -740,8 +743,11 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
                   }`
         }`}
       >
+        {!isGroup && message.sender?.whatsapp_author && (
+          <PrivateWhatsAppAuthor message={message} className={authorClassName} />
+        )}
         {isGroup && !groupedWithPrevious && !message.is_from_me && (
-          <GroupAuthor message={message} className={hasVisualMedia ? 'px-3 pt-1.5 mb-0.5' : isEmojiOnly || message.message_type === 'sticker' ? 'mb-1 w-fit rounded-md bg-white px-2 py-0.5' : 'mb-0.5'} />
+          <GroupAuthor message={message} className={authorClassName} />
         )}
 
         {forwardedLabel && <p data-whatsapp-ignore="true" className={`mb-1 flex items-start gap-1 break-words text-[12px] italic text-slate-500 ${hasVisualMedia ? 'px-3 pt-1' : message.message_type === 'sticker' ? 'rounded-md bg-white/90 px-2 py-1' : ''}`} aria-label={forwardedLabel}><Forward className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />{forwardedLabel}</p>}

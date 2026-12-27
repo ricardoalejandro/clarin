@@ -4,7 +4,7 @@ Indica el comportamiento observable, las cuentas afectadas y las dependencias de
 
 ## Entrega
 
-- [ ] Para cambios visibles, actualicé `backend/internal/api/novedades.txt` con la versión `1.0.N` y confirmé que N coincide con este PR. Expliqué en palabras sencillas qué puede hacer el usuario y dónde hacerlo. Las correcciones de esta entrega van en la misma entrada.
+- [ ] Revisé si el cambio merece aparecer en Novedades. Si el usuario puede notar y entender una mejora relevante, expliqué en palabras sencillas qué cambia y dónde en `backend/internal/api/novedades.txt`, con la versión `1.0.N` de este PR. Omití los detalles internos y los ajustes imperceptibles. Si ninguna mejora lo justifica, dejé la última entrada intacta.
 
 - [ ] Añadí un manifiesto nuevo en `deploy/portainer/changes/` para los cambios desplegables o expliqué por qué este PR no cambia el sistema activo.
 - [ ] Identifiqué servicios, procesos auxiliares, almacenamiento y nombres de variables nuevas. Excluí datos reales, credenciales, valores privados y respaldos.

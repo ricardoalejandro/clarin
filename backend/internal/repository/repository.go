@@ -1204,14 +1204,28 @@ var (
 )
 
 func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uuid.UUID, jid, name string) (*domain.Chat, error) {
-	if result, handled, err := createVerifiedPrivatePeer(ctx, r.db, accountID, deviceID, jid, name, name, true); handled {
+	return r.getOrCreate(ctx, accountID, deviceID, jid, name, false)
+}
+
+// GetOrCreateFromMessage accepts a WhatsApp Web sender's push name. It may
+// initialize an empty private chat or Contact name, never rename either one.
+func (r *ChatRepository) GetOrCreateFromMessage(ctx context.Context, accountID, deviceID uuid.UUID, jid, pushName string) (*domain.Chat, error) {
+	return r.getOrCreate(ctx, accountID, deviceID, jid, pushName, true)
+}
+
+func (r *ChatRepository) getOrCreate(ctx context.Context, accountID, deviceID uuid.UUID, jid, name string, preserveNames bool) (*domain.Chat, error) {
+	if domain.IsGroupJID(jid) {
+		return r.GetOrCreateGroup(ctx, accountID, deviceID, jid, name)
+	}
+	if preserveNames {
+		name = strings.TrimSpace(name)
+	}
+	opts := privatePeerOptions{wantChat: true, preserveNames: preserveNames}
+	if result, handled, err := createVerifiedPrivatePeer(ctx, r.db, accountID, deviceID, jid, name, name, opts); handled {
 		if err != nil {
 			return nil, err
 		}
 		return result.chat, nil
-	}
-	if domain.IsGroupJID(jid) {
-		return r.GetOrCreateGroup(ctx, accountID, deviceID, jid, name)
 	}
 	if strings.TrimSpace(jid) == "" {
 		return nil, fmt.Errorf("chat jid is required")
@@ -1236,12 +1250,12 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 			if _, err := r.db.Exec(ctx, `
 				UPDATE contacts
 				SET device_id = COALESCE(device_id, $2),
-				    name = COALESCE(NULLIF($3, ''), name),
-				    push_name = COALESCE(NULLIF($3, ''), push_name),
+				    name = CASE WHEN $6::bool AND BTRIM(name)<>'' THEN name ELSE COALESCE(NULLIF($3::text, ''), name) END,
+				    push_name = COALESCE(NULLIF($3::text, ''), push_name),
 				    phone = COALESCE(NULLIF(phone, ''), NULLIF($4, '')),
 				    updated_at = NOW()
 				WHERE account_id = $1 AND id = $5
-			`, accountID, deviceID, name, phone, *aliasContactID); err != nil {
+			`, accountID, deviceID, name, phone, *aliasContactID, preserveNames); err != nil {
 				return nil, err
 			}
 			chat := &domain.Chat{}
@@ -1251,11 +1265,11 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 				ON CONFLICT (account_id, channel_key, jid) DO UPDATE SET
 					device_id = EXCLUDED.device_id,
 					contact_id = EXCLUDED.contact_id,
-					name = CASE WHEN EXCLUDED.name != '' AND EXCLUDED.name IS NOT NULL THEN EXCLUDED.name ELSE chats.name END,
+					name = CASE WHEN $7::bool AND BTRIM(chats.name)<>'' THEN chats.name ELSE COALESCE(NULLIF(EXCLUDED.name,''), chats.name) END,
 					updated_at = NOW()
 				RETURNING id, account_id, device_id, contact_id, jid, name, last_message, last_message_at,
 				          unread_count, is_archived, is_pinned, created_at, updated_at
-			`, accountID, deviceID, *aliasContactID, jid, name, channelKey).Scan(
+			`, accountID, deviceID, *aliasContactID, jid, name, channelKey, preserveNames).Scan(
 				&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name,
 				&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
 				&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt,
@@ -1276,7 +1290,7 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 			VALUES ($1, $2, $3, $5, $4, $4, $6)
 			ON CONFLICT (account_id, jid) DO UPDATE SET
 				device_id = COALESCE(contacts.device_id, EXCLUDED.device_id),
-				name = COALESCE(NULLIF(EXCLUDED.name, ''), contacts.name),
+				name = CASE WHEN $8::bool AND BTRIM(contacts.name)<>'' THEN contacts.name ELSE COALESCE(NULLIF(EXCLUDED.name,''), contacts.name) END,
 				push_name = COALESCE(NULLIF(EXCLUDED.push_name, ''), contacts.push_name),
 				phone = COALESCE(NULLIF(EXCLUDED.phone, ''), contacts.phone),
 				updated_at = NOW()
@@ -1287,7 +1301,7 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 			ON CONFLICT (account_id, channel_key, jid) DO UPDATE SET
 				device_id = EXCLUDED.device_id,
 				contact_id = COALESCE(chats.contact_id, EXCLUDED.contact_id),
-				name = CASE WHEN EXCLUDED.name != '' AND EXCLUDED.name IS NOT NULL THEN EXCLUDED.name ELSE chats.name END
+				name = CASE WHEN $8::bool AND BTRIM(chats.name)<>'' THEN chats.name ELSE COALESCE(NULLIF(EXCLUDED.name,''), chats.name) END
 			RETURNING id, account_id, device_id, contact_id, jid, name, last_message, last_message_at,
 			          unread_count, is_archived, is_pinned, created_at, updated_at
 		)
@@ -1299,7 +1313,7 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 		       contact.created
 		FROM upserted_chat
 		CROSS JOIN contact
-	`, accountID, deviceID, jid, name, phone, isGroup, channelKey).Scan(
+	`, accountID, deviceID, jid, name, phone, isGroup, channelKey, preserveNames).Scan(
 		&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name,
 		&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
 		&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt, &chat.ContactCreated,
@@ -1644,21 +1658,32 @@ func (r *ChatRepository) CreateAndLinkContact(ctx context.Context, accountID, ch
 		return uuid.Nil, ErrContactIdentityConflict
 	}
 
+	// The operator supplied a CRM name, not a WhatsApp push name. A matching
+	// Contact may already have a name chosen by another operator.
+	name = strings.TrimSpace(name)
 	var contactID uuid.UUID
 	if len(matchingIDs) == 1 {
 		contactID = matchingIDs[0]
+		if _, err := tx.Exec(ctx, `
+			UPDATE contacts SET custom_name=$3::text, updated_at=NOW()
+			WHERE account_id=$1 AND id=$2 AND is_group=FALSE
+			  AND NULLIF(BTRIM(custom_name),'') IS NULL AND $3::text<>''
+		`, accountID, contactID, name); err != nil {
+			return uuid.Nil, err
+		}
 	} else {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO contacts (account_id,device_id,jid,phone,name,push_name,is_group)
-			VALUES ($1,$2,$3,NULLIF($4,''),$5,$5,FALSE)
+			INSERT INTO contacts (account_id,device_id,jid,phone,name,custom_name,is_group)
+			VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5::text,''),NULLIF($5::text,''),FALSE)
 			ON CONFLICT (account_id,jid) DO UPDATE SET
 				device_id=COALESCE(contacts.device_id,EXCLUDED.device_id),
 				phone=COALESCE(NULLIF(contacts.phone,''),EXCLUDED.phone),
 				name=COALESCE(NULLIF(contacts.name,''),EXCLUDED.name),
-				push_name=COALESCE(NULLIF(contacts.push_name,''),EXCLUDED.push_name),
+				custom_name=CASE WHEN NULLIF(BTRIM(contacts.custom_name),'') IS NULL
+					THEN EXCLUDED.custom_name ELSE contacts.custom_name END,
 				updated_at=NOW()
 			RETURNING id
-		`, accountID, deviceID, jid, phone, strings.TrimSpace(name)).Scan(&contactID); err != nil {
+		`, accountID, deviceID, jid, phone, name).Scan(&contactID); err != nil {
 			return uuid.Nil, err
 		}
 	}
@@ -2665,7 +2690,7 @@ func (r *MessageRepository) GetRecentStickers(ctx context.Context, accountID uui
 
 func (r *ContactRepository) GetOrCreate(ctx context.Context, accountID uuid.UUID, deviceID *uuid.UUID, jid, phone, name, pushName string, isGroup bool) (*domain.Contact, error) {
 	if !isGroup && deviceID != nil {
-		if result, handled, err := createVerifiedPrivatePeer(ctx, r.db, accountID, *deviceID, jid, name, pushName, false); handled {
+		if result, handled, err := createVerifiedPrivatePeer(ctx, r.db, accountID, *deviceID, jid, name, pushName, privatePeerOptions{}); handled {
 			if err != nil {
 				return nil, err
 			}

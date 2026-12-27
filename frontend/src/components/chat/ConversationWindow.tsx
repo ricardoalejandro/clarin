@@ -30,7 +30,8 @@ type Props = {
 // Album membership is a display projection. Viewer selection follows the
 // original message ID through prepends, WebSocket changes and virtual unmounts.
 export function ConversationWindow({ ref, rows, chat, anchor, viewport, active = true, author, onOpenSender, target, loadEarlier, children }: Props) {
-  const groups = useMemo(() => conversationRows(rows), [rows])
+  const isGroup = isGroupChat(chat)
+  const groups = useMemo(() => conversationRows(rows, isGroup), [rows, isGroup])
   const [viewId, open] = useState('')
   const [selected, showDetail] = useState<{ id: string; target?: string }>()
   const items = active && viewId ? groups.find(row => row.items && albumMember(row, viewId))?.items : undefined
@@ -58,7 +59,7 @@ export function ConversationWindow({ ref, rows, chat, anchor, viewport, active =
     const detail = focused ?? result
     const album = {
       ids: row.items.map(item => item.id).join(' '),
-      grid: <MediaAlbum items={row.items} isGroup={isGroupChat(chat)} continued={groupChatMessages(rows[row.index - 1], row.first)} author={author} focused={detail} onOpen={open} onCollapse={focused && focused !== result ? () => showDetail(undefined) : undefined} />,
+      grid: <MediaAlbum items={row.items} isGroup={isGroup} continued={groupChatMessages(rows[row.index - 1], row.first)} author={author} focused={detail} onOpen={open} onCollapse={focused && focused !== result ? () => showDetail(undefined) : undefined} />,
       detail: Boolean(detail),
     }
     return children(detail ?? row.first, row.index, album)

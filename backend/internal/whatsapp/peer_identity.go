@@ -105,7 +105,7 @@ func (p *DevicePool) observePeerMessage(ctx context.Context, instance *DeviceIns
 		p.observePeerIdentities(ctx, instance, peerMigrationObservations(evt))
 		return
 	}
-	if evt.Info.Sender.IsEmpty() {
+	if evt.Info.Sender.IsEmpty() || (evt.Info.Chat.Server != types.GroupServer && !peerAuthoredMessage(evt)) {
 		return
 	}
 	at := evt.Info.Timestamp
@@ -366,6 +366,9 @@ func walkPeerHistory(ctx context.Context, data *waHistorySync.HistorySync, emit 
 			}
 			msg := entry.GetMessage()
 			if msg.GetKey().GetFromMe() || msg.GetPushName() == "" || msg.GetPushName() == "-" {
+				continue
+			}
+			if !domain.IsGroupJID(conv.GetID()) && (msg.GetIs1PBizBotMessage() || msg.GetOriginalSelfAuthorUserJIDString() != "" || aiInitiated(msg.GetMessage())) {
 				continue
 			}
 			raw := msg.GetKey().GetParticipant()

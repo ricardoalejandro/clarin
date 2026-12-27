@@ -554,12 +554,49 @@ func TestCRMMigrationDirtyAndIdempotent(t *testing.T) {
 	`, createChatID, accountID, deviceID); err != nil {
 		t.Fatal(err)
 	}
-	createdContactID, err := chatRepos.Chat.CreateAndLinkContact(ctx, accountID, createChatID, "Contacto creado")
+	createdContactID, err := chatRepos.Chat.CreateAndLinkContact(ctx, accountID, createChatID, "  Contacto creado  ")
 	if err != nil {
 		t.Fatalf("create and link Contact atomically: %v", err)
 	}
-	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE id=$1 AND account_id=$2 AND phone='51999900006'`, 1, createdContactID, accountID)
+	assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE id=$1 AND account_id=$2 AND phone='51999900006'
+		AND name='Contacto creado' AND custom_name='Contacto creado' AND push_name IS NULL`, 1, createdContactID, accountID)
 	assertInt(t, db, `SELECT COUNT(*) FROM chats WHERE id=$1 AND account_id=$2 AND contact_id=$3`, 1, createChatID, accountID, createdContactID)
+	t.Run("CreateAndLinkContactRetry", func(t *testing.T) {
+		id, err := chatRepos.Chat.CreateAndLinkContact(ctx, accountID, createChatID, "Otro nombre")
+		if err != nil || id != createdContactID {
+			t.Fatalf("retry did not reuse the linked Contact: %v", err)
+		}
+		assertInt(t, db, `SELECT COUNT(*) FROM contacts WHERE account_id=$1 AND id=$2
+			AND custom_name='Contacto creado' AND push_name IS NULL`, 1, accountID, id)
+	})
+	for _, tc := range []struct {
+		test, phone, existing, want string
+	}{
+		{"CreateAndLinkContactMatch", "51999900121", "", "Nombre manual"},
+		{"CreateAndLinkContactPreservesCustomName", "51999900122", "Nombre anterior", "Nombre anterior"},
+	} {
+		t.Run(tc.test, func(t *testing.T) {
+			ownerID, chatID := uuid.New(), uuid.New()
+			jid := tc.phone + "@s.whatsapp.net"
+			if _, err := db.Exec(ctx, `
+				INSERT INTO contacts (id,account_id,jid,phone,name,push_name,custom_name)
+				VALUES ($1,$2,$3,$4,'Origen','WhatsApp',NULLIF($5::text,''))
+			`, ownerID, accountID, jid, tc.phone, tc.existing); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO chats (id,account_id,device_id,jid) VALUES ($1,$2,$3,$4)`,
+				chatID, accountID, deviceID, jid); err != nil {
+				t.Fatal(err)
+			}
+			id, err := chatRepos.Chat.CreateAndLinkContact(ctx, accountID, chatID, "Nombre manual")
+			if err != nil || id != ownerID {
+				t.Fatalf("expected the matching Contact to be reused: %v", err)
+			}
+			assertInt(t, db, `SELECT COUNT(*) FROM contacts c JOIN chats ch ON ch.account_id=c.account_id AND ch.contact_id=c.id
+				WHERE c.account_id=$1 AND c.id=$2 AND ch.id=$3 AND c.custom_name=$4 AND c.name='Origen' AND c.push_name='WhatsApp'`,
+				1, accountID, ownerID, chatID, tc.want)
+		})
+	}
 	if _, err := db.Exec(ctx, `ALTER TABLE chats ALTER COLUMN contact_id SET NOT NULL`); err != nil {
 		t.Fatalf("restore Contact parent invariant: %v", err)
 	}

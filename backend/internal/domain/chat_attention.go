@@ -12,9 +12,10 @@ var ErrSendOutcomePending = errors.New("WhatsApp aceptó el envío. Pendiente de
 
 // MessageSender is an immutable attribution, never a name supplied by the composer.
 type MessageSender struct {
-	UserID *uuid.UUID `json:"user_id,omitempty"`
-	Name   string     `json:"name,omitempty"`
-	Origin string     `json:"origin"`
+	UserID         *uuid.UUID `json:"user_id,omitempty"`
+	Name           string     `json:"name,omitempty"`
+	Origin         string     `json:"origin"`
+	WhatsAppAuthor string     `json:"whatsapp_author,omitempty"`
 }
 
 type MessageSendContext struct {

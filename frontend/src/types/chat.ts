@@ -109,7 +109,7 @@ export interface Message {
   mentions?: ChatMention[]
   quoted_sender_name?: string
   send_phase?: 'queued' | 'uploading' | 'sending' | 'uncertain'
-  sender?: { user_id?: string; name?: string; origin: string }
+  sender?: { user_id?: string; name?: string; origin: string; whatsapp_author?: 'agent' | 'unverified' }
   id: string
   device_id?: string | null
   message_id: string

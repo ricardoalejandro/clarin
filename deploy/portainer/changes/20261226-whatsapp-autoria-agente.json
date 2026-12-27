@@ -1,0 +1,16 @@
+{
+  "summary": "Conserva el nombre del contacto al recibir mensajes privados de WhatsApp Web. Distingue al agente de la línea y señala los mensajes con datos contradictorios de autoría.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Vincular una ficha y recibir un mensaje con otro nombre de perfil. Verificar el nombre elegido en la lista, el encabezado y al responder.",
+    "Comprobar que un agente verificado queda como saliente, sin lectura pendiente ni automatización de entrada, y que una respuesta auténtica conserva su dirección.",
+    "Repetir con reenvíos, otro remitente, una sesión distinta e historial. Confirmar que los datos contradictorios no cambian el nombre del contacto ni se atribuyen al agente.",
+    "Contrastar el siguiente seguimiento del agente con WhatsApp en la línea de origen. Verificar la autoría y los indicadores sin registrar el contenido."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización separada, volver a las imágenes anteriores y conservar las escrituras. El campo opcional del remitente usa el JSON existente. La versión anterior puede volver a sobrescribir nombres y no muestra las etiquetas de autoría. No modificar mensajes históricos."
+}

@@ -30,7 +30,7 @@ import { useChatSendActor, sendActorIsCurrent } from './useChatSendActor'
 import { applyDeviceDeletionResult, isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 import type { DeviceDeletionResult } from '@/types/chat'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
-import { getChatDisplayName } from '@/utils/chat'
+import { getChatDisplayName, getReplyAuthor } from '@/utils/chat'
 import WhatsAppTextInput, { WhatsAppTextInputHandle } from '../WhatsAppTextInput'
 import ImageViewer from './ImageViewer'
 import { useChatHistoryLayer } from './useChatHistoryLayer'
@@ -3873,7 +3873,7 @@ function ChatPanelSession({ chatId, messageTarget, deviceId: initialDeviceId, de
                   {replyingTo && (
                     <div className="flex items-center justify-between gap-3 border-b border-emerald-100 px-3 py-2">
                       <div className="min-w-0 flex-1 border-l-4 border-emerald-500 pl-2.5 text-xs">
-                        <p className="truncate font-bold text-emerald-700">Respondiendo a {replyingTo.is_from_me ? 'ti' : (replyingTo.from_name || getChatDisplayName(chat))}</p>
+                        <p className="truncate font-bold text-emerald-700">Respondiendo a {getReplyAuthor(chat, replyingTo)}</p>
                         <p className="line-clamp-1 text-slate-600">{replyingTo.body || replyingTo.media_filename || (replyingTo.message_type === 'image' ? 'Foto' : replyingTo.message_type === 'video' ? 'Video' : replyingTo.message_type === 'gif' ? 'GIF' : replyingTo.message_type === 'audio' ? 'Audio' : 'Mensaje multimedia')}</p>
                       </div>
                       <button type="button" disabled={sendingMessage} onClick={() => setReplyingTo(null)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-40" aria-label="Cancelar respuesta"><X className="h-4 w-4" /></button>

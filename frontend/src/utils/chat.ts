@@ -1,4 +1,4 @@
-import { Chat } from '@/types/chat'
+import type { Chat, Message } from '@/types/chat'
 import { isGroupChat } from './chatGroups'
 import { orderInbox } from './chatInbox'
 
@@ -47,6 +47,20 @@ export const getChatDisplayName = (chat: Chat): string => {
   const pn = cleanName(chat.name)
   if (pn) return pn
   return formatPhone(chat.jid, chat.contact_phone) || (isPendingChatIdentity(chat) ? 'Contacto de WhatsApp' : chat.jid)
+}
+
+export function privateWhatsAppAuthorLabel(sender: Message['sender']) {
+  if (sender?.whatsapp_author === 'agent') return 'Agente de WhatsApp'
+  if (sender?.whatsapp_author === 'unverified') return 'Autor sin confirmar'
+}
+
+export function getReplyAuthor(chat: Chat, message: Pick<Message, 'is_from_me' | 'from_name' | 'sender'>): string {
+  if (!isGroupChat(chat)) {
+    const label = privateWhatsAppAuthorLabel(message.sender)
+    if (label) return label
+    if (!message.is_from_me && cleanName(chat.contact_custom_name)) return getChatDisplayName(chat)
+  }
+  return message.is_from_me ? 'ti' : message.from_name || getChatDisplayName(chat)
 }
 
 export type ChatIdentityReconciliation = {
