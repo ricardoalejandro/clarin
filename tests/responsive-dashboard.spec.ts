@@ -255,7 +255,7 @@ function mockAcademicConfig() {
   }
 }
 
-function mockApiPayload(url: URL, method = 'GET', requestBody?: any) {
+function mockApiPayload(url: URL, method = 'GET', requestBody?: any, currentContactId = 'contact-1') {
   const path = url.pathname
   if (path === '/api/settings/lead-policy') {
     return { success: true, policy: { account_id: 'account-responsive', leads_enabled: true, lead_automation_enabled: true, leads_policy_version: 1 } }
@@ -440,8 +440,8 @@ function mockApiPayload(url: URL, method = 'GET', requestBody?: any) {
   if (path === '/api/chats/chat-1') {
     return {
       success: true,
-      chat: { id: 'chat-1', jid: '51999999999@s.whatsapp.net', name: 'Contacto móvil', device_id: 'device-1', device_name: 'Canal QA', contact_phone: '51999999999', last_message: 'Mensaje de prueba responsiva', last_message_at: mockNow, unread_count: 2 },
-      contact: { ...mockCanonicalContact, is_group: false },
+      chat: { id: 'chat-1', contact_id: currentContactId, jid: '51999999999@s.whatsapp.net', name: 'Contacto móvil', device_id: 'device-1', device_name: 'Canal QA', contact_phone: '51999999999', last_message: 'Mensaje de prueba responsiva', last_message_at: mockNow, unread_count: 2 },
+      contact: { ...mockCanonicalContact, id: currentContactId, is_group: false },
       device: { id: 'device-1', name: 'Canal QA', phone: '51999999999', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: mockWhatsAppRuntimeCapabilities },
       opportunities: [mockLeadSnapshot],
       lead: mockLeadSnapshot,
@@ -458,14 +458,17 @@ function mockApiPayload(url: URL, method = 'GET', requestBody?: any) {
     { id: 'message-emoji-1', account_id: 'account-responsive', device_id: 'device-1', chat_id: 'chat-1', message_id: 'wa-emoji-1', from_jid: '51999999999@s.whatsapp.net', from_name: 'Contacto móvil', body: '👨‍👩‍👧‍👦', message_type: 'text', is_from_me: false, is_read: true, status: 'read', timestamp: new Date(Date.now() - 10_000).toISOString(), created_at: new Date(Date.now() - 10_000).toISOString() },
   ] }
   if (path === '/api/chats/chat-1/read' && method === 'POST') {
-    return { success: true, chat_id: 'chat-1', unread_count: 0, read_through: requestBody?.through_message_id || '' }
+    return {
+      success: true, chat_id: 'chat-1', unread_count: 0, read_through: requestBody?.through_message_id || '',
+      chat_state: { chat_id: 'chat-1', unread_count: 0, state_version: 2, needs_reply: true, waiting_since: mockNow },
+    }
   }
   if (path.startsWith('/api/chats/resolve-whatsapp/')) {
     const phone = path.split('/').pop() || '5192300100'
     return { success: true, phone, jid: `${phone}@s.whatsapp.net`, chat: null, historical_phone: '', devices: [{ id: 'device-1', name: 'Canal QA', phone: '51999999999', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: mockWhatsAppRuntimeCapabilities, historical_relation: 'new_chat' }], mode: 'open_direct' }
   }
   if (path === '/api/chats/new') {
-    return { success: true, chat: { id: 'chat-1', jid: '51999999999@s.whatsapp.net', name: 'Contacto móvil', device_id: 'device-1', device_name: 'Canal QA', contact_phone: '51999999999', last_message: 'Mensaje de prueba responsiva', last_message_at: mockNow, unread_count: 0 } }
+    return { success: true, chat: { id: 'chat-1', contact_id: currentContactId, jid: '51999999999@s.whatsapp.net', name: 'Contacto móvil', device_id: 'device-1', device_name: 'Canal QA', contact_phone: '51999999999', last_message: 'Mensaje de prueba responsiva', last_message_at: mockNow, unread_count: 0 } }
   }
   if (path === '/api/leads/lead-1/interactions') {
     return { success: true, interactions: [{ id: 'lead-note-1', contact_id: 'contact-1', lead_id: 'lead-1', type: 'note', notes: 'Seguimiento exclusivo de la oportunidad', created_by_name: 'Asesora QA', created_at: mockNow }] }
@@ -689,7 +692,7 @@ type MockWebSocketControl = {
 
 async function installMockSession(page: Page): Promise<MockWebSocketControl> {
   let activeSocket: WebSocketRoute | null = null
-  let retryPdfRequests = 0
+  let currentContactId = 'contact-1'
   const clientMessages: string[] = []
   await page.routeWebSocket('**/ws**', socket => {
     activeSocket = socket
@@ -706,10 +709,8 @@ async function installMockSession(page: Page): Promise<MockWebSocketControl> {
       return
     }
     if (requestPath === '/api/media/test-document.pdf' || requestPath === '/api/media/test-document-retry.pdf') {
-      // Next development mode mounts effects twice under React StrictMode. Fail
-      // both initial session requests so the visible session reaches its error
-      // state; the explicit user retry is the next successful request.
-      if (requestPath.endsWith('test-document-retry.pdf') && retryPdfRequests++ < 2) {
+      // Keep the resource offline until the test restores connectivity.
+      if (requestPath.endsWith('test-document-retry.pdf')) {
         await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Fallo de red simulado' }) })
         return
       }
@@ -719,7 +720,11 @@ async function installMockSession(page: Page): Promise<MockWebSocketControl> {
     let requestBody: unknown
     try { requestBody = route.request().postDataJSON() } catch { requestBody = undefined }
     try {
-      const payload = mockApiPayload(new URL(route.request().url()), route.request().method(), requestBody)
+      if (requestPath === '/api/chats/new' && requestBody && typeof requestBody === 'object'
+        && 'contact_id' in requestBody && typeof requestBody.contact_id === 'string') {
+        currentContactId = requestBody.contact_id
+      }
+      const payload = mockApiPayload(new URL(route.request().url()), route.request().method(), requestBody, currentContactId)
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload) })
     } catch (error) {
       await route.fulfill({
@@ -1212,7 +1217,7 @@ async function installReactionMutationMock(page: Page) {
 async function openQuickReactions(page: Page, messageId: string, keyboard = false) {
   const message = page.locator(`[data-whatsapp-message-id="${messageId}"]`)
   await message.scrollIntoViewIfNeeded()
-  await message.hover()
+  await message.locator('[data-chat-bubble]').hover()
   const moreActions = message.getByRole('button', { name: 'Más acciones del mensaje' })
   if (keyboard) {
     await moreActions.focus()
@@ -1276,11 +1281,11 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await page.setViewportSize({ width: 375, height: 812 })
     await authenticate(page)
     await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
-    const readRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/chats/chat-1/read' && request.method() === 'POST')
+    const readResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chats/chat-1/read' && response.request().method() === 'POST')
 
     await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
 
-    expect((await readRequest).postDataJSON()).toEqual({ through_message_id: 'message-emoji-1' })
+    expect((await readResponse).request().postDataJSON()).toEqual({ through_message_id: 'message-emoji-1' })
     await page.goBack()
     await expect(page.getByRole('button', { name: 'Conversación con Contacto móvil' }).getByText('2', { exact: true })).toHaveCount(0)
   })
@@ -1975,6 +1980,8 @@ test.describe('Clarin responsive authenticated matrix', () => {
     const viewer = page.getByRole('dialog', { name: 'Vista previa de Documento para reintentar.pdf' })
     await expect(viewer.getByRole('alert')).toContainText('No pudimos mostrar este PDF')
     await expect(viewer.getByRole('link', { name: 'Descargar original' })).toHaveAttribute('download', 'Documento para reintentar.pdf')
+    await page.route('**/api/media/test-document-retry.pdf', route =>
+      route.fulfill({ status: 200, contentType: 'application/pdf', body: mockPdf }))
     await viewer.getByRole('button', { name: 'Reintentar' }).click()
     await expect(viewer.getByText('Página 1 de 2', { exact: true })).toBeVisible({ timeout: 20_000 })
   })
@@ -2009,64 +2016,180 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect(page.getByTestId('dashboard-mobile-header')).toBeVisible()
   })
 
-  test('Chats móvil selecciona por pulsación larga y adapta las acciones y el compositor', async ({ page }) => {
-    test.setTimeout(60_000)
-    await page.setViewportSize({ width: 375, height: 812 })
+  test.describe('Interacción táctil de mensajes', () => {
+    test.use({ hasTouch: true })
+
+    test('Chats móvil selecciona por pulsación larga y adapta las acciones y el compositor', async ({ page }) => {
+      test.setTimeout(60_000)
+      await page.setViewportSize({ width: 375, height: 812 })
+      await authenticate(page)
+      await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
+
+      await expect(page.getByText('Mensaje enviado para acciones', { exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Más acciones del mensaje' })).toHaveCount(0)
+
+      const selectedMessage = page.locator('[data-whatsapp-message-id="wa-out-1"] [role="group"]')
+      await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+      await page.waitForTimeout(550)
+      await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+
+      const selectionMenu = page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })
+      await expectInsideVisualViewport(page, selectionMenu)
+      await expect(selectionMenu.getByRole('menuitem', { name: 'Responder' })).toBeVisible()
+      await expect(selectionMenu.getByRole('menuitem', { name: 'Eliminar para todos' })).toBeVisible()
+
+      await selectionMenu.getByRole('menuitem', { name: 'Reenviar' }).click()
+      const forwardDialog = page.getByRole('dialog', { name: 'Reenviar mensaje' })
+      await expectInsideVisualViewport(page, forwardDialog)
+      await expect(forwardDialog.getByRole('textbox', { name: 'Buscar destino de reenvío' })).toBeVisible()
+      await page.getByRole('button', { name: 'Cerrar reenvío' }).click()
+
+      await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+      await page.waitForTimeout(550)
+      await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+      await selectionMenu.getByRole('menuitem', { name: 'Información del mensaje' }).click()
+      const infoDialog = page.getByRole('dialog', { name: 'Información del mensaje' })
+      await expectInsideVisualViewport(page, infoDialog)
+      await expect(infoDialog.getByText('Entregado')).toBeVisible()
+      await expect(infoDialog.getByText('Leído')).toBeVisible()
+      await page.getByRole('button', { name: 'Cerrar información del mensaje' }).click()
+
+      const composer = page.getByRole('textbox', { name: 'Escribe un mensaje…' })
+      await expect(page.getByRole('button', { name: 'Abrir selector de emojis' })).toBeVisible()
+      const attachments = page.getByRole('button', { name: 'Adjuntar archivo' })
+      await attachments.click()
+      await expectInsideVisualViewport(page, page.getByRole('menuitem', { name: 'Tomar una foto' }))
+      await page.keyboard.press('Escape')
+      await expect(attachments).toBeFocused()
+      await page.setViewportSize({ width: 412, height: 812 })
+      await expect(page.getByRole('button', { name: 'Tomar una foto' })).toBeVisible()
+      await composer.fill('Hola desde móvil')
+      await expect(page.getByRole('button', { name: 'Tomar una foto' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Enviar mensaje' })).toBeVisible()
+
+      await composer.fill('')
+      await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+      await page.waitForTimeout(550)
+      await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
+      await expect(selectionMenu).toBeVisible()
+      await page.goBack()
+      await expect(selectionMenu).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Ver detalles de la conversación' })).toBeVisible()
+    })
+  })
+
+  test('Chats adapta la bandeja al espacio disponible y conserva la lectura al redimensionar', async ({ page }, testInfo) => {
+    test.skip(!useMockSession, 'Utiliza conversaciones y dispositivos simulados')
+    test.setTimeout(90_000)
+    await page.setViewportSize({ width: 1670, height: 940 })
     await authenticate(page)
-    await page.goto(`${baseURL}/dashboard/chats`, { waitUntil: 'domcontentloaded' })
-    await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
-
-    await expect(page.getByText('Mensaje enviado para acciones', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Más acciones del mensaje' })).toHaveCount(0)
-
-    const selectedMessage = page.locator('[data-whatsapp-message-id="wa-out-1"] [role="group"]')
-    await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-    await page.waitForTimeout(550)
-    await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-
-    await expect(page.getByTestId('message-selection-header')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Responder mensaje' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Reenviar mensaje' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Eliminar mensaje para todos' })).toBeVisible()
-
-    await page.getByRole('button', { name: 'Reenviar mensaje' }).click()
-    const forwardDialog = page.getByRole('dialog', { name: 'Reenviar mensaje' })
-    await expectInsideVisualViewport(page, forwardDialog)
-    await expect(forwardDialog.getByPlaceholder('Buscar por nombre, teléfono...')).toBeVisible()
-    await page.getByRole('button', { name: 'Cerrar reenvío' }).click()
-
-    await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-    await page.waitForTimeout(550)
-    await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-    await expect(page.getByTestId('message-selection-header')).toBeVisible()
-
-    await page
-      .getByTestId('message-selection-header')
-      .getByRole('button', { name: 'Más acciones del mensaje' })
-      .click()
-    await page.getByRole('menuitem', { name: 'Información del mensaje' }).click()
-    const infoDialog = page.getByRole('dialog', { name: 'Información del mensaje' })
-    await expectInsideVisualViewport(page, infoDialog)
-    await expect(infoDialog.getByText('Entregado')).toBeVisible()
-    await expect(infoDialog.getByText('Leído')).toBeVisible()
-    await page.getByRole('button', { name: 'Cerrar información del mensaje' }).click()
-
-    const composer = page.getByRole('textbox', { name: 'Escribe un mensaje…' })
-    await expect(page.getByRole('button', { name: 'Abrir selector de emojis' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Adjuntar archivo' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Tomar una foto' })).toBeVisible()
-    await composer.fill('Hola desde móvil')
-    await expect(page.getByRole('button', { name: 'Tomar una foto' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Enviar mensaje' })).toBeVisible()
-
-    await composer.fill('')
-    await selectedMessage.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-    await page.waitForTimeout(550)
-    await selectedMessage.dispatchEvent('pointerup', { pointerType: 'touch', clientX: 180, clientY: 420, button: 0 })
-    await expect(page.getByTestId('message-selection-header')).toBeVisible()
-    await page.goBack()
-    await expect(page.getByTestId('message-selection-header')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Ver detalles de la conversación' })).toBeVisible()
+    const sample = [
+      ['Carolina Mejía', '¡Perfecto! Nos vemos el sábado.'],
+      ['Gabriel Pérez', '¿Aún hay cupos disponibles para mañana?'],
+      ['Equipo de diseño', 'María · Propuesta de portada'],
+      ['Daniela Villanueva', 'Te envié las fotos del taller.'],
+      ['Marcos Saavedra', 'Muchísimas gracias por el apoyo.'],
+      ['Mónica Ríos', 'Está confirmado.'],
+      ['Eduardo Paredes', '¿Me compartes la ubicación?'],
+      ['Ana Lucía Reyes', 'Quedamos a las seis.'],
+      ['Andrés Fuentes', 'Confirmo mi asistencia.'],
+      ['Mariela Cano', 'Te escribo por el curso de fotografía.'],
+      ['Natalia Torres', '¡Qué bonita quedó la portada!'],
+    ]
+    const now = Date.now()
+    const chats = Array.from({ length: 80 }, (_, index) => ({
+      id: 'chat-' + (index + 1), jid: (51999999999 - index) + '@s.whatsapp.net',
+      device_id: 'device-1', device_name: 'Recepción', name: sample[index % sample.length][0] + (index >= sample.length ? ' ' + index : ''),
+      last_message: sample[index % sample.length][1], last_message_at: new Date(now - (index * 50 + 2) * 60000).toISOString(),
+      unread_count: index === 1 ? 3 : index === 3 ? 1 : 0,
+    }))
+    await page.route(/\/api\/chats(\?.*)?$/, route => route.fulfill({ json: { success: true, chats, total: chats.length } }))
+    await page.route(/\/api\/chats\/chat-1(\?.*)?$/, route => route.fulfill({ json: { ...mockApiPayload(new URL(baseURL + "/api/chats/chat-1")), chat: chats[0] } }))
+    const messages = [
+      'Hola, buenas tardes. Quería saber si todavía hay cupos para el taller de fotografía de este sábado.',
+      'Me interesa participar con una amiga.',
+      '¡Hola, Carolina! Sí, todavía tenemos cupos disponibles.',
+      'El taller empieza a las 9 a. m. y termina a la 1 p. m. Incluye una salida al parque y una sesión para revisar las fotos en grupo.',
+      '¡Qué bueno! ¿Necesitamos llevar una cámara profesional?',
+      'Pueden participar con la cámara del celular. Lo importante es tener batería suficiente y espacio para guardar las fotos.',
+      '¡Genial! Entonces reserva dos lugares, por favor 😊',
+      'Listo, las esperamos a las dos.',
+      chats[0].last_message,
+    ].map((body, i) => ({
+      id: 'visual-' + i, message_id: 'wa-' + i, account_id: 'account-responsive', chat_id: 'chat-1', device_id: 'device-1',
+      body, from_jid: chats[0].jid, is_from_me: [2, 3, 5, 7].includes(i), message_type: 'text', is_read: true, status: 'read',
+      timestamp: new Date(now - (10 - i) * 60000).toISOString(), created_at: new Date(now - (10 - i) * 60000).toISOString(),
+    }))
+    await page.route(/\/api\/chats\/chat-1\/messages(\?.*)?$/, route => route.fulfill({ json: { success: true, messages } }))
+    await page.goto(baseURL + '/dashboard/chats', { waitUntil: 'domcontentloaded' })
+    const row = page.locator('[data-chat-row-id="chat-1"]')
+    const divider = page.getByRole('separator', { name: 'Cambiar ancho de la lista de chats' })
+    const viewport = page.locator('[data-chat-messages-viewport]')
+    const toolbar = page.locator('[data-chat-list-header]')
+    const fits = (element: Locator) => element.evaluate(node => node.scrollWidth <= node.clientWidth + 1)
+    await row.click()
+    await expect(viewport.getByText(chats[0].last_message)).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    await expect(row).toHaveCSS('height', '76px')
+    await expect(row.locator('h3')).toHaveCSS('font-size', '16px')
+    await expect(row).toHaveAttribute('aria-current', 'true')
+    const capture = async (name: string) => {
+      if (captureVisuals) await page.screenshot({ path: testInfo.outputPath(name + '.png'), animations: 'disabled' })
+    }
+    await capture('escritorio')
+    const shortReply = viewport.locator('[data-whatsapp-message-id="wa-7"]')
+    const shortBubble = shortReply.locator('[data-chat-bubble]')
+    await shortBubble.hover()
+    const react = shortReply.getByRole('button', { name: 'Reaccionar al mensaje' })
+    await expect(react).toHaveCSS('pointer-events', 'auto')
+    const bubbleBox = (await shortBubble.boundingBox())!
+    const reactBox = (await react.boundingBox())!
+    expect(reactBox.x + reactBox.width).toBeLessThanOrEqual(bubbleBox.x)
+    expect(bubbleBox.height).toBeLessThanOrEqual(36)
+    await expect(shortBubble.locator('[data-chat-stamp="inline"]')).toContainText(/\d{2}:\d{2}/)
+    await expect(shortBubble.getByLabel('Leído en WhatsApp')).toBeVisible()
+    await page.mouse.move(0, 0)
+    const initialWidth = Number(await divider.getAttribute('aria-valuenow'))
+    expect(initialWidth).toBeGreaterThan(360)
+    await divider.press('Home')
+    await expect(divider).toHaveAttribute('aria-valuenow', '320')
+    await expect.poll(() => fits(toolbar)).toBe(true)
+    await capture('estrecha')
+    await divider.press('Enter')
+    await expect(divider).toHaveAttribute('aria-valuenow', String(initialWidth))
+    await row.hover()
+    await row.getByRole('button', { name: /^Acciones para/ }).click()
+    await expectInsideVisualViewport(page, page.getByRole('menuitem', { name: 'Abrir conversación' }))
+    await page.keyboard.press('Escape')
+    await expect(row.getByRole('button', { name: /^Acciones para/ })).toBeFocused()
+    for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+      await page.setViewportSize({ width, height: 820 })
+      await expect(viewport).toBeVisible()
+      await expect.poll(() => fits(viewport)).toBe(true)
+      await expect.poll(() => viewport.locator('[data-chat-message-text]').evaluateAll(blocks => {
+        if (!blocks.length) return ['No hay burbujas de texto']
+        return blocks.flatMap((block, index) => {
+          const stamp = block.querySelector('[data-chat-stamp]')?.getBoundingClientRect()
+          const menu = block.closest('[data-chat-direction]')?.querySelector('button[aria-haspopup="menu"]')?.getBoundingClientRect()
+          const overlaps = (a: DOMRect, b: DOMRect) =>
+            a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1
+          if (!stamp || (menu && overlaps(stamp, menu))) return [index + ': metadatos']
+          const range = document.createRange()
+          range.selectNodeContents(block.firstElementChild!)
+          return Array.from(range.getClientRects()).flatMap(line =>
+            overlaps(line, stamp) ? [index + ': hora'] : menu && overlaps(line, menu) ? [index + ': menú'] : [])
+        })
+      })).toEqual([])
+      await expect(page.getByRole('button', { name: 'Adjuntar archivo' })).toBeVisible()
+      if (width === 375 || width === 1280) await capture('chat-' + width)
+    }
+    await page.getByRole('button', { name: 'Volver a la lista de chats' }).click()
+    await expect(row).toBeVisible()
+    await expect.poll(() => fits(toolbar)).toBe(true)
+    await capture('lista-320')
+    await page.setViewportSize({ width: 375, height: 812 })
+    await capture('lista-375')
   })
 
   test('Chats escritorio conserva sus acciones por mensaje y el compositor amplio', async ({ page }) => {
@@ -2077,11 +2200,16 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await page.getByRole('button', { name: 'Conversación con Contacto móvil' }).click()
 
     await expect(page.getByText('Mensaje enviado para acciones', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Más acciones del mensaje' })).toHaveCount(5)
+    // Each of the seven fixtures (including both PDFs) must expose exactly one action menu.
+    const rows = page.locator('[data-chat-message-id]')
+    await expect(rows).toHaveCount(7)
+    for (const row of await rows.all()) {
+      await expect(row.getByRole('button', { name: 'Más acciones del mensaje' })).toHaveCount(1)
+    }
     await expect(page.getByRole('button', { name: 'Adjuntar archivo' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Abrir selector de emojis' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Tomar una foto' })).toHaveCount(0)
-    await expect(page.getByTestId('message-selection-header')).toHaveCount(0)
+    await expect(page.getByRole('menu', { name: 'Acciones del mensaje seleccionado' })).toHaveCount(0)
   })
 
   test('WhatsApp conserva emoji y payload en Chats, Contactos, Programas, Leads y Eventos', async ({ page }) => {
@@ -2089,6 +2217,15 @@ test.describe('Clarin responsive authenticated matrix', () => {
     test.setTimeout(360_000)
     await page.setViewportSize({ width: 1440, height: 900 })
     await authenticate(page)
+
+    await page.route('**/api/messages/send', route => {
+      const body = route.request().postDataJSON()
+      return route.fulfill({ json: { success: true, operation_id: body.client_operation_id, message: {
+        id: 'sent-' + body.client_operation_id, message_id: 'wa-' + body.client_operation_id,
+        account_id: 'account-responsive', device_id: body.device_id, chat_id: body.chat_id, is_from_me: true,
+        message_type: 'text', body: body.body, status: 'sent', timestamp: new Date().toISOString(),
+      } } })
+    })
 
     for (const surface of whatsappParitySurfaces) {
       await test.step(surface.name, async () => {
@@ -2104,6 +2241,8 @@ test.describe('Clarin responsive authenticated matrix', () => {
           body: insertedEmoji,
         })
 
+        const sentId = (await sendRequest).postDataJSON().client_operation_id
+        await expect(page.locator(`[data-whatsapp-message-id="wa-${sentId}"]`)).toBeVisible()
         const textMessage = await reactWithQuickEmoji(page, 'wa-in-1', '👍')
         await expect.poll(() => reactions.requests.length).toBe(1)
         expect(reactions.requests[0]).toMatchObject({

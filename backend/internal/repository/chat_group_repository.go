@@ -195,10 +195,10 @@ func (r *ChatRepository) HydrateGroups(ctx context.Context, accountID uuid.UUID,
 		return nil
 	}
 	rows, err := r.db.Query(ctx, `SELECT g.chat_id,g.subject,g.description,g.membership_status,g.announce,g.is_admin,g.suspended,g.kind,jsonb_array_length(g.participants),g.synced_at,
- COALESCE(d.status='connected' AND d.delete_operation_id IS NULL,FALSE),ct.avatar_url,latest.from_name,latest.is_from_me
+ COALESCE(d.status='connected' AND d.delete_operation_id IS NULL,FALSE),ct.avatar_url
  FROM chat_groups g JOIN chats c ON c.account_id=g.account_id AND c.id=g.chat_id LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id
  LEFT JOIN contacts ct ON ct.account_id=c.account_id AND ct.id=c.contact_id
- LEFT JOIN LATERAL (SELECT from_name,is_from_me FROM messages WHERE account_id=c.account_id AND chat_id=c.id ORDER BY timestamp DESC,id DESC LIMIT 1) latest ON TRUE WHERE g.account_id=$1 AND g.chat_id=ANY($2::uuid[])`, accountID, ids)
+ WHERE g.account_id=$1 AND g.chat_id=ANY($2::uuid[])`, accountID, ids)
 	if err != nil {
 		return err
 	}
@@ -206,16 +206,12 @@ func (r *ChatRepository) HydrateGroups(ctx context.Context, accountID uuid.UUID,
 	for rows.Next() {
 		var id uuid.UUID
 		var connected bool
-		var fromName *string
-		var fromMe *bool
 		g := &domain.ChatGroup{}
-		if err = rows.Scan(&id, &g.Subject, &g.Description, &g.MembershipStatus, &g.Announce, &g.IsAdmin, &g.Suspended, &g.Kind, &g.ParticipantCount, &g.SyncedAt, &connected, &g.AvatarURL, &fromName, &fromMe); err != nil {
+		if err = rows.Scan(&id, &g.Subject, &g.Description, &g.MembershipStatus, &g.Announce, &g.IsAdmin, &g.Suspended, &g.Kind, &g.ParticipantCount, &g.SyncedAt, &connected, &g.AvatarURL); err != nil {
 			return err
 		}
 		g.ResolveSendCapability(connected)
 		byID[id].Group = g
-		byID[id].LastMessageFromName = fromName
-		byID[id].LastMessageFromMe = fromMe
 	}
 	return rows.Err()
 }

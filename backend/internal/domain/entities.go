@@ -543,6 +543,7 @@ type Chat struct {
 	Name                           *string     `json:"name,omitempty"`
 	LastMessageFromName            *string     `json:"last_message_from_name,omitempty"`
 	LastMessageFromMe              *bool       `json:"last_message_from_me,omitempty"`
+	LastMessageType                string      `json:"last_message_type,omitempty"`
 	LastMessage                    *string     `json:"last_message,omitempty"`
 	LastMessageAt                  *time.Time  `json:"last_message_at,omitempty"`
 	UnreadCount                    int         `json:"unread_count"`

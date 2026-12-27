@@ -1,0 +1,160 @@
+.inbox {
+  container: inbox / inline-size;
+  --ink: #171616;
+  --muted: #61605f;
+  --wash: #f6f5f4;
+  --selected: #f1eeeb;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 64px;
+  gap: 6px;
+  color: var(--ink);
+}
+
+.toolbar > h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  margin-right: 6px;
+}
+
+.header {
+  padding: 0 18px 10px;
+  flex: none;
+  background: white;
+}
+
+.line > button {
+  background: white;
+  border: 1px solid #e6e3e0;
+  gap: 6px;
+  border-radius: 999px;
+  padding-inline: 12px;
+  height: 36px;
+}
+
+.line > button > span { color: var(--ink); font-weight: 500; }
+.line > button:hover { background: var(--wash); }
+.toolbar > button { border-radius: 50%; }
+.toolbar > button:hover:not(.add) { background: var(--wash); }
+.add {
+  background: var(--ink);
+  color: white;
+}
+.add:hover { background: #343332; }
+
+.search {
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--wash);
+  height: 40px;
+  padding-inline: 16px 3px;
+  gap: 12px;
+  color: var(--muted);
+  margin-block: 2px 10px;
+}
+.search:focus-within {
+  background: white;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.search input::placeholder { color: var(--muted) !important; }
+
+.filters,
+.filters [role='group'] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.filters button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding-inline: 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #474644;
+  font-weight: 500;
+  border: 1px solid #d8d6d3;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.filters button:hover:enabled { background: var(--wash); }
+.filters button[aria-pressed='true'],
+.filters button[data-filtered='true'] {
+  background: var(--selected);
+  color: var(--ink);
+  border-color: #c5c1bc;
+  font-weight: 600;
+}
+.filters button:focus-visible,
+.search button:focus-visible { outline: 2px solid #008069; outline-offset: 1px; }
+.filters button:disabled { opacity: .5; cursor: not-allowed; }
+.filters > button { gap: 4px; padding-inline: 9px; }
+.filters > button > svg:first-child { display: none; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  cursor: pointer;
+  padding-inline: 13px 14px;
+  border-block: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 13px;
+  transition: background-color 120ms;
+}
+.row:hover { background-color: #f8f7f6; }
+.row[aria-current='true'] { background-color: var(--wash); }
+.row[data-checked='true'] { background-color: #e0f4ec; }
+.row:focus-visible { outline: 2px solid #008069; outline-offset: -2px; }
+.rowMenu {
+  position: absolute;
+  right: 5px;
+  bottom: 6px;
+  opacity: 0;
+  pointer-events: none;
+}
+.row:hover .rowMenu,
+.row:focus-within .rowMenu,
+.row[data-open] .rowMenu { opacity: 1; pointer-events: auto; }
+.row:is(:hover, :focus-within, [data-open]) [data-chat-preview] { padding-right: 28px; }
+
+@container inbox (max-width: 438px) {
+  .header { padding-inline: 13px; }
+  .filters, .filters [role='group'] { gap: 5px; }
+  .filters button { padding-inline: 10px; }
+  .filters > button > span { display: none; }
+  .filters > button > svg:first-child { display: block; }
+  .toolbar { gap: 3px; }
+}
+@container inbox (max-width: 389px) {
+  .toolbar > h2 { display: none; }
+  .row { gap: 12px; padding-inline: 9px 10px; }
+  .header { padding-inline: 10px; }
+  .filters button { padding-inline: 8px; }
+  .search { padding-left: 12px; gap: 8px; }
+}
+@container inbox (max-width: 338px) {
+  .filters button { font-size: 13px; padding-inline: 7px; }
+  .filters > button > svg:last-child { display: none; }
+  .toolbar { gap: 1px; }
+  .line > button { padding-inline: 9px; }
+}
+@media (hover:none), (pointer:coarse) {
+  .rowMenu { opacity: 1; bottom: 11px; right: 0; pointer-events: auto; }
+  .row [data-chat-preview] { padding-right: 29px; }
+  .filters button, .search, .line > button, .toolbar > button { min-height: 44px; }
+  .toolbar > button, .filters button { min-width: 44px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .row { transition: none; }
+}

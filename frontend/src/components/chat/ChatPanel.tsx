@@ -4,13 +4,13 @@ import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useContext, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Send, Paperclip, Pin, PinOff, Users, MoreVertical, Search, Phone, Video,
+  Send, Paperclip, Pin, PinOff, MoreVertical, Search, Phone, Video,
   ArrowLeft, Smile, Image as ImageIcon, FileText, X,
   Mic, Trash2, Reply, Check, CheckCheck, Download,
   CornerUpRight, Play, Pause, AlertCircle, User, RefreshCw,
-  ChevronDown, PanelRight, Camera, Copy, Info, Keyboard, Zap,
+  ChevronDown, PanelRight, Camera, Copy, Info, Keyboard, Zap, Plus,
 } from 'lucide-react'
-import { format } from 'date-fns'
+import { differenceInCalendarDays, format, startOfTomorrow } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { Chat, ChatState, Device, Message, ChatMention } from '@/types/chat'
 import { clearTyping, updateTyping, useChatTyping } from './chatTyping'
@@ -50,7 +50,8 @@ import ConversationMenu from './ConversationMenu'
 import type { SenderShortcut } from './ChatSender'
 import GroupDetailsPanel, { type GroupDetailsPanelHandle } from './GroupDetailsPanel'
 import GroupMentionInput from './GroupMentionInput'
-import { isGroupChat, groupWriteRestriction, groupReactionsUnavailable, chatAvatar } from '@/utils/chatGroups'
+import ChatAvatar from './ChatAvatar'
+import { isGroupChat, groupWriteRestriction, groupReactionsUnavailable } from '@/utils/chatGroups'
 import { hydrateMentions, serializeMentions, type MentionRange } from '@/utils/chatMentions'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { ChatInboxSession, matchesInboxAccount } from './chatInboxSession'
@@ -106,6 +107,18 @@ import {
 } from '@/utils/quickReplies'
 import { useContainerWidth } from '../responsive/useContainerWidth'
 import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayPortal, useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
+import styles from './ChatPanel.module.css'
+
+export function chatDayLabel(day: Date, today: Date): string {
+  const distance = differenceInCalendarDays(today, day)
+  if (distance === 0) return 'Hoy'
+  if (distance === 1) return 'Ayer'
+  if (distance > 1 && distance < 7) {
+    const name = format(day, 'EEEE', { locale: es })
+    return name.charAt(0).toUpperCase() + name.slice(1)
+  }
+  return format(day, 'dd/MM/yyyy')
+}
 
 type OutgoingMediaType = ChatMediaType | 'sticker'
 
@@ -344,6 +357,12 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     return () => cancelAnimationFrame(frame)
   }, [suspended, panelRef])
   const compactActions = panelWidth > 0 && panelWidth < 640
+  const viewportSize = panelWidth >= 600 ? 'wide' : panelWidth >= 390 ? 'compact' : 'narrow'
+  const [today, setToday] = useState(() => new Date())
+  useEffect(() => {
+    const timer = window.setTimeout(() => setToday(new Date()), startOfTomorrow().getTime() - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [today])
   const [touchKeyboard, setTouchKeyboard] = useState(false)
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
@@ -627,7 +646,9 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   const inputRef = useRef<WhatsAppTextInputHandle>(null)
   const captionInputRef = useRef<WhatsAppTextInputHandle>(null)
   const quickReplyAnchorRef = useRef<HTMLDivElement>(null)
+  const attachmentTriggerRef = useRef<HTMLButtonElement>(null)
   const quickReplyRequestRef = useRef<AbortController | null>(null)
+  const quickReplyDefaultReadyRef = useRef(false)
   const quickReplyRequestGenerationRef = useRef(0)
   const quickReplySettledQueryRef = useRef('')
   const quickReplyDefaultPageRef = useRef<QuickReplyPickerPage>({ replies: [], total: 0, hasMore: false, nextCursor: '' })
@@ -1866,6 +1887,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
       if (!response.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar las respuestas rápidas.')
       if (controller.signal.aborted || generation !== quickReplyRequestGenerationRef.current) return
       const incoming = Array.isArray(data.quick_replies) ? data.quick_replies : []
+      if (!query) quickReplyDefaultReadyRef.current = true
       setQuickReplyPage(previous => {
         const next = {
           replies: append ? mergeQuickReplyPages(previous.replies, incoming) : mergeQuickReplyPages([], incoming),
@@ -1896,15 +1918,22 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
 
   useEffect(() => {
     if (!showQuickReply) return
-    quickReplyRequestRef.current?.abort()
     if (!quickReplyFilter) {
+      // The toolbar can be opened before the initial catalogue arrives.
+      if (!quickReplySettledQueryRef.current && quickReplyRequestRef.current && !quickReplyRequestRef.current.signal.aborted) return
       quickReplySettledQueryRef.current = ''
+      if (!quickReplyDefaultReadyRef.current) {
+        void loadQuickReplies({ query: '' })
+        return
+      }
+      quickReplyRequestRef.current?.abort()
       setQuickReplyPage(quickReplyDefaultPageRef.current)
       setQuickReplyLoading(false)
       setQuickReplyLoadingMore(false)
       setQuickReplyError('')
       return
     }
+    quickReplyRequestRef.current?.abort()
     setQuickReplyLoading(true)
     setQuickReplyError('')
     const timer = window.setTimeout(() => {
@@ -3407,7 +3436,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
 
   if (!chat && loading) {
        return (
-        <div hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`flex items-center justify-center bg-slate-50 h-full ${className}`}>
+        <div ref={panelRef} hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`clarin-messaging flex items-center justify-center bg-slate-50 h-full ${className}`}>
            <div className="animate-spin rounded-full h-8 w-8 border-2 border-emerald-200 border-t-emerald-600" />
         </div>
        )
@@ -3415,7 +3444,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
 
   if (!chat) {
       return (
-          <div hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`flex flex-col items-center justify-center gap-3 bg-slate-50 h-full ${className}`}>
+          <div ref={panelRef} hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`clarin-messaging flex flex-col items-center justify-center gap-3 bg-slate-50 h-full ${className}`}>
              <p className="text-slate-500" role={historyError ? 'alert' : undefined}>{historyError || 'Chat no encontrado'}</p>
              {historyError && <button type="button" onClick={() => void fetchChatDetails()} className="min-h-11 rounded-xl px-4 text-sm font-semibold text-emerald-700 hover:bg-emerald-50">Reintentar historial</button>}
           </div>
@@ -3455,16 +3484,16 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
         setDropActive(false)
         beginAttachmentDraft(files)
       }}
-      hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`relative flex-1 flex flex-col min-h-0 overflow-hidden h-full ${className}`}>
+      hidden={suspended} inert={suspended} style={suspended ? { display: 'none' } : undefined} className={`clarin-messaging ${styles.panel} relative flex-1 flex flex-col min-h-0 overflow-hidden h-full ${className}`}>
          {dropActive && <div role="status" className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-emerald-500 bg-emerald-50/95 p-4 text-center font-semibold text-emerald-800">Suelta los archivos para adjuntarlos</div>}
          {/* Chat header */}
-         <div className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2 sm:px-4">
-              <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+         <div data-chat-header data-compact={compactActions || undefined} className={styles.header}>
+              <div className="flex min-w-0 items-center gap-1">
                 {onClose && (
                   <button
                     type="button"
                     onClick={onClose}
-                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                    className={styles.headerAction}
                     aria-label="Volver a la lista de chats"
                   >
                     <ArrowLeft className="w-5 h-5" />
@@ -3472,39 +3501,33 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                 )}
                 <button
                   type="button"
-                  className="flex min-h-11 min-w-0 items-center gap-3 rounded-xl px-1 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  className="flex min-h-11 min-w-0 items-center gap-3 rounded-xl text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                   onClick={() => setShowContactInfo(!showContactInfo)}
                   aria-label="Ver detalles de la conversación"
                   aria-expanded={showContactInfo}
                 >
-                    {chatAvatar(chat) ? (
-                        <img src={chatAvatar(chat)} className="w-9 h-9 rounded-full object-cover" alt="" />
-                    ) : (
-                        <div className="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center">
-                            {isGroupChat(chat) ? <Users className="w-5 h-5 text-slate-500" /> : <User className="w-5 h-5 text-slate-500" />}
-                        </div>
-                    )}
-                    <div className="min-w-0">
-                        <h3 className="truncate font-semibold text-sm text-slate-900 leading-tight">
+                    <ChatAvatar chat={chat} name={getChatDisplayName(chat)} compact />
+                    <div className="min-w-0 text-[13px] leading-[18px] text-[#696763]">
+                        <h3 className="truncate text-base font-normal leading-[22px] text-[#181a19]">
                             {getChatDisplayName(chat)}
                         </h3>
                         {whatsappUsername(chat) ? (
-                          <p className="truncate text-xs text-slate-500">{whatsappUsername(chat) === getChatDisplayName(chat) ? 'WhatsApp' : whatsappUsername(chat)}</p>
+                          <p className="truncate">{whatsappUsername(chat) === getChatDisplayName(chat) ? 'WhatsApp' : whatsappUsername(chat)}</p>
                         ) : chat.identity_pending ? (
                           <p className="truncate text-xs font-medium text-amber-700" title="WhatsApp aún no informó el número; puedes responder en esta conversación.">Identidad pendiente · puedes responder</p>
                         ) : (
-                          <p className="text-xs text-slate-500">{isGroupChat(chat) ? (chat.group?.participant_count != null ? chat.group.participant_count + (chat.group.participant_count === 1 ? ' participante' : ' participantes') : 'Grupo de WhatsApp') : 'Ver detalles'}</p>
+                          <p className="truncate">{isGroupChat(chat) ? (chat.group?.participant_count != null ? chat.group.participant_count + (chat.group.participant_count === 1 ? ' participante' : ' participantes') : 'Grupo de WhatsApp') : 'Ver detalles'}</p>
                         )}
                     </div>
                 </button>
               </div>
 
 	              <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-	                   <button type="button" onClick={() => { toggleSearch(); setShowHeaderMenu(false) }} className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${showSearch ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-100'}`} aria-label="Buscar en la conversación" aria-pressed={showSearch} title="Buscar mensajes">
+	                   <button type="button" onClick={() => { toggleSearch(); setShowHeaderMenu(false) }} className={styles.headerAction} aria-label="Buscar en la conversación" aria-pressed={showSearch} title="Buscar mensajes">
 	                       <Search className="w-5 h-5" />
 	                   </button>
                    <div className="relative">
-                     <button ref={headerMenuTriggerRef} type="button" onPointerDown={event => event.stopPropagation()} onClick={() => setShowHeaderMenu(value => !value)} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Acciones de la conversación" aria-haspopup="menu" aria-expanded={showHeaderMenu}>
+                     <button ref={headerMenuTriggerRef} type="button" onPointerDown={event => event.stopPropagation()} onClick={() => setShowHeaderMenu(value => !value)} className={styles.headerAction} aria-label="Acciones de la conversación" aria-haspopup="menu" aria-expanded={showHeaderMenu}>
                          <MoreVertical className="w-5 h-5" />
                      </button>
 	                     {showHeaderMenu && (
@@ -3603,14 +3626,9 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
              <div
                 ref={messagesContainerRef}
                 data-chat-messages-viewport
+                data-width={viewportSize}
                 onScroll={searchWindowMessages ? undefined : handleMessagesScroll}
-                className="relative flex-1 overflow-y-auto px-2 py-3 overscroll-contain sm:p-4"
-                style={{
-                  overflowAnchor: 'none',
-                  backgroundColor: '#efeae2',
-                  backgroundImage: "url('/whatsapp-chat-background.png')",
-                  backgroundRepeat: 'repeat',
-                }}
+                className={`${styles.viewport} relative min-w-0 flex-1 overflow-y-auto overscroll-contain`}
 	             >
                   <div ref={messagesContentRef} className="flow-root min-w-0" data-chat-messages-content>
 	                  {quoteNavigationLoading && (
@@ -3645,20 +3663,10 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                     active={isActive} onOpenSender={isGroupChat(chat) && !selectedMessage ? openSender : undefined} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
                     loadEarlier={!searchWindowMessages && !loading && !loadingMore && !historyError && hasMoreMessages ? loadOlderMessages : undefined}>
                     {(msg, idx, album) => {
-                      // Date separator between different days
-                      let showDateSep = false
                       const msgDate = new Date(msg.timestamp)
-                      const isValidDate = msg.timestamp && !isNaN(msgDate.getTime())
-                      if (isValidDate) {
-                        if (idx === 0) {
-                          showDateSep = true
-                        } else {
-                          const prevDate = new Date(visibleMessages[idx - 1].timestamp)
-                          if (!isNaN(prevDate.getTime()) && msgDate.toDateString() !== prevDate.toDateString()) {
-                            showDateSep = true
-                          }
-                        }
-                      }
+                      const previous = visibleMessages[idx - 1]
+                      const showDateSep = Boolean(msg.timestamp) && Number.isFinite(msgDate.getTime())
+                        && (!previous || new Date(previous.timestamp).toDateString() !== msgDate.toDateString())
 
 	                      const contactName = chat ? getChatDisplayName(chat) : undefined
                         const reactionAvailability = getMessageReactionAvailability({
@@ -3669,13 +3677,11 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                         })
 
                       return (
-	                          <div key={msg.id} data-chat-message-id={msg.id} data-chat-album-ids={album?.ids} data-whatsapp-message-id={msg.message_id} className={`${groupChatMessages(visibleMessages[idx - 1], msg) ? 'mt-1' : 'mt-3'} rounded-xl transition-[background-color,box-shadow] duration-[160ms] motion-reduce:transition-none ${activeSearchMessageId === msg.id || activeSearchMessageId === msg.message_id ? 'bg-amber-100/80 shadow-[0_0_0_4px_rgba(251,191,36,0.18)]' : ''}`}>
-                              {showDateSep && isValidDate && (
-                                <div className="flex justify-center my-3">
-                                  <span className="bg-white/90 text-slate-600 text-xs px-3 py-1 rounded-lg shadow-sm font-medium">
-                                    {format(msgDate, "d 'de' MMMM, yyyy", { locale: es })}
-                                  </span>
-                                </div>
+	                          <div key={msg.id} data-chat-message-id={msg.id} data-chat-album-ids={album?.ids} data-whatsapp-message-id={msg.message_id} className={`${!previous ? '' : groupChatMessages(previous, msg) ? 'mt-0.5' : 'mt-3'} rounded-xl transition-[background-color,box-shadow] duration-[160ms] motion-reduce:transition-none ${activeSearchMessageId === msg.id || activeSearchMessageId === msg.message_id ? 'bg-amber-100/80 shadow-[0_0_0_4px_rgba(251,191,36,0.18)]' : ''}`}>
+                              {showDateSep && (
+                                <time data-chat-day className={styles.day} dateTime={format(msgDate, 'yyyy-MM-dd')} title={format(msgDate, "d 'de' MMMM 'de' yyyy", { locale: es })}>
+                                  {chatDayLabel(msgDate, today)}
+                                </time>
                               )}
                               {album?.grid}
                               {(!album || album.detail) && <div data-album-detail={album ? true : undefined} className={album ? 'mt-1' : 'contents'}>
@@ -3730,11 +3736,13 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                    }
                    scrollToBottom()
                  }}
-                 className="absolute bottom-3 right-3 z-20 inline-flex min-h-11 items-center gap-2 rounded-full border border-emerald-200 bg-white px-3 text-xs font-bold text-emerald-700 shadow-lg shadow-slate-900/10 transition hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                 data-chat-jump-latest
+                 className={styles.jump}
+                 title={showSearch || quotedContextActive ? 'Salir e ir al final' : 'Ir al final de la conversación'}
                  aria-label={showSearch || quotedContextActive ? 'Salir e ir al final' : pendingLatestMessages > 0 ? `Ir al final, ${pendingLatestMessages} mensaje${pendingLatestMessages === 1 ? '' : 's'} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final de la conversación'}
                >
-                 <ChevronDown className="h-4 w-4" />
-                 {showSearch || quotedContextActive ? 'Salir e ir al final' : pendingLatestMessages > 0 ? `${pendingLatestMessages} nuevo${pendingLatestMessages === 1 ? '' : 's'}` : 'Ir al final'}
+                 <ChevronDown className="h-6 w-6" aria-hidden />
+                 {pendingLatestMessages > 0 && <span aria-hidden className={styles.count}>{pendingLatestMessages > 99 ? '99+' : pendingLatestMessages}</span>}
                </button>
              )}
 
@@ -3865,9 +3873,12 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                <button className="min-h-11 px-2 text-xs font-semibold text-emerald-700 hover:underline" onClick={() => void refreshCanonicalDevice(chatId)}>Reintentar</button>}
            </div>
          ) : (
-         <div className="relative z-30 flex shrink-0 items-end gap-1 border-t border-slate-200 bg-slate-50 px-1 pt-1 sm:px-2" style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom))' }}>
+         <div className={`${styles.composer} z-30`}
+           data-chat-composer={recording ? 'voice' : compactActions ? 'compact' : 'desktop'}
+           data-compact={compactActions || undefined}
+           ref={compactActions ? undefined : quickReplyAnchorRef}>
               {(editingMsg || replyingTo || quickReplyDraft) && (
-                <div className="absolute bottom-full left-0 right-0 flex max-h-[min(55dvh,32rem)] flex-col overflow-y-auto border-t border-slate-200 bg-white/95 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur">
+                <div className="absolute bottom-full left-0 right-0 mb-1 flex max-h-[min(55dvh,32rem)] flex-col overflow-y-auto rounded-2xl bg-white shadow-md">
                   {editingMsg && (
                     <div className="flex items-center justify-between gap-3 border-b border-blue-100 bg-blue-50 px-3 py-2">
                       <div className="min-w-0 flex-1 border-l-4 border-blue-500 pl-2 text-xs">
@@ -3918,9 +3929,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
               ) : <>
               {/* Attachments Menu */}
               {showAttachments && (
-                <>
-                  <button type="button" className="app-viewport fixed inset-0 z-[80] bg-slate-950/25 sm:hidden" onClick={() => setShowAttachments(false)} aria-label="Cerrar opciones de adjuntos" />
-                  <div role="menu" className="absolute inset-x-2 bottom-full z-[90] mb-2 flex max-h-[min(calc(var(--app-height,100dvh)-8rem),28rem)] flex-col gap-1 overflow-y-auto rounded-2xl border border-slate-100 bg-white p-2 shadow-2xl animate-in slide-in-from-bottom-2 duration-200 sm:inset-x-auto sm:bottom-16 sm:left-4 sm:z-50 sm:mb-0 sm:w-56 sm:rounded-xl sm:shadow-xl">
+                <ConversationMenu anchor={attachmentTriggerRef} label="Opciones de adjuntos" onClose={() => setShowAttachments(false)}>
+                  <div className="flex flex-col gap-1">
                       <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { fileInputRef.current?.click(); setShowAttachments(false) }}>
                           <ImageIcon className="w-5 h-5 text-purple-500" /> Fotos, videos y audio
                       </button>
@@ -3935,59 +3945,40 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                       <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { setShowContactPicker(true); setShowAttachments(false) }}>
                           <User className="w-5 h-5 text-emerald-500" /> Contacto
                       </button>
-                      <div className="my-1 border-t border-slate-100 sm:hidden" />
-                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:hidden" onClick={() => openMobileAccessory('emoji')}>
+                      {compactActions && <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('emoji')}>
                         <Smile className="h-5 w-5 text-amber-500" /> Emoji
                       </button>
                       {canSendStickers && (
-                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 sm:hidden" onClick={() => openMobileAccessory('sticker')}>
+                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('sticker')}>
                           <Smile className="h-5 w-5 text-emerald-500" /> Sticker
                         </button>
                       )}
+                      </>}
                   </div>
-                </>
+                </ConversationMenu>
               )}
               <input key={`media-${chat.id}`} type="file" multiple ref={fileInputRef} className="hidden" accept="image/*,video/*,audio/*" onChange={e => handleFileSelect(e, 'media')} />
               <input key={`document-${chat.id}`} type="file" ref={docFileInputRef} className="hidden" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar" onChange={e => handleFileSelect(e, 'document')} />
               <input key={`camera-${chat.id}`} type="file" ref={cameraInputRef} className="hidden" accept="image/*" capture="environment" onChange={e => handleFileSelect(e, 'media')} />
 
-              {!compactActions && <div className="flex shrink-0 items-center">
-                  <button type="button" onClick={() => { setActivePopup(null); setShowQuickReply(false); setShowAttachments(value => !value) }} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Adjuntar archivo" aria-expanded={showAttachments}>
-                      <Paperclip className="h-5 w-5" />
-                  </button>
-                  <EmojiPicker
-                    label="emojis y stickers"
-                    onEmojiSelect={insertComposerEmoji}
-                    isOpen={activePopup !== null}
-                    onToggle={() => {
-                      setShowAttachments(false)
-                      setShowQuickReply(false)
-                      setActivePopup(activePopup ? null : 'emoji')
-                    }}
-                    buttonClassName={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${activePopup ? 'bg-emerald-50 text-emerald-600' : 'text-slate-500 hover:bg-slate-100 hover:text-emerald-600'}`}
-                  >
-                    {composerAccessory}
-                  </EmojiPicker>
-              </div>}
-
               {compactActions && (
-                <div className="shrink-0 pb-0.5">
                   <button
                     type="button"
                     onClick={() => activePopup
                       ? closeMobileAccessory({ restoreKeyboard: true, consumeHistory: false })
                       : openMobileAccessory('emoji')}
-                    className={`inline-flex h-11 w-11 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${activePopup ? 'bg-emerald-50 text-emerald-700' : 'text-slate-500 hover:bg-slate-100 hover:text-emerald-600'}`}
+                    className={styles.action}
                     aria-label={activePopup ? 'Mostrar teclado' : 'Abrir selector de emojis'}
                     aria-expanded={activePopup !== null}
                     aria-controls={activePopup ? 'mobile-composer-accessory' : undefined}
                   >
                     {activePopup ? <Keyboard className="h-5 w-5" /> : <Smile className="h-5 w-5" />}
                   </button>
-                </div>
               )}
 
-              <div ref={quickReplyAnchorRef} className="relative min-w-0 flex-1">
+              <div ref={compactActions ? quickReplyAnchorRef : undefined} className={styles.editor}>
                     <QuickReplyPicker
                       replies={quickReplyPage.replies}
                       isOpen={showQuickReply}
@@ -4015,26 +4006,53 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                       onPasteFiles={files => beginAttachmentDraft(files)}
                       disabled={Boolean(quickReplyDraft?.started) || Boolean(editingMsg && sendingMessage)}
                       keyboardChromeTarget
+                      composerLayout={compactActions ? 'compact' : 'desktop'}
                       formatToolbarPlacement="outside"
                       singleLine
                     />
               </div>
 
-              {compactActions && (
-                <button
-                  type="button"
+              <div className="flex shrink-0 items-center">
+                <button ref={attachmentTriggerRef} type="button" className={styles.action}
+                  aria-label="Adjuntar archivo" aria-haspopup="menu" aria-expanded={showAttachments}
                   onClick={() => {
-                    if (activePopup) closeMobileAccessory({ consumeHistory: false })
-                    inputRef.current?.blur()
+                    if (compactActions) {
+                      if (activePopup) closeMobileAccessory({ consumeHistory: false })
+                      inputRef.current?.blur()
+                    } else setActivePopup(null)
+                    setShowQuickReply(false)
                     setShowAttachments(value => !value)
-                  }}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                  aria-label="Adjuntar archivo"
-                  aria-expanded={showAttachments}
-                >
-                  <Paperclip className="h-5 w-5" />
+                  }}>
+                  {compactActions ? <Paperclip className="h-5 w-5" /> : <Plus className="h-6 w-6" />}
                 </button>
-              )}
+                {!compactActions && <>
+                  <EmojiPicker
+                    label="emojis y stickers"
+                    onEmojiSelect={insertComposerEmoji}
+                    isOpen={activePopup !== null}
+                    onToggle={() => {
+                      setShowAttachments(false)
+                      setShowQuickReply(false)
+                      setActivePopup(activePopup ? null : 'emoji')
+                    }}
+                    buttonClassName={styles.action}
+                  >
+                    {composerAccessory}
+                  </EmojiPicker>
+                  {!effectiveReadOnly && !editingMsg && !forwardingMsg && !quickReplyDraft && !messageMentions.length && (
+                    <button type="button" className={`${styles.action} ${styles.quickReplies}`}
+                      aria-haspopup="dialog" aria-expanded={showQuickReply}
+                      onClick={() => {
+                        setShowAttachments(false)
+                        setActivePopup(null)
+                        setQuickReplyFilter(extractQuickReplyCommand(messageText)?.query || '')
+                        setShowQuickReply(open => !open)
+                      }}>
+                      Respuestas rápidas <ChevronDown aria-hidden className="h-4 w-4" strokeWidth={2.4} />
+                    </button>
+                  )}
+                </>}
+              </div>
 
               {compactActions && panelWidth >= 390 && !messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && (
                 <button
@@ -4045,7 +4063,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                     setShowAttachments(false)
                     cameraInputRef.current?.click()
                   }}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  className={styles.action}
                   aria-label="Tomar una foto"
                 >
                   <Camera className="h-5 w-5" />
@@ -4055,8 +4073,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
               {!messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && !effectiveReadOnly && (
                 <button type="button" onClick={beginVoiceNote} aria-label="Grabar audio" title="Grabar audio"
                   disabled={sendingMessage || !!attachmentDraft || !isActive}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:opacity-50">
-                  <Mic className="h-5 w-5" aria-hidden />
+                  className={`${styles.action} ${compactActions ? styles.primary : ''}`}>
+                  <Mic className="h-[22px] w-[22px]" aria-hidden />
                 </button>
               )}
               {(messageText.trim() || forwardingMsg || quickReplyDraft) && (
@@ -4064,7 +4082,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                     type="button"
                     onClick={handleSendMessage}
                     disabled={effectiveReadOnly || sendingMessage || stagedPhotos.length > 0}
-                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white shadow-md transition hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:opacity-50"
+                    className={`${styles.action} ${styles.primary}`}
                     aria-label={sendingMessage ? 'Enviando mensaje' : quickReplyDraft ? 'Enviar respuesta rápida preparada' : 'Enviar mensaje'}
                   >
                       {sendingMessage ? <RefreshCw className="h-5 w-5 animate-spin" /> : <Send className="w-5 h-5" />}

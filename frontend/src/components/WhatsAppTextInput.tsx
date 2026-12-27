@@ -34,6 +34,8 @@ export interface WhatsAppTextInputProps {
   singleLine?: boolean
   /** Marks the main mobile chat composer so the dashboard can yield chrome to the virtual keyboard. */
   keyboardChromeTarget?: boolean
+  /** Let the chat's surrounding bar own the border, background and focus ring. */
+  composerLayout?: 'desktop' | 'compact'
   /** Keeps the format toolbar inline by default; chat surfaces can render it outside the editor. */
   formatToolbarPlacement?: 'inline' | 'outside'
 }
@@ -78,6 +80,7 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
   disabled = false,
   singleLine = false,
   keyboardChromeTarget = false,
+  composerLayout,
   formatToolbarPlacement = 'inline',
 }, ref) {
   const editorRef = useRef<HTMLDivElement>(null)
@@ -363,6 +366,12 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
 
   const minH = singleLine ? 'min-h-[42px]' : `min-h-[${Math.max(rows * 24, 64)}px]`
   const maxH = singleLine ? 'max-h-[min(128px,25dvh)]' : 'max-h-60'
+  const composerText = composerLayout === 'desktop'
+    ? 'px-3 pt-3 pb-1.5 text-[15px] leading-[22px]'
+    : 'px-0.5 py-2.5 text-base leading-6'
+  const editorAppearance = composerLayout
+    ? `min-h-[40px] bg-transparent text-[#181a19] ${composerText}`
+    : `px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent text-gray-900 ${minH} ${keyboardChromeTarget ? 'text-base' : 'text-sm'}`
 
   const formatToolbar = toolbar ? (
     <div
@@ -398,7 +407,9 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
   return (
     <div className="relative">
       {!value && (
-        <div className="absolute left-4 top-2.5 text-gray-400 pointer-events-none select-none text-sm">
+        <div aria-hidden="true" className={`pointer-events-none absolute select-none ${composerLayout
+          ? `inset-x-0 top-0 truncate text-[#686d69] ${composerText}`
+          : 'left-4 top-2.5 text-gray-400 text-sm'}`}>
           {placeholder}
         </div>
       )}
@@ -415,7 +426,7 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
         onInput={handleInput}
         onKeyDown={handleEditorKeyDown}
         onPaste={handlePaste}
-        className={`w-full px-4 py-2.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent text-gray-900 ${minH} ${maxH} overflow-y-auto whitespace-pre-wrap break-words outline-none ${keyboardChromeTarget ? 'text-base' : 'text-sm'} ${className}`}
+        className={`w-full ${editorAppearance} ${maxH} overflow-y-auto whitespace-pre-wrap break-words outline-none ${className}`}
       />
       {/* Formatting toolbar */}
       {formatToolbarPlacement === 'inline' && formatToolbar}

@@ -215,6 +215,50 @@ func (r *ChatRepository) conversationScope(ctx context.Context, accountID, chatI
 	return root, ids, err
 }
 
+// This batch runs after pagination. Reuse the account-scoped alias inventory and
+// idx_messages_chat_timestamp to compare at most one visible row per history.
+// Never project view-once or revoked bodies, media URLs or sender JIDs.
+const chatContinuitySQL = `SELECT c.id,c.device_id,c.jid,c.whatsapp_owner_id,c.canonical_chat_id,c.binding_revision,CASE
+	 WHEN c.channel_key='whatsapp_web' AND (c.jid LIKE '%@lid' OR c.jid LIKE '%@s.whatsapp.net') THEN 'conflict'
+	 WHEN starts_with(c.channel_key,'whatsapp_web_device:') THEN 'pending'
+	 WHEN c.whatsapp_owner_id IS NULL THEN '' ELSE c.binding_state END,aliases.ids,
+	 latest.kind,latest.body,latest.replace_body,latest.from_name,latest.is_from_me
+ FROM chats c
+ CROSS JOIN LATERAL (
+   SELECT COALESCE(array_agg(a.id ORDER BY a.id),'{}'::uuid[]) AS ids
+   FROM chats a WHERE a.account_id=c.account_id AND a.canonical_chat_id=c.id
+ ) aliases
+ LEFT JOIN LATERAL (
+   SELECT msg.* FROM unnest(array_prepend(c.id,aliases.ids)) source(chat_id)
+   CROSS JOIN LATERAL (
+     SELECT m.timestamp,m.id,
+       CASE WHEN m.is_revoked THEN 'revoked'
+            WHEN m.message_type='audio' AND m.audio_ptt THEN 'voice'
+            WHEN m.message_type NOT IN ('','text','unknown') THEN m.message_type
+            WHEN m.media_mimetype='image/gif' THEN 'gif'
+            WHEN m.media_mimetype LIKE 'image/%' THEN 'image'
+            WHEN m.media_mimetype LIKE 'audio/%' THEN 'audio'
+            WHEN m.media_mimetype LIKE 'video/%' THEN 'video'
+            WHEN m.media_mimetype LIKE 'application/%' THEN 'document'
+            ELSE COALESCE(NULLIF(m.message_type,''),'unknown') END AS kind,
+       CASE WHEN preview.recover AND NOT preview.hide THEN m.body END AS body,
+       preview.hide OR preview.recover AS replace_body,
+       CASE WHEN c.jid LIKE '%@g.us' THEN m.from_name END AS from_name,
+       CASE WHEN c.jid LIKE '%@g.us' THEN m.is_from_me END AS is_from_me
+     FROM messages m
+     CROSS JOIN LATERAL (
+       SELECT COALESCE(m.is_revoked OR m.is_view_once OR (m.message_type='audio' AND m.audio_ptt),FALSE) AS hide,
+              cardinality(aliases.ids)>0 OR c.last_message_at IS NULL OR BTRIM(COALESCE(c.last_message,''))=''
+              OR c.last_message='['||m.message_type||']' AS recover
+     ) preview
+     WHERE m.account_id=c.account_id AND m.chat_id=source.chat_id
+       AND NOT EXISTS (SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
+     ORDER BY m.timestamp DESC,m.id DESC LIMIT 1
+   ) msg
+   ORDER BY msg.timestamp DESC,msg.id DESC LIMIT 1
+ ) latest ON TRUE
+ WHERE c.account_id=$1 AND c.id=ANY($2::uuid[])`
+
 func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.UUID, chats []*domain.Chat) error {
 	ids := []uuid.UUID{}
 	var linked []*domain.Chat
@@ -228,10 +272,7 @@ func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.U
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT c.id,c.device_id,c.jid,c.whatsapp_owner_id,c.canonical_chat_id,c.binding_revision,CASE
-	 WHEN c.channel_key='whatsapp_web' AND (c.jid LIKE '%@lid' OR c.jid LIKE '%@s.whatsapp.net') THEN 'conflict'
-	 WHEN starts_with(c.channel_key,'whatsapp_web_device:') THEN 'pending'
-	 WHEN c.whatsapp_owner_id IS NULL THEN '' ELSE c.binding_state END,COALESCE((SELECT array_agg(a.id ORDER BY a.id) FROM chats a WHERE a.account_id=c.account_id AND a.canonical_chat_id=c.id),'{}'::uuid[]) FROM chats c WHERE c.account_id=$1 AND c.id=ANY($2::uuid[])`, accountID, ids)
+	rows, err := r.db.Query(ctx, chatContinuitySQL, accountID, ids)
 	if err != nil {
 		return err
 	}
@@ -244,7 +285,10 @@ func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.U
 		var revision int64
 		var state string
 		var aliases []uuid.UUID
-		if err = rows.Scan(&id, &device, &jid, &owner, &canonical, &revision, &state, &aliases); err != nil {
+		var kind, body, fromName *string
+		var replaceBody, fromMe *bool
+		if err = rows.Scan(&id, &device, &jid, &owner, &canonical, &revision, &state, &aliases,
+			&kind, &body, &replaceBody, &fromName, &fromMe); err != nil {
 			return err
 		}
 		c := byID[id]
@@ -259,6 +303,13 @@ func (r *ChatRepository) HydrateContinuity(ctx context.Context, accountID uuid.U
 		c.BindingRevision = revision
 		c.BindingState = state
 		c.AliasChatIDs = aliases
+		c.LastMessageFromName, c.LastMessageFromMe = fromName, fromMe
+		if kind != nil {
+			c.LastMessageType = *kind
+			if replaceBody != nil && *replaceBody {
+				c.LastMessage = body
+			}
+		}
 		if len(aliases) > 0 {
 			linked = append(linked, c)
 		}

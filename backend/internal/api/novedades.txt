@@ -1,3 +1,10 @@
+## 2026-12-27 · v1.0.75
+
+### Conversaciones más fáciles de leer
+- La lista de chats se adapta al espacio disponible. Arrastra el separador para elegir el ancho o haz doble clic para volver al ajuste automático.
+- Identifica los mensajes sin leer, los chats fijados y el tipo de contenido del último mensaje de un vistazo. Al buscar por teléfono o usuario también verás el dato que coincide.
+- En escritorio puedes abrir las respuestas rápidas junto al campo de escritura, revisar el texto y decidir cuándo enviarlo.
+
 ## 2026-12-27 · v1.0.74
 
 ### WhatsApp y contactos

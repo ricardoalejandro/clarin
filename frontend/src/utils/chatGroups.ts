@@ -18,10 +18,42 @@ export function displayMentionText(body: string, mentions?: ChatMention[]): stri
   const byUser = new Map((mentions || []).map(mention => [mention.jid.split('@')[0], mention.name]))
   return body.replace(/@([0-9]+)(?![0-9])/g, (token, user: string) => byUser.get(user) ? '@' + byUser.get(user) : token)
 }
+function previewLabel(kind?: string): string {
+  switch (kind) {
+    case 'image': return '📷 Imagen'
+    case 'video': return '🎥 Video'
+    case 'gif': return 'GIF'
+    case 'voice': return '🎙️ Nota de voz'
+    case 'audio': return '🎵 Audio'
+    case 'file':
+    case 'document': return '📄 Documento'
+    case 'sticker': return 'Sticker'
+    case 'location': return '📍 Ubicación'
+    case 'contact': return '👤 Contacto'
+    case 'poll': return '📊 Encuesta'
+    case 'reaction': return 'Reacción'
+    case 'revoked': return 'Mensaje eliminado'
+    default: return 'Nuevo mensaje'
+  }
+}
+
+export function chatPreviewFromMessage(message: Partial<Message>): string {
+  if (message.is_revoked) return previewLabel('revoked')
+  const type = message.message_type
+  const mime = message.media_mimetype
+  const fallback = mime === 'image/gif' ? 'gif' : mime?.startsWith('application/') ? 'document' : mime?.split('/')[0]
+  const kind = type && type !== 'text' && type !== 'unknown' ? type : message.media_type || fallback
+  if (kind === 'audio' && message.audio_ptt) return previewLabel('voice')
+  if (message.is_view_once) return previewLabel(kind)
+  return message.body?.trim() || previewLabel(kind)
+}
+
 export function chatPreview(chat: Chat): string {
-  const body = chat.last_message || 'Sin mensajes'
-  if (!isGroupChat(chat) || !chat.last_message) return body
-  const author = chat.last_message_from_me ? 'Tú' : chat.last_message_from_name
+  const text = chat.last_message?.trim()
+  if (!text && !chat.last_message_type && !chat.last_message_at) return 'Sin mensajes'
+  const body = text || previewLabel(chat.last_message_type)
+  if (!isGroupChat(chat)) return body
+  const author = chat.last_message_from_me ? 'Tú' : chat.last_message_from_name?.trim()
   return author ? `${author}: ${body}` : body
 }
 

@@ -1,0 +1,16 @@
+{
+  "summary": "Adapta la bandeja y el lienzo de Chats al espacio disponible. Mejora la lectura de mensajes, identifica el último contenido multimedia y mantiene el acceso al compositor y las acciones.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Abrir Chats en escritorio y móvil. Verificar los anchos automático y manual, la búsqueda por nombre, teléfono, mensaje y usuario, las líneas y los filtros.",
+    "Comprobar los indicadores de no leídos, fijados y estados. Contrastar vistas previas de texto, fotos, audios y stickers en directo y tras recargar.",
+    "Verificar grupos, reacciones, fechas, confirmaciones, álbumes y mensajes largos. Probar teclado y controles táctiles.",
+    "Revisar el borrador y las respuestas rápidas, los adjuntos y los permisos en Chats y en las conversaciones de Leads y Eventos."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización independiente restaurar las imágenes anteriores de los servicios. Se conservan los mensajes y los datos de usuario. El diseño vuelve a la versión anterior y algunas vistas previas pueden perder el tipo de archivo."
+}
