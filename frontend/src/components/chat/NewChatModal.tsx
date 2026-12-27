@@ -26,6 +26,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
+import { WhatsAppUsernameSearch } from './WhatsAppUsernameSearch'
+import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
 import { senderConfirmation, type WhatsAppDeviceOption } from '@/lib/whatsappChatLauncher'
 import { textSendResult } from './chatTextSend'
@@ -42,7 +44,7 @@ interface Device {
   }
 }
 
-export interface ChatSearchContact {
+export interface ChatSearchContact extends WhatsAppHandle {
   id: string
   jid: string
   phone: string | null
@@ -157,7 +159,7 @@ const FOCUSABLE_SELECTOR = [
 function getContactDisplayName(contact: ChatSearchContact): string {
   const baseName = contact.custom_name || contact.name || contact.push_name
   const fullName = [baseName, contact.last_name].filter(Boolean).join(' ').trim()
-  return fullName || contact.phone || contact.jid
+  return fullName || whatsappUsername(contact) || contact.phone || contact.jid
 }
 
 function cleanPhone(value: string): string {
@@ -442,7 +444,7 @@ export default function NewChatModal({ isOpen, onClose, devices, initialContact,
       if (requestId !== searchRequestRef.current) return
 
       const rawContacts = Array.isArray(data.contacts) ? data.contacts as ChatSearchContact[] : []
-      const phoneContacts = rawContacts.filter(contact => Boolean(cleanPhone(contact.phone || '')))
+      const phoneContacts = rawContacts.filter(contact => Boolean(cleanPhone(contact.phone || '') || whatsappUsername(contact)))
       setContacts(previous => {
         if (!append) return phoneContacts
         const byId = new Map(previous.map(contact => [contact.id, contact]))
@@ -1057,6 +1059,14 @@ export default function NewChatModal({ isOpen, onClose, devices, initialContact,
                       {searchTerm && !selectedContact && <button type="button" onClick={() => handleSearchChange('')} aria-label="Limpiar búsqueda de contactos" className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
                     </div>
 
+                    {(!selectedContact || !selectedContact.phone) && (
+                      <WhatsAppUsernameSearch
+                        query={selectedContact ? whatsappUsername(selectedContact) : searchTerm}
+                        contactId={selectedContact?.jid?.endsWith('@clarin.contact') ? selectedContact.id : undefined}
+                        devices={compatibleDevices.filter(line => !selectedDevice || line.id === selectedDevice)}
+                        onOpen={(id, line) => { onChatCreated(id, line); onClose() }}
+                      />
+                    )}
                     {selectedContact ? (
                       <div className="mt-3 flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
                         {selectedContact.avatar_url ? (
@@ -1073,7 +1083,7 @@ export default function NewChatModal({ isOpen, onClose, devices, initialContact,
                         )}
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold text-slate-900">{getContactDisplayName(selectedContact)}</p>
-                          <p className="truncate text-xs text-slate-600">{formatPhone(selectedContact.phone || '')}</p>
+                          <p className="truncate text-xs text-slate-600">{selectedContact.phone ? formatPhone(selectedContact.phone) : whatsappUsername(selectedContact)}</p>
                         </div>
                         <button
                           type="button"
@@ -1136,7 +1146,7 @@ export default function NewChatModal({ isOpen, onClose, devices, initialContact,
                                 <span className="min-w-0 flex-1">
                                   <span className="block truncate text-sm font-medium text-slate-900">{getContactDisplayName(contact)}</span>
                                   <span className="block truncate text-xs text-slate-500">
-                                    {formatPhone(contact.phone || '')}{contact.company ? ` · ${contact.company}` : ''}
+                                    {contact.phone ? formatPhone(contact.phone) : whatsappUsername(contact)}{contact.company ? ` · ${contact.company}` : ''}
                                   </span>
                                 </span>
                                 <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />

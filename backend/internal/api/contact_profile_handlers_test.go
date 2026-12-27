@@ -156,7 +156,8 @@ func TestContactProfileResponseKeepsEmptyEditorCatalogs(t *testing.T) {
 		contactAvatarContext{Type: "contact", ID: contact.ID},
 		make([]contactProfileFieldDefinition, 0),
 		7,
-		true,
+		0,
+		contactProfileCapabilities{CanCreateTags: true},
 	)
 	encoded, err := json.Marshal(response)
 	if err != nil {

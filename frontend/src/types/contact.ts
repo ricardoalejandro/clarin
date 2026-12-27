@@ -1,6 +1,7 @@
 // Shared types for Contact, Lead, and related entities
 
 import { CustomFieldValue } from './custom-field'
+import type { WhatsAppHandle } from '@/lib/whatsappUsername'
 
 export interface StructuredTag {
   id: string
@@ -57,7 +58,7 @@ export interface Observation {
 }
 
 /** Lead = CRM data + personal data (populated from Contact via backend COALESCE) */
-export interface Lead {
+export interface Lead extends WhatsAppHandle {
   id: string
   jid: string
   contact_id: string | null
@@ -111,7 +112,7 @@ export interface Lead {
 }
 
 /** Contact = source of truth for personal data + tags */
-export interface Contact {
+export interface Contact extends WhatsAppHandle {
   id: string
   account_id?: string
   device_id?: string

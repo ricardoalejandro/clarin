@@ -21,11 +21,12 @@ import (
 )
 
 type contactProfileCapabilities struct {
-	CanView               bool `json:"can_view"`
-	CanEdit               bool `json:"can_edit"`
-	CanManageAvatar       bool `json:"can_manage_avatar"`
-	CanManageObservations bool `json:"can_manage_observations"`
-	CanCreateTags         bool `json:"can_create_tags"`
+	CanView                   bool `json:"can_view"`
+	CanEdit                   bool `json:"can_edit"`
+	CanManageAvatar           bool `json:"can_manage_avatar"`
+	CanManageObservations     bool `json:"can_manage_observations"`
+	CanCreateTags             bool `json:"can_create_tags"`
+	CanLookupWhatsAppUsername bool `json:"can_lookup_whatsapp_username"`
 }
 
 type contactProfileAvailableTag struct {
@@ -131,17 +132,18 @@ func contactProfileContextAccessError(exists bool, err error) error {
 	return nil
 }
 
-func contactProfileResponse(contact *domain.Contact, profileContext contactAvatarContext, definitions []contactProfileFieldDefinition, observationCount int, extras ...any) fiber.Map {
-	pinnedObservationCount := 0
-	canCreateTags := false
-	for _, extra := range extras {
-		switch value := extra.(type) {
-		case int:
-			pinnedObservationCount = value
-		case bool:
-			canCreateTags = value
-		}
+func (s *Server) contactProfileAccess(c *fiber.Ctx, contact *domain.Contact) contactProfileCapabilities {
+	lookup := contact.WhatsAppUsername != "" && (contact.Phone == nil || strings.TrimSpace(*contact.Phone) == "") &&
+		strings.HasPrefix(contact.JID, "manual_") && strings.HasSuffix(contact.JID, "@clarin.contact") &&
+		s.contactAvatarCallerHasPermission(c, domain.PermContacts) && s.contactAvatarCallerHasPermission(c, domain.PermChats)
+	return contactProfileCapabilities{
+		CanView: true, CanEdit: true, CanManageAvatar: true, CanManageObservations: true,
+		CanCreateTags:             s.contactAvatarCallerHasPermission(c, domain.PermTags),
+		CanLookupWhatsAppUsername: lookup,
 	}
+}
+
+func contactProfileResponse(contact *domain.Contact, profileContext contactAvatarContext, definitions []contactProfileFieldDefinition, observationCount, pinnedObservationCount int, capabilities contactProfileCapabilities) fiber.Map {
 	return fiber.Map{
 		"success": true,
 		"contact": newContactProfileContactPayload(contact),
@@ -152,9 +154,7 @@ func contactProfileResponse(contact *domain.Contact, profileContext contactAvata
 		"observation_count":        observationCount,
 		"pinned_observation_count": pinnedObservationCount,
 		"custom_field_definitions": definitions,
-		"capabilities": contactProfileCapabilities{
-			CanView: true, CanEdit: true, CanManageAvatar: true, CanManageObservations: true, CanCreateTags: canCreateTags,
-		},
+		"capabilities":             capabilities,
 	}
 }
 
@@ -220,7 +220,7 @@ func (s *Server) handleGetContactProfile(c *fiber.Ctx) error {
 	if err != nil {
 		return contactFailure(c, "profile_pinned_count", "No se pudo cargar el resumen de fijados", err)
 	}
-	return c.JSON(contactProfileResponse(contact, profileContext, definitions, observationCount, pinnedCount, s.contactAvatarCallerHasPermission(c, domain.PermTags)))
+	return c.JSON(contactProfileResponse(contact, profileContext, definitions, observationCount, pinnedCount, s.contactProfileAccess(c, contact)))
 }
 
 func (s *Server) handleSearchContactProfileTags(c *fiber.Ctx) error {
@@ -437,6 +437,18 @@ func parseContactProfilePatch(body []byte) (repository.ContactProfilePatch, erro
 			continue
 		}
 		switch key {
+		case "whatsapp_username":
+			v, err := decodeNullableContactString(value, key, 36)
+			if err != nil {
+				return patch, fiber.NewError(422, err.Error())
+			}
+			patch.WhatsAppUsernameSet = true
+			if v != nil && *v != "" {
+				patch.WhatsAppUsername, err = domain.NormalizeWhatsAppUsername(*v)
+				if err != nil {
+					return patch, fiber.NewError(422, err.Error())
+				}
+			}
 		case "tag_ids":
 			parsed, err := parseContactProfileTagIDs(value)
 			if err != nil {
@@ -534,7 +546,7 @@ func (s *Server) handlePatchContactProfile(c *fiber.Ctx) error {
 		}
 	}
 	s.afterCanonicalContactProfileChange(accountID, contact)
-	return c.JSON(contactProfileResponse(contact, profileContext, definitions, observationCount, pinnedCount, s.contactAvatarCallerHasPermission(c, domain.PermTags)))
+	return c.JSON(contactProfileResponse(contact, profileContext, definitions, observationCount, pinnedCount, s.contactProfileAccess(c, contact)))
 }
 
 func (s *Server) afterCanonicalContactProfileChange(accountID uuid.UUID, contact *domain.Contact) {

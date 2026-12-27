@@ -3,6 +3,8 @@
  */
 import * as XLSX from 'xlsx'
 import { saveAs } from 'file-saver'
+import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
+import { csvTextRows } from './csvExport'
 
 interface ExportEvent {
   id: string; name: string; description?: string; event_date?: string; event_end?: string
@@ -10,7 +12,7 @@ interface ExportEvent {
   participant_counts?: Record<string, number>
 }
 
-interface ExportParticipant {
+interface ExportParticipant extends WhatsAppHandle {
   id: string; name: string; last_name?: string; short_name?: string
   phone?: string; email?: string; age?: number; status: string
   notes?: string; invited_at?: string; confirmed_at?: string
@@ -48,6 +50,7 @@ function buildRows(participants: ExportParticipant[]) {
     'Apellido': p.last_name || '',
     'Nombre Corto': p.short_name || '',
     'Teléfono': p.phone || '',
+    'Usuario de WhatsApp': whatsappUsername(p),
     'Email': p.email || '',
     'Edad': p.age || '',
     'Estado': STATUS_LABELS[p.status] || p.status,
@@ -68,7 +71,7 @@ export function exportToExcel(event: ExportEvent, participants: ExportParticipan
   // Participants sheet
   const ws = XLSX.utils.json_to_sheet(rows)
   ws['!cols'] = [
-    { wch: 4 }, { wch: 25 }, { wch: 20 }, { wch: 15 }, { wch: 15 },
+    { wch: 4 }, { wch: 25 }, { wch: 20 }, { wch: 15 }, { wch: 15 }, { wch: 26 },
     { wch: 25 }, { wch: 6 }, { wch: 14 }, { wch: 20 }, { wch: 30 },
     { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 },
   ]
@@ -81,7 +84,7 @@ export function exportToExcel(event: ExportEvent, participants: ExportParticipan
 
 export function exportToCSV(event: ExportEvent, participants: ExportParticipant[]) {
   const rows = buildRows(participants)
-  const ws = XLSX.utils.json_to_sheet(rows)
+  const ws = XLSX.utils.json_to_sheet(csvTextRows(rows))
   const csv = XLSX.utils.sheet_to_csv(ws)
   const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
   saveAs(blob, `${sanitizeFilename(event.name)}_participantes.csv`)

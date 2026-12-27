@@ -90,6 +90,14 @@ function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 400): Respon
 }
 
 describe('ChatPanel channel scope and quote hydration', () => {
+  it('blocks CRM sending when the chat was relinked after the line selection', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input) === '/api/chats/chat-1'
+      ? jsonResponse({ success: true, chat: { ...chat, contact_id: 'changed' }, device: device('connected') })
+      : jsonResponse({ success: true, messages: [], stickers: [], quick_replies: [] })))
+    render(<ChatPanel expectedContactId="contact-1" chatId={chat.id} deviceId={chat.device_id} device={device('connected')} initialChat={{ ...chat, contact_id: 'contact-1' }} />)
+    await screen.findByText(/No se pudo validar la conversación/)
+    expect(screen.queryByTestId('chat-composer')).not.toBeInTheDocument()
+  })
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); websocket.listeners.clear() })
   it('requests the exact chat and keeps the progress notice until its own socket result arrives', async () => {
     const accepted = { chat_id: chat.id, device_id: chat.device_id, request_id: 'own-recovery', success: true }

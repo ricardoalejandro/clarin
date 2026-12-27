@@ -278,6 +278,8 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612270001_contact_whatsapp_username": `SELECT to_regclass('contacts_whatsapp_username_search') IS NOT NULL AND EXISTS (
+ SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='contacts' AND column_name='whatsapp_username' AND character_maximum_length=35 AND is_nullable='YES')`,
 	"202612240001_whatsapp_transport_identity": `SELECT EXISTS (
         SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='messages' AND column_name='wa_inbound_lid' AND data_type='text'
     ) AND (SELECT count(*)=2 FROM pg_constraint WHERE conrelid=to_regclass('whatsapp_transport_pairs') AND contype IN ('p','u') AND convalidated)`,

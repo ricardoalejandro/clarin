@@ -85,6 +85,9 @@ func chatNamePredicate(query string, start int) (string, []any) {
 		clauses.WriteString(")")
 		args = append(args, word)
 	}
+	if extra, value := usernameSearchClause(query, start+len(args), true); extra != "" {
+		return " AND ((" + strings.TrimPrefix(clauses.String(), " AND ") + ")" + extra + ")", append(args, value)
+	}
 	return clauses.String(), args
 }
 

@@ -50,10 +50,9 @@ func inspectEnvelope(message *waE2E.Message) providerEnvelope {
 			message = message.DocumentWithCaptionMessage.Message
 		default:
 			env.content = message
-			env.spoiler = env.spoiler || message.GetImageMessage().GetContextInfo().GetIsSpoiler() ||
-				message.GetVideoMessage().GetContextInfo().GetIsSpoiler() || message.GetExtendedTextMessage().GetContextInfo().GetIsSpoiler() ||
-				message.GetAudioMessage().GetContextInfo().GetIsSpoiler() || message.GetDocumentMessage().GetContextInfo().GetIsSpoiler() ||
-				message.GetStickerMessage().GetContextInfo().GetIsSpoiler()
+			for _, info := range messageContexts(message) {
+				env.spoiler = env.spoiler || info.GetIsSpoiler()
+			}
 			return env
 		}
 	}

@@ -1,5 +1,6 @@
 import type { CustomFieldValue } from './custom-field'
 import type { Observation, StructuredTag } from './contact'
+import type { WhatsAppHandle } from '@/lib/whatsappUsername'
 
 export type ContactProfileContextType =
   | 'contact'
@@ -36,7 +37,7 @@ export interface ContactProfileDeviceName {
  * Canonical identity payload shared by every CRM context.
  * Nullable fields mirror the backend instead of the older flattened Lead DTO.
  */
-export interface ContactProfileContact {
+export interface ContactProfileContact extends WhatsAppHandle {
   id: string
   account_id?: string
   device_id?: string | null
@@ -88,6 +89,7 @@ export interface ContactProfileCapabilities {
   can_manage_avatar: boolean
   can_manage_observations: boolean
   can_create_tags: boolean
+  can_lookup_whatsapp_username?: boolean
 }
 
 export interface ContactProfileAvailableTag {
@@ -154,6 +156,7 @@ export type ContactProfileEditableField =
   | 'last_name'
   | 'short_name'
   | 'phone'
+  | 'whatsapp_username'
   | 'email'
   | 'company'
   | 'age'

@@ -563,12 +563,15 @@ func (s *Server) setupRoutes() {
 	chats := protected.Group("/chats", s.requirePermission(domain.PermChats))
 	chats.Get("/", s.handleGetChats)
 	chats.Get("/media/:id", s.handleChatMedia)
+	chats.Get("/resolve-whatsapp", s.handleResolveWhatsAppChat)
 	chats.Get("/resolve-whatsapp/:phone", s.handleResolveWhatsAppChat)
 	chats.Get("/find-by-phone/:phone", s.handleFindChatByPhone)
-	// Chat operators need a phone-only contact lookup even when their role does
+	// Chat operators need a limited phone and username lookup even when their role does
 	// not grant access to the full Contacts module.
 	chats.Get("/contacts/search", s.handleSearchChatContacts)
 	chats.Get("/messages/search", s.handleInboxMessageSearch)
+	chats.Post("/username/resolve", s.handleResolveUsername)
+	chats.Post("/username/open", s.messageActorMiddleware, s.handleOpenUsername)
 	chats.Post("/new", s.messageActorMiddleware, s.handleCreateNewChat)
 	chats.Delete("/batch", s.handleDeleteChatsBatch)
 	chats.Post("/:id/contact", s.handleLinkChatContact)
@@ -639,6 +642,7 @@ func (s *Server) setupRoutes() {
 	contactStatuses.Get("/:id", s.handleContactStatus)
 	contactStatuses.Get("/:id/media", s.handleContactStatusMedia)
 	contactStatuses.Post("/:id/view", s.handleContactStatusView)
+	contactStatuses.Post("/:id/reply", s.prepareManualSend, s.validateContactStatusReply, s.messageActorMiddleware, s.authorizeManualSend, s.handleContactStatusReply)
 
 	// Own WhatsApp statuses. Contact statuses are never exposed by these routes.
 	statuses := protected.Group("/whatsapp/statuses", s.requirePermission(domain.PermChats), s.ensureWhatsAppStatusFeature)
@@ -2240,6 +2244,7 @@ func (s *Server) applyDeviceRuntimePolicy(device *domain.Device) {
 	device.RuntimeCapabilities.CanPublishStatusLink = false
 	device.RuntimeCapabilities.CanSyncOwnStatus = statusEnabled && s.cfg.WhatsAppStatusSyncEnabled
 	device.RuntimeCapabilities.CanViewContactStatuses = device.RuntimeCapabilities.CanSyncOwnStatus && device.ReceiveMessages && device.Deletion == nil && device.DeletionOperationID == nil
+	device.RuntimeCapabilities.CanReplyContactStatus = device.RuntimeCapabilities.CanViewContactStatuses && s.pool.ContactStatusRepliesEnabled(device.ID)
 }
 
 func (s *Server) handleGetDevices(c *fiber.Ctx) error {
@@ -2782,6 +2787,7 @@ func (s *Server) handleGetChatDetails(c *fiber.Ctx) error {
 			return c.Status(500).JSON(fiber.Map{"success": false, "error": tagErr.Error()})
 		}
 		details.Contact.StructuredTags = tags
+		details.Contact.WhatsAppHandle = details.Chat.WhatsAppHandle
 	}
 	if details.Lead != nil {
 		tags, tagErr := s.services.Tag.GetByEntity(c.Context(), "lead", details.Lead.ID)
@@ -2789,6 +2795,7 @@ func (s *Server) handleGetChatDetails(c *fiber.Ctx) error {
 			return c.Status(500).JSON(fiber.Map{"success": false, "error": tagErr.Error()})
 		}
 		details.Lead.StructuredTags = tags
+		details.Lead.WhatsAppHandle = details.Chat.WhatsAppHandle
 	}
 
 	state, err := s.repos.Chat.State(c.Context(), accountID, chatID)
@@ -2878,7 +2885,7 @@ func (s *Server) handleFindChatByPhone(c *fiber.Ctx) error {
 }
 
 // handleSearchChatContacts is deliberately narrower than the Contacts module:
-// chat operators receive only the identity fields needed to choose a phone.
+// chat operators receive only the fields needed to choose the recipient.
 // Tags, custom fields, notes and advanced filters are never exposed here.
 func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
@@ -2909,10 +2916,10 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 	}
 	phonePattern := "%" + normalized + "%"
 
-	const predicate = `
+	predicate := `
 		FROM contacts c
 		WHERE c.account_id=$1 AND c.is_group=FALSE
-		  AND (
+		  AND (((
 			REGEXP_REPLACE(COALESCE(c.phone,''), '[^0-9]', '', 'g') <> ''
 			OR EXISTS (SELECT 1 FROM contact_phones cp WHERE cp.contact_id=c.id AND REGEXP_REPLACE(COALESCE(cp.phone,''), '[^0-9]', '', 'g') <> '')
 			OR EXISTS (SELECT 1 FROM contact_aliases ca WHERE ca.account_id=c.account_id AND ca.contact_id=c.id AND ca.alias_type='phone' AND ca.normalized_value <> '')
@@ -2923,10 +2930,21 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 			OR REGEXP_REPLACE(COALESCE(c.phone,''), '[^0-9]', '', 'g') LIKE $4
 			OR EXISTS (SELECT 1 FROM contact_phones cp WHERE cp.contact_id=c.id AND REGEXP_REPLACE(cp.phone, '[^0-9]', '', 'g') LIKE $4)
 			OR EXISTS (SELECT 1 FROM contact_aliases ca WHERE ca.account_id=c.account_id AND ca.contact_id=c.id AND ca.alias_type='phone' AND ca.normalized_value LIKE $4))
-		  AND NOT (c.jid LIKE '%@lid' AND REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g')=split_part(c.jid,'@',1))`
+		  AND NOT (c.jid LIKE '%@lid' AND REGEXP_REPLACE(COALESCE(c.phone,''),'[^0-9]','','g')=split_part(c.jid,'@',1)))`
+	// Preserve the normal phone ranking and variables. Only an explicit @
+	// prefix adds the indexed handle branch for contacts without a phone.
+	countArgs := []any{accountID, words, normalized, phonePattern}
+	pageArgs := []any{accountID, words, normalized, phonePattern, search, limit, offset}
+	countPredicate, pagePredicate := predicate+")", predicate+")"
+	if prefix := repository.UsernameSearchPrefix(search); prefix != "" {
+		countPredicate = predicate + " OR lower(c.whatsapp_username) LIKE $5)"
+		pagePredicate = predicate + " OR lower(c.whatsapp_username) LIKE $8)"
+		countArgs = append(countArgs, prefix)
+		pageArgs = append(pageArgs, prefix)
+	}
 
 	var total int
-	if err := s.repos.DB().QueryRow(c.Context(), "SELECT COUNT(*) "+predicate, accountID, words, normalized, phonePattern).Scan(&total); err != nil {
+	if err := s.repos.DB().QueryRow(c.Context(), "SELECT COUNT(*) "+countPredicate, countArgs...).Scan(&total); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	rows, err := s.repos.DB().Query(c.Context(), `
@@ -2961,8 +2979,8 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 		           candidate.source_rank, candidate.phone
 		         LIMIT 1
 		       ) AS phone,
-		       c.name, c.last_name, c.short_name, c.custom_name, c.push_name, c.company, c.avatar_url
-	`+predicate+`
+		       c.name, c.last_name, c.short_name, c.custom_name, c.push_name, c.company, c.avatar_url, c.whatsapp_username
+	`+pagePredicate+`
 		ORDER BY
 		  CASE
 		    WHEN $3 <> '' AND (
@@ -2980,7 +2998,7 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 		  CASE WHEN LOWER(COALESCE(c.custom_name, c.name, ''))=LOWER($5) THEN 0 ELSE 1 END,
 		  LOWER(COALESCE(c.custom_name, c.name, c.push_name, c.phone, c.jid)), c.id
 		LIMIT $6 OFFSET $7
-	`, accountID, words, normalized, phonePattern, search, limit, offset)
+	`, pageArgs...)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
@@ -2990,14 +3008,14 @@ func (s *Server) handleSearchChatContacts(c *fiber.Ctx) error {
 	for rows.Next() {
 		var id uuid.UUID
 		var jid string
-		var phone, name, lastName, shortName, customName, pushName, company, avatarURL *string
-		if err := rows.Scan(&id, &jid, &phone, &name, &lastName, &shortName, &customName, &pushName, &company, &avatarURL); err != nil {
+		var phone, name, lastName, shortName, customName, pushName, company, avatarURL, username *string
+		if err := rows.Scan(&id, &jid, &phone, &name, &lastName, &shortName, &customName, &pushName, &company, &avatarURL, &username); err != nil {
 			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 		}
 		contacts = append(contacts, fiber.Map{
 			"id": id, "jid": jid, "phone": phone, "name": name, "last_name": lastName,
 			"short_name": shortName, "custom_name": customName, "push_name": pushName,
-			"company": company, "avatar_url": avatarURL,
+			"company": company, "avatar_url": avatarURL, "whatsapp_username": username,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -3360,6 +3378,13 @@ func (s *Server) handleResolveWhatsAppChat(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	phone := c.Params("phone")
 	normalized := normalizeWhatsAppPhone(phone)
+	// CRM opens an existing private conversation by its Contact and verified
+	// line. Number validation belongs to starting a chat, not viewing one.
+	if raw := strings.TrimSpace(c.Query("contact_id")); raw != "" && c.Query("device_id") == "" {
+		if handled, err := s.resolveContactConversations(c, accountID, raw, normalized); handled {
+			return err
+		}
+	}
 	if !validWhatsAppPhone(normalized) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "El número debe incluir código de país y tener entre 7 y 15 dígitos", "code": "invalid_phone"})
 	}
@@ -5295,7 +5320,7 @@ func (s *Server) handleGetLeads(c *fiber.Ctx) error {
 		if len(deviceUUIDs) > 0 {
 			rows, qErr := s.repos.DB().Query(c.Context(), `
 				SELECT l.id, l.account_id, l.contact_id, l.jid,
-				       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,c.phone,c.jid,'') END,
+				       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,'@'||c.whatsapp_username,c.phone,c.jid,'') END,
 				       CASE WHEN l.contact_id IS NULL THEN l.last_name ELSE c.last_name END,
 				       CASE WHEN l.contact_id IS NULL THEN l.short_name ELSE c.short_name END,
 				       CASE WHEN l.contact_id IS NULL THEN l.phone ELSE c.phone END,
@@ -5413,6 +5438,11 @@ func (s *Server) handleGetLeads(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.leads(leads)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	result := fiber.Map{"success": true, "leads": leads}
 
 	// Store in Redis cache (60s TTL — longer to improve hit rate)
@@ -5708,7 +5738,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalLeadSearchClause(argIdx, true))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(argIdx, true), argIdx, false))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -5850,7 +5880,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 		q := fmt.Sprintf(`
 			WITH ranked AS (
 				SELECT l.id, l.account_id, l.contact_id, l.jid,
-				       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,c.phone,c.jid,'') END AS name,
+				       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,'@'||c.whatsapp_username,c.phone,c.jid,'') END AS name,
 				       CASE WHEN l.contact_id IS NULL THEN l.last_name ELSE c.last_name END AS last_name,
 				       CASE WHEN l.contact_id IS NULL THEN l.short_name ELSE c.short_name END AS short_name,
 				       CASE WHEN l.contact_id IS NULL THEN l.phone ELSE c.phone END AS phone,
@@ -5978,7 +6008,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 		addLeadPipelineWhere(pipelineID, &hClauses, &hArgs, &hIdx)
 		if search != "" {
 			searchPattern := "%" + strings.ToLower(search) + "%"
-			hClauses = append(hClauses, canonicalLeadSearchClause(hIdx, true))
+			hClauses = append(hClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(hIdx, true), hIdx, false))
 			hArgs = append(hArgs, searchPattern)
 			hIdx++
 		}
@@ -6093,7 +6123,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 	if unassignedCount > 0 && len(unassignedLeads) == 0 {
 		unassignedQ := fmt.Sprintf(`
 			SELECT l.id, l.account_id, l.contact_id, l.jid,
-			       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,c.phone,c.jid,'') END,
+			       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,'@'||c.whatsapp_username,c.phone,c.jid,'') END,
 			       CASE WHEN l.contact_id IS NULL THEN l.last_name ELSE c.last_name END,
 			       CASE WHEN l.contact_id IS NULL THEN l.short_name ELSE c.short_name END,
 			       CASE WHEN l.contact_id IS NULL THEN l.phone ELSE c.phone END,
@@ -6161,6 +6191,14 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 		tagsList = append(tagsList, ti)
 	}
 
+	targets := usernameTargets{}
+	targets.leads(unassignedLeads)
+	for _, stage := range stagesResp {
+		targets.leads(stage.Leads)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{
 		"success": true,
 		"stages":  stagesResp,
@@ -6223,7 +6261,7 @@ func (s *Server) handleGetLeadsByStage(c *fiber.Ctx) error {
 
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalLeadSearchClause(argIdx, true))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(argIdx, true), argIdx, false))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -6268,7 +6306,7 @@ func (s *Server) handleGetLeadsByStage(c *fiber.Ctx) error {
 	// Query leads with OFFSET/LIMIT
 	q := fmt.Sprintf(`
 		SELECT l.id, l.account_id, l.contact_id, l.jid,
-		       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,c.phone,c.jid,'') END,
+		       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,'@'||c.whatsapp_username,c.phone,c.jid,'') END,
 		       CASE WHEN l.contact_id IS NULL THEN l.last_name ELSE c.last_name END,
 		       CASE WHEN l.contact_id IS NULL THEN l.short_name ELSE c.short_name END,
 		       CASE WHEN l.contact_id IS NULL THEN l.phone ELSE c.phone END,
@@ -6356,6 +6394,11 @@ func (s *Server) handleGetLeadsByStage(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.leads(leads)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{
 		"success":  true,
 		"leads":    leads,
@@ -6400,7 +6443,7 @@ func (s *Server) handleGetLeadsListPaginated(c *fiber.Ctx) error {
 	addLeadPipelineWhere(pipelineID, &whereClauses, &args, &argIdx)
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalLeadSearchClause(argIdx, true))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(argIdx, true), argIdx, false))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -6488,7 +6531,7 @@ func (s *Server) handleGetLeadsListPaginated(c *fiber.Ctx) error {
 		defer wg.Done()
 		q := fmt.Sprintf(`
 			SELECT l.id, l.account_id, l.contact_id, l.jid,
-			       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,c.phone,c.jid,'') END,
+			       CASE WHEN l.contact_id IS NULL THEN COALESCE(l.name,'') ELSE COALESCE(c.custom_name,c.name,c.push_name,'@'||c.whatsapp_username,c.phone,c.jid,'') END,
 			       CASE WHEN l.contact_id IS NULL THEN l.last_name ELSE c.last_name END,
 			       CASE WHEN l.contact_id IS NULL THEN l.short_name ELSE c.short_name END,
 			       CASE WHEN l.contact_id IS NULL THEN l.phone ELSE c.phone END,
@@ -6580,6 +6623,11 @@ func (s *Server) handleGetLeadsListPaginated(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.leads(leads)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{
 		"success":  true,
 		"leads":    leads,
@@ -6918,6 +6966,11 @@ func (s *Server) handleGetLead(c *fiber.Ctx) error {
 	tags, _ := s.services.Tag.GetByEntity(c.Context(), "lead", lead.ID)
 	lead.StructuredTags = tags
 
+	targets := usernameTargets{}
+	targets.leads([]*domain.Lead{lead})
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	result := fiber.Map{"success": true, "lead": lead}
 	if s.cache != nil {
 		if data, err := json.Marshal(result); err == nil {
@@ -9769,6 +9822,9 @@ func (s *Server) handleGetContact(c *fiber.Ctx) error {
 	tags, _ := s.services.Tag.GetByEntity(c.Context(), "contact", contact.ID)
 	contact.StructuredTags = tags
 
+	if err := s.loadUsernames(c, usernameTargets{contact.ID: {&contact.WhatsAppHandle}}); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{"success": true, "contact": contact})
 }
 
@@ -10013,6 +10069,7 @@ func (s *Server) handleGetContactLeads(c *fiber.Ctx) error {
 	defer rows.Close()
 
 	type contactLead struct {
+		domain.WhatsAppHandle
 		ID           uuid.UUID     `json:"id"`
 		AccountID    uuid.UUID     `json:"account_id"`
 		ContactID    *uuid.UUID    `json:"contact_id"`
@@ -10056,6 +10113,13 @@ func (s *Server) handleGetContactLeads(c *fiber.Ctx) error {
 		leads = append(leads, cl)
 	}
 
+	targets := usernameTargets{}
+	for i := range leads {
+		targets[contactID] = append(targets[contactID], &leads[i].WhatsAppHandle)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{"success": true, "leads": leads})
 }
 
@@ -10213,19 +10277,34 @@ func writeManualContactError(c *fiber.Ctx, err error) error {
 
 func (s *Server) handleCreateContact(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
-	var body manualContactRequest
+	var body struct {
+		manualContactRequest
+		TagIDs json.RawMessage `json:"tag_ids"`
+	}
 	if err := c.BodyParser(&body); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Solicitud inválida"})
+	}
+	// Selected IDs take precedence over legacy names, as in manual Lead creation.
+	if body.TagIDs != nil {
+		body.Tags = nil
 	}
 	patch, err := body.profilePatch()
 	if err != nil {
 		return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
+	if body.TagIDs != nil {
+		patch.TagIDs, err = parseContactProfileTagIDs(body.TagIDs)
+		if err != nil {
+			return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
+		}
+		// Creating a contact may match an existing one. Empty selection is not a removal.
+		patch.TagIDsSet = len(patch.TagIDs) > 0
+	}
 	normalizedPhone := kommo.NormalizePhone(body.Phone)
 	jid := normalizedPhone + "@s.whatsapp.net"
 	if normalizedPhone == "" {
-		if strings.TrimSpace(body.Name) == "" {
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Se requiere teléfono o nombre"})
+		if strings.TrimSpace(body.Name) == "" && !patch.WhatsAppUsernameSet {
+			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Se requiere teléfono, usuario de WhatsApp o nombre"})
 		}
 		jid = "manual_" + uuid.NewString() + "@clarin.contact"
 	} else {
@@ -12416,7 +12495,7 @@ func (s *Server) handleGetEventParticipants(c *fiber.Ctx) error {
 
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalParticipantSearchClause(argIdx))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalParticipantSearchClause(argIdx), argIdx, true))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -12503,7 +12582,7 @@ func (s *Server) handleGetEventParticipants(c *fiber.Ctx) error {
 	// Fetch page
 	dataQ := fmt.Sprintf(`
 		SELECT p.id, p.event_id, p.contact_id, p.lead_id, p.stage_id,
-		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,contact.phone,contact.jid,'') END,
+		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,'@'||contact.whatsapp_username,contact.phone,contact.jid,'') END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.last_name ELSE contact.last_name END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.short_name ELSE contact.short_name END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.phone ELSE contact.phone END,
@@ -12531,7 +12610,7 @@ func (s *Server) handleGetEventParticipants(c *fiber.Ctx) error {
 		LEFT JOIN pipeline_stages lps ON lps.id = l.stage_id
 		WHERE %s
 		ORDER BY p.next_action_date ASC NULLS LAST,
-		         CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,contact.phone,contact.jid,'') END ASC
+		         CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,'@'||contact.whatsapp_username,contact.phone,contact.jid,'') END ASC
 		OFFSET %d LIMIT %d
 	`, whereSQL, offset, limit)
 
@@ -12596,6 +12675,11 @@ func (s *Server) handleGetEventParticipants(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.participants(participants)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{"success": true, "participants": participants, "total": total})
 }
 
@@ -12633,7 +12717,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalParticipantSearchClause(argIdx))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalParticipantSearchClause(argIdx), argIdx, true))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -12788,7 +12872,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 		q := fmt.Sprintf(`
 			WITH ranked AS (
 				SELECT p.id, p.event_id, p.contact_id, p.lead_id, p.stage_id,
-				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,contact.phone,contact.jid,'') END AS name,
+				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,'@'||contact.whatsapp_username,contact.phone,contact.jid,'') END AS name,
 				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.last_name ELSE contact.last_name END AS last_name,
 				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.short_name ELSE contact.short_name END AS short_name,
 				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.phone ELSE contact.phone END AS phone,
@@ -12990,7 +13074,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 	if unassignedCount > 0 {
 		q := fmt.Sprintf(`
 			SELECT p.id, p.event_id, p.contact_id, p.lead_id, p.stage_id,
-			       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,contact.phone,contact.jid,'') END,
+			       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,'@'||contact.whatsapp_username,contact.phone,contact.jid,'') END,
 			       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.last_name ELSE contact.last_name END,
 			       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.short_name ELSE contact.short_name END,
 			       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.phone ELSE contact.phone END,
@@ -13072,6 +13156,14 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 		allTags = make([]fiber.Map, 0)
 	}
 
+	targets := usernameTargets{}
+	targets.participants(unassignedParts)
+	for _, stage := range stages {
+		targets.participants(stage.Participants)
+	}
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{
 		"success": true,
 		"stages":  stages,
@@ -13144,7 +13236,7 @@ func (s *Server) handleGetEventParticipantsByStage(c *fiber.Ctx) error {
 
 	if search != "" {
 		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, canonicalParticipantSearchClause(argIdx))
+		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalParticipantSearchClause(argIdx), argIdx, true))
 		args = append(args, searchPattern)
 		argIdx++
 	}
@@ -13208,7 +13300,7 @@ func (s *Server) handleGetEventParticipantsByStage(c *fiber.Ctx) error {
 	// Query with LIMIT+1 OFFSET
 	q := fmt.Sprintf(`
 		SELECT p.id, p.event_id, p.contact_id, p.lead_id, p.stage_id,
-		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,contact.phone,contact.jid,'') END,
+		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(p.name,'') ELSE COALESCE(contact.custom_name,contact.name,contact.push_name,'@'||contact.whatsapp_username,contact.phone,contact.jid,'') END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.last_name ELSE contact.last_name END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.short_name ELSE contact.short_name END,
 		       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN p.phone ELSE contact.phone END,
@@ -13302,6 +13394,11 @@ func (s *Server) handleGetEventParticipantsByStage(c *fiber.Ctx) error {
 		}
 	}
 
+	targets := usernameTargets{}
+	targets.participants(participants)
+	if err := s.loadUsernames(c, targets); err != nil {
+		return err
+	}
 	return c.JSON(fiber.Map{
 		"success":      true,
 		"participants": participants,

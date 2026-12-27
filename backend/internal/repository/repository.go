@@ -1834,7 +1834,7 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		SELECT c.id, c.account_id, c.device_id, c.contact_id, c.jid, c.name, c.last_message, c.last_message_at,
 		       c.unread_count, c.is_archived, c.is_pinned, c.created_at, c.updated_at,
 		       d.name, d.phone,
-		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
+		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,COALESCE(ctc.whatsapp_username,''),`+chatObservedUsernameSQL+`, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
 		FROM chats c
 		LEFT JOIN devices d ON c.device_id = d.id
 		LEFT JOIN contacts ctc ON ctc.id = c.contact_id AND ctc.account_id = c.account_id
@@ -1844,7 +1844,7 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
 		&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt,
 		&chat.DeviceName, &chat.DevicePhone,
-		&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
+		&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName, &chat.WhatsAppUsername, &chat.ObservedUsername, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -2069,7 +2069,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		c.id,c.account_id,c.device_id,c.contact_id,c.jid,c.name,c.last_message,c.last_message_at,
 		c.unread_count,c.is_archived,cp.is_pinned,cp.pinned_at,cp.pin_version,
 		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,
-		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,
+		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,COALESCE(ctc.whatsapp_username,''),` + chatObservedUsernameSQL + `,
 		(c.jid NOT LIKE '%@g.us' AND EXISTS (SELECT 1 FROM leads l WHERE l.account_id=c.account_id AND l.jid=c.jid AND l.is_blocked)),
 		c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
 		FROM page cp JOIN chats c ON c.account_id=$1 AND c.id=cp.id
@@ -2093,7 +2093,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 			&chat.CreatedAt, &chat.UpdatedAt,
 			&chat.DeviceName, &chat.DevicePhone,
 			&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName,
-			&chat.LeadIsBlocked, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
+			&chat.WhatsAppUsername, &chat.ObservedUsername, &chat.LeadIsBlocked, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -2833,6 +2833,11 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 		)`, argNum, argNum, argNum, argNum, argNum, argNum, argNum, argNum, argNum)
 		args = append(args, "%"+filter.Search+"%")
 		argNum++
+		if extra, value := usernameSearchClause(filter.Search, argNum, false); extra != "" {
+			baseQuery = strings.TrimSuffix(baseQuery, ")") + extra + ")"
+			args = append(args, value)
+			argNum++
+		}
 	}
 
 	if filter.DeviceID != nil {
@@ -2933,7 +2938,7 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 		       c.google_sync, c.google_synced_at, c.google_sync_error,
 		       c.do_not_contact, c.do_not_contact_at, c.do_not_contact_by, c.do_not_contact_reason,
 		       ch_agg.last_activity,
-		       COALESCE(lc.cnt, 0) AS lead_count
+		       COALESCE(lc.cnt, 0) AS lead_count,COALESCE(c.whatsapp_username,''),` + contactObservedUsernameSQL + `
 		FROM contacts c
 		LEFT JOIN (
 			SELECT ch.contact_id, MAX(ch.last_message_at) AS last_activity
@@ -2961,6 +2966,11 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 		)`, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum)
 		selectArgs = append(selectArgs, "%"+filter.Search+"%")
 		selectArgNum++
+		if extra, value := usernameSearchClause(filter.Search, selectArgNum, false); extra != "" {
+			selectQuery = strings.TrimSuffix(selectQuery, ")") + extra + ")"
+			selectArgs = append(selectArgs, value)
+			selectArgNum++
+		}
 	}
 	if filter.DeviceID != nil {
 		selectQuery += fmt.Sprintf(" AND c.device_id = $%d", selectArgNum)
@@ -3113,7 +3123,7 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 			&contact.GoogleSync, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
 			&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason,
 			&contact.LastActivity,
-			&contact.LeadCount,
+			&contact.LeadCount, &contact.WhatsAppUsername, &contact.ObservedUsername,
 		); err != nil {
 			return nil, 0, err
 		}

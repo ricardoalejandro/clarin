@@ -10,6 +10,7 @@ import ContactStatusViewer from './ContactStatusViewer'
 
 const socket = vi.hoisted(() => ({ emit: (_: unknown) => {}, reconnect: () => {}, disconnect: () => {} }))
 vi.mock('@/lib/api', () => ({
+  getOnlineSessionTiming: () => null,
   subscribeWebSocket: (emit: typeof socket.emit, reconnect: () => void, disconnect: () => void) => {
     Object.assign(socket, { emit, reconnect, disconnect })
     return () => {}
@@ -60,6 +61,71 @@ afterEach(() => {
 })
 
 describe('Contact status projection', () => {
+  it('sends an explicit private reply to the pinned author and never includes status contents', async () => {
+    const item = { ...base, viewed: true }
+    const line = { ...device, runtime_capabilities: { ...device.runtime_capabilities!, can_reply_contact_status: true } }
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes('/reply?')) {
+        const request = JSON.parse(String(init.body))
+        return response({ operation_id: request.client_operation_id, message: {
+          id: 'row', message_id: 'provider', chat_id: 'chat', device_id: 'line', account_id: 'tenant',
+          is_from_me: true, status: 'sent', body: request.body,
+        } })
+      }
+      return url.includes('/first?') ? response({ status: { ...item, text: 'Privado' } }) : response({ statuses: [item, second] })
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(view({ chat: { ...contact, binding_revision: 8 }, lines: [line] }))
+    fireEvent.click(await getStatusButton())
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowLeft' })
+    const input = await screen.findByRole('textbox', { name: 'Responder en privado' })
+    fireEvent.focus(input)
+    expect(screen.getByRole('button', { name: 'Reanudar estado' })).toBeVisible()
+    fireEvent.change(input, { target: { value: 'Hola' } })
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+    expect(input).toHaveValue('Hola')
+    fireEvent.click(screen.getByRole('button', { name: 'Emojis de respuesta' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Insertar 👏' }))
+    expect(input).toHaveValue('Hola👏')
+    const replies = () => fetch.mock.calls.filter(([url]) => url.includes('/reply?'))
+    expect(replies()).toHaveLength(0)
+    const button = screen.getByRole('button', { name: 'Enviar respuesta privada' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(await screen.findByText('Respuesta privada enviada')).toBeVisible()
+    expect(input).toHaveValue('')
+    expect(replies()).toHaveLength(1)
+    const [url, init] = replies()[0]
+    expect(url).toBe('/api/whatsapp/contact-statuses/first/reply?device_id=line&chat_id=chat')
+    expect(new Headers(init.headers).get('X-Chat-Binding-Revision')).toBe('8')
+    expect(new Headers(init.headers).get('X-Chat-Session-Scope')).toBe('session')
+    expect(JSON.parse(String(init.body))).toEqual({
+      chat_id: 'chat', device_id: 'line', to: contact.jid, body: 'Hola👏', client_operation_id: expect.any(String),
+    })
+  })
+
+  it('checks an uncertain reply without resending and clears it on a line change', async () => {
+    const item = { ...base, viewed: true }
+    const line = { ...device, runtime_capabilities: { ...device.runtime_capabilities!, can_reply_contact_status: true } }
+    const fetch = vi.fn(async (url: string) => {
+      if (url.includes('/reply?')) return Response.json({ code: 'send_outcome_pending' }, { status: 409 })
+      if (url.includes('/operations/')) return response({ operation_id: url.split('/').pop(), state: 'uncertain' })
+      return url.includes('/first?') ? response({ status: { ...item, text: 'Historia' } }) : response({ statuses: [item] })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const page = render(view({ lines: [line] }))
+    fireEvent.click(await getStatusButton())
+    const input = await screen.findByRole('textbox')
+    fireEvent.change(input, { target: { value: 'Hola' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Enviar respuesta privada' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Comprobar envío' }))
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.includes('/operations/'))).toHaveLength(2))
+    expect(fetch.mock.calls.filter(([url]) => url.includes('/reply?'))).toHaveLength(1)
+    expect(input).toHaveAttribute('readonly')
+    page.rerender(view({ lines: [line], chat: { ...contact, binding_revision: 2 } }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
   it('requires an active, receiving WhatsApp Web line and an unambiguous private chat', () => {
     expect(contactStatusTargets(owner, [device], [contact]).size).toBe(1)
     expect(contactStatusTargets(null, [device], [contact]).size).toBe(0)

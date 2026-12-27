@@ -315,11 +315,13 @@ func scanLogbook(row pgx.Row) (*domain.EventLogbook, error) {
 	return lb, nil
 }
 
-const logbookEntrySelect = `SELECT e.id,e.logbook_id,e.participant_id,e.stage_id,e.stage_name,e.stage_color,e.notes,e.created_at,COALESCE(e.capture_stage_key,'unassigned'),e.stage_position,` + logbookNameSQL + `,` + logbookPhoneSQL + ` FROM event_logbook_entries e JOIN event_logbooks lb ON lb.id=e.logbook_id JOIN events scope ON scope.id=lb.event_id AND scope.account_id=lb.account_id JOIN event_participants ep ON ep.id=e.participant_id AND ep.event_id=lb.event_id LEFT JOIN contacts c ON c.id=ep.contact_id AND c.account_id=lb.account_id `
+const logbookIdentitySQL = logbookNameSQL + `,` + logbookPhoneSQL + `,COALESCE(c.whatsapp_username,''),` + contactObservedUsernameSQL
+const logbookEntryFrom = ` FROM event_logbook_entries e JOIN event_logbooks lb ON lb.id=e.logbook_id JOIN events scope ON scope.id=lb.event_id AND scope.account_id=lb.account_id JOIN event_participants ep ON ep.id=e.participant_id AND ep.event_id=lb.event_id LEFT JOIN contacts c ON c.id=ep.contact_id AND c.account_id=lb.account_id `
+const logbookEntrySelect = `SELECT e.id,e.logbook_id,e.participant_id,e.stage_id,e.stage_name,e.stage_color,e.notes,e.created_at,COALESCE(e.capture_stage_key,'unassigned'),e.stage_position,` + logbookIdentitySQL + logbookEntryFrom
 
 func scanLogbookEntry(row pgx.Row) (*domain.EventLogbookEntry, error) {
 	e := &domain.EventLogbookEntry{}
-	err := row.Scan(&e.ID, &e.LogbookID, &e.ParticipantID, &e.StageID, &e.StageName, &e.StageColor, &e.Notes, &e.CreatedAt, &e.CaptureStageKey, &e.StagePosition, &e.ParticipantName, &e.ParticipantPhone)
+	err := row.Scan(&e.ID, &e.LogbookID, &e.ParticipantID, &e.StageID, &e.StageName, &e.StageColor, &e.Notes, &e.CreatedAt, &e.CaptureStageKey, &e.StagePosition, &e.ParticipantName, &e.ParticipantPhone, &e.WhatsAppUsername, &e.ObservedUsername)
 	return e, err
 }
 func (r *LogbookRepository) EntriesPage(ctx context.Context, accountID, eventID, id uuid.UUID, o LogbookPageOptions) (*LogbookEntriesPage, error) {
@@ -330,8 +332,7 @@ func (r *LogbookRepository) EntriesPage(ctx context.Context, accountID, eventID,
 	out := &LogbookEntriesPage{Items: []*domain.EventLogbookEntry{}}
 	args := []interface{}{id, accountID, eventID, "%" + o.Search + "%", o.StageKey, o.NotesOnly}
 	where := `e.logbook_id=$1 AND lb.account_id=$2 AND lb.event_id=$3 AND ((` + logbookNameSQL + `) ILIKE $4 OR (` + logbookPhoneSQL + `) ILIKE $4 OR e.notes ILIKE $4) AND ($5::text='' OR e.capture_stage_key=$5) AND (NOT $6::bool OR e.notes<>'')`
-	from := logbookEntrySelect[strings.Index(logbookEntrySelect, " FROM "):]
-	if err = r.db.QueryRow(ctx, `SELECT COUNT(*)`+from+` WHERE `+where, args...).Scan(&out.Total); err != nil {
+	if err = r.db.QueryRow(ctx, `SELECT COUNT(*)`+logbookEntryFrom+` WHERE `+where, args...).Scan(&out.Total); err != nil {
 		return nil, err
 	}
 	if cursor.ID != uuid.Nil {
@@ -434,14 +435,14 @@ func (r *LogbookRepository) PreviewPage(ctx context.Context, accountID, eventID,
 		where += fmt.Sprintf(` AND ep.id>$%d::uuid`, len(args))
 	}
 	args = append(args, logbookLimit(o.Limit)+1)
-	rows, err := r.db.Query(ctx, `SELECT ep.id,ep.stage_id,COALESCE(eps.name,''),COALESCE(eps.color,''),eps.position,`+logbookNameSQL+`,`+logbookPhoneSQL+logbookParticipantFrom+` WHERE `+where+fmt.Sprintf(` ORDER BY ep.id LIMIT $%d`, len(args)), args...)
+	rows, err := r.db.Query(ctx, `SELECT ep.id,ep.stage_id,COALESCE(eps.name,''),COALESCE(eps.color,''),eps.position,`+logbookIdentitySQL+logbookParticipantFrom+` WHERE `+where+fmt.Sprintf(` ORDER BY ep.id LIMIT $%d`, len(args)), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		e := &domain.EventLogbookEntry{LogbookID: id}
-		if err = rows.Scan(&e.ParticipantID, &e.StageID, &e.StageName, &e.StageColor, &e.StagePosition, &e.ParticipantName, &e.ParticipantPhone); err != nil {
+		if err = rows.Scan(&e.ParticipantID, &e.StageID, &e.StageName, &e.StageColor, &e.StagePosition, &e.ParticipantName, &e.ParticipantPhone, &e.WhatsAppUsername, &e.ObservedUsername); err != nil {
 			return nil, err
 		}
 		e.ID = e.ParticipantID

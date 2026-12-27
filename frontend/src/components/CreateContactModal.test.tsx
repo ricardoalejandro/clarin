@@ -7,6 +7,22 @@ vi.mock('@/lib/authScope', () => ({ subscribeAuthScope: () => () => {} }))
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('contact creation manual dates', () => {
+  it('creates a contact by username alone and rejects invalid aliases without losing the draft', async () => {
+    const save = vi.fn().mockResolvedValue({ json: async () => ({ success: true }) })
+    vi.stubGlobal('fetch', save)
+    const onSuccess = vi.fn()
+    render(<CreateContactModal open onClose={vi.fn()} onSuccess={onSuccess} />)
+    const field = screen.getByRole('textbox', { name: 'Usuario de WhatsApp' })
+    fireEvent.change(field, { target: { value: '@ana..paz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear contacto' }))
+    expect(save).not.toHaveBeenCalled()
+    expect(field).toHaveValue('@ana..paz')
+    fireEvent.change(field, { target: { value: ' @Ana.paz12 ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear contacto' }))
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
+    expect(JSON.parse(save.mock.calls[0][1].body)).toMatchObject({ whatsapp_username: 'Ana.paz12', name: '', phone: '' })
+  })
+
   it('blocks a partial date and creates with the latest complete text without a prior blur', async () => {
     const fetch = vi.fn().mockResolvedValue({ json: async () => ({ success: true }) })
     vi.stubGlobal('fetch', fetch)

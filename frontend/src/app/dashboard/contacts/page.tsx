@@ -37,6 +37,8 @@ import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { contactFilterCount, contactFilterParams, emptyContactListFilters, type ContactListFilters } from '@/components/contact-details/contactListFilters'
 import { fetchContactExportPages } from '@/components/contact-details/contactExportPages'
+import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
+import { csvTextRows } from '@/utils/csvExport'
 import { refreshContactWindow, refreshedContactAnchor, type ContactScrollAnchor } from '@/components/contact-details/contactListRefresh'
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '@/lib/useDebouncedValue'
 import { useClarinRuntime } from '@/components/offline-v5/ClarinRuntimeProvider'
@@ -62,7 +64,7 @@ interface StructuredTag {
   color: string
 }
 
-interface Contact {
+interface Contact extends WhatsAppHandle {
   id: string
   account_id: string
   device_id: string | null
@@ -166,7 +168,12 @@ interface Device {
 }
 
 function getDisplayName(c: Contact): string {
-  return c.custom_name || c.name || c.push_name || c.phone || c.jid || '?'
+  return c.custom_name || c.name || c.push_name || c.short_name || whatsappUsername(c) || c.phone || 'Contacto sin nombre'
+}
+
+function contactCoordinates(contact: Contact) {
+  const handle = whatsappUsername(contact)
+  return [contact.phone, handle !== getDisplayName(contact) ? handle : ''].filter(Boolean).join(' · ')
 }
 
 function getInitials(c: Contact): string {
@@ -1326,6 +1333,7 @@ export default function ContactsPage() {
       const rows = allContacts.map(c => {
         const row: Record<string, string> = {
           'telefono': c.phone || '',
+          'Usuario de WhatsApp': whatsappUsername(c),
           'nombre': getDisplayName(c),
           'apellido': c.last_name || '',
           'email': c.email || '',
@@ -1347,7 +1355,7 @@ export default function ContactsPage() {
         utils.book_append_sheet(wb, ws, 'Contactos')
         writeFile(wb, `contactos_${format(new Date(), 'yyyy-MM-dd')}.xlsx`)
       } else {
-        const ws = utils.json_to_sheet(rows)
+        const ws = utils.json_to_sheet(csvTextRows(rows))
         const csv = utils.sheet_to_csv(ws)
         const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' })
         const url = URL.createObjectURL(blob)
@@ -2206,7 +2214,7 @@ export default function ContactsPage() {
                           {contact.google_sync && <Cloud className="h-3.5 w-3.5 shrink-0 text-blue-500" aria-label="Sincronizado con Google Contacts" />}
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-500">
-                          {contact.phone || (contact.jid?.includes('@clarin.') || contact.jid?.includes('@internal') ? 'Sin teléfono' : contact.jid)}
+                          {contactCoordinates(contact) || 'Sin teléfono'}
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
@@ -2353,9 +2361,7 @@ export default function ContactsPage() {
                             )}
                           </div>
                           <p className="text-xs text-slate-400 truncate">
-                            {contact.phone || (contact.jid?.includes('@clarin.') || contact.jid?.includes('@internal')
-                              ? <span className="inline-flex items-center gap-1 text-slate-300"><PhoneOff className="w-3 h-3" />Sin teléfono</span>
-                              : contact.jid)}
+                            {contactCoordinates(contact) || <span className="inline-flex items-center gap-1 text-slate-500"><PhoneOff className="w-3 h-3" />Sin teléfono</span>}
                           </p>
                         </div>
                       </div>
@@ -2519,10 +2525,7 @@ export default function ContactsPage() {
               role="menuitem"
               onClick={() => {
                 setActionsMenuId(null)
-                setSelectedContact(mobileActionContact)
-                const phone = mobileActionContact.phone || mobileActionContact.jid?.replace(/@.*$/, '') || ''
-                if (phone) handleSendWhatsApp(phone, mobileActionContact)
-                else alert('Este contacto no tiene número de teléfono')
+                handleSendWhatsApp(mobileActionContact.phone || '', mobileActionContact)
               }}
               className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             >
@@ -2567,6 +2570,7 @@ export default function ContactsPage() {
                   chatId={inlineChatId}
                   deviceId={inlineChatDeviceId}
                   device={whatsappChat.device || undefined}
+                  expectedContactId={selectedContact.id || undefined}
                   initialChat={whatsappChat.chat || undefined}
                   readOnly={whatsappChat.readOnly}
                   readOnlyReason={whatsappChat.readOnlyReason}

@@ -419,6 +419,10 @@ func testChatMediaSlots(t *testing.T, app *fiber.App, s *Server, account, id uui
 	}
 	exec("UPDATE messages SET body='https://unrelated.invalid'")
 	check("link_preview", 404, "", nil)
+	exec(`UPDATE messages SET body='Me interesa',link_preview=jsonb_build_object('origin','ad','platform','instagram','url','https://fb.me/example','thumbnail_url',$1::text)`, url)
+	check("link_preview", 200, "image/jpeg", preview)
+	check("link_preview", 404, "", nil, "Other", "1")
+	exec(`UPDATE messages SET link_preview=jsonb_build_object('url','https://example.org','thumbnail_url',$1::text)`, url)
 	exec("UPDATE messages SET body='https://example.org'")
 	exec("UPDATE media_assets SET status='deleting' WHERE id=$1", asset)
 	check("link_preview", 404, "", nil)

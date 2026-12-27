@@ -1,3 +1,4 @@
+import type { WhatsAppHandle } from '@/lib/whatsappUsername'
 export interface DeviceRuntimeCapabilities {
   can_forward_native?: boolean
   can_list_groups?: boolean
@@ -11,6 +12,7 @@ export interface DeviceRuntimeCapabilities {
   can_publish_status_link?: boolean
   can_sync_own_status: boolean
   can_view_contact_statuses?: boolean
+  can_reply_contact_status?: boolean
 }
 
 export interface DeviceDeletionStatus {
@@ -76,6 +78,9 @@ export interface PollVote {
 }
 
 export interface MessageLinkPreview {
+  /** Present only for a referral delivered with a private WhatsApp message. */
+  origin?: 'ad' | 'post' | 'referral' | 'source'
+  platform?: 'instagram' | 'facebook' | 'whatsapp'
   url: string
   title: string
   description: string
@@ -151,7 +156,7 @@ export interface Message {
 }
 
 export type ChatBindingState = 'verified_continuity' | 'pending' | 'conflict'
-export interface Chat {
+export interface Chat extends WhatsAppHandle {
   contact_id?: string
   canonical_chat_id?: string
   alias_chat_ids?: string[]

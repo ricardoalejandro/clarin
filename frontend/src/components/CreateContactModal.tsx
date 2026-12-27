@@ -19,6 +19,7 @@ interface Props {
 export default function CreateContactModal({ open, onClose, onSuccess }: Props) {
   const [form, setForm] = useState({
     phone: '',
+    whatsapp_username: '',
     name: '',
     last_name: '',
     email: '',
@@ -57,6 +58,7 @@ export default function CreateContactModal({ open, onClose, onSuccess }: Props) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           phone,
+          whatsapp_username: form.whatsapp_username.trim().replace(/^@/, '') || undefined,
           name: form.name.trim(),
           last_name: form.last_name.trim(),
           email: form.email.trim(),
@@ -72,7 +74,7 @@ export default function CreateContactModal({ open, onClose, onSuccess }: Props) 
         setError(data.error || 'Error al crear el contacto')
         return
       }
-      setForm({ phone: '', name: '', last_name: '', email: '', company: '', dni: '', birth_date: '', notes: '' })
+      setForm({ phone: '', whatsapp_username: '', name: '', last_name: '', email: '', company: '', dni: '', birth_date: '', notes: '' })
       setSelectedTags([])
       dates.reset()
       onSuccess()
@@ -145,6 +147,14 @@ export default function CreateContactModal({ open, onClose, onSuccess }: Props) 
                 </div>
               </div>
 
+              <label className="block">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-700">Usuario de WhatsApp</span>
+                <input type="text" aria-label="Usuario de WhatsApp" autoCapitalize="none" autoComplete="off" spellCheck={false}
+                  placeholder="@usuario" value={form.whatsapp_username} onChange={e => handleChange('whatsapp_username', e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && handleSubmit()} className={inputCls} />
+                <span className="mt-1 block text-xs text-slate-500">Puedes guardar el usuario sin teléfono. Se verificará al buscarlo en WhatsApp.</span>
+              </label>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">Nombre</label>
                 <input type="text" maxLength={contactCreationLimits.name * 2} placeholder="Juan" value={form.name} onChange={e => handleChange('name', e.target.value)} className={inputCls} />
@@ -203,7 +213,7 @@ export default function CreateContactModal({ open, onClose, onSuccess }: Props) 
           </button>
           <button
             onClick={handleSubmit}
-            disabled={!dates.valid || loading || creatingTag || (!form.phone.trim() && !form.name.trim())}
+            disabled={!dates.valid || loading || creatingTag || (!form.phone.trim() && !form.name.trim() && !form.whatsapp_username.trim())}
             className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
           >
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}

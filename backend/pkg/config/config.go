@@ -82,6 +82,7 @@ type Config struct {
 	WhatsAppNativeForwardingDeviceIDs string
 	WhatsAppStatusEnabled             bool
 	WhatsAppStatusSyncEnabled         bool
+	WhatsAppStatusReplyDeviceIDs      string
 	// Work whiteboard views are an additive rollout. The backend keeps the
 	// contextual authorization resolver active even while entry points are
 	// hidden, so persisted bindings can never fall back to standalone ACLs.
@@ -189,6 +190,7 @@ func Load() *Config {
 		WhatsAppNativeForwardingDeviceIDs: getEnv("WHATSAPP_NATIVE_FORWARDING_DEVICE_IDS", ""),
 		WhatsAppStatusEnabled:             getEnvBool("WHATSAPP_STATUS_ENABLED", false),
 		WhatsAppStatusSyncEnabled:         getEnvBool("WHATSAPP_STATUS_SYNC_ENABLED", false),
+		WhatsAppStatusReplyDeviceIDs:      getEnv("WHATSAPP_STATUS_REPLY_DEVICE_IDS", ""),
 		WorkWhiteboardViewsEnabled:        getEnvBool("WORK_WHITEBOARD_VIEWS_ENABLED", false),
 		TurnstileSiteKey:                  getEnv("TURNSTILE_SITE_KEY", getEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "")),
 		TurnstileSecretKey:                getEnv("TURNSTILE_SECRET_KEY", ""),

@@ -15,6 +15,10 @@ type MessageLinkPreview struct {
 	Title        string  `json:"title"`
 	Description  string  `json:"description"`
 	ThumbnailURL *string `json:"thumbnail_url"`
+	// A WhatsApp referral is separate from an ordinary URL in the body.
+	// It may have no external destination or even no caption.
+	Origin   string `json:"origin,omitempty"`
+	Platform string `json:"platform,omitempty"`
 }
 
 var messageHTTPURL = regexp.MustCompile("(?i)(?:https?://|www\\.)[^\\s<>\"'`]+")
@@ -88,6 +92,11 @@ func previewText(raw string, max int) string {
 		if count >= max {
 			break
 		}
+		// PostgreSQL JSONB rejects NUL. Bad display metadata must not
+		// prevent delivery of the customer's message.
+		if r == 0 {
+			continue
+		}
 		out.WriteRune(r)
 		count++
 	}
@@ -112,6 +121,45 @@ func ReceivedMessageLinkPreview(body, matched, title, description string) *Messa
 		return nil
 	}
 	return &MessageLinkPreview{URL: target, Title: previewText(title, 256), Description: previewText(description, 1024)}
+}
+
+// ReferralURL never fetches remote data. Only known HTTPS destinations supplied
+// by the provider can be opened from a referral without a URL in the body.
+func ReferralURL(raw string) string {
+	target := normalizedPreviewURL(strings.TrimSpace(raw))
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path == "/" || strings.EqualFold(u.Path, "/l.php") {
+		return ""
+	}
+	switch u.Host {
+	case "instagram.com", "www.instagram.com", "instagr.am", "facebook.com", "www.facebook.com", "m.facebook.com",
+		"fb.me", "fb.watch", "wa.me", "whatsapp.com", "www.whatsapp.com":
+		return target
+	}
+	return ""
+}
+
+// ValidatedMessagePreview is shared by insertion, hydration and thumbnail access.
+// A source badge alone cannot authorize a link or carry arbitrary text.
+func ValidatedMessagePreview(body string, p MessageLinkPreview) *MessageLinkPreview {
+	if p.Origin == "" {
+		return ReceivedMessageLinkPreview(body, p.URL, p.Title, p.Description)
+	}
+	switch p.Platform {
+	case "instagram", "facebook", "whatsapp", "":
+	default:
+		return nil
+	}
+	switch p.Origin {
+	case "ad", "post", "referral":
+		return &MessageLinkPreview{Origin: p.Origin, Platform: p.Platform, URL: ReferralURL(p.URL),
+			Title: previewText(p.Title, 256), Description: previewText(p.Description, 1024)}
+	case "source":
+		if p.Platform != "" {
+			return &MessageLinkPreview{Origin: p.Origin, Platform: p.Platform}
+		}
+	}
+	return nil
 }
 
 func CloneMessageLinkPreview(value *MessageLinkPreview) *MessageLinkPreview {

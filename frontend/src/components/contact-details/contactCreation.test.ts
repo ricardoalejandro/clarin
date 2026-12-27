@@ -14,9 +14,15 @@ describe('Contact creation contract', () => {
     expect(validateContactCreation({ ...empty, last_name: '🙂'.repeat(256) })).toContain('255 caracteres')
   })
 
-  it('requires a phone or name and leaves text notes unrestricted', () => {
+  it('accepts a username as the only identifier and leaves text notes unrestricted', () => {
     expect(validateContactCreation({ ...empty, name: ' ' })).toContain('teléfono o nombre')
+    expect(validateContactCreation({ ...empty, name: '', whatsapp_username: '@A_1' })).toBeNull()
+    expect(validateContactCreation({ ...empty, name: '', whatsapp_username: 'z'.repeat(35) })).toBeNull()
     expect(validateContactCreation({ ...empty, notes: 'n'.repeat(1000) })).toBeNull()
+  })
+
+  it.each(['xx', 'x'.repeat(36), '@1234', 'a..b', 'a.b.', '.ab', 'abc@dom.com', 'www.ana', '@@ana', 'ana.com', 'ana xyz', 'ana-xyz'])('rejects invalid WhatsApp username %s', username => {
+    expect(validateContactCreation({ ...empty, whatsapp_username: username })).toContain('Usuario de WhatsApp inválido')
   })
 
   it('lets a Contacts-only actor select existing tags but never invent a new tag', () => {

@@ -12,11 +12,13 @@ import { matchesInboxAccount } from './chatInboxSession'
 import { albumSwipe } from './mediaAlbums'
 import { liveStatus, statusColors, statusPath, statusRequest, type StatusContent, type ContactStatus, type StatusOwner } from './contactStatuses'
 import { useChatHistoryLayer } from './useChatHistoryLayer'
+import { ContactStatusReply } from './ContactStatusReply'
 
 interface ViewerProps {
   owner: StatusOwner
   chat: Chat
   items: ContactStatus[]
+  canReply?: boolean
   onViewed: (item: ContactStatus) => void
   onClose: () => void
 }
@@ -54,11 +56,12 @@ export default function ContactStatusViewer(props: ViewerProps) {
       className="app-viewport safe-area-top safe-area-bottom safe-area-x fixed z-[120] flex items-center justify-center bg-slate-950/95 text-white outline-none"
       onClick={event => { if (event.target === event.currentTarget) onClose() }}
       onKeyDown={event => {
+        if (event.target instanceof HTMLInputElement || event.nativeEvent.isComposing) return
         if (event.key === 'Tab' && event.shiftKey && event.target === event.currentTarget) {
           // The dialog itself starts focused, before the first control.
           event.preventDefault()
           event.stopPropagation()
-          Array.from(event.currentTarget.querySelectorAll('button')).at(-1)?.focus()
+          Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled')).at(-1)?.focus()
         } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
           event.preventDefault()
           navigate(event.key === 'ArrowRight' ? 1 : -1)
@@ -74,7 +77,7 @@ export default function ContactStatusViewer(props: ViewerProps) {
 
 type SlideProps = ViewerProps & { position: number; navigate: (delta: number) => void; retry: () => void; pause: RefObject<HTMLButtonElement | null> }
 
-function Slide({ owner, chat, items, position, onViewed, onClose, navigate, retry, pause }: SlideProps) {
+function Slide({ owner, chat, items, position, onViewed, onClose, navigate, retry, pause, canReply }: SlideProps) {
   // Each slide is a separate fetch, playback and receipt lifetime. A receipt
   // echo or a new status must not restart the visible slide.
   const item = items[position]
@@ -257,5 +260,8 @@ function Slide({ owner, chat, items, position, onViewed, onClose, navigate, retr
       No se confirmó el visto.
       <button type="button" onClick={() => setReceiptError(false)} className="min-h-11 rounded-full px-2 font-semibold underline">Reintentar</button>
     </div>}
+    {canReply && ready && !failed && content && (
+      <ContactStatusReply item={item} owner={owner} chat={chat} onCompose={() => setPaused(true)} />
+    )}
   </section>
 }

@@ -172,6 +172,10 @@ export function useContactStatuses(chats: Chat[], devices: Device[], first: numb
   useEffect(() => { if (selected && !active) close() }, [active, selected, close])
   return {
     get, open, failed, retry,
-    viewer: owner && current && active ? { owner, chat: current, items: active, onViewed: viewed, onClose: close } : null,
+    viewer: owner && current && active ? {
+      owner, chat: current, items: active, onViewed: viewed, onClose: close,
+      canReply: devices.some(device => device.id === current.device_id && matchesInboxAccount(owner.account_id, device)
+        && device.provider !== 'whatsapp_cloud_api' && device.runtime_capabilities?.can_reply_contact_status === true),
+    } : null,
   }
 }

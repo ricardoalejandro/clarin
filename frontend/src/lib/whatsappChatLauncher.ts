@@ -3,6 +3,8 @@ import { isDeviceDeleting } from '@/components/settings/deviceLifecycle'
 
 export interface WhatsAppDeviceOption {
   id: string
+  existing_chat?: Chat
+  history_only?: boolean
   name?: string | null
   phone?: string | null
   jid?: string | null
@@ -29,6 +31,7 @@ export interface WhatsAppChatResolution {
   devices: WhatsAppDeviceOption[]
   mode: 'read_only' | 'open_direct' | 'choose_device' | 'no_device'
   error?: string
+  notice?: string
 }
 
 function authHeaders() {
@@ -51,6 +54,12 @@ export function senderConfirmation(device: WhatsAppDeviceOption) {
 }
 
 export function usableWhatsAppDevice(device: WhatsAppDeviceOption) {
+  if (device.existing_chat) {
+    if (device.provider !== 'whatsapp_web' || device.existing_chat.kind !== 'direct') return false
+    if (device.history_only) return true
+    return !isDeviceDeleting(device) && device.status === 'connected' && !!device.id &&
+      device.existing_chat.device_id === device.id && device.existing_chat.binding_state === 'verified_continuity'
+  }
   return !isDeviceDeleting(device) && device.status === 'connected' && device.provider !== 'whatsapp_cloud_api'
     && device.runtime_capabilities?.can_start_chat === true && device.runtime_capabilities?.can_check_whatsapp === true
 }
@@ -65,7 +74,7 @@ export async function resolveWhatsAppChat(phone: string, options: WhatsAppChatRe
   if (options.contactId) query.set('contact_id', options.contactId)
   if (options.deviceId) query.set('device_id', options.deviceId)
   const suffix = query.size ? `?${query.toString()}` : ''
-  const res = await fetch(`/api/chats/resolve-whatsapp/${cleanPhone}${suffix}`, {
+  const res = await fetch(`/api/chats/resolve-whatsapp${cleanPhone ? '/' + cleanPhone : ''}${suffix}`, {
     headers: authHeaders(),
     signal: options.signal,
   })
@@ -81,7 +90,8 @@ export async function resolveWhatsAppChat(phone: string, options: WhatsAppChatRe
     }
   }
   const resolution = data as WhatsAppChatResolution
-  const devices = (resolution.devices || []).filter(usableWhatsAppDevice)
+  const devices = (resolution.devices || []).filter(device => usableWhatsAppDevice(device) &&
+    (!device.existing_chat || (!!options.contactId && device.existing_chat.contact_id === options.contactId)))
   return {
     ...resolution, devices,
     mode: devices.length === 0 && resolution.mode !== 'read_only' ? (resolution.chat ? 'read_only' : 'no_device') : resolution.mode,
@@ -122,6 +132,7 @@ export function deviceDisplayPhone(device: WhatsAppDeviceOption) {
 }
 
 export function relationLabel(device: WhatsAppDeviceOption) {
+  if (device.existing_chat) return device.history_only ? 'Solo lectura' : 'Conversación actual'
   switch (device.historical_relation) {
     case 'same_historical_number':
       return 'Historial'
@@ -135,6 +146,7 @@ export function relationLabel(device: WhatsAppDeviceOption) {
 }
 
 export function relationClassName(device: WhatsAppDeviceOption) {
+  if (device.existing_chat && !device.history_only) return 'bg-emerald-100 text-emerald-700'
   switch (device.historical_relation) {
     case 'same_historical_number':
       return 'bg-emerald-100 text-emerald-700'

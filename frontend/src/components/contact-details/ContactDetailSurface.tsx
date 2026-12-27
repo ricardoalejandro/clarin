@@ -38,6 +38,8 @@ import {
   X,
 } from 'lucide-react'
 import ContactAvatarControl from '@/components/ContactAvatarControl'
+import { validateWhatsAppUsername, whatsappUsername } from '@/lib/whatsappUsername'
+import { ContactUsernameLookup } from '@/components/chat/WhatsAppUsernameSearch'
 import ContactTagEditor from './ContactTagEditor'
 import type { Observation } from '@/types/contact'
 import type {
@@ -160,6 +162,7 @@ function contactEditDraft(contact: ContactProfileContact): ContactEditDraft {
     last_name: fieldDraft(contact, 'last_name'),
     short_name: fieldDraft(contact, 'short_name'),
     phone: fieldDraft(contact, 'phone'),
+    whatsapp_username: fieldDraft(contact, 'whatsapp_username'),
     email: fieldDraft(contact, 'email'),
     company: fieldDraft(contact, 'company'),
     age: fieldDraft(contact, 'age'),
@@ -181,8 +184,26 @@ function displayName(contact: ContactProfileContact) {
     || cleanText(contact.name)
     || cleanText(contact.push_name)
     || cleanText(contact.short_name)
+    || whatsappUsername(contact)
     || cleanText(contact.phone)
     || 'Contacto sin nombre'
+}
+
+function ContactUsernames({ contact }: { contact: ContactProfileContact }) {
+  const declared = cleanText(contact.whatsapp_username)
+  const observed = cleanText(contact.observed_whatsapp_username)
+  const title = displayName(contact)
+  const same = declared.toLowerCase() === observed.toLowerCase()
+  const row = (name: string, source: string) => (
+    <p className="mt-0.5 break-all text-xs text-slate-600">
+      {title !== `@${name}` && <span className="mr-1.5 font-semibold text-emerald-800">@{name}</span>}
+      <span className="text-slate-500">{source}</span>
+    </p>
+  )
+  return <>
+    {observed && row(observed, same ? 'En WhatsApp y en la ficha' : 'Informado por WhatsApp')}
+    {declared && !same && row(declared, 'Registrado en la ficha')}
+  </>
 }
 
 function formatDate(value: string) {
@@ -299,8 +320,8 @@ function ContactDetailSurfaceImpl({
 }: ContactDetailSurfaceProps, forwardedRef: ForwardedRef<ContactDetailSurfaceHandle>) {
   const profile = useContactProfile({ contactId, context, initialContact, onContactChange })
   useEffect(() => {
-    if (!readOnly && profile.contact?.phone) onPrepareMessage?.(profile.contact.phone)
-  }, [contactId, profile.contact?.phone, onPrepareMessage, readOnly])
+    if (!readOnly && profile.contact?.id === contactId) onPrepareMessage?.(profile.contact.phone || '')
+  }, [contactId, profile.contact?.id, profile.contact?.phone, onPrepareMessage, readOnly])
   const surfaceSessionKey = profile.sessionKey || `${contactId}:${context.type}:${context.id}`
   const surfaceKeyRef = useRef(surfaceSessionKey)
   surfaceKeyRef.current = surfaceSessionKey
@@ -507,6 +528,8 @@ function ContactDetailSurfaceImpl({
   const saveCompleteContact = async () => {
     if (!canWriteContact() || !editDraft || !profile.contact || profile.saving || tagCreating) return
     if (!dates.validate()) return
+    const usernameError = validateWhatsAppUsername(editDraft.whatsapp_username)
+    if (usernameError) { setCollectionError(usernameError); return }
     const session = surfaceLease()
     const ageText = editDraft.age.trim()
     const age = ageText ? Number(ageText) : null
@@ -558,6 +581,7 @@ function ContactDetailSurfaceImpl({
         last_name: editDraft.last_name.trim() || null,
         short_name: editDraft.short_name.trim() || null,
         phone: editDraft.phone.trim() || null,
+        whatsapp_username: editDraft.whatsapp_username.trim().replace(/^@/, '') || null,
         email: editDraft.email.trim() || null,
         company: editDraft.company.trim() || null,
         age,
@@ -823,6 +847,15 @@ function ContactDetailSurfaceImpl({
                   <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                     <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Identidad y datos</h4>
                     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block sm:col-span-2">
+                        <span className="mb-1 block text-xs font-semibold text-slate-600">Usuario de WhatsApp</span>
+                        <input aria-label="Usuario de WhatsApp" type="text" autoComplete="off" autoCapitalize="none" spellCheck={false}
+                          value={editDraft.whatsapp_username} onChange={event => updateEditDraft('whatsapp_username', event.target.value)}
+                          placeholder="@usuario" className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" />
+                        <span className="mt-1 block break-words text-xs text-slate-500">
+                          {profile.contact.observed_whatsapp_username ? `WhatsApp informó @${profile.contact.observed_whatsapp_username}. Este campo solo modifica el usuario anotado en la ficha.` : 'Puedes escribirlo con o sin @. Se guardará en la ficha del contacto.'}
+                        </span>
+                      </label>
                       <label className="block sm:col-span-2"><span className="mb-1 block text-xs font-semibold text-slate-600">Nombre visible</span><input autoFocus type="text" value={editDraft.custom_name} onChange={event => updateEditDraft('custom_name', event.target.value)} placeholder="Nombre que verá el equipo" className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" /></label>
                       <label className="block sm:col-span-2"><span className="mb-1 block text-xs font-semibold text-slate-600">Nombre de origen</span><input type="text" value={editDraft.name} onChange={event => updateEditDraft('name', event.target.value)} placeholder="Nombre sincronizado o registrado" className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" /></label>
                       {profileFields.map(field => <div key={field.key} className={`block ${field.key === 'address' ? 'sm:col-span-2' : ''}`}><span className="mb-1 block text-xs font-semibold text-slate-600">{field.label}</span>{field.inputType === 'date' ? <OperationalDatePicker mode="date" disabled={readOnly || profile.saving} label={field.label} placeholder={field.placeholder} value={editDraft[field.key]} onDraftStateChange={dates.track(field.key)} onChange={value => updateEditDraft(field.key, value)} /> : <input aria-label={field.label} type={field.inputType || 'text'} inputMode={field.inputType === 'tel' ? 'tel' : field.inputType === 'number' ? 'numeric' : undefined} value={editDraft[field.key]} onChange={event => updateEditDraft(field.key, event.target.value)} placeholder={field.placeholder} min={field.key === 'age' ? 1 : undefined} max={field.key === 'age' ? 150 : undefined} className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" />}</div>)}
@@ -873,6 +906,7 @@ function ContactDetailSurfaceImpl({
                       <div className="min-w-0 flex-1">
                         <p className="text-[9px] font-black uppercase tracking-[.16em] text-emerald-600">Contacto</p>
                         <h3 id="canonical-contact-name-primary" className="line-clamp-2 break-words text-base font-extrabold leading-snug text-slate-900">{displayName(profile.contact)}</h3>
+                        <ContactUsernames contact={profile.contact} />
                         <p className="mt-0.5 truncate text-xs font-medium text-slate-500">{profile.contact.phone ? (profile.contact.phone.startsWith('+') ? profile.contact.phone : `+${profile.contact.phone}`) : 'Sin teléfono registrado'}</p>
                       </div>
                       {profile.refreshing && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-600" aria-label="Actualizando ficha" />}
@@ -880,7 +914,7 @@ function ContactDetailSurfaceImpl({
                     {profile.contact.do_not_contact && <div className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"><span className="font-bold">No contactar.</span>{profile.contact.do_not_contact_reason ? ` ${profile.contact.do_not_contact_reason}` : ''}</div>}
                     {(!readOnly || onAddContextObservation) && <div className={`mt-3 grid gap-2 ${readOnly ? 'grid-cols-1' : 'grid-cols-3'}`} aria-label="Acciones prioritarias">
                       <button type="button" disabled={onAddContextObservation || contextActivity ? contextActionsDisabled : !canManageObservations} onClick={() => { if (!isCurrentIdentity() || mutationPolicyRef.current.contextActionsDisabled) return; if (mutationPolicyRef.current.onAddContextObservation) mutationPolicyRef.current.onAddContextObservation(); else if (contextActivity) openContextAction('activity', '[data-crm-activity-add]'); else focusObservationComposer() }} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"><MessageSquarePlus className="h-4 w-4" />Observación</button>
-                      {!readOnly && <button data-crm-message-action type="button" onClick={() => { if (canMessage() && profile.contact?.phone) onSendMessage?.(profile.contact.phone) }} disabled={!onSendMessage || !profile.contact.phone || sendingMessage || checkingMessage || messageDisabled} aria-label={`${messageLabel === 'Ver conversación' ? 'Ver conversación de' : 'Enviar mensaje a'} ${displayName(profile.contact)}`} aria-busy={sendingMessage || checkingMessage} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{sendingMessage || checkingMessage ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}{checkingMessage ? 'Comprobando…' : sendingMessage ? 'Abriendo…' : messageLabel}</button>}
+                      {!readOnly && <button data-crm-message-action type="button" onClick={() => { if (canMessage() && profile.contact?.id === contactId) onSendMessage?.(profile.contact.phone || '') }} disabled={!onSendMessage || profile.contact.id !== contactId || sendingMessage || checkingMessage || messageDisabled} aria-label={`${messageLabel === 'Ver conversación' ? 'Ver conversación de' : 'Enviar mensaje a'} ${displayName(profile.contact)}`} aria-busy={sendingMessage || checkingMessage} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{sendingMessage || checkingMessage ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}{checkingMessage ? 'Comprobando…' : sendingMessage ? 'Abriendo…' : messageLabel}</button>}
                       {!readOnly && <button type="button" onClick={enterEditMode} disabled={!canEdit} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"><Edit2 className="h-4 w-4" />Editar</button>}
                     </div>}
                     {!readOnly && (messageError || messageNotice) && <div role={messageError ? 'alert' : 'status'} className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><Info className="h-4 w-4 shrink-0 text-sky-600" /><span className="min-w-0 flex-1">{messageError || messageNotice}</span>{onRetryMessage && <button type="button" disabled={checkingMessage} onClick={() => { if (canMessage()) onRetryMessage?.() }} className="min-h-11 shrink-0 rounded-lg px-2 font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50">{messageError ? 'Reintentar' : 'Actualizar disponibilidad'}</button>}</div>}
@@ -888,6 +922,11 @@ function ContactDetailSurfaceImpl({
                   </section>
 
                   <div className="space-y-3 p-3 sm:p-4">
+                    {!readOnly && !profile.contact.do_not_contact && profile.capabilities.can_lookup_whatsapp_username &&
+                      profile.contact.id === contactId && /^manual_.+@clarin\.contact$/.test(profile.contact.jid || '') &&
+                      !profile.contact.phone && profile.contact.whatsapp_username && (
+                        <ContactUsernameLookup key={contactId + ':' + profile.contact.whatsapp_username} contactId={contactId} username={profile.contact.whatsapp_username} />
+                      )}
                     <CrmDetailAccordion id="crm-contact-information" title="Información del contacto" summary={`${visibleFields.length} dato${visibleFields.length === 1 ? '' : 's'} registrado${visibleFields.length === 1 ? '' : 's'}`} icon={CircleUserRound} tone="emerald" open={accordionOpen.contact} onToggle={() => setSectionOpen('contact', !accordionOpen.contact)}>
                       <div data-contact-field-columns={fieldColumns} className="grid gap-2" style={{ gridTemplateColumns: fieldColumns === 2 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)' }}>
                         {visibleFields.slice(0, contactDataExpanded ? visibleFields.length : 4).map(field => { const Icon = field.icon; return <div key={field.key} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2" style={{ gridColumn: field.key === 'address' || field.key === 'email' ? '1 / -1' : undefined }}><Icon className="h-4 w-4 shrink-0 text-emerald-600" /><div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{field.label}</p><p className="select-text break-words text-sm font-semibold text-slate-800">{fieldValue(profile.contact!, field)}</p></div></div>})}

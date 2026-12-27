@@ -68,6 +68,9 @@ vi.mock('./useGoogleContactSync', () => ({
 }))
 
 vi.mock('@/components/ContactAvatarControl', () => ({ default: () => <div data-testid="avatar" /> }))
+vi.mock('@/components/chat/WhatsAppUsernameSearch', () => ({
+  ContactUsernameLookup: ({ contactId, username }: { contactId: string; username: string }) => <button>Buscar {username} para {contactId}</button>,
+}))
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
 
@@ -240,6 +243,53 @@ describe('ContactDetailSurface date editing', () => {
     view.rerender(<ContactDetailSurface {...props} />)
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }))
     await waitFor(() => expect(desync).toHaveBeenCalledOnce())
+  })
+
+  it('can open a linked conversation without using LID digits as a phone', () => {
+    const prepare = vi.fn(), open = vi.fn()
+    mocks.profileOverrides = { contact: { ...contact, phone: null, jid: '12345678@lid' } }
+    render(<ContactDetailSurface contactId={contact.id} context={{ type: 'lead', id: 'lead' }} onClose={vi.fn()} onPrepareMessage={prepare} onSendMessage={open} />)
+    expect(prepare).toHaveBeenCalledWith('')
+    fireEvent.click(screen.getByRole('button', { name: /Enviar mensaje a/ }))
+    expect(open).toHaveBeenCalledWith('')
+  })
+
+  it('offers lookup only for authorized, writable, unlinked manual contacts without a phone', () => {
+    const props = { contactId: contact.id, context: { type: 'contact' as const, id: contact.id }, onClose: vi.fn() }
+    const manual = { ...contact, phone: null, jid: 'manual_1@clarin.contact', whatsapp_username: 'anotado', observed_whatsapp_username: 'observado' }
+    const capabilities = { can_view: true, can_edit: true, can_lookup_whatsapp_username: true }
+    mocks.profileOverrides = { contact: manual, capabilities }
+    const view = render(<ContactDetailSurface {...props} />)
+    const lookup = () => screen.queryByRole('button', { name: /Buscar anotado para contact-1/ })
+    expect(lookup()).toBeVisible()
+    view.rerender(<ContactDetailSurface {...props} readOnly />)
+    expect(lookup()).toBeNull()
+    for (const changes of [{ phone: '51999999999' }, { jid: '123456@lid' }, { do_not_contact: true }, { whatsapp_username: '' }]) {
+      mocks.profileOverrides = { contact: { ...manual, ...changes }, capabilities }
+      view.rerender(<ContactDetailSurface {...props} />)
+      expect(lookup()).toBeNull()
+    }
+    mocks.profileOverrides = { contact: manual }
+    view.rerender(<ContactDetailSurface {...props} />)
+    expect(lookup()).toBeNull()
+  })
+
+  it('distinguishes declared and observed usernames, saving only the declared field', async () => {
+    mocks.profileOverrides = { contact: { ...contact, whatsapp_username: 'inicial', observed_whatsapp_username: 'observado' } }
+    render(<ContactDetailSurface contactId={contact.id} context={{ type: 'contact', id: contact.id }} onClose={vi.fn()} />)
+    expect(screen.getByText('@inicial')).toBeVisible()
+    expect(screen.getByText('@observado')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }))
+    const field = screen.getByRole('textbox', { name: 'Usuario de WhatsApp' })
+    expect(field).toHaveValue('inicial')
+    fireEvent.change(field, { target: { value: '12345678' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar contacto' }))
+    expect(mocks.updateContact).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: ' @nuevo.1 ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar contacto' }))
+    await waitFor(() => expect(mocks.updateContact).toHaveBeenCalledOnce())
+    expect(mocks.updateContact.mock.calls[0][0]).toMatchObject({ whatsapp_username: 'nuevo.1' })
+    expect(mocks.updateContact.mock.calls[0][0]).not.toHaveProperty('observed_whatsapp_username')
   })
 
   it('checks message availability and presents no-channel guidance without an error alert', () => {

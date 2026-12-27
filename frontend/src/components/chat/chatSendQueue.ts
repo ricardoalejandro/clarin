@@ -1,6 +1,7 @@
 import type { Message } from '@/types/chat'
 import { isCanonicalMediaSendAck } from './chatMediaSendAck'
 import { chatReadError } from './chatReadError'
+import { statusPath } from './contactStatuses'
 import { sendActorIsCurrent, type ChatSendActor } from './useChatSendActor'
 
 export type SendTarget = Readonly<ChatSendActor & {
@@ -17,6 +18,7 @@ export interface ManualSend {
   operationId: string
   tempId: string
   type: string
+  statusReplyId?: string
   body?: string
   prepare?: (signal: AbortSignal, headers: Headers) => Promise<string>
   quick?: boolean
@@ -205,10 +207,17 @@ export class ChatSendQueue {
         const payload = JSON.parse(job.body!)
         if (payload.client_operation_id !== operationId || payload.to !== target.jid || payload.chat_id !== target.chatId
           || payload.device_id !== target.deviceId) throw new Error(cancelledMessage)
+        let path = job.type === 'contact' ? '/api/messages/send-contact' : '/api/messages/send'
+        if (job.statusReplyId !== undefined) {
+          if (!job.statusReplyId || job.type !== 'text' || !target.sessionScope) throw new Error(cancelledMessage)
+          path = '/api/whatsapp/contact-statuses' + statusPath({ id: job.statusReplyId, device_id: target.deviceId, chat_id: target.chatId }, '/reply')
+          headers.set('X-Chat-ID', target.chatId)
+          headers.set('X-Chat-Binding-Revision', String(target.revision))
+        }
         this.change(job, job.state = 'sending')
         headers.set('Content-Type', 'application/json')
         dispatched = true
-        response = await fetch(job.type === 'contact' ? '/api/messages/send-contact' : '/api/messages/send', {
+        response = await fetch(path, {
           method: 'POST', headers, signal: controller.signal, body: job.body,
         })
       }

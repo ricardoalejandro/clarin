@@ -17,6 +17,7 @@ import { clearChatMedia } from '@/components/chat/useChatMedia'
 import DeviceSelector from '@/components/chat/DeviceSelector'
 import ChatKindSelector from '@/components/chat/ChatKindSelector'
 import ConversationMenu from '@/components/chat/ConversationMenu'
+import { WhatsAppUsernameSearch } from '@/components/chat/WhatsAppUsernameSearch'
 import InboxSearchResults, { type InboxMessageHit } from '@/components/chat/InboxSearchResults'
 import NewChatModal, { type ChatSearchContact } from '@/components/chat/NewChatModal'
 import { bindingRevision, chatDeletionIssue, continuityChatIds, continuityDeviceMatches, parseChatContinuityEvent, reconcileContinuityRows, remapContinuityIds, remapContinuityDeviceFilter, restrictedChatContinuity, verifiedChatContinuity, type ChatContinuityEvent } from '@/components/chat/chatContinuity'
@@ -1600,7 +1601,7 @@ function ScopedChatsPage() {
             <div className="flex h-11 min-w-0 items-center gap-1.5 sm:h-10">
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input ref={searchInputRef} type="text" placeholder="Chats, contactos y mensajes" maxLength={100} value={searchTerm}
+                <input ref={searchInputRef} type="text" title="Busca chats, contactos, mensajes o un @usuario de WhatsApp" placeholder="Chats, contactos y mensajes" maxLength={100} value={searchTerm}
                   aria-label="Buscar chats"
                   onChange={event => search.change(event.target.value)}
                   onKeyDown={event => {
@@ -1656,6 +1657,9 @@ function ScopedChatsPage() {
 
          {/* Chat List Items */}
          <div ref={chatListRef} onScroll={handleChatListScroll} className="flex-1 overflow-y-auto">
+            {searchTerm.trim().startsWith('@') && !historyOnly && chatKind !== 'group' && inboxView === 'all' && !filterHasReaction && (
+              <WhatsAppUsernameSearch key={pins.scope} query={searchTerm} devices={groupSyncDevices} onOpen={handleChatCreated} />
+            )}
             {debouncedSearch && !searchPending && <h3 className="bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">Chats</h3>}
             {chatListError && visibleChats.length === 0 && !loading ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
