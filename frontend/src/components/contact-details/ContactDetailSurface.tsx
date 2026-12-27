@@ -20,7 +20,7 @@ import {
   Info,
   Loader2,
   ListTodo,
-  Mail,
+  Mail, Maximize2, Minimize2,
   Map,
   MapPin,
   MessageCircle,
@@ -39,7 +39,9 @@ import {
 } from 'lucide-react'
 import ContactAvatarControl from '@/components/ContactAvatarControl'
 import { validateWhatsAppUsername, whatsappUsername } from '@/lib/whatsappUsername'
-import { ContactUsernameLookup } from '@/components/chat/WhatsAppUsernameSearch'
+import ContactUsernameMessage from '@/components/chat/ContactUsernameMessage'
+import ContactMemberships from './ContactMemberships'
+import RelatedTasksPanel from '@/components/task-work/RelatedTasksPanel'
 import ContactTagEditor from './ContactTagEditor'
 import type { Observation } from '@/types/contact'
 import type {
@@ -83,16 +85,19 @@ interface ContactDetailSurfaceProps {
   checkingMessage?: boolean
   messageLabel?: string
   onPrepareMessage?: (phone: string) => void
+  canStartUsername?: boolean
+  onUsernameLinked?: (chatId: string, deviceId: string, contactId: string) => Promise<void>
   onRetryMessage?: () => void
   onDeleteContact?: (contact: ContactProfileContact) => void
   /** Context-specific content follows the shared CRM accordion stack in every module. */
   contextContent?: ReactNode
-  /** CRM context shown after the two contiguous observation histories. */
+  /** Additional information owned by the surrounding module. */
   contextSummary?: ReactNode
   /** Module-owned fields shown after canonical Contact data. */
   contextDetails?: ReactNode
-  /** Lead- or event-participant-scoped activity, kept separate from Contact history. */
-  contextActivity?: ReactNode
+  expanded?: boolean
+  onExpand?: () => void
+  lineInfo?: ReactNode
   /** Canonical Clarin Work tasks related to the CRM entity. */
   relatedTasks?: ReactNode
   /** Visible context actions such as Observation and Task. */
@@ -195,10 +200,10 @@ function ContactUsernames({ contact }: { contact: ContactProfileContact }) {
   const title = displayName(contact)
   const same = declared.toLowerCase() === observed.toLowerCase()
   const row = (name: string, source: string) => (
-    <p className="mt-0.5 break-all text-xs text-slate-600">
+    <span className="mt-0.5 block break-all text-xs text-slate-600">
       {title !== `@${name}` && <span className="mr-1.5 font-semibold text-emerald-800">@{name}</span>}
       <span className="text-slate-500">{source}</span>
-    </p>
+    </span>
   )
   return <>
     {observed && row(observed, same ? 'En WhatsApp y en la ficha' : 'Informado por WhatsApp')}
@@ -299,17 +304,19 @@ function ContactDetailSurfaceImpl({
   onSendMessage,
   sendingMessage = false,
   messageError,
-  messageNotice,
+  messageNotice: availabilityNotice,
   messageDisabled = false,
   checkingMessage = false,
   messageLabel = 'Mensaje',
   onPrepareMessage,
+  canStartUsername,
+  onUsernameLinked,
   onRetryMessage,
   onDeleteContact,
   contextContent,
   contextSummary,
   contextDetails,
-  contextActivity,
+  lineInfo, expanded, onExpand,
   relatedTasks,
   quickActions,
   hideHeader = false,
@@ -320,8 +327,16 @@ function ContactDetailSurfaceImpl({
 }: ContactDetailSurfaceProps, forwardedRef: ForwardedRef<ContactDetailSurfaceHandle>) {
   const profile = useContactProfile({ contactId, context, initialContact, onContactChange })
   useEffect(() => {
-    if (!readOnly && profile.contact?.id === contactId) onPrepareMessage?.(profile.contact.phone || '')
-  }, [contactId, profile.contact?.id, profile.contact?.phone, onPrepareMessage, readOnly])
+    if (!readOnly && profile.capabilities.can_view && profile.contact?.id === contactId) onPrepareMessage?.(profile.contact.phone || '')
+  }, [contactId, profile.capabilities.can_view, profile.contact?.id, profile.contact?.phone, profile.contact?.jid, profile.contact?.whatsapp_username, onPrepareMessage, readOnly])
+  const usernameTarget = canStartUsername && onUsernameLinked && onSendMessage && !readOnly && !sendingMessage && !checkingMessage &&
+    profile.contact?.id === contactId && !profile.contact.phone && !profile.contact.do_not_contact &&
+    profile.capabilities.can_lookup_whatsapp_username && profile.contact.whatsapp_username
+  // A click can take over a pending phone preflight. Opening still verifies the
+  // exact device and contact on the server before any conversation is started.
+  const canResolveOnClick = checkingMessage && profile.capabilities.can_view &&
+    !!profile.contact?.phone && !profile.contact.do_not_contact
+  const messageNotice = usernameTarget ? '' : availabilityNotice
   const surfaceSessionKey = profile.sessionKey || `${contactId}:${context.type}:${context.id}`
   const surfaceKeyRef = useRef(surfaceSessionKey)
   surfaceKeyRef.current = surfaceSessionKey
@@ -337,6 +352,10 @@ function ContactDetailSurfaceImpl({
   })
   const [showObservationComposer, setShowObservationComposer] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [quickField, setQuickField] = useState<'phone'|'email'|'custom_name'|'whatsapp_username'|null>(null)
+  const [quickValue, setQuickValue] = useState('')
+  const [quickError, setQuickError] = useState('')
+  const historyStarted = useRef('')
   const [newObservation, setNewObservation] = useState('')
   const [observationActionError, setObservationActionError] = useState('')
   const [visibleObservations, setVisibleObservations] = useState(5)
@@ -359,11 +378,10 @@ function ContactDetailSurfaceImpl({
   const [quickTagPendingId, setQuickTagPendingId] = useState<string | null>(null)
   const [quickTagRetry, setQuickTagRetry] = useState<ContactProfileAvailableTag[] | null>(null)
   const [accordionOpen, setAccordionOpen] = useState(defaultCrmDetailAccordionState)
-  const [contactDataExpanded, setContactDataExpanded] = useState(false)
-  const [contextActivityCount, setContextActivityCount] = useState(0)
+  const [detailsShown, setContactDataExpanded] = useState(false)
   const [relatedTaskCount, setRelatedTaskCount] = useState(0)
   const { ref: surfaceRef, width: surfaceWidth } = useContainerWidth<HTMLDivElement>()
-  const fieldColumns = contactFieldColumns(Math.max(0, surfaceWidth - 64))
+  const fieldColumns = contactFieldColumns(Math.max(0, (surfaceWidth >= 840 ? surfaceWidth * 0.43 : surfaceWidth) - 64))
   const observationComposerRef = useRef<HTMLTextAreaElement>(null)
   const newObservationRevisionRef = useRef(0)
   const editingObservationRevisionRef = useRef(0)
@@ -387,6 +405,7 @@ function ContactDetailSurfaceImpl({
     observationSavingRef.current = false
     setObservationFeedback('')
     setHistoryOpen(false)
+    setQuickField(null); setQuickValue(''); setQuickError('')
     setNewObservation('')
     setObservationActionError('')
     setVisibleObservations(5)
@@ -407,7 +426,6 @@ function ContactDetailSurfaceImpl({
     quickTagRequestRef.current += 1
     setAccordionOpen(defaultCrmDetailAccordionState())
     setContactDataExpanded(false)
-    setContextActivityCount(0)
     setRelatedTaskCount(0)
     setPendingAdminAction(null)
     setAdminActionSaving(false)
@@ -461,8 +479,35 @@ function ContactDetailSurfaceImpl({
       })
     }
   }, [adminConfirmationVisible])
-  const embeddedContextActivity = useMemo(() => embedOperationalPanel(contextActivity, setContextActivityCount), [contextActivity])
-  const embeddedRelatedTasks = useMemo(() => embedOperationalPanel(relatedTasks, setRelatedTaskCount), [relatedTasks])
+  const wide = surfaceWidth >= 840
+  const contactDataExpanded = detailsShown || wide
+  const quickDirty = Boolean(quickField && profile.contact && quickValue !== fieldDraft(profile.contact, quickField))
+  const defaultTasks = useMemo(() => <RelatedTasksPanel scope={{ contactId }} readOnly={readOnly} />, [contactId, readOnly])
+  useEffect(() => {
+    if (!profile.capabilities.can_view || !profile.observationCount || profile.observationsLoaded || profile.observationsLoading ||
+        historyStarted.current === surfaceSessionKey) return
+    historyStarted.current = surfaceSessionKey
+    void profile.refreshObservations(true)
+  }, [surfaceSessionKey, profile.observationCount, profile.capabilities.can_view, profile.observationsLoaded, profile.observationsLoading, profile.refreshObservations])
+  const startQuickEdit = (field: NonNullable<typeof quickField>) => {
+    if (!profile.contact || !canWriteContact() || profile.saving) return
+    if (quickDirty && !window.confirm('¿Descartar el cambio pendiente?')) return
+    setQuickField(field); setQuickValue(fieldDraft(profile.contact, field)); setQuickError('')
+  }
+  const saveQuick = async () => {
+    if (!quickField || !canWriteContact() || profile.saving) return
+    const session = surfaceLease()
+    const value = quickValue.trim()
+    if (quickField === 'whatsapp_username') {
+      const error = validateWhatsAppUsername(value)
+      if (error) { setQuickError(error); return }
+    }
+    const result = await profile.updateContact({ [quickField]: (quickField === 'whatsapp_username' ? value.replace(/^@/, '') : value) || null })
+    if (!isCurrentSurface(session)) return
+    if (result.success) setQuickField(null)
+    else setQuickError(result.error || 'No se pudo guardar el cambio.')
+  }
+  const embeddedRelatedTasks = useMemo(() => embedOperationalPanel(relatedTasks || defaultTasks, setRelatedTaskCount), [relatedTasks, defaultTasks])
 
   const setSectionOpen = (section: CrmDetailSectionKey, open = true) => {
     setAccordionOpen(current => ({ ...current, [section]: open }))
@@ -472,11 +517,14 @@ function ContactDetailSurfaceImpl({
     const next = !historyOpen
     setHistoryOpen(next)
     setObservationActionError('')
-    if (next && !profile.observationsLoaded) void profile.refreshObservations()
+    if (next && profile.observationsLoaded && profile.observationsHasMore && profile.observations.length <= 2) void profile.loadMoreObservations()
+    if (next && !profile.observationsLoaded && !profile.observationsLoading) void profile.refreshObservations()
   }
 
   const enterEditMode = () => {
     if (!profile.contact || !canWriteContact() || profile.saving) return
+    if (quickDirty && !window.confirm('¿Descartar el cambio pendiente?')) return
+    setQuickField(null)
     dates.reset()
     setEditDraft(contactEditDraft(profile.contact))
     setPhoneDraft(profile.contact.extra_phones.map(phone => ({ id: phone.id, phone: phone.phone, label: phone.label || '' })))
@@ -491,6 +539,7 @@ function ContactDetailSurfaceImpl({
     setEditDirty(false)
     setCollectionError('')
     setEditMode(true)
+    requestAnimationFrame(() => editorRef.current?.scrollIntoView?.({ block: 'start' }))
   }
 
   const abandonEdit = () => {
@@ -504,11 +553,12 @@ function ContactDetailSurfaceImpl({
   }
 
   const canClose = useCallback(() => {
+    if (quickDirty && !window.confirm('¿Descartar el cambio pendiente?')) return false
     if (editMode && contactEditDirty && !window.confirm('Hay cambios del contacto sin guardar. ¿Deseas cerrar y descartarlos?')) return false
     if (hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)
       && !window.confirm('Hay una nota sin guardar. ¿Deseas cerrar y descartarla?')) return false
     return true
-  }, [contactEditDirty, editMode, newObservation, editingObservationDraft, editingObservation])
+  }, [quickDirty, contactEditDirty, editMode, newObservation, editingObservationDraft, editingObservation])
 
   const requestClose = useCallback(() => {
     if (!canClose()) return false
@@ -590,7 +640,6 @@ function ContactDetailSurfaceImpl({
         address: editDraft.address.trim() || null,
         distrito: editDraft.distrito.trim() || null,
         ocupacion: editDraft.ocupacion.trim() || null,
-        notes: editDraft.notes.trim() || null,
         tag_ids: tagDraft.map(tag => tag.id),
         extra_phones: cleaned,
         custom_field_values: customFieldValues,
@@ -654,11 +703,11 @@ function ContactDetailSurfaceImpl({
   }, [readOnly, surfaceRef])
 
   useEffect(() => {
-    if (!hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)) return
+    if (!quickDirty && !hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)) return
     const protectNote = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', protectNote)
     return () => window.removeEventListener('beforeunload', protectNote)
-  }, [newObservation, editingObservationDraft, editingObservation])
+  }, [quickDirty, newObservation, editingObservationDraft, editingObservation])
 
   const focusObservationComposer = () => {
     if (!canWriteObservation()) return
@@ -779,20 +828,6 @@ function ContactDetailSurfaceImpl({
     setQuickTagDraft(reconcileQuickTagMutation(mutation, result.contact?.structured_tags))
   }
 
-  const openContextAction = (sectionOrSelector: CrmDetailSectionKey | string, maybeSelector?: string) => {
-    if (!isCurrentIdentity() || mutationPolicyRef.current.contextActionsDisabled || mutationPolicyRef.current.readOnly) return
-    const selector = maybeSelector || sectionOrSelector
-    const section: CrmDetailSectionKey = maybeSelector
-      ? sectionOrSelector as CrmDetailSectionKey
-      : selector.includes('related-task') ? 'tasks' : 'activity'
-    setSectionOpen(section, true)
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (!isCurrentIdentity() || mutationPolicyRef.current.contextActionsDisabled || mutationPolicyRef.current.readOnly) return
-      const target = surfaceRef.current?.querySelector<HTMLElement>(selector)
-      target?.closest<HTMLElement>('section')?.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
-      target?.click()
-    }))
-  }
 
   return (
     <div ref={surfaceRef} className={`flex min-h-0 flex-col bg-white motion-reduce:transition-none ${parentOwnsScroll ? 'h-auto' : 'h-full'} ${className}`}>
@@ -804,6 +839,7 @@ function ContactDetailSurfaceImpl({
           </div>
           <div className="flex items-center gap-1">
             {profile.refreshing && <Loader2 className="h-4 w-4 animate-spin text-emerald-600" aria-label="Actualizando ficha" />}
+            {onExpand && <button type="button" aria-label={expanded ? 'Restaurar ficha' : 'Ampliar ficha'} onClick={onExpand} className="hidden h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 md:inline-flex">{expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button>}
             <button type="button" onClick={requestClose} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Cerrar detalles">
               <X className="h-5 w-5" />
             </button>
@@ -859,7 +895,6 @@ function ContactDetailSurfaceImpl({
                       <label className="block sm:col-span-2"><span className="mb-1 block text-xs font-semibold text-slate-600">Nombre visible</span><input autoFocus type="text" value={editDraft.custom_name} onChange={event => updateEditDraft('custom_name', event.target.value)} placeholder="Nombre que verá el equipo" className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" /></label>
                       <label className="block sm:col-span-2"><span className="mb-1 block text-xs font-semibold text-slate-600">Nombre de origen</span><input type="text" value={editDraft.name} onChange={event => updateEditDraft('name', event.target.value)} placeholder="Nombre sincronizado o registrado" className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" /></label>
                       {profileFields.map(field => <div key={field.key} className={`block ${field.key === 'address' ? 'sm:col-span-2' : ''}`}><span className="mb-1 block text-xs font-semibold text-slate-600">{field.label}</span>{field.inputType === 'date' ? <OperationalDatePicker mode="date" disabled={readOnly || profile.saving} label={field.label} placeholder={field.placeholder} value={editDraft[field.key]} onDraftStateChange={dates.track(field.key)} onChange={value => updateEditDraft(field.key, value)} /> : <input aria-label={field.label} type={field.inputType || 'text'} inputMode={field.inputType === 'tel' ? 'tel' : field.inputType === 'number' ? 'numeric' : undefined} value={editDraft[field.key]} onChange={event => updateEditDraft(field.key, event.target.value)} placeholder={field.placeholder} min={field.key === 'age' ? 1 : undefined} max={field.key === 'age' ? 150 : undefined} className="h-11 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" />}</div>)}
-                      <label className="block sm:col-span-2"><span className="mb-1 block text-xs font-semibold text-slate-600">Notas del contacto</span><textarea rows={4} value={editDraft.notes} onChange={event => updateEditDraft('notes', event.target.value)} placeholder="Notas generales sobre la persona" className="w-full resize-y rounded-xl border border-slate-300 px-3 py-2.5 text-base leading-relaxed text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 sm:text-sm" /></label>
                     </div>
                   </section>
 
@@ -899,90 +934,135 @@ function ContactDetailSurfaceImpl({
             ) : null}
             {(!editMode || readOnly) && (
               <>
-                <div data-crm-detail-accordion-view className="min-h-full bg-slate-50/70 pb-5">
-                  <section className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-3 py-3 shadow-[0_4px_16px_rgba(15,23,42,0.04)] backdrop-blur sm:px-4" aria-labelledby="canonical-contact-name-primary">
+                <div data-crm-detail-accordion-view className="mx-auto w-full max-w-[1280px] bg-white pb-4 text-slate-800">
+                  <div className={wide ? 'grid grid-cols-[minmax(0,43fr)_minmax(0,57fr)] divide-x divide-slate-200' : ''}>
+                  <div className="min-w-0">
+                  <section className="px-4 pb-3 pt-4" aria-labelledby="canonical-contact-name-primary">
                     <div className="flex items-center gap-3">
                       <ContactAvatarControl contactId={profile.contact.id} contextType={context.type} contextId={context.id} displayName={displayName(profile.contact)} avatarUrl={profile.contact.avatar_url} compact disabled={!canManageAvatar} onChange={profile.updateAvatarLocally} />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[9px] font-black uppercase tracking-[.16em] text-emerald-600">Contacto</p>
-                        <h3 id="canonical-contact-name-primary" className="line-clamp-2 break-words text-base font-extrabold leading-snug text-slate-900">{displayName(profile.contact)}</h3>
-                        <ContactUsernames contact={profile.contact} />
-                        <p className="mt-0.5 truncate text-xs font-medium text-slate-500">{profile.contact.phone ? (profile.contact.phone.startsWith('+') ? profile.contact.phone : `+${profile.contact.phone}`) : 'Sin teléfono registrado'}</p>
+                        <h3 id="canonical-contact-name-primary" className="break-words text-[17px] font-semibold leading-snug tracking-tight text-slate-900">
+                          <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('custom_name')} className="block w-full text-left enabled:hover:text-emerald-700">{displayName(profile.contact)}</button>
+                        </h3>
+                        <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('phone')} className="mt-0.5 block max-w-full truncate text-left text-[14px] tabular-nums text-slate-600 enabled:hover:text-emerald-700">
+                          {profile.contact.phone ? (profile.contact.phone.startsWith('+') ? profile.contact.phone : '+' + profile.contact.phone) : 'Sin teléfono registrado'}
+                        </button>
+                        <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('whatsapp_username')} className="block max-w-full text-left text-[13px] text-emerald-700 enabled:hover:underline">
+                          {profile.contact.whatsapp_username || profile.contact.observed_whatsapp_username ? <ContactUsernames contact={profile.contact} /> : canEdit ? '+ Usuario de WhatsApp' : null}
+                        </button>
+                        {profile.contact.email && <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('email')} className="block max-w-full truncate text-left text-[13px] text-slate-600 enabled:hover:text-emerald-700">{profile.contact.email}</button>}
                       </div>
                       {profile.refreshing && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-600" aria-label="Actualizando ficha" />}
                     </div>
                     {profile.contact.do_not_contact && <div className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"><span className="font-bold">No contactar.</span>{profile.contact.do_not_contact_reason ? ` ${profile.contact.do_not_contact_reason}` : ''}</div>}
+                    {quickField && canEdit && <form className="mt-3" onSubmit={event => {event.preventDefault(); void saveQuick()}}>
+                      <label className="text-xs font-medium text-slate-600">{{phone:'Teléfono principal', email:'Correo', custom_name:'Nombre visible',whatsapp_username:'Usuario de WhatsApp'}[quickField]}
+                        <input key={quickField} autoFocus value={quickValue} disabled={profile.saving} autoComplete="off"
+                          type={quickField === 'email' ? 'email' : quickField === 'phone' ? 'tel' : 'text'}
+                          onChange={event => {setQuickValue(event.target.value); setQuickError('')}}
+                          onKeyDown={event => { if (event.key === 'Escape') {event.preventDefault(); event.stopPropagation(); setQuickField(null)} }}
+                          className="mt-1 h-11 w-full rounded-lg border border-slate-300 px-3 text-base text-slate-900 outline-emerald-600" />
+                      </label>
+                      {quickError && <p role="alert" className="mt-1 text-sm text-rose-700">{quickError}</p>}
+                      <div className="flex justify-end gap-2 text-sm font-medium">
+                        <button type="button" className="min-h-11 px-3" disabled={profile.saving} onClick={() => setQuickField(null)}>Cancelar</button>
+                        <button type="submit" disabled={profile.saving || !quickDirty} className="min-h-11 px-3 text-emerald-700 disabled:opacity-50">{profile.saving ? 'Guardando…' : 'Guardar'}</button>
+                      </div>
+                    </form>}
                     {(!readOnly || onAddContextObservation) && <div className={`mt-3 grid gap-2 ${readOnly ? 'grid-cols-1' : 'grid-cols-3'}`} aria-label="Acciones prioritarias">
-                      <button type="button" disabled={onAddContextObservation || contextActivity ? contextActionsDisabled : !canManageObservations} onClick={() => { if (!isCurrentIdentity() || mutationPolicyRef.current.contextActionsDisabled) return; if (mutationPolicyRef.current.onAddContextObservation) mutationPolicyRef.current.onAddContextObservation(); else if (contextActivity) openContextAction('activity', '[data-crm-activity-add]'); else focusObservationComposer() }} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"><MessageSquarePlus className="h-4 w-4" />Observación</button>
-                      {!readOnly && <button data-crm-message-action type="button" onClick={() => { if (canMessage() && profile.contact?.id === contactId) onSendMessage?.(profile.contact.phone || '') }} disabled={!onSendMessage || profile.contact.id !== contactId || sendingMessage || checkingMessage || messageDisabled} aria-label={`${messageLabel === 'Ver conversación' ? 'Ver conversación de' : 'Enviar mensaje a'} ${displayName(profile.contact)}`} aria-busy={sendingMessage || checkingMessage} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{sendingMessage || checkingMessage ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}{checkingMessage ? 'Comprobando…' : sendingMessage ? 'Abriendo…' : messageLabel}</button>}
-                      {!readOnly && <button type="button" onClick={enterEditMode} disabled={!canEdit} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"><Edit2 className="h-4 w-4" />Editar</button>}
+                      <button type="button" disabled={onAddContextObservation ? contextActionsDisabled : !canManageObservations} onClick={() => { if (onAddContextObservation) onAddContextObservation(); else focusObservationComposer() }} className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl border border-slate-200 px-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"><MessageSquarePlus className="h-4 w-4 max-sm:hidden" />Observación</button>
+                      {usernameTarget && onUsernameLinked ? (
+                        <ContactUsernameMessage key={surfaceSessionKey + ':' + usernameTarget}
+                          contactId={contactId} username={usernameTarget} name={displayName(profile.contact)}
+                          onOpen={(id, line) => {
+                            if (!canMessage() || profile.contact?.id !== contactId) return
+                            void onUsernameLinked(id, line, contactId)
+                            void profile.refresh()
+                          }}
+                        />
+                      ) : !readOnly && <button data-crm-message-action type="button" onClick={() => { if (canMessage() && profile.contact?.id === contactId) onSendMessage?.(profile.contact.phone || '') }} disabled={!onSendMessage || profile.contact.id !== contactId || sendingMessage || (!canResolveOnClick && (checkingMessage || messageDisabled))} aria-label={`${messageLabel === 'Ver conversación' ? 'Ver conversación de' : 'Enviar mensaje a'} ${displayName(profile.contact)}`} aria-busy={sendingMessage || checkingMessage} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45">{sendingMessage || checkingMessage ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}{checkingMessage ? 'Mensaje' : sendingMessage ? 'Abriendo…' : messageLabel}</button>}
+                      {!readOnly && <button type="button" onClick={enterEditMode} disabled={!canEdit} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45"><Edit2 className="h-4 w-4" />Editar</button>}
                     </div>}
                     {!readOnly && (messageError || messageNotice) && <div role={messageError ? 'alert' : 'status'} className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600"><Info className="h-4 w-4 shrink-0 text-sky-600" /><span className="min-w-0 flex-1">{messageError || messageNotice}</span>{onRetryMessage && <button type="button" disabled={checkingMessage} onClick={() => { if (canMessage()) onRetryMessage?.() }} className="min-h-11 shrink-0 rounded-lg px-2 font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50">{messageError ? 'Reintentar' : 'Actualizar disponibilidad'}</button>}</div>}
                     {!readOnly && quickActions && <div className="mt-2">{quickActions}</div>}
                   </section>
-
-                  <div className="space-y-3 p-3 sm:p-4">
-                    {!readOnly && !profile.contact.do_not_contact && profile.capabilities.can_lookup_whatsapp_username &&
-                      profile.contact.id === contactId && /^manual_.+@clarin\.contact$/.test(profile.contact.jid || '') &&
-                      !profile.contact.phone && profile.contact.whatsapp_username && (
-                        <ContactUsernameLookup key={contactId + ':' + profile.contact.whatsapp_username} contactId={contactId} username={profile.contact.whatsapp_username} />
-                      )}
-                    <CrmDetailAccordion id="crm-contact-information" title="Información del contacto" summary={`${visibleFields.length} dato${visibleFields.length === 1 ? '' : 's'} registrado${visibleFields.length === 1 ? '' : 's'}`} icon={CircleUserRound} tone="emerald" open={accordionOpen.contact} onToggle={() => setSectionOpen('contact', !accordionOpen.contact)}>
-                      <div data-contact-field-columns={fieldColumns} className="grid gap-2" style={{ gridTemplateColumns: fieldColumns === 2 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)' }}>
-                        {visibleFields.slice(0, contactDataExpanded ? visibleFields.length : 4).map(field => { const Icon = field.icon; return <div key={field.key} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2" style={{ gridColumn: field.key === 'address' || field.key === 'email' ? '1 / -1' : undefined }}><Icon className="h-4 w-4 shrink-0 text-emerald-600" /><div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{field.label}</p><p className="select-text break-words text-sm font-semibold text-slate-800">{fieldValue(profile.contact!, field)}</p></div></div>})}
-                        {visibleFields.length === 0 && <p className="rounded-xl border border-dashed border-slate-200 px-3 py-5 text-center text-xs text-slate-400 sm:col-span-2">Aún no hay datos adicionales.</p>}
+                  <div className="mx-4 divide-y divide-slate-100 border-t border-slate-100">
+                    {lineInfo}
+                    <section className="pb-3" aria-label="Etiquetas">
+                      <div className="flex min-h-11 items-center justify-between"><h4 className="text-sm font-semibold">Etiquetas</h4>
+                        {canEdit && <button type="button" onClick={() => { setQuickTagsOpen(value => !value); setQuickTagError(''); setQuickTagRetry(null) }} aria-expanded={quickTagsOpen} className="inline-flex min-h-11 items-center gap-1 rounded-lg px-1 text-[13px] font-medium text-emerald-700 hover:underline"><Plus className="h-4 w-4" />Etiqueta</button>}
                       </div>
-                      {contactDataExpanded && <div className="mt-3 space-y-3">
-                        {profile.contact.extra_phones.length > 0 && <div className="rounded-xl bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Otros teléfonos</p>{profile.contact.extra_phones.map(phone => <p key={phone.id || phone.phone} className="flex min-h-10 items-center justify-between gap-3 border-t border-slate-100 text-xs text-slate-700 first:border-0"><span className="font-medium">{phone.phone}</span>{phone.label && <span className="text-slate-400">{phone.label}</span>}</p>)}</div>}
-                        {customFields.length > 0 && <div className="rounded-xl bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Campos personalizados</p>{customFields.map(({ value, display }) => <div key={value.id || value.field_id} className="flex min-h-10 items-center justify-between gap-3 border-t border-slate-100 text-xs first:border-0"><span className="truncate text-slate-500">{value.field_name || value.field_slug || 'Campo personalizado'}</span><span className="max-w-[55%] break-words text-right font-semibold text-slate-700">{display || 'Sin valor'}</span></div>)}</div>}
-                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Notas generales del contacto</p><p className={`mt-1 whitespace-pre-wrap text-sm leading-6 ${cleanText(profile.contact.notes) ? 'text-slate-700' : 'italic text-slate-400'}`}>{cleanText(profile.contact.notes) || 'Sin notas registradas.'}</p></div>
-                      </div>}
-                      {(visibleFields.length > 4 || profile.contact.extra_phones.length > 0 || customFields.length > 0 || cleanText(profile.contact.notes)) && <button type="button" onClick={() => setContactDataExpanded(value => !value)} className="mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50">{contactDataExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}{contactDataExpanded ? 'Mostrar menos' : 'Ver todos los datos'}</button>}
-                      {missingFields.length > 0 && canEdit && <button type="button" onClick={enterEditMode} className="mt-2 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-bold text-emerald-700 hover:bg-emerald-50"><Plus className="h-4 w-4" />Añadir datos</button>}
-                    </CrmDetailAccordion>
-
-                    <CrmDetailAccordion id="crm-contact-tags" title="Etiquetas" summary={`${quickTagDraft.length} asignada${quickTagDraft.length === 1 ? '' : 's'}`} icon={Tag} tone="cyan" open={accordionOpen.tags} onToggle={() => setSectionOpen('tags', !accordionOpen.tags)} action={canEdit ? <button type="button" onClick={() => { setSectionOpen('tags', true); setQuickTagsOpen(value => !value); setQuickTagError(''); setQuickTagRetry(null) }} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-cyan-700 hover:bg-cyan-50"><Plus className="h-3.5 w-3.5" />Etiqueta</button> : undefined}>
                       {quickTagDraft.length > 0 ? (
                         <div className="flex flex-wrap gap-2">
                           {quickTagDraft.map(tag => {
                             const pending = quickTagPendingId === tag.id || quickTagPendingId === '__all__'
-                            return <span key={tag.id} className="inline-flex max-w-full items-center gap-1 rounded-full py-1.5 pl-3 pr-1.5 text-xs font-bold text-white shadow-sm" style={{ backgroundColor: tag.color || '#64748b', color: contactTagForeground(tag.color) }}><span className="truncate">{tag.name}</span>{canEdit && <button type="button" disabled={profile.saving || quickTagCreating || Boolean(quickTagPendingId)} onClick={() => { void updateQuickTags(quickTagDraft.filter(candidate => candidate.id !== tag.id)) }} aria-label={pending ? `Actualizando etiqueta ${tag.name}` : `Quitar etiqueta ${tag.name}`} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current disabled:opacity-70 touch-manipulation">{pending ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}</button>}</span>
+                            return <span key={tag.id} className="inline-flex max-w-full items-center gap-1 rounded-full py-0.5 pl-3 pr-0.5 text-[13px] font-medium" style={{ backgroundColor: tag.color || '#64748b', color: contactTagForeground(tag.color) }}><span className="truncate">{tag.name}</span>{canEdit && <button type="button" disabled={profile.saving || quickTagCreating || Boolean(quickTagPendingId)} onClick={() => { void updateQuickTags(quickTagDraft.filter(candidate => candidate.id !== tag.id)) }} aria-label={pending ? `Actualizando etiqueta ${tag.name}` : `Quitar etiqueta ${tag.name}`} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current disabled:opacity-70 touch-manipulation">{pending ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}</button>}</span>
                           })}
                         </div>
                       ) : <p className="text-xs italic text-slate-400">Sin etiquetas asignadas.</p>}
                       {quickTagPendingId && <p role="status" className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-700"><Loader2 className="h-3.5 w-3.5 animate-spin" />Actualizando etiquetas…</p>}
                       {quickTagsOpen && !readOnly && <div className="mt-3 border-t border-cyan-100 pt-3"><ContactTagEditor contactId={profile.contact.id} context={context} selected={quickTagDraft} onCreatingChange={setQuickTagCreating} canCreate={profile.capabilities.can_create_tags} disabled={profile.saving || Boolean(quickTagPendingId)} showSelected={false} onChange={tags => { void updateQuickTags(tags) }} /></div>}
                       {quickTagError && <div role="alert" className="mt-2 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"><AlertCircle className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1">{quickTagError}</span>{quickTagRetry && !readOnly && <button type="button" onClick={() => void updateQuickTags(quickTagRetry)} className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-2 font-bold hover:bg-red-100"><RefreshCw className="h-3.5 w-3.5" />Reintentar</button>}</div>}
-                    </CrmDetailAccordion>
-
-                    {contextActivity && <CrmDetailAccordion id="crm-context-activity" title={context.type === 'event_participant' ? 'Observaciones de esta participación' : 'Observaciones de esta oportunidad'} summary={`${contextActivityCount} registro${contextActivityCount === 1 ? '' : 's'} · separado del historial general`} icon={MessageSquarePlus} tone="amber" open={accordionOpen.activity} onToggle={() => setSectionOpen('activity', !accordionOpen.activity)}>{embeddedContextActivity}</CrmDetailAccordion>}
-
-                    {canManageObservations && <button type="button" onClick={() => { if (showObservationComposer) setShowObservationComposer(false); else focusObservationComposer() }} aria-expanded={showObservationComposer} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"><Plus className="h-4 w-4" />{showObservationComposer ? 'Cerrar formulario' : 'Añadir nota general'}</button>}
-                    {showObservationComposer && <div hidden={readOnly} inert={readOnly} style={readOnly ? { display: 'none' } : undefined} className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3"><textarea ref={observationComposerRef} autoFocus aria-label="Nota general del contacto" rows={3} maxLength={4000} value={newObservation} onChange={event => { newObservationRevisionRef.current += 1; setNewObservation(event.target.value); setObservationActionError(''); setObservationFeedback('') }} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && newObservation.trim()) { event.preventDefault(); void addObservation() } }} placeholder="Nota transversal del contacto… (Ctrl/Cmd + Enter)" className="w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-100" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void addObservation()} disabled={!newObservation.trim() || profile.savingObservation} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-45">{profile.savingObservation ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}Guardar nota</button></div></div>}
-                      {observationActionError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{observationActionError}</span></div>}
-                    {observationFeedback && <p role="status" className="text-xs font-semibold text-emerald-700">{observationFeedback}</p>}
-                    <CrmDetailAccordion id="crm-contact-history" title="Historial general del contacto" summary={`${profile.observationCount} registro${profile.observationCount === 1 ? '' : 's'} transversal${profile.observationCount === 1 ? '' : 'es'}`} icon={Clock3} tone="slate" open={accordionOpen.history} onToggle={() => { const next = !accordionOpen.history; setSectionOpen('history', next); setHistoryOpen(next); if (next && !profile.observationsLoaded) void profile.refreshObservations() }}>
-                      {profile.observationsError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{profile.observationsError}</span><button type="button" disabled={profile.observationsLoading || profile.observationsLoadingMore} onClick={() => void profile.refreshObservations()} className="min-h-10 shrink-0 rounded-lg border border-red-200 bg-white px-2 font-semibold">Reintentar historial</button></div>}
-                      {profile.observationsLoading ? <div className="flex min-h-24 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-slate-500" /></div> : profile.observations.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">No hay registros generales.</p> : <div className="mt-3 space-y-2">{profile.observations.slice(0, visibleObservations).map(observation => <article key={observation.id} className={`group rounded-xl border bg-white p-3 ${observation.is_pinned ? 'border-amber-200' : 'border-slate-200'}`}>{editingObservation?.id === observation.id && !readOnly ? <><textarea autoFocus aria-label="Editar nota general" rows={3} value={editingObservationDraft} onChange={event => { editingObservationRevisionRef.current += 1; setEditingObservationDraft(event.target.value); setObservationFeedback('') }} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" /><div className="mt-2 flex justify-end gap-2"><button type="button" onClick={() => { if (editingObservationDraft !== (editingObservation?.notes || '') && !window.confirm('¿Descartar los cambios de esta nota?')) return; editingObservationRevisionRef.current += 1; setEditingObservation(null) }} className="min-h-10 px-3 text-xs font-bold text-slate-600">Cancelar</button><button type="button" disabled={readOnly || profile.pendingObservationIds?.has(observation.id)} onClick={() => void saveObservationEdit()} className="min-h-10 rounded-lg bg-slate-900 px-3 text-xs font-bold text-white">Guardar</button></div></> : <div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${observationTypeClass(observation.type)}`}>{observationTypeLabel(observation.type)}</span><time className="text-[10px] text-slate-400">{observationDate(observation.created_at)}</time></div><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{cleanText(observation.notes) || '(sin contenido)'}</p><p className="mt-2 text-[11px] font-semibold text-slate-500">Registrado por {activityAuthorLabel(observation)}</p></div>{observation.type === 'note' && !readOnly && <div className="flex shrink-0">{observation.can_pin && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} aria-busy={profile.pendingObservationIds?.has(observation.id)} onClick={() => void toggleObservationPin(observation)} className="h-10 w-10 text-slate-400" aria-label={observation.is_pinned ? 'Desfijar nota' : 'Fijar nota'}><Pin className="mx-auto h-4 w-4" /></button>}{observation.can_edit && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => { editingObservationRevisionRef.current += 1; setEditingObservation(observation); setEditingObservationDraft(observation.notes || ''); setObservationFeedback('') }} className="h-10 w-10 text-slate-400" aria-label="Editar nota"><Edit2 className="mx-auto h-4 w-4" /></button>}{observation.can_delete && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => void removeObservation(observation)} className="h-10 w-10 text-slate-400 hover:text-red-600" aria-label="Eliminar nota"><Trash2 className="mx-auto h-4 w-4" /></button>}</div>}</div>}</article>)}</div>}
-                      {(profile.observations.length > visibleObservations || profile.observationsHasMore) && <button type="button" disabled={profile.observationsLoadingMore} onClick={async () => { const session = surfaceLease(); const target = visibleObservations + 10; if (target > profile.observations.length && profile.observationsHasMore) await profile.loadMoreObservations(); if (isCurrentSurface(session)) setVisibleObservations(target) }} className="mt-2 min-h-10 w-full text-xs font-bold text-slate-600 disabled:opacity-50">{profile.observationsLoadingMore ? 'Cargando…' : 'Mostrar más'}</button>}
-                    </CrmDetailAccordion>
-
-                    {(contextSummary || contextDetails) && <CrmDetailAccordion id="crm-context" title={context.type === 'event_participant' ? 'Contexto del evento' : 'Contexto de la oportunidad'} summary={context.type === 'event_participant' ? 'Etapa, estado y oportunidades relacionadas' : 'Pipeline, etapa y datos comerciales'} icon={context.type === 'event_participant' ? Clock3 : Briefcase} tone="violet" open={accordionOpen.context} onToggle={() => setSectionOpen('context', !accordionOpen.context)} contentClassName="p-0"><div className="space-y-3 p-3 sm:p-4">{contextSummary}{contextDetails}</div></CrmDetailAccordion>}
-
-                    {relatedTasks && <CrmDetailAccordion id="crm-related-tasks" title="Tareas relacionadas" summary={`${relatedTaskCount} abierta${relatedTaskCount === 1 ? '' : 's'} en Clarin Work`} icon={ListTodo} tone="blue" open={accordionOpen.tasks} onToggle={() => setSectionOpen('tasks', !accordionOpen.tasks)}>{embeddedRelatedTasks}</CrmDetailAccordion>}
-
-                    {!readOnly && <CrmDetailAccordion id="crm-integrations" title="Integraciones" summary={googleSync.synced ? 'Google Contacts sincronizado' : googleSync.connected ? 'Google Contacts disponible' : 'Sin integraciones activas'} icon={Cloud} tone="sky" open={accordionOpen.integrations} onToggle={() => setSectionOpen('integrations', !accordionOpen.integrations)}>
-                      {googleSync.statusLoading ? (
-                        <div role="status" aria-label="Consultando Google Contacts" className="flex min-h-16 items-center justify-center gap-2 text-xs font-semibold text-slate-500"><Loader2 className="h-4 w-4 animate-spin text-sky-600" />Consultando Google Contacts…</div>
+                    </section>
+                    {!readOnly && !googleSync.permissionDenied && <section className="py-1.5" role="region" aria-label="Google Contacts">
+                      {googleSync.statusLoading ? (<p role="status" aria-label="Consultando Google Contacts" className="flex min-h-11 items-center gap-2 text-sm">Google Contacts <Loader2 className="h-4 w-4 animate-spin" /></p>
                       ) : googleSync.statusError && !googleSync.permissionDenied ? (
                         <div role="alert" className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><AlertCircle className="h-4 w-4" /><span className="flex-1">{googleSync.statusError}</span><button type="button" aria-label="Reintentar Google Contacts" onClick={() => { if (canWriteContact()) void googleSync.retryStatus() }} className="min-h-10 px-2 font-bold">Reintentar</button></div>
                       ) : googleSync.connected ? (
-                        <div role="region" aria-label="Google Contacts" className="rounded-xl border border-sky-100 bg-sky-50/50 p-3"><div className="flex items-center gap-2"><div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-sky-700">{googleSync.synced ? <Cloud className="h-4 w-4" /> : <CloudOff className="h-4 w-4" />}</div><div><p className="text-xs font-bold text-slate-800">{googleSync.synced ? 'Sincronizado con Google' : 'Google Contacts'}</p><p className="text-[10px] text-slate-500">{googleSync.synced ? 'Los cambios se reflejan en Google.' : 'Guarda este contacto también en Google.'}</p></div></div><div className={`mt-3 grid gap-2 ${googleSync.synced ? 'grid-cols-2' : 'grid-cols-1'}`}><button type="button" aria-label={googleSync.synced ? 'Actualizar contacto en Google Contacts' : 'Sincronizar contacto con Google Contacts'} onClick={() => { if (canWriteContact()) void googleSync.sync() }} disabled={googleSync.mutation !== null} className="min-h-11 rounded-xl bg-sky-600 px-3 text-xs font-bold text-white disabled:opacity-50">{googleSync.mutation === 'sync' ? 'Sincronizando…' : googleSync.synced ? 'Actualizar' : 'Sincronizar'}</button>{googleSync.synced && <button type="button" aria-label="Quitar contacto de Google Contacts" onClick={requestGoogleDesync} disabled={googleSync.mutation !== null} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-600">{googleSync.mutation === 'desync' ? 'Quitando…' : 'Quitar'}</button>}</div>{(googleSync.actionError || profile.contact.google_sync_error) && <p role="alert" className="mt-2 text-xs text-red-700">{googleSync.actionError || profile.contact.google_sync_error}</p>}{googleSync.feedback && <p role="status" className="mt-2 text-xs text-sky-800">{googleSync.feedback}</p>}</div>
-                      ) : <p className="text-xs text-slate-400">No hay una integración disponible para este contacto.</p>}
-                    </CrmDetailAccordion>}
-
+                        <>
+                          <div className="flex min-h-11 items-center gap-2 text-[13px]">
+                            <Cloud className="h-4 w-4 shrink-0 text-emerald-600" />
+                            <div className="min-w-0 flex-1"><p className="text-sm font-medium">Google Contacts</p>
+                              {googleSync.synced && <p className="text-xs text-emerald-700">{profile.contact.google_sync_error ? 'Revisar sincronización' : profile.contact.google_synced_at ? 'Sincronizado' : 'Sincronización solicitada'}</p>}
+                            </div>
+                            <button type="button" className="min-h-11 font-medium text-emerald-700 hover:underline" aria-label={googleSync.synced ? 'Actualizar contacto en Google Contacts' : 'Sincronizar contacto con Google Contacts'} disabled={!canEdit || !!googleSync.mutation} onClick={() => { if (canWriteContact()) void googleSync.sync() }}>{googleSync.mutation === 'sync' ? 'Sincronizando…' : googleSync.synced ? 'Actualizar' : 'Sincronizar'}</button>
+                            {googleSync.synced && <button type="button" className="min-h-11 px-1 text-slate-500 hover:text-rose-600" aria-label="Quitar contacto de Google Contacts" disabled={!canEdit || !!googleSync.mutation} onClick={requestGoogleDesync}>{googleSync.mutation === 'desync' ? 'Quitando…' : 'Quitar'}</button>}
+                          </div>
+                          {(googleSync.actionError || profile.contact.google_sync_error) && <p className="text-xs text-rose-700" role="alert">{googleSync.actionError || profile.contact.google_sync_error}</p>}
+                          {googleSync.feedback && <p className="text-xs text-emerald-700" role="status">{googleSync.feedback}</p>}
+                        </>
+                      ) : <p className="flex min-h-11 items-center justify-between gap-2 text-sm"><span>Google Contacts</span><span className="text-xs text-slate-500">Sin conexión</span></p>}
+                    </section>}
+                    {!wide && <button type="button" className="flex min-h-11 w-full items-center justify-between text-[13px] font-medium text-emerald-700 hover:underline" aria-expanded={detailsShown} onClick={() => setContactDataExpanded(!detailsShown)}>
+                      {detailsShown ? 'Ocultar datos adicionales' : 'Ver todos los datos'}{detailsShown ? <ChevronUp className="h-4 w-4"/> : <ChevronDown className="h-4 w-4"/>}
+                    </button>}
+                    {contactDataExpanded && <section aria-label="Información del contacto" className="py-3">
+                      <div data-contact-field-columns={fieldColumns} className="grid gap-2" style={{ gridTemplateColumns: fieldColumns === 2 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)' }}>
+                        {visibleFields.filter(field => field.key !== 'phone' && field.key !== 'email').map(field => { const Icon = field.icon; return <div key={field.key} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2" style={{ gridColumn: field.key === 'address' || field.key === 'email' ? '1 / -1' : undefined }}><Icon className="h-4 w-4 shrink-0 text-emerald-600" /><div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{field.label}</p><p className="select-text break-words text-sm font-semibold text-slate-800">{fieldValue(profile.contact!, field)}</p></div></div>})}
+                        {visibleFields.length === 0 && <p className="rounded-xl border border-dashed border-slate-200 px-3 py-5 text-center text-xs text-slate-400 sm:col-span-2">Aún no hay datos adicionales.</p>}
+                      </div>
+                      {contactDataExpanded && <div className="mt-3 space-y-3">
+                        {profile.contact.extra_phones.length > 0 && <div className="rounded-xl bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Otros teléfonos</p>{profile.contact.extra_phones.map(phone => <p key={phone.id || phone.phone} className="flex min-h-10 items-center justify-between gap-3 border-t border-slate-100 text-xs text-slate-700 first:border-0"><span className="font-medium">{phone.phone}</span>{phone.label && <span className="text-slate-400">{phone.label}</span>}</p>)}</div>}
+                        {customFields.length > 0 && <div className="rounded-xl bg-slate-50 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Campos personalizados</p>{customFields.map(({ value, display }) => <div key={value.id || value.field_id} className="flex min-h-10 items-center justify-between gap-3 border-t border-slate-100 text-xs first:border-0"><span className="truncate text-slate-500">{value.field_name || value.field_slug || 'Campo personalizado'}</span><span className="max-w-[55%] break-words text-right font-semibold text-slate-700">{display || 'Sin valor'}</span></div>)}</div>}
+                        {cleanText(profile.contact.notes) && <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Notas generales del contacto</p><p className={`mt-1 whitespace-pre-wrap text-sm leading-6 ${cleanText(profile.contact.notes) ? 'text-slate-700' : 'italic text-slate-400'}`}>{cleanText(profile.contact.notes) || 'Sin notas registradas.'}</p></div>}
+                      </div>}
+                      {missingFields.length > 0 && canEdit && <button type="button" onClick={enterEditMode} className="mt-2 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl text-xs font-bold text-emerald-700 hover:bg-emerald-50"><Plus className="h-4 w-4" />Añadir datos</button>}
+                    </section>}
+                  </div>
+                  </div>
+                  <div className="min-w-0 px-4">
+                    <section aria-label="Observaciones del contacto" className="border-y border-slate-100 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold">Observaciones <span className="font-normal text-slate-500">{profile.observationCount}</span></h4>
+                        {canManageObservations && <button type="button" aria-label="Añadir nota general" className="flex h-10 w-10 items-center justify-center rounded-full text-emerald-700 hover:bg-emerald-50" aria-expanded={showObservationComposer} onClick={() => {if (showObservationComposer && !newObservation) setShowObservationComposer(false); else focusObservationComposer()}}>{showObservationComposer && !newObservation ? <X className="h-4 w-4"/> : <Plus className="h-4 w-4"/>}</button>}
+                      </div>
+                    {showObservationComposer && <div hidden={readOnly} inert={readOnly} style={readOnly ? { display: 'none' } : undefined} className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3"><textarea ref={observationComposerRef} autoFocus aria-label="Nota general del contacto" rows={3} maxLength={4000} value={newObservation} onChange={event => { newObservationRevisionRef.current += 1; setNewObservation(event.target.value); setObservationActionError(''); setObservationFeedback('') }} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && newObservation.trim()) { event.preventDefault(); void addObservation() } }} placeholder="Escribe una observación…" className="w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-100" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void addObservation()} disabled={!newObservation.trim() || profile.savingObservation} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-45">{profile.savingObservation ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}Guardar nota</button></div></div>}
+                      {observationActionError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{observationActionError}</span></div>}
+                    {observationFeedback && <p role="status" className="text-xs font-semibold text-emerald-700">{observationFeedback}</p>}
+                      {profile.observationsError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{profile.observationsError}</span><button type="button" disabled={profile.observationsLoading || profile.observationsLoadingMore} onClick={() => void profile.refreshObservations()} className="min-h-10 shrink-0 rounded-lg border border-red-200 bg-white px-2 font-semibold">Reintentar historial</button></div>}
+                      {profile.observationsLoading ? <div className="flex min-h-24 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-slate-500" /></div> : profile.observations.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">Sin observaciones.</p> : <div className="mt-3 space-y-2">{profile.observations.slice(0, historyOpen ? visibleObservations : 2).map(observation => <article key={observation.id} className={`group border-l-2 bg-white py-1.5 pl-3 ${observation.is_pinned ? 'border-amber-200' : 'border-slate-200'}`}>{editingObservation?.id === observation.id && !readOnly ? <><textarea autoFocus aria-label="Editar nota general" rows={3} value={editingObservationDraft} onChange={event => { editingObservationRevisionRef.current += 1; setEditingObservationDraft(event.target.value); setObservationFeedback('') }} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" /><div className="mt-2 flex justify-end gap-2"><button type="button" onClick={() => { if (editingObservationDraft !== (editingObservation?.notes || '') && !window.confirm('¿Descartar los cambios de esta nota?')) return; editingObservationRevisionRef.current += 1; setEditingObservation(null) }} className="min-h-10 px-3 text-xs font-bold text-slate-600">Cancelar</button><button type="button" disabled={readOnly || profile.pendingObservationIds?.has(observation.id)} onClick={() => void saveObservationEdit()} className="min-h-10 rounded-lg bg-slate-900 px-3 text-xs font-bold text-white">Guardar</button></div></> : <div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${observationTypeClass(observation.type)}`}>{observationTypeLabel(observation.type)}</span><time className="text-[10px] text-slate-400">{observationDate(observation.created_at)}</time></div><p className={historyOpen ? "mt-1 whitespace-pre-wrap break-words text-sm leading-5" : "mt-1 line-clamp-3 whitespace-pre-wrap break-words text-sm leading-5"}>{cleanText(observation.notes) || '(sin contenido)'}</p><p className="mt-2 text-[11px] font-semibold text-slate-500">{activityAuthorLabel(observation)}{observation.source_label && <span className="ml-1 font-normal">· {observation.source_label}</span>}</p></div>{observation.type === 'note' && !readOnly && <div className="flex shrink-0 flex-wrap justify-end">{observation.can_pin && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} aria-busy={profile.pendingObservationIds?.has(observation.id)} onClick={() => void toggleObservationPin(observation)} className="h-9 w-8 text-slate-400" aria-label={observation.is_pinned ? 'Desfijar nota' : 'Fijar nota'}><Pin className="mx-auto h-4 w-4" /></button>}{observation.can_edit && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => { editingObservationRevisionRef.current += 1; setEditingObservation(observation); setEditingObservationDraft(observation.notes || ''); setObservationFeedback('') }} className="h-9 w-8 text-slate-400" aria-label="Editar nota"><Edit2 className="mx-auto h-4 w-4" /></button>}{observation.can_delete && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => void removeObservation(observation)} className="h-9 w-8 text-slate-400 hover:text-red-600" aria-label="Eliminar nota"><Trash2 className="mx-auto h-4 w-4" /></button>}</div>}</div>}</article>)}</div>}
+                      {(profile.observationCount > 0 || profile.observations.length > 0 || profile.observationsError) && <button type="button" className="min-h-10 text-[13px] font-medium text-emerald-700 hover:underline" aria-label="Historial general del contacto" aria-expanded={historyOpen} onClick={toggleHistory}>{historyOpen ? 'Ver menos' : 'Ver historial completo'}</button>}
+                      {historyOpen && (profile.observations.length > visibleObservations || profile.observationsHasMore) && <button type="button" disabled={profile.observationsLoadingMore} onClick={async () => { const session = surfaceLease(); const target = visibleObservations + 10; if (target > profile.observations.length && profile.observationsHasMore) await profile.loadMoreObservations(); if (isCurrentSurface(session)) setVisibleObservations(target) }} className="mt-2 min-h-10 w-full text-xs font-bold text-slate-600 disabled:opacity-50">{profile.observationsLoadingMore ? 'Cargando…' : 'Mostrar más'}</button>}
+                    </section>
+                    {contextSummary}
+                    {contextDetails && <CrmDetailAccordion id="crm-context" title="Datos de la oportunidad" icon={Briefcase} tone="slate" open={accordionOpen.context} onToggle={() => setSectionOpen('context', !accordionOpen.context)}>{contextDetails}</CrmDetailAccordion>}
                     {contextContent}
+                    {profile.capabilities.can_view && <ContactMemberships key={surfaceSessionKey} contactId={contactId} tagKey={profile.contact.structured_tags.map(tag => tag.id).join(',')} readOnly={readOnly} omitParticipant={context.type === 'event_participant' ? context.id : undefined} />}
+                    {(relatedTasks || !readOnly) && <CrmDetailAccordion id="crm-related-tasks" title="Tareas relacionadas" summary={relatedTaskCount ? relatedTaskCount + ' abiertas' : undefined} icon={ListTodo} tone="slate" open={accordionOpen.tasks} onToggle={() => setSectionOpen('tasks', !accordionOpen.tasks)}>{embeddedRelatedTasks}</CrmDetailAccordion>}
+                    {contactDataExpanded && <>
                     {!readOnly && onDeleteContact && <button type="button" onClick={() => { if (canWriteContact()) onDeleteContact(profile.contact!) }} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-sm font-semibold text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4" />Eliminar contacto</button>}
+                    </>}
+                  </div>
                   </div>
                 </div>
 

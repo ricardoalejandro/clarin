@@ -133,8 +133,7 @@ func contactProfileContextAccessError(exists bool, err error) error {
 }
 
 func (s *Server) contactProfileAccess(c *fiber.Ctx, contact *domain.Contact) contactProfileCapabilities {
-	lookup := contact.WhatsAppUsername != "" && (contact.Phone == nil || strings.TrimSpace(*contact.Phone) == "") &&
-		strings.HasPrefix(contact.JID, "manual_") && strings.HasSuffix(contact.JID, "@clarin.contact") &&
+	lookup := contact.CanLookupWhatsAppUsername() &&
 		s.contactAvatarCallerHasPermission(c, domain.PermContacts) && s.contactAvatarCallerHasPermission(c, domain.PermChats)
 	return contactProfileCapabilities{
 		CanView: true, CanEdit: true, CanManageAvatar: true, CanManageObservations: true,
@@ -659,6 +658,22 @@ func (s *Server) handleCreateContactProfileObservation(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusCreated).JSON(response)
 }
 
+// A note keeps its program provenance even when reached from another module.
+func (s *Server) rejectArchivedObservationChange(c *fiber.Ctx, accountID, contactID, observationID uuid.UUID) (bool, error) {
+	var programID *uuid.UUID
+	err := s.repos.DB().QueryRow(c.Context(), `
+		SELECT program_id FROM interactions
+		WHERE account_id=$1 AND contact_id=$2 AND id=$3
+	`, accountID, contactID, observationID).Scan(&programID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return true, c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar la observación"})
+	}
+	if programID != nil {
+		return s.rejectMigratedProgramMutation(c, accountID, *programID)
+	}
+	return false, nil
+}
+
 func (s *Server) handleDeleteContactProfileObservation(c *fiber.Ctx) error {
 	contactID, _, err := s.resolveContactProfileRequest(c)
 	if err != nil {
@@ -669,17 +684,8 @@ func (s *Server) handleDeleteContactProfileObservation(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "Observación inválida")
 	}
 	accountID := c.Locals("account_id").(uuid.UUID)
-	var programID *uuid.UUID
-	lookupErr := s.repos.DB().QueryRow(c.Context(), `
-		SELECT program_id FROM interactions
-		WHERE account_id=$1 AND contact_id=$2 AND id=$3
-	`, accountID, contactID, observationID).Scan(&programID)
-	if lookupErr == nil && programID != nil {
-		if handled, guardErr := s.rejectMigratedProgramMutation(c, accountID, *programID); handled {
-			return guardErr
-		}
-	} else if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudo validar la observación"})
+	if handled, err := s.rejectArchivedObservationChange(c, accountID, contactID, observationID); handled {
+		return err
 	}
 	userID := c.Locals("user_id").(uuid.UUID)
 	err = s.services.ContactProfile.DeleteObservation(c.Context(), accountID, contactID, observationID, userID, s.isAccountAdmin(c, accountID, userID))
@@ -746,6 +752,9 @@ func (s *Server) handleUpdateContactProfileObservation(c *fiber.Ctx) error {
 	}
 	a := c.Locals("account_id").(uuid.UUID)
 	u := c.Locals("user_id").(uuid.UUID)
+	if handled, err := s.rejectArchivedObservationChange(c, a, contactID, oid); handled {
+		return err
+	}
 	item, err := s.services.ContactProfile.UpdateObservation(c.Context(), a, contactID, oid, u, s.isAccountAdmin(c, a, u), b.Notes, b.ExpectedUpdatedAt)
 	if err != nil {
 		return contactObservationMutationError(c, err)
@@ -770,6 +779,9 @@ func (s *Server) handlePinContactProfileObservation(c *fiber.Ctx) error {
 	}
 	a := c.Locals("account_id").(uuid.UUID)
 	u := c.Locals("user_id").(uuid.UUID)
+	if handled, err := s.rejectArchivedObservationChange(c, a, contactID, oid); handled {
+		return err
+	}
 	item, err := s.services.ContactProfile.PinObservation(c.Context(), a, contactID, oid, u, s.isAccountAdmin(c, a, u), b.Pinned)
 	if err != nil {
 		return contactObservationMutationError(c, err)
@@ -796,9 +808,6 @@ func (s *Server) observationMutationResponse(c *fiber.Ctx, accountID, contactID 
 }
 
 func (s *Server) afterContactProfileObservationChange(accountID, contactID uuid.UUID, action string, observationID uuid.UUID) {
-	if s.cache != nil {
-		_ = s.cache.DelPattern(context.Background(), "lead_interactions:"+accountID.String()+":*")
-	}
 	if s.hub != nil {
 		s.hub.BroadcastToAccount(accountID, ws.EventInteractionUpdate, fiber.Map{
 			"action": action, "contact_id": contactID, "interaction_id": observationID,

@@ -1,0 +1,21 @@
+/* The medium-width drawer has its own stacking context below the sidebar. */
+:global([data-chat-details-surface]):has(> .expanded),
+.expanded {
+  z-index: 45;
+}
+
+.expanded {
+  position: fixed;
+  inset: 0;
+}
+
+/* The full editor dismisses on an outside click. Its backdrop must not
+   intercept the resize action or discard a draft when changing layout. */
+.panel:has(form[aria-label='Editar contacto']) > .header {
+  position: relative;
+  z-index: 82;
+}
+
+.panel:has(form[aria-label='Editar contacto']) > .header .close {
+  display: none;
+}

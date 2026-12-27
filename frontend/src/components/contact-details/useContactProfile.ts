@@ -52,7 +52,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
   const authScope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   const snapshotScopeRef = useRef(authScope)
   const ready = enabled && !isAuthIdentityChanging(authScope)
-  const initial = useMemo(() => normalizeContact(initialContact), [initialContact])
+  const initial = useMemo(() => normalizeContact(initialContact?.id === contactId ? initialContact : null), [contactId, initialContact])
   const [contact, setContact] = useState<ContactProfileContact | null>(initial)
   const [capabilities, setCapabilities] = useState(emptyCapabilities)
   const [availableTags, setAvailableTags] = useState<ContactProfileAvailableTag[]>([])
@@ -71,6 +71,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
   const [observationsError, setObservationsError] = useState('')
   const [savingObservation, setSavingObservation] = useState(false)
   const [pendingObservationIds, setPendingObservationIds] = useState<Set<string>>(new Set())
+  const pendingRefresh = useRef({ profile: false, history: false })
   const profileRequestRef = useRef(0)
   const observationRequestRef = useRef(0)
   const generationRef = useRef(0)
@@ -88,7 +89,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
   const contextType = context.type
   const contextId = context.id
   const query = useMemo(() => new URLSearchParams({ context_type: contextType, context_id: contextId }).toString(), [contextType, contextId])
-  const activeKey = `${authScope}:${initialContact?.account_id || ''}:${contactId}:${contextType}:${contextId}`
+  const activeKey = `${authScope}:${contactId}:${contextType}:${contextId}`
   const activeKeyRef = useRef(activeKey)
   const stateKeyRef = useRef(activeKey)
   activeKeyRef.current = activeKey
@@ -99,7 +100,8 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
   const commitObservations = (rows: Observation[]) => { observationsRef.current = rows; setObservations(rows) }
 
   const fetchProfile = useCallback(async (options: { silent?: boolean } = {}) => {
-    if (!ready || !contactId || !contextId || mutationsRef.current.size) return
+    if (!ready || !contactId || !contextId) return
+    if (mutationsRef.current.size) { pendingRefresh.current.profile = true; return }
     const request = lease()
     if (!current(request)) return
     const requestId = ++profileRequestRef.current
@@ -129,10 +131,10 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
   }, [activeKey, contactId, contextId, query, ready])
 
   // Rebuild the loaded depth silently after ordering changes, rather than retaining stale cursors.
-  const fetchObservations = useCallback(async (options: { silent?: boolean; append?: boolean } = {}) => {
+  const fetchObservations = useCallback(async (options: { silent?: boolean; append?: boolean; preview?: boolean } = {}) => {
     if (!ready || !contactId || !contextId) return
     observationsRequestedRef.current = true
-    if (mutationsRef.current.size) return
+    if (mutationsRef.current.size) { pendingRefresh.current.history = true; return }
     if (options.append && (!nextCursorRef.current || observationsAbortRef.current && !observationsAbortRef.current.signal.aborted)) return
     const request = lease()
     if (!current(request)) return
@@ -140,6 +142,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     observationsAbortRef.current?.abort()
     const controller = new AbortController()
     observationsAbortRef.current = controller
+    const limit = options.preview && observationsRef.current.length === 0 ? 2 : PAGE_SIZE
     const targetDepth = options.append ? PAGE_SIZE : Math.max(PAGE_SIZE, observationsRef.current.length)
     const maxPages = Math.ceil(targetDepth / PAGE_SIZE)
     let cursor = options.append ? nextCursorRef.current : ''
@@ -152,7 +155,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     setObservationsError('')
     do {
       const params = new URLSearchParams(query)
-      params.set('limit', String(PAGE_SIZE))
+      params.set('limit', String(limit))
       if (cursor) params.set('cursor', cursor)
       const result = await api<ContactProfileObservationsResponse>(`/api/contact-profiles/${contactId}/observations?${params}`, { method: 'GET', signal: controller.signal })
       if (!current(request) || controller.signal.aborted || requestId !== observationRequestRef.current) return
@@ -187,7 +190,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     generationRef.current += 1
     profileRequestRef.current += 1
     observationRequestRef.current += 1
-    const next = ready && snapshotScopeRef.current === authScope ? normalizeContact(initialContact) : null
+    const next = ready && snapshotScopeRef.current === authScope ? initial : null
     contactRef.current = next
     setContact(next)
     setCapabilities(emptyCapabilities)
@@ -201,6 +204,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     nextCursorRef.current = ''
     observationsLoadedRef.current = false
     observationsRequestedRef.current = false
+    pendingRefresh.current = { profile: false, history: false }
     setObservationCount(0)
     setPinnedObservationCount(0)
     setObservationsLoaded(false)
@@ -240,22 +244,26 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     })
   }, [contactId, ready, fetchObservations, fetchProfile])
 
-  const beginMutation = (noteId?: string) => {
+  const beginMutation = (noteId?: string, profileOnly = false) => {
     const request = lease()
     if (!ready || !current(request) || noteId && pendingNotesRef.current.has(noteId)) return null
     const controller = new AbortController()
     mutationsRef.current.add(controller)
     profileRequestRef.current += 1
-    observationRequestRef.current += 1
     profileAbortRef.current?.abort()
-    observationsAbortRef.current?.abort()
-    observationsAbortRef.current = null
-    nextCursorRef.current = ''
-    setObservationsHasMore(false)
     setRefreshing(false)
     setLoading(false)
-    setObservationsLoading(false)
-    setObservationsLoadingMore(false)
+    if (!profileOnly) {
+      observationRequestRef.current += 1
+      observationsAbortRef.current?.abort()
+      observationsAbortRef.current = null
+      nextCursorRef.current = ''
+      setObservationsHasMore(false)
+      setObservationsLoading(false)
+      setObservationsLoadingMore(false)
+      pendingRefresh.current.profile = true
+      pendingRefresh.current.history = observationsRequestedRef.current
+    }
     if (noteId) { pendingNotesRef.current.set(noteId, controller); setPendingObservationIds(new Set(pendingNotesRef.current.keys())) }
     return { request, controller, noteId }
   }
@@ -267,8 +275,12 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
       setPendingObservationIds(new Set(pendingNotesRef.current.keys()))
     }
     if (!mutationsRef.current.size) {
-      void fetchProfile({ silent: true })
-      if (observationsRequestedRef.current) void fetchObservations({ silent: true })
+      // An authorized PATCH already returns the canonical profile. Revalidate
+      // only when a socket update or another mutation invalidated that result.
+      const pending = pendingRefresh.current
+      pendingRefresh.current = { profile: false, history: false }
+      if (pending.profile) void fetchProfile({ silent: true })
+      if (pending.history) void fetchObservations({ silent: true })
     }
   }
   const applyCounts = (data: { total?: number; pinned_total?: number }, totalDelta = 0, pinDelta = 0) => {
@@ -278,7 +290,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
 
   const updateContact = async (patch: ContactProfilePatch): Promise<MutationResult> => {
     if (!capabilities.can_edit || savingContactRef.current) return { success: false, error: 'No puedes guardar esta ficha ahora.' }
-    const operation = beginMutation()
+    const operation = beginMutation(undefined, true)
     if (!operation) return staleMutation
     savingContactRef.current = true
     setSaving(true)
@@ -288,7 +300,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     setSaving(false)
     const incoming = result.success && result.data?.success ? normalizeContact(result.data.contact) : null
     const next = incoming ? preserveNewerAvatar(contactRef.current, incoming) : null
-    if (!next || next.id !== contactId) { finishMutation(operation); return { success: false, error: result.error || 'No se pudo guardar el contacto.' } }
+    if (!next || next.id !== contactId) { pendingRefresh.current.profile = true; finishMutation(operation); return { success: false, error: result.error || 'No se pudo guardar el contacto.' } }
     contactRef.current = next
     setContact(next)
     setCapabilities(result.data!.capabilities || capabilities)
@@ -382,5 +394,5 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     return !clean || clean.length > 4000 ? Promise.resolve({ success: false, error: 'La nota debe contener entre 1 y 4000 caracteres.' }) : mutateObservation(row, 'edit', clean)
   }
   const visibleSession = ready && stateKeyRef.current === activeKey
-  return { sessionKey: activeKey, contact: visibleSession ? contact : null, capabilities: visibleSession ? capabilities : emptyCapabilities, availableTags, customFieldDefinitions, loading, refreshing, error, saving, refresh: () => fetchProfile({ silent: Boolean(contact) }), updateContact, updateAvatarLocally, updateGoogleSyncLocally, observations: visibleSession ? observations : [], observationCount: visibleSession ? observationCount : 0, pinnedObservationCount: visibleSession ? pinnedObservationCount : 0, observationsLoaded, observationsLoading, observationsLoadingMore, observationsHasMore, observationsError, savingObservation, pendingObservationIds, refreshObservations: () => fetchObservations({ silent: observationsRef.current.length > 0 }), loadMoreObservations: () => fetchObservations({ append: true }), createObservation, deleteObservation, updateObservation, setObservationPinned: (row: Observation, pinned: boolean) => mutateObservation(row, 'pin', pinned) }
+  return { sessionKey: activeKey, contact: visibleSession ? contact : null, capabilities: visibleSession ? capabilities : emptyCapabilities, availableTags, customFieldDefinitions, loading, refreshing, error, saving, refresh: () => fetchProfile({ silent: Boolean(contact) }), updateContact, updateAvatarLocally, updateGoogleSyncLocally, observations: visibleSession ? observations : [], observationCount: visibleSession ? observationCount : 0, pinnedObservationCount: visibleSession ? pinnedObservationCount : 0, observationsLoaded, observationsLoading, observationsLoadingMore, observationsHasMore, observationsError, savingObservation, pendingObservationIds, refreshObservations: (preview = false) => fetchObservations({ preview, silent: observationsRef.current.length > 0 }), loadMoreObservations: () => fetchObservations({ append: true }), createObservation, deleteObservation, updateObservation, setObservationPinned: (row: Observation, pinned: boolean) => mutateObservation(row, 'pin', pinned) }
 }

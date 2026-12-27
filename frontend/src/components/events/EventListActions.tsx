@@ -21,7 +21,7 @@ export function EventListActions({ name, readOnly, busy, configurationOpen = fal
     {folders.filter(f=>f.id!==folderID).map(f=><button role="menuitem" key={f.id} className={style} onClick={action(()=>onMove(f.id))}>{f.name}</button>)}
     {!folders.some(f=>f.id!==folderID)&&!folderID&&<p className="px-3 py-2 text-xs text-slate-500">Crea una carpeta para organizar tus eventos.</p>}
    </> : <>
-    <button role="menuitem" className={style} disabled={readOnly || configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta para editar otro evento' : undefined} onClick={action(onConfigure)}><Settings2 className="h-4 w-4"/>Configurar evento</button>
+    <button role="menuitem" className={style} disabled={configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta para editar otro evento' : undefined} onClick={action(onConfigure)}><Settings2 className="h-4 w-4"/>Configurar evento</button>
     <button role="menuitem" className={style} disabled={readOnly || configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta para editar otro evento' : undefined} onClick={action(onStages)}><ListOrdered className="h-4 w-4"/>Organizar etapas</button>
     <button role="menuitem" className={style} disabled={configurationOpen} title={configurationOpen ? "Cierra la configuración abierta antes de navegar" : undefined} onClick={action(onLogbooks)}><BookOpen className="h-4 w-4"/>Bitácoras</button>
     <div className="my-1 border-t border-slate-100"/>

@@ -126,6 +126,23 @@ describe('rule application', () => {
       return success({ event: current })
     })
   }
+  it('keeps a rule entered before creating the draft and previews it before writing', async () => {
+    rulesFixture('strict', 'draft')
+    render(<EventConfigurationWindow open onClose={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('Nombre del evento'), { target: { value: 'Nuevo' } })
+    fireEvent.click(screen.getByRole('tab', { name: 'Reglas' }))
+    fireEvent.click(await screen.findByText('Añadir Tarde'))
+    fireEvent.click(screen.getByRole('button', { name: 'Crear borrador y revisar impacto' }))
+    const dialog = within(await screen.findByRole('alertdialog', { name: 'Impacto de las reglas' }))
+    const preview = mockApi.mock.calls.find(([url]) => url.endsWith('/tags/preview'))!
+    expect(JSON.parse(preview[1].body)).toMatchObject({include_tag_ids:['tag']})
+    expect(mockApi.mock.calls.some(([,options]) => options?.method === 'PUT')).toBe(false)
+    fireEvent.click(dialog.getByRole('button', { name: 'Guardar reglas' }))
+    await waitFor(() => expect(mockApi.mock.calls.filter(([,options]) => options?.method === 'PUT')).toHaveLength(1))
+    const write = mockApi.mock.calls.find(([,options]) => options?.method === 'PUT')!
+    expect(JSON.parse(write[1].body)).toMatchObject({include_tag_ids:['tag'],preview_fingerprint:'impact'})
+  })
+
   async function edit() {
     render(<EventConfigurationWindow open eventId="event-a" initialSection="rules" onClose={vi.fn()} />)
     fireEvent.click(await screen.findByText('Añadir Tarde'))
@@ -261,4 +278,18 @@ it('dismisses a pending lifecycle mutation when the event closes remotely', asyn
   await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Cerrar el evento' })).not.toBeInTheDocument())
   expect(screen.getByLabelText('Nombre del evento')).toBeDisabled()
   expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0)
+})
+
+it('requires confirmation and binds reactivation to the exact closed version', async () => {
+  mockApi.mockImplementation(async (url: string) => ({ success: true, data: { success: true,
+    event: url.endsWith('/reactivate') ? event : { ...event, status: 'completed' } } }))
+  render(<EventConfigurationWindow open eventId={event.id} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Reactivar evento' }))
+  expect(mockApi.mock.calls.some(([url]) => url.endsWith('/reactivate'))).toBe(false)
+  fireEvent.click(screen.getAllByRole('button', { name: 'Reactivar evento' }).at(-1)!)
+  await waitFor(() => expect(mockApi).toHaveBeenCalledWith('/api/events/event-a/reactivate', expect.objectContaining({
+    method: 'POST', body: expect.any(String),
+  })))
+  const write = mockApi.mock.calls.find(([url]) => url.endsWith('/reactivate'))!
+  expect(JSON.parse(write[1].body)).toMatchObject({ confirm: true, expected_updated_at: event.updated_at })
 })

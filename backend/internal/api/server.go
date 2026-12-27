@@ -669,6 +669,8 @@ func (s *Server) setupRoutes() {
 	leads.Post("/from-contacts", s.handleCreateLeadsFromContacts)
 	leads.Delete("/batch", s.handleTrashLeadsBatch)
 	leads.Post("/observations/batch", s.handleBatchLeadObservations)
+	leads.Post("/batch/stage/preview", s.handleKanbanMove(false, true))
+	leads.Patch("/batch/stage", s.handleKanbanMove(false, false))
 	leads.Patch("/batch/archive", s.handleArchiveLeadsBatchSafe)
 	leads.Patch("/batch/block", s.handleBlockLeadsBatchCompatibility)
 	leads.Patch("/:id/restore", s.handleRestoreLead)
@@ -868,6 +870,8 @@ func (s *Server) setupRoutes() {
 	events.Post("/", s.handleCreateEvent)
 	events.Post("/from-leads", s.handleCreateEventFromLeads)
 	events.Get("/upcoming-actions", s.handleGetUpcomingActions)
+	events.Get("/contact/:contactID/memberships", s.handleContactMemberships)
+	events.Post("/:id/reactivate", s.handleReactivateEvent)
 	// Pipeline routes
 	events.Get("/pipelines", s.handleGetEventPipelines)
 	events.Post("/pipelines", s.handleCreateEventPipeline)
@@ -909,6 +913,7 @@ func (s *Server) setupRoutes() {
 	events.Post("/:id/participants", s.handleAddEventParticipant)
 	events.Post("/:id/participants/bulk", s.handleBulkAddEventParticipants)
 	events.Patch("/:id/participants/bulk-status", s.handleBulkUpdateEventParticipantStatus)
+	events.Post("/:id/participants/bulk-stage/preview", s.handleKanbanMove(true, true))
 	events.Patch("/:id/participants/bulk-stage", s.handleBulkUpdateEventParticipantStage)
 	events.Get("/:id/participants/:pid", s.handleGetEventParticipant)
 	events.Put("/:id/participants/:pid", s.handleUpdateEventParticipant)
@@ -5691,100 +5696,16 @@ func buildAdvancedFormulaSQLAll(formulaText string, accountID uuid.UUID, args []
 func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 
-	// Parse query params
 	pipelineID := c.Query("pipeline_id")
-	search := strings.TrimSpace(c.Query("search"))
-	tagNamesRaw := c.Query("tag_names")
-	tagMode := strings.ToUpper(c.Query("tag_mode", "OR"))
-	excludeTagNamesRaw := c.Query("exclude_tag_names")
-	tagFormulaRaw := c.Query("tag_formula")
-	stageIDsRaw := c.Query("stage_ids")
 	perStage, _ := strconv.Atoi(c.Query("per_stage", "50"))
 	if perStage <= 0 || perStage > 200 {
 		perStage = 50
 	}
 
-	// Parse device_ids
-	deviceIDs := c.Context().QueryArgs().PeekMulti("device_ids")
-	var deviceUUIDs []uuid.UUID
-	for _, did := range deviceIDs {
-		if id, err := uuid.Parse(string(did)); err == nil {
-			deviceUUIDs = append(deviceUUIDs, id)
-		}
+	whereSQL, args, filterErr := leadBoardFilter(c, accountID, false)
+	if filterErr != nil {
+		return invalidKanbanFilter(c)
 	}
-
-	// Parse tag names
-	var tagNames []string
-	if tagNamesRaw != "" {
-		tagNames = strings.Split(tagNamesRaw, ",")
-	}
-	var excludeTagNames []string
-	if excludeTagNamesRaw != "" {
-		excludeTagNames = strings.Split(excludeTagNamesRaw, ",")
-	}
-
-	// Parse stage_ids filter
-	var stageIDs []string
-	if stageIDsRaw != "" {
-		stageIDs = strings.Split(stageIDsRaw, ",")
-	}
-
-	// Build WHERE clause dynamically
-	args := []interface{}{accountID}
-	argIdx := 2
-	whereClauses := leadWhereClauses("$1", c.Query("lifecycle"), c.Query("status_filter", "active"))
-
-	addLeadPipelineWhere(pipelineID, &whereClauses, &args, &argIdx)
-
-	if search != "" {
-		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(argIdx, true), argIdx, false))
-		args = append(args, searchPattern)
-		argIdx++
-	}
-
-	if len(deviceUUIDs) > 0 {
-		whereClauses = append(whereClauses, fmt.Sprintf("l.jid IN (SELECT DISTINCT jid FROM chats WHERE device_id = ANY($%d))", argIdx))
-		args = append(args, deviceUUIDs)
-		argIdx++
-	}
-
-	if tagFormulaRaw != "" {
-		fSQL, newArgs, newIdx, fErr := buildAdvancedFormulaSQLAll(tagFormulaRaw, accountID, args, argIdx)
-		if fErr != nil {
-			log.Printf("[LEADS] Formula parse/build error: %v (formula: %s)", fErr, tagFormulaRaw)
-		} else if fSQL != "" {
-			whereClauses = append(whereClauses, fSQL)
-			args = newArgs
-			argIdx = newIdx
-		}
-	} else if len(tagNames) > 0 || len(excludeTagNames) > 0 {
-		tagSQL, newArgs, newIdx := buildTagFormulaSQL(tagNames, excludeTagNames, tagMode, accountID, args, argIdx)
-		if tagSQL != "" {
-			whereClauses = append(whereClauses, tagSQL)
-			args = newArgs
-			argIdx = newIdx
-		}
-	}
-
-	if len(stageIDs) > 0 {
-		var validStageUUIDs []uuid.UUID
-		for _, sid := range stageIDs {
-			if id, err := uuid.Parse(strings.TrimSpace(sid)); err == nil {
-				validStageUUIDs = append(validStageUUIDs, id)
-			}
-		}
-		if len(validStageUUIDs) > 0 {
-			whereClauses = append(whereClauses, fmt.Sprintf("l.stage_id = ANY($%d)", argIdx))
-			args = append(args, validStageUUIDs)
-			argIdx++
-		}
-	}
-
-	addDateFilter(c, "l", leadDateFields, &whereClauses, &args, &argIdx)
-	addKommoSyncFilter(c.Query("kommo_sync", "all"), &whereClauses)
-
-	whereSQL := strings.Join(whereClauses, " AND ")
 
 	// --- Run 3 queries in parallel: stages, counts per stage, first N leads per stage + tags ---
 	var wg sync.WaitGroup
@@ -5902,7 +5823,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 				       l.kommo_deleted_at,
 				       l.title, l.closed_at, l.closed_by, l.close_reason, l.deleted_at, l.deleted_by, l.delete_reason,
 				       ps.name AS stage_name, ps.color AS stage_color, ps.position AS stage_position,
-				       ROW_NUMBER() OVER (PARTITION BY l.stage_id ORDER BY l.created_at DESC) AS rn
+				       ROW_NUMBER() OVER (PARTITION BY l.stage_id ORDER BY l.created_at DESC, l.id DESC) AS rn
 				FROM leads l
 				LEFT JOIN contacts c ON c.id=l.contact_id AND c.account_id=l.account_id
 				LEFT JOIN pipeline_stages ps ON ps.id = l.stage_id
@@ -5916,7 +5837,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 			       title, closed_at, closed_by, close_reason, deleted_at, deleted_by, delete_reason,
 			       stage_name, stage_color, stage_position
 			FROM ranked WHERE rn <= %d
-			ORDER BY stage_position NULLS LAST, created_at DESC
+			ORDER BY stage_position NULLS LAST, created_at DESC, id DESC
 		`, whereSQL, perStage)
 		rows, err := s.repos.DB().Query(c.Context(), q, args...)
 		if err != nil {
@@ -5999,57 +5920,12 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 
 	// Hidden by status: count leads matching filters (ignoring status) to show how many are hidden
 	hiddenByStatus := 0
-	hasFormulaOrTagFilter := tagFormulaRaw != "" || len(tagNames) > 0 || len(excludeTagNames) > 0
+	hasFormulaOrTagFilter := c.Query("tag_formula") != "" || c.Query("tag_names") != "" || c.Query("exclude_tag_names") != ""
 	if strings.ToLower(c.Query("lifecycle")) != "all" && strings.ToLower(c.Query("status_filter")) != "all" && hasFormulaOrTagFilter {
-		hArgs := []interface{}{accountID}
-		hIdx := 2
-		hClauses := leadBaseWhereClauses("$1")
-		// NO status filter — count ALL statuses
-		addLeadPipelineWhere(pipelineID, &hClauses, &hArgs, &hIdx)
-		if search != "" {
-			searchPattern := "%" + strings.ToLower(search) + "%"
-			hClauses = append(hClauses, repository.CRMUsernamePredicate(search, canonicalLeadSearchClause(hIdx, true), hIdx, false))
-			hArgs = append(hArgs, searchPattern)
-			hIdx++
+		hWhereSQL, hArgs, filterErr := leadBoardFilter(c, accountID, true)
+		if filterErr != nil {
+			return invalidKanbanFilter(c)
 		}
-		if len(deviceUUIDs) > 0 {
-			hClauses = append(hClauses, fmt.Sprintf("l.jid IN (SELECT DISTINCT jid FROM chats WHERE device_id = ANY($%d))", hIdx))
-			hArgs = append(hArgs, deviceUUIDs)
-			hIdx++
-		}
-		if tagFormulaRaw != "" {
-			fSQL, newArgs, newIdx, fErr := buildAdvancedFormulaSQLAll(tagFormulaRaw, accountID, hArgs, hIdx)
-			if fErr != nil {
-				log.Printf("[LEADS] Formula parse/build error (hidden count): %v (formula: %s)", fErr, tagFormulaRaw)
-			} else if fSQL != "" {
-				hClauses = append(hClauses, fSQL)
-				hArgs = newArgs
-				hIdx = newIdx
-			}
-		} else if len(tagNames) > 0 || len(excludeTagNames) > 0 {
-			tagSQL, newArgs, newIdx := buildTagFormulaSQL(tagNames, excludeTagNames, tagMode, accountID, hArgs, hIdx)
-			if tagSQL != "" {
-				hClauses = append(hClauses, tagSQL)
-				hArgs = newArgs
-				hIdx = newIdx
-			}
-		}
-		if len(stageIDs) > 0 {
-			var validStageUUIDs []uuid.UUID
-			for _, sid := range stageIDs {
-				if id, err := uuid.Parse(strings.TrimSpace(sid)); err == nil {
-					validStageUUIDs = append(validStageUUIDs, id)
-				}
-			}
-			if len(validStageUUIDs) > 0 {
-				hClauses = append(hClauses, fmt.Sprintf("l.stage_id = ANY($%d)", hIdx))
-				hArgs = append(hArgs, validStageUUIDs)
-				hIdx++
-			}
-		}
-		addDateFilter(c, "l", leadDateFields, &hClauses, &hArgs, &hIdx)
-		addKommoSyncFilter(c.Query("kommo_sync", "all"), &hClauses)
-		hWhereSQL := strings.Join(hClauses, " AND ")
 		var totalAll int
 		err := s.repos.DB().QueryRow(c.Context(),
 			fmt.Sprintf("SELECT COUNT(*) FROM leads l LEFT JOIN contacts c ON c.id=l.contact_id AND c.account_id=l.account_id WHERE %s", hWhereSQL),
@@ -6147,7 +6023,7 @@ func (s *Server) handleGetLeadsPaginated(c *fiber.Ctx) error {
 			FROM leads l
 			LEFT JOIN contacts c ON c.id=l.contact_id AND c.account_id=l.account_id
 			WHERE %s AND l.stage_id IS NULL
-			ORDER BY l.created_at DESC
+			ORDER BY l.created_at DESC, l.id DESC
 			LIMIT %d
 		`, whereSQL, perStage)
 		rows, err := s.repos.DB().Query(c.Context(), unassignedQ, args...)
@@ -6267,7 +6143,7 @@ func (s *Server) handleGetLeadsByStage(c *fiber.Ctx) error {
 	}
 
 	if len(deviceUUIDs) > 0 {
-		whereClauses = append(whereClauses, fmt.Sprintf("l.jid IN (SELECT DISTINCT jid FROM chats WHERE device_id = ANY($%d))", argIdx))
+		whereClauses = append(whereClauses, fmt.Sprintf("l.jid IN (SELECT DISTINCT jid FROM chats WHERE account_id=$1 AND device_id = ANY($%d))", argIdx))
 		args = append(args, deviceUUIDs)
 		argIdx++
 	}
@@ -6332,7 +6208,7 @@ func (s *Server) handleGetLeadsByStage(c *fiber.Ctx) error {
 		LEFT JOIN contacts c ON c.id=l.contact_id AND c.account_id=l.account_id
 		LEFT JOIN pipeline_stages ps ON ps.id = l.stage_id
 		WHERE %s
-		ORDER BY l.created_at DESC
+		ORDER BY l.created_at DESC, l.id DESC
 		LIMIT %d OFFSET %d
 	`, whereSQL, limit+1, offset) // +1 to detect has_more
 
@@ -7353,16 +7229,6 @@ func (s *Server) handleDeleteLead(c *fiber.Ctx) error {
 		log.Printf("[DELETE+KOMMO] Lead %s (Kommo %d) enqueued move to Perdido (143) in Kommo pipeline %d", leadID, *kommoLeadID, *kommoPipelineID)
 	}
 
-	// Transfer orphaned interactions to the lead's contact before deleting
-	_, _ = s.repos.DB().Exec(c.Context(), `
-		UPDATE interactions SET contact_id = l.contact_id
-		FROM leads l
-		WHERE interactions.lead_id = $1
-		  AND l.id = $1
-		  AND interactions.contact_id IS NULL
-		  AND l.contact_id IS NOT NULL
-	`, leadID)
-
 	if err := s.services.Lead.Delete(c.Context(), accountID, leadID); err != nil {
 		if err == pgx.ErrNoRows {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Lead not found"})
@@ -7391,15 +7257,6 @@ func (s *Server) handleDeleteLeadsBatch(c *fiber.Ctx) error {
 	}
 
 	if req.DeleteAll {
-		// Transfer all orphaned interactions to their contacts before bulk delete
-		_, _ = s.repos.DB().Exec(c.Context(), `
-			UPDATE interactions SET contact_id = l.contact_id
-			FROM leads l
-			WHERE interactions.lead_id = l.id
-			  AND l.account_id = $1
-			  AND interactions.contact_id IS NULL
-			  AND l.contact_id IS NOT NULL
-		`, accountID)
 		if err := s.services.Lead.DeleteAll(c.Context(), accountID); err != nil {
 			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 		}
@@ -7451,16 +7308,6 @@ func (s *Server) handleDeleteLeadsBatch(c *fiber.Ctx) error {
 			}
 		}
 	}
-
-	// Transfer orphaned interactions to contacts before batch delete
-	_, _ = s.repos.DB().Exec(c.Context(), `
-		UPDATE interactions SET contact_id = l.contact_id
-		FROM leads l
-		WHERE interactions.lead_id = ANY($1)
-		  AND interactions.lead_id = l.id
-		  AND interactions.contact_id IS NULL
-		  AND l.contact_id IS NOT NULL
-	`, uuids)
 
 	if err := s.services.Lead.DeleteBatch(c.Context(), accountID, uuids); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
@@ -7533,12 +7380,6 @@ func (s *Server) logArchiveBlockObservation(accountID, userID, leadID uuid.UUID,
 		Type:      "note",
 		Notes:     &notes,
 		CreatedBy: &userID,
-	}
-	// Auto-link contact_id
-	var contactID *uuid.UUID
-	_ = s.repos.DB().QueryRow(ctx, `SELECT contact_id FROM leads WHERE id = $1`, leadID).Scan(&contactID)
-	if contactID != nil {
-		interaction.ContactID = contactID
 	}
 	if err := s.services.Interaction.LogInteraction(ctx, interaction); err != nil {
 		log.Printf("[ARCHIVE/BLOCK] Error creating observation: %v", err)
@@ -12130,7 +11971,7 @@ func (s *Server) handleDeleteEvent(c *fiber.Ctx) error {
 	if getErr != nil || event == nil || event.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Event not found"})
 	}
-	if err := s.services.Event.Delete(c.Context(), id); err != nil {
+	if err := s.services.Event.Delete(c.Context(), accountID, id); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	s.invalidateEventsCache(accountID)
@@ -12698,99 +12539,10 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 	if perStage <= 0 || perStage > 200 {
 		perStage = 50
 	}
-	search := strings.TrimSpace(c.Query("search"))
-	tagNamesRaw := c.Query("tag_names")
-	tagMode := strings.ToUpper(c.Query("tag_mode", "OR"))
-	excludeTagNamesRaw := c.Query("exclude_tag_names")
-	tagFormulaRaw := c.Query("tag_formula")
-	stageIDsRaw := c.Query("stage_ids")
-	var hasPhone *bool
-	if hp := c.Query("has_phone"); hp == "true" {
-		t := true
-		hasPhone = &t
+	whereSQL, args, filterErr := participantBoardFilter(c, eventID)
+	if filterErr != nil {
+		return invalidKanbanFilter(c)
 	}
-
-	// Build WHERE clause for participants
-	args := []interface{}{eventID}
-	argIdx := 2
-	whereClauses := []string{"p.event_id = $1", "p.membership_state = 'active'"}
-
-	if search != "" {
-		searchPattern := "%" + strings.ToLower(search) + "%"
-		whereClauses = append(whereClauses, repository.CRMUsernamePredicate(search, canonicalParticipantSearchClause(argIdx), argIdx, true))
-		args = append(args, searchPattern)
-		argIdx++
-	}
-
-	var tagNames []string
-	if tagNamesRaw != "" {
-		tagNames = strings.Split(tagNamesRaw, ",")
-	}
-	var excludeTagNames []string
-	if excludeTagNamesRaw != "" {
-		excludeTagNames = strings.Split(excludeTagNamesRaw, ",")
-	}
-
-	if tagFormulaRaw != "" {
-		ast, parseErr := formula.Parse(tagFormulaRaw)
-		if parseErr == nil && ast != nil {
-			innerSQL, innerArgs, buildErr := formula.BuildSQLForParticipants(ast, eventID)
-			if buildErr == nil && innerSQL != "" {
-				remappedSQL := formula.RemapSQLParams(innerSQL, len(innerArgs), argIdx)
-				whereClauses = append(whereClauses, fmt.Sprintf("p.id IN (%s)", remappedSQL))
-				args = append(args, innerArgs...)
-				argIdx += len(innerArgs)
-			}
-		}
-	} else if len(tagNames) > 0 || len(excludeTagNames) > 0 {
-		if len(tagNames) > 0 {
-			if tagMode == "AND" {
-				whereClauses = append(whereClauses, fmt.Sprintf(
-					"p.id IN (SELECT p2.id FROM event_participants p2 LEFT JOIN leads ll ON ll.id = p2.lead_id JOIN contact_tags ct ON ct.contact_id = COALESCE(p2.contact_id, ll.contact_id) JOIN tags t ON t.id = ct.tag_id WHERE p2.event_id = $1 AND t.name = ANY($%d) GROUP BY p2.id HAVING COUNT(DISTINCT t.name) = $%d)",
-					argIdx, argIdx+1,
-				))
-				args = append(args, tagNames, len(tagNames))
-				argIdx += 2
-			} else {
-				whereClauses = append(whereClauses, fmt.Sprintf(
-					"p.id IN (SELECT p2.id FROM event_participants p2 LEFT JOIN leads ll ON ll.id = p2.lead_id JOIN contact_tags ct ON ct.contact_id = COALESCE(p2.contact_id, ll.contact_id) JOIN tags t ON t.id = ct.tag_id WHERE p2.event_id = $1 AND t.name = ANY($%d))",
-					argIdx,
-				))
-				args = append(args, tagNames)
-				argIdx++
-			}
-		}
-		if len(excludeTagNames) > 0 {
-			whereClauses = append(whereClauses, fmt.Sprintf(
-				"p.id NOT IN (SELECT p2.id FROM event_participants p2 LEFT JOIN leads ll ON ll.id = p2.lead_id JOIN contact_tags ct ON ct.contact_id = COALESCE(p2.contact_id, ll.contact_id) JOIN tags t ON t.id = ct.tag_id WHERE p2.event_id = $1 AND t.name = ANY($%d))",
-				argIdx,
-			))
-			args = append(args, excludeTagNames)
-			argIdx++
-		}
-	}
-
-	if hasPhone != nil && *hasPhone {
-		whereClauses = append(whereClauses, "NULLIF(BTRIM("+canonicalParticipantPhoneExpr+"),'') IS NOT NULL")
-	}
-
-	if stageIDsRaw != "" {
-		var validStageIDs []uuid.UUID
-		for _, sid := range strings.Split(stageIDsRaw, ",") {
-			if id, err := uuid.Parse(strings.TrimSpace(sid)); err == nil {
-				validStageIDs = append(validStageIDs, id)
-			}
-		}
-		if len(validStageIDs) > 0 {
-			whereClauses = append(whereClauses, fmt.Sprintf("p.stage_id = ANY($%d)", argIdx))
-			args = append(args, validStageIDs)
-			argIdx++
-		}
-	}
-
-	addDateFilter(c, "p", participantDateFields, &whereClauses, &args, &argIdx)
-
-	whereSQL := strings.Join(whereClauses, " AND ")
 
 	// Run 5 goroutines in parallel
 	type stageInfo struct {
@@ -12892,7 +12644,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 				       l.pipeline_id AS lead_pipeline_id, l.stage_id AS lead_stage_id, lps.name AS lead_stage_name, lps.color AS lead_stage_color,
 				       COALESCE(l.is_archived,false) AS is_archived,
 				       CASE WHEN COALESCE(p.contact_id,l.contact_id) IS NULL THEN COALESCE(l.is_blocked,false) ELSE COALESCE(contact.do_not_contact,false) END AS is_blocked,
-				       ROW_NUMBER() OVER (PARTITION BY p.stage_id ORDER BY p.created_at DESC) AS rn
+				       ROW_NUMBER() OVER (PARTITION BY p.stage_id ORDER BY p.created_at DESC, p.id DESC) AS rn
 				FROM event_participants p
 				JOIN events event_scope ON event_scope.id=p.event_id
 				LEFT JOIN leads l ON l.id=p.lead_id AND l.account_id=event_scope.account_id
@@ -12912,7 +12664,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 			       lead_pipeline_id, lead_stage_id, lead_stage_name, lead_stage_color,
 			       is_archived, is_blocked
 			FROM ranked WHERE rn <= %d
-			ORDER BY stage_position NULLS LAST, created_at DESC
+			ORDER BY stage_position NULLS LAST, created_at DESC, id DESC
 		`, whereSQL, perStage)
 		rows, err := s.repos.DB().Query(c.Context(), q, args...)
 		if err != nil {
@@ -13095,7 +12847,7 @@ func (s *Server) handleGetEventParticipantsPaginated(c *fiber.Ctx) error {
 			LEFT JOIN leads l ON l.id=p.lead_id AND l.account_id=event_scope.account_id
 			LEFT JOIN contacts contact ON contact.id=COALESCE(p.contact_id,l.contact_id) AND contact.account_id=event_scope.account_id
 			WHERE %s AND p.stage_id IS NULL
-			ORDER BY p.created_at DESC
+			ORDER BY p.created_at DESC, p.id DESC
 			LIMIT %d
 		`, whereSQL, perStage)
 		rows, err := s.repos.DB().Query(c.Context(), q, args...)
@@ -13327,7 +13079,7 @@ func (s *Server) handleGetEventParticipantsByStage(c *fiber.Ctx) error {
 		LEFT JOIN event_pipeline_stages s ON s.id = p.stage_id
 		LEFT JOIN pipeline_stages lps ON lps.id = l.stage_id
 		WHERE %s
-		ORDER BY p.created_at DESC
+		ORDER BY p.created_at DESC, p.id DESC
 		LIMIT %d OFFSET %d
 	`, whereSQL, limit+1, offset)
 
@@ -13407,7 +13159,6 @@ func (s *Server) handleGetEventParticipantsByStage(c *fiber.Ctx) error {
 }
 
 // handleBatchParticipantObservations returns observations for multiple participants
-// It searches interactions by participant_id, contact_id, and lead_id
 func (s *Server) handleBatchParticipantObservations(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	eventID, err := uuid.Parse(c.Params("id"))
@@ -13442,136 +13193,13 @@ func (s *Server) handleBatchParticipantObservations(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"success": true, "observations": map[string]interface{}{}})
 	}
 
-	// Get participant_id → contact_id and lead_id mappings
-	mapRows, err := s.repos.DB().Query(c.Context(), `
-		SELECT ep.id, ep.contact_id, ep.lead_id
-		FROM event_participants ep JOIN events e ON e.id=ep.event_id
-		WHERE ep.id = ANY($1) AND e.account_id=$2 AND ep.event_id=$3
-	`, partUUIDs, accountID, eventID)
+	result, err := s.repos.Interaction.BatchParticipantObservations(c.Context(), accountID, eventID, partUUIDs, req.Limit)
 	if err != nil {
-		log.Printf("[API] Error querying participant mapping: %v", err)
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
-	defer mapRows.Close()
-
-	type partMapping struct {
-		contactID *uuid.UUID
-		leadID    *uuid.UUID
-	}
-	partMap := make(map[uuid.UUID]partMapping) // participant_id → mapping
-	contactToPart := make(map[uuid.UUID]uuid.UUID)
-	leadToPart := make(map[uuid.UUID]uuid.UUID)
-	contactUUIDs := make([]uuid.UUID, 0)
-	leadUUIDs := make([]uuid.UUID, 0)
-
-	for mapRows.Next() {
-		var partID uuid.UUID
-		var contactID, leadID *uuid.UUID
-		if err := mapRows.Scan(&partID, &contactID, &leadID); err != nil {
-			mapRows.Close()
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-		}
-		partMap[partID] = partMapping{contactID: contactID, leadID: leadID}
-		if contactID != nil {
-			contactToPart[*contactID] = partID
-			contactUUIDs = append(contactUUIDs, *contactID)
-		}
-		if leadID != nil {
-			leadToPart[*leadID] = partID
-			leadUUIDs = append(leadUUIDs, *leadID)
-		}
-	}
-	if err := mapRows.Err(); err != nil {
-		mapRows.Close()
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-	}
-	mapRows.Close()
-	if len(partMap) != len(partUUIDs) {
+	if len(result) != len(partUUIDs) {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "One or more participants do not belong to this event"})
 	}
-
-	// Query interactions matching participant_id, contact_id, or lead_id using UNION
-	// Priority: direct participant_id match first, then contact_id, then lead_id
-	rows, err := s.repos.DB().Query(c.Context(), `
-		SELECT participant_id, contact_id, lead_id, id, type, direction, outcome, notes, created_by_name, source_label, created_at
-		FROM (
-			SELECT i.participant_id, i.contact_id, i.lead_id, i.id, i.type, i.direction, i.outcome, i.notes,
-			       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
-			       COALESCE(i.source_label, '') AS source_label, i.created_at,
-			       ROW_NUMBER() OVER (
-			         PARTITION BY COALESCE(i.participant_id::text, i.contact_id::text, i.lead_id::text)
-			         ORDER BY i.created_at DESC
-			       ) as rn
-			FROM interactions i
-			LEFT JOIN users u ON i.created_by = u.id
-			WHERE i.account_id=$5 AND (
-				i.participant_id = ANY($1)
-				OR i.contact_id = ANY($2)
-				OR i.lead_id = ANY($3)
-			)
-		) sub
-		WHERE rn <= $4
-		ORDER BY created_at DESC
-	`, partUUIDs, contactUUIDs, leadUUIDs, req.Limit, accountID)
-	if err != nil {
-		log.Printf("[API] Error querying batch participant observations: %v", err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-	}
-	defer rows.Close()
-
-	// Deduplicate: track which interactions we've already added per participant
-	type obsKey struct {
-		partID string
-		obsID  string
-	}
-	seen := make(map[obsKey]bool)
-	result := make(map[string][]*domain.Interaction)
-
-	for rows.Next() {
-		var participantID, contactID, leadID *uuid.UUID
-		i := &domain.Interaction{}
-		if err := rows.Scan(&participantID, &contactID, &leadID, &i.ID, &i.Type, &i.Direction, &i.Outcome, &i.Notes, &i.CreatedByName, &i.SourceLabel, &i.CreatedAt); err != nil {
-			log.Printf("[API] Error scanning batch participant observation row: %v", err)
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-		}
-
-		// Resolve which participant this interaction belongs to
-		var targetPartID string
-		if participantID != nil {
-			// Direct participant_id match
-			pid := *participantID
-			if _, ok := partMap[pid]; ok {
-				targetPartID = pid.String()
-			}
-		}
-		if targetPartID == "" && contactID != nil {
-			if pid, ok := contactToPart[*contactID]; ok {
-				targetPartID = pid.String()
-			}
-		}
-		if targetPartID == "" && leadID != nil {
-			if pid, ok := leadToPart[*leadID]; ok {
-				targetPartID = pid.String()
-			}
-		}
-
-		if targetPartID == "" {
-			continue
-		}
-
-		key := obsKey{partID: targetPartID, obsID: i.ID.String()}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if len(result[targetPartID]) < req.Limit {
-			result[targetPartID] = append(result[targetPartID], i)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-	}
-
 	return c.JSON(fiber.Map{"success": true, "observations": result})
 }
 
@@ -14859,6 +14487,11 @@ func (s *Server) handleUpdateEventParticipantStage(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleBulkUpdateEventParticipantStage(c *fiber.Ctx) error {
+	// Keep existing explicit-ID clients compatible. The Kanban workflow
+	// additionally carries board filters and a checked scope.
+	if c.Query("board") == "1" {
+		return s.handleKanbanMove(true, false)(c)
+	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	eventID, err := uuid.Parse(c.Params("id"))
 	if err != nil {
@@ -15179,6 +14812,9 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 	if req.Type == "" {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Type is required"})
 	}
+	if req.Type == "program_note" {
+		return c.Status(400).JSON(fiber.Map{"success": false, "error": "El seguimiento académico se gestiona desde Programas"})
+	}
 	if req.Type == domain.InteractionTypeAttendance {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Attendance observations must be managed from the attendance window"})
 	}
@@ -15218,7 +14854,7 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		if err := s.repos.DB().QueryRow(c.Context(), `SELECT contact_id FROM leads WHERE id=$1 AND account_id=$2`, lid, accountID).Scan(&leadContactID); err != nil {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Lead does not belong to this account"})
 		}
-		if interaction.ContactID != nil && leadContactID != nil && *interaction.ContactID != *leadContactID {
+		if interaction.ContactID != nil && (leadContactID == nil || *interaction.ContactID != *leadContactID) {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Lead and contact do not represent the same person"})
 		}
 		interaction.LeadID = &lid
@@ -15231,11 +14867,12 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		if parseErr != nil {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid event ID"})
 		}
-		var valid bool
-		if err := s.repos.DB().QueryRow(c.Context(), `SELECT EXISTS(SELECT 1 FROM events WHERE id=$1 AND account_id=$2)`, eid, accountID).Scan(&valid); err != nil || !valid {
+		var eventName string
+		if err := s.repos.DB().QueryRow(c.Context(), `SELECT name FROM events WHERE id=$1 AND account_id=$2`, eid, accountID).Scan(&eventName); err != nil {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Event does not belong to this account"})
 		}
 		interaction.EventID = &eid
+		interaction.SourceLabel = "Evento · " + eventName
 	}
 	if req.ParticipantID != nil {
 		pid, parseErr := uuid.Parse(*req.ParticipantID)
@@ -15243,18 +14880,20 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid participant ID"})
 		}
 		var participantEventID uuid.UUID
+		var eventName string
 		var participantContactID *uuid.UUID
-		if err := s.repos.DB().QueryRow(c.Context(), `SELECT ep.event_id, ep.contact_id FROM event_participants ep JOIN events e ON e.id=ep.event_id WHERE ep.id=$1 AND e.account_id=$2 AND ep.membership_state='active'`, pid, accountID).Scan(&participantEventID, &participantContactID); err != nil {
+		if err := s.repos.DB().QueryRow(c.Context(), `SELECT ep.event_id, ep.contact_id,e.name FROM event_participants ep JOIN events e ON e.id=ep.event_id WHERE ep.id=$1 AND e.account_id=$2 AND ep.membership_state='active'`, pid, accountID).Scan(&participantEventID, &participantContactID, &eventName); err != nil {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Participant does not belong to this account"})
 		}
 		if interaction.EventID != nil && *interaction.EventID != participantEventID {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Participant does not belong to the selected event"})
 		}
-		if interaction.ContactID != nil && participantContactID != nil && *interaction.ContactID != *participantContactID {
+		if interaction.ContactID != nil && (participantContactID == nil || *interaction.ContactID != *participantContactID) {
 			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Participant and contact do not represent the same person"})
 		}
 		interaction.ParticipantID = &pid
 		interaction.EventID = &participantEventID
+		interaction.SourceLabel = "Evento · " + eventName
 		if interaction.ContactID == nil {
 			interaction.ContactID = participantContactID
 		}
@@ -15291,6 +14930,9 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		interaction.SourceLabel = "Programa · " + programName
 	}
 
+	if interaction.ContactID != nil && interaction.LeadID == nil && interaction.SourceLabel == "" {
+		interaction.SourceLabel = "Contacto"
+	}
 	if err := s.services.Interaction.LogInteraction(c.Context(), interaction); err != nil {
 		log.Printf("[INTERACTION] create failed account_id=%s contact_id=%v lead_id=%v event_id=%v participant_id=%v: %v", accountID, interaction.ContactID, interaction.LeadID, interaction.EventID, interaction.ParticipantID, err)
 		return c.Status(500).JSON(fiber.Map{
@@ -15331,9 +14973,10 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			}
 			var contactID *uuid.UUID
 			err := s.repos.DB().QueryRow(c.Context(), `
-				SELECT ep.contact_id
+				SELECT COALESCE(ep.contact_id,l.contact_id)
 				FROM event_participants ep
 				JOIN events e ON e.id = ep.event_id
+				LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=e.account_id
 				WHERE ep.id = $1 AND e.account_id = $2
 			`, pid, accountID).Scan(&contactID)
 			if err != nil {
@@ -15343,33 +14986,29 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 				return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 			}
 
-			participantWhere := `i.account_id = $1
-				  AND (
-				    i.participant_id = $2
-				    OR ($3::uuid IS NOT NULL AND i.contact_id = $3)
-				    OR ($3::uuid IS NOT NULL AND i.lead_id IN (
-				      SELECT l2.id FROM leads l2 WHERE l2.account_id = $1 AND l2.contact_id = $3
-				    ))
-				  )`
-			if directParticipantOnly {
-				participantWhere = directParticipantInteractionWhere()
+			if !directParticipantOnly && contactID != nil {
+				history, err := s.services.Interaction.GetByContactID(c.Context(), accountID, *contactID, limit, offset)
+				if err != nil {
+					return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+				}
+				return c.JSON(fiber.Map{"success": true, "interactions": history})
 			}
-			participantArgs := []interface{}{accountID, pid}
+			participantWhere := directParticipantInteractionWhere()
 			if !directParticipantOnly {
-				participantArgs = append(participantArgs, contactID)
+				participantWhere += " AND i.contact_id IS NULL"
 			}
 			rows, err := s.repos.DB().Query(c.Context(), `
-				SELECT DISTINCT ON (i.id)
+				SELECT
 				       i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id,
 				       i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date,
 				       i.created_by, i.created_at,
-				       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
+				       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 				       COALESCE(i.source_label, '')
 				FROM interactions i
 				LEFT JOIN users u ON u.id = i.created_by
 				WHERE `+participantWhere+`
-				ORDER BY i.id, i.created_at DESC
-			`, participantArgs...)
+				ORDER BY (i.type='note' AND i.is_pinned) DESC,i.pinned_at DESC NULLS LAST,i.created_at DESC,i.id DESC LIMIT $3 OFFSET $4
+			`, accountID, pid, min(max(limit, 1), 200), max(0, offset))
 			if err != nil {
 				return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 			}
@@ -15385,17 +15024,6 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			}
 			if err := rows.Err(); err != nil {
 				return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-			}
-			sort.Slice(all, func(i, j int) bool {
-				return all[i].CreatedAt.After(all[j].CreatedAt)
-			})
-			if offset > len(all) {
-				all = []*domain.Interaction{}
-			} else {
-				all = all[offset:]
-			}
-			if limit > 0 && len(all) > limit {
-				all = all[:limit]
 			}
 			interactions := all
 			if interactions == nil {
@@ -15569,7 +15197,14 @@ func (s *Server) handleDeleteInteraction(c *fiber.Ctx) error {
 		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Edit or clear this observation from the attendance window"})
 	}
 
-	if err := s.services.Interaction.Delete(c.Context(), id); err != nil {
+	if interactionType != domain.InteractionTypeNote {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Esta observación se gestiona desde su origen"})
+	}
+	userID := c.Locals("user_id").(uuid.UUID)
+	if err := s.services.Interaction.Delete(c.Context(), accountID, id, userID, s.isAccountAdmin(c, accountID, userID)); err != nil {
+		if errors.Is(err, repository.ErrContactProfileObservationForbidden) {
+			return c.Status(403).JSON(fiber.Map{"success": false, "error": "Solo el autor o un administrador puede eliminar esta nota"})
+		}
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 
@@ -15624,15 +15259,8 @@ func (s *Server) handleGetLeadInteractions(c *fiber.Ctx) error {
 	limit := c.QueryInt("limit", 50)
 	offset := c.QueryInt("offset", 0)
 
-	// Try Redis cache first (30s TTL)
-	cacheKey := leadInteractionsCacheKey(accountID, leadID, limit, offset)
-	if s.cache != nil {
-		if cached, err := s.cache.Get(c.Context(), cacheKey); err == nil && cached != nil {
-			c.Set("Content-Type", "application/json")
-			return c.Send(cached)
-		}
-	}
-
+	// A contact spans multiple leads, events and programs. A per-lead
+	// cache cannot be invalidated reliably by all of those writers.
 	interactions, err := s.services.Interaction.GetByLeadID(c.Context(), accountID, leadID, limit, offset)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
@@ -15641,14 +15269,7 @@ func (s *Server) handleGetLeadInteractions(c *fiber.Ctx) error {
 		interactions = make([]*domain.Interaction, 0)
 	}
 
-	result := fiber.Map{"success": true, "interactions": interactions}
-	if s.cache != nil {
-		if data, err := json.Marshal(result); err == nil {
-			_ = s.cache.Set(c.Context(), cacheKey, data, 30*time.Second)
-		}
-	}
-
-	return c.JSON(result)
+	return c.JSON(fiber.Map{"success": true, "interactions": interactions})
 }
 
 // handleBatchLeadObservations returns observations for multiple leads in a single request
@@ -15681,40 +15302,10 @@ func (s *Server) handleBatchLeadObservations(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"success": true, "observations": map[string]interface{}{}})
 	}
 
-	// Use a window function to get top N observations per lead in a single query
-	rows, err := s.repos.DB().Query(c.Context(), `
-		SELECT lead_id, id, type, direction, outcome, notes, created_by_name, source_label, created_at
-		FROM (
-			SELECT i.lead_id, i.id, i.type, i.direction, i.outcome, i.notes,
-			       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), '')) AS created_by_name,
-			       COALESCE(i.source_label, '') AS source_label, i.created_at,
-			       ROW_NUMBER() OVER (PARTITION BY i.lead_id ORDER BY i.created_at DESC) as rn
-			FROM interactions i
-			JOIN leads l ON l.id = i.lead_id AND l.account_id = $2
-			LEFT JOIN users u ON i.created_by = u.id
-			WHERE i.account_id = $2 AND i.lead_id = ANY($1)
-		) sub
-		WHERE rn <= $3
-		ORDER BY lead_id, created_at DESC
-	`, leadUUIDs, accountID, req.Limit)
+	result, err := s.repos.Interaction.BatchLeadObservations(c.Context(), accountID, leadUUIDs, req.Limit)
 	if err != nil {
-		log.Printf("[API] Error querying batch observations: %v", err)
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
-	defer rows.Close()
-
-	result := make(map[string][]*domain.Interaction)
-	for rows.Next() {
-		var leadID uuid.UUID
-		i := &domain.Interaction{}
-		if err := rows.Scan(&leadID, &i.ID, &i.Type, &i.Direction, &i.Outcome, &i.Notes, &i.CreatedByName, &i.SourceLabel, &i.CreatedAt); err != nil {
-			log.Printf("[API] Error scanning batch observation row: %v", err)
-			continue
-		}
-		lid := leadID.String()
-		result[lid] = append(result[lid], i)
-	}
-
 	return c.JSON(fiber.Map{"success": true, "observations": result})
 }
 

@@ -180,3 +180,18 @@ describe('canonical contact profile session', () => {
     await waitFor(() => expect(view.result.current.contact?.id).toBe('contact-a'))
   })
 })
+
+it('keeps one authorized profile across a list enrichment and uses the PATCH response without a second read', async () => {
+  const id = 'contact-a'
+  const view = renderHook(({ account }: {account?:string}) => useContactProfile({
+    contactId:id, context:{type:'contact', id}, initialContact: { ...contact(id), account_id:account },
+  }), { initialProps: { account: undefined as string | undefined } })
+  await waitFor(() => expect(view.result.current.capabilities.can_edit).toBe(true))
+  view.rerender({account:'same-current-account'})
+  await act(async () => { await view.result.current.refreshObservations(true) })
+  expect(mocks.api.mock.calls[1][0]).toContain('limit=2')
+  mocks.api.mockResolvedValueOnce({success:true,data:{success:true,contact:{...contact(id), email:'current@example.test'}}})
+  await act(async () => { await view.result.current.updateContact({ email:'current@example.test' }) })
+  expect(view.result.current.contact?.email).toBe('current@example.test')
+  expect(mocks.api).toHaveBeenCalledTimes(3)
+})

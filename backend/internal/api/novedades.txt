@@ -1,3 +1,14 @@
+## 2026-12-27 · v1.0.76
+
+### Una ficha para cada contacto
+- En Chats, Contactos, Leads, Eventos y Programas puedes editar los datos principales, gestionar etiquetas y sincronizar con Google Contacts desde la misma ficha. Amplíala para ver más detalles.
+- Las observaciones acompañan al contacto. Puedes escribir desde cualquiera de sus oportunidades y consultar el mismo historial con fecha, autor y procedencia.
+- Desde el chat puedes identificar la línea y cambiar la etapa de una oportunidad o de una participación en un evento. Si solo tienes el usuario de WhatsApp, puedes intentar abrir la conversación y ver si WhatsApp pide una clave.
+
+### Eventos y tableros
+- Crea etiquetas al configurar reglas de eventos y combina condiciones con AND y OR. Los eventos completados conservan su lista hasta que los reactives.
+- En Leads y Eventos puedes mover varias tarjetas o una columna completa a otra etapa. Antes de aplicar el cambio, revisa a cuántas personas u oportunidades afecta.
+
 ## 2026-12-27 · v1.0.75
 
 ### Conversaciones más fáciles de leer

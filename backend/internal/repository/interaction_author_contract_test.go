@@ -8,23 +8,21 @@ import (
 func TestInteractionReadsKeepAccountScopeAndCanonicalAuthorFallback(t *testing.T) {
 	t.Parallel()
 	source := readRepositorySource(t, "repository.go")
-	authorFallback := "COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''))"
-
-	if got := strings.Count(source, authorFallback); got < 5 {
-		t.Fatalf("interaction repository author fallback appears %d times, want at least 5", got)
-	}
-	for _, predicate := range []string{
-		"WHERE i.account_id = $1 AND i.participant_id = $2",
-		"WHERE i.account_id = $1 AND i.contact_id = $2",
-		"WHERE i.account_id = $1 AND i.event_id = $2",
-		"WHERE i.account_id = $1 AND i.lead_id = $2",
-	} {
+	for _, predicate := range []string{"WHERE i.account_id = $1 AND i.participant_id = $2", "WHERE i.account_id = $1 AND i.event_id = $2",
+		"JOIN leads l ON l.id=$2 AND l.account_id=i.account_id", "i.contact_id=l.contact_id", "i.contact_id IS NULL AND l.contact_id IS NULL AND i.lead_id=l.id"} {
 		if !strings.Contains(source, predicate) {
-			t.Fatalf("interaction read lost account scope %q", predicate)
+			t.Fatalf("interaction read lost scope %q", predicate)
 		}
 	}
-	if strings.Count(source, "COALESCE(i.source_label, '')") < 4 {
-		t.Fatal("interaction reads must preserve source_label for every CRM scope")
+	if observationMembershipSQL != "i.account_id=$1 AND i.contact_id=$2" {
+		t.Fatalf("old links must not grant membership: %s", observationMembershipSQL)
+	}
+	for _, query := range []string{observationSelectSQL, readRepositorySource(t, "contact_observation_batch.go")} {
+		for _, required := range []string{"i.account_id=$1", "COALESCE(i.source_label,'')", "COALESCE(NULLIF(BTRIM(u.display_name),''),NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(u.email),''),i.transfer_author_name)"} {
+			if !strings.Contains(query, required) {
+				t.Fatalf("contact history lost %q", required)
+			}
+		}
 	}
 }
 

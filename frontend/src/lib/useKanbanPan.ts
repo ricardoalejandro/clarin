@@ -42,16 +42,30 @@ export function useKanbanPan(
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Control') {
         ctrlHeld.current = false
-        if (isPanning.current && !middlePanning.current) {
+        if (isPanning.current && !middlePanning.current && !moved) {
           isPanning.current = false
         }
         updateCursor()
       }
     }
 
+    // A middle-button release dispatches auxclick, not click. Never consume
+    // the next, unrelated click. Only Ctrl+left *drags* need suppression.
+    let moved = false
+    let suppressClick = false
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined
+    const onClick = (e: MouseEvent) => {
+      if (!suppressClick || e.button !== 0 || !kanbanRef.current?.contains(e.target as Node)) return
+      suppressClick = false
+      e.stopPropagation()
+      e.preventDefault()
+    }
+
     const onMouseDown = (e: MouseEvent) => {
+      suppressClick = false
+      moved = false
       const isMiddle = e.button === 1
-      if (!ctrlHeld.current && !isMiddle) return
+      if (!isMiddle && (e.button !== 0 || !(e.ctrlKey || ctrlHeld.current))) return
       const el = kanbanRef.current
       if (!el || !el.contains(e.target as Node)) return
       e.stopPropagation()
@@ -70,6 +84,8 @@ export function useKanbanPan(
       e.stopPropagation()
       e.preventDefault()
       const dx = e.clientX - startX.current
+      if (!moved && Math.abs(dx) < 5) return
+      moved = true
       el.scrollLeft = scrollStart.current - dx
       if (topScrollRef?.current) {
         topScrollRef.current.scrollLeft = el.scrollLeft
@@ -80,12 +96,14 @@ export function useKanbanPan(
       if (isPanning.current) {
         e.stopPropagation()
         e.preventDefault()
+        suppressClick = moved && !middlePanning.current && e.button === 0
         isPanning.current = false
         middlePanning.current = false
         updateCursor()
-        // Suppress the click that follows mouseup so cards don't open detail
-        const suppress = (ev: MouseEvent) => { ev.stopPropagation(); ev.preventDefault() }
-        document.addEventListener('click', suppress, { capture: true, once: true })
+        if (suppressClick) {
+          clearTimeout(releaseTimer)
+          releaseTimer = setTimeout(() => { suppressClick = false }, 0)
+        }
       }
     }
 
@@ -110,6 +128,7 @@ export function useKanbanPan(
       updateCursor()
     }
 
+    document.addEventListener('click', onClick, { capture: true })
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('keyup', onKeyUp)
     document.addEventListener('mousedown', onMouseDown, { capture: true })
@@ -120,6 +139,8 @@ export function useKanbanPan(
     window.addEventListener('blur', onBlur)
 
     return () => {
+      clearTimeout(releaseTimer)
+      document.removeEventListener('click', onClick, { capture: true })
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('keyup', onKeyUp)
       document.removeEventListener('mousedown', onMouseDown, { capture: true })

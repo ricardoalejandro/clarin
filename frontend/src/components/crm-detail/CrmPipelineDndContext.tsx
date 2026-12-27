@@ -40,6 +40,7 @@ type Props = {
   children: ReactNode
   stages: CrmPipelineStageDescriptor[]
   onSessionChange?: (entityId: string | null, stageId: string | null) => void
+  selectionKey?: string
   disabled?: boolean
 }
 
@@ -86,12 +87,15 @@ function operationId() {
     : fallbackOperationalOperationId()
 }
 
-export default function CrmPipelineDndContext({ children, stages, onSessionChange, disabled = false }: Props) {
+export default function CrmPipelineDndContext({ children, stages, onSessionChange, disabled = false, selectionKey }: Props) {
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 520, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: crmPipelineKeyboardCoordinates }),
   )
+  const [animateDrop, setAnimateDrop] = useState(true)
+  const pickedSelection = useRef(selectionKey)
+  const pickup = useRef<CrmPipelineDragData | null>(null)
   const [active, setActive] = useState<CrmPipelineDragData | null>(null)
   const [overStageId, setOverStageId] = useState<string | null>(null)
   const [gatherGhosts, setGatherGhosts] = useState<GatherGhost[]>([])
@@ -101,6 +105,14 @@ export default function CrmPipelineDndContext({ children, stages, onSessionChang
   useEffect(() => () => { if (gatherTimerRef.current) clearTimeout(gatherTimerRef.current) }, [])
 
   const reset = (_event?: DragCancelEvent | DragEndEvent) => {
+    // DndKit recentres an offscreen source when animating the overlay.
+    // Keep the final viewport where the user released the pointer instead.
+    const source = pickup.current && document.querySelector<HTMLElement>(`[data-crm-pipeline-card="${CSS.escape(pickup.current.entityId)}"]`)
+    const rect = source?.getBoundingClientRect()
+    const viewport = source?.closest('.kanban-scroll')?.getBoundingClientRect()
+    setAnimateDrop(Boolean(rect && viewport && rect.right > viewport.left && rect.left < viewport.right &&
+      rect.bottom > viewport.top && rect.top < viewport.bottom && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches))
+    pickup.current = null
     setActive(null)
     setOverStageId(null)
     setGatherGhosts([])
@@ -111,12 +123,14 @@ export default function CrmPipelineDndContext({ children, stages, onSessionChang
   const start = (event: DragStartEvent) => {
     const data = event.active.data.current as CrmPipelineDragData | undefined
     if (!data || data.kind !== 'crm-pipeline-card') return
+    pickedSelection.current = selectionKey
+    pickup.current = data
     setActive(data)
     setActiveWidth(event.active.rect.current.initial?.width)
     setOverStageId(data.sourceStageId || null)
     onSessionChange?.(data.entityId, data.sourceStageId || null)
 
-    if (data.count > 1 && typeof document !== 'undefined') {
+    if (data.count > 1 && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches && typeof document !== 'undefined') {
       const activeRect = document.querySelector<HTMLElement>(`[data-crm-pipeline-card="${CSS.escape(data.entityId)}"]`)?.getBoundingClientRect()
       if (activeRect) {
         const ghosts = Array.from(document.querySelectorAll<HTMLElement>('[data-crm-pipeline-card][data-crm-selected="true"]'))
@@ -140,9 +154,9 @@ export default function CrmPipelineDndContext({ children, stages, onSessionChang
   }
 
   const end = (event: DragEndEvent) => {
-    const data = event.active.data.current as CrmPipelineDragData | undefined
+    const data = pickup.current
     const targetStageId = event.over?.data.current?.stageId as string | undefined
-    if (data && data.kind === 'crm-pipeline-card' && crmPipelineDropDecision(data.sourceStageId, targetStageId)) {
+    if (!disabled && selectionKey === pickedSelection.current && data && targetStageId && (data.count > 1 || crmPipelineDropDecision(data.sourceStageId, targetStageId))) {
       data.onCommit(targetStageId!, operationId())
     }
     reset(event)
@@ -153,7 +167,7 @@ export default function CrmPipelineDndContext({ children, stages, onSessionChang
     <DndContext
       sensors={disabled ? [] : sensors}
       collisionDetection={crmPipelineCollisionDetection}
-      autoScroll
+      autoScroll={false}
       measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
       onDragStart={start}
       onDragOver={over}
@@ -167,7 +181,7 @@ export default function CrmPipelineDndContext({ children, stages, onSessionChang
       } }}
     >
       {children}
-      <DragOverlay dropAnimation={{ duration: 180, easing: 'ease-out' }} style={{ zIndex: 160 }}>
+      <DragOverlay dropAnimation={animateDrop ? { duration: 180, easing: 'ease-out' } : null} style={{ zIndex: 160, pointerEvents: 'none' }}>
         {active ? <OperationalDragOverlay label={active.label} count={active.count} singular={active.singular} plural={active.plural} destination={destination?.name} destinationColor={destination?.color} sourceWidth={activeWidth} /> : null}
       </DragOverlay>
     </DndContext>

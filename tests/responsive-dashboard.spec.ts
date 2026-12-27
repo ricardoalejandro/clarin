@@ -604,6 +604,20 @@ function mockApiPayload(url: URL, method = 'GET', requestBody?: any, currentCont
       all_tags: [],
     }
   }
+  if (path === '/api/events/contact/contact-1/memberships') {
+    return { success: true, has_more: false, memberships: [{
+      event_id: 'event-1', name: 'Evento móvil QA', status: 'active', participant_id: 'event-participant-1',
+      stage_id: 'event-stage-invited', stages: [
+        { id: 'event-stage-invited', name: 'Invitados', color: '#3b82f6' },
+        { id: 'event-stage-confirmed', name: 'Confirmados', color: '#10b981' },
+      ],
+    }] }
+  }
+  if (path === '/api/events/event-1/stages/layout') return { success: true, pipeline_id: 'event-pipeline-1', revision: 1, stages: [
+    { id: 'event-stage-invited', name: 'Invitados', color: '#3b82f6', position: 0, participant_count: 1 },
+    { id: 'event-stage-confirmed', name: 'Confirmados', color: '#10b981', position: 1, participant_count: 0 },
+  ] }
+  if (path === '/api/events/event-1/tags') return { success: true, tags: [], formula_mode: 'OR', tag_formula_type: 'simple' }
   if (path === '/api/events/event-1/participants') {
     return { success: true, participants: [mockEventParticipant], total: 1 }
   }
@@ -989,18 +1003,12 @@ async function expectCanonicalContactDetails(page: Page) {
   await expect(page.getByText('movil@example.test', { exact: true }).last()).toBeVisible()
   await expect(page.getByText('Iquitos', { exact: true }).last()).toBeVisible()
   await expect(page.getByText('Ficha canónica compartida', { exact: true }).last()).toBeVisible()
-  await expect(page.getByText('Observación canónica visible', { exact: true })).toHaveCount(0)
-  const history = page.getByRole('button', { name: /Historial general del contacto/ }).last()
-  if (await history.getAttribute('aria-expanded') === 'false') await history.click()
   await expect(page.getByText('Observación canónica visible', { exact: true }).last()).toBeVisible()
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
 }
 
 async function openGoogleContactsIntegration(page: Page) {
-  const integrations = page.getByRole('button', { name: /^Integraciones\b/ }).last()
-  await expect(integrations).toBeVisible()
-  if (await integrations.getAttribute('aria-expanded') !== 'true') await integrations.click()
-  await expect(integrations).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('button', { name: /^Integraciones\b/ })).toHaveCount(0)
 }
 
 async function setMockKeyboardInset(page: Page, inset: number) {
@@ -2653,12 +2661,6 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await contactDetail.getByRole('button', { name: 'Ver todos los datos' }).click()
     await expect(page.getByText('Iquitos', { exact: true })).toBeVisible()
     await expect(page.getByText('Ficha canónica compartida', { exact: true })).toBeVisible()
-    await expect(page.getByText('Observación canónica visible', { exact: true })).toHaveCount(0)
-    const contactHistory = contactDetail.getByRole('button', {
-      name: 'Historial general del contacto 1 registro transversal',
-    })
-    await expect(contactHistory).toBeVisible()
-    await contactHistory.click()
     await expect(page.getByText('Observación canónica visible', { exact: true })).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
 
@@ -2720,7 +2722,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
 
     await expect(page.getByRole('dialog', { name: 'Matrícula del programa QA' })).toBeVisible()
     await expectCanonicalContactDetails(page)
-    await page.getByRole('button', { name: /Contexto de la oportunidad/ }).click()
+    await expect(page.getByRole('button', { name: /Datos de la oportunidad/ })).toBeVisible()
     await expect(page.getByText('Oportunidad', { exact: true }).last()).toBeVisible()
     await expect(page.getByText('Matrícula del programa QA', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('snapshot-lead@example.test', { exact: true })).toHaveCount(0)
@@ -2739,7 +2741,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
 
     await expect(page.getByRole('heading', { name: 'Detalles' })).toBeVisible()
     await expectCanonicalContactDetails(page)
-    await expect(page.getByText('Contexto comercial', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^Oportunidades/ })).toBeVisible()
     await expect(page.getByText('Canal QA', { exact: true }).last()).toBeVisible()
     await expect(page.getByText('Matrícula del programa QA', { exact: true }).first()).toBeVisible()
   })
@@ -2759,7 +2761,6 @@ test.describe('Clarin responsive authenticated matrix', () => {
     const detail = page.getByRole('dialog', { name: 'Evento móvil QA' })
     await expectInsideVisualViewport(page, detail)
     await expectCanonicalContactDetails(page)
-    await detail.getByRole('button', { name: /Contexto del evento/ }).click()
     const eventContext = detail.getByRole('region', { name: 'Evento móvil QA' })
     await expect(eventContext.getByText('Participación en evento', { exact: true })).toBeVisible()
     await expect(eventContext.getByText('Participación activa', { exact: true })).toBeVisible()
@@ -2839,11 +2840,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
     const resolutionGate = new Promise<void>(resolve => { releaseResolution = resolve })
     await page.route('**/api/chats/resolve-whatsapp/**', async route => {
       await resolutionGate
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ success: true, phone: '51999999999', jid: '51999999999@s.whatsapp.net', chat: null, historical_phone: '', devices: [{ id: 'device-1', name: 'Canal QA', phone: '51999999999', status: 'connected', provider: 'whatsapp_web', historical_relation: 'new_chat' }], mode: 'open_direct' }),
-      })
+      await route.fallback()
     })
 
     await page.goto(`${baseURL}/dashboard/events/event-1`, { waitUntil: 'domcontentloaded' })
@@ -2853,31 +2850,14 @@ test.describe('Clarin responsive authenticated matrix', () => {
     const detail = page.getByRole('dialog', { name: 'Evento móvil QA' })
     await expect(detail).toBeVisible({ timeout: 30_000 })
     await expect(shell).toHaveAttribute('data-window-mode', 'docked')
-    await expect(detail.locator('[data-crm-detail-section]')).toHaveCount(7)
-    expect(await detail.locator('[data-crm-detail-section]').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.crmDetailSection))).toEqual([
-      'crm-contact-information',
-      'crm-contact-tags',
-      'crm-context-activity',
-      'crm-contact-history',
-      'crm-context',
-      'crm-related-tasks',
-      'crm-integrations',
-    ])
-
-    const contactSection = detail.getByRole('button', { name: /Información del contacto/ })
-    const tagsSection = detail.getByRole('button', { name: /^Etiquetas/ })
-    const activitySection = detail.getByRole('button', { name: /Observaciones de esta participación/ })
-    await expect(contactSection).toHaveAttribute('aria-expanded', 'true')
-    await expect(tagsSection).toHaveAttribute('aria-expanded', 'true')
-    await expect(activitySection).toHaveAttribute('aria-expanded', 'true')
-    await expect(detail.getByText('Llamada', { exact: true })).toBeVisible()
-    await expect(detail.getByText('Coordinadora QA', { exact: true })).toBeVisible()
-    await expect(detail.getByText('Comunidad', { exact: true })).toBeVisible()
-    await expect(detail.getByRole('button', { name: 'Resumen' })).toHaveCount(0)
-    await expect(detail.getByRole('button', { name: 'Actividad' })).toHaveCount(0)
-
+    await expect(detail.getByRole('region', { name: 'Etiquetas' })).toBeVisible()
+    const observationSection = detail.getByRole('region', { name: 'Observaciones del contacto' })
+    await expect(observationSection).toHaveCount(1)
+    await expect(observationSection.getByText('Observación canónica visible')).toBeVisible()
+    await expect(detail.getByText('Comunidad', { exact: true }).first()).toBeVisible()
+    const contactSection = detail.getByRole('button', { name: /Ver todos los datos|Ocultar datos adicionales/ })
     await contactSection.click()
-    await expect(contactSection).toHaveAttribute('aria-expanded', 'false')
+    await expect(contactSection).toHaveAttribute('aria-expanded', 'true')
     const message = detail.getByRole('button', { name: 'Enviar mensaje a Contacto móvil' })
     await message.click()
     await expect(shell).toHaveAttribute('data-window-mode', 'maximized')
@@ -2885,7 +2865,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect(page.getByRole('textbox', { name: 'Escribe un mensaje…' })).toBeVisible({ timeout: 30_000 })
     await page.getByRole('button', { name: 'Volver a la lista de chats' }).click()
     await expect(shell).toHaveAttribute('data-window-mode', 'docked')
-    await expect(contactSection).toHaveAttribute('aria-expanded', 'false')
+    await expect(contactSection).toHaveAttribute('aria-expanded', 'true')
     await expect(message).toBeFocused()
 
     await page.setViewportSize({ width: 833, height: 818 })
@@ -2894,7 +2874,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
     await expect(page.getByRole('button', { name: 'Volver al detalle' })).toBeVisible({ timeout: 30_000 })
     await page.getByRole('button', { name: 'Volver al detalle' }).click()
     await expect(shell).toHaveAttribute('data-window-mode', 'docked')
-    await expect(contactSection).toHaveAttribute('aria-expanded', 'false')
+    await expect(contactSection).toHaveAttribute('aria-expanded', 'true')
   })
 
   test('Leads y Eventos muestran el overlay apilado de Tareas y escriben una sola etapa por gesto', async ({ page }) => {
@@ -2922,7 +2902,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
       await expect(overlay).toBeVisible()
       await expect(overlay).toContainText(`Mover a ${destination}`)
       await expect(target).toHaveClass(/ring-2/)
-      await expect(page.getByRole('status')).toContainText('Destino crm-stage:')
+      await expect(page.getByRole('status').filter({ hasText: 'Destino crm-stage:' })).toHaveCount(1)
       const sourceCard = handle.locator('xpath=ancestor::*[@data-crm-pipeline-card][1]')
       expect(Number.parseFloat(await sourceCard.evaluate(element => getComputedStyle(element).opacity))).toBeLessThanOrEqual(0.25)
       await page.mouse.up()
@@ -2952,7 +2932,36 @@ test.describe('Clarin responsive authenticated matrix', () => {
     expect(eventStageWrites).toBe(1)
   })
 
-  test('Google Sync conserva los cinco módulos y respeta la consulta móvil de Programas', async ({ page }) => {
+  test('Programas muestra la ficha sin esperar la red y descarta la respuesta anterior al cambiar de contacto', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await authenticate(page)
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => { resume = resolve })
+    const requests: string[] = []
+    await page.route('**/api/contact-profiles/program-contact-*?**', async route => {
+      const path = new URL(route.request().url()).pathname
+      if (/program-contact-[12]$/.test(path)) {
+        requests.push(path)
+        if (path.endsWith('-1')) await gate
+      }
+      await route.fallback()
+    })
+    await page.goto(`${baseURL}/dashboard/programs/program-1`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: /Álexis Tarillo Mejio.*5192300100.*Activo/ }).click()
+    try {
+      await expect(page.getByRole('heading', { name: 'Álexis Tarillo Mejio', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Cerrar detalles' }).click()
+      await page.getByRole('button', { name: /Participante Móvil 2.*Activo/ }).click()
+      await expect(page.getByRole('heading', { name: 'Participante Móvil 2', exact: true })).toBeVisible()
+      await expect(page.getByText('Observación móvil existente', { exact: true })).toBeVisible()
+    } finally {
+      resume()
+    }
+    await expect(page.getByRole('heading', { name: 'Álexis Tarillo Mejio', exact: true })).toHaveCount(0)
+    expect(requests).toEqual(['/api/contact-profiles/program-contact-1', '/api/contact-profiles/program-contact-2'])
+  })
+
+  test('Google Sync está a la vista en los cinco módulos y en Programas móvil', async ({ page }) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width: 320, height: 568 })
     await authenticate(page)
@@ -2985,7 +2994,7 @@ test.describe('Clarin responsive authenticated matrix', () => {
 
     await page.goto(`${baseURL}/dashboard/programs/program-1`, { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: /Álexis Tarillo Mejio.*5192300100.*Activo/ }).click()
-    await expect(page.getByRole('button', { name: 'Sincronizar contacto con Google Contacts' })).toHaveCount(0)
+    await expectSyncAction()
     await page.setViewportSize({ width: 1440, height: 900 })
     await expectSyncAction()
 

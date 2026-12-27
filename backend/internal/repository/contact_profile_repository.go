@@ -916,96 +916,22 @@ func (r *ContactProfileRepository) ListObservations(ctx context.Context, account
 		limit, _ = options[2].(int)
 		offset, _ = options[3].(int)
 	}
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	rows, err := r.db.Query(ctx, `
-		SELECT i.id,i.account_id,i.contact_id,i.lead_id,i.event_id,i.participant_id,
-		       i.program_id,i.program_session_id,i.program_participant_id,COALESCE(i.source_label,''),
-		       i.type,i.direction,i.outcome,i.notes,i.next_action,i.next_action_date,
-		       i.created_by,i.created_at,
-		       COALESCE(NULLIF(BTRIM(u.display_name),''),NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(u.email),''),i.transfer_author_name),
-		       e.name,i.updated_at,i.updated_by,
-		       COALESCE(NULLIF(BTRIM(editor.display_name),''),NULLIF(BTRIM(editor.username),''),NULLIF(BTRIM(editor.email),'')),
-		       i.is_pinned,i.pinned_at,i.pinned_by
-		FROM interactions i
-		LEFT JOIN users u ON u.id=i.created_by
-		LEFT JOIN users editor ON editor.id=i.updated_by
-		LEFT JOIN events e ON e.id=i.event_id AND e.account_id=i.account_id
-		WHERE i.account_id=$1 AND (
-			i.contact_id=$2
-			OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-			OR EXISTS(
-				SELECT 1 FROM event_participants ep
-				JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1
-				LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id
-				WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id
-			)
-			OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id)
-		)
-		ORDER BY (i.type='note' AND i.is_pinned) DESC,i.pinned_at DESC NULLS LAST,i.created_at DESC,i.id DESC
-		LIMIT $3 OFFSET $4
-	`, accountID, contactID, limit, offset)
+	page, err := r.ListObservationPage(ctx, accountID, contactID, userID, isAdmin, limit, offset, "", "")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	observations := make([]*domain.Interaction, 0)
-	for rows.Next() {
-		item := &domain.Interaction{}
-		if err := rows.Scan(
-			&item.ID, &item.AccountID, &item.ContactID, &item.LeadID, &item.EventID, &item.ParticipantID,
-			&item.ProgramID, &item.ProgramSessionID, &item.ProgramParticipantID, &item.SourceLabel,
-			&item.Type, &item.Direction, &item.Outcome, &item.Notes, &item.NextAction, &item.NextActionDate,
-			&item.CreatedBy, &item.CreatedAt, &item.CreatedByName, &item.EventName,
-			&item.UpdatedAt, &item.UpdatedBy, &item.UpdatedByName, &item.IsPinned, &item.PinnedAt, &item.PinnedBy,
-		); err != nil {
-			return nil, err
-		}
-		own := item.CreatedBy != nil && *item.CreatedBy == userID
-		if item.Type == domain.InteractionTypeNote {
-			item.CanEdit = isAdmin || own
-			item.CanPin = isAdmin || own
-			item.CanDelete = isAdmin || own
-		}
-		observations = append(observations, item)
-	}
-	return observations, rows.Err()
+	return page.Observations, nil
 }
 
 func (r *ContactProfileRepository) CountPinnedObservations(ctx context.Context, accountID, contactID uuid.UUID) (int, error) {
 	var total int
-	err := r.db.QueryRow(ctx, `
-	SELECT COUNT(*) FROM interactions i WHERE i.account_id=$1 AND i.type='note' AND i.is_pinned AND (
-	 i.contact_id=$2 OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-	 OR EXISTS(SELECT 1 FROM event_participants ep JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1 LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id)
-	 OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id))`, accountID, contactID).Scan(&total)
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM interactions i WHERE `+observationMembershipSQL+` AND i.type='note' AND i.is_pinned`, accountID, contactID).Scan(&total)
 	return total, err
 }
 
 func (r *ContactProfileRepository) CountObservations(ctx context.Context, accountID, contactID uuid.UUID) (int, error) {
 	var total int
-	err := r.db.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM interactions i
-		WHERE i.account_id=$1 AND (
-			i.contact_id=$2
-			OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-			OR EXISTS(
-				SELECT 1 FROM event_participants ep
-				JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1
-				LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id
-				WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id
-			)
-			OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id)
-		)
-	`, accountID, contactID).Scan(&total)
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM `+ContactObservationRowsSQL+` i WHERE `+observationMembershipSQL, accountID, contactID).Scan(&total)
 	return total, err
 }
 
@@ -1025,16 +951,16 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 		Type: domain.InteractionTypeNote, Notes: &notes, CreatedBy: &userID,
 	}
 	sourceLabel := "Contacto"
+	var verified bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=$1 AND id=$2)`, accountID, contactID).Scan(&verified); err != nil {
+		return nil, err
+	}
+	if !verified {
+		return nil, ErrContactProfileContextNotFound
+	}
 	switch contextType {
 	case "contact":
 		if contextID != contactID {
-			return nil, ErrContactProfileContextNotFound
-		}
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=$1 AND id=$2)`, accountID, contactID).Scan(&exists); err != nil || !exists {
-			if err != nil {
-				return nil, err
-			}
 			return nil, ErrContactProfileContextNotFound
 		}
 	case "lead":
@@ -1045,7 +971,6 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 			}
 			return nil, err
 		}
-		interaction.LeadID = &contextID
 		sourceLabel = "Oportunidad · " + title
 	case "chat":
 		var exists bool
@@ -1136,10 +1061,7 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 func (r *ContactProfileRepository) UpdateObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time) (*domain.Interaction, error) {
 	command, err := r.db.Exec(ctx, `
 	 UPDATE interactions i SET notes=$6,updated_at=NOW(),updated_by=$4
-	 WHERE i.account_id=$1 AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4) AND i.updated_at=$7 AND (
-	 i.contact_id=$2 OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-	 OR EXISTS(SELECT 1 FROM event_participants ep JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1 LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id)
-	 OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id))`, accountID, contactID, observationID, userID, isAdmin, notes, expected)
+	 WHERE `+observationMembershipSQL+` AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4) AND i.updated_at=$7`, accountID, contactID, observationID, userID, isAdmin, notes, expected)
 	if err != nil {
 		return nil, err
 	}
@@ -1154,10 +1076,7 @@ func (r *ContactProfileRepository) PinObservation(ctx context.Context, accountID
 	 UPDATE interactions i SET is_pinned=$6,
 	 pinned_at=CASE WHEN $6 THEN CASE WHEN i.is_pinned THEN i.pinned_at ELSE NOW() END ELSE NULL END,
 	 pinned_by=CASE WHEN $6 THEN CASE WHEN i.is_pinned THEN i.pinned_by ELSE $4 END ELSE NULL END
-	 WHERE i.account_id=$1 AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4) AND (
-	 i.contact_id=$2 OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-	 OR EXISTS(SELECT 1 FROM event_participants ep JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1 LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id)
-	 OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id))`, accountID, contactID, observationID, userID, isAdmin, pinned)
+	 WHERE `+observationMembershipSQL+` AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4)`, accountID, contactID, observationID, userID, isAdmin, pinned)
 	if err != nil {
 		return nil, err
 	}
@@ -1205,17 +1124,7 @@ func (r *ContactProfileRepository) DeleteObservation(ctx context.Context, accoun
 		WITH target AS (
 			SELECT i.id,i.type
 			FROM interactions i
-			WHERE i.account_id=$1 AND i.id=$3 AND (
-				i.contact_id=$2
-				OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
-				OR EXISTS(
-					SELECT 1 FROM event_participants ep
-					JOIN events e ON e.id=ep.event_id AND e.account_id=$1
-					LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=e.account_id
-					WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id
-				)
-				OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id)
-			)
+			WHERE `+observationMembershipSQL+` AND i.id=$3
 			FOR UPDATE OF i
 		), deleted AS (
 			DELETE FROM interactions i USING target

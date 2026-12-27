@@ -63,6 +63,7 @@ interface LeadDetailPanelProps {
   commercialOnly?: boolean
   /** A typed parent context already renders title, pipeline, stage and lifecycle status. */
   hideCommercialSummary?: boolean
+  hideStageSelector?: boolean
   /** Let an embedding panel own the vertical scroll instead of creating a nested viewport. */
   parentOwnsScroll?: boolean
   /** Canonical ContactDetailSurface already owns navigation and Contact fields. */
@@ -150,6 +151,7 @@ export default function LeadDetailPanel({
   hideIdentity = false,
   commercialOnly = false,
   hideCommercialSummary = false,
+  hideStageSelector = false,
   parentOwnsScroll = false,
   hideTabs = false,
   hideCustomFields = false,
@@ -274,6 +276,7 @@ export default function LeadDetailPanel({
 
   // ─── Check Google Contacts connection + sync status ───────────────
   useEffect(() => {
+    if (commercialOnly || hideIdentity) return
     const cid = contactMode ? contactId : lead.contact_id
     if (!cid) return
     const token = localStorage.getItem('token')
@@ -286,7 +289,7 @@ export default function LeadDetailPanel({
       .then(r => r.json())
       .then(d => { if (d.success && d.contact?.google_sync) setGoogleSynced(true); else setGoogleSynced(false) })
       .catch(() => {})
-  }, [contactMode, contactId, lead.contact_id])
+  }, [contactMode, contactId, lead.contact_id, commercialOnly, hideIdentity])
 
   const handleGoogleSync = async () => {
     const cid = contactMode ? contactId : lead.contact_id
@@ -336,7 +339,7 @@ export default function LeadDetailPanel({
 
   // ─── Fetch commercial pipelines only for opportunity mode ───────────────
   useEffect(() => {
-    if (contactMode || eventMode || hideCommercialSummary) { setPipelines([]); return }
+    if (contactMode || eventMode || hideCommercialSummary || hideStageSelector) { setPipelines([]); return }
     const token = localStorage.getItem('token')
     fetch('/api/pipelines', { headers: { Authorization: `Bearer ${token}` } })
       .then(res => res.json())
@@ -344,7 +347,7 @@ export default function LeadDetailPanel({
         if (data.success) setPipelines(data.pipelines || [])
       })
       .catch(console.error)
-  }, [eventMode, contactMode, hideCommercialSummary])
+  }, [eventMode, contactMode, hideCommercialSummary, hideStageSelector])
 
   // ─── Fetch custom field definitions + values ───────────────
   useEffect(() => {
@@ -1206,7 +1209,7 @@ export default function LeadDetailPanel({
         </>}
 
         {/* Pipeline & Stage Selector (hidden in contact mode) */}
-        {!contactMode && !hideCommercialSummary && (
+        {!contactMode && !hideCommercialSummary && !hideStageSelector && (
         <div className="border-t border-slate-100 pt-4" ref={dropdownRef}>
           <h5 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
             {eventMode ? 'Etapa del evento' : 'Etapa de la oportunidad'}

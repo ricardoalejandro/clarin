@@ -603,7 +603,7 @@ func TestContactProfileCanonicalBackfill(t *testing.T) {
 	ptr := func(value uuid.UUID) *uuid.UUID { return &value }
 	expectations := []observationExpectation{
 		{contextType: "contact", contextID: contactID, sourceLabel: "Contacto"},
-		{contextType: "lead", contextID: leadA, sourceLabel: "Oportunidad · Plan", leadID: ptr(leadA)},
+		{contextType: "lead", contextID: leadA, sourceLabel: "Oportunidad · Plan"},
 		{contextType: "chat", contextID: chatID, sourceLabel: "Chat"},
 		{contextType: "event_participant", contextID: participantA, sourceLabel: "Evento · A", eventID: ptr(eventA), participantID: ptr(participantA)},
 		{contextType: "event_participant", contextID: participantViaLead, sourceLabel: "Evento · Evento por Lead", eventID: ptr(eventViaLead), participantID: ptr(participantViaLead)},

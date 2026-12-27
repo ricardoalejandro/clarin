@@ -645,6 +645,33 @@ func (r *LeadRepository) Restore(ctx context.Context, accountID, id uuid.UUID) e
 	return tx.Commit(ctx)
 }
 
+// Remove only rows locked by this transaction. Preserve provenance even
+// for calls that have to remain linked until Kommo synchronization. Never
+// reassign an existing contact or infer one from a mixed legacy context.
+func deleteLeadRows(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, filter string, args ...any) (pgconn.CommandTag, error) {
+	args = append([]any{accountID}, args...)
+	rows, err := tx.Query(ctx, `SELECT l.id FROM leads l WHERE l.account_id=$1 AND `+filter+` ORDER BY l.id FOR UPDATE`, args...)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil || len(ids) == 0 {
+		return pgconn.CommandTag{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE interactions i
+		SET source_label=CASE WHEN btrim(i.source_label)='' THEN 'Oportunidad · '||l.title ELSE i.source_label END,
+		    contact_id=CASE WHEN i.contact_id IS NULL AND i.participant_id IS NULL AND i.program_participant_id IS NULL
+		                   THEN c.id ELSE i.contact_id END
+		FROM leads l LEFT JOIN contacts c ON c.id=l.contact_id AND c.account_id=l.account_id
+		WHERE i.account_id=$1 AND l.account_id=$1 AND i.lead_id=l.id AND l.id=ANY($2::uuid[])
+		  AND (i.contact_id IS NULL OR btrim(i.source_label)='')
+	`, accountID, ids); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tx.Exec(ctx, `DELETE FROM leads WHERE account_id=$1 AND id=ANY($2::uuid[])`, accountID, ids)
+}
+
 func (r *LeadRepository) Purge(ctx context.Context, accountID, id uuid.UUID) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -654,13 +681,7 @@ func (r *LeadRepository) Purge(ctx context.Context, accountID, id uuid.UUID) err
 	if err = requireLeadPolicyTx(ctx, tx, accountID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE interactions i SET contact_id=l.contact_id
-		FROM leads l WHERE l.id=$2 AND l.account_id=$1 AND i.lead_id=l.id AND i.contact_id IS NULL AND l.contact_id IS NOT NULL
-	`, accountID, id); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `DELETE FROM leads WHERE account_id=$1 AND id=$2 AND deleted_at IS NOT NULL`, accountID, id)
+	tag, err := deleteLeadRows(ctx, tx, accountID, "l.id=$2 AND l.deleted_at IS NOT NULL", id)
 	if err != nil {
 		return err
 	}
@@ -713,13 +734,7 @@ func (r *LeadRepository) purgeExpiredForAccount(ctx context.Context, accountID u
 	if err = requireLeadPolicyTx(ctx, tx, accountID); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE interactions i SET contact_id=l.contact_id
-		FROM leads l WHERE l.account_id=$2 AND l.deleted_at IS NOT NULL AND l.deleted_at<$1 AND i.lead_id=l.id AND i.contact_id IS NULL AND l.contact_id IS NOT NULL
-	`, cutoff, accountID); err != nil {
-		return 0, err
-	}
-	tag, err := tx.Exec(ctx, `DELETE FROM leads WHERE account_id=$2 AND deleted_at IS NOT NULL AND deleted_at<$1`, cutoff, accountID)
+	tag, err := deleteLeadRows(ctx, tx, accountID, "l.deleted_at IS NOT NULL AND l.deleted_at<$2", cutoff)
 	if err != nil {
 		return 0, err
 	}

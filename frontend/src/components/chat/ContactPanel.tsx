@@ -2,14 +2,21 @@
 
 import { forwardRef, useState, useEffect, useRef, useCallback, useImperativeHandle, type ForwardedRef } from 'react'
 import { createPortal } from 'react-dom'
-import { X, User, Smartphone, Check, Archive, ShieldBan, ShieldOff, AlertCircle, CheckCircle2, Loader2, RotateCcw, BriefcaseBusiness, Plus, RefreshCw, Search } from 'lucide-react'
+import { X, User, Smartphone, Check, Archive, ShieldBan, ShieldOff, AlertCircle, CheckCircle2, Loader2, RotateCcw, BriefcaseBusiness, Plus, RefreshCw, Search, ChevronDown, Maximize2, Minimize2 } from 'lucide-react'
 import LeadDetailPanel from '@/components/LeadDetailPanel'
 import { useLeadPolicy } from '@/components/LeadPolicyProvider'
 import ContactDetailSurface, { type ContactDetailSurfaceHandle } from '@/components/contact-details/ContactDetailSurface'
+import LeadContextPanel from '@/components/crm-detail/LeadContextPanel'
+import { CRM_PIPELINE_UNASSIGNED_STAGE_ID } from '@/components/crm-detail/crmPipelineDrag'
+import { leadStageSelectionMode, leadStageTargetId } from '@/components/crm-detail/leadStageSelection'
+import RelatedTasksPanel from '@/components/task-work/RelatedTasksPanel'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
+import { trapDialogTabKey } from '@/components/programs/useDialogTabTrap'
 import type { Lead, PipelineStage, StructuredTag } from '@/types/contact'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
-import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayPortal, useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
+import { OPERATIONAL_OVERLAY_LAYERS, OperationalOverlayProvider, useOperationalOverlayPortal, useOperationalOverlayRegistration, useOperationalOverlayRegistry } from '@/components/operational-window/OperationalOverlayContext'
+import { accountDestination, ChatOpportunityDestination, PipelineFeedback, useChatPipelines, validDestination } from './ChatOpportunityDestination'
+import styles from './ContactPanel.module.css'
 
 interface Contact {
   id: string
@@ -83,6 +90,8 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
   const [chatDevice, setChatDevice] = useState<ChatDevice | null>(null)
   const [lead, setLead] = useState<Lead | null>(null)
   const { leadsEnabled } = useLeadPolicy()
+  const [chatLeadsEnabled, setChatLeadsEnabled] = useState(true)
+  const showOpportunities = leadsEnabled && chatLeadsEnabled
   const leadsEnabledRef = useRef(leadsEnabled)
   const leadPolicyEpochRef = useRef(0)
   if (leadsEnabledRef.current !== leadsEnabled) leadPolicyEpochRef.current += 1
@@ -97,6 +106,17 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
   const [newOpportunityTitle, setNewOpportunityTitle] = useState('Consulta por WhatsApp')
   const [creatingOpportunity, setCreatingOpportunity] = useState(false)
   const [createOpportunityError, setCreateOpportunityError] = useState('')
+  const [duplicateWarning, setDuplicateWarning] = useState(false)
+  const [destination, setDestination] = useState(accountDestination)
+  const [moreDetails, setMoreDetails] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [overlayTarget, setOverlayTarget] = useState<HTMLDivElement | null>(null)
+  const [nestedOverlays, setNestedOverlays] = useState(0)
+  const registerOverlay = useOperationalOverlayRegistry(setNestedOverlays)
+  const panelScrollRef = useRef<HTMLDivElement>(null)
+  const dockedScrollRef = useRef<number | null>(null)
+  const stageEditable = Boolean((lead?.pipeline_id || lead?.lead_pipeline_id) && !lead.deleted_at && !lead.is_archived)
+  const catalog = useChatPipelines(chatId, isOpen && showOpportunities && (showCreateOpportunity || stageEditable))
   const activeChatIdRef = useRef<string | null>(isOpen ? chatId : null)
   const selectedOpportunityIdRef = useRef<string | null>(null)
   const detailsAbortRef = useRef<AbortController | null>(null)
@@ -143,6 +163,29 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
   const stageChangeDialogRef = useRef<HTMLDivElement>(null)
   const operationalPortal = useOperationalOverlayPortal()
   useOperationalOverlayRegistration(Boolean(stageChangeRequest || showArchiveModal || showBlockModal), 'chat-contact-confirmation')
+  useOperationalOverlayRegistration(expanded || Boolean(nestedOverlays), 'chat-contact-details')
+
+  const toggleExpanded = () => {
+    if (!expanded) dockedScrollRef.current = panelScrollRef.current?.scrollTop ?? 0
+    setExpanded(value => !value)
+  }
+
+  // The measured two-column layout can clamp scrollTop when it gets shorter.
+  // Wait for its ResizeObserver to reflow the original column before restoring.
+  useEffect(() => {
+    if (expanded || dockedScrollRef.current === null) return
+    const scroll = panelScrollRef.current
+    const top = dockedScrollRef.current
+    if (!scroll) return
+    scroll.scrollTop = top
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        scroll.scrollTop = top
+        dockedScrollRef.current = null
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [expanded, chatId])
 
   const getToken = () => localStorage.getItem('token') || ''
 
@@ -396,29 +439,39 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
     const response = await fetch(`/api/leads/${targetLead.id}/stage`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
-      body: JSON.stringify({ stage_id: stage.id, ...(closeReason ? { close_reason: closeReason } : {}) }),
+      body: JSON.stringify({ stage_id: leadStageTargetId(stage), ...(closeReason ? { close_reason: closeReason } : {}) }),
 	  signal: controller.signal,
     })
     const data = await response.json().catch(() => null)
-    if (!response.ok || !data?.success || !data.lead) throw new Error(data?.error || 'No se pudo actualizar la oportunidad.')
-	if (controller.signal.aborted || mutationEpochRef.current !== epoch || activeChatIdRef.current !== targetChatId) return
-    const updated = { ...data.lead, structured_tags: data.lead.structured_tags || targetLead.structured_tags }
-    selectedOpportunityIdRef.current = updated.id
-    setLead(updated)
+    if (controller.signal.aborted || mutationEpochRef.current !== epoch || activeChatIdRef.current !== targetChatId) return
+    if (!response.ok || !data?.success || data.lead?.id !== targetLead.id) throw new Error(data?.error || 'No se pudo actualizar la oportunidad.')
+    const updated = {
+      ...data.lead,
+      structured_tags: data.lead.structured_tags || targetLead.structured_tags,
+      stage_id: data.lead.stage_id ?? null,
+      stage_name: data.lead.stage_id ? data.lead.stage_name || stage.name : null,
+      stage_color: data.lead.stage_id ? data.lead.stage_color || stage.color : null,
+      pipeline_name: data.lead.pipeline_name || targetLead.pipeline_name || targetLead.lead_pipeline_name,
+    }
+    if (selectedOpportunityIdRef.current === targetLead.id) setLead(updated)
     setOpportunities(current => current.map(item => item.id === updated.id ? updated : item))
   }
 
-  const requestOpportunityStageChange = (targetLead: Lead, stage: PipelineStage) => {
-    if (!leadsEnabledRef.current) return
-    if (stage.stage_type !== 'won' && stage.stage_type !== 'lost' && targetLead.status !== 'won' && targetLead.status !== 'lost') {
-      void applyOpportunityStage(targetLead, stage).catch(error => console.error('Failed to update opportunity stage:', error))
+  const requestOpportunityStageChange = async (targetLead: Lead, stage: PipelineStage) => {
+    if (!leadsEnabledRef.current || savingStageChange || loadingOpportunity || selectedOpportunityIdRef.current !== targetLead.id) return
+    const mode = leadStageSelectionMode(targetLead.status, stage)
+    if (mode === 'direct') {
+      const epoch = mutationEpochRef.current
+      const policyEpoch = leadPolicyEpochRef.current
+      setSavingStageChange(true)
+      try {
+        await applyOpportunityStage(targetLead, stage)
+      } finally {
+        if (mutationEpochRef.current === epoch && leadPolicyEpochRef.current === policyEpoch) setSavingStageChange(false)
+      }
       return
     }
-    setStageChangeRequest({
-      lead: targetLead,
-      stage,
-      mode: stage.stage_type === 'won' || stage.stage_type === 'lost' ? stage.stage_type : 'reopen',
-    })
+    setStageChangeRequest({ lead: targetLead, stage, mode })
     setStageChangeReason('')
     setStageChangeError('')
   }
@@ -456,13 +509,16 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
   useEffect(() => {
     if (!isOpen) return
     const h = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || showArchiveModal || showBlockModal || stageChangeRequest) return
+      if (e.key !== 'Escape' || e.defaultPrevented || showArchiveModal || showBlockModal || stageChangeRequest || nestedOverlays) return
+      if (e.target instanceof Element && e.target.closest('[data-task-editor-modal], [data-task-detail-window], [data-operational-picker-backdrop]')) return
       if (showContactLinker) setShowContactLinker(false)
+      else if (showCreateOpportunity) { if (!creatingOpportunity) setShowCreateOpportunity(false) }
+      else if (expanded) setExpanded(false)
       else requestClose()
     }
     document.addEventListener('keydown', h)
     return () => document.removeEventListener('keydown', h)
-  }, [isOpen, requestClose, showArchiveModal, showBlockModal, showContactLinker, stageChangeRequest])
+  }, [isOpen, requestClose, showArchiveModal, showBlockModal, showContactLinker, stageChangeRequest, showCreateOpportunity, creatingOpportunity, expanded, nestedOverlays])
 
   useEffect(() => {
 	mutationEpochRef.current += 1
@@ -471,6 +527,13 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
 	preferenceMutationAbortRef.current?.abort()
 	restoreMutationAbortRef.current?.abort()
     activeChatIdRef.current = isOpen ? chatId : null
+    setChatLeadsEnabled(true)
+    dockedScrollRef.current = null
+    setExpanded(false)
+    setMoreDetails(false)
+    setCreatingOpportunity(false)
+    setDestination(accountDestination)
+    setDuplicateWarning(false)
     archiveMutationAbortRef.current?.abort()
     archiveMutationAbortRef.current = null
     savingArchiveRef.current = false
@@ -549,6 +612,11 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
     setShowArchiveModal(false)
     setShowCreateOpportunity(false)
     setCreatingOpportunity(false)
+    setDestination(accountDestination)
+    setMoreDetails(false)
+    setDuplicateWarning(false)
+    setCreateOpportunityError('')
+    setNewOpportunityTitle('Consulta por WhatsApp')
     if (isOpen && chatId) void fetchDetails(chatId)
   // Preserve the Contact editor and its drafts while commercial access changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -578,6 +646,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
       const nextContact = data.contact || null
       setContact(nextContact)
       setChatDevice(data.device || null)
+      setChatLeadsEnabled(data.leads_enabled !== false)
       let nextOpportunities: Lead[] = leadsEnabledRef.current && data.leads_enabled !== false ? (Array.isArray(data.opportunities) ? data.opportunities : data.lead ? [data.lead] : []) : []
       if (leadsEnabledRef.current && data.leads_enabled !== false && nextContact?.id && !Array.isArray(data.opportunities)) {
         try {
@@ -647,7 +716,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
 
   const selectOpportunity = async (opportunityId: string, force = false) => {
     if (!leadsEnabledRef.current) return
-    if (!force && opportunityId === lead?.id) return
+    if (savingStageChange || creatingOpportunity || (!force && opportunityId === lead?.id)) return
     const targetChatId = activeChatIdRef.current
     if (!targetChatId) return
     const previousId = lead?.id || null
@@ -684,9 +753,11 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
 
   if (!isOpen) return null
 
-  const createOpportunity = async () => {
+  const destinationValid = validDestination(catalog.pipelines, destination)
+  const createOpportunity = async (confirmDuplicate = false) => {
     if (!leadsEnabledRef.current) return
-    if (!contact || !newOpportunityTitle.trim() || creatingOpportunity) return
+    if (!contact || !newOpportunityTitle.trim() || creatingOpportunity || !destinationValid || savingStageChange || loadingOpportunity) return
+    if (duplicateWarning && !confirmDuplicate) return
 	const targetChatId = activeChatIdRef.current
 	const targetContactId = contact.id
 	const epoch = mutationEpochRef.current
@@ -696,6 +767,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
 	createMutationAbortRef.current = controller
     setCreatingOpportunity(true)
     setCreateOpportunityError('')
+    setDuplicateWarning(false)
     try {
       const response = await fetch('/api/leads', {
         method: 'POST',
@@ -704,14 +776,24 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
 		  contact_id: targetContactId,
           title: newOpportunityTitle.trim(),
           source: 'whatsapp',
+          // The CRM resolves the pipeline from the stage, or uses the configured
+          // incoming destination (which can differ from the first pipeline).
+          ...(destination.stageId ? { stage_id: destination.stageId } : {}),
+          ...(confirmDuplicate ? { confirm_duplicate: true } : {}),
         }),
 		signal: controller.signal,
       })
       const data = await response.json().catch(() => null)
-      if (!response.ok || !data?.success) throw new Error(data?.error || 'No se pudo crear la oportunidad.')
-	  if (controller.signal.aborted || mutationEpochRef.current !== epoch || activeChatIdRef.current !== targetChatId) return
-	  selectedOpportunityIdRef.current = data.lead?.id || null
+      if (controller.signal.aborted || mutationEpochRef.current !== epoch || activeChatIdRef.current !== targetChatId || activeContactIdRef.current !== targetContactId) return
+      if (!response.ok || !data?.success || !data.lead?.id) {
+        setDuplicateWarning(response.status === 409 && data?.code === 'possible_duplicate')
+        throw new Error(data?.error || 'No se pudo crear la oportunidad.')
+      }
+      selectedOpportunityIdRef.current = data.lead.id
       setShowCreateOpportunity(false)
+      setDestination(accountDestination)
+      setNewOpportunityTitle('Consulta por WhatsApp')
+      setMoreDetails(false)
 	  await fetchDetails(targetChatId)
     } catch (error) {
 	  if (!controller.signal.aborted && mutationEpochRef.current === epoch && activeChatIdRef.current === targetChatId) setCreateOpportunityError(error instanceof Error ? error.message : 'No se pudo crear la oportunidad.')
@@ -740,13 +822,18 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
     return { label: 'Abierta', className: 'border-blue-200 bg-blue-50 text-blue-700' }
   }
   const opportunityComposer = (
-    <div className="mx-3 mb-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3 text-left">
-      <label htmlFor="new-chat-opportunity-title" className="mb-1.5 block text-xs font-bold text-slate-700">Concepto de la oportunidad</label>
-      <input id="new-chat-opportunity-title" autoFocus value={newOpportunityTitle} onChange={event => { setNewOpportunityTitle(event.target.value); setCreateOpportunityError('') }} onKeyDown={event => { if (event.key === 'Enter') void createOpportunity(); if (event.key === 'Escape') setShowCreateOpportunity(false) }} maxLength={160} className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" />
+    <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3 text-left">
+      <label htmlFor="new-chat-opportunity-title" className="block text-xs font-semibold text-slate-700">Concepto de la oportunidad</label>
+      <input id="new-chat-opportunity-title" autoFocus value={newOpportunityTitle} disabled={creatingOpportunity}
+        onChange={event => { setNewOpportunityTitle(event.target.value); setCreateOpportunityError(''); setDuplicateWarning(false) }}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void createOpportunity() } }}
+        maxLength={160} className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" />
+      <ChatOpportunityDestination catalog={catalog} disabled={creatingOpportunity} destination={destination}
+        onChange={next => { setDestination(next); setCreateOpportunityError(''); setDuplicateWarning(false) }} />
       {createOpportunityError && <p className="mt-2 text-xs font-medium text-red-700" role="alert">{createOpportunityError}</p>}
-      <div className="mt-3 flex justify-end gap-2">
-        <button type="button" onClick={() => setShowCreateOpportunity(false)} disabled={creatingOpportunity} className="min-h-10 rounded-xl px-3 text-xs font-semibold text-slate-600 hover:bg-emerald-100 disabled:opacity-50">Cancelar</button>
-        <button type="button" onClick={() => void createOpportunity()} disabled={creatingOpportunity || !newOpportunityTitle.trim()} className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50">{creatingOpportunity && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{creatingOpportunity ? 'Creando…' : 'Crear'}</button>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" onClick={() => setShowCreateOpportunity(false)} disabled={creatingOpportunity} className="min-h-11 rounded-xl px-3 text-xs font-semibold text-slate-600 hover:bg-emerald-100 disabled:opacity-50">Cancelar</button>
+        <button type="button" onClick={() => void createOpportunity(duplicateWarning)} disabled={creatingOpportunity || loadingOpportunity || savingStageChange || !destinationValid || !newOpportunityTitle.trim()} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50">{creatingOpportunity && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{creatingOpportunity ? 'Creando…' : duplicateWarning ? 'Crear de todas formas' : 'Crear'}</button>
       </div>
     </div>
   )
@@ -756,18 +843,39 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
     const stage = opportunity.lead_stage_name || opportunity.stage_name
     return [pipeline, stage].filter(Boolean).join(' · ') || 'Sin pipeline ni etapa'
   }
-  const selectedOpportunityStatus = selectedOpportunity ? opportunityStatus(selectedOpportunity) : null
+  const currentPipeline = catalog.pipelines.find(item => item.id === (lead?.pipeline_id || lead?.lead_pipeline_id))
+  const lineInfo = (chatDevice || deviceName || fmtDevicePhone) && (
+    <div aria-label="Línea de WhatsApp" role="group" className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-slate-100 py-2">
+      <Smartphone aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-500" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-semibold text-slate-700" title={actualDeviceName}>{actualDeviceName}</p>
+        {(fmtDevicePhone || deviceProvider) && <p className="break-words text-xs text-slate-500">{[fmtDevicePhone, deviceProvider].filter(Boolean).join(' · ')}</p>}
+      </div>
+      {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-medium ${chatDevice.status === 'connected' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : chatDevice.status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span>}
+    </div>
+  )
 
   return (
-    <div className="flex h-full w-full flex-col border-l border-slate-200 bg-white">
-      <div className="flex min-h-[64px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4">
-        <div>
+    <div className={`${styles.panel} flex h-full w-full flex-col border-l border-slate-200 bg-white ${expanded ? styles.expanded : ''}`}
+      role={expanded ? 'dialog' : undefined} aria-label={expanded ? 'Ficha del contacto' : undefined} aria-modal={expanded || undefined}
+      onKeyDown={event => {
+        if (expanded && !nestedOverlays && event.key === 'Tab' && event.currentTarget.contains(event.target as Node)) trapDialogTabKey(event.nativeEvent, event.currentTarget)
+      }}>
+      <div className={`${styles.header} flex min-h-[64px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4`}>
+        <div className="min-w-0">
           <h3 className="text-base font-bold text-slate-900">Detalles</h3>
-          <p className="text-[11px] text-slate-500">{leadsEnabled ? 'Contacto y contexto comercial' : 'Información del contacto'}</p>
+          <p className="truncate text-[11px] text-slate-500">{showOpportunities ? 'Contacto y contexto comercial' : 'Información del contacto'}</p>
         </div>
-        <button type="button" onClick={requestClose} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Cerrar detalles">
-          <X className="h-5 w-5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {contact && <button type="button" onClick={toggleExpanded}
+            className={`${expanded ? 'inline-flex' : 'hidden md:inline-flex'} h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-500`}
+            aria-label={expanded ? 'Restaurar ficha' : 'Ampliar ficha'} title={expanded ? 'Restaurar ficha' : 'Ampliar ficha'}>
+            {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>}
+          <button type="button" onClick={requestClose} className={`${styles.close} inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500`} aria-label="Cerrar detalles">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -789,7 +897,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
           </button>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div ref={panelScrollRef} data-chat-contact-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {!contact && <div className="border-b border-slate-200 px-4 py-4">
             <div className="flex items-center gap-3">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-emerald-50 ring-1 ring-emerald-100">
@@ -800,16 +908,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                 {displayPhone && <p className="mt-0.5 truncate text-xs font-medium text-slate-500">{displayPhone}</p>}
               </div>
             </div>
-            {(chatDevice || deviceName || fmtDevicePhone) && (
-              <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-                <Smartphone className="h-4 w-4 shrink-0 text-slate-400" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-slate-700">{actualDeviceName}</p>
-                  {(fmtDevicePhone || deviceProvider) && <p className="truncate text-[10px] text-slate-500">{[fmtDevicePhone, deviceProvider].filter(Boolean).join(' · ')}</p>}
-                </div>
-                {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : chatDevice.status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span>}
-              </div>
-            )}
+            {lineInfo}
           </div>}
 
           <div>
@@ -865,7 +964,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                 )}
               </div>
             ) : (
-              <>
+              <OperationalOverlayProvider portalTarget={expanded ? overlayTarget : operationalPortal} registerOverlay={registerOverlay}>
                 <ContactDetailSurface
                   ref={contactSurfaceRef}
                   contactId={contact.id}
@@ -879,19 +978,123 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                   title="Detalles"
                   subtitle="Contacto y contexto comercial"
                   onClose={onClose}
-                  onSendMessage={onFocusConversation ? () => { if (!focusConversationClosesDetails || canClose()) onFocusConversation() } : undefined}
+                  onSendMessage={onFocusConversation ? () => { if (!focusConversationClosesDetails || canClose()) { setExpanded(false); onFocusConversation() } } : undefined}
                   onContactChange={updated => setContact(current => current?.id === updated.id ? { ...current, ...updated, jid: updated.jid || current.jid, is_group: updated.is_group ?? current.is_group } as Contact : current)}
                   hideHeader
                   parentOwnsScroll
+                  lineInfo={lineInfo}
+                  relatedTasks={<RelatedTasksPanel scope={showOpportunities && lead ? { contactId: contact.id, leadId: lead.id } : { contactId: contact.id }} />}
                   contextContent={(
-                    <section className="space-y-3 border-b border-slate-200 px-4 py-4">
-                      {(chatDevice || deviceName || fmtDevicePhone) && (
-                        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
-                          <Smartphone className="h-4 w-4 shrink-0 text-slate-400" />
-                          <div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-slate-700">{actualDeviceName}</p>{(fmtDevicePhone || deviceProvider) && <p className="truncate text-[10px] text-slate-500">{[fmtDevicePhone, deviceProvider].filter(Boolean).join(' · ')}</p>}</div>
-                          {chatDevice?.status && <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${chatDevice.status === 'connected' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{chatDevice.status === 'connected' ? 'Conectado' : chatDevice.status === 'connecting' ? 'Conectando…' : 'Sin conexión'}</span>}
+                    <section className="min-w-0 space-y-3 border-t border-slate-200 py-2">
+                      {showOpportunities && <>
+                        <div className="flex min-h-11 items-center justify-between gap-2">
+                          <h4 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-slate-800">
+                            <BriefcaseBusiness aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-700" />Oportunidades
+                            {opportunities.length > 0 && <span className="rounded-full bg-slate-100 px-2 text-xs font-medium text-slate-600">{opportunities.length}</span>}
+                          </h4>
+                          {!showCreateOpportunity && <button type="button" disabled={savingStageChange || loadingOpportunity}
+                            onClick={() => { setCreateOpportunityError(''); setDuplicateWarning(false); setShowCreateOpportunity(true) }}
+                            className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl px-2 text-[13px] font-medium text-emerald-700 hover:bg-emerald-50 focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50">
+                            <Plus className="h-4 w-4" /> Crear
+                          </button>}
                         </div>
-                      )}
+                        {showCreateOpportunity && opportunityComposer}
+                        {opportunitiesError && opportunities.length === 0 ? (
+                          <div role="alert" className="flex items-center gap-2 text-xs text-red-700">
+                            <span className="min-w-0 flex-1">{opportunitiesError}</span>
+                            <button type="button" onClick={() => void fetchDetails()} className="inline-flex min-h-11 items-center gap-1 px-2 font-semibold"><RefreshCw className="h-4 w-4" /> Reintentar</button>
+                          </div>
+                        ) : opportunities.length === 0 ? (
+                          !showCreateOpportunity && <p className="text-xs text-slate-500">Sin oportunidades</p>
+                        ) : (
+                          <div className="min-w-0 space-y-3" aria-label="Selector de oportunidad">
+                            {opportunitySelectionError && (
+                              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-rose-800" role="alert">
+                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span className="min-w-0 flex-1">{opportunitySelectionError.message}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void selectOpportunity(opportunitySelectionError.opportunityId, true)}
+                                  disabled={loadingOpportunity || savingStageChange || creatingOpportunity}
+                                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 font-bold hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50"
+                                >
+                                  <RefreshCw className={`h-3 w-3 ${loadingOpportunity ? 'animate-spin' : ''}`} /> Reintentar
+                                </button>
+                              </div>
+                            )}
+                            {opportunitiesError && (
+                              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800" role="status">
+                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <span className="min-w-0 flex-1">Mostrando la oportunidad disponible. {opportunitiesError}</span>
+                                <button type="button" onClick={() => void fetchDetails()} className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-amber-100" aria-label="Reintentar"><RefreshCw className="h-3 w-3" /></button>
+                              </div>
+                            )}
+                            {opportunities.length > 1 ? (
+                              <label className="block">
+                                <span className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-slate-500">Oportunidad que estás viendo</span>
+                                <span className="relative block">
+                                  <select
+                                    value={selectedOpportunity?.id || ''}
+                                    onChange={event => void selectOpportunity(event.target.value)}
+                                    disabled={loadingOpportunity || savingStageChange || creatingOpportunity}
+                                    className="h-11 w-full min-w-0 appearance-none rounded-xl border border-slate-300 bg-white px-3 pr-10 text-xs font-semibold text-slate-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:cursor-wait disabled:opacity-65"
+                                  >
+                                    {opportunities.map(opportunity => {
+                                      const status = opportunityStatus(opportunity)
+                                      return <option key={opportunity.id} value={opportunity.id}>{opportunity.title || 'Oportunidad sin título'} · {opportunityContext(opportunity)} · {status.label}</option>
+                                    })}
+                                  </select>
+                                  {loadingOpportunity ? <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-600" /> : <BriefcaseBusiness className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />}
+                                </span>
+                              </label>
+                            ) : null}
+                            {loadingOpportunity && <p role="status" className="text-xs text-slate-500">Abriendo oportunidad…</p>}
+                            {lead && (
+                              <div inert={loadingOpportunity} className={loadingOpportunity ? 'opacity-60' : ''}>
+                                {lead.is_archived || lead.deleted_at ? (
+                                  <p className="text-sm font-medium text-slate-700">{lead.title} · {opportunityContext(lead)} · {opportunityStatus(lead).label}</p>
+                                ) : (
+                                  <>
+                                    <LeadContextPanel key={lead.id} lead={lead} stages={currentPipeline?.stages || []} embedded
+                                      saving={savingStageChange} disabled={loadingOpportunity || creatingOpportunity || !currentPipeline}
+                                      onStageChange={stage => requestOpportunityStageChange(lead, stage ?? {
+                                        id: CRM_PIPELINE_UNASSIGNED_STAGE_ID, pipeline_id: lead.pipeline_id || '', name: 'Sin etapa',
+                                        color: '#64748b', position: -1, stage_type: 'active',
+                                      })} />
+                                    {!showCreateOpportunity && <PipelineFeedback catalog={catalog} />}
+                                    {!catalog.loading && !catalog.error && !currentPipeline && <p className="mt-1 text-xs text-slate-500">No hay un pipeline disponible para esta oportunidad.</p>}
+                                  </>
+                                )}
+                                <button type="button" aria-expanded={moreDetails} onClick={() => setMoreDetails(value => !value)}
+                                  className="flex min-h-11 w-full items-center justify-between gap-1 text-[13px] font-medium text-emerald-700 hover:underline">
+                                  {moreDetails ? 'Menos detalles' : 'Más detalles'}<ChevronDown className={`h-4 w-4 ${moreDetails ? 'rotate-180' : ''}`} />
+                                </button>
+                                <div hidden={!moreDetails} inert={!moreDetails || savingStageChange || creatingOpportunity}>
+                                  <LeadDetailPanel
+                                    lead={lead}
+                                    onLeadChange={updatedLead => { if (!leadsEnabledRef.current || selectedOpportunityIdRef.current !== updatedLead.id) return; setLead(updatedLead); setOpportunities(current => current.map(item => item.id === updatedLead.id ? updatedLead : item)) }}
+                                    onClose={() => { /* Deleting a child keeps the contact open. */ }}
+                                    hideHeader={true}
+                                    hideIdentity={true}
+                                    commercialOnly={true}
+                                    parentOwnsScroll={true}
+                                    hideTabs={true}
+                                    hideStageSelector
+                                    hideTasks
+                                    hideCustomFields={true}
+                                    hideObservations={true}
+                                    hideWhatsApp={true}
+                                    hideDelete={false}
+                                    onDelete={() => { setOpportunities(current => current.filter(item => item.id !== lead.id)); selectedOpportunityIdRef.current = null; setLead(null); void fetchDetails() }}
+                                    onArchive={(leadId: string, archive: boolean) => { if (archive) openArchiveModal(leadId); else void handleRestoreLead(leadId) }}
+                                    className="border-b border-slate-200"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>}
                       {contact.do_not_contact ? (
                         <div className="rounded-xl border border-red-200 bg-red-50 p-3"><div className="flex items-start gap-2"><ShieldBan className="mt-0.5 h-4 w-4 shrink-0 text-red-600" /><div className="min-w-0 flex-1"><p className="text-xs font-bold text-red-900">No contactar</p><p className="mt-0.5 text-xs leading-relaxed text-red-700">{contact.do_not_contact_reason || 'Este contacto no debe recibir mensajes.'}</p></div></div><button type="button" onClick={() => void handleUnblock()} className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 text-xs font-semibold text-red-700 hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"><ShieldOff className="h-4 w-4" /> Permitir contacto</button></div>
                       ) : (
@@ -900,122 +1103,13 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                     </section>
                   )}
                 />
-
-                {leadsEnabled && <>
-                <div className="flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-2">
-                  <div className="flex min-w-0 items-center gap-2"><BriefcaseBusiness className="h-4 w-4 shrink-0 text-emerald-700" /><div><h4 className="text-xs font-bold text-slate-800">Contexto comercial</h4><p className="text-[10px] text-slate-500">{opportunities.length} oportunidad{opportunities.length === 1 ? '' : 'es'}</p></div></div>
-                  <button type="button" onClick={() => setShowCreateOpportunity(value => !value)} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 text-xs font-bold text-emerald-700 hover:bg-emerald-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"><Plus className="h-3.5 w-3.5" /> Crear</button>
-                </div>
-
-                {showCreateOpportunity && opportunityComposer}
-
-                {opportunitiesError && opportunities.length === 0 ? (
-                  <div className="flex min-h-64 flex-col items-center justify-center px-6 py-8 text-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-50 text-amber-700"><AlertCircle className="h-5 w-5" /></div>
-                    <h4 className="mt-3 text-sm font-bold text-slate-900">No pudimos cargar las oportunidades</h4>
-                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">{opportunitiesError}</p>
-                    <button type="button" onClick={() => void fetchDetails()} className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"><RefreshCw className="h-4 w-4" /> Reintentar</button>
-                  </div>
-                ) : opportunities.length === 0 ? (
-                  <div className="flex min-h-56 flex-col items-center justify-center px-5 py-8 text-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700"><BriefcaseBusiness className="h-5 w-5" /></div>
-                    <h4 className="mt-3 text-sm font-bold text-slate-900">Sin oportunidades</h4>
-                    <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">Los datos personales ya pertenecen al contacto. Crea una oportunidad solo cuando exista un proceso comercial.</p>
-                  </div>
-                ) : (
-                  <>
-                  <div className="space-y-3 border-b border-slate-200 bg-slate-50/60 p-3" aria-label="Selector de oportunidad">
-                    {opportunitySelectionError && (
-                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-rose-800" role="alert">
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span className="min-w-0 flex-1">{opportunitySelectionError.message}</span>
-                        <button
-                          type="button"
-                          onClick={() => void selectOpportunity(opportunitySelectionError.opportunityId, true)}
-                          disabled={loadingOpportunity}
-                          className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-bold hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:opacity-50"
-                        >
-                          <RefreshCw className={`h-3 w-3 ${loadingOpportunity ? 'animate-spin' : ''}`} /> Reintentar
-                        </button>
-                      </div>
-                    )}
-                    {opportunitiesError && (
-                      <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800" role="status">
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span className="min-w-0 flex-1">Mostrando la oportunidad disponible. {opportunitiesError}</span>
-                        <button type="button" onClick={() => void fetchDetails()} className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-amber-100" aria-label="Reintentar"><RefreshCw className="h-3 w-3" /></button>
-                      </div>
-                    )}
-                    {opportunities.length > 1 ? (
-                      <label className="block">
-                        <span className="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-slate-500">Oportunidad que estás viendo</span>
-                        <span className="relative block">
-                          <select
-                            value={selectedOpportunity?.id || ''}
-                            onChange={event => void selectOpportunity(event.target.value)}
-                            disabled={loadingOpportunity}
-                            className="h-11 w-full appearance-none rounded-xl border border-slate-300 bg-white px-3 pr-10 text-xs font-semibold text-slate-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:cursor-wait disabled:opacity-65"
-                          >
-                            {opportunities.map(opportunity => {
-                              const status = opportunityStatus(opportunity)
-                              return <option key={opportunity.id} value={opportunity.id}>{opportunity.title || 'Oportunidad sin título'} · {opportunityContext(opportunity)} · {status.label}</option>
-                            })}
-                          </select>
-                          {loadingOpportunity ? <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-600" /> : <BriefcaseBusiness className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />}
-                        </span>
-                      </label>
-                    ) : selectedOpportunity ? (
-                      <div className="rounded-xl border border-emerald-200 bg-white px-3 py-2.5 shadow-sm">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-bold text-slate-900">{selectedOpportunity.title || 'Oportunidad sin título'}</p>
-                            <p className="mt-1 truncate text-[10px] text-slate-500">{opportunityContext(selectedOpportunity)}</p>
-                          </div>
-                          {selectedOpportunityStatus && <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[9px] font-bold ${selectedOpportunityStatus.className}`}>{selectedOpportunityStatus.label}</span>}
-                        </div>
-                      </div>
-                    ) : null}
-                    {opportunities.length > 1 && selectedOpportunity && (
-                      <div className="flex items-center justify-between gap-3 px-1 text-[10px] text-slate-500">
-                        <span className="min-w-0 truncate">{opportunityContext(selectedOpportunity)}</span>
-                        {selectedOpportunityStatus && <span className={`shrink-0 rounded-full border px-2 py-0.5 font-bold ${selectedOpportunityStatus.className}`}>{selectedOpportunityStatus.label}</span>}
-                      </div>
-                    )}
-                  </div>
-                  {lead ? (
-                    <div className="relative">
-                      {loadingOpportunity && <div className="absolute inset-0 z-10 flex items-start justify-center bg-white/70 pt-20"><Loader2 className="h-6 w-6 animate-spin text-emerald-600" aria-label="Abriendo oportunidad" /></div>}
-                      <LeadDetailPanel
-                        lead={lead}
-                        onLeadChange={updatedLead => { setLead(updatedLead); setOpportunities(current => current.map(item => item.id === updatedLead.id ? updatedLead : item)) }}
-                        onClose={onClose}
-                        hideHeader={true}
-                        hideIdentity={true}
-                        commercialOnly={true}
-                        parentOwnsScroll={true}
-                        hideTabs={true}
-                        hideCustomFields={true}
-                        hideObservations={true}
-                        hideWhatsApp={true}
-                        hideDelete={false}
-                        onDelete={() => { setOpportunities(current => current.filter(item => item.id !== lead.id)); selectedOpportunityIdRef.current = null; setLead(null); void fetchDetails() }}
-                        onArchive={(leadId: string, archive: boolean) => { if (archive) openArchiveModal(leadId); else void handleRestoreLead(leadId) }}
-                        onStageChangeRequest={requestOpportunityStageChange}
-                        className="border-b border-slate-200"
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex flex-1 items-center justify-center text-xs text-slate-500">Selecciona una oportunidad.</div>
-                  )}
-                  </>
-                )}
-                </>}
-              </>
+              </OperationalOverlayProvider>
             )}
           </div>
         </div>
       )}
 
+      {expanded && <div ref={setOverlayTarget} className="pointer-events-none fixed inset-0 z-[95]" />}
       {stageChangeRequest && typeof document !== 'undefined' && createPortal(
         <div data-chat-overlay="stage-confirmation" className="pointer-events-auto fixed inset-0 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.confirmation }}>
           <div ref={stageChangeDialogRef} role="dialog" aria-modal="true" aria-labelledby="chat-stage-change-title" aria-describedby="chat-stage-change-description" tabIndex={-1} className="w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl">

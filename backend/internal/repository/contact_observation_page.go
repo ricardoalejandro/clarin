@@ -54,20 +54,40 @@ func encodeObservationCursor(accountID, contactID uuid.UUID, scope string, item 
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-const observationMembershipSQL = `i.account_id=$1 AND (
- i.contact_id=$2 OR EXISTS(SELECT 1 FROM leads l WHERE l.account_id=$1 AND l.contact_id=$2 AND l.id=i.lead_id)
- OR EXISTS(SELECT 1 FROM event_participants ep JOIN events ev ON ev.id=ep.event_id AND ev.account_id=$1 LEFT JOIN leads l ON l.id=ep.lead_id AND l.account_id=ev.account_id WHERE COALESCE(ep.contact_id,l.contact_id)=$2 AND ep.id=i.participant_id)
- OR EXISTS(SELECT 1 FROM program_participants pp JOIN programs p ON p.id=pp.program_id AND p.account_id=$1 WHERE pp.contact_id=$2 AND pp.id=i.program_participant_id))`
+// A source may be deleted or reassigned. It is never an alternate owner.
+const observationMembershipSQL = `i.account_id=$1 AND i.contact_id=$2`
+const observationOrderSQL = ` ORDER BY (i.type='note' AND i.is_pinned) DESC,i.pinned_at DESC NULLS LAST,i.created_at DESC,i.id DESC`
 
-const observationSelectSQL = `SELECT i.id,i.account_id,i.contact_id,i.lead_id,i.event_id,i.participant_id,
+// ContactObservationRowsSQL is the shared history for account/contact queries.
+// Academic follow-ups retain their original identities, independent editing
+// rules and transfer format. Project them once, without copying interactions
+// or including unrelated class-wide notes.
+const ContactObservationRowsSQL = `(
+ SELECT id,account_id,contact_id,lead_id,event_id,participant_id,program_id,program_session_id,program_participant_id,
+        source_label,type,direction,outcome,notes,next_action,next_action_date,created_by,created_at,transfer_author_name,
+        updated_at,updated_by,is_pinned,pinned_at,pinned_by
+ FROM interactions
+ UNION ALL
+ SELECT pn.id,pn.account_id,pn.contact_id,NULL,NULL,NULL,pn.program_id,pn.session_id,pn.participant_id,
+        'Programa · '||p.name,'program_note',NULL,NULLIF(pn.outcome,''),pn.note,NULL,pn.follow_up_at,pn.created_by,
+        pn.created_at,pn.transfer_author_name,pn.updated_at,NULL,FALSE,NULL,NULL
+ FROM program_participant_notes pn
+ JOIN programs p ON p.id=pn.program_id AND p.account_id=pn.account_id
+ JOIN program_participants pp ON pp.id=pn.participant_id AND pp.program_id=p.id AND pp.contact_id=pn.contact_id
+ JOIN contacts c ON c.id=pn.contact_id AND c.account_id=pn.account_id
+)`
+
+const observationProjectionSQL = `SELECT i.id,i.account_id,i.contact_id,i.lead_id,i.event_id,i.participant_id,
  i.program_id,i.program_session_id,i.program_participant_id,COALESCE(i.source_label,''),
  i.type,i.direction,i.outcome,i.notes,i.next_action,i.next_action_date,i.created_by,i.created_at,
  COALESCE(NULLIF(BTRIM(u.display_name),''),NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(u.email),''),i.transfer_author_name),
  e.name,i.updated_at,i.updated_by,
  COALESCE(NULLIF(BTRIM(editor.display_name),''),NULLIF(BTRIM(editor.username),''),NULLIF(BTRIM(editor.email),'')),
  i.is_pinned,i.pinned_at,i.pinned_by
- FROM interactions i LEFT JOIN users u ON u.id=i.created_by LEFT JOIN users editor ON editor.id=i.updated_by
- LEFT JOIN events e ON e.id=i.event_id AND e.account_id=i.account_id WHERE ` + observationMembershipSQL
+ FROM ` + ContactObservationRowsSQL + ` i LEFT JOIN users u ON u.id=i.created_by LEFT JOIN users editor ON editor.id=i.updated_by
+ LEFT JOIN events e ON e.id=i.event_id AND e.account_id=i.account_id `
+
+const observationSelectSQL = observationProjectionSQL + `WHERE ` + observationMembershipSQL
 
 func scanObservation(row pgx.Row, userID uuid.UUID, isAdmin bool) (*domain.Interaction, error) {
 	item := &domain.Interaction{}
@@ -115,7 +135,7 @@ func (r *ContactProfileRepository) ListObservationPage(ctx context.Context, acco
 		args = append(args, cursor.Pinned, cursor.PinnedAt, cursor.CreatedAt, cursor.ID)
 		offset = 0
 	}
-	query += ` ORDER BY (i.type='note' AND i.is_pinned) DESC,i.pinned_at DESC NULLS LAST,i.created_at DESC,i.id DESC`
+	query += observationOrderSQL
 	query += fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit+1, offset)
 	rows, err := r.db.Query(ctx, query, args...)

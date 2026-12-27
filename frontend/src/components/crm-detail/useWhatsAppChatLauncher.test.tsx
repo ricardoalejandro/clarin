@@ -74,6 +74,38 @@ describe('useWhatsAppChatLauncher', () => {
     expect(fetcher).toHaveBeenCalledOnce()
   })
 
+  it('resolves a linked username by exact contact, chat and line, never by phone', async () => {
+    const other = { ...linked, existing_chat: { ...linked.existing_chat, id: 'other' } }
+    const fetcher = vi.fn()
+      .mockImplementationOnce(() => response({ success: true, devices: [], mode: 'no_device' }))
+      .mockImplementationOnce(() => response({ success: true, devices: [other, linked], mode: 'choose_device' }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => useWhatsAppChatLauncher({ sessionKey: 'lead', contactId: 'contact-1' }))
+    expect(result.current.canStartUsername).toBe(false)
+    await act(async () => { await result.current.prepare('') })
+    expect(result.current.canStartUsername).toBe(true)
+    await act(async () => { await result.current.openLinkedUsername('existing', linked.id, 'contact-1') })
+    expect(result.current.chat?.id).toBe('existing')
+    expect(result.current.device?.id).toBe(linked.id)
+    expect(result.current.canStartUsername).toBe(false)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    for (const [url] of fetcher.mock.calls) expect(url).toBe('/api/chats/resolve-whatsapp?contact_id=contact-1')
+  })
+
+  it('never switches the confirmed chat after a stale lookup or a sender change', async () => {
+    const fetcher = vi.fn(() => response({ success: true, devices: [linked], mode: 'open_direct' }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => useWhatsAppChatLauncher({ sessionKey: 'participant', contactId: 'contact-1' }))
+    await act(async () => { await result.current.openLinkedUsername('existing', linked.id, 'another') })
+    expect(fetcher).not.toHaveBeenCalled()
+    for (const [chatId, device] of [['existing', 'other-line'], ['other-chat', linked.id]]) {
+      await act(async () => { await result.current.openLinkedUsername(chatId, device, 'contact-1') })
+      expect(result.current.chatOpen).toBe(false)
+      expect(result.current.canStartUsername).toBe(false)
+      expect(result.current.error).toMatch(/cambió la línea/)
+    }
+  })
+
   it('keeps unavailable linked histories read only and never invents a phone', async () => {
     const archived = { ...linked, status: 'disconnected', history_only: true }
     const fetcher = vi.fn(() => response({ success: true, devices: [archived, linked], mode: 'choose_device' }))

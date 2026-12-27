@@ -31,6 +31,8 @@ const contact: ContactProfileContact = {
   }],
 }
 
+vi.mock('./ContactMemberships', () => ({default: () => null}))
+vi.mock('@/components/task-work/RelatedTasksPanel', () => ({default: () => <div>Tareas CRM</div>}))
 vi.mock('@/lib/api', () => ({ api: vi.fn() }))
 
 vi.mock('./useContactProfile', () => ({
@@ -68,11 +70,7 @@ vi.mock('./useGoogleContactSync', () => ({
 }))
 
 vi.mock('@/components/ContactAvatarControl', () => ({ default: () => <div data-testid="avatar" /> }))
-vi.mock('@/components/chat/WhatsAppUsernameSearch', () => ({
-  ContactUsernameLookup: ({ contactId, username }: { contactId: string; username: string }) => <button>Buscar {username} para {contactId}</button>,
-}))
-
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 
 beforeEach(() => {
   vi.mocked(api).mockReset().mockResolvedValue({ success: true, data: { success: true, tags: [], can_create: true } })
@@ -232,7 +230,6 @@ describe('ContactDetailSurface date editing', () => {
     mocks.googleSync.mockReturnValue({ statusLoading: false, connected: true, permissionDenied: false, synced: true, mutation: null, statusError: '', actionError: '', feedback: '', retryStatus: vi.fn(), sync: vi.fn(), desync })
     const props = { contactId: 'contact-1', context: { type: 'program_participant' as const, id: 'participant-1' }, onClose: vi.fn() }
     const view = render(<ContactDetailSurface {...props} />)
-    fireEvent.click(screen.getByRole('button', { name: /Integraciones Google Contacts sincronizado/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Quitar contacto de Google Contacts' }))
     const button = screen.getByRole('button', { name: 'Confirmar' })
     const confirm = (button as any)[Object.keys(button).find(key => key.startsWith('__reactProps$'))!].onClick
@@ -254,24 +251,63 @@ describe('ContactDetailSurface date editing', () => {
     expect(open).toHaveBeenCalledWith('')
   })
 
-  it('offers lookup only for authorized, writable, unlinked manual contacts without a phone', () => {
-    const props = { contactId: contact.id, context: { type: 'contact' as const, id: contact.id }, onClose: vi.fn() }
-    const manual = { ...contact, phone: null, jid: 'manual_1@clarin.contact', whatsapp_username: 'anotado', observed_whatsapp_username: 'observado' }
+  it('enables Mensaje after saving an eligible alias and opens the exact linked chat inside the panel', async () => {
+    const prepare = vi.fn(), onUsernameLinked = vi.fn(), refresh = vi.fn()
+    const props = {
+      contactId: contact.id, context: { type: 'lead' as const, id: 'lead' }, onClose: vi.fn(),
+      onPrepareMessage: prepare, onSendMessage: vi.fn(), onUsernameLinked, canStartUsername: true,
+      messageDisabled: true, messageNotice: 'Sin historial',
+    }
+    const manual = { ...contact, phone: null, jid: 'manual_1@clarin.contact' }
+    const capabilities = { can_view: true, can_edit: true, can_lookup_whatsapp_username: true }
+    mocks.profileOverrides = { contact: manual, refresh }
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: true, devices: [{ id: 'line', name: 'Línea', status: 'connected', runtime_capabilities: { can_start_chat: true, can_check_whatsapp: true } }] }))
+      .mockResolvedValueOnce(Response.json({ success: true, proof: 'ok', expires: 100 }))
+      .mockResolvedValueOnce(Response.json({ success: true, chat_id: 'linked' }))
+    vi.stubGlobal('fetch', fetcher)
+    const view = render(<ContactDetailSurface {...props} />)
+    const message = () => screen.getByRole('button', { name: /Enviar mensaje a/ })
+    expect(message()).toBeDisabled()
+    mocks.profileOverrides = { contact: { ...manual, whatsapp_username: 'anotado' }, capabilities, refresh }
+    view.rerender(<ContactDetailSurface {...props} />)
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(message()).toBeEnabled()
+    expect(screen.queryByText('Sin historial')).toBeNull()
+    expect(fetcher).not.toHaveBeenCalled()
+    fireEvent.click(message())
+    const confirm = await screen.findByRole('button', { name: /Vincular y abrir/ })
+    expect(onUsernameLinked).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(onUsernameLinked).toHaveBeenCalledWith('linked', 'line', contact.id))
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(props.onSendMessage).not.toHaveBeenCalled()
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/devices', '/api/chats/username/resolve', '/api/chats/username/open'])
+    for (const [, options] of fetcher.mock.calls.slice(1)) {
+      expect(JSON.parse(options.body)).toMatchObject({ contact_id: contact.id, device_id: 'line', username: '@anotado' })
+    }
+    expect(screen.queryByRole('dialog', { name: 'Mensaje por WhatsApp' })).toBeNull()
+  })
+
+  it('keeps history as first choice and prevents username lookup without eligibility', () => {
+    const props = { contactId: contact.id, context: { type: 'contact' as const, id: contact.id }, onClose: vi.fn(),
+      onSendMessage: vi.fn(), onUsernameLinked: vi.fn(), canStartUsername: true, messageDisabled: true }
+    const manual = { ...contact, phone: null, jid: 'manual_1@clarin.contact', whatsapp_username: 'anotado' }
     const capabilities = { can_view: true, can_edit: true, can_lookup_whatsapp_username: true }
     mocks.profileOverrides = { contact: manual, capabilities }
-    const view = render(<ContactDetailSurface {...props} />)
-    const lookup = () => screen.queryByRole('button', { name: /Buscar anotado para contact-1/ })
-    expect(lookup()).toBeVisible()
+    const view = render(<ContactDetailSurface {...props} canStartUsername={false} messageDisabled={false} messageLabel="Ver conversación" />)
+    fireEvent.click(screen.getByRole('button', { name: /Ver conversación de/ }))
+    expect(props.onSendMessage).toHaveBeenCalledWith('')
     view.rerender(<ContactDetailSurface {...props} readOnly />)
-    expect(lookup()).toBeNull()
-    for (const changes of [{ phone: '51999999999' }, { jid: '123456@lid' }, { do_not_contact: true }, { whatsapp_username: '' }]) {
+    expect(screen.queryByRole('button', { name: /Enviar mensaje a/ })).toBeNull()
+    for (const changes of [{ phone: '51999999999' }, { do_not_contact: true }, { whatsapp_username: '' }]) {
       mocks.profileOverrides = { contact: { ...manual, ...changes }, capabilities }
       view.rerender(<ContactDetailSurface {...props} />)
-      expect(lookup()).toBeNull()
+      expect(screen.getByRole('button', { name: /Enviar mensaje a/ })).toBeDisabled()
     }
     mocks.profileOverrides = { contact: manual }
     view.rerender(<ContactDetailSurface {...props} />)
-    expect(lookup()).toBeNull()
+    expect(screen.getByRole('button', { name: /Enviar mensaje a/ })).toBeDisabled()
   })
 
   it('distinguishes declared and observed usernames, saving only the declared field', async () => {
@@ -361,16 +397,16 @@ describe('ContactDetailSurface date editing', () => {
   it('opens the general composer from the primary action while history stays collapsed, including errors', async () => {
     mocks.createObservation.mockResolvedValue({ success: false, error: 'Fallo controlado de guardado' })
     render(<ContactDetailSurface contactId="contact-1" context={{ type: 'chat', id: 'chat-1' }} initialContact={contact} onClose={vi.fn()} />)
-    const history = screen.getByRole('button', { name: /Historial general del contacto/ })
-    expect(history).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('region', {name: 'Observaciones del contacto'})).toBeVisible()
+    expect(screen.queryByText('Ver menos')).toBeNull()
     expect(screen.getByRole('button', { name: 'Añadir nota general' })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /^Observación$/ }))
-    fireEvent.change(screen.getByPlaceholderText(/Nota transversal/), { target: { value: 'Nueva nota' } })
+    fireEvent.change(screen.getByPlaceholderText(/Escribe una observación/), { target: { value: 'Nueva nota' } })
     fireEvent.click(screen.getByRole('button', { name: 'Guardar nota' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Fallo controlado de guardado')
-    expect(history).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Ver menos')).toBeNull()
     expect(mocks.refreshObservations).not.toHaveBeenCalled()
-    expect(screen.getByPlaceholderText(/Nota transversal/)).toHaveValue('Nueva nota')
+    expect(screen.getByPlaceholderText(/Escribe una observación/)).toHaveValue('Nueva nota')
   })
 
   it('gates pin by the note permission and disables every note control while pending', () => {
@@ -402,7 +438,7 @@ describe('ContactDetailSurface date editing', () => {
     expect(mocks.refreshObservations).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps integrations collapsed and exposes accessible Google Contacts actions when opened', () => {
+  it('always exposes Google Contacts without requiring an accordion', () => {
     mocks.googleSync.mockReturnValue({
       statusLoading: false,
       connected: true,
@@ -418,43 +454,29 @@ describe('ContactDetailSurface date editing', () => {
     })
     render(<ContactDetailSurface contactId="contact-1" context={{ type: 'contact', id: 'contact-1' }} initialContact={contact} onClose={vi.fn()} />)
 
-    const integrations = screen.getByRole('button', { name: /Integraciones Google Contacts disponible/ })
-    expect(integrations).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('region', { name: 'Google Contacts' })).toBeNull()
-
-    fireEvent.click(integrations)
     expect(screen.getByRole('region', { name: 'Google Contacts' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Sincronizar contacto con Google Contacts' })).toBeVisible()
   })
 
-  it('keeps scoped and general observations separate, contiguous and lazy', () => {
-    render(
-      <ContactDetailSurface
-        contactId="contact-1"
-        context={{ type: 'lead', id: 'lead-1' }}
-        initialContact={contact}
-        onClose={vi.fn()}
-        contextActivity={<EmbeddedPanel>Actividad directa</EmbeddedPanel>}
-        contextSummary={<div>Contexto comercial</div>}
-        relatedTasks={<EmbeddedPanel>Tareas CRM</EmbeddedPanel>}
-      />,
-    )
+  it('renders one timeline, its origin and the latest observations without an extra click', () => {
+    mocks.profileOverrides = {observationCount:3, observationsLoaded:true, observations:['primera','segunda','tercera'].map((notes,id) => ({id:String(id), notes, type:'note', source_label:'Oportunidad · Taller', created_at:'2026-01-01T00:00:00Z'}))}
+    render(<ContactDetailSurface contactId="contact-1" context={{ type: 'lead', id: 'lead-1' }} initialContact={contact}
+        onClose={vi.fn()} contextSummary={<div>Contexto comercial</div>} relatedTasks={<EmbeddedPanel>Tareas CRM</EmbeddedPanel>} />)
+    expect(screen.getAllByRole('region',{name:'Observaciones del contacto'})).toHaveLength(1)
+    expect(screen.getAllByText(/Oportunidad · Taller/)).toHaveLength(2)
+    expect(screen.queryByText('tercera')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:/Historial general/}))
+    expect(screen.getByText('tercera')).toBeVisible()
+    expect(screen.getByText('Contexto comercial')).toBeVisible()
+  })
 
-    const headings = [
-      'Información del contacto',
-      'Etiquetas',
-      'Observaciones de esta oportunidad',
-      'Historial general del contacto',
-      'Contexto de la oportunidad',
-      'Tareas relacionadas',
-      'Integraciones',
-    ].map(name => screen.getByRole('button', { name: new RegExp(name) }))
-    headings.slice(0, -1).forEach((heading, index) => {
-      expect(heading.compareDocumentPosition(headings[index + 1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    })
-    expect(mocks.refreshObservations).not.toHaveBeenCalled()
-    fireEvent.click(headings[3])
-    expect(mocks.refreshObservations).toHaveBeenCalledTimes(1)
+  it('saves only the username from the quick editor', async () => {
+    mocks.updateContact.mockResolvedValue({success:true})
+    render(<ContactDetailSurface contactId="contact-1" context={{type:'contact',id:'contact-1'}} initialContact={contact} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByText('+ Usuario de WhatsApp'))
+    fireEvent.change(screen.getByLabelText('Usuario de WhatsApp'), {target:{value:'@nuevo_2026'}})
+    fireEvent.click(screen.getByRole('button',{name:'Guardar'}))
+    await waitFor(() => expect(mocks.updateContact).toHaveBeenCalledWith({whatsapp_username:'nuevo_2026'}))
   })
 
   it('uses date-only drafts for birth and custom fields and writes only on Guardar contacto', async () => {

@@ -14,6 +14,7 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/whatsapp"
+	"github.com/naperu/clarin/internal/ws"
 )
 
 type usernameRequest struct {
@@ -61,6 +62,17 @@ func (s *Server) usernameAction(c *fiber.Ctx, open bool) error {
 	if open && (len(r.Proof) != 64 || r.Expires <= time.Now().Unix() || r.Expires > time.Now().Add(90*time.Second).Unix()) {
 		return conflict()
 	}
+	if r.Contact != nil {
+		err := s.repos.Chat.CheckUsernameContact(c.Context(), account, *r.Contact, handle)
+		switch {
+		case errors.Is(err, repository.ErrUsernameContactBlocked):
+			return fail(409, "do_not_contact", "Este contacto está marcado como No contactar.")
+		case errors.Is(err, repository.ErrContactIdentityConflict):
+			return fail(409, "contact_conflict", "La ficha cambió o no admite este vínculo. Actualiza el contacto antes de continuar.")
+		case err != nil:
+			return fail(500, "contact_error", "No se pudo verificar la ficha del contacto.")
+		}
+	}
 	device, err := s.requireManualDeviceForAccount(c.Context(), account, r.Device)
 	if err != nil || getDeviceProvider(device) != domain.DeviceProviderWhatsAppWeb || s.pool == nil {
 		return fail(409, "device_unavailable", "Elige una línea de WhatsApp Web conectada.")
@@ -81,7 +93,10 @@ func (s *Server) usernameAction(c *fiber.Ctx, open bool) error {
 		case errors.Is(err, whatsapp.ErrUsernameNotFound):
 			return fail(404, "username_not_found", "WhatsApp no encontró este usuario.")
 		case errors.Is(err, whatsapp.ErrUsernameKey):
-			return fail(422, "username_key", "WhatsApp solicita una clave de contacto válida.")
+			if r.Key != "" {
+				return fail(422, "username_key", "WhatsApp no confirmó la identidad con esta clave. Compruébala con el contacto.")
+			}
+			return fail(422, "username_key", "WhatsApp no confirmó la identidad. Es posible que este usuario requiera una clave de contacto.")
 		case errors.Is(err, whatsapp.ErrUsernameLimit):
 			return fail(429, "username_limited", "WhatsApp limitó las consultas. Intenta más tarde.")
 		default:
@@ -105,6 +120,9 @@ func (s *Server) usernameAction(c *fiber.Ctx, open bool) error {
 	if errors.Is(err, repository.ErrWhatsAppIdentitySessionChanged) {
 		return conflict()
 	}
+	if errors.Is(err, repository.ErrUsernameContactBlocked) {
+		return fail(409, "do_not_contact", "Este contacto está marcado como No contactar.")
+	}
 	if errors.Is(err, repository.ErrChatContactConflict) || errors.Is(err, repository.ErrContactIdentityConflict) {
 		return fail(409, "contact_conflict", "Hay otra ficha o línea vinculada a esta conversación. Revísala en Chats.")
 	}
@@ -113,6 +131,11 @@ func (s *Server) usernameAction(c *fiber.Ctx, open bool) error {
 	}
 	s.invalidateContactTreeCaches(account)
 	s.invalidateChatsCache(account)
+	if s.hub != nil {
+		s.hub.BroadcastToAccountWithPermission(account, domain.PermChats, ws.EventChatUpdate, fiber.Map{
+			"action": "updated", "chat_id": chat.ID, "device_id": r.Device, "contact_id": chat.ContactID,
+		})
+	}
 	return c.JSON(fiber.Map{"success": true, "chat_id": chat.ID})
 }
 

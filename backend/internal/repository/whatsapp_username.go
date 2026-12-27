@@ -2,12 +2,46 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 )
+
+var ErrUsernameContactBlocked = errors.New("contact is marked do not contact")
+
+// Validate the selected CRM parent before asking WhatsApp and again under
+// the same lock used for identity claims. A valid username can change owners.
+func (r *ChatRepository) CheckUsernameContact(ctx context.Context, account, id uuid.UUID, username string) error {
+	return checkUsernameContact(ctx, r.db, account, id, username, false)
+}
+
+func checkUsernameContact(ctx context.Context, db contactIdentityQuerier, account, id uuid.UUID, username string, lock bool) error {
+	query := `SELECT c.jid, COALESCE(c.do_not_contact, FALSE), COALESCE(c.whatsapp_username, '')
+ FROM contacts c WHERE c.account_id=$1 AND c.id=$2 AND NOT c.is_group AND COALESCE(c.phone,'')=''
+ AND NOT EXISTS (SELECT 1 FROM contact_phones p WHERE p.contact_id=c.id)`
+	if lock {
+		query += " FOR UPDATE OF c"
+	}
+	var contact domain.Contact
+	err := db.QueryRow(ctx, query, account, id).Scan(&contact.JID, &contact.DoNotContact, &contact.WhatsAppUsername)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrContactIdentityConflict
+	}
+	if err != nil {
+		return err
+	}
+	if contact.DoNotContact {
+		return ErrUsernameContactBlocked
+	}
+	if !contact.CanLookupWhatsAppUsername() || !strings.EqualFold(contact.WhatsAppUsername, username) {
+		return ErrContactIdentityConflict
+	}
+	return nil
+}
 
 // The lateral lookup is bounded by two primary keys per chat. A flat join
 // on both addresses can scan all identity facts for every visible row.
