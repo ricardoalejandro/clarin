@@ -392,6 +392,7 @@ type Contact struct {
 	// Relations (populated on demand)
 	DeviceNames       []ContactDeviceName `json:"device_names,omitempty"`
 	StructuredTags    []*Tag              `json:"structured_tags,omitempty"`
+	HasExtraPhone     *bool               `json:"has_extra_phone,omitempty"`
 	ExtraPhones       []ContactPhone      `json:"extra_phones,omitempty"`
 	CustomFieldValues []*CustomFieldValue `json:"custom_field_values,omitempty"`
 }

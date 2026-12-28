@@ -1,11 +1,13 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCheck, ChevronLeft, ChevronRight, History, Loader2, MessageSquare, RefreshCw, RotateCcw, UserRound, Users } from 'lucide-react'
 import { api, subscribeWebSocket } from '@/lib/api'
 import { useClarinRuntime } from '@/components/offline-v5/ClarinRuntimeProvider'
 import { contactHint, contactName, reviewChanged, reviewTarget, type ReviewPage, type ReviewTarget, type ReviewView, type Suggestion } from './contactReview'
 import { useReviewCount } from './ReviewCount'
+import ReviewActions, { referenceLabel, reviewMembers, type Inspect, type Member } from './ReviewActions'
+import { contactPrefixLengths } from './ContactReference'
 
 const views: Array<[ReviewView, string]> = [['pending', 'Pendientes'], ['conflict', 'Conflictos'], ['low', 'Baja confianza'], ['dismissed', 'Descartadas'], ['all', 'Todas'], ['history', 'Historial']]
 const levels = {
@@ -19,17 +21,19 @@ export type ReviewLocation = { view: ReviewView; offset: number }
 type QueueProps = {
   location: ReviewLocation
   navigate: (location: ReviewLocation) => void
-  open: (target: ReviewTarget, group: Suggestion) => void
+  open: (target: ReviewTarget, group: Suggestion, members: Member[]) => void
+  inspect: Inspect
   busy: boolean
   onBusy: (busy: boolean) => void
 }
 
-export default function ReviewQueue({ location, navigate, open, busy, onBusy }: QueueProps) {
+export default function ReviewQueue({ location, navigate, open, inspect, busy, onBusy }: QueueProps) {
   const { view, offset } = location
   const { requireOnline } = useClarinRuntime()
   const { refresh } = useReviewCount()
   const [retry, setRetry] = useState(0)
   const [page, setPage] = useState<ReviewPage>()
+  const lengths = useMemo(() => contactPrefixLengths(page?.groups.flatMap(group => group.contacts.map(c => c.contact.id)) ?? []), [page])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -118,7 +122,7 @@ export default function ReviewQueue({ location, navigate, open, busy, onBusy }: 
         {view === 'history' ? page?.history.map(entry => <article key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm [overflow-wrap:anywhere]">
           <div><h3 className="font-semibold text-slate-800">{entry.name}</h3><p className="text-xs text-slate-600">{entry.kind === 'chats' ? 'Historiales agrupados' : entry.sources + ' contactos unificados'} · {entry.actor}</p></div>
           <time dateTime={entry.created_at} className="text-xs text-slate-500">{new Date(entry.created_at).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' })}</time>
-        </article>) : page?.groups.map(group => <SuggestionRow key={group.group_key} group={group} open={open} disabled={busy || loading || !!error}
+        </article>) : page?.groups.map(group => <SuggestionRow key={group.group_key} group={group} open={open} inspect={inspect} lengths={lengths} disabled={busy || loading || !!error}
           deciding={decision?.group_key === group.group_key} decisionError={decisionError} onDecide={() => { setDecisionError(''); setDecision(group) }}
           cancel={() => setDecision(undefined)} save={() => void decide(group)} />)}
       </div>
@@ -131,11 +135,14 @@ export default function ReviewQueue({ location, navigate, open, busy, onBusy }: 
   </>
 }
 
-function SuggestionRow({ group, open, disabled, deciding, decisionError, onDecide, cancel, save }: {
+function SuggestionRow({ group, open, inspect, lengths, disabled, deciding, decisionError, onDecide, cancel, save }: {
   group: Suggestion; open: QueueProps['open']; disabled: boolean; deciding: boolean; decisionError: string
+  inspect: Inspect
+  lengths: Map<string, number>
   onDecide: () => void; cancel: () => void; save: () => void
 }) {
   const [checked, setChecked] = useState<string[]>([])
+  const members = reviewMembers(group.contacts.map(c => c.contact.id), lengths)
   const split = group.kind === 'chats'
   const conflict = group.confidence === 'conflict'
   const target = reviewTarget(group.contacts.map(c => c.contact.id).filter(id => split || checked.includes(id)), group.kind, group.recommended_keep_id)
@@ -149,16 +156,20 @@ function SuggestionRow({ group, open, disabled, deciding, decisionError, onDecid
     </div>
     <p className="text-sm text-slate-600">{group.reason}</p>
     <div className="grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))]">
-      {group.contacts.map(({ contact, counts }) => {
+      {group.contacts.map(({ contact, counts }, index) => {
         const selected = checked.includes(contact.id)
         const selectable = !split && !group.dismissed
-        return <label key={contact.id} className={`flex min-w-0 items-center gap-3 rounded-xl border p-3 ${selectable ? 'cursor-pointer hover:border-emerald-400' : ''} ${selected ? 'border-emerald-500 bg-emerald-50/60' : 'border-slate-200 bg-slate-50/50'}`}>
-          {selectable ? <input type="checkbox" aria-label={'Comparar ' + contactName(contact)} checked={selected} disabled={disabled || deciding} className="h-4 w-4 shrink-0 accent-emerald-600" onChange={() => setChecked(prev => selected ? prev.filter(id => id !== contact.id) : [...prev, contact.id])} /> : <UserRound className="h-4 w-4 shrink-0 text-slate-400" />}
-          <span className="min-w-0">
-            <span className="block text-sm font-semibold text-slate-900">{contactName(contact)}</span>
-            <span className="block text-xs leading-5 text-slate-600">{contactHint(contact)}{counts?.chats > 0 && ' · ' + counts.chats + (counts.chats === 1 ? ' chat' : ' chats')}{counts?.leads > 0 && ' · ' + counts.leads + (counts.leads === 1 ? ' oportunidad' : ' oportunidades')}</span>
-          </span>
-        </label>
+        return <div key={contact.id} className={`flex min-w-0 flex-col rounded-xl border ${selected ? 'border-emerald-500 bg-emerald-50/60' : 'border-slate-200 bg-slate-50/50'}`}>
+          <label className={`flex flex-1 items-center gap-3 rounded-t-xl p-3 ${selectable ? 'cursor-pointer hover:bg-emerald-50/60' : ''}`}>
+            {selectable ? <input type="checkbox" aria-label={'Comparar ' + contactName(contact)} aria-description={referenceLabel(members[index])} checked={selected} disabled={disabled || deciding} className="h-4 w-4 shrink-0 accent-emerald-600" onChange={() => setChecked(prev => selected ? prev.filter(id => id !== contact.id) : [...prev, contact.id])} /> : <UserRound className="h-4 w-4 shrink-0 text-slate-400" />}
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Ficha {members[index].number}</span>
+              <span className="block text-sm font-semibold text-slate-900">{contactName(contact)}</span>
+              <span className="block text-xs leading-5 text-slate-600">{contactHint(contact)}{counts?.chats > 0 && ' · ' + counts.chats + (counts.chats === 1 ? ' chat' : ' chats')}{counts?.leads > 0 && ' · ' + counts.leads + (counts.leads === 1 ? ' oportunidad' : ' oportunidades')}</span>
+            </span>
+          </label>
+          <ReviewActions member={members[index]} members={members} inspect={inspect} disabled={disabled} />
+        </div>
       })}
     </div>
     {deciding ? <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
@@ -173,7 +184,7 @@ function SuggestionRow({ group, open, disabled, deciding, decisionError, onDecid
         {group.dismissed ? <><RotateCcw className="h-4 w-4" />Restaurar</> : split ? 'Descartar sugerencia' : 'Son personas distintas'}
       </button>}
       {conflict && <span className="mr-auto inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700"><AlertCircle className="h-4 w-4" />Unificación bloqueada</span>}
-      {!group.dismissed && <button type="button" disabled={!target || disabled} className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500" onClick={() => target && open(target, group)}>
+      {!group.dismissed && <button type="button" disabled={!target || disabled} className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500" onClick={() => target && open(target, group, members)}>
         {split ? 'Revisar historiales' : 'Revisar'}<ChevronRight className="h-4 w-4" />
       </button>}
     </div>}

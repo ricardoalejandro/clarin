@@ -128,6 +128,7 @@ describe('contact review window', () => {
     })
     fireEvent.click(retry)
     expect(await screen.findByText('La operación ya estaba guardada.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Ver ficha resultante' })).toHaveAttribute('href', '/dashboard/contacts?contact_id=a')
     expect(mocks.api.mock.calls[1][1].body).toBe(mocks.api.mock.calls[2][1].body)
     expect(mocks.merged).toHaveBeenCalledTimes(1)
   })

@@ -16,18 +16,23 @@ import (
 
 // ReviewConversation describes a logical destination. Neither an opaque LID nor
 // an authenticated session identifier is a contact phone or a display value.
+type ReviewOrigin struct {
+	ChatID    uuid.UUID `json:"chat_id"`
+	ContactID uuid.UUID `json:"contact_id"`
+}
 type ReviewConversation struct {
-	SourceIDs   []uuid.UUID `json:"source_ids"`
-	RootID      uuid.UUID   `json:"root_id"`
-	Line        string      `json:"line"`
-	Destination string      `json:"destination"`
-	Sources     int         `json:"sources"`
-	Messages    int         `json:"messages"`
-	Visible     int         `json:"visible"`
-	Conflict    string      `json:"conflict,omitempty"`
-	Verified    bool        `json:"verified"`
-	Version     string      `json:"version"`
-	Ambiguous   int         `json:"ambiguous,omitempty"`
+	Origins     []ReviewOrigin `json:"origins"`
+	SourceIDs   []uuid.UUID    `json:"source_ids"`
+	RootID      uuid.UUID      `json:"root_id"`
+	Line        string         `json:"line"`
+	Destination string         `json:"destination"`
+	Sources     int            `json:"sources"`
+	Messages    int            `json:"messages"`
+	Visible     int            `json:"visible"`
+	Conflict    string         `json:"conflict,omitempty"`
+	Verified    bool           `json:"verified"`
+	Version     string         `json:"version"`
+	Ambiguous   int            `json:"ambiguous,omitempty"`
 }
 
 // Acquire the same barriers as peer observations and private opens, before the
@@ -260,10 +265,22 @@ func reviewConversations(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, id
 	if err != nil {
 		return nil, err
 	}
+	names := map[string]uuid.UUID{}
+	for _, g := range groups {
+		c := g.root
+		if id, ok := names[c.line]; ok && id != c.device {
+			names[c.line] = uuid.Nil
+		} else {
+			names[c.line] = c.device
+		}
+	}
 	result := make([]ReviewConversation, 0, len(groups))
 	for _, g := range groups {
 		root := g.root
 		plan := ReviewConversation{RootID: root.id, SourceIDs: []uuid.UUID{}, Line: root.line, Destination: "Perfil sin número", Verified: g.merge && !g.conflict}
+		if names[root.line] == uuid.Nil && root.device != uuid.Nil {
+			plan.Line += " · " + root.device.String()[:8]
+		}
 		if phone := phoneFromJID(root.jid); strings.HasSuffix(root.jid, "@s.whatsapp.net") && phone != "" {
 			plan.Destination = "+" + phone
 		}
@@ -278,6 +295,7 @@ func reviewConversations(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, id
 		for _, c := range g.chats {
 			fmt.Fprintf(hash, "%v\n", c)
 			all = append(all, c.id)
+			plan.Origins = append(plan.Origins, ReviewOrigin{ChatID: c.id, ContactID: c.contact})
 			if c.root == uuid.Nil {
 				plan.Sources++
 				if c.id != root.id {

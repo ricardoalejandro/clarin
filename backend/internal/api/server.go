@@ -830,7 +830,8 @@ func (s *Server) setupRoutes() {
 	contacts.Post("/merge", s.handleMergeContacts)
 	contacts.Delete("/batch", s.handleDeleteContactsBatch)
 	contacts.Get("/:id", s.handleGetContact)
-	contacts.Get("/:id/leads", s.handleGetContactLeads)
+	contacts.Get("/:id/review-detail", s.handleReviewDetail)
+	contacts.Get("/:id/leads", s.requirePermission(domain.PermLeads), s.handleGetContactLeads)
 	contacts.Patch("/:id/do-not-contact", s.handleSetContactDoNotContact)
 	contacts.Put("/:id", s.handleUpdateContact)
 	contacts.Post("/:id/reset", s.handleResetContactFromDevice)
@@ -1106,7 +1107,7 @@ func (s *Server) setupRoutes() {
 
 	// Contact interactions and events
 	contacts.Get("/:id/interactions", s.handleGetContactInteractions)
-	contacts.Get("/:id/events", s.handleGetContactEvents)
+	contacts.Get("/:id/events", s.requirePermission(domain.PermEvents), s.handleGetContactEvents)
 
 	// Document template routes
 	docTemplates := protected.Group("/document-templates", s.requirePermission(domain.PermDocuments))
@@ -9444,6 +9445,10 @@ func safeCol(row []string, idx int) string {
 // --- Contact Handlers ---
 
 func (s *Server) parseContactFilter(c *fiber.Ctx, accountID uuid.UUID) (domain.ContactFilter, bool, error) {
+	return s.parseContactFilterMode(c, accountID, false)
+}
+
+func (s *Server) parseContactFilterMode(c *fiber.Ctx, accountID uuid.UUID, deferLookup bool) (domain.ContactFilter, bool, error) {
 	filter := domain.ContactFilter{
 		Search:            c.Query("search"),
 		Limit:             c.QueryInt("limit", 50),
@@ -9476,7 +9481,7 @@ func (s *Server) parseContactFilter(c *fiber.Ctx, accountID uuid.UUID) (domain.C
 
 	// Advanced tag filtering: formula or tag_names
 	tagFormulaRaw := c.Query("tag_formula")
-	if tagFormulaRaw != "" {
+	if tagFormulaRaw != "" && !deferLookup {
 		ast, err := formula.Parse(tagFormulaRaw)
 		if err != nil || ast == nil {
 			return filter, false, fiber.NewError(fiber.StatusBadRequest, "La fórmula de etiquetas no es válida")
@@ -9530,7 +9535,7 @@ func (s *Server) parseContactFilter(c *fiber.Ctx, accountID uuid.UUID) (domain.C
 	}
 
 	// Custom field filters
-	if cfFilterRaw := c.Query("cf_filter"); cfFilterRaw != "" {
+	if cfFilterRaw := c.Query("cf_filter"); cfFilterRaw != "" && !deferLookup {
 		var cfFilters []repository.CustomFieldFilterParam
 		if err := json.Unmarshal([]byte(cfFilterRaw), &cfFilters); err != nil {
 			return filter, false, fiber.NewError(fiber.StatusBadRequest, "El filtro de campos personalizados no es válido")
@@ -9566,6 +9571,17 @@ func writeContactFilterError(c *fiber.Ctx, err error) error {
 // every matching Contact first and report ineligible rows instead of silently
 // limiting a campaign to the currently loaded page.
 func (s *Server) parseCampaignContactFilter(c *fiber.Ctx, accountID uuid.UUID) (domain.ContactFilter, bool, error) {
+	unsupported := false
+	c.Context().QueryArgs().VisitAll(func(k, v []byte) {
+		switch string(k) {
+		case "search", "is_group", "has_phone", "limit", "offset", "without_active_lead", "device_id", "tags", "tag_ids", "tag_formula", "tag_names", "exclude_tag_names", "tag_mode", "date_field", "date_from", "date_to", "sort_by", "sort_order", "cf_filter", "include_custom_fields":
+		default:
+			unsupported = true
+		}
+	})
+	if unsupported {
+		return domain.ContactFilter{}, false, fiber.NewError(400, "El filtro no se puede aplicar a una difusión")
+	}
 	filter, noMatches, err := s.parseContactFilter(c, accountID)
 	filter.Limit = 0
 	filter.Offset = 0
@@ -9575,6 +9591,13 @@ func (s *Server) parseCampaignContactFilter(c *fiber.Ctx, accountID uuid.UUID) (
 }
 
 func (s *Server) handleGetContacts(c *fiber.Ctx) error {
+	if mode := c.Query("search_mode"); mode != "" {
+		if mode != "identify" {
+			return writeContactFilterError(c, fiber.NewError(400, "Modo de búsqueda no válido"))
+		}
+		c.Set("Cache-Control", "private, no-store")
+		return s.handleIdentifyContacts(c)
+	}
 	accountID := c.Locals("account_id").(uuid.UUID)
 	filter, noMatches, filterErr := s.parseContactFilter(c, accountID)
 	if filterErr != nil {
@@ -9653,17 +9676,23 @@ func (s *Server) handleGetContact(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid id"})
 	}
 
-	contact, err := s.services.Contact.GetByID(c.Context(), id)
+	contact, err := s.services.Contact.GetByIDForAccount(c.Context(), accountID, id)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo consultar el contacto"})
 	}
 	if contact == nil || contact.AccountID != accountID {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "contact not found"})
 	}
 
-	tags, _ := s.services.Tag.GetByEntity(c.Context(), "contact", contact.ID)
+	tags, _ := s.repos.Tag.GetByEntityForAccount(c.Context(), accountID, "contact", contact.ID)
 	contact.StructuredTags = tags
 
+	if !reviewAccess(c).Chats {
+		contact.DeviceID = nil
+		contact.JID = ""
+		return c.JSON(fiber.Map{"success": true, "contact": contact})
+	}
+	contact.DeviceNames, _ = s.repos.ContactDeviceName.GetByContactID(c.Context(), id)
 	if err := s.loadUsernames(c, usernameTargets{contact.ID: {&contact.WhatsAppHandle}}); err != nil {
 		return err
 	}

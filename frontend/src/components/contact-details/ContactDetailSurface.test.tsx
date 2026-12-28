@@ -547,3 +547,27 @@ describe('ContactDetailSurface date editing', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
+
+it('shows the complete contact reference and never calls an extra-only profile phone-less', () => {
+  const id = '45de67fa-1000-4000-8000-000000000002'
+  mocks.profileOverrides = { contact: { ...contact, id, phone: null, extra_phones: [{ id: 'extra', phone: '51900000003' }] } }
+  render(<ContactDetailSurface contactId={id} context={{ type: 'contact', id }} onClose={vi.fn()} />)
+  expect(screen.getByText('ID ' + id)).toBeVisible()
+  expect(screen.getByRole('button', { name: /Copiar ID/ })).toBeVisible()
+  expect(screen.getByText('Sin teléfono principal')).toBeVisible()
+  expect(screen.queryByText('Sin teléfono registrado')).toBeNull()
+})
+
+it('does not assert absence before all registered numbers are known', () => {
+  const props = { contactId: contact.id, context: { type: 'contact' as const, id: contact.id }, onClose: vi.fn() }
+  const phoneLess = { ...contact, phone: null, extra_phones: [] }
+  mocks.profileOverrides = { contact: phoneLess, error: 'Sin conexión' }
+  const view = render(<ContactDetailSurface {...props} />)
+  expect(screen.getByText('Sin teléfono principal')).toBeVisible()
+  mocks.profileOverrides = { contact: phoneLess, refreshing: true }
+  view.rerender(<ContactDetailSurface {...props} />)
+  expect(screen.getByText('Sin teléfono principal')).toBeVisible()
+  mocks.profileOverrides = { contact: phoneLess }
+  view.rerender(<ContactDetailSurface {...props} />)
+  expect(screen.getByText('Sin teléfono registrado')).toBeVisible()
+})

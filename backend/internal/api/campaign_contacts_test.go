@@ -104,6 +104,12 @@ func TestParseContactFilterFailsClosedForMalformedAdvancedFilters(t *testing.T) 
 	tests := []string{
 		"/?tag_formula=%28",
 		"/?cf_filter=%7Bnot-json",
+		"/?search_mode=identify&search=Jaime",
+		"/?search_mode=",
+		"/?missing_phone=true",
+		"/?missing_name=true",
+		"/?include_related=true",
+		"/?chat_line_id=" + uuid.NewString(),
 	}
 
 	for _, target := range tests {

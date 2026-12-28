@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -25,17 +26,21 @@ type ReviewRequest struct {
 }
 type ContactReviewPlan struct {
 	domain.ContactMergePreview
-	Token         uuid.UUID            `json:"token"`
-	Contacts      []*domain.Contact    `json:"contacts"`
-	Phones        []string             `json:"phones"`
-	Tags          []domain.Tag         `json:"tags"`
-	Conversations []ReviewConversation `json:"conversations"`
-	Events        []ReviewEventChoice  `json:"events"`
-	GoogleIDs     []uuid.UUID          `json:"google_ids"`
-	Conflict      string               `json:"conflict,omitempty"`
-	version       string
-	sources       map[uuid.UUID]*domain.Contact
-	blocks        []reviewPair
+	ChatsVisible     bool                     `json:"chats_visible"`
+	WhatsAppPhones   []string                 `json:"whatsapp_phones"`
+	IdentityEvidence []ReviewIdentityEvidence `json:"identity_evidence"`
+	ExpiresAt        *time.Time               `json:"expires_at,omitempty"`
+	Token            uuid.UUID                `json:"token"`
+	Contacts         []*domain.Contact        `json:"contacts"`
+	Phones           []string                 `json:"phones"`
+	Tags             []domain.Tag             `json:"tags"`
+	Conversations    []ReviewConversation     `json:"conversations"`
+	Events           []ReviewEventChoice      `json:"events"`
+	GoogleIDs        []uuid.UUID              `json:"google_ids"`
+	Conflict         string                   `json:"conflict,omitempty"`
+	version          string
+	sources          map[uuid.UUID]*domain.Contact
+	blocks           []reviewPair
 }
 type ReviewResult struct {
 	Contact       *domain.Contact
@@ -60,6 +65,9 @@ func (q ReviewRequest) members() ([]uuid.UUID, error) {
 }
 
 func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewAccess, q ReviewRequest, ids []uuid.UUID, confirming bool) (*ContactReviewPlan, error) {
+	if q.Kind == "chats" && !a.Chats {
+		return nil, reviewStale
+	}
 	contacts, err := r.loadContactsForMerge(ctx, tx, a.Account, ids)
 	if err != nil {
 		return nil, err
@@ -69,6 +77,10 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 	}
 	p := &ContactReviewPlan{sources: contacts, Tags: []domain.Tag{}, Phones: []string{}, Events: []ReviewEventChoice{}, Conversations: []ReviewConversation{}, GoogleIDs: []uuid.UUID{}}
 	p.KeepID, p.MergeIDs, p.Leads, p.Warnings = q.KeepID, q.MergeIDs, []domain.ContactMergeLeadPreview{}, []string{}
+	p.ChatsVisible = a.Chats
+	p.WhatsAppPhones = []string{}
+	registered := map[string]bool{}
+	extras := map[uuid.UUID]*bool{}
 	resources := map[string]bool{}
 	phones := map[string]bool{}
 	addPhone := func(raw string) {
@@ -82,6 +94,7 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 		if c == nil || c.IsGroup || domain.IsGroupJID(c.JID) || strings.HasSuffix(c.JID, "@broadcast") || strings.HasSuffix(c.JID, "@newsletter") {
 			return nil, reviewStale
 		}
+		registered[reviewPhone(cleanStringPtr(c.Phone))] = true
 		addPhone(cleanStringPtr(c.Phone))
 		if pn, ok := strings.CutSuffix(canonicalPeerAddress(c.JID), "@s.whatsapp.net"); ok {
 			addPhone(pn)
@@ -91,24 +104,44 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 			resources[val] = true
 		}
 		copy := *c
+		copy.JID = ""
+		copy.DeviceID = nil
+		if reviewPhone(cleanStringPtr(c.Phone)) == "" {
+			copy.Phone = nil
+		}
+		copy.HasExtraPhone = new(bool)
+		extras[id] = copy.HasExtraPhone
 		copy.GoogleResourceName = nil
 		copy.GoogleSyncError = nil
 		p.Contacts = append(p.Contacts, &copy)
 	}
-	rows, err := tx.Query(ctx, `SELECT cp.phone FROM contact_phones cp JOIN contacts c ON c.id=cp.contact_id WHERE c.account_id=$1 AND c.id=ANY($2) ORDER BY cp.id`, a.Account, ids)
+	rows, err := tx.Query(ctx, `SELECT cp.contact_id,cp.phone FROM contact_phones cp JOIN contacts c ON c.id=cp.contact_id WHERE c.account_id=$1 AND c.id=ANY($2) ORDER BY cp.id`, a.Account, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var phone string
-		if err = rows.Scan(&phone); err != nil {
+		var id uuid.UUID
+		if err = rows.Scan(&id, &phone); err != nil {
 			return nil, err
 		}
+		if reviewPhone(phone) != "" {
+			*extras[id] = true
+		}
+		registered[reviewPhone(phone)] = true
 		addPhone(phone)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
+	}
+	for _, phone := range p.Phones {
+		if !registered[reviewPhone(phone)] {
+			p.WhatsAppPhones = append(p.WhatsAppPhones, phone)
+		}
+	}
+	if !a.Chats && len(p.WhatsAppPhones) > 0 {
+		return nil, reviewError("Se necesita acceso a Chats para revisar estas fichas.")
 	}
 	rows, err = tx.Query(ctx, `SELECT DISTINCT t.id,t.name,t.color FROM tags t JOIN contact_tags ct ON ct.tag_id=t.id JOIN contacts c ON c.id=ct.contact_id AND c.account_id=t.account_id WHERE t.account_id=$1 AND c.id=ANY($2) ORDER BY t.name,t.id`, a.Account, ids)
 	if err != nil {
@@ -129,6 +162,7 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 	for i, f := range p.Fields {
 		if f.Field == "phone" {
 			p.Fields[i].Candidates = p.Phones
+			p.Fields[i].FinalValue = nil
 			if len(p.Phones) > 0 {
 				p.Fields[i].FinalValue = &p.Phones[0]
 			}
@@ -140,6 +174,9 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 		if f.Field == "dni" && len(f.Candidates) > 1 {
 			p.Warnings = append(p.Warnings, "Hay documentos de identidad diferentes. Verifica los datos antes de unificar.")
 		}
+	}
+	if err = a.applyLeadPolicy(ctx, tx); err != nil {
+		return nil, err
 	}
 	p.Counts, err = countContactRelations(ctx, tx, a.Account, a.Actor, a.Tasks, a.Programs, ids)
 	if err != nil {
@@ -168,6 +205,7 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 	if err != nil {
 		return nil, err
 	}
+	p.IdentityEvidence = e.describe(a.Chats)
 	facts := map[string]string{}
 	matched := false
 	for pair, s := range e.Pairs {
@@ -179,7 +217,7 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 			p.Conflict = "Estas fichas se marcaron como personas distintas. Restaura la sugerencia antes de continuar."
 		}
 		facts[pair.A.String()+pair.B.String()] = s.fingerprint()
-		if s.Rank > 0 {
+		if s.Rank > 0 && (a.Chats || e.contactMatch(pair, s)) {
 			matched = true
 		}
 	}
@@ -220,6 +258,9 @@ func (r *ContactRepository) reviewPlan(ctx context.Context, tx pgx.Tx, a ReviewA
 			ready = true
 		}
 	}
+	if ready && !a.Chats {
+		return nil, reviewError("Se necesita acceso a Chats para revisar estas fichas.")
+	}
 	if q.Kind == "chats" && !ready && p.Conflict == "" {
 		p.Conflict = "Falta confirmar que los historiales corresponden al mismo destino y línea."
 	}
@@ -258,7 +299,7 @@ func (r *ContactRepository) PreviewMergeContactsForActor(ctx context.Context, a 
 		if _, err = tx.Exec(ctx, `DELETE FROM contact_review_operations WHERE account_id=$1 AND applied_at IS NULL AND issued_at<now()-interval '1 hour'`, a.Account); err != nil {
 			return nil, err
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO contact_review_operations(account_id,actor_id,kind,keep_id,members,version) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, a.Account, a.Actor, q.Kind, q.KeepID, ids, p.version).Scan(&p.Token)
+		err = tx.QueryRow(ctx, `INSERT INTO contact_review_operations(account_id,actor_id,kind,keep_id,members,version) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,issued_at+interval '15 minutes'`, a.Account, a.Actor, q.Kind, q.KeepID, ids, p.version).Scan(&p.Token, &p.ExpiresAt)
 		if err != nil {
 			return nil, err
 		}
