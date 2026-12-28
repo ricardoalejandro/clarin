@@ -96,6 +96,7 @@ export default defineConfig({
       'src/components/operational-window/**/*.test.{ts,tsx}',
       'src/components/operational-overlay/**/*.test.{ts,tsx}',
       'src/components/contact-details/**/*.test.{ts,tsx}',
+      'src/components/contact-review/**/*.test.{ts,tsx}',
       'src/components/tags/**/*.test.{ts,tsx}',
       'src/components/programs/**/*.test.{ts,tsx}',
       'src/components/whiteboards/**/*.test.{ts,tsx}',

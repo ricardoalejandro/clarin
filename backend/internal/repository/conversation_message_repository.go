@@ -144,20 +144,34 @@ func (r *MessageRepository) hydrateConversationMediaRemoval(ctx context.Context,
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT m.id FROM messages m WHERE m.account_id=$1 AND m.id=ANY($2::uuid[]) AND
- (COALESCE(m.media_deleted,FALSE) OR EXISTS(SELECT 1 FROM whatsapp_message_aliases a JOIN messages original ON original.account_id=a.account_id AND original.id=a.alias_message_id WHERE a.account_id=m.account_id AND a.canonical_message_id=m.id AND COALESCE(original.media_deleted,FALSE)))`, accountID, ids)
+	// A cached quote can predate a revocation or a newly linked view-once
+	// replica. Retain the reference but never project its protected preview.
+	rows, err := r.db.Query(ctx, `SELECT m.id,
+ (COALESCE(m.media_deleted,FALSE) OR EXISTS(SELECT 1 FROM whatsapp_message_aliases a JOIN messages original ON original.account_id=a.account_id AND original.id=a.alias_message_id WHERE a.account_id=m.account_id AND a.canonical_message_id=m.id AND COALESCE(original.media_deleted,FALSE))),
+ m.quoted_message_id IS NOT NULL AND m.quoted_body IS NOT NULL AND EXISTS(
+   SELECT FROM chats source JOIN chats physical ON physical.account_id=source.account_id
+     AND (physical.id=COALESCE(source.canonical_chat_id,source.id) OR physical.canonical_chat_id=COALESCE(source.canonical_chat_id,source.id))
+   JOIN messages original ON original.account_id=physical.account_id AND original.chat_id=physical.id AND original.message_id=m.quoted_message_id
+   WHERE source.account_id=m.account_id AND source.id=m.chat_id AND (original.is_view_once OR original.is_revoked))
+ FROM messages m WHERE m.account_id=$1 AND m.id=ANY($2::uuid[])`, accountID, ids)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id uuid.UUID
-		if err = rows.Scan(&id); err != nil {
+		var removed, protectedQuote bool
+		if err = rows.Scan(&id, &removed, &protectedQuote); err != nil {
 			return err
 		}
 		for _, m := range byID[id] {
-			m.MediaDeleted = true
-			m.MediaURL = nil
+			if removed {
+				m.MediaDeleted = true
+				m.MediaURL = nil
+			}
+			if protectedQuote {
+				m.QuotedBody = nil
+			}
 		}
 	}
 	return rows.Err()

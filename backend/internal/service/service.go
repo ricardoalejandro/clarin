@@ -1519,22 +1519,6 @@ func (s *ContactService) FindDuplicateGroupsForActor(ctx context.Context, accoun
 	return s.repos.Contact.FindDuplicateGroupsForActor(ctx, accountID, actorID, taskDataAllowed)
 }
 
-func (s *ContactService) PreviewMergeContacts(ctx context.Context, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID) (*domain.ContactMergePreview, error) {
-	return s.repos.Contact.PreviewMergeContacts(ctx, accountID, keepID, mergeIDs)
-}
-
-func (s *ContactService) PreviewMergeContactsForActor(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool, keepID uuid.UUID, mergeIDs []uuid.UUID) (*domain.ContactMergePreview, error) {
-	return s.repos.Contact.PreviewMergeContactsForActor(ctx, accountID, actorID, taskDataAllowed, keepID, mergeIDs)
-}
-
-func (s *ContactService) MergeContacts(ctx context.Context, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID, mergedBy *uuid.UUID) (*domain.ContactMergeResult, error) {
-	return s.repos.Contact.MergeContacts(ctx, accountID, keepID, mergeIDs, mergedBy)
-}
-
-func (s *ContactService) MergeContactsForActor(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool, keepID uuid.UUID, mergeIDs []uuid.UUID, mergedBy *uuid.UUID) (*domain.ContactMergeResult, error) {
-	return s.repos.Contact.MergeContactsForActor(ctx, accountID, actorID, taskDataAllowed, keepID, mergeIDs, mergedBy)
-}
-
 func (s *ContactService) ResetFromDevice(ctx context.Context, contactID uuid.UUID) error {
 	contact, err := s.repos.Contact.GetByID(ctx, contactID)
 	if err != nil || contact == nil {

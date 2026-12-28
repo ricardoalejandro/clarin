@@ -1,3 +1,10 @@
+## 2026-12-27 · v1.0.77
+
+### Revisión de contactos
+- En Contactos puedes revisar coincidencias, indicar que son personas distintas o elegir varias fichas entre búsquedas para unificarlas. Clarín te avisa y espera tu confirmación.
+- Compara los datos antes de guardar. Si las fichas tienen etapas distintas en un mismo evento activo o varios vínculos con Google, puedes elegir cuál conservar.
+- Los historiales de WhatsApp con un mismo destino verificado en la misma línea se pueden reunir. Las conversaciones de líneas diferentes y las oportunidades siguen separadas.
+
 ## 2026-12-27 · v1.0.76
 
 ### Una ficha para cada contacto

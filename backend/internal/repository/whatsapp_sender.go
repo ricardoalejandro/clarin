@@ -108,7 +108,7 @@ func (r *ChatRepository) openManualWhatsAppChat(ctx context.Context, accountID, 
 	routeJID := jid
 	// Keep the requested phone for Contact validation and the stored JID for routing.
 	err = tx.QueryRow(ctx, `SELECT c.jid FROM chats c WHERE c.account_id=$1 AND c.channel_key=$2
-	 AND c.jid=ANY($3::text[]) ORDER BY (c.jid=$4) DESC LIMIT 1`, accountID, channel, privatePeerAddresses(peer), jid).Scan(&routeJID)
+	 AND c.canonical_chat_id IS NULL AND c.jid=ANY($3::text[]) ORDER BY (c.jid=$4) DESC LIMIT 1`, accountID, channel, privatePeerAddresses(peer), jid).Scan(&routeJID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func (r *ChatRepository) openManualWhatsAppChat(ctx context.Context, accountID, 
 	}
 	var chatID uuid.UUID
 	var currentContactID *uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT id,contact_id FROM chats WHERE account_id=$1 AND channel_key=$3::text AND jid=$2 FOR UPDATE`, accountID, routeJID, channel).Scan(&chatID, &currentContactID); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT id,contact_id FROM chats WHERE account_id=$1 AND channel_key=$3::text AND jid=$2 AND canonical_chat_id IS NULL FOR UPDATE`, accountID, routeJID, channel).Scan(&chatID, &currentContactID); err != nil {
 		return nil, err
 	}
 	if currentContactID != nil && *currentContactID != *contactID {

@@ -1,5 +1,6 @@
 'use client'
 
+import { contactChange } from '@/components/contact-review/contactReview'
 import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useContext, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
@@ -580,6 +581,12 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
       if (chatId && continuitySourceRef.current === draftOwnerRef.current && verifiedChatContinuity(initialChat, { id: draftOwnerRef.current || '', jid: initialChat?.jid || '' })) {
         if (restored && (restored.text || restored.quote || restored.quick || restored.attachment)) setOtherContinuityDrafts(rows => [...rows, { id: chatId + ':' + rows.length, draft: restored }])
         draftCacheRef.current.set(chatId, snapshot)
+        // The active draft moved with this verified transport. Do not offer
+        // its former owner as another copy of the same draft.
+        if (draftOwnerRef.current) {
+          draftCacheRef.current.delete(draftOwnerRef.current)
+          continuityAlternativesRef.current.delete(draftOwnerRef.current)
+        }
         const cached = messagesCacheRef.current.get(draftOwnerRef.current || '')
         if (cached) messagesCacheRef.current.set(chatId, { ...cached, messages: cached.messages.map(message => ({ ...message, chat_id: chatId })) })
         continuityAnchorRef.current = { ...captureConversationAnchor(messagesContainerRef.current, chatId), chatId }
@@ -598,6 +605,21 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     }
     if (chatId) draftCacheRef.current.set(chatId, snapshot)
   }, [chatId, messageText, messageMentions, quickReplyDraft, replyingTo, attachmentDraft])
+  // When the active chat remains the root, a different physical chat may
+  // still own a draft. Offer it separately only after authenticated proof.
+  useLayoutEffect(() => {
+    if (!chatId || chat?.id !== chatId || !verifiedChatContinuity(chat, chat)) return
+    const alternatives: typeof otherContinuityDrafts = []
+    for (const id of chat.alias_chat_ids || []) {
+      if (id === chatId) continue
+      const draft = draftCacheRef.current.get(id)
+      if (draft && (draft.text || draft.quote || draft.quick || draft.attachment)) alternatives.push({ id, draft })
+      alternatives.push(...(continuityAlternativesRef.current.get(id) || []))
+      draftCacheRef.current.delete(id)
+      continuityAlternativesRef.current.delete(id)
+    }
+    if (alternatives.length) setOtherContinuityDrafts(current => [...current, ...alternatives])
+  }, [chatId, chat?.id, chat?.binding_revision, chat?.binding_state, chat?.alias_chat_ids])
   useOperationalOverlayRegistration(showQuickReply && !suspended, 'chat-quick-replies')
 
   // Typing indicator
@@ -2150,6 +2172,14 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
             const focused = document.activeElement
             continuityFocusRef.current = Boolean(focused instanceof HTMLElement && panelRef.current?.contains(focused) && focused.closest('textarea,input,[contenteditable="true"]'))
             cancelPreparedSends(); setDeviceValidationState('validating'); void refreshCanonicalDevice(chatId)
+          }
+        } else if (eventType === 'contact_update') {
+          const change = contactChange(data)
+          const parent = chatSnapshotRef.current?.contact_id
+          if (change?.action === 'merged' && parent && (change.contactId === parent || change.removed.includes(parent))) {
+            cancelPreparedSends()
+            setDeviceValidationState('validating')
+            void fetchChatDetails(chatId)
           }
         } else if (eventType === 'chat_sender_changed' && payload?.chat_id === chatId) {
           // A different session may reopen the shared chat through another channel.

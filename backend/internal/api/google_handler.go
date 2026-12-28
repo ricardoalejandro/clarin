@@ -532,33 +532,8 @@ func (s *Server) syncContactToGoogle(ctx context.Context, accountID, contactID u
 	// Build Google Person
 	person := s.buildGooglePerson(contact, groupID)
 
-	// Debug: log what we're sending
-	nameToSend := ""
-	if len(person.Names) > 0 {
-		nameToSend = person.Names[0].GivenName
-		if person.Names[0].FamilyName != "" {
-			nameToSend += " / " + person.Names[0].FamilyName
-		}
-	}
-	customName, contactName, phone := "<nil>", "<nil>", "<nil>"
-	if contact.CustomName != nil {
-		customName = *contact.CustomName
-	}
-	if contact.Name != nil {
-		contactName = *contact.Name
-	}
-	if contact.Phone != nil {
-		phone = *contact.Phone
-	}
-	resName := "<nil>"
-	if contact.GoogleResourceName != nil {
-		resName = *contact.GoogleResourceName
-	}
-	log.Printf("[GOOGLE] Syncing contact %s (custom_name=%q, name=%q, phone=%s) → sending name=%q to Google resource=%s",
-		contactID, customName, contactName, phone, nameToSend, resName)
-
 	// Try the operation, refresh token on 401 and retry once
-	result, err := s.doGoogleSync(ctx, accessToken, contact, person, groupID)
+	result, err := doGoogleSync(ctx, s.googleClient, accessToken, contact, person)
 	if err != nil && strings.Contains(err.Error(), "status 401") && refreshToken != "" {
 		log.Printf("[GOOGLE] Got 401 for contact %s, attempting token refresh...", contactID)
 		newToken, refreshErr := s.googleClient.RefreshAccessToken(ctx, refreshToken)
@@ -569,7 +544,7 @@ func (s *Server) syncContactToGoogle(ctx context.Context, accountID, contactID u
 		}
 		log.Printf("[GOOGLE] Token refreshed successfully for account %s", accountID)
 		_ = s.repos.Account.UpdateGoogleAccessToken(ctx, accountID, newToken.AccessToken)
-		result, err = s.doGoogleSync(ctx, newToken.AccessToken, contact, person, groupID)
+		result, err = doGoogleSync(ctx, s.googleClient, newToken.AccessToken, contact, person)
 	}
 
 	if err != nil {
@@ -577,16 +552,6 @@ func (s *Server) syncContactToGoogle(ctx context.Context, accountID, contactID u
 		_ = s.repos.Contact.SetGoogleSyncError(ctx, contactID, syncErr)
 		return nil, fmt.Errorf("Google API error: %w", err)
 	}
-
-	// Log sync result
-	resultName := ""
-	if len(result.Names) > 0 {
-		resultName = result.Names[0].GivenName
-		if result.Names[0].FamilyName != "" {
-			resultName += " " + result.Names[0].FamilyName
-		}
-	}
-	log.Printf("[GOOGLE] Sync result for %s: resource=%s, google_name=%q", contactID, result.ResourceName, resultName)
 
 	// Add to group if needed
 	if groupID != "" && result.ResourceName != "" {
@@ -688,19 +653,21 @@ func (s *Server) buildGooglePerson(contact *domain.Contact, groupID string) *goo
 	return person
 }
 
-// doGoogleSync performs the actual Google API call (create or update)
-func (s *Server) doGoogleSync(ctx context.Context, accessToken string, contact *domain.Contact, person *googleclient.Person, groupID string) (*googleclient.Person, error) {
-	var result *googleclient.Person
-	var err error
+type googleContactWriter interface {
+	CreateContact(context.Context, string, *googleclient.Person) (*googleclient.Person, error)
+	UpdateContact(context.Context, string, string, *googleclient.Person, string) (*googleclient.Person, error)
+}
 
-	if contact.GoogleResourceName != nil && *contact.GoogleResourceName != "" {
-		result, err = s.googleClient.UpdateContact(ctx, accessToken, *contact.GoogleResourceName, person, "")
-		if err != nil && !strings.Contains(err.Error(), "status 401") {
-			// Non-auth error (e.g. 404), try create
-			result, err = s.googleClient.CreateContact(ctx, accessToken, person)
-		}
-	} else {
-		result, err = s.googleClient.CreateContact(ctx, accessToken, person)
+// Linked resources must be reconciled explicitly after a remote consolidation.
+// A stale resource, rate limit, conflict or lost response never authorizes a
+// second creation. A 401 can still be retried against the same resource.
+func doGoogleSync(ctx context.Context, client googleContactWriter, accessToken string, contact *domain.Contact, person *googleclient.Person) (*googleclient.Person, error) {
+	if contact.GoogleResourceName == nil || *contact.GoogleResourceName == "" {
+		return client.CreateContact(ctx, accessToken, person)
+	}
+	result, err := client.UpdateContact(ctx, accessToken, *contact.GoogleResourceName, person, "")
+	if err != nil && !strings.Contains(err.Error(), "status 401") {
+		return nil, fmt.Errorf("No se pudo actualizar la ficha de Google. Revisa el vínculo antes de volver a sincronizar")
 	}
 	return result, err
 }

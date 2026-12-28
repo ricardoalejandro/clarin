@@ -1739,7 +1739,7 @@ type contactIdentityQuerier interface {
 
 func findContactAliasID(ctx context.Context, db contactIdentityQuerier, accountID uuid.UUID, jid, phone string) (*uuid.UUID, error) {
 	normalizedJID := strings.ToLower(strings.TrimSpace(jid))
-	normalizedPhone := normalizeAliasValue("phone", firstNonEmptyPlain(phone, phoneFromJID(jid)))
+	normalizedPhone := normalizeAliasValue("phone", firstNonEmptyPlain(phone, phoneFromJID(canonicalPeerAddress(jid))))
 	if normalizedJID == "" && normalizedPhone == "" {
 		return nil, nil
 	}
@@ -1766,7 +1766,7 @@ func findContactAliasID(ctx context.Context, db contactIdentityQuerier, accountI
 
 func contactIdentityConflictsWithOwner(ctx context.Context, db contactIdentityQuerier, accountID, ownerID uuid.UUID, jid, phone string) (bool, error) {
 	normalizedJID := strings.ToLower(strings.TrimSpace(jid))
-	normalizedPhone := normalizeAliasValue("phone", firstNonEmptyPlain(phone, phoneFromJID(jid)))
+	normalizedPhone := normalizeAliasValue("phone", firstNonEmptyPlain(phone, phoneFromJID(canonicalPeerAddress(jid))))
 	if normalizedJID == "" && normalizedPhone == "" {
 		return false, nil
 	}
@@ -1901,6 +1901,11 @@ const whatsAppWebChannelSQL = `(c.channel_key='whatsapp_web'
  (c.channel_key ~ '^whatsapp_web_group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   OR c.channel_key=('whatsapp_web_owner:'||c.whatsapp_owner_id::text))))`
 
+// The oldest pending message can belong to a source. Keep the predicate,
+// cursor order and projected state aligned even after another root insert.
+const conversationWaitingSQL = `LEAST(c.waiting_since,
+ (SELECT min(src.waiting_since) FROM chats src WHERE src.account_id=c.account_id AND src.canonical_chat_id=c.id))`
+
 func chatMembership(accountID uuid.UUID, filter domain.ChatFilter) (string, []any) {
 	// The count and page share only membership predicates. Joins used to display
 	// each row belong after the page boundary and must not inflate the count.
@@ -1961,7 +1966,7 @@ func chatMembership(accountID uuid.UUID, filter domain.ChatFilter) (string, []an
 	if filter.PendingOnly {
 		// Pending is a direct-chat constraint independent of the selected kind.
 		// Intersecting it with kind=group must be empty, never fall back to directs.
-		baseQuery += " AND c.jid NOT LIKE '%@g.us' AND c.waiting_since IS NOT NULL"
+		baseQuery += " AND c.jid NOT LIKE '%@g.us' AND " + conversationWaitingSQL + " IS NOT NULL"
 	}
 	// Archived filter
 	if !filter.Archived {
@@ -2046,10 +2051,10 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	pageOrder := chatPinOrderSQL
 	if filter.PendingOnly {
 		if filter.AfterWaitingAt != nil {
-			selectQuery += fmt.Sprintf(" AND (c.waiting_since,c.id)>($%d::timestamptz,$%d::uuid)", argNum, argNum+1)
+			selectQuery += fmt.Sprintf(" AND ("+conversationWaitingSQL+",c.id)>($%d::timestamptz,$%d::uuid)", argNum, argNum+1)
 			args = append(args, *filter.AfterWaitingAt, filter.AfterID)
 		}
-		pageOrder = "c.waiting_since,c.id"
+		pageOrder = conversationWaitingSQL + ",c.id"
 	} else {
 		cursorSQL, cursorArgs := chatListCursorSQL(filter.ListCursor, argNum)
 		selectQuery += cursorSQL
@@ -2071,7 +2076,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,
 		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,COALESCE(ctc.whatsapp_username,''),` + chatObservedUsernameSQL + `,
 		(c.jid NOT LIKE '%@g.us' AND EXISTS (SELECT 1 FROM leads l WHERE l.account_id=c.account_id AND l.jid=c.jid AND l.is_blocked)),
-		c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
+		` + conversationWaitingSQL + `,c.state_version
 		FROM page cp JOIN chats c ON c.account_id=$1 AND c.id=cp.id
 		LEFT JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id
 		LEFT JOIN contacts ctc ON ctc.account_id=c.account_id AND ctc.id=c.contact_id
@@ -2093,10 +2098,11 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 			&chat.CreatedAt, &chat.UpdatedAt,
 			&chat.DeviceName, &chat.DevicePhone,
 			&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName,
-			&chat.WhatsAppUsername, &chat.ObservedUsername, &chat.LeadIsBlocked, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
+			&chat.WhatsAppUsername, &chat.ObservedUsername, &chat.LeadIsBlocked, &chat.WaitingSince, &chat.StateVersion,
 		); err != nil {
 			return nil, 0, err
 		}
+		chat.NeedsReply = chat.WaitingSince != nil
 		setChatIdentityState(chat)
 		chats = append(chats, chat)
 	}
@@ -2345,12 +2351,8 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 	if err := lockLinkPreviewReferenceWrite(ctx, tx, msg.AccountID); err != nil {
 		return err
 	}
-	if err := LockMessageConversationTx(ctx, tx, msg.AccountID, msg.ChatID); err != nil {
-		return err
-	}
-	var lockedChat uuid.UUID
-	var lockedChatJID string
-	if err := tx.QueryRow(ctx, `SELECT id,jid FROM chats WHERE account_id=$1 AND id=$2 AND canonical_chat_id IS NULL FOR UPDATE`, msg.AccountID, msg.ChatID).Scan(&lockedChat, &lockedChatJID); err != nil {
+	lockedChatJID, reviewed, err := lockMessageTargetTx(ctx, tx, msg)
+	if err != nil {
 		return err
 	}
 	if msg.MediaAssetID != nil {
@@ -2447,6 +2449,18 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 	}
 	var queuedEvents []uuid.UUID
 	if created {
+		if reviewed {
+			replay, replayErr := reviewedMessageReplayTx(ctx, tx, msg)
+			if replayErr != nil {
+				return replayErr
+			}
+			if replay {
+				if err = tx.Commit(ctx); err != nil {
+					return err
+				}
+				return pgx.ErrNoRows
+			}
+		}
 		if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
 			return err
 		}
@@ -2638,8 +2652,12 @@ func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID, chatID
 	if err = lockLinkPreviewReferenceWrite(ctx, tx, accountID); err != nil {
 		return err
 	}
-	var locked uuid.UUID
-	if err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE account_id=$1 AND id=$2 FOR UPDATE`, accountID, chatID).Scan(&locked); err != nil {
+	root, ids, err := lockConversationChatsTx(ctx, tx, accountID, chatID)
+	if err != nil {
+		return err
+	}
+	chatID = root
+	if err = requireLogicalMessageReferenceTx(ctx, tx, accountID, chatID, messageID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `UPDATE messages m SET is_revoked=true,body=NULL,link_preview=NULL,link_preview_media_asset_id=NULL WHERE m.account_id=$1 AND m.message_id=$3 AND `+privateMutationScopeSQL, accountID, chatID, messageID); err != nil {
@@ -2647,9 +2665,9 @@ func (r *MessageRepository) MarkAsRevoked(ctx context.Context, accountID, chatID
 	}
 	if _, err = tx.Exec(ctx, `UPDATE chats c SET
 	 unread_count=(SELECT COUNT(*) FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE)),
-	 waiting_since=(SELECT MIN(timestamp) FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND NOT m.is_from_me AND NOT COALESCE(m.is_revoked,FALSE) AND COALESCE(m.sender->>'origin','')<>'history'
+	 waiting_since=(SELECT MIN(timestamp) FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id AND c.jid NOT LIKE '%@g.us' AND NOT m.is_from_me AND NOT COALESCE(m.is_revoked,FALSE) AND COALESCE(m.sender->>'origin','')<>'history'
 	 AND (c.attention_through_at IS NULL OR (m.timestamp,m.id)>(c.attention_through_at,c.attention_through_id))),state_version=state_version+1
-	 WHERE c.account_id=$1 AND c.id=$2`, accountID, chatID); err != nil {
+	 WHERE c.account_id=$1 AND c.id=ANY($2::uuid[])`, accountID, ids); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -2833,6 +2851,7 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 		)`, argNum, argNum, argNum, argNum, argNum, argNum, argNum, argNum, argNum)
 		args = append(args, "%"+filter.Search+"%")
 		argNum++
+		baseQuery = strings.TrimSuffix(baseQuery, ")") + fmt.Sprintf(` OR EXISTS (SELECT 1 FROM contact_review_names rn WHERE rn.account_id=contacts.account_id AND rn.contact_id=contacts.id AND rn.label ILIKE $%[1]d) OR EXISTS (SELECT FROM contact_phones cp WHERE cp.contact_id=contacts.id AND cp.phone ILIKE $%[1]d))`, argNum-1)
 		if extra, value := usernameSearchClause(filter.Search, argNum, false); extra != "" {
 			baseQuery = strings.TrimSuffix(baseQuery, ")") + extra + ")"
 			args = append(args, value)
@@ -2966,6 +2985,7 @@ func (r *ContactRepository) GetByAccountIDWithFilters(ctx context.Context, accou
 		)`, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum, selectArgNum)
 		selectArgs = append(selectArgs, "%"+filter.Search+"%")
 		selectArgNum++
+		selectQuery = strings.TrimSuffix(selectQuery, ")") + fmt.Sprintf(` OR EXISTS (SELECT FROM contact_review_names rn WHERE rn.account_id=c.account_id AND rn.contact_id=c.id AND rn.label ILIKE $%[1]d) OR EXISTS (SELECT FROM contact_phones cp WHERE cp.contact_id=c.id AND cp.phone ILIKE $%[1]d))`, selectArgNum-1)
 		if extra, value := usernameSearchClause(filter.Search, selectArgNum, false); extra != "" {
 			selectQuery = strings.TrimSuffix(selectQuery, ")") + extra + ")"
 			selectArgs = append(selectArgs, value)
@@ -3181,7 +3201,7 @@ func (r *ContactRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 		SELECT id, account_id, device_id, jid, phone, name, last_name, short_name, custom_name, push_name, avatar_url,
 		       email, company, age, dni, birth_date, address, distrito, ocupacion, tags, notes, source, is_group, created_at, updated_at,
 		       google_sync, google_resource_name, google_synced_at, google_sync_error,
-		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason
+		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason, COALESCE(whatsapp_username,'')
 		FROM contacts WHERE id = $1
 	`, id).Scan(
 		&contact.ID, &contact.AccountID, &contact.DeviceID, &contact.JID, &contact.Phone,
@@ -3189,7 +3209,7 @@ func (r *ContactRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 		&contact.Email, &contact.Company, &contact.Age, &contact.DNI, &contact.BirthDate, &contact.Address, &contact.Distrito, &contact.Ocupacion, &contact.Tags, &contact.Notes, &contact.Source,
 		&contact.IsGroup, &contact.CreatedAt, &contact.UpdatedAt,
 		&contact.GoogleSync, &contact.GoogleResourceName, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
-		&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason,
+		&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason, &contact.WhatsAppUsername,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -3203,7 +3223,7 @@ func (r *ContactRepository) GetByIDForAccount(ctx context.Context, accountID, id
 		SELECT id, account_id, device_id, jid, phone, name, last_name, short_name, custom_name, push_name, avatar_url,
 		       email, company, age, dni, birth_date, address, distrito, ocupacion, tags, notes, source, is_group, created_at, updated_at,
 		       google_sync, google_resource_name, google_synced_at, google_sync_error,
-		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason
+		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason, COALESCE(whatsapp_username,'')
 		FROM contacts WHERE account_id = $1 AND id = $2
 	`, accountID, id).Scan(
 		&contact.ID, &contact.AccountID, &contact.DeviceID, &contact.JID, &contact.Phone,
@@ -3211,7 +3231,7 @@ func (r *ContactRepository) GetByIDForAccount(ctx context.Context, accountID, id
 		&contact.Email, &contact.Company, &contact.Age, &contact.DNI, &contact.BirthDate, &contact.Address, &contact.Distrito, &contact.Ocupacion, &contact.Tags, &contact.Notes, &contact.Source,
 		&contact.IsGroup, &contact.CreatedAt, &contact.UpdatedAt,
 		&contact.GoogleSync, &contact.GoogleResourceName, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
-		&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason,
+		&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason, &contact.WhatsAppUsername,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -3491,107 +3511,11 @@ func (r *ContactRepository) FindDuplicateGroups(ctx context.Context, accountID u
 }
 
 func (r *ContactRepository) FindDuplicateGroupsForActor(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool) ([]*domain.ContactDuplicateGroup, error) {
-	rows, err := r.db.Query(ctx, `
-		WITH normalized AS (
-			SELECT c.id,
-			       regexp_replace(COALESCE(NULLIF(c.phone, ''), split_part(c.jid, '@', 1)), '[^0-9]', '', 'g') AS normalized_phone
-			FROM contacts c
-			WHERE c.account_id = $1 AND c.is_group = FALSE
-		), duplicate_keys AS (
-			SELECT normalized_phone
-			FROM normalized
-			WHERE normalized_phone <> ''
-			GROUP BY normalized_phone
-			HAVING COUNT(*) > 1
-		)
-		SELECT c.id, c.account_id, c.device_id, c.jid, c.phone, c.name, c.last_name, c.short_name, c.custom_name, c.push_name,
-		       c.avatar_url, c.email, c.company, c.age, c.dni, c.birth_date, c.address, c.distrito, c.ocupacion, c.tags, c.notes,
-		       c.source, c.is_group, c.created_at, c.updated_at, c.google_sync, c.google_resource_name, c.google_synced_at, c.google_sync_error,
-		       n.normalized_phone
-		FROM contacts c
-		JOIN normalized n ON n.id = c.id
-		JOIN duplicate_keys dk ON dk.normalized_phone = n.normalized_phone
-		WHERE c.account_id = $1 AND c.is_group = FALSE
-		ORDER BY n.normalized_phone, c.updated_at DESC
-	`, accountID)
+	page, err := r.ContactReviews(ctx, ReviewAccess{Account: accountID, Actor: actorID, Tasks: taskDataAllowed}, "pending", 0, 100)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	grouped := map[string][]*domain.ContactDuplicateCandidate{}
-	order := []string{}
-	for rows.Next() {
-		contact := &domain.Contact{}
-		normalizedPhone := ""
-		if err := rows.Scan(
-			&contact.ID, &contact.AccountID, &contact.DeviceID, &contact.JID, &contact.Phone,
-			&contact.Name, &contact.LastName, &contact.ShortName, &contact.CustomName, &contact.PushName, &contact.AvatarURL,
-			&contact.Email, &contact.Company, &contact.Age, &contact.DNI, &contact.BirthDate, &contact.Address, &contact.Distrito, &contact.Ocupacion, &contact.Tags, &contact.Notes,
-			&contact.Source, &contact.IsGroup, &contact.CreatedAt, &contact.UpdatedAt, &contact.GoogleSync, &contact.GoogleResourceName, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
-			&normalizedPhone,
-		); err != nil {
-			return nil, err
-		}
-		counts, _ := r.countContactRelations(ctx, accountID, actorID, taskDataAllowed, []uuid.UUID{contact.ID})
-		if _, ok := grouped[normalizedPhone]; !ok {
-			order = append(order, normalizedPhone)
-		}
-		grouped[normalizedPhone] = append(grouped[normalizedPhone], &domain.ContactDuplicateCandidate{Contact: contact, Counts: counts})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	groups := make([]*domain.ContactDuplicateGroup, 0, len(order))
-	for _, phone := range order {
-		candidates := grouped[phone]
-		groups = append(groups, &domain.ContactDuplicateGroup{
-			GroupKey:          "phone:" + phone,
-			NormalizedPhone:   phone,
-			Confidence:        "high",
-			Reason:            "same_normalized_phone",
-			RecommendedKeepID: recommendedContactToKeep(candidates),
-			Contacts:          candidates,
-		})
-	}
-	return groups, nil
-}
-
-func (r *ContactRepository) PreviewMergeContacts(ctx context.Context, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID) (*domain.ContactMergePreview, error) {
-	return r.PreviewMergeContactsForActor(ctx, accountID, uuid.Nil, false, keepID, mergeIDs)
-}
-
-func (r *ContactRepository) PreviewMergeContactsForActor(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool, keepID uuid.UUID, mergeIDs []uuid.UUID) (*domain.ContactMergePreview, error) {
-	mergeIDs = uniqueUUIDsExcluding(mergeIDs, keepID)
-	if len(mergeIDs) == 0 {
-		return nil, fmt.Errorf("provide merge_ids")
-	}
-	allIDs := append([]uuid.UUID{keepID}, mergeIDs...)
-	contacts, err := r.getContactsByIDsForAccount(ctx, accountID, allIDs)
-	if err != nil {
-		return nil, err
-	}
-	if len(contacts) != len(allIDs) {
-		return nil, fmt.Errorf("all contacts must exist in the selected account")
-	}
-	keep := contacts[keepID]
-	if keep == nil {
-		return nil, fmt.Errorf("contact to keep not found")
-	}
-	counts, _ := r.countContactRelations(ctx, accountID, actorID, taskDataAllowed, mergeIDs)
-	leads, err := r.getMergeLeadPreview(ctx, accountID, allIDs)
-	if err != nil {
-		return nil, err
-	}
-	return &domain.ContactMergePreview{
-		KeepID:   keepID,
-		MergeIDs: mergeIDs,
-		Fields:   buildMergeFieldPreview(keep, contacts, mergeIDs),
-		Leads:    leads,
-		Counts:   counts,
-		Warnings: r.googleMergeWarnings(keep, contacts, mergeIDs),
-	}, nil
+	return page.Groups, nil
 }
 
 // GetContactsWithDuplicateLeads returns contacts with genuinely probable
@@ -3610,103 +3534,24 @@ func (r *ContactRepository) GetContactsWithDuplicateLeads(ctx context.Context, a
 	return count, err
 }
 
+// MergeContacts supports the internal program migration fixture. Keep the same
+// review and conflict checks, with no access from legacy HTTP clients.
 func (r *ContactRepository) MergeContacts(ctx context.Context, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID, mergedBy *uuid.UUID) (*domain.ContactMergeResult, error) {
-	return r.MergeContactsForActor(ctx, accountID, uuid.Nil, false, keepID, mergeIDs, mergedBy)
-}
-
-func (r *ContactRepository) MergeContactsForActor(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool, keepID uuid.UUID, mergeIDs []uuid.UUID, mergedBy *uuid.UUID) (*domain.ContactMergeResult, error) {
-	mergeIDs = uniqueUUIDsExcluding(mergeIDs, keepID)
-	if len(mergeIDs) == 0 {
-		return nil, fmt.Errorf("provide merge_ids")
+	a := ReviewAccess{Account: accountID, Events: true, Programs: true, Leads: true, Chats: true}
+	if mergedBy != nil {
+		a.Actor = *mergedBy
 	}
-	movedCounts, _ := r.countContactRelations(ctx, accountID, actorID, taskDataAllowed, mergeIDs)
-
-	tx, err := r.db.Begin(ctx)
+	req := ReviewRequest{Kind: "contacts", KeepID: keepID, MergeIDs: mergeIDs}
+	plan, err := r.PreviewMergeContactsForActor(ctx, a, req)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
-
-	allIDs := append([]uuid.UUID{keepID}, mergeIDs...)
-	contacts, err := r.loadContactsForMerge(ctx, tx, accountID, allIDs)
+	req.Token = plan.Token
+	result, err := r.MergeContactsForActor(ctx, a, req)
 	if err != nil {
 		return nil, err
 	}
-	if len(contacts) != len(allIDs) {
-		return nil, fmt.Errorf("all contacts must exist in the selected account")
-	}
-	keep := contacts[keepID]
-	if keep == nil {
-		return nil, fmt.Errorf("contact to keep not found")
-	}
-
-	if err := r.mergeContactProfile(ctx, tx, keep, contacts, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.insertMergeAliases(ctx, tx, accountID, keepID, contacts, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeContactTags(ctx, tx, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeContactPhones(ctx, tx, keep, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeContactDeviceNames(ctx, tx, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeCustomFieldValues(ctx, tx, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeEventParticipants(ctx, tx, accountID, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.mergeProgramParticipants(ctx, tx, accountID, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-	if err := r.relinkContactReferences(ctx, tx, accountID, keepID, mergeIDs); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM contacts WHERE account_id = $1 AND id = ANY($2)`, accountID, mergeIDs); err != nil {
-		return nil, err
-	}
-
-	summary, _ := json.Marshal(map[string]interface{}{
-		"moved_counts": movedCounts,
-	})
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO contact_merge_audit (account_id, keep_contact_id, merged_contact_ids, merged_by, summary)
-		VALUES ($1, $2, $3, $4, $5)
-	`, accountID, keepID, mergeIDs, mergedBy, summary); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	mergedContact, err := r.GetByID(ctx, keepID)
-	if err != nil {
-		return nil, err
-	}
-	return &domain.ContactMergeResult{
-		MergedContact: mergedContact,
-		MovedCounts:   movedCounts,
-		Warnings:      r.googleMergeWarnings(keep, contacts, mergeIDs),
-	}, nil
-}
-
-func uniqueUUIDsExcluding(ids []uuid.UUID, exclude uuid.UUID) []uuid.UUID {
-	seen := map[uuid.UUID]bool{exclude: true}
-	result := make([]uuid.UUID, 0, len(ids))
-	for _, id := range ids {
-		if id == uuid.Nil || seen[id] {
-			continue
-		}
-		seen[id] = true
-		result = append(result, id)
-	}
-	return result
+	return &domain.ContactMergeResult{MergedContact: result.Contact, MovedCounts: plan.Counts}, nil
 }
 
 func recommendedContactToKeep(candidates []*domain.ContactDuplicateCandidate) uuid.UUID {
@@ -3731,26 +3576,26 @@ func recommendedContactToKeep(candidates []*domain.ContactDuplicateCandidate) uu
 	return best.Contact.ID
 }
 
-func (r *ContactRepository) countContactRelations(ctx context.Context, accountID, actorID uuid.UUID, taskDataAllowed bool, contactIDs []uuid.UUID) (domain.ContactRelationCounts, error) {
+func countContactRelations(ctx context.Context, tx pgx.Tx, accountID, actorID uuid.UUID, taskDataAllowed, programAllowed bool, contactIDs []uuid.UUID) (domain.ContactRelationCounts, error) {
 	var counts domain.ContactRelationCounts
 	if len(contactIDs) == 0 {
 		return counts, nil
 	}
-	err := r.db.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM leads WHERE account_id = $1 AND contact_id = ANY($2)),
-			(SELECT COUNT(*) FROM chats WHERE account_id = $1 AND contact_id = ANY($2)),
+			(SELECT COUNT(*) FROM chats WHERE account_id = $1 AND contact_id = ANY($2) AND canonical_chat_id IS NULL),
 			(SELECT COUNT(*) FROM tasks task
 			 JOIN task_lists task_list ON task_list.account_id=task.account_id AND task_list.id=task.list_id
 			 WHERE task.account_id = $1 AND task.contact_id = ANY($2) AND task.deleted_at IS NULL
 			   AND $3::boolean AND `+taskActorCanViewSQL("task", "task_list", "$4")+`),
-			(SELECT COUNT(*) FROM interactions WHERE account_id = $1 AND contact_id = ANY($2)),
+			(SELECT COUNT(*) FROM interactions WHERE account_id = $1 AND contact_id = ANY($2)) + (SELECT COUNT(*) FROM program_participant_notes WHERE account_id=$1 AND contact_id=ANY($2) AND $5::boolean),
 			(SELECT COUNT(*) FROM event_participants ep JOIN events e ON e.id = ep.event_id WHERE e.account_id = $1 AND ep.contact_id = ANY($2)),
 			(SELECT COUNT(*) FROM program_participants pp JOIN programs p ON p.id = pp.program_id WHERE p.account_id = $1 AND pp.contact_id = ANY($2)),
 			(SELECT COUNT(*) FROM campaign_recipients cr JOIN campaigns ca ON ca.id = cr.campaign_id WHERE ca.account_id = $1 AND cr.contact_id = ANY($2)),
 			(SELECT COUNT(*) FROM custom_field_values WHERE contact_id = ANY($2)),
 			(SELECT COUNT(*) FROM contact_tags WHERE contact_id = ANY($2))
-	`, accountID, contactIDs, taskDataAllowed, actorID).Scan(
+	`, accountID, contactIDs, taskDataAllowed, actorID, programAllowed).Scan(
 		&counts.Leads, &counts.Chats, &counts.Tasks, &counts.Interactions, &counts.Events,
 		&counts.Programs, &counts.CampaignRecipients, &counts.CustomFields, &counts.Tags,
 	)
@@ -3763,7 +3608,7 @@ func (r *ContactRepository) getContactsByIDsForAccount(ctx context.Context, acco
 		       avatar_media_asset_id,avatar_source,avatar_updated_at,COALESCE(avatar_revision,0),
 		       email, company, age, dni, birth_date, address, distrito, ocupacion, tags, notes, source, is_group, created_at, updated_at,
 		       google_sync, google_resource_name, google_synced_at, google_sync_error,
-		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason
+		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason, COALESCE(whatsapp_username,''), avatar_checked_at
 		FROM contacts
 		WHERE account_id = $1 AND id = ANY($2)
 	`, accountID, ids)
@@ -3780,10 +3625,10 @@ func (r *ContactRepository) loadContactsForMerge(ctx context.Context, tx pgx.Tx,
 		       avatar_media_asset_id,avatar_source,avatar_updated_at,COALESCE(avatar_revision,0),
 		       email, company, age, dni, birth_date, address, distrito, ocupacion, tags, notes, source, is_group, created_at, updated_at,
 		       google_sync, google_resource_name, google_synced_at, google_sync_error,
-		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason
+		       do_not_contact, do_not_contact_at, do_not_contact_by, do_not_contact_reason, COALESCE(whatsapp_username,''), avatar_checked_at
 		FROM contacts
 		WHERE account_id = $1 AND id = ANY($2)
-		FOR UPDATE
+		ORDER BY id FOR UPDATE
 	`, accountID, ids)
 	if err != nil {
 		return nil, err
@@ -3803,7 +3648,7 @@ func scanContactMap(rows pgx.Rows) (map[uuid.UUID]*domain.Contact, error) {
 			&contact.Email, &contact.Company, &contact.Age, &contact.DNI, &contact.BirthDate, &contact.Address, &contact.Distrito, &contact.Ocupacion, &contact.Tags, &contact.Notes, &contact.Source,
 			&contact.IsGroup, &contact.CreatedAt, &contact.UpdatedAt,
 			&contact.GoogleSync, &contact.GoogleResourceName, &contact.GoogleSyncedAt, &contact.GoogleSyncError,
-			&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason,
+			&contact.DoNotContact, &contact.DoNotContactAt, &contact.DoNotContactBy, &contact.DoNotContactReason, &contact.WhatsAppUsername, &contact.AvatarCheckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3812,8 +3657,8 @@ func scanContactMap(rows pgx.Rows) (map[uuid.UUID]*domain.Contact, error) {
 	return contacts, rows.Err()
 }
 
-func (r *ContactRepository) getMergeLeadPreview(ctx context.Context, accountID uuid.UUID, contactIDs []uuid.UUID) ([]domain.ContactMergeLeadPreview, error) {
-	rows, err := r.db.Query(ctx, `
+func getMergeLeadPreview(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, contactIDs []uuid.UUID) ([]domain.ContactMergeLeadPreview, error) {
+	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.contact_id, COALESCE(c.custom_name,c.name,c.push_name), c.phone,
 		       pp.name, ps.name, l.is_archived, l.is_blocked, l.created_at
 		FROM leads l
@@ -3821,7 +3666,7 @@ func (r *ContactRepository) getMergeLeadPreview(ctx context.Context, accountID u
 		LEFT JOIN pipelines pp ON pp.id = l.pipeline_id
 		LEFT JOIN pipeline_stages ps ON ps.id = l.stage_id
 		WHERE l.account_id = $1 AND l.contact_id = ANY($2)
-		ORDER BY l.created_at DESC
+		ORDER BY l.created_at DESC,l.id
 	`, accountID, contactIDs)
 	if err != nil {
 		return nil, err
@@ -3947,6 +3792,27 @@ func firstTimePtr(current *time.Time, contacts map[uuid.UUID]*domain.Contact, me
 }
 
 func (r *ContactRepository) mergeContactProfile(ctx context.Context, tx pgx.Tx, keep *domain.Contact, contacts map[uuid.UUID]*domain.Contact, mergeIDs []uuid.UUID) error {
+	if err := captureContactMergeSnapshots(ctx, tx, keep.AccountID, append([]uuid.UUID{keep.ID}, mergeIDs...)); err != nil {
+		return err
+	}
+	// Google fields are set together by the reviewed choice. Only carry a
+	// declared username from other records when all declarations agree.
+	if keep.WhatsAppUsername == "" {
+		var candidate string
+		for _, id := range mergeIDs {
+			c := contacts[id]
+			if c == nil || c.WhatsAppUsername == "" {
+				continue
+			}
+			value, err := domain.NormalizeWhatsAppUsername(c.WhatsAppUsername)
+			if err != nil || (candidate != "" && !strings.EqualFold(candidate, value)) {
+				candidate = ""
+				break
+			}
+			candidate = value
+		}
+		keep.WhatsAppUsername = candidate
+	}
 	tags := append([]string{}, keep.Tags...)
 	seenTags := map[string]bool{}
 	for _, tag := range tags {
@@ -3961,12 +3827,6 @@ func (r *ContactRepository) mergeContactProfile(ctx context.Context, tx pgx.Tx, 
 					tags = append(tags, tag)
 				}
 			}
-			if keep.GoogleResourceName == nil && c.GoogleResourceName != nil {
-				keep.GoogleResourceName = c.GoogleResourceName
-				keep.GoogleSyncedAt = c.GoogleSyncedAt
-				keep.GoogleSyncError = c.GoogleSyncError
-			}
-			keep.GoogleSync = keep.GoogleSync || c.GoogleSync
 			if c.DoNotContact && (!keep.DoNotContact || keep.DoNotContactAt == nil || (c.DoNotContactAt != nil && c.DoNotContactAt.After(*keep.DoNotContactAt))) {
 				keep.DoNotContact = true
 				keep.DoNotContactAt = c.DoNotContactAt
@@ -3981,19 +3841,21 @@ func (r *ContactRepository) mergeContactProfile(ctx context.Context, tx pgx.Tx, 
 	keep.CustomName = firstStringPtr(keep.CustomName, contacts, mergeIDs, func(c *domain.Contact) *string { return c.CustomName })
 	keep.PushName = firstStringPtr(keep.PushName, contacts, mergeIDs, func(c *domain.Contact) *string { return c.PushName })
 	keep.AvatarURL = firstStringPtr(keep.AvatarURL, contacts, mergeIDs, func(c *domain.Contact) *string { return c.AvatarURL })
-	if keep.AvatarMediaAssetID == nil {
+	if keep.AvatarMediaAssetID == nil || cleanStringPtr(keep.AvatarSource) != "manual" {
 		for _, id := range mergeIDs {
 			candidate := contacts[id]
-			if candidate == nil || candidate.AvatarMediaAssetID == nil {
+			if candidate == nil || candidate.AvatarMediaAssetID == nil || (keep.AvatarMediaAssetID != nil && cleanStringPtr(candidate.AvatarSource) != "manual") {
 				continue
 			}
 			keep.AvatarMediaAssetID = candidate.AvatarMediaAssetID
 			keep.AvatarSource = candidate.AvatarSource
 			keep.AvatarUpdatedAt = candidate.AvatarUpdatedAt
-			keep.AvatarRevision = candidate.AvatarRevision + 1
+			keep.AvatarRevision = max(keep.AvatarRevision, candidate.AvatarRevision) + 1
 			avatarURL := fmt.Sprintf("/api/contact-avatars/%s/content?v=%d", keep.ID, keep.AvatarRevision)
 			keep.AvatarURL = &avatarURL
-			break
+			if cleanStringPtr(keep.AvatarSource) == "manual" {
+				break
+			}
 		}
 	}
 	keep.Phone = firstStringPtr(keep.Phone, contacts, mergeIDs, func(c *domain.Contact) *string { return c.Phone })
@@ -4018,13 +3880,13 @@ func (r *ContactRepository) mergeContactProfile(ctx context.Context, tx pgx.Tx, 
 			tags = $17, notes = $18, source = $19, google_sync = $20, google_resource_name = $21,
 			google_synced_at = $22, google_sync_error = $23,
 			do_not_contact=$24, do_not_contact_at=$25, do_not_contact_by=$26, do_not_contact_reason=$27,
-			updated_at = NOW()
+			whatsapp_username=NULLIF($30::varchar,''), updated_at = NOW()
 		WHERE id = $28 AND account_id = $29
 	`, keep.Name, keep.LastName, keep.ShortName, keep.CustomName, keep.PushName, keep.AvatarURL, keep.AvatarCheckedAt,
 		keep.Phone, keep.Email, keep.Company, keep.Age, keep.DNI, keep.BirthDate, keep.Address, keep.Distrito, keep.Ocupacion,
 		keep.Tags, keep.Notes, keep.Source, keep.GoogleSync, keep.GoogleResourceName, keep.GoogleSyncedAt, keep.GoogleSyncError,
 		keep.DoNotContact, keep.DoNotContactAt, keep.DoNotContactBy, keep.DoNotContactReason,
-		keep.ID, keep.AccountID)
+		keep.ID, keep.AccountID, keep.WhatsAppUsername)
 	if err != nil {
 		return err
 	}
@@ -4036,53 +3898,51 @@ func (r *ContactRepository) mergeContactProfile(ctx context.Context, tx pgx.Tx, 
 }
 
 func (r *ContactRepository) insertMergeAliases(ctx context.Context, tx pgx.Tx, accountID, keepID uuid.UUID, contacts map[uuid.UUID]*domain.Contact, mergeIDs []uuid.UUID) error {
-	for _, id := range mergeIDs {
-		c := contacts[id]
-		if c == nil {
-			continue
-		}
-		if strings.TrimSpace(c.JID) != "" {
-			if err := insertContactAlias(ctx, tx, accountID, keepID, "jid", c.JID, normalizeAliasValue("jid", c.JID), id); err != nil {
-				return err
-			}
-		}
-		if c.Phone != nil && strings.TrimSpace(*c.Phone) != "" {
-			if err := insertContactAlias(ctx, tx, accountID, keepID, "phone", *c.Phone, normalizeAliasValue("phone", *c.Phone), id); err != nil {
-				return err
-			}
+	ids := append([]uuid.UUID{keepID}, mergeIDs...)
+	for _, id := range ids {
+		if c := contacts[id]; c == nil || c.AccountID != accountID {
+			return reviewStale
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT contact_id, phone FROM contact_phones WHERE contact_id = ANY($1)`, mergeIDs)
+	// Preserve aliases accumulated through prior merges, including their
+	// earliest source. Collect all numbers before the primary profile changes.
+	if _, err := tx.Exec(ctx, `
+		UPDATE contact_aliases SET source_contact_id=COALESCE(source_contact_id,contact_id), contact_id=$2
+		WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`, accountID, keepID, mergeIDs); err != nil {
+		return err
+	}
+	var complete bool
+	err := tx.QueryRow(ctx, `
+		WITH selected AS (
+			SELECT id,jid,phone FROM contacts WHERE account_id=$1 AND id=ANY($3::uuid[])
+		), numbers AS (
+			SELECT id,phone FROM selected
+			UNION ALL
+			SELECT c.id,cp.phone FROM selected c JOIN contact_phones cp ON cp.contact_id=c.id
+		), raw(source_id,kind,val,normalized) AS (
+			SELECT id,'jid',jid,lower(btrim(jid)) FROM selected
+			UNION ALL
+			SELECT id,'phone',phone,clarin_peer_lookup_phone(phone) FROM numbers WHERE phone NOT LIKE '%@%'
+		), candidates AS (
+			SELECT DISTINCT ON(kind,normalized) * FROM raw WHERE normalized<>''
+			ORDER BY kind,normalized,(source_id=$2) DESC,source_id,val
+		), accepted AS (
+			INSERT INTO contact_aliases(account_id,contact_id,alias_type,alias_value,normalized_value,source_contact_id)
+			SELECT $1,$2,kind,val,normalized,source_id FROM candidates
+			ON CONFLICT (account_id,alias_type,normalized_value) DO UPDATE SET
+				source_contact_id=COALESCE(contact_aliases.source_contact_id,EXCLUDED.source_contact_id)
+			WHERE contact_aliases.contact_id=EXCLUDED.contact_id
+			RETURNING id
+		)
+		SELECT (SELECT COUNT(*) FROM candidates)=(SELECT COUNT(*) FROM accepted)
+	`, accountID, keepID, ids).Scan(&complete)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var sourceID uuid.UUID
-		var phone string
-		if err := rows.Scan(&sourceID, &phone); err != nil {
-			return err
-		}
-		if err := insertContactAlias(ctx, tx, accountID, keepID, "phone", phone, normalizeAliasValue("phone", phone), sourceID); err != nil {
-			return err
-		}
+	if !complete {
+		return reviewError("Un alias pertenece a otro contacto fuera de la selección. Revisa esa identidad antes de combinar.")
 	}
-	return rows.Err()
-}
-
-func insertContactAlias(ctx context.Context, tx pgx.Tx, accountID, keepID uuid.UUID, aliasType, aliasValue, normalized string, sourceID uuid.UUID) error {
-	if strings.TrimSpace(normalized) == "" {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		INSERT INTO contact_aliases (account_id, contact_id, alias_type, alias_value, normalized_value, source_contact_id)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (account_id, alias_type, normalized_value) DO UPDATE SET
-			contact_id = EXCLUDED.contact_id,
-			alias_value = EXCLUDED.alias_value,
-			source_contact_id = EXCLUDED.source_contact_id
-	`, accountID, keepID, aliasType, aliasValue, normalized, sourceID)
-	return err
+	return nil
 }
 
 func normalizeAliasValue(aliasType, value string) string {
@@ -4112,147 +3972,68 @@ func (r *ContactRepository) mergeContactTags(ctx context.Context, tx pgx.Tx, kee
 }
 
 func (r *ContactRepository) mergeContactPhones(ctx context.Context, tx pgx.Tx, keep *domain.Contact, mergeIDs []uuid.UUID) error {
+	// writeReviewedFields inserts any original primary phones that became
+	// secondary. Preserve labels and IDs of all existing secondary numbers.
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO contact_phones (contact_id, phone, label)
-		SELECT $1::uuid, cp.phone, cp.label
-		FROM contact_phones cp
-		WHERE cp.contact_id = ANY($2::uuid[])
-		  AND NOT EXISTS (
-			SELECT 1 FROM contact_phones existing
-			WHERE existing.contact_id = $1::uuid AND regexp_replace(existing.phone, '[^0-9]', '', 'g') = regexp_replace(cp.phone, '[^0-9]', '', 'g')
-		  )
-	`, keep.ID, mergeIDs); err != nil {
+		WITH ranked AS (
+			SELECT p.id,row_number() OVER (
+				PARTITION BY COALESCE(NULLIF(clarin_peer_lookup_phone(p.phone),''),p.phone)
+				ORDER BY (p.contact_id=$1) DESC,p.created_at,p.id
+			) AS rn
+			FROM contact_phones p JOIN contacts c ON c.id=p.contact_id AND c.account_id=$3
+			WHERE p.contact_id=$1 OR p.contact_id=ANY($2::uuid[])
+		)
+		DELETE FROM contact_phones p USING ranked r WHERE p.id=r.id AND r.rn>1
+	`, keep.ID, mergeIDs, keep.AccountID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO contact_phones (contact_id, phone, label)
-		SELECT $1::uuid, c.phone, 'fusionado'
-		FROM contacts c
-		WHERE c.id = ANY($2::uuid[])
-		  AND c.phone IS NOT NULL AND c.phone <> ''
-		  AND regexp_replace(c.phone, '[^0-9]', '', 'g') <> regexp_replace(COALESCE($3, ''), '[^0-9]', '', 'g')
-		  AND NOT EXISTS (
-			SELECT 1 FROM contact_phones existing
-			WHERE existing.contact_id = $1::uuid AND regexp_replace(existing.phone, '[^0-9]', '', 'g') = regexp_replace(c.phone, '[^0-9]', '', 'g')
-		  )
-	`, keep.ID, mergeIDs, keep.Phone); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `DELETE FROM contact_phones WHERE contact_id = ANY($1::uuid[])`, mergeIDs)
+	_, err := tx.Exec(ctx, `UPDATE contact_phones p SET contact_id=$1 FROM contacts c
+		WHERE c.id=p.contact_id AND c.account_id=$3 AND p.contact_id=ANY($2::uuid[])`, keep.ID, mergeIDs, keep.AccountID)
 	return err
 }
 
 func (r *ContactRepository) mergeContactDeviceNames(ctx context.Context, tx pgx.Tx, keepID uuid.UUID, mergeIDs []uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `
-		UPDATE contact_device_names keep
-		SET name = COALESCE(keep.name, src.name),
-		    push_name = COALESCE(keep.push_name, src.push_name),
-		    business_name = COALESCE(keep.business_name, src.business_name),
-		    synced_at = GREATEST(keep.synced_at, src.synced_at)
-		FROM contact_device_names src
-		WHERE keep.contact_id = $1::uuid
-		  AND src.contact_id = ANY($2::uuid[])
-		  AND keep.device_id = src.device_id
+		INSERT INTO contact_device_names(contact_id,device_id,name,push_name,business_name,synced_at)
+		SELECT $1,n.device_id,
+			(array_agg(n.name ORDER BY n.synced_at DESC NULLS LAST,n.id) FILTER(WHERE btrim(n.name)<>''))[1],
+			(array_agg(n.push_name ORDER BY n.synced_at DESC NULLS LAST,n.id) FILTER(WHERE btrim(n.push_name)<>''))[1],
+			(array_agg(n.business_name ORDER BY n.synced_at DESC NULLS LAST,n.id) FILTER(WHERE btrim(n.business_name)<>''))[1],
+			max(n.synced_at)
+		FROM contact_device_names n JOIN devices d ON d.id=n.device_id
+		JOIN contacts c ON c.id=$1 AND c.account_id=d.account_id
+		WHERE n.contact_id=ANY($2::uuid[]) GROUP BY n.device_id
+		ON CONFLICT(contact_id,device_id) DO UPDATE SET
+			name=COALESCE(NULLIF(contact_device_names.name,''),EXCLUDED.name),
+			push_name=COALESCE(NULLIF(contact_device_names.push_name,''),EXCLUDED.push_name),
+			business_name=COALESCE(NULLIF(contact_device_names.business_name,''),EXCLUDED.business_name),
+			synced_at=GREATEST(contact_device_names.synced_at,EXCLUDED.synced_at)
 	`, keepID, mergeIDs); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM contact_device_names src
-		WHERE src.contact_id = ANY($2::uuid[])
-		  AND EXISTS (
-			SELECT 1 FROM contact_device_names keep
-			WHERE keep.contact_id = $1::uuid AND keep.device_id = src.device_id
-		  )
-	`, keepID, mergeIDs); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE contact_device_names SET contact_id = $1::uuid WHERE contact_id = ANY($2::uuid[])`, keepID, mergeIDs)
+	_, err := tx.Exec(ctx, `DELETE FROM contact_device_names WHERE contact_id=ANY($1::uuid[])`, mergeIDs)
 	return err
 }
 
 func (r *ContactRepository) mergeCustomFieldValues(ctx context.Context, tx pgx.Tx, keepID uuid.UUID, mergeIDs []uuid.UUID) error {
+	// One live value per definition. Prefer a nonempty primary, then the
+	// newest nonempty source. Originals are retained in the private receipt.
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO custom_field_values (field_id, contact_id, value_text, value_number, value_date, value_bool, value_json, created_at, updated_at)
-		SELECT src.field_id, $1::uuid, src.value_text, src.value_number, src.value_date, src.value_bool, src.value_json, src.created_at, NOW()
-		FROM custom_field_values src
-		WHERE src.contact_id = ANY($2::uuid[])
-		  AND NOT EXISTS (
-			SELECT 1 FROM custom_field_values keep
-			WHERE keep.field_id = src.field_id AND keep.contact_id = $1::uuid
-		  )
+		WITH ranked AS (
+			SELECT v.id,row_number() OVER (PARTITION BY v.field_id ORDER BY
+				(num_nonnulls(NULLIF(v.value_text,''),v.value_number,v.value_date,v.value_bool,v.value_json)>0) DESC,
+				(v.contact_id=$1) DESC,v.updated_at DESC,v.id) AS rn
+			FROM custom_field_values v JOIN custom_field_definitions f ON f.id=v.field_id
+			JOIN contacts c ON c.id=$1 AND c.account_id=f.account_id
+			WHERE v.contact_id=$1 OR v.contact_id=ANY($2::uuid[])
+		)
+		DELETE FROM custom_field_values v USING ranked r WHERE v.id=r.id AND r.rn>1
 	`, keepID, mergeIDs); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM custom_field_values WHERE contact_id = ANY($1::uuid[])`, mergeIDs)
-	return err
-}
-
-func (r *ContactRepository) mergeEventParticipants(ctx context.Context, tx pgx.Tx, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID) error {
-	pairs := `
-		WITH pairs AS (
-			SELECT src.id AS src_id, dst.id AS dst_id
-			FROM event_participants src
-			JOIN events e ON e.id = src.event_id AND e.account_id = $1
-			JOIN event_participants dst ON dst.event_id = src.event_id AND dst.contact_id = $2::uuid
-			WHERE src.contact_id = ANY($3::uuid[])
-		)
-	`
-	if _, err := tx.Exec(ctx, pairs+`
-		UPDATE interactions i
-		SET participant_id = pairs.dst_id, contact_id = COALESCE(i.contact_id,$2::uuid)
-		FROM pairs
-		WHERE i.account_id = $1 AND i.participant_id = pairs.src_id
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`
-		INSERT INTO participant_tags (participant_id, tag_id)
-		SELECT DISTINCT pairs.dst_id, pt.tag_id
-		FROM participant_tags pt
-		JOIN pairs ON pairs.src_id = pt.participant_id
-		ON CONFLICT DO NOTHING
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`
-		INSERT INTO event_logbook_entries (logbook_id, participant_id, stage_id, stage_name, stage_color, notes, created_at)
-		SELECT ele.logbook_id, pairs.dst_id, ele.stage_id, ele.stage_name, ele.stage_color, ele.notes, ele.created_at
-		FROM event_logbook_entries ele
-		JOIN pairs ON pairs.src_id = ele.participant_id
-		WHERE NOT EXISTS (
-			SELECT 1 FROM event_logbook_entries existing
-			WHERE existing.logbook_id = ele.logbook_id AND existing.participant_id = pairs.dst_id
-		)
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`DELETE FROM participant_tags pt USING pairs WHERE pt.participant_id = pairs.src_id`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`DELETE FROM event_logbook_entries ele USING pairs WHERE ele.participant_id = pairs.src_id`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`
-		UPDATE event_participants dst
-		SET lead_id = COALESCE(dst.lead_id, src.lead_id),
-		    stage_id = COALESCE(dst.stage_id, src.stage_id),
-		    notes = COALESCE(NULLIF(dst.notes, ''), src.notes),
-		    updated_at = NOW()
-		FROM event_participants src
-		JOIN pairs ON pairs.src_id = src.id
-		WHERE dst.id = pairs.dst_id
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`DELETE FROM event_participants src USING pairs WHERE src.id = pairs.src_id`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `
-		UPDATE event_participants ep
-		SET contact_id = $2::uuid, updated_at = NOW()
-		FROM events e
-		WHERE ep.event_id = e.id AND e.account_id = $1 AND ep.contact_id = ANY($3::uuid[])
-	`, accountID, keepID, mergeIDs)
+	_, err := tx.Exec(ctx, `UPDATE custom_field_values v SET contact_id=$1
+		FROM custom_field_definitions f JOIN contacts c ON c.id=$1 AND c.account_id=f.account_id
+		WHERE f.id=v.field_id AND v.contact_id=ANY($2::uuid[])`, keepID, mergeIDs)
 	return err
 }
 
@@ -4431,17 +4212,21 @@ func (r *ContactRepository) mergeSurveyProgramParticipantReferences(ctx context.
 		return err
 	}
 
+	// If the retained contact was not enrolled yet, the surviving
+	// enrollment still belongs to a secondary contact. Match the composite
+	// FK now and let ON UPDATE CASCADE propagate the final contact later.
 	if _, err := tx.Exec(ctx, `
 		UPDATE survey_instance_recipients recipient SET
 			program_participant_id=mapping.destination_participant_id,
-			contact_id=$2,updated_at=NOW()
+			contact_id=pp.contact_id,updated_at=NOW()
 		FROM (
 			SELECT DISTINCT survivor_recipient_id,destination_participant_id
 			FROM contact_merge_survey_recipient_map
 		) mapping
+		JOIN program_participants pp ON pp.id=mapping.destination_participant_id
 		WHERE recipient.account_id=$1 AND recipient.id=mapping.survivor_recipient_id
 		  AND recipient.program_participant_id<>mapping.destination_participant_id
-	`, accountID, keepID); err != nil {
+	`, accountID); err != nil {
 		return err
 	}
 
@@ -4503,9 +4288,62 @@ func (r *ContactRepository) mergeProgramParticipants(ctx context.Context, tx pgx
 	if err := r.mergeSurveyProgramParticipantReferences(ctx, tx, accountID, keepID, mergeIDs); err != nil {
 		return err
 	}
+
+	// An enrollment timeline is authoritative. Never infer a date from
+	// attendance, or overwrite a withdrawal/transfer with another status.
+	var unsafe bool
+	if err := tx.QueryRow(ctx, pairs+`
+		SELECT EXISTS(
+			SELECT pp.program_id FROM ranked_participants rp JOIN program_participants pp ON rp.id=pp.id
+			GROUP BY pp.program_id HAVING COUNT(DISTINCT ROW(pp.status,pp.enrolled_at,pp.dropped_at,
+				pp.completed_at,pp.transferred_to_level,pp.transferred_at,pp.drop_reason,pp.drop_notes))>1
+				OR COUNT(DISTINCT pp.stage_id)>1 OR COUNT(DISTINCT pp.lead_id)>1
+		)`, accountID, keepID, mergeIDs).Scan(&unsafe); err != nil {
+		return err
+	}
+	if unsafe {
+		return reviewError("Hay matrículas con fechas, estados, etapas o vínculos incompatibles. Revísalas antes de combinar.")
+	}
+	if _, err := tx.Exec(ctx, pairs+`
+		SELECT pa.id FROM program_attendance pa JOIN ranked_participants rp ON rp.id=pa.participant_id
+		ORDER BY pa.id FOR UPDATE OF pa`, accountID, keepID, mergeIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE contact_merge_attendance ON COMMIT DROP AS `+pairs+`
+		SELECT pa.id,dst.id AS dst_participant,
+			first_value(pa.id) OVER(PARTITION BY pa.session_id,dst.id ORDER BY (pa.participant_id=dst.id) DESC,pa.id) AS dst_id,
+			(ps.id IS NULL) AS invalid_session
+		FROM program_attendance pa JOIN ranked_participants rp ON rp.id=pa.participant_id
+		JOIN ranked_participants dst ON dst.program_id=rp.program_id AND dst.participant_rank=1
+		LEFT JOIN program_sessions ps ON ps.id=pa.session_id AND ps.program_id=rp.program_id AND ps.account_id=$1
+		WHERE EXISTS(SELECT FROM pairs WHERE pairs.dst_id=dst.id)
+	`, accountID, keepID, mergeIDs); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT FROM contact_merge_attendance m JOIN program_attendance pa ON pa.id=m.id GROUP BY m.dst_id
+			HAVING BOOL_OR(m.invalid_session) OR COUNT(DISTINCT pa.status)>1 OR COUNT(DISTINCT NULLIF(pa.instructor_status,''))>1
+		)`).Scan(&unsafe); err != nil {
+		return err
+	}
+	if unsafe {
+		return reviewError("Hay registros de asistencia incompatibles para una misma sesión. Revísalos antes de combinar.")
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO program_instructors(account_id,program_id,contact_id,position,created_at)
+		SELECT account_id,program_id,$2,min(position),min(created_at)
+		FROM program_instructors WHERE account_id=$1 AND contact_id=ANY($3::uuid[]) GROUP BY account_id,program_id
+		ON CONFLICT(account_id,program_id,contact_id) DO NOTHING
+	`, accountID, keepID, mergeIDs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM program_instructors WHERE account_id=$1 AND contact_id=ANY($2::uuid[])`, accountID, mergeIDs); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, pairs+`
 		UPDATE program_participant_notes pn
-		SET participant_id = pairs.dst_id, contact_id = $2::uuid, updated_at = NOW()
+		SET participant_id = pairs.dst_id, contact_id = $2::uuid
 		FROM pairs
 		WHERE pn.account_id = $1 AND pn.participant_id = pairs.src_id
 	`, accountID, keepID, mergeIDs); err != nil {
@@ -4520,45 +4358,34 @@ func (r *ContactRepository) mergeProgramParticipants(ctx context.Context, tx pgx
 	`, accountID, keepID, mergeIDs); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, pairs+`
-		UPDATE program_attendance dst
-		SET notes = COALESCE(NULLIF(dst.notes, ''), src.notes),
-		    instructor_notes = COALESCE(NULLIF(dst.instructor_notes, ''), src.instructor_notes),
-		    instructor_status = COALESCE(NULLIF(dst.instructor_status, ''), src.instructor_status),
-		    updated_at = NOW()
-		FROM program_attendance src
-		JOIN pairs ON pairs.src_id = src.participant_id
-		WHERE dst.participant_id = pairs.dst_id AND dst.session_id = src.session_id
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
+	for _, stmt := range []string{
+		`WITH summary AS (
+			SELECT m.dst_id,max(pa.status) AS status,max(pa.instructor_status) AS instructor_status,
+				string_agg(DISTINCT NULLIF(pa.notes,''),E'\n' ORDER BY NULLIF(pa.notes,'')) AS notes,
+				string_agg(DISTINCT NULLIF(pa.instructor_notes,''),E'\n' ORDER BY NULLIF(pa.instructor_notes,'')) AS instructor_notes
+			FROM contact_merge_attendance m JOIN program_attendance pa ON pa.id=m.id
+			GROUP BY m.dst_id HAVING COUNT(*)>1
+		)
+		UPDATE program_attendance dst SET status=s.status,notes=COALESCE(s.notes,dst.notes),
+			instructor_status=s.instructor_status,instructor_notes=COALESCE(s.instructor_notes,''),updated_at=NOW()
+		FROM summary s WHERE dst.id=s.dst_id`,
+		`DELETE FROM program_attendance pa USING contact_merge_attendance m WHERE pa.id=m.id AND m.id<>m.dst_id`,
+		`UPDATE program_attendance pa SET participant_id=m.dst_participant,updated_at=NOW()
+		FROM contact_merge_attendance m WHERE pa.id=m.id AND pa.participant_id<>m.dst_participant`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, pairs+`
-		DELETE FROM program_attendance src
-		USING pairs
-		WHERE src.participant_id = pairs.src_id
-		  AND EXISTS (
-			SELECT 1 FROM program_attendance dst
-			WHERE dst.participant_id = pairs.dst_id AND dst.session_id = src.session_id
-		  )
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`
-		UPDATE program_attendance pa
-		SET participant_id = pairs.dst_id, updated_at = NOW()
-		FROM pairs
-		WHERE pa.participant_id = pairs.src_id
-	`, accountID, keepID, mergeIDs); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, pairs+`
-		UPDATE program_participants dst
-		SET lead_id = COALESCE(dst.lead_id, src.lead_id),
-		    stage_id = COALESCE(dst.stage_id, src.stage_id),
-		    auto_tag_sync = COALESCE(dst.auto_tag_sync, FALSE) OR COALESCE(src.auto_tag_sync, FALSE)
-		FROM program_participants src
-		JOIN pairs ON pairs.src_id = src.id
-		WHERE dst.id = pairs.dst_id
+	if _, err := tx.Exec(ctx, pairs+`, summary AS (
+		SELECT pairs.dst_id, (array_agg(pp.lead_id) FILTER (WHERE pp.lead_id IS NOT NULL))[1] AS lead_id,
+			(array_agg(pp.stage_id) FILTER (WHERE pp.stage_id IS NOT NULL))[1] AS stage_id, bool_or(pp.auto_tag_sync) AS auto_tag_sync
+		FROM pairs JOIN program_participants pp ON pp.id=pairs.src_id GROUP BY pairs.dst_id
+	)
+	UPDATE program_participants dst SET lead_id=COALESCE(dst.lead_id,s.lead_id),
+		stage_id=COALESCE(dst.stage_id,s.stage_id),
+		auto_tag_sync=COALESCE(dst.auto_tag_sync,FALSE) OR COALESCE(s.auto_tag_sync,FALSE)
+	FROM summary s WHERE dst.id=s.dst_id
 	`, accountID, keepID, mergeIDs); err != nil {
 		return err
 	}
@@ -4567,7 +4394,7 @@ func (r *ContactRepository) mergeProgramParticipants(ctx context.Context, tx pgx
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE program_participant_notes
-		SET contact_id = $2::uuid, updated_at = NOW()
+		SET contact_id = $2::uuid
 		WHERE account_id = $1 AND contact_id = ANY($3::uuid[])
 	`, accountID, keepID, mergeIDs); err != nil {
 		return err
@@ -4587,6 +4414,9 @@ func (r *ContactRepository) relinkContactReferences(ctx context.Context, tx pgx.
 		`UPDATE chats SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE tasks SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE interactions SET contact_id = $2::uuid WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
+		`UPDATE crm_audit_events SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
+		`UPDATE whatsapp_opt_ins SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
+		`UPDATE contact_suppressions SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
 		`UPDATE dynamic_link_registrations dlr SET contact_id = $2::uuid FROM dynamic_links dl JOIN dynamics d ON d.id = dl.dynamic_id WHERE dl.id = dlr.link_id AND d.account_id = $1 AND dlr.contact_id = ANY($3::uuid[])`,
 		`UPDATE bot_sessions SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE campaign_recipients cr SET contact_id = $2::uuid FROM campaigns ca WHERE ca.id = cr.campaign_id AND ca.account_id = $1 AND cr.contact_id = ANY($3::uuid[])`,
@@ -8866,7 +8696,9 @@ const conversationReactionsSQL = `
 		WHERE account_id = $1 AND (chat_id = $2 OR (chat_id IN(SELECT id FROM chats WHERE account_id=$1 AND canonical_chat_id=$2)
 		AND EXISTS(SELECT FROM messages m JOIN chats source ON source.account_id=m.account_id AND source.id=m.chat_id
 		  WHERE m.account_id=$1 AND m.chat_id=message_reactions.chat_id AND m.message_id=message_reactions.target_message_id
-		  AND (source.channel_key='whatsapp_web' OR NOT EXISTS(SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)))))`
+		  AND (source.channel_key='whatsapp_web'
+		    OR (starts_with(source.channel_key,'whatsapp_web_owner:') AND (source.jid LIKE '%@lid' OR source.jid LIKE '%@s.whatsapp.net'))
+		    OR NOT EXISTS(SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)))))`
 const conversationReactionOrder = ` ORDER BY target_message_id,sender_jid,timestamp DESC,(chat_id=$2) DESC,id DESC`
 
 func (r *ReactionRepository) GetByChatID(ctx context.Context, accountID, chatID uuid.UUID) ([]*domain.MessageReaction, error) {

@@ -1288,12 +1288,21 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		if errors.Is(err, pgx.ErrNoRows) {
 			p.broadcastForwardingHydration(ctx, instance, msg)
 			p.enrichReceivedLinkPreview(ctx, instance, msg)
-			p.hydrateMessageQuote(ctx, instance.AccountID, chat.ID, msg.MessageID, quote)
+			p.hydrateMessageQuote(ctx, instance.AccountID, msg.ChatID, msg.MessageID, quote)
 		}
 		log.Printf("[Message] Failed to save message: %v", err)
 		return
 	}
 
+	// The contact review may have committed between resolving the incoming
+	// address and persisting it. Publish only against the revalidated root.
+	if msg.ChatID != chat.ID {
+		current, loadErr := p.repos.Chat.GetByID(ctx, msg.ChatID)
+		if loadErr != nil || current == nil || current.AccountID != instance.AccountID || current.DeviceID == nil || *current.DeviceID != instance.ID {
+			return
+		}
+		chat = current
+	}
 	// Update chat last message
 	preview := body
 	if msgType == domain.MessageTypeAudio {

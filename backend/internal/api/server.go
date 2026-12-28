@@ -824,6 +824,7 @@ func (s *Server) setupRoutes() {
 	contacts.Post("/", s.handleCreateContact)
 	contacts.Post("/bulk", s.handleCreateContactsBulk)
 	contacts.Get("/duplicates", s.handleGetContactDuplicates)
+	contacts.Post("/duplicates/decision", s.handleContactReviewDecision)
 	contacts.Get("/lead-duplicates", s.handleGetContactLeadDuplicates)
 	contacts.Post("/merge/preview", s.handlePreviewMergeContacts)
 	contacts.Post("/merge", s.handleMergeContacts)
@@ -9994,19 +9995,6 @@ func (s *Server) handleDeleteContactsBatch(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true})
 }
 
-func (s *Server) handleGetContactDuplicates(c *fiber.Ctx) error {
-	accountID := c.Locals("account_id").(uuid.UUID)
-	userID := c.Locals("user_id").(uuid.UUID)
-	claims, _ := c.Locals("claims").(*service.JWTClaims)
-	taskDataAllowed := hasModulePermission(claimsPermissions(claims), domain.PermTasks)
-	groups, err := s.services.Contact.FindDuplicateGroupsForActor(c.Context(), accountID, userID, taskDataAllowed)
-	if err != nil {
-		log.Printf("[contacts] duplicate scan failed for account %s: %v", accountID, err)
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudieron cargar los duplicados"})
-	}
-	return c.JSON(fiber.Map{"success": true, "groups": groups, "duplicates": groups})
-}
-
 func (s *Server) handleGetContactLeadDuplicates(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	count, err := s.services.Contact.GetDuplicateLeadsCount(c.Context(), accountID)
@@ -10014,60 +10002,6 @@ func (s *Server) handleGetContactLeadDuplicates(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"success": true, "count": count})
-}
-
-func (s *Server) handlePreviewMergeContacts(c *fiber.Ctx) error {
-	accountID := c.Locals("account_id").(uuid.UUID)
-	userID := c.Locals("user_id").(uuid.UUID)
-	var body struct {
-		KeepID   uuid.UUID   `json:"keep_id"`
-		MergeIDs []uuid.UUID `json:"merge_ids"`
-	}
-	if err := c.BodyParser(&body); err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid body"})
-	}
-	if body.KeepID == uuid.Nil || len(body.MergeIDs) == 0 {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "provide keep_id and merge_ids"})
-	}
-	claims, _ := c.Locals("claims").(*service.JWTClaims)
-	taskDataAllowed := hasModulePermission(claimsPermissions(claims), domain.PermTasks)
-	preview, err := s.services.Contact.PreviewMergeContactsForActor(c.Context(), accountID, userID, taskDataAllowed, body.KeepID, body.MergeIDs)
-	if err != nil {
-		log.Printf("[contacts] merge preview failed for account %s: %v", accountID, err)
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "No se pudo preparar la combinación de contactos"})
-	}
-	return c.JSON(fiber.Map{"success": true, "preview": preview})
-}
-
-func (s *Server) handleMergeContacts(c *fiber.Ctx) error {
-	accountID := c.Locals("account_id").(uuid.UUID)
-	userID := c.Locals("user_id").(uuid.UUID)
-	var body struct {
-		KeepID   uuid.UUID   `json:"keep_id"`
-		MergeIDs []uuid.UUID `json:"merge_ids"`
-	}
-	if err := c.BodyParser(&body); err != nil {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "invalid body"})
-	}
-	if body.KeepID == uuid.Nil || len(body.MergeIDs) == 0 {
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "provide keep_id and merge_ids"})
-	}
-
-	claims, _ := c.Locals("claims").(*service.JWTClaims)
-	taskDataAllowed := hasModulePermission(claimsPermissions(claims), domain.PermTasks)
-	result, err := s.services.Contact.MergeContactsForActor(c.Context(), accountID, userID, taskDataAllowed, body.KeepID, body.MergeIDs, &userID)
-	if err != nil {
-		log.Printf("[contacts] merge failed for account %s: %v", accountID, err)
-		return c.Status(400).JSON(fiber.Map{"success": false, "error": "No se pudieron combinar los contactos"})
-	}
-	s.invalidateContactTreeCaches(accountID)
-	s.invalidateTasksCache(accountID)
-	s.hub.BroadcastToAccount(accountID, ws.EventContactUpdate, map[string]interface{}{
-		"action":     "merged",
-		"contact_id": body.KeepID.String(),
-		"merge_ids":  body.MergeIDs,
-	})
-	return c.JSON(fiber.Map{"success": true, "result": result, "contact": result.MergedContact})
 }
 
 func (s *Server) handleSyncDeviceContacts(c *fiber.Ctx) error {

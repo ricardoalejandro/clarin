@@ -423,6 +423,8 @@ type ContactDuplicateCandidate struct {
 }
 
 type ContactDuplicateGroup struct {
+	Kind              string                       `json:"kind"`
+	Dismissed         bool                         `json:"dismissed"`
 	GroupKey          string                       `json:"group_key"`
 	NormalizedPhone   string                       `json:"normalized_phone"`
 	Confidence        string                       `json:"confidence"`

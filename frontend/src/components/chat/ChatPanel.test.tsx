@@ -190,6 +190,28 @@ describe('ChatPanel canonical device truth', () => {
     expect(screen.getByRole('textbox', { name: 'Draft test editor' })).toHaveValue('Borrador activo')
   })
 
+  it('preserves an inactive duplicate draft after an explicit review leaves the active root in place', async () => {
+    const root = { ...chat, contact_id: 'original', account_id: 'account' }
+    const duplicate = { ...root, id: 'duplicate', contact_id: 'other' }
+    let snapshot: Chat = root
+    const fetcher = vi.fn((input: RequestInfo | URL) => Promise.resolve(jsonResponse(String(input).match(/^\/api\/chats\/(chat-1|duplicate)$/)
+      ? { success: true, chat: String(input).endsWith('duplicate') ? duplicate : snapshot, device: device('connected') }
+      : { success: true, messages: [], stickers: [], quick_replies: [] })))
+    vi.stubGlobal('fetch', fetcher)
+    const view = render(<ChatPanel chatId="duplicate" deviceId="device-1" device={device('connected')} initialChat={duplicate} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Draft test editor' }), { target: { value: 'Otro borrador' } })
+    view.rerender(<ChatPanel chatId={root.id} deviceId="device-1" device={device('connected')} initialChat={root} />)
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Draft test editor' })).toHaveValue(''))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Draft test editor' }), { target: { value: 'Borrador principal' } })
+    snapshot = { ...root, canonical_chat_id: root.id, alias_chat_ids: [duplicate.id], binding_revision: 2, binding_state: 'verified_continuity' }
+    act(() => websocket.listeners.forEach(listener => listener({ event: 'contact_update', data: { action: 'merged', contact_id: 'original', merge_ids: ['other'] } })))
+    const swap = await screen.findByRole('button', { name: 'Cambiar de borrador' })
+    expect(screen.getByRole('textbox', { name: 'Draft test editor' })).toHaveValue('Borrador principal')
+    fireEvent.click(swap)
+    expect(screen.getByRole('textbox', { name: 'Draft test editor' })).toHaveValue('Otro borrador')
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/chat-1/messages?'))).toHaveLength(2)
+  })
+
   it('accepts a deliberately confirmed sender in the same chat only with a new explicit session and preserves its draft', async () => {
     let serverDevice = device('connected')
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => Promise.resolve(jsonResponse(String(input) === '/api/chats/chat-1'

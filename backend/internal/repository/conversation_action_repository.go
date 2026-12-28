@@ -123,7 +123,7 @@ func (r *ChatRepository) HydrateConversationState(ctx context.Context, accountID
 		return nil
 	}
 	rows, err := r.db.Query(ctx, `SELECT c.id,COUNT(m.id) FILTER(WHERE NOT m.is_from_me AND NOT m.is_read AND NOT COALESCE(m.is_revoked,FALSE))::int,
- (SELECT SUM(state_version)::bigint FROM chats state WHERE state.account_id=c.account_id AND (state.id=c.id OR state.canonical_chat_id=c.id))
+ MIN(physical.waiting_since),(SELECT SUM(state_version)::bigint FROM chats state WHERE state.account_id=c.account_id AND (state.id=c.id OR state.canonical_chat_id=c.id))
  FROM chats c JOIN chats physical ON physical.account_id=c.account_id AND (physical.id=c.id OR physical.canonical_chat_id=c.id)
  LEFT JOIN messages m ON m.account_id=physical.account_id AND m.chat_id=physical.id AND NOT EXISTS(SELECT 1 FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
  WHERE c.account_id=$1 AND c.id=ANY($2::uuid[]) AND EXISTS(SELECT 1 FROM chats alias WHERE alias.account_id=c.account_id AND alias.canonical_chat_id=c.id)
@@ -136,11 +136,14 @@ func (r *ChatRepository) HydrateConversationState(ctx context.Context, accountID
 		var id uuid.UUID
 		var unread int
 		var version int64
-		if err = rows.Scan(&id, &unread, &version); err != nil {
+		var waiting *time.Time
+		if err = rows.Scan(&id, &unread, &waiting, &version); err != nil {
 			return err
 		}
 		if chat := byID[id]; chat != nil {
 			chat.UnreadCount = unread
+			chat.WaitingSince = waiting
+			chat.NeedsReply = waiting != nil
 			chat.StateVersion = version
 		}
 	}

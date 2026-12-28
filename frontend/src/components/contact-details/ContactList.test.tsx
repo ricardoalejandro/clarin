@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ reset: vi.fn(), width: 1200, leadsEnabled: true, virtualRows: false, listeners: new Set<(value: unknown) => void>() }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), reset: vi.fn(), width: 1200, leadsEnabled: true, virtualRows: false, listeners: new Set<(value: unknown) => void>() }))
 vi.mock('@/components/LeadPolicyProvider', () => ({ useLeadPolicy: () => ({ leadsEnabled: mocks.leadsEnabled }) }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@tanstack/react-virtual', () => ({ useVirtualizer: ({ count }: { count: number }) => ({ getVirtualItems: () => mocks.virtualRows ? Array.from({ length: count }, (_, index) => ({ index, key: index, start: index * 72, size: 72, end: (index + 1) * 72 })) : [], getTotalSize: () => count * 72, measureElement: () => {}, scrollToIndex: () => {} }) }))
@@ -10,7 +10,7 @@ vi.mock('@/components/offline-v5/ClarinRuntimeProvider', () => ({ useClarinRunti
 vi.mock('@/components/responsive/useContainerWidth', () => ({ useContainerWidth: () => ({ ref: { current: null }, width: mocks.width }) }))
 vi.mock('@/components/crm-detail/useCrmWindowStorageScope', () => ({ default: () => 'synthetic-scope' }))
 vi.mock('@/hooks/useWhatsAppChatLauncher', () => ({ default: () => ({ reset: mocks.reset, close: mocks.reset, chatOpen: false, showDeviceSelector: false, chat: null, device: null }) }))
-vi.mock('@/lib/api', () => ({ subscribeWebSocket: (listener: (value: unknown) => void) => { mocks.listeners.add(listener); return () => mocks.listeners.delete(listener) } }))
+vi.mock('@/lib/api', () => ({ api: mocks.api, subscribeWebSocket: (listener: (value: unknown) => void) => { mocks.listeners.add(listener); return () => mocks.listeners.delete(listener) } }))
 vi.mock('@/components/ImportCSVModal', () => ({ default: () => null }))
 vi.mock('@/components/TagInput', () => ({ default: () => null }))
 vi.mock('@/components/CreateCampaignModal', () => ({ default: () => null }))
@@ -144,6 +144,40 @@ describe('Contact row actions portal', () => {
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Ver detalle' }))
     expect(await screen.findByTestId('canonical-contact-detail')).toHaveTextContent('contact-a')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+})
+
+describe('explicit Contact review selection', () => {
+  it.each([375, 1200])('keeps pruned all-selection ineligible and prepares exactly the individually marked contacts at %s px', async width => {
+    mocks.width = width
+    mocks.virtualRows = true
+    const base = vi.mocked(fetch).getMockImplementation()!
+    const contacts = ['A', 'B', 'C'].map(id => ({ id, name: 'Prueba ' + id, tags: [], structured_tags: [] }))
+    vi.mocked(fetch).mockImplementation((input, options) => String(input).startsWith('/api/contacts?')
+      ? Promise.resolve({ ok: true, json: async () => ({ success: true, contacts, total: 3 }) } as Response)
+      : base(input, options))
+    mocks.api.mockReset().mockResolvedValue({ success: true, data: { preview: {
+      keep_id: 'A', merge_ids: ['B'], contacts: contacts.slice(0, 2), token: 'demo', fields: [],
+    } } })
+    render(<ContactsPage />)
+    await screen.findByText('Prueba A')
+    fireEvent.click(screen.getByTitle('Más acciones'))
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar contactos' }))
+    const reviewAction = () => {
+      if (width === 375) fireEvent.click(screen.getByRole('button', { name: 'Acciones para contactos seleccionados' }))
+      return screen.getByRole('button', { name: 'Unificar contactos' })
+    }
+    fireEvent.click(screen.getByText('Todos'))
+    fireEvent.click(screen.getByText('Prueba C'))
+    expect(reviewAction()).toBeDisabled()
+    if (width === 375) fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Limpiar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Prueba A' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Prueba B' }))
+    fireEvent.click(reviewAction())
+    expect(await screen.findByRole('button', { name: 'Confirmar unificación' })).toBeEnabled()
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(mocks.api.mock.calls[0][1].body)).toEqual({ kind: 'contacts', keep_id: 'A', merge_ids: ['B'] })
   })
 })
 

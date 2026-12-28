@@ -219,6 +219,7 @@ func (r *ChatRepository) conversationScope(ctx context.Context, accountID, chatI
 // idx_messages_chat_timestamp to compare at most one visible row per history.
 // Never project view-once or revoked bodies, media URLs or sender JIDs.
 const chatContinuitySQL = `SELECT c.id,c.device_id,c.jid,c.whatsapp_owner_id,c.canonical_chat_id,c.binding_revision,CASE
+	 WHEN ` + reviewedChatInvalidSQL + ` THEN 'conflict'
 	 WHEN c.channel_key='whatsapp_web' AND (c.jid LIKE '%@lid' OR c.jid LIKE '%@s.whatsapp.net') THEN 'conflict'
 	 WHEN starts_with(c.channel_key,'whatsapp_web_device:') THEN 'pending'
 	 WHEN c.whatsapp_owner_id IS NULL THEN '' ELSE c.binding_state END,aliases.ids,
@@ -560,6 +561,7 @@ func protectConversationReplicas(ctx context.Context, tx pgx.Tx, accountID, cano
 	batch := &pgx.Batch{}
 	const mergeRestrictions = `UPDATE messages k SET is_revoked=COALESCE(k.is_revoked,FALSE) OR COALESCE(a.is_revoked,FALSE),
  is_view_once=COALESCE(k.is_view_once,FALSE) OR COALESCE(a.is_view_once,FALSE),
+ mcp_hide_after=LEAST(k.mcp_hide_after,a.mcp_hide_after),
  forwarding_source=CASE WHEN k.forwarding_source='legacy' OR k.forwarding IS DISTINCT FROM clarin_merge_message_forwarding(k.forwarding,a.forwarding) THEN a.forwarding_source ELSE k.forwarding_source END,
  forwarding=clarin_merge_message_forwarding(k.forwarding,a.forwarding),sharing_limits=clarin_min_message_sharing_limits(k.sharing_limits,a.sharing_limits)
  FROM messages a WHERE k.account_id=$1 AND a.account_id=$1 AND k.id=$2 AND a.id=$3`
