@@ -309,6 +309,9 @@ func (r *ContactRepository) MergeContactsForActor(ctx context.Context, a ReviewA
 		if err = tx.Commit(ctx); err != nil {
 			return nil, err
 		}
+		if resolved != q.KeepID {
+			return nil, reviewError("La operación ya se guardó y la ficha se volvió a unificar. Consulta el historial de Contactos.")
+		}
 		contact, err := r.GetByIDForAccount(ctx, a.Account, resolved)
 		return &ReviewResult{Contact: contact, Replayed: true}, err
 	}

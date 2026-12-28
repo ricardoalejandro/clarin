@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -101,6 +102,10 @@ func TestReviewManualSeveralContactsPreservesHistoryAndRetry(t *testing.T) {
 	later := reviewSyntheticContact(t, p, account, "Final QA", "")
 	if _, err = r.MergeContacts(ctx, account, later, []uuid.UUID{x}, nil); err != nil {
 		t.Fatal(err)
+	}
+	req.Edits["custom_name"] = "Unified QA"
+	if _, err = r.MergeContactsForActor(ctx, a, req); err == nil || !strings.Contains(ReviewFailure(err), "ya se guardó") {
+		t.Fatalf("retry after a subsequent merge did not direct to history: %v", err)
 	}
 	page, err := r.ContactReviews(ctx, a, "history", 0, 10)
 	if err != nil || page.Total != 2 || len(page.History) != 2 {
@@ -392,4 +397,47 @@ func TestReviewTenLinesOneVerifiedContact(t *testing.T) {
 	if err != nil || len(page.Groups) != 0 {
 		t.Fatalf("false match on ten lines: %v %d", err, len(page.Groups))
 	}
+}
+
+func TestReviewDismissalOnlyReopensWithNewSignals(t *testing.T) {
+	old := (&reviewSignal{Keys: []string{"phone:p", "email:e", "wa:pair"}}).fingerprint()
+	for _, keys := range [][]string{nil, {"name:n"}, {"email:e", "phone:p"}, {"history:pair", "name:n"}} {
+		if (&reviewSignal{Keys: keys}).hasNewEvidence(old) {
+			t.Error("removing a signal or reverting to historical evidence reopened a dismissal")
+		}
+	}
+	if !(&reviewSignal{Keys: []string{"dni:new"}}).hasNewEvidence(old) {
+		t.Error("new evidence lost")
+	}
+}
+
+func TestReviewRequiresSameActorWithinDeadline(t *testing.T) {
+	p := programSurveyIntegrityPool(t)
+	account, _ := privatePeerFixture(t, p)
+	ctx := context.Background()
+	r := NewRepositories(p).Contact
+	a := ReviewAccess{Account: account, Actor: uuid.New()}
+	x := reviewSyntheticContact(t, p, account, "Ficha nueva", "")
+	y := reviewSyntheticContact(t, p, account, "Sin referencia", "")
+	q := ReviewRequest{Kind: "contacts", KeepID: x, MergeIDs: []uuid.UUID{y}}
+	plan, err := r.PreviewMergeContactsForActor(ctx, a, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Token = plan.Token
+	other := a
+	other.Actor = uuid.New()
+	if _, err = r.MergeContactsForActor(ctx, other, q); !errors.Is(err, reviewStale) {
+		t.Errorf("another actor: %v", err)
+	}
+	q.Edits = map[string]string{"phone": "51900000008"}
+	if _, err = r.MergeContactsForActor(ctx, a, q); err == nil {
+		t.Error("accepted a phone outside the preview")
+	}
+	q.Edits = nil
+	integrityExec(t, p, "UPDATE contact_review_operations SET issued_at=now()-interval '16 minutes' WHERE account_id=$1 AND id=$2", account, q.Token)
+	if _, err = r.MergeContactsForActor(ctx, a, q); !errors.Is(err, reviewStale) {
+		t.Errorf("expired preview: %v", err)
+	}
+	reviewCheck(t, p, "SELECT count(*)=2 FROM contacts WHERE account_id=$1", account)
 }

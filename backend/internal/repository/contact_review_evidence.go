@@ -5,16 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/naperu/clarin/internal/domain"
-	"golang.org/x/text/unicode/norm"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/domain"
+	"golang.org/x/text/unicode/norm"
 )
 
 type ReviewAccess struct {
@@ -76,11 +77,27 @@ func (s *reviewSignal) fingerprint() string {
 	keys := []string{}
 	for _, k := range s.Keys {
 		if !strings.HasPrefix(k, "name:") {
-			keys = append(keys, k)
+			keys = append(keys, reviewDigest(k))
 		}
 	}
 	slices.Sort(keys)
-	return reviewDigest(keys)
+	return strings.Join(keys, ",")
+}
+
+// Losing a signal is not new evidence. Keep separate digests so a dismissal
+// survives removals without keeping any raw phone, document or email here.
+func (s *reviewSignal) hasNewEvidence(previous string) bool {
+	known := strings.Split(previous, ",")
+	for _, key := range s.Keys {
+		if strings.HasPrefix(key, "name:") || slices.Contains(known, reviewDigest(key)) {
+			continue
+		}
+		if pair, historical := strings.CutPrefix(key, "history:"); historical && slices.Contains(known, reviewDigest("wa:"+pair)) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 func reviewFold(s string) string {
 	var b strings.Builder
@@ -251,7 +268,7 @@ func loadReviewEvidence(ctx context.Context, tx pgx.Tx, account uuid.UUID, ids [
 			s.Blocked = true
 			s.Reason = reviewConflict
 		}
-		if state == "dismiss" && !s.Blocked && (s.fingerprint() == fp || s.Rank == 0) {
+		if state == "dismiss" && !s.Blocked && !s.hasNewEvidence(fp) {
 			s.Dismissed = true
 		}
 	}
@@ -339,9 +356,19 @@ func (e *reviewEvidence) linkPeers(ctx context.Context, tx pgx.Tx, account uuid.
 			}
 		}
 	}
-	if full && len(links) > 0 {
-		if err = e.overlappingHistories(ctx, tx, account, live); err != nil {
-			return err
+	if len(e.People) > 0 {
+		var selected []uuid.UUID
+		if !full {
+			for id, person := range e.People {
+				if len(person.Lines) > 0 {
+					selected = append(selected, id)
+				}
+			}
+		}
+		if full || len(selected) > 0 {
+			if err = e.overlappingHistories(ctx, tx, account, live, selected); err != nil {
+				return err
+			}
 		}
 	}
 	// A manual selection may have no positive match at all. A current
@@ -538,7 +565,7 @@ func (r *ContactRepository) ContactReviews(ctx context.Context, a ReviewAccess, 
 func saveReviewDecision(ctx context.Context, tx pgx.Tx, a ReviewAccess, p reviewPair, action, fp string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO contact_review_decisions(account_id,first_id,second_id,actor_id,decision,evidence)
  VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(account_id,first_id,second_id) DO UPDATE SET decision=EXCLUDED.decision,
- actor_id=EXCLUDED.actor_id,evidence=EXCLUDED.evidence,updated_at=now() WHERE contact_review_decisions.decision<>'conflict'`, a.Account, p.A, p.B, a.Actor, action, fp)
+ actor_id=EXCLUDED.actor_id,evidence=EXCLUDED.evidence,updated_at=now() WHERE contact_review_decisions.decision<>'conflict' OR EXCLUDED.decision='dismiss'`, a.Account, p.A, p.B, a.Actor, action, fp)
 	return err
 }
 func (r *ContactRepository) ReviewDecision(ctx context.Context, a ReviewAccess, key, action string) error {
@@ -583,14 +610,14 @@ func (r *ContactRepository) ReviewDecision(ctx context.Context, a ReviewAccess, 
 // A shared stanza is a reason to investigate, never authority to join.
 // Sample a fixed number of recent incoming IDs per private root on the same
 // owner/channel, discarding common IDs before generating any pairs.
-func (e *reviewEvidence) overlappingHistories(ctx context.Context, tx pgx.Tx, account uuid.UUID, live map[string]map[string]bool) error {
+func (e *reviewEvidence) overlappingHistories(ctx context.Context, tx pgx.Tx, account uuid.UUID, live map[string]map[string]bool, selected []uuid.UUID) error {
 	rows, err := tx.Query(ctx, `WITH samples AS MATERIALIZED (
  SELECT ch.channel_key,ch.whatsapp_owner_id,ch.contact_id,ch.jid,m.message_id,m.timestamp
  FROM chats ch CROSS JOIN LATERAL (
   SELECT message_id,timestamp FROM messages m WHERE m.account_id=ch.account_id AND m.chat_id=ch.id
     AND NOT m.is_from_me AND m.provider='whatsapp_web' AND m.message_id<>'' ORDER BY timestamp DESC,id DESC LIMIT 12
  ) m
- WHERE ch.account_id=$1 AND ch.contact_id IS NOT NULL AND ch.canonical_chat_id IS NULL AND ch.whatsapp_owner_id IS NOT NULL
+ WHERE ch.account_id=$1 AND ($2::uuid[] IS NULL OR ch.contact_id=ANY($2)) AND ch.contact_id IS NOT NULL AND ch.canonical_chat_id IS NULL AND ch.whatsapp_owner_id IS NOT NULL
  AND ch.channel_key<>'' AND (ch.jid LIKE '%@s.whatsapp.net' OR ch.jid LIKE '%@lid')
  ), candidates AS (
  SELECT channel_key,whatsapp_owner_id,message_id,
@@ -599,7 +626,7 @@ func (e *reviewEvidence) overlappingHistories(ctx context.Context, tx pgx.Tx, ac
  FROM samples GROUP BY channel_key,whatsapp_owner_id,message_id
  HAVING count(*)=2 AND min(timestamp)=max(timestamp)
  )
- SELECT a,b,pn,lid FROM candidates WHERE pn IS NOT NULL AND lid IS NOT NULL GROUP BY 1,2,3,4 HAVING count(*)>=2`, account)
+ SELECT a,b,pn,lid FROM candidates WHERE pn IS NOT NULL AND lid IS NOT NULL GROUP BY 1,2,3,4 HAVING count(*)>=2`, account, selected)
 	if err != nil {
 		return err
 	}
