@@ -22,6 +22,21 @@ type ReviewAccess struct {
 	Account, Actor                                   uuid.UUID
 	Tasks, Programs, Events, Leads, Chats, Campaigns bool
 }
+
+// Apply the account switch to related data too. Contacts can remain
+// accessible while the commercial module is disabled.
+func (a *ReviewAccess) applyLeadPolicy(ctx context.Context, tx pgx.Tx) error {
+	if !a.Leads {
+		return nil
+	}
+	p, err := readLeadPolicy(ctx, tx, a.Account, false)
+	if err != nil {
+		return err
+	}
+	a.Leads = p.LeadsEnabled
+	return nil
+}
+
 type reviewError string
 
 func (e reviewError) Error() string { return string(e) }
@@ -62,6 +77,7 @@ type reviewSignal struct {
 	Reason                       string
 	Rank                         int
 	Verified, Blocked, Dismissed bool
+	ProofLines                   map[uuid.UUID]string
 }
 
 func (s *reviewSignal) add(rank int, key, reason string) {
@@ -285,18 +301,19 @@ func (e *reviewEvidence) linkPeers(ctx context.Context, tx pgx.Tx, account uuid.
  UNION ALL SELECT account_id,device_id,session_generation,pn_jid,lid_jid,false,true FROM whatsapp_transport_pairs
  WHERE account_id=$1 AND ($3::boolean OR pn_jid=ANY($2) OR lid_jid=ANY($2))
  )
- SELECT l.device_id,l.pn_jid,l.lid_jid,bool_or(l.dated AND e.owner_id IS NOT NULL) AND bool_or(l.transport AND e.owner_id IS NOT NULL),
+ SELECT l.device_id,COALESCE(NULLIF(btrim(d.name),''),'Línea'),l.pn_jid,l.lid_jid,bool_or(l.dated AND e.owner_id IS NOT NULL) AND bool_or(l.transport AND e.owner_id IS NOT NULL),
  bool_or((l.dated OR l.transport) AND e.owner_id IS NOT NULL)
  FROM links l JOIN devices d ON d.id=l.device_id AND d.account_id=l.account_id AND d.delete_operation_id IS NULL AND COALESCE(NULLIF(d.provider,''),'whatsapp_web')='whatsapp_web'
  LEFT JOIN whatsapp_identity_scopes s ON s.account_id=l.account_id AND s.device_id=l.device_id AND s.session_generation=l.session_generation AND s.session_fingerprint<>'' AND s.session_generation>0
  LEFT JOIN whatsapp_device_owner_epochs e ON e.account_id=s.account_id AND e.device_id=s.device_id AND e.session_fingerprint=s.session_fingerprint AND e.ended_at IS NULL
- GROUP BY l.device_id,l.pn_jid,l.lid_jid ORDER BY 1,2,3`, account, addresses, full)
+ GROUP BY l.device_id,d.name,l.pn_jid,l.lid_jid ORDER BY 1,3,4`, account, addresses, full)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type link struct {
 		Device         uuid.UUID
+		Name           string
 		PN, LID        string
 		Proof, Current bool
 	}
@@ -304,7 +321,7 @@ func (e *reviewEvidence) linkPeers(ctx context.Context, tx pgx.Tx, account uuid.
 	live := map[string]map[string]bool{}
 	for rows.Next() {
 		var l link
-		if err = rows.Scan(&l.Device, &l.PN, &l.LID, &l.Proof, &l.Current); err != nil {
+		if err = rows.Scan(&l.Device, &l.Name, &l.PN, &l.LID, &l.Proof, &l.Current); err != nil {
 			return err
 		}
 		if l.PN == "" || l.LID == "" {
@@ -346,7 +363,13 @@ func (e *reviewEvidence) linkPeers(ctx context.Context, tx pgx.Tx, account uuid.
 				s := e.signal(pairOf(a, b))
 				if l.Proof {
 					s.Verified = true
-					s.add(3, "wa:"+l.PN+l.LID, "WhatsApp vinculó ambas direcciones en una línea verificada.")
+					if !full {
+						if s.ProofLines == nil {
+							s.ProofLines = map[uuid.UUID]string{}
+						}
+						s.ProofLines[l.Device] = l.Name
+					}
+					s.add(3, "wa:"+l.PN+l.LID, "WhatsApp vinculó un número con un perfil privado.")
 				} else {
 					s.add(2, "history:"+l.PN+l.LID, "Existe un vínculo histórico de WhatsApp. Revisa los destinos.")
 				}
@@ -428,9 +451,12 @@ type ReviewPage struct {
 	Total   int                             `json:"total"`
 }
 
-func (e *reviewEvidence) groups(view string, page *ReviewPage) []*domain.ContactDuplicateGroup {
+func (e *reviewEvidence) groups(view string, page *ReviewPage, chats bool) []*domain.ContactDuplicateGroup {
 	groups := []*domain.ContactDuplicateGroup{}
 	for p, s := range e.Pairs {
+		if !chats && !e.contactMatch(p, s) {
+			continue
+		}
 		if s.Rank == 0 && !s.Blocked && !s.Dismissed {
 			continue
 		}
@@ -451,6 +477,12 @@ func (e *reviewEvidence) groups(view string, page *ReviewPage) []*domain.Contact
 			tab = "conflict"
 			confidence = "conflict"
 			reason = reviewConflict
+		}
+		if !chats && s.hasChatEvidence() {
+			reason = "Coincidencia de identidad. Revisa los datos de las fichas."
+			if s.Blocked {
+				reason = "Hay un conflicto de identidad que impide unificar."
+			}
 		}
 		if tab == "pending" {
 			page.Count++
@@ -489,14 +521,14 @@ func (r *ContactRepository) ContactReviews(ctx context.Context, a ReviewAccess, 
 	}
 	defer tx.Rollback(ctx)
 	if view == "history" {
-		if err = tx.QueryRow(ctx, "SELECT count(*) FROM contact_merge_audit WHERE account_id=$1", a.Account).Scan(&page.Total); err != nil {
+		if err = tx.QueryRow(ctx, "SELECT count(*) FROM contact_merge_audit WHERE account_id=$1 AND ($2 OR COALESCE(summary->>'kind','contacts')<>'chats')", a.Account, a.Chats).Scan(&page.Total); err != nil {
 			return nil, err
 		}
 		rows, err := tx.Query(ctx, `SELECT a.id,a.created_at,COALESCE(NULLIF(u.display_name,''),u.username,'Usuario anterior'),
   COALESCE(NULLIF(c.custom_name,''),NULLIF(c.name,''),c.push_name,'Contacto'),cardinality(a.merged_contact_ids)+1,COALESCE(a.summary->>'kind','contacts')
   FROM contact_merge_audit a JOIN contacts c ON c.id=a.keep_contact_id AND c.account_id=a.account_id
   LEFT JOIN users u ON u.id=a.merged_by AND (u.account_id=a.account_id OR EXISTS (SELECT 1 FROM user_accounts ua WHERE ua.account_id=a.account_id AND ua.user_id=u.id))
-  WHERE a.account_id=$1 ORDER BY a.created_at DESC,a.id LIMIT $2 OFFSET $3`, a.Account, limit, offset)
+  WHERE a.account_id=$1 AND ($4 OR COALESCE(a.summary->>'kind','contacts')<>'chats') ORDER BY a.created_at DESC,a.id LIMIT $2 OFFSET $3`, a.Account, limit, offset, a.Chats)
 		if err != nil {
 			return nil, err
 		}
@@ -515,24 +547,27 @@ func (r *ContactRepository) ContactReviews(ctx context.Context, a ReviewAccess, 
 		return nil, err
 	}
 	for pair, signal := range e.Pairs {
-		if signal.Blocked {
+		if view != "count" && signal.Blocked {
 			if err = saveReviewDecision(ctx, tx, a, pair, "conflict", ""); err != nil {
 				return nil, err
 			}
 		}
 	}
-	groups := e.groups(view, page)
+	groups := e.groups(view, page, a.Chats)
 	page.Total = len(groups)
 	if view == "count" || offset >= len(groups) {
 		return page, tx.Commit(ctx)
 	}
 	page.Groups = groups[offset:min(offset+limit, len(groups))]
+	if err = a.applyLeadPolicy(ctx, tx); err != nil {
+		return nil, err
+	}
 	selected := []uuid.UUID{}
 	for _, g := range page.Groups {
 		p, _ := reviewPairKey(g.GroupKey)
 		selected = append(selected, p.A, p.B)
 	}
-	rows, err := tx.Query(ctx, `SELECT c.id,c.name,c.custom_name,c.last_name,c.push_name,c.phone,c.email,c.jid,COALESCE(c.whatsapp_username,''),
+	rows, err := tx.Query(ctx, `SELECT c.id,c.name,c.custom_name,c.last_name,c.push_name,CASE WHEN `+identifyOwnPhone+` THEN c.phone END,c.email,c.short_name,`+identifyExtraPhone+`,COALESCE(c.whatsapp_username,''),
  (SELECT count(*) FROM leads l WHERE l.account_id=c.account_id AND l.contact_id=c.id AND $3::boolean),
  (SELECT count(*) FROM chats ch WHERE ch.account_id=c.account_id AND ch.contact_id=c.id AND ch.canonical_chat_id IS NULL AND $4::boolean)
  FROM contacts c WHERE c.account_id=$1 AND c.id=ANY($2)`, a.Account, selected, a.Leads, a.Chats)
@@ -544,7 +579,7 @@ func (r *ContactRepository) ContactReviews(ctx context.Context, a ReviewAccess, 
 	for rows.Next() {
 		c := &domain.Contact{AccountID: a.Account}
 		cc := &domain.ContactDuplicateCandidate{Contact: c}
-		if err = rows.Scan(&c.ID, &c.Name, &c.CustomName, &c.LastName, &c.PushName, &c.Phone, &c.Email, &c.JID, &c.WhatsAppUsername, &cc.Counts.Leads, &cc.Counts.Chats); err != nil {
+		if err = rows.Scan(&c.ID, &c.Name, &c.CustomName, &c.LastName, &c.PushName, &c.Phone, &c.Email, &c.ShortName, &c.HasExtraPhone, &c.WhatsAppUsername, &cc.Counts.Leads, &cc.Counts.Chats); err != nil {
 			return nil, err
 		}
 		candidates[c.ID] = cc
@@ -578,6 +613,9 @@ func (r *ContactRepository) ReviewDecision(ctx context.Context, a ReviewAccess, 
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if p.A == p.B && !a.Chats {
+		return reviewStale
+	}
 	ids := slices.Compact([]uuid.UUID{p.A, p.B})
 	if _, err = tx.Exec(ctx, `SELECT id FROM contacts WHERE account_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE`, a.Account, ids); err != nil {
 		return err
@@ -587,7 +625,7 @@ func (r *ContactRepository) ReviewDecision(ctx context.Context, a ReviewAccess, 
 		return err
 	}
 	s := e.Pairs[p]
-	if s == nil || s.Blocked {
+	if s == nil || s.Blocked || !a.Chats && !e.contactMatch(p, s) {
 		return reviewStale
 	}
 	switch action {

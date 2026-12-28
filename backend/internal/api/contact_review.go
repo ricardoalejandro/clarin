@@ -41,6 +41,9 @@ func (s *Server) handleGetContactDuplicates(c *fiber.Ctx) error {
 	a := reviewAccess(c)
 	view := c.Query("view")
 	key := "contacts:" + a.Account.String() + ":review-count"
+	if a.Chats {
+		key += ":chats"
+	}
 	if c.Query("count") == "1" {
 		view = "count"
 		if s.cache != nil {

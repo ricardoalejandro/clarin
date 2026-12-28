@@ -27,14 +27,16 @@ export type ReviewContact = WhatsAppHandle & {
   short_name?: string | null
   email?: string | null
   phone?: string | null
+  has_extra_phone?: boolean
   is_group?: boolean
 }
 export function contactName(c: ReviewContact) {
-  return c.custom_name || [c.name, c.last_name].filter(Boolean).join(' ') || c.short_name || c.push_name || whatsappUsername(c) || c.email || 'Sin nombre'
+  return c.custom_name?.trim() || [c.name?.trim(), c.last_name?.trim()].filter(Boolean).join(' ') || c.short_name?.trim() || c.push_name?.trim() || whatsappUsername(c) || c.email?.trim() || 'Sin nombre'
 }
 export function contactHint(c: ReviewContact) {
   const digits = c.phone?.replace(/\D/g, '')
-  return [digits ? '…' + digits.slice(-4) : 'Sin teléfono', whatsappUsername(c)].filter(value => value && value !== contactName(c)).join(' · ')
+  const phone = digits ? '…' + digits.slice(-4) : c.has_extra_phone ? 'Con teléfono adicional' : c.has_extra_phone === false ? 'Sin teléfono registrado' : 'Sin teléfono principal'
+  return [phone, whatsappUsername(c)].filter(value => value && value !== contactName(c)).join(' · ')
 }
 
 type Counts = {
@@ -61,10 +63,22 @@ export type ReviewPage = {
 export type ReviewField = { field: string; label: string; final_value?: string | null; conflict: boolean; candidates?: string[]; source_id?: string }
 export const editable = new Set(['custom_name', 'name', 'last_name', 'short_name', 'phone', 'email', 'company', 'notes', 'address', 'distrito', 'ocupacion', 'dni'])
 export type ReviewTarget = { kind: ReviewKind; keep_id: string; merge_ids: string[] }
+export type IdentityEvidence = {
+  contact_ids: string[]
+  kind: 'whatsapp_pair_current' | 'historical' | 'direct' | 'manual' | 'conflict'
+  confidence: 'high' | 'medium' | 'low' | 'conflict' | 'none'
+  verified_lines?: string[]
+  reason?: string
+}
+export type Conversation = {
+  root_id?: string; line: string; destination: string; sources: number; messages: number; visible: number
+  conflict?: string; verified: boolean; ambiguous?: number; origins?: { contact_id: string; chat_id: string }[]
+}
 export type Preview = {
   keep_id: string
   merge_ids: string[]
   token: string
+  expires_at?: string
   conflict?: string
   warnings: string[]
   contacts: ReviewContact[]
@@ -72,10 +86,13 @@ export type Preview = {
   fields: ReviewField[]
   leads: { id: string; contact_id: string; name?: string; pipeline_name?: string; stage_name?: string; is_archived?: boolean }[]
   phones: string[]
+  whatsapp_phones?: string[]
   tags: { id: string; name: string; color: string }[]
   google_ids: string[]
   events: { event_id: string; name: string; stages: { id: string; name: string }[] }[]
-  conversations: { line: string; destination: string; sources: number; messages: number; visible: number; conflict?: string; verified: boolean }[]
+  conversations: Conversation[]
+  identity_evidence?: IdentityEvidence[]
+  chats_visible?: boolean
 }
 
 export function reviewTarget(ids: string[], kind: ReviewKind = 'contacts', keep?: string): ReviewTarget | null {
@@ -90,15 +107,39 @@ function sameMembers(expected: string[], actual: string[]) {
   return ids.size === actual.length && expected.length === actual.length && expected.every(id => ids.has(id))
 }
 
+// Missing provenance on older servers is allowed. Inconsistent provenance must never be attributed to another member.
+function validOrigins(preview: Preview, target: ReviewTarget) {
+  const members = new Set(preview.contacts.map(c => c.id))
+  const chats = new Set<string>()
+  if (preview.conversations && !Array.isArray(preview.conversations)) return false
+  for (const conversation of preview.conversations ?? []) {
+    if (!conversation) return false
+    const origins = conversation.origins
+    if (origins == null) continue
+    if (!Array.isArray(origins) || !origins.length || (conversation.root_id && !origins.some(o => o?.chat_id === conversation.root_id))) return false
+    for (const origin of origins) {
+      if (!origin?.chat_id || chats.has(origin.chat_id) || !members.has(origin.contact_id)) return false
+      chats.add(origin.chat_id)
+    }
+  }
+  if (preview.identity_evidence && !Array.isArray(preview.identity_evidence)) return false
+  return (preview.identity_evidence ?? []).every(pair => Array.isArray(pair?.contact_ids)
+    && (pair.contact_ids.length === 1 || (target.kind === 'contacts' && pair.contact_ids.length === 2))
+    && new Set(pair.contact_ids).size === pair.contact_ids.length
+    && pair.contact_ids.every(id => members.has(id)))
+}
+
 export function readPreview(target: ReviewTarget, preview?: Preview): Preview | null {
   if (!preview || preview.keep_id !== target.keep_id || (!preview.token && !preview.conflict)
     || !sameMembers(target.merge_ids, preview.merge_ids ?? [])
     || !Array.isArray(preview.contacts) || preview.contacts.some(c => !c?.id || c.is_group)
-    || !sameMembers([target.keep_id, ...target.merge_ids], preview.contacts.map(c => c.id))) return null
+    || !sameMembers([target.keep_id, ...target.merge_ids], preview.contacts.map(c => c.id))
+    || !validOrigins(preview, target)) return null
   return {
     ...preview, merge_ids: target.merge_ids, warnings: preview.warnings ?? [], fields: preview.fields ?? [],
     leads: preview.leads ?? [], phones: preview.phones ?? [], tags: preview.tags ?? [],
-    google_ids: preview.google_ids ?? [], events: preview.events ?? [], conversations: preview.conversations ?? [],
+    google_ids: preview.google_ids ?? [], events: preview.events ?? [],
+    conversations: preview.chats_visible === false ? [] : preview.conversations ?? [],
   }
 }
 

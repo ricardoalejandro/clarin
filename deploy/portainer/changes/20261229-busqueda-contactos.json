@@ -1,0 +1,16 @@
+{
+  "summary": "Buscar fichas por ID y datos propios, separar perfiles relacionados e inspeccionar cada contacto y el origen de sus conversaciones antes de unificar.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar la revisión desplegada y publicar juntos servidor e interfaz. Volver a calcular las comparaciones abiertas antes del cambio.",
+    "Probar con dos fichas ficticias en líneas diferentes. Buscar el ID, copiarlo, consultar los detalles, volver y comprobar el borrador. Verificar la caducidad y que consultar no crea chats ni modifica las fichas.",
+    "Buscar por teléfono completo. Comprobar que los perfiles vinculados quedan fuera de la selección masiva y la exportación. Repetir sin acceso a Chats y con otra cuenta.",
+    "Validar tiempos con el volumen de cada cuenta, filtros personalizados, ausencia de datos y paginación. Revisar en móvil y escritorio el origen de cada conversación antes de confirmar."
+  ],
+  "compatible": true,
+  "recovery": "La versión anterior puede leer y escribir el mismo esquema. Con autorización independiente, restaurar las imágenes anteriores de los tres servicios juntas y volver a calcular las revisiones pendientes. Conservar las unificaciones ya confirmadas y su auditoría."
+}

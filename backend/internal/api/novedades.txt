@@ -1,3 +1,10 @@
+## 2026-12-27 · v1.0.78
+
+### Buscar y comparar contactos
+- En Contactos puedes pegar el ID o el enlace de una ficha, combinar palabras y filtrar por datos que faltan. Cada resultado indica por qué coincide.
+- Al buscar un número completo, las fichas vinculadas por WhatsApp aparecen aparte. Puedes añadirlas a la comparación sin incluirlas en una exportación ni en acciones masivas.
+- Antes de unificar puedes revisar cada ficha, copiar su ID y comprobar a quién pertenece cada conversación y en qué línea seguirá. Al volver conservas tus cambios.
+
 ## 2026-12-27 · v1.0.77
 
 ### Revisión de contactos

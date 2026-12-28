@@ -1,5 +1,6 @@
 'use client'
 
+import { ContactReference } from '@/components/contact-review/ContactReference'
 import type { ComponentType, ForwardedRef, ReactElement, ReactNode } from 'react'
 import { cloneElement, forwardRef, isValidElement, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -829,6 +830,9 @@ function ContactDetailSurfaceImpl({
   }
 
 
+  // A list projection omits additional numbers until the canonical profile has loaded.
+  const absenceVerified = profile.capabilities.can_view && !profile.refreshing && !profile.error && profile.contact?.extra_phones?.length === 0
+
   return (
     <div ref={surfaceRef} className={`flex min-h-0 flex-col bg-white motion-reduce:transition-none ${parentOwnsScroll ? 'h-auto' : 'h-full'} ${className}`}>
       {!hideHeader && (!editMode || readOnly) && (
@@ -945,7 +949,7 @@ function ContactDetailSurfaceImpl({
                           <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('custom_name')} className="block w-full text-left enabled:hover:text-emerald-700">{displayName(profile.contact)}</button>
                         </h3>
                         <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('phone')} className="mt-0.5 block max-w-full truncate text-left text-[14px] tabular-nums text-slate-600 enabled:hover:text-emerald-700">
-                          {profile.contact.phone ? (profile.contact.phone.startsWith('+') ? profile.contact.phone : '+' + profile.contact.phone) : 'Sin teléfono registrado'}
+                          {profile.contact.phone ? (profile.contact.phone.startsWith('+') ? profile.contact.phone : '+' + profile.contact.phone) : absenceVerified ? 'Sin teléfono registrado' : 'Sin teléfono principal'}
                         </button>
                         <button type="button" disabled={!canEdit} onClick={() => startQuickEdit('whatsapp_username')} className="block max-w-full text-left text-[13px] text-emerald-700 enabled:hover:underline">
                           {profile.contact.whatsapp_username || profile.contact.observed_whatsapp_username ? <ContactUsernames contact={profile.contact} /> : canEdit ? '+ Usuario de WhatsApp' : null}
@@ -954,6 +958,9 @@ function ContactDetailSurfaceImpl({
                       </div>
                       {profile.refreshing && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-emerald-600" aria-label="Actualizando ficha" />}
                     </div>
+                    {context.type === 'contact' && <div className="mt-1">
+                      <ContactReference key={profile.contact.id} id={profile.contact.id} full />
+                    </div>}
                     {profile.contact.do_not_contact && <div className="mt-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"><span className="font-bold">No contactar.</span>{profile.contact.do_not_contact_reason ? ` ${profile.contact.do_not_contact_reason}` : ''}</div>}
                     {quickField && canEdit && <form className="mt-3" onSubmit={event => {event.preventDefault(); void saveQuick()}}>
                       <label className="text-xs font-medium text-slate-600">{{phone:'Teléfono principal', email:'Correo', custom_name:'Nombre visible',whatsapp_username:'Usuario de WhatsApp'}[quickField]}

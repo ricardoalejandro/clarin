@@ -1,7 +1,10 @@
-import type { CustomFieldFilter } from '@/types/custom-field'
+import type { CustomFieldDefinition, CustomFieldFilter } from '@/types/custom-field'
 
 export interface ContactListFilters {
   deviceId: string
+  chatLineId: string
+  missingName: boolean
+  missingPhone: boolean
   tagNames: string[]
   excludedTagNames: string[]
   tagMode: 'OR' | 'AND'
@@ -13,12 +16,15 @@ export interface ContactListFilters {
   dateTo: string
   customFields: CustomFieldFilter[]
 }
-export const emptyContactListFilters = (): ContactListFilters => ({ deviceId: '', tagNames: [], excludedTagNames: [], tagMode: 'OR', formulaType: 'simple', formulaText: '', dateField: 'created_at', datePreset: '', dateFrom: '', dateTo: '', customFields: [] })
+export const emptyContactListFilters = (): ContactListFilters => ({ deviceId: '', chatLineId: '', missingName: false, missingPhone: false, tagNames: [], excludedTagNames: [], tagMode: 'OR', formulaType: 'simple', formulaText: '', dateField: 'created_at', datePreset: '', dateFrom: '', dateTo: '', customFields: [] })
 
 /** Shared by list, filtered export and campaign audience. Draft controls never reach it. */
 export function contactFilterParams(filters: ContactListFilters, search = '') {
   const params = new URLSearchParams()
   if (search) params.set('search', search)
+  if (filters.missingName) params.set('missing_name', 'true')
+  if (filters.missingPhone) params.set('missing_phone', 'true')
+  if (filters.chatLineId) params.set('chat_line_id', filters.chatLineId)
   if (filters.deviceId) params.set('device_id', filters.deviceId)
   if (filters.formulaType === 'advanced' && filters.formulaText) params.set('tag_formula', filters.formulaText)
   else {
@@ -35,5 +41,20 @@ export function contactFilterParams(filters: ContactListFilters, search = '') {
   return params
 }
 export function contactFilterCount(filters: ContactListFilters) {
-  return filters.tagNames.length + filters.excludedTagNames.length + Number(Boolean(filters.deviceId)) + Number(filters.formulaType === 'advanced' && Boolean(filters.formulaText)) + Number(Boolean(filters.datePreset)) + filters.customFields.length
+  return Number(filters.missingName) + Number(filters.missingPhone) + Number(Boolean(filters.chatLineId)) + filters.tagNames.length + filters.excludedTagNames.length + Number(Boolean(filters.deviceId)) + Number(filters.formulaType === 'advanced' && Boolean(filters.formulaText)) + Number(Boolean(filters.datePreset)) + filters.customFields.length
+}
+
+export function newContactFieldFilter(field: CustomFieldDefinition, operator?: CustomFieldFilter['operator']): CustomFieldFilter {
+  const multiple = field.field_type === 'multi_select'
+  return {
+    field_id: field.id,
+    operator: operator || (multiple ? 'contains_any' : 'eq'),
+    value: multiple ? [] : field.field_type === 'checkbox' ? true : '',
+  }
+}
+
+export function fieldFilterIsIncomplete(filter: CustomFieldFilter) {
+  if (filter.operator === 'is_empty' || filter.operator === 'is_not_empty') return false
+  if (Array.isArray(filter.value)) return filter.value.length === 0
+  return filter.value === ''
 }

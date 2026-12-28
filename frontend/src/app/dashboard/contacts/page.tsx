@@ -9,7 +9,7 @@ import { customFieldFilterDateKey, customFieldFilterRowKey, useCustomFieldFilter
 import { useRouter } from 'next/navigation'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
-  Search, Phone, PhoneOff, Mail, Building2, Tag, Edit, Trash2, RefreshCw,
+  Search, Phone, Mail, Building2, Tag, Edit, Trash2, RefreshCw,
   ChevronDown, CheckSquare, Square, XCircle, AlertCircle, MoreVertical, MoreHorizontal,
   Users, Merge, Eye, X, Smartphone, MessageSquare, Send,
   Clock, Plus, FileText, Maximize2, CalendarDays, Upload, Calendar, User, Save, Edit2, Filter, Radio,
@@ -35,10 +35,15 @@ import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import { useContainerWidth } from '@/components/responsive/useContainerWidth'
 import ContactReviewWindow from '@/components/contact-review/ContactReviewWindow'
 import { ReviewNotice } from '@/components/contact-review/ReviewCount'
-import { contactChange, updateSelection } from '@/components/contact-review/contactReview'
+import { ContactMatch, ContactSearchFilters, EmptyContactSearch, RelatedContactResults } from '@/components/contact-details/ContactSearchResults'
+import { ContactReference, contactPrefixLengths } from '@/components/contact-review/ContactReference'
+import { contactSearchSelection, emptyContactSelection } from '@/components/contact-details/contactSearchSelection'
+import { contactIdFromLink, parseContactSearch, requiresIdentitySearch, validateContactSnapshot, CONTACT_LIST_CHANGED, CONTACT_SEARCH_LABEL, INVALID_CONTACT_LINK } from '@/components/contact-details/contactSearch'
+import { includeRelated, useRelatedContacts, type RelatedPage } from '@/components/contact-details/useRelatedContacts'
+import { contactChange } from '@/components/contact-review/contactReview'
 import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
-import { contactFilterCount, contactFilterParams, emptyContactListFilters, type ContactListFilters } from '@/components/contact-details/contactListFilters'
+import { contactFilterCount, contactFilterParams, emptyContactListFilters, fieldFilterIsIncomplete, newContactFieldFilter, type ContactListFilters } from '@/components/contact-details/contactListFilters'
 import { fetchContactExportPages } from '@/components/contact-details/contactExportPages'
 import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
 import { csvTextRows } from '@/utils/csvExport'
@@ -101,6 +106,8 @@ interface Contact extends WhatsAppHandle {
   google_sync?: boolean
   google_synced_at?: string | null
   google_sync_error?: string | null
+  has_extra_phone?: boolean
+  match_reasons?: { kind: string; label: string }[]
 }
 
 interface ContactOpportunity {
@@ -126,12 +133,13 @@ interface Device {
 }
 
 function getDisplayName(c: Contact): string {
-  return c.custom_name || c.name || c.push_name || c.short_name || whatsappUsername(c) || c.phone || 'Contacto sin nombre'
+  return [c.custom_name, c.name, c.last_name, c.push_name, c.short_name].find(name => name?.trim())?.trim() || 'Sin nombre'
 }
 
 function contactCoordinates(contact: Contact) {
   const handle = whatsappUsername(contact)
-  return [contact.phone, handle !== getDisplayName(contact) ? handle : ''].filter(Boolean).join(' · ')
+  const registered = contact.phone || (contact.has_extra_phone ? 'Teléfono adicional' : contact.has_extra_phone === false ? 'Sin teléfono' : 'Sin teléfono principal')
+  return [registered, handle !== getDisplayName(contact) ? handle : ''].filter(Boolean).join(' · ')
 }
 
 function getInitials(c: Contact): string {
@@ -285,10 +293,21 @@ export default function ContactsPage() {
   const [settledSearchRevision, setSettledSearchRevision] = useState(0)
   const authScope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
   const contactsScopeRef = useRef(authScope)
+  const [queryScope, setQueryScope] = useState(authScope)
   const [appliedFilters, setAppliedFilters] = useState<ContactListFilters>(emptyContactListFilters)
   const [draftSortBy, setDraftSortBy] = useState('')
   const [draftSortOrder, setDraftSortOrder] = useState<'asc' | 'desc'>('asc')
   const [filterDevice, setFilterDevice] = useState('')
+  const [filterLine, setFilterLine] = useState('')
+  const [filterMissingName, setFilterMissingName] = useState(false)
+  const [filterMissingPhone, setFilterMissingPhone] = useState(false)
+  const [canSearchChats, setCanSearchChats] = useState(false)
+  const [linkError, setLinkError] = useState('')
+  const [badPaste, setBadPaste] = useState(false)
+  const [linkRetry, setLinkRetry] = useState(0)
+  const [readOnlyDetail, setReadOnlyDetail] = useState(false)
+  const snapshotRef = useRef<string | undefined>(undefined)
+  const loadedIds = useRef(new Set<string>())
   const [allTags, setAllTags] = useState<StructuredTag[]>([])
 
   // Advanced filter state
@@ -301,8 +320,6 @@ export default function ContactsPage() {
   const [leadFormulaType, setLeadFormulaType] = useState<'simple' | 'advanced'>('simple')
   const [leadFormulaText, setLeadFormulaText] = useState('')
   const [leadFormulaIsValid, setLeadFormulaIsValid] = useState(true)
-  const [appliedFormulaType, setAppliedFormulaType] = useState<'simple' | 'advanced'>('simple')
-  const [appliedFormulaText, setAppliedFormulaText] = useState('')
   const [filterDateField, setFilterDateField] = useState<'created_at' | 'updated_at'>('created_at')
   const [filterDatePreset, setFilterDatePreset] = useState('')
   const [filterDateFrom, setFilterDateFrom] = useState('')
@@ -324,8 +341,8 @@ export default function ContactsPage() {
 
   // Selection
   const [selectionMode, setSelectionMode] = useState(false)
-  const [{ ids: selectedIds, bulk: bulkSelection }, select] = useReducer(updateSelection, { ids: new Set<string>(), bulk: false })
-  const outsideSelection = useMemo(() => selectedIds.size - contacts.filter(c => selectedIds.has(c.id)).length, [selectedIds, contacts])
+  const [{ ids: selectedIds, bulk: bulkSelection, compareOnly }, select] = useReducer(contactSearchSelection, undefined, emptyContactSelection)
+  const reviewIds = useMemo(() => new Set([...selectedIds, ...compareOnly]), [selectedIds, compareOnly])
   const [review, setReview] = useState<'manual' | 'suggestions' | null>(null)
 
   // Detail / Edit
@@ -390,7 +407,7 @@ export default function ContactsPage() {
     if (requireOnline('Crear un contacto nuevo')) setShowCreateContact(true)
   }
   const openContactBroadcast = () => {
-    if (!requireOnline('Crear una campaña masiva')) return
+    if (campaignBlocked || !requireOnline('Crear una campaña masiva')) return
     fetchDevices()
     setShowBroadcastModal(true)
   }
@@ -470,9 +487,12 @@ export default function ContactsPage() {
   const [cfFilters, setCfFilters] = useCustomFieldFilterRows()
 
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
-  const filterQuery = useMemo(() => contactFilterParams(appliedFilters, debouncedSearch).toString(), [appliedFilters, debouncedSearch])
+  const search = useMemo(() => parseContactSearch(debouncedSearch, typeof window === 'undefined' ? '' : window.location.origin), [debouncedSearch])
+  const effectiveFilters = useMemo(() => search.absence ? { ...appliedFilters, [search.absence]: true } : appliedFilters, [appliedFilters, search.absence])
+  const filterQuery = useMemo(() => contactFilterParams(effectiveFilters, search.query).toString(), [effectiveFilters, search.query])
   const contactQuery = useMemo(() => {
     const params = new URLSearchParams(filterQuery)
+    params.set('search_mode', 'identify')
     if (cfVisibleIds.size) params.set('include_custom_fields', 'true')
     if (sortBy && (leadsEnabled || sortBy !== 'lead_count')) { params.set('sort_by', sortBy); params.set('sort_order', sortOrder) }
     return params.toString()
@@ -480,10 +500,37 @@ export default function ContactsPage() {
   const queryKey = `${authScope}:${contactQuery}:${settledSearchRevision}`
   const queryKeyRef = useRef(queryKey)
   queryKeyRef.current = queryKey
-  const searchPending = searchTerm !== debouncedSearch || searchEditRevision !== settledSearchRevision
-  const invalidateContactQuery = () => { contactsAbortRef.current?.abort(); contactsRequestRef.current += 1; contactsBusyRef.current = false; contactsRefreshQueuedRef.current = false; pendingContactAnchorRef.current = null; setLoading(false); setLoadingMore(false) }
+  const searchPending = authScope !== queryScope || searchTerm !== debouncedSearch || searchEditRevision !== settledSearchRevision
+  const searchError = searchPending ? '' : badPaste ? INVALID_CONTACT_LINK : search.error
+  const extendedSearch = badPaste || requiresIdentitySearch(effectiveFilters, debouncedSearch)
+  const campaignBlocked = searchPending || extendedSearch || loading || Boolean(contactsError) || !total
+  const campaignHint = extendedSearch || searchPending ? 'Para crear una campaña, quita la búsqueda y los filtros de datos faltantes, línea de chat o campos personalizados.' : ''
+  const { page: relatedPage, loadingRelated, relatedError, loadRelated, resetRelated } = useRelatedContacts<Contact>(authScope, token, contactQuery)
+  const related = useMemo(() => {
+    const direct = new Set(contacts.map(row => row.id))
+    return (relatedPage.related || []).filter(row => !direct.has(row.id))
+  }, [contacts, relatedPage])
+  const prefixLengths = useMemo(() => contactPrefixLengths([...contacts, ...related].map(c => c.id)), [contacts, related])
+  const outsideSelection = useMemo(() => reviewIds.size - [...contacts, ...related].filter(c => reviewIds.has(c.id)).length, [reviewIds, contacts, related])
+  const hasIdCollision = useMemo(() => contacts.filter(c => c.match_reasons?.some(reason => reason.kind === 'id_prefix')).length > 1, [contacts])
+  const requestRelated = Boolean(search.query && !search.exactId)
+
+  const invalidateContactQuery = () => {
+    exportAbortRef.current?.abort()
+    setExporting(false)
+    contactsAbortRef.current?.abort()
+    contactsRequestRef.current += 1
+    contactsBusyRef.current = false
+    contactsRefreshQueuedRef.current = false
+    pendingContactAnchorRef.current = null
+    setLoading(false)
+    setLoadingMore(false)
+  }
   const restoreFilterDraft = () => {
     setFilterDevice(appliedFilters.deviceId)
+    setFilterLine(appliedFilters.chatLineId)
+    setFilterMissingName(appliedFilters.missingName)
+    setFilterMissingPhone(appliedFilters.missingPhone)
     setFilterTagNames(new Set(appliedFilters.tagNames))
     setExcludeFilterTagNames(new Set(appliedFilters.excludedTagNames))
     setTagFilterMode(appliedFilters.tagMode)
@@ -499,13 +546,24 @@ export default function ContactsPage() {
     setDraftSortOrder(sortOrder)
   }
   const openContactFilters = () => { filterDates.reset(); restoreFilterDraft(); setShowFilterDropdown(true) }
+  const customFilterDraft = () => cfFilters.map(cf => {
+    if (cfDefs.find(def => def.id === cf.field_id)?.field_type === 'date') {
+      return { ...cf, value: filterDates.value(customFieldFilterDateKey(cf), String(cf.value || '')) }
+    }
+    return cf
+  })
+  const incompleteField = showFilterDropdown && customFilterDraft().some(fieldFilterIsIncomplete)
   const applyContactFilters = () => {
-    if (!filterDates.validate()) return
+    if (incompleteField || !filterDates.validate()) return
     const resolved = resolveDatePreset(filterDatePreset, filterDates.value('from', filterDateFrom), filterDates.value('to', filterDateTo))
-    invalidateContactQuery()
-    setAppliedFilters({ deviceId: filterDevice, tagNames: [...filterTagNames], excludedTagNames: [...excludeFilterTagNames], tagMode: tagFilterMode, formulaType: leadFormulaType, formulaText: leadFormulaType === 'advanced' ? leadFormulaText : '', dateField: filterDateField, datePreset: filterDatePreset, dateFrom: resolved?.from || '', dateTo: resolved?.to || '', customFields: cfFilters.map(cf => cfDefs.find(def => def.id === cf.field_id)?.field_type === 'date' ? { ...cf, value: filterDates.value(customFieldFilterDateKey(cf), String(cf.value || '')) } : structuredClone(cf)) })
-    setAppliedFormulaType(leadFormulaType)
-    setAppliedFormulaText(leadFormulaType === 'advanced' ? leadFormulaText : '')
+    setAppliedFilters({
+      deviceId: filterDevice, chatLineId: filterLine,
+      missingName: filterMissingName, missingPhone: filterMissingPhone,
+      tagNames: [...filterTagNames], excludedTagNames: [...excludeFilterTagNames], tagMode: tagFilterMode,
+      formulaType: leadFormulaType, formulaText: leadFormulaType === 'advanced' ? leadFormulaText : '',
+      dateField: filterDateField, datePreset: filterDatePreset, dateFrom: resolved?.from || '', dateTo: resolved?.to || '',
+      customFields: structuredClone(customFilterDraft()),
+    })
     setSortBy(draftSortBy)
     setSortOrder(draftSortOrder)
     setShowFilterDropdown(false)
@@ -594,7 +652,7 @@ export default function ContactsPage() {
   })
 
   const fetchContacts = useCallback(async (reset: boolean = true, silent = false) => {
-    if (!token || isAuthIdentityChanging(authScope) || searchPending) return
+    if (!token || isAuthIdentityChanging(authScope) || searchPending || searchError) return
     const requestScope = getAuthScope()
     const requestKey = queryKey
     if (requestScope !== authScope) return
@@ -613,19 +671,36 @@ export default function ContactsPage() {
     const current = () => requestId === contactsRequestRef.current && !controller.signal.aborted && requestKey === queryKeyRef.current && requestScope === getAuthScope()
     if (reset && !silent) setContactsError('')
     try {
+      let snapshot = reset ? undefined : snapshotRef.current
+      let firstPage: RelatedPage<Contact> | undefined
       const fetchPage = async (pageOffset: number, limit: number) => {
         const params = new URLSearchParams(contactQuery)
+        if (requestRelated && pageOffset === 0) includeRelated(params)
         params.set('limit', String(limit)); params.set('offset', String(pageOffset)); params.set('has_phone', 'false')
         const res = await fetch(`/api/contacts?${params}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
         const data = await res.json().catch(() => ({}))
         if (!current()) throw new DOMException('Aborted', 'AbortError')
         if (!res.ok || !data.success) throw new Error(data.error || 'No se pudieron cargar los contactos')
-        return { contacts: (data.contacts || []) as Contact[], total: Number(data.total) || 0 }
+        if (extendedSearch || snapshot || data.snapshot) snapshot = validateContactSnapshot(data.snapshot, snapshot)
+        if (pageOffset === 0) firstPage = data
+        if (!Array.isArray(data.contacts) || !Number.isSafeInteger(data.total) || data.total < 0 ||
+          data.contacts.length !== Math.max(0, Math.min(limit, data.total - pageOffset))) throw new Error(CONTACT_LIST_CHANGED)
+        return { contacts: data.contacts as Contact[], total: Number(data.total) }
       }
       const result = silent ? await refreshContactWindow(offsetRef.current, CONTACTS_PAGE_SIZE, fetchPage) : { ...await fetchPage(offset, CONTACTS_PAGE_SIZE), offset: -1 }
       if (current()) {
         const newContacts = result.contacts
         const serverTotal = result.total
+        const pageIds = new Set(newContacts.map(contact => contact.id))
+        if (pageIds.size !== newContacts.length || silent && result.offset !== newContacts.length ||
+          !reset && newContacts.some(contact => loadedIds.current.has(contact.id))) throw new Error(CONTACT_LIST_CHANGED)
+        if (reset) loadedIds.current = pageIds
+        else for (const id of pageIds) loadedIds.current.add(id)
+        snapshotRef.current = snapshot
+        if (firstPage) {
+          setCanSearchChats(Boolean(firstPage.can_search_chats))
+          resetRelated(requestRelated ? firstPage : undefined)
+        }
         if (silent) {
           const container = scrollContainerRef.current
           if (container) {
@@ -640,11 +715,7 @@ export default function ContactsPage() {
           setContacts(newContacts)
           offsetRef.current = silent ? result.offset : newContacts.length
         } else {
-          setContacts(prev => {
-            const existingIds = new Set(prev.map(c => c.id))
-            const unique = newContacts.filter(c => !existingIds.has(c.id))
-            return [...prev, ...unique]
-          })
+          setContacts(prev => [...prev, ...newContacts])
           offsetRef.current = offset + newContacts.length
         }
         setHasMore(offsetRef.current < serverTotal)
@@ -667,7 +738,7 @@ export default function ContactsPage() {
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, authScope, searchPending, contactQuery, queryKey])
+  }, [token, authScope, searchPending, searchError, extendedSearch, requestRelated, resetRelated, contactQuery, queryKey])
   latestFetchContactsRef.current = fetchContacts
 
   useLayoutEffect(() => {
@@ -688,9 +759,9 @@ export default function ContactsPage() {
   }, [contacts, isCompactWorkspace, contactsVirtualizer])
 
   const loadMoreContacts = useCallback(() => {
-    if (loadingMore || !hasMore) return
+    if (loading || loadingMore || !hasMore || contactsError) return
     fetchContacts(false)
-  }, [loadingMore, hasMore, fetchContacts])
+  }, [loading, loadingMore, hasMore, contactsError, fetchContacts])
 
   const handleContactsScroll = useCallback(() => {
     const el = scrollContainerRef.current
@@ -733,7 +804,6 @@ export default function ContactsPage() {
   useEffect(() => {
     if (isAuthIdentityChanging(authScope)) return
     const controller = new AbortController()
-    fetchDevices()
     fetchAllTags()
     // Fetch custom field definitions
     if (token) {
@@ -764,7 +834,11 @@ export default function ContactsPage() {
         .catch(() => {})
     }
     return () => controller.abort()
-  }, [fetchDevices, fetchAllTags, authScope, token])
+  }, [fetchAllTags, authScope, token])
+
+  useEffect(() => {
+    if (canSearchChats && queryScope === authScope) void fetchDevices()
+  }, [canSearchChats, fetchDevices, authScope, queryScope])
 
   // Custom field column toggle
   const toggleCfColumn = useCallback((fieldId: string) => {
@@ -851,16 +925,36 @@ export default function ContactsPage() {
 
   useEffect(() => () => contactsAbortRef.current?.abort(), [])
 
-  const updateSearchTerm = (value: string) => {
+  const updateSearchTerm = (value: string, immediate = false, invalidLink = false) => {
     invalidateContactQuery()
+    setBadPaste(invalidLink)
     const revision = searchEditRevision + 1
     setSearchEditRevision(revision)
     setSearchTerm(value)
-    if (!value) { setDebouncedSearch(''); setSettledSearchRevision(revision) }
+    if (!value.trim() || immediate) { setDebouncedSearch(value); setSettledSearchRevision(revision) }
+  }
+
+  const handleSearchPaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    const value = event.clipboardData.getData('text/plain').trim()
+    const pasted = parseContactSearch(value, window.location.origin)
+    if (!pasted.exactId && pasted.error !== INVALID_CONTACT_LINK) return
+    event.preventDefault()
+    // Discard extra parameters, including session values, before updating React state.
+    updateSearchTerm(pasted.query, true, Boolean(pasted.error))
   }
 
   useEffect(() => {
     contactsScopeRef.current = authScope
+    setQueryScope(authScope)
+    setSearchTerm('')
+    setBadPaste(false)
+    setDebouncedSearch('')
+    setSearchEditRevision(0)
+    setSettledSearchRevision(0)
+    setLinkError('')
+    setCanSearchChats(false)
+    setShowBroadcastModal(false)
+    setPendingBroadcastCampaignId(null)
     contactsBusyRef.current = false
     contactsRefreshQueuedRef.current = false
     pendingContactAnchorRef.current = null
@@ -906,8 +1000,22 @@ export default function ContactsPage() {
     return () => exportAbortRef.current?.abort()
   }, [queryKey])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    snapshotRef.current = undefined
+    loadedIds.current.clear()
+    setContacts([])
+    resetRelated()
+    setTotal(0)
+    setHasMore(false)
+    setContactsError('')
+    setActionsMenuId(null)
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0
+    pendingContactAnchorRef.current = null
+    setLoadingMore(false)
     offsetRef.current = 0
+  }, [queryKey, resetRelated])
+
+  useEffect(() => {
     void fetchContacts(true)
   }, [fetchContacts])
 
@@ -915,8 +1023,10 @@ export default function ContactsPage() {
   useEffect(() => {
     if (!token || isAuthIdentityChanging(authScope) || authScope !== getAuthScope()) return
     const params = new URLSearchParams(window.location.search)
-    const cId = params.get('contact_id')
-    if (!cId) return
+    if (!params.has('contact_id')) return
+    const cId = contactIdFromLink(window.location.href, window.location.origin)
+    if (!cId) { setLinkError(INVALID_CONTACT_LINK); return }
+    setLinkError('')
     const controller = new AbortController()
     contactDetailAbortRef.current?.abort()
     contactDetailAbortRef.current = controller
@@ -925,31 +1035,41 @@ export default function ContactsPage() {
     const fetchAndOpenContact = async () => {
       activeContactIdRef.current = cId
       resetInlineChatState()
-      void loadDetailOpportunities(cId)
       try {
         const res = await fetch(`/api/contacts/${cId}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         })
-        const data = await res.json()
-        if (current() && res.ok && data.success && data.contact?.id === cId) {
+        const data = await res.json().catch(() => null)
+        if (!current()) return
+        if (res.ok && data?.success && data.contact?.id === cId) {
+          setReadOnlyDetail(false)
           setSelectedContact(data.contact)
+          void loadDetailOpportunities(cId)
           setShowDetailPanel(true)
           // Consume only the completed intent. Hydration and identity changes may
           // cancel an earlier request, so its URL must remain available to retry.
           const currentParams = new URLSearchParams(window.location.search)
-          if (currentParams.get('contact_id') === cId) {
+          if (contactIdFromLink(window.location.href, window.location.origin) === cId) {
             currentParams.delete('contact_id')
             currentParams.delete('scroll')
             const remainingQuery = currentParams.toString()
             window.history.replaceState(window.history.state, '', `${window.location.pathname}${remainingQuery ? `?${remainingQuery}` : ''}${window.location.hash}`)
           }
+        } else {
+          activeContactIdRef.current = null
+          setLinkError('No pudimos abrir esta ficha en la cuenta activa.')
         }
-      } catch { /* ignore */ }
+      } catch {
+        if (current()) {
+          activeContactIdRef.current = null
+          setLinkError('No se pudo cargar la ficha. Revisa la conexión.')
+        }
+      }
     }
     void fetchAndOpenContact()
     return () => controller.abort()
-  }, [authScope, token, loadDetailOpportunities, resetInlineChatState])
+  }, [authScope, token, linkRetry, loadDetailOpportunities, resetInlineChatState])
 
   // Close modals on Escape (topmost first)
   useEffect(() => {
@@ -964,15 +1084,17 @@ export default function ContactsPage() {
     return () => document.removeEventListener('keydown', h)
   }, [actionsMenuId, showFilterDropdown, showMobileBulkMenu, showMoreMenu])
 
-  const openDetail = (contact: Contact) => {
+  const openDetail = (contact: Contact, readOnly = false) => {
     if (showDetailPanel && selectedContact?.id !== contact.id && !requestCloseDetailPanel()) return
     resetInlineChatState()
     contactDetailRequestRef.current += 1
     contactDetailAbortRef.current?.abort()
     activeContactIdRef.current = contact.id
+    setLinkError('')
+    setReadOnlyDetail(readOnly)
     setSelectedContact(contact)
     setShowDetailPanel(true)
-    void loadDetailOpportunities(contact.id)
+    if (!readOnly) void loadDetailOpportunities(contact.id)
   }
 
   const deleteContacts = async (contactIds: string[]) => {
@@ -1019,7 +1141,7 @@ export default function ContactsPage() {
     }
   }
   const handleDeleteContact = (contactId: string) => deleteContacts([contactId])
-  const handleDeleteSelected = () => deleteContacts([...selectedIds])
+  const handleDeleteSelected = () => { if (!compareOnly.size) void deleteContacts([...selectedIds]) }
 
   const toggleSelection = (id: string) => {
     if (!review) select({ type: 'toggle', id })
@@ -1027,7 +1149,7 @@ export default function ContactsPage() {
 
   const handleGoogleBatchSync = async () => {
     if (!requireOnline('Sincronizar contactos con Google')) return
-    if (selectedIds.size === 0 || selectedIds.size > 30) return
+    if (compareOnly.size || selectedIds.size === 0 || selectedIds.size > 30) return
     setGoogleSyncing(true)
     try {
       const res = await fetch('/api/google/contacts/batch/sync', {
@@ -1052,7 +1174,7 @@ export default function ContactsPage() {
 
   const handleGoogleBatchDesync = async () => {
     if (!requireOnline('Desconectar contactos de Google')) return
-    if (selectedIds.size === 0 || selectedIds.size > 30) return
+    if (compareOnly.size || selectedIds.size === 0 || selectedIds.size > 30) return
     if (!confirm(`¿Dejar de sincronizar ${selectedIds.size} contacto(s) con Google?`)) return
     setGoogleSyncing(true)
     try {
@@ -1099,7 +1221,7 @@ export default function ContactsPage() {
 
   const openReview = (mode: 'manual' | 'suggestions') => {
     if (review || !requireOnline('Revisar contactos')) return
-    if (mode === 'manual' && (bulkSelection || selectedIds.size < 2)) return
+    if (mode === 'manual' && (bulkSelection || reviewIds.size < 2)) return
     if (showDetailPanel && !requestCloseDetailPanel()) return
     setShowMobileBulkMenu(false)
     setShowMoreMenu(false)
@@ -1114,6 +1236,7 @@ export default function ContactsPage() {
       if (showDetailPanel && selectedContact?.id !== contactOverride.id && !requestCloseDetailPanel()) return
       contactDetailRequestRef.current += 1
       activeContactIdRef.current = contactOverride.id
+      setReadOnlyDetail(false)
       setSelectedContact(contactOverride)
       setShowDetailPanel(true)
       void loadDetailOpportunities(contactOverride.id)
@@ -1122,7 +1245,18 @@ export default function ContactsPage() {
   }
 
   // Active filter count
-  const activeFilterCount = contactFilterCount(appliedFilters)
+  const activeFilterCount = contactFilterCount(effectiveFilters)
+  const clearFilters = () => {
+    if (search.absence) updateSearchTerm('')
+    setAppliedFilters(emptyContactListFilters())
+  }
+  const removeSearchFilter = (key: 'chatLineId' | 'missingName' | 'missingPhone') => {
+    if (search.absence === key) updateSearchTerm('')
+    setAppliedFilters(current => ({ ...current, [key]: key === 'chatLineId' ? '' : false }))
+  }
+  const exportBlocked = Boolean(searchPending || searchError || loading || contactsError)
+  const openExport = () => { setExportScope('filtered'); setShowExportModal(true) }
+  const noResults = <EmptyContactSearch filtered={activeFilterCount > 0} searching={Boolean(search.query)} onClear={clearFilters} />
   const mobileFilterAdjustmentCount = activeFilterCount + (sortBy ? 1 : 0)
 
   const buildBroadcastContactFilters = () => new URLSearchParams(filterQuery)
@@ -1161,7 +1295,7 @@ export default function ContactsPage() {
 
   // Export contacts
   const handleExportContacts = async () => {
-    if (exporting || searchPending || isAuthIdentityChanging(authScope)) return
+    if (exporting || searchPending || searchError || loading || contactsError || isAuthIdentityChanging(authScope)) return
     exportAbortRef.current?.abort()
     const controller = new AbortController()
     exportAbortRef.current = controller
@@ -1170,12 +1304,12 @@ export default function ContactsPage() {
     const isCurrent = () => !controller.signal.aborted && requestScope === getAuthScope() && requestKey === queryKeyRef.current
     setExporting(true)
     try {
-      const allContacts = await fetchContactExportPages<Contact>(exportScope === 'filtered' ? contactQuery : '', async query => {
+      const allContacts = await fetchContactExportPages<Contact>(exportScope === 'filtered' ? contactQuery : 'search_mode=identify', async query => {
         const res = await fetch(`/api/contacts?${query}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
         const data = await res.json().catch(() => ({}))
         if (!res.ok || !data.success) throw new Error(data.error || 'No se pudo exportar la lista de contactos')
-        return { contacts: Array.isArray(data.contacts) ? data.contacts : [], total: Number(data.total || 0) }
-      }, isCurrent)
+        return { contacts: Array.isArray(data.contacts) ? data.contacts : [], total: Number(data.total || 0), snapshot: data.snapshot }
+      }, isCurrent, exportScope === 'filtered' ? snapshotRef.current : undefined)
       if (!allContacts || !isCurrent()) return
       const { utils, writeFile } = await import('xlsx')
       if (!isCurrent()) return
@@ -1183,7 +1317,7 @@ export default function ContactsPage() {
         const row: Record<string, string> = {
           'telefono': c.phone || '',
           'Usuario de WhatsApp': whatsappUsername(c),
-          'nombre': getDisplayName(c),
+          'nombre': c.custom_name || c.name || c.push_name || c.short_name || whatsappUsername(c) || c.phone || '',
           'apellido': c.last_name || '',
           'email': c.email || '',
           'empresa': c.company || '',
@@ -1225,7 +1359,7 @@ export default function ContactsPage() {
   }
 
   const handleCreateBroadcastFromContacts = async (formResult: CampaignFormResult) => {
-    if (!requireOnline('Crear una campaña masiva')) return
+    if (campaignBlocked || !requireOnline('Crear una campaña masiva')) return
     setSubmittingBroadcast(true)
     let campaignId = pendingBroadcastCampaignId
     try {
@@ -1317,7 +1451,7 @@ export default function ContactsPage() {
     }
   }
 
-  const canReview = !bulkSelection && selectedIds.size >= 2 && !review && !deletingContacts && !googleSyncing
+  const canReview = !bulkSelection && reviewIds.size >= 2 && !review && !deletingContacts && !googleSyncing
   const compactSelection = isCompactWorkspace || workspaceWidth < (googleConnected ? 1350 : 1120)
   const showReviewAction = workspaceWidth >= 850
   const mobileActionContact = actionsMenuId ? contacts.find(contact => contact.id === actionsMenuId) || null : null
@@ -1339,18 +1473,24 @@ export default function ContactsPage() {
           <span className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full">{total.toLocaleString()}</span>
         </div>
 
-        <div ref={filterDropdownRef} className="relative order-3 basis-full sm:order-none sm:flex-1 sm:basis-auto sm:max-w-sm">
+        <div ref={filterDropdownRef} className="relative order-3 basis-full sm:order-none sm:flex-1 sm:basis-auto sm:min-w-0 sm:max-w-lg">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 z-10" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => updateSearchTerm(e.target.value)}
-            placeholder="Buscar por nombre, teléfono, email..."
+            onPaste={handleSearchPaste}
+            placeholder={isCompactWorkspace ? 'Nombre, número, @usuario o ID' : CONTACT_SEARCH_LABEL}
+            aria-label={CONTACT_SEARCH_LABEL}
+            title={CONTACT_SEARCH_LABEL}
+            autoComplete="off"
+            aria-invalid={Boolean(searchError)}
+            aria-describedby={searchError ? 'contact-search-error' : undefined}
             aria-busy={searchPending || loading}
             className={`h-11 w-full rounded-xl border bg-white pl-8 pr-24 text-sm text-slate-800 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500 ${activeFilterCount > 0 ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'}`}
           />
-          {searchPending && <Loader2 aria-label="Esperando para buscar contactos" className="absolute right-20 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-500" />}
-          {searchTerm && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => updateSearchTerm('')} aria-label="Limpiar búsqueda de contactos" className="absolute right-11 top-1/2 flex h-11 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
+          {(searchPending || loading) && <Loader2 aria-label="Esperando para buscar contactos" className="absolute right-20 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-500" />}
+          {(searchTerm || badPaste) && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => updateSearchTerm('')} aria-label="Limpiar búsqueda de contactos" className="absolute right-11 top-1/2 flex h-11 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><X className="h-4 w-4" /></button>}
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}
@@ -1366,7 +1506,7 @@ export default function ContactsPage() {
 
           {/* Filter dropdown */}
           {showFilterDropdown && (
-            <div className={`${isCompactWorkspace ? 'app-viewport fixed inset-0 z-[70] h-[var(--app-height,100dvh)] w-full' : 'absolute left-0 top-full z-40 mt-1.5 h-auto max-h-[70vh] w-[min(560px,90vw)] rounded-xl border'} flex flex-col overflow-hidden border-slate-200 bg-white shadow-2xl`} onMouseDown={(e) => e.stopPropagation()}>
+            <div className={`${isCompactWorkspace ? 'app-viewport fixed inset-0 z-[70] h-[var(--app-height,100dvh)] w-full' : 'absolute left-0 top-full z-40 mt-1.5 h-auto max-h-[70vh] w-[min(760px,80vw)] rounded-xl border'} flex flex-col overflow-hidden border-slate-200 bg-white shadow-2xl`} onMouseDown={(e) => e.stopPropagation()}>
               {/* Dropdown header */}
               <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2.5">
@@ -1379,7 +1519,7 @@ export default function ContactsPage() {
                 <div className="flex items-center gap-2">
                   {activeFilterCount > 0 && (
                     <button
-                      onClick={() => { setFilterTagNames(new Set()); setExcludeFilterTagNames(new Set()); setTagFilterMode('OR'); setLeadFormulaType('simple'); setLeadFormulaText(''); setLeadFormulaIsValid(true); setAppliedFormulaType('simple'); setAppliedFormulaText(''); setFilterDateField('created_at'); setFilterDatePreset(''); setFilterDateFrom(''); setFilterDateTo(''); setFilterDevice(''); setCfFilters([]) }}
+                      onClick={() => { setFilterTagNames(new Set()); setExcludeFilterTagNames(new Set()); setTagFilterMode('OR'); setLeadFormulaType('simple'); setLeadFormulaText(''); setLeadFormulaIsValid(true); setFilterLine(''); setFilterMissingName(false); setFilterMissingPhone(false); setFilterDateField('created_at'); setFilterDatePreset(''); setFilterDateFrom(''); setFilterDateTo(''); setFilterDevice(''); setCfFilters([]) }}
                       className="text-[11px] text-red-400 hover:text-red-600 font-medium transition-colors"
                     >
                       Limpiar todo
@@ -1396,13 +1536,38 @@ export default function ContactsPage() {
 
                 {/* ══ Left Column — Device + Date ══ */}
                 <div className={`${isCompactWorkspace ? 'w-full border-b p-4' : 'w-[220px] overflow-y-auto border-r p-3'} shrink-0 space-y-4 border-slate-100 bg-slate-50/30`}>
+                <fieldset>
+                  <legend className="mb-1 text-[10px] font-bold uppercase tracking-widest text-slate-500">Datos faltantes</legend>
+                  <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm text-slate-700 [@media(pointer:coarse)]:min-h-11">
+                    <input type="checkbox" checked={filterMissingName} onChange={event => setFilterMissingName(event.target.checked)} className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600" />
+                    Sin nombre
+                  </label>
+                  <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm text-slate-700 [@media(pointer:coarse)]:min-h-11">
+                    <input type="checkbox" checked={filterMissingPhone} onChange={event => setFilterMissingPhone(event.target.checked)} className="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600" />
+                    Sin teléfono
+                  </label>
+                  <p className="text-xs text-slate-500">Incluye principal y adicionales.</p>
+                </fieldset>
+                {canSearchChats && <>
+                <label className="block">
+                  <span className="mb-2 block text-[10px] font-bold uppercase tracking-widest text-slate-500">Línea de chat</span>
+                  <select
+                    value={filterLine}
+                    onChange={event => setFilterLine(event.target.value)}
+                    className="min-h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="">Todas</option>
+                    {devices.map(d => <option key={d.id} value={d.id}>{d.name} · {d.phone || d.id.slice(0, 8)}</option>)}
+                  </select>
+                </label>
                 {/* Device filter */}
                 <div>
                   <div className="flex items-center gap-2 mb-2">
                     <div className="w-1 h-3.5 bg-slate-300 rounded-full" />
-                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Dispositivo</p>
+                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Dispositivo de origen</p>
                   </div>
                   <select
+                    aria-label="Dispositivo de origen"
                     value={filterDevice}
                     onChange={(e) => setFilterDevice(e.target.value)}
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 focus:ring-1 focus:ring-emerald-500"
@@ -1414,6 +1579,7 @@ export default function ContactsPage() {
                   </select>
                 </div>
 
+                </>}
                 {/* Date Filter */}
                 <div>
                   <div className="flex items-center gap-2 mb-2">
@@ -1485,7 +1651,8 @@ export default function ContactsPage() {
                       <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Campos</p>
                     </div>
                     <button
-                      onClick={() => setCfFilters(prev => [...prev, { field_id: cfDefs[0].id, operator: 'eq' as const, value: '' }])}
+                      aria-label="Añadir filtro de campo personalizado"
+                      onClick={() => setCfFilters(prev => [...prev, newContactFieldFilter(cfDefs[0])])}
                       className="p-1 hover:bg-violet-50 rounded-lg transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5 text-violet-500" />
@@ -1504,7 +1671,7 @@ export default function ContactsPage() {
                         case 'date':
                           return [{ value: 'eq', label: '=' }, { value: 'gt', label: 'Después' }, { value: 'lt', label: 'Antes' }, { value: 'is_empty', label: 'Vacío' }, { value: 'is_not_empty', label: 'No vacío' }]
                         case 'checkbox':
-                          return [{ value: 'eq', label: '=' }]
+                          return [{ value: 'eq', label: '=' }, { value: 'is_empty', label: 'Vacío' }, { value: 'is_not_empty', label: 'No vacío' }]
                         case 'select':
                           return [{ value: 'eq', label: '=' }, { value: 'neq', label: '≠' }, { value: 'is_empty', label: 'Vacío' }, { value: 'is_not_empty', label: 'No vacío' }]
                         case 'multi_select':
@@ -1518,25 +1685,30 @@ export default function ContactsPage() {
                       <div key={customFieldFilterRowKey(cf)} className="space-y-1 p-2 bg-slate-50 rounded-lg border border-slate-100">
                         <div className="flex items-center gap-1">
                           <select
+                            aria-label={`Campo personalizado ${idx + 1}`}
                             value={cf.field_id}
                             onChange={(e) => {
                               const next = [...cfFilters]
-                              next[idx] = { ...next[idx], field_id: e.target.value, value: '' }
+                              const field = cfDefs.find(item => item.id === e.target.value)
+                              if (!field) return
+                              next[idx] = { ...next[idx], ...newContactFieldFilter(field) }
                               setCfFilters(next)
                             }}
                             className="flex-1 min-w-0 px-1.5 py-1 bg-white border border-slate-200 rounded text-[10px] text-slate-700 focus:ring-1 focus:ring-violet-400"
                           >
                             {cfDefs.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                           </select>
-                          <button onClick={() => setCfFilters(prev => prev.filter((_, i) => i !== idx))} className="p-0.5 hover:bg-red-50 rounded">
+                          <button aria-label={`Quitar filtro de ${def?.name || 'campo'}`} onClick={() => setCfFilters(prev => prev.filter((_, i) => i !== idx))} className="p-0.5 hover:bg-red-50 rounded">
                             <X className="w-3 h-3 text-red-400" />
                           </button>
                         </div>
                         <select
+                          aria-label={`Condición de ${def?.name || 'campo'}`}
                           value={cf.operator}
                           onChange={(e) => {
                             const next = [...cfFilters]
-                            next[idx] = { ...next[idx], operator: e.target.value as CustomFieldFilter['operator'], value: '' }
+                            if (!def) return
+                            next[idx] = { ...next[idx], ...newContactFieldFilter(def, e.target.value as CustomFieldFilter['operator']) }
                             setCfFilters(next)
                           }}
                           className="w-full px-1.5 py-1 bg-white border border-slate-200 rounded text-[10px] text-slate-700 focus:ring-1 focus:ring-violet-400"
@@ -1545,6 +1717,7 @@ export default function ContactsPage() {
                         </select>
                         {needsValue && fieldType === 'checkbox' && (
                           <select
+                            aria-label={`Valor de ${def?.name || 'campo'}`}
                             value={String(cf.value)}
                             onChange={(e) => {
                               const next = [...cfFilters]
@@ -1557,8 +1730,24 @@ export default function ContactsPage() {
                             <option value="false">No</option>
                           </select>
                         )}
-                        {needsValue && (fieldType === 'select' || fieldType === 'multi_select') && def?.config?.options && (
+                        {needsValue && fieldType === 'multi_select' && def && (
+                          <fieldset className="space-y-1">
+                            <legend className="sr-only">{def.name}</legend>
+                            {def.config.options?.map(option => {
+                              const values = Array.isArray(cf.value) ? cf.value.map(String) : []
+                              return <label key={option.value} className="flex min-h-8 cursor-pointer items-center gap-2 break-words text-xs text-slate-700 [@media(pointer:coarse)]:min-h-11">
+                                <input type="checkbox" checked={values.includes(option.value)} onChange={e => {
+                                  const value = e.target.checked ? [...values, option.value] : values.filter(item => item !== option.value)
+                                  setCfFilters(prev => prev.map((item, i) => i === idx ? { ...item, value } : item))
+                                }} className="rounded border-slate-300 text-emerald-700" />
+                                {option.label}
+                              </label>
+                            })}
+                          </fieldset>
+                        )}
+                        {needsValue && fieldType === 'select' && def?.config?.options && (
                           <select
+                            aria-label={`Valor de ${def?.name || 'campo'}`}
                             value={String(cf.value)}
                             onChange={(e) => {
                               const next = [...cfFilters]
@@ -1587,7 +1776,8 @@ export default function ContactsPage() {
                         {needsValue && !['checkbox', 'select', 'multi_select', 'date'].includes(fieldType) && (
                           <input
                             type={fieldType === 'number' || fieldType === 'currency' ? 'number' : 'text'}
-                            value={String(cf.value || '')}
+                            aria-label={`Valor de ${def?.name || 'campo'}`}
+                            value={String(cf.value ?? '')}
                             onChange={(e) => {
                               const next = [...cfFilters]
                               next[idx] = { ...next[idx], value: fieldType === 'number' || fieldType === 'currency' ? (e.target.value ? Number(e.target.value) : '') : e.target.value }
@@ -1828,11 +2018,10 @@ export default function ContactsPage() {
 
               {/* Dropdown footer */}
               <div className="px-4 py-3 border-t border-slate-100 shrink-0">
+                {incompleteField && <p className="mb-2 text-xs text-slate-600">Completa el valor de cada campo o elige una condición de vacío.</p>}
                 <button
-                  onClick={() => {
-                    applyContactFilters()
-                  }}
-                  disabled={leadFormulaType === 'advanced' && !leadFormulaIsValid}
+                  onClick={applyContactFilters}
+                  disabled={incompleteField || leadFormulaType === 'advanced' && !leadFormulaIsValid}
                   className="w-full px-4 py-2.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm font-semibold shadow-sm shadow-emerald-200 hover:shadow-md hover:shadow-emerald-200"
                 >
                   Aplicar
@@ -1847,22 +2036,22 @@ export default function ContactsPage() {
             /* Selection mode bar */
             <>
               <span className="min-w-0 px-1 py-1 text-xs text-slate-600 font-medium sm:px-2 sm:text-sm">
-                {selectedIds.size} seleccionado{selectedIds.size !== 1 ? 's' : ''}
+                {reviewIds.size} seleccionado{reviewIds.size !== 1 ? 's' : ''}
                 {outsideSelection > 0 && <span className="block text-[11px] text-slate-500">{outsideSelection} fuera de la lista</span>}
               </span>
               <button
-                disabled={Boolean(review)}
+                disabled={Boolean(review) || compareOnly.size > 0 || loading || searchPending || Boolean(searchError || contactsError)}
                 onClick={() => select({ type: 'all', ids: contacts.map(c => c.id) })}
                 className="min-h-11 px-2 text-xs border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors sm:min-h-0 sm:px-3 sm:py-2 sm:text-sm sm:rounded-lg"
               >
                 Todos
               </button>
-              {showReviewAction && selectedIds.size >= 2 && <button type="button" disabled={!canReview} onClick={() => openReview('manual')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-45">
+              {showReviewAction && reviewIds.size >= 2 && <button type="button" disabled={!canReview} onClick={() => openReview('manual')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-45">
                 <Merge className="h-4 w-4" />Unificar contactos
               </button>}
               {!compactSelection && <button
                 onClick={handleDeleteSelected}
-                disabled={Boolean(review) || selectedIds.size === 0 || deletingContacts}
+                disabled={Boolean(review) || compareOnly.size > 0 || selectedIds.size === 0 || deletingContacts}
                 className="rounded-lg bg-red-600 px-3 py-2 text-sm text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deletingContacts ? 'Eliminando…' : `Eliminar (${selectedIds.size})`}
@@ -1871,7 +2060,7 @@ export default function ContactsPage() {
                 <>
                   <button
                     onClick={handleGoogleBatchSync}
-                    disabled={Boolean(review) || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
+                    disabled={Boolean(review) || compareOnly.size > 0 || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                     title="Sincronizar con Google Contacts"
                   >
@@ -1880,7 +2069,7 @@ export default function ContactsPage() {
                   </button>
                   <button
                     onClick={handleGoogleBatchDesync}
-                    disabled={Boolean(review) || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
+                    disabled={Boolean(review) || compareOnly.size > 0 || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                     title="Quitar de Google Contacts"
                   >
@@ -1935,12 +2124,13 @@ export default function ContactsPage() {
                     </button>
                     <button
                       onClick={() => { openContactBroadcast(); setShowMoreMenu(false) }}
-                      disabled={total === 0}
+                      disabled={campaignBlocked}
                       className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Radio className="w-4 h-4 text-slate-400" />
                       Masivo
                     </button>
+                    {campaignHint && <p className="px-4 pb-2 text-xs text-slate-600">{campaignHint}</p>}
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       onClick={() => { openContactPasteImport(); setShowMoreMenu(false) }}
@@ -1974,7 +2164,8 @@ export default function ContactsPage() {
                     </button>
                     <div className="my-1 border-t border-slate-100" />
                     <button
-                      onClick={() => { setShowExportModal(true); setShowMoreMenu(false) }}
+                      disabled={exportBlocked}
+                      onClick={() => { openExport(); setShowMoreMenu(false) }}
                       className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors"
                     >
                       <Download className="w-4 h-4 text-slate-400" />
@@ -1996,6 +2187,24 @@ export default function ContactsPage() {
         </div>
       </div>
 
+      {linkError && <div className="mb-2 flex shrink-0 items-center gap-2 rounded-xl bg-amber-50 px-3 text-sm text-amber-900" role="alert">
+        <p className="flex-1">{linkError}</p>
+        {linkError !== INVALID_CONTACT_LINK && <button type="button" onClick={() => setLinkRetry(current => current + 1)} className="min-h-11 shrink-0 font-semibold underline">Reintentar</button>}
+        <button type="button" aria-label="Cerrar aviso de enlace" onClick={() => setLinkError('')} className="grid h-11 w-11 place-items-center rounded-xl hover:bg-amber-100"><X className="h-4 w-4" /></button>
+      </div>}
+      <ContactSearchFilters
+        filters={effectiveFilters}
+        lineName={canSearchChats ? devices.find(device => device.id === effectiveFilters.chatLineId)?.name : undefined}
+        onRemove={removeSearchFilter}
+        onLiteral={search.absence && !searchPending ? () => updateSearchTerm('nombre:' + debouncedSearch.trim(), true) : undefined}
+      />
+      {searchError && <p id="contact-search-error" role="alert" className="mb-2 shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{searchError}</p>}
+      {hasIdCollision && <p role="status" className="mb-2 shrink-0 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">Varias fichas comparten ese inicio de ID. Escribe más caracteres para distinguirlas.</p>}
+      {compareOnly.size > 0 && <div className="mb-2 flex shrink-0 flex-wrap items-center gap-x-3 rounded-xl bg-emerald-50 px-3 text-xs text-emerald-900">
+        <p className="min-w-0 flex-1 basis-40 py-2">{compareOnly.size} relacionada{compareOnly.size === 1 ? '' : 's'} solo para comparar. {reviewIds.size < 2 ? 'Selecciona otra ficha.' : 'Las acciones masivas están desactivadas.'}</p>
+        {!showReviewAction && canReview && <button type="button" onClick={() => openReview('manual')} className="min-h-11 font-semibold underline">Comparar</button>}
+        <button type="button" disabled={Boolean(review)} onClick={() => select({ type: 'clearRelated' })} className="min-h-11 font-semibold underline">Quitar relacionadas</button>
+      </div>}
       {!selectionMode && !review && <ReviewNotice onReview={handleFindDuplicates} />}
       {selectionMode && bulkSelection && <div className="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 text-xs text-amber-900">
         <p>Para unificar, limpia la selección y marca cada contacto por separado.</p>
@@ -2003,7 +2212,7 @@ export default function ContactsPage() {
       </div>}
       {contactsError && (
         <div className="mb-2 flex shrink-0 flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between" role="alert">
-          <span>{contactsError}. Conservamos los contactos que ya estaban cargados.</span>
+          <span>{contactsError}{contacts.length > 0 && ' Conservamos los contactos que ya estaban cargados.'}</span>
           <button type="button" onClick={() => void fetchContacts(true, contacts.length > 0)} className="min-h-11 shrink-0 rounded-lg border border-red-300 bg-white px-4 font-semibold text-red-700 hover:bg-red-100">Reintentar</button>
         </div>
       )}
@@ -2018,7 +2227,8 @@ export default function ContactsPage() {
           {/* Counter bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/50 px-3 py-2 shrink-0 sm:px-4">
             <p className="text-[11px] text-slate-500 sm:text-xs">
-              Mostrando {contacts.length} de {total.toLocaleString()} contactos
+              {loading ? 'Buscando contactos…' : <>Mostrando {contacts.length} de {total.toLocaleString()} contactos</>}
+              {related.length > 0 && <span className="font-medium text-emerald-800"> · {relatedPage.related_total} relacionada{relatedPage.related_total === 1 ? '' : 's'}</span>}
             </p>
             {loadingMore && (
               <div className="hidden items-center gap-1.5 text-xs text-emerald-600 sm:flex">
@@ -2035,11 +2245,10 @@ export default function ContactsPage() {
             className={`min-h-0 flex-1 overflow-y-auto ${isCompactWorkspace ? 'overflow-x-hidden' : 'overflow-x-auto'}`}
           >
             {isCompactWorkspace && <div className="divide-y divide-slate-100">
-              {contacts.length === 0 && !loading && !contactsError ? (
+              {contacts.length === 0 && !loading && !contactsError && !searchError && !searchPending ? (
                 <div className="px-5 py-14 text-center text-slate-500">
                   <Users className="mx-auto mb-3 h-11 w-11 text-slate-300" />
-                  <p className="font-medium">No hay contactos</p>
-                  <p className="mt-1 text-xs leading-relaxed">Los contactos se sincronizan automáticamente desde tus dispositivos WhatsApp.</p>
+                  {noResults}
                 </div>
               ) : contacts.map((contact, contactIndex) => {
                 const tags = contact.structured_tags || []
@@ -2048,7 +2257,7 @@ export default function ContactsPage() {
                     key={`mobile-${contact.id}`}
                     data-contact-id={contact.id}
                     data-contact-index={contactIndex}
-                    className={`group relative px-3 py-3 transition ${selectedIds.has(contact.id) ? 'bg-emerald-50' : selectedContact?.id === contact.id ? 'bg-emerald-50/70' : 'bg-white active:bg-slate-50'}`}
+                    className={`group relative px-3 py-3 transition ${reviewIds.has(contact.id) ? 'bg-emerald-50' : selectedContact?.id === contact.id ? 'bg-emerald-50/70' : 'bg-white active:bg-slate-50'}`}
                     onClick={() => selectionMode ? toggleSelection(contact.id) : openDetail(contact)}
                   >
                     <div className="flex min-w-0 items-start gap-3">
@@ -2058,10 +2267,10 @@ export default function ContactsPage() {
                           onClick={(event) => { event.stopPropagation(); toggleSelection(contact.id) }}
                           className="-ml-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           disabled={Boolean(review)}
-                          aria-pressed={selectedIds.has(contact.id)}
-                          aria-label={selectedIds.has(contact.id) ? `Quitar selección de ${getDisplayName(contact)}` : `Seleccionar ${getDisplayName(contact)}`}
+                          aria-pressed={reviewIds.has(contact.id)}
+                          aria-label={reviewIds.has(contact.id) ? `Quitar selección de ${getDisplayName(contact)}` : `Seleccionar ${getDisplayName(contact)}`}
                         >
-                          {selectedIds.has(contact.id) ? <CheckSquare className="h-5 w-5 text-emerald-600" /> : <Square className="h-5 w-5" />}
+                          {reviewIds.has(contact.id) ? <CheckSquare className="h-5 w-5 text-emerald-600" /> : <Square className="h-5 w-5" />}
                         </button>
                       )}
                       {contact.avatar_url ? (
@@ -2073,13 +2282,15 @@ export default function ContactsPage() {
                       )}
                       <div className="min-w-0 flex-1 pt-0.5">
                         <div className="flex min-w-0 items-center gap-1.5 pr-10">
-                          <h2 className="truncate text-sm font-semibold text-slate-900">{getDisplayName(contact)}</h2>
+                          <h2 className="min-w-0 text-sm font-semibold text-slate-900"><button type="button" className="block max-w-full truncate text-left hover:underline">{getDisplayName(contact)}</button></h2>
                           {contact.google_sync && <Cloud className="h-3.5 w-3.5 shrink-0 text-blue-500" aria-label="Sincronizado con Google Contacts" />}
                         </div>
                         <p className="mt-0.5 truncate text-xs text-slate-500">
-                          {contactCoordinates(contact) || 'Sin teléfono'}
+                          {contactCoordinates(contact)}
                         </p>
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <ContactMatch reasons={contact.match_reasons} />
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <ContactReference id={contact.id} prefixLength={prefixLengths.get(contact.id)} compact />
                           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
                             {kommoEnabled ? (contact.source || 'whatsapp') : 'whatsapp'}
                           </span>
@@ -2121,10 +2332,10 @@ export default function ContactsPage() {
               <thead className="bg-slate-100 border-b-2 border-slate-200 sticky top-0 z-10" style={{ display: 'table', tableLayout: 'fixed', width: '100%' }}>
                 <tr>
                   {selectionMode && <th className="w-10 px-4 py-3" />}
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider cursor-pointer select-none hover:text-slate-700" onClick={() => { if (sortBy === 'name') { setSortOrder(o => o === 'asc' ? 'desc' : 'asc') } else { setSortBy('name'); setSortOrder('asc') } }}>
+                  <th className="w-[28%] text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider cursor-pointer select-none hover:text-slate-700" onClick={() => { if (sortBy === 'name') { setSortOrder(o => o === 'asc' ? 'desc' : 'asc') } else { setSortBy('name'); setSortOrder('asc') } }}>
                     <span className="inline-flex items-center gap-1">Contacto {sortBy === 'name' ? <ChevronUp className={`w-3 h-3 transition-transform ${sortOrder === 'desc' ? 'rotate-180' : ''}`} /> : <ArrowUpDown className="w-3 h-3 opacity-40" />}</span>
                   </th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Nombre corto</th>
+                  <th className="w-44 text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Nombre corto e ID</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider hidden lg:table-cell">Etiquetas</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell">Fuente</th>
                   {leadsEnabled && <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider hidden md:table-cell cursor-pointer select-none hover:text-slate-700" onClick={() => { if (sortBy === 'lead_count') { setSortOrder(o => o === 'asc' ? 'desc' : 'asc') } else { setSortBy('lead_count'); setSortOrder('desc') } }}>
@@ -2138,7 +2349,7 @@ export default function ContactsPage() {
                       <span className="truncate block">{def.name}</span>
                     </th>
                   ))}
-                  <th className="w-10 px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider relative">
+                  <th className="w-16 px-4 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider relative">
                     <div ref={cfColumnPickerRef} className="inline-block">
                       {cfDefs.length > 0 && (
                         <button
@@ -2170,12 +2381,11 @@ export default function ContactsPage() {
                 </tr>
               </thead>
               <tbody style={{ height: contacts.length > 0 ? contactsVirtualizer.getTotalSize() : undefined, position: 'relative', display: 'block' }}>
-                {contacts.length === 0 && !loading && !contactsError ? (
+                {contacts.length === 0 && !loading && !contactsError && !searchError && !searchPending ? (
                   <tr style={{ display: 'table-row' }}>
                     <td colSpan={(selectionMode ? 8 : 7) - (leadsEnabled ? 0 : 1) + cfDefs.filter(d => cfVisibleIds.has(d.id)).length} className="text-center py-12 text-slate-500">
                       <Users className="w-12 h-12 mx-auto mb-3 text-slate-300" />
-                      <p className="text-base font-medium">No hay contactos</p>
-                      <p className="text-sm mt-1">Los contactos se sincronizan automáticamente desde tus dispositivos WhatsApp</p>
+                      {noResults}
                     </td>
                   </tr>
                 ) : contactsVirtualizer.getVirtualItems().map((virtualRow) => {
@@ -2190,14 +2400,14 @@ export default function ContactsPage() {
                     data-index={virtualRow.index}
                     style={{ position: 'absolute', top: 0, left: 0, width: '100%', display: 'table', tableLayout: 'fixed', transform: `translateY(${virtualRow.start}px)` }}
                     className={`hover:bg-slate-50 cursor-pointer transition border-b border-slate-100 ${
-                      selectedIds.has(contact.id) ? 'bg-emerald-100' : selectedContact?.id === contact.id ? 'bg-emerald-100 border-l-[3px] border-l-emerald-500' : ''
+                      reviewIds.has(contact.id) ? 'bg-emerald-100' : selectedContact?.id === contact.id ? 'bg-emerald-100 border-l-[3px] border-l-emerald-500' : ''
                     }`}
                     onClick={() => selectionMode ? toggleSelection(contact.id) : openDetail(contact)}
                   >
                     {selectionMode && (
-                      <td className="px-4 py-3">
-                        <button type="button" disabled={Boolean(review)} aria-pressed={selectedIds.has(contact.id)} aria-label={`Seleccionar ${getDisplayName(contact)}`} onClick={(e) => { e.stopPropagation(); toggleSelection(contact.id) }}>
-                          {selectedIds.has(contact.id) ? (
+                      <td className="w-10 px-4 py-3">
+                        <button type="button" disabled={Boolean(review)} aria-pressed={reviewIds.has(contact.id)} aria-label={`Seleccionar ${getDisplayName(contact)}`} onClick={(e) => { e.stopPropagation(); toggleSelection(contact.id) }}>
+                          {reviewIds.has(contact.id) ? (
                             <CheckSquare className="w-5 h-5 text-emerald-600" />
                           ) : (
                             <Square className="w-5 h-5 text-slate-400" />
@@ -2205,7 +2415,7 @@ export default function ContactsPage() {
                         </button>
                       </td>
                     )}
-                    <td className="px-4 py-3">
+                    <td className="w-[28%] px-4 py-3">
                       <div className="flex items-center gap-3">
                         {contact.avatar_url ? (
                           <img src={contact.avatar_url} alt="" className="w-10 h-10 rounded-full object-cover" />
@@ -2216,21 +2426,21 @@ export default function ContactsPage() {
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <p className="text-sm font-medium text-slate-900 truncate">{getDisplayName(contact)}</p>
+                            <button type="button" className="truncate text-left text-sm font-medium text-slate-900 hover:underline">{getDisplayName(contact)}</button>
                             {contact.google_sync && (
                               <span title="Sincronizado con Google Contacts">
                                 <Cloud className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-slate-400 truncate">
-                            {contactCoordinates(contact) || <span className="inline-flex items-center gap-1 text-slate-500"><PhoneOff className="w-3 h-3" />Sin teléfono</span>}
-                          </p>
+                          <p className="truncate text-xs text-slate-600">{contactCoordinates(contact)}</p>
+                          <ContactMatch reasons={contact.match_reasons} />
                         </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-sm text-slate-600 hidden md:table-cell">
-                      {contact.short_name || <span className="text-slate-300">-</span>}
+                    <td className="hidden w-44 px-4 py-2 text-sm text-slate-600 md:table-cell">
+                      {contact.short_name && <p className="truncate">{contact.short_name}</p>}
+                      <ContactReference id={contact.id} prefixLength={prefixLengths.get(contact.id)} compact />
                     </td>
                     <td className="px-4 py-3 hidden lg:table-cell">
                       <div className="flex flex-wrap gap-1">
@@ -2282,7 +2492,7 @@ export default function ContactsPage() {
                         {formatCfCell(def, contact)}
                       </td>
                     ))}
-                    <td className="px-4 py-3 relative">
+                    <td className="w-16 px-4 py-3 relative">
                       <div>
                         <button
                           type="button"
@@ -2309,7 +2519,23 @@ export default function ContactsPage() {
                 <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-emerald-600" />
               </div>
             )}
-            {!hasMore && contacts.length > 0 && !loading && (
+            {!loading && !searchPending && !contactsError && <RelatedContactResults
+              contacts={related}
+              total={relatedPage.related_total || related.length}
+              prefixLengths={prefixLengths}
+              selected={reviewIds}
+              disabled={bulkSelection || Boolean(review) || deletingContacts || googleSyncing}
+              hasMore={Boolean(relatedPage.related_has_more)}
+              loading={loadingRelated}
+              error={relatedError}
+              onMore={loadRelated}
+              onReload={() => void fetchContacts(true, true)}
+              title={getDisplayName}
+              coordinates={contactCoordinates}
+              onDetail={contact => openDetail(contact, true)}
+              onCompare={id => { setSelectionMode(true); select({ type: 'related', id }) }}
+            />}
+            {!hasMore && contacts.length > 0 && !loading && !related.length && (
               <div className="text-center py-3 text-xs text-slate-400">
                 Todos los contactos cargados
               </div>
@@ -2333,12 +2559,12 @@ export default function ContactsPage() {
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
             {[
               { group: 'Crear y comunicar', label: 'Nuevo contacto', icon: UserPlus, action: openContactCreation, accent: 'text-emerald-700' },
-              { group: 'Crear y comunicar', label: 'Masivo', icon: Radio, action: openContactBroadcast, disabled: total === 0 },
+              { group: 'Crear y comunicar', label: 'Masivo', icon: Radio, action: openContactBroadcast, disabled: campaignBlocked },
               { group: 'Importar', label: 'Pegar desde Excel', icon: ClipboardPaste, action: openContactPasteImport },
               { group: 'Importar', label: 'Importar Excel', icon: Upload, action: openContactFileImport },
               { group: 'Herramientas', label: 'Buscar duplicados', icon: Merge, action: handleFindDuplicates, disabled: Boolean(review) },
               { group: 'Herramientas', label: 'Seleccionar contactos', icon: CheckSquare, action: () => setSelectionMode(true) },
-              { group: 'Herramientas', label: 'Exportar contactos', icon: Download, action: () => setShowExportModal(true) },
+              { group: 'Herramientas', label: 'Exportar contactos', icon: Download, action: openExport, disabled: exportBlocked },
               { group: 'Herramientas', label: 'Generar documentos', icon: FileText, action: () => setShowBulkDocModal(true), disabled: contacts.length === 0 },
             ].map(({ group, label, icon: Icon, action, disabled, accent }, index, actions) => (
               <div key={label}>
@@ -2352,6 +2578,7 @@ export default function ContactsPage() {
                   <Icon className="h-5 w-5 shrink-0 text-slate-400" />
                   {label}
                 </button>
+                {action === openContactBroadcast && campaignHint && <p className="px-3 pb-1 text-xs text-slate-600">{campaignHint}</p>}
               </div>
             ))}
             </div>
@@ -2365,14 +2592,14 @@ export default function ContactsPage() {
         <div className="app-viewport fixed inset-0 z-[90] flex items-end bg-slate-950/40" onMouseDown={() => setShowMobileBulkMenu(false)}>
           <div role="dialog" aria-modal="true" aria-label="Acciones de selección" className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-white px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
-            <p className="px-2 pb-2 text-sm font-semibold text-slate-800">{selectedIds.size} contacto{selectedIds.size === 1 ? '' : 's'} seleccionado{selectedIds.size === 1 ? '' : 's'}</p>
-            {!showReviewAction && selectedIds.size >= 2 && <button type="button" onClick={() => openReview('manual')} disabled={!canReview} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><Merge className="h-5 w-5" />Unificar contactos</button>}
+            <p className="px-2 pb-2 text-sm font-semibold text-slate-800">{reviewIds.size} contacto{reviewIds.size === 1 ? '' : 's'} seleccionado{reviewIds.size === 1 ? '' : 's'}</p>
+            {!showReviewAction && reviewIds.size >= 2 && <button type="button" onClick={() => openReview('manual')} disabled={!canReview} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><Merge className="h-5 w-5" />Unificar contactos</button>}
             {bulkSelection && <p className="px-3 text-xs text-amber-800">Para unificar, vuelve a marcar los contactos individualmente.</p>}
-            <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleDeleteSelected() }} disabled={selectedIds.size === 0 || deletingContacts} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-40"><Trash2 className="h-5 w-5" />Eliminar seleccionados</button>
+            <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleDeleteSelected() }} disabled={compareOnly.size > 0 || selectedIds.size === 0 || deletingContacts} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-40"><Trash2 className="h-5 w-5" />Eliminar seleccionados</button>
             {googleConnected && (
               <>
-                <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleGoogleBatchSync() }} disabled={selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"><Upload className="h-5 w-5 text-blue-500" />Sincronizar con Google</button>
-                <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleGoogleBatchDesync() }} disabled={selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"><XCircle className="h-5 w-5 text-slate-400" />Quitar de Google</button>
+                <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleGoogleBatchSync() }} disabled={compareOnly.size > 0 || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"><Upload className="h-5 w-5 text-blue-500" />Sincronizar con Google</button>
+                <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleGoogleBatchDesync() }} disabled={compareOnly.size > 0 || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"><XCircle className="h-5 w-5 text-slate-400" />Quitar de Google</button>
               </>
             )}
             <button type="button" onClick={() => { setShowMobileBulkMenu(false); setSelectionMode(false); select({ type: 'clear' }) }} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar selección</button>
@@ -2446,6 +2673,7 @@ export default function ContactsPage() {
             detail={(
               <ContactDetailSurface
                 ref={contactDetailSurfaceRef}
+                readOnly={readOnlyDetail}
                 contactId={selectedContact.id}
                 context={{ type: 'contact', id: selectedContact.id }}
                 initialContact={{
@@ -2473,7 +2701,7 @@ export default function ContactsPage() {
                   setSelectedContact(current => current?.id === contact.id ? { ...current, ...contact } as Contact : current)
                   setContacts(current => current.map(item => item.id === contact.id ? { ...item, ...contact } as Contact : item))
                 }}
-                contextContent={leadsEnabled && (detailOpportunitiesLoading || detailOpportunitiesError || detailOpportunities.length > 0) ? (
+                contextContent={!readOnlyDetail && leadsEnabled && (detailOpportunitiesLoading || detailOpportunitiesError || detailOpportunities.length > 0) ? (
                   <ContactOpportunitySummary
                     contactId={selectedContact.id}
                     opportunities={detailOpportunities}
@@ -2499,7 +2727,7 @@ export default function ContactsPage() {
       {review && <ContactReviewWindow
         key={authScope}
         storageScope={crmWindowStorageScope}
-        manualIds={review === 'manual' ? selectedIds : undefined}
+        manualIds={review === 'manual' ? reviewIds : undefined}
         onRemove={id => select({ type: 'remove', ids: [id] })}
         onClose={() => setReview(null)}
         onMerged={() => {
@@ -2699,6 +2927,7 @@ export default function ContactsPage() {
                     <input type="radio" checked={exportScope === 'filtered'} onChange={() => setExportScope('filtered')} className="text-emerald-600 focus:ring-emerald-500" />
                     <div>
                       <p className="text-sm font-medium text-slate-700">Solo filtrados ({total.toLocaleString()})</p>
+                      {extendedSearch && <p className="text-xs text-slate-600">Solo coincidencias directas. Se excluyen las fichas relacionadas.</p>}
                       {activeFilterCount > 0 && <p className="text-xs text-emerald-600">{activeFilterCount} filtro{activeFilterCount > 1 ? 's' : ''} activo{activeFilterCount > 1 ? 's' : ''}</p>}
                     </div>
                   </label>
@@ -2718,7 +2947,7 @@ export default function ContactsPage() {
               <button onClick={() => setShowExportModal(false)} className="flex-1 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 text-sm">
                 Cancelar
               </button>
-              <button onClick={handleExportContacts} disabled={exporting}
+              <button onClick={handleExportContacts} disabled={exporting || exportBlocked}
                 className="flex-1 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-sm disabled:opacity-50 flex items-center justify-center gap-2">
                 {exporting ? <><div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" /> Exportando...</> : <><Download className="w-4 h-4" /> Exportar</>}
               </button>

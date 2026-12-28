@@ -4471,7 +4471,8 @@ func (r *ContactDeviceNameRepository) GetByContactID(ctx context.Context, contac
 		SELECT cdn.id, cdn.contact_id, cdn.device_id, cdn.name, cdn.push_name, cdn.business_name, cdn.synced_at,
 		       d.name as device_name
 		FROM contact_device_names cdn
-		JOIN devices d ON d.id = cdn.device_id AND d.delete_operation_id IS NULL
+		JOIN contacts owner ON owner.id = cdn.contact_id
+		JOIN devices d ON d.id = cdn.device_id AND d.account_id = owner.account_id AND d.delete_operation_id IS NULL
 		WHERE cdn.contact_id = $1
 		ORDER BY cdn.synced_at DESC
 	`, contactID)

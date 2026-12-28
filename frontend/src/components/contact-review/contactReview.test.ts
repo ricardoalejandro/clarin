@@ -31,7 +31,9 @@ describe('contact review scope', () => {
     expect(readPreview(target, { ...preview, contacts: [{ id: 'a' }, { id: 'c' }] })).toBeNull()
     expect(readPreview(target, { ...preview, contacts: preview.contacts.map(c => ({ ...c, is_group: true })) })).toBeNull()
     expect(confirmation(target, { ...preview, conflict: 'Conflicto' }, initialDraft(preview))).toBeNull()
-    expect(contactHint({ id: 'a', whatsapp_username: 'demo' })).toBe('Sin teléfono')
+    expect(contactHint({ id: 'a', whatsapp_username: 'demo' })).toBe('Sin teléfono principal')
+    expect(contactHint({ id: 'a', has_extra_phone: true })).toBe('Con teléfono adicional')
+    expect(contactHint({ id: 'a', has_extra_phone: false })).toBe('Sin teléfono registrado')
     expect(contactHint({ id: 'b', phone: '+0000001234' })).toBe('…1234')
   })
 
