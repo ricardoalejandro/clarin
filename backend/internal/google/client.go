@@ -14,12 +14,12 @@ import (
 )
 
 const (
-	peopleAPIBase   = "https://people.googleapis.com/v1"
-	oauthTokenURL   = "https://oauth2.googleapis.com/token"
-	oauthAuthURL    = "https://accounts.google.com/o/oauth2/v2/auth"
-	contactsScope   = "https://www.googleapis.com/auth/contacts"
-	maxBatchCreate  = 200
-	maxBatchUpdate  = 200
+	peopleAPIBase    = "https://people.googleapis.com/v1"
+	oauthTokenURL    = "https://oauth2.googleapis.com/token"
+	oauthAuthURL     = "https://accounts.google.com/o/oauth2/v2/auth"
+	contactsScope    = "https://www.googleapis.com/auth/contacts"
+	maxBatchCreate   = 200
+	maxBatchUpdate   = 200
 	SyncLimitDefault = 20000
 )
 
@@ -91,14 +91,14 @@ type ContactGroupMembership struct {
 
 // Person represents a Google Contact
 type Person struct {
-	ResourceName   string          `json:"resourceName,omitempty"`
-	Etag           string          `json:"etag,omitempty"`
-	Names          []PersonName    `json:"names,omitempty"`
-	PhoneNumbers   []PhoneNumber   `json:"phoneNumbers,omitempty"`
-	EmailAddresses []EmailAddress  `json:"emailAddresses,omitempty"`
-	Organizations  []Organization  `json:"organizations,omitempty"`
-	Biographies    []Biography     `json:"biographies,omitempty"`
-	Memberships    []Membership    `json:"memberships,omitempty"`
+	ResourceName   string         `json:"resourceName,omitempty"`
+	Etag           string         `json:"etag,omitempty"`
+	Names          []PersonName   `json:"names,omitempty"`
+	PhoneNumbers   []PhoneNumber  `json:"phoneNumbers,omitempty"`
+	EmailAddresses []EmailAddress `json:"emailAddresses,omitempty"`
+	Organizations  []Organization `json:"organizations,omitempty"`
+	Biographies    []Biography    `json:"biographies,omitempty"`
+	Memberships    []Membership   `json:"memberships,omitempty"`
 }
 
 // ContactGroup represents a Google Contact Group
@@ -300,7 +300,6 @@ func (c *Client) CreateContact(ctx context.Context, accessToken string, person *
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, err
 	}
-	log.Printf("[GOOGLE] Created contact: %s", result.ResourceName)
 	return &result, nil
 }
 
@@ -313,20 +312,9 @@ func (c *Client) UpdateContact(ctx context.Context, accessToken string, resource
 			return nil, fmt.Errorf("get etag: %w", err)
 		}
 		etag = current.Etag
-		// Debug: log what Google currently has BEFORE our update
-		if len(current.Names) > 0 {
-			log.Printf("[GOOGLE] BEFORE update %s: givenName=%q familyName=%q", resourceName, current.Names[0].GivenName, current.Names[0].FamilyName)
-		} else {
-			log.Printf("[GOOGLE] BEFORE update %s: no names", resourceName)
-		}
 	}
 
 	person.Etag = etag
-
-	// Debug: log what we're sending
-	if len(person.Names) > 0 {
-		log.Printf("[GOOGLE] SENDING update %s: givenName=%q familyName=%q", resourceName, person.Names[0].GivenName, person.Names[0].FamilyName)
-	}
 
 	url := fmt.Sprintf("%s/%s:updateContact?updatePersonFields=names,phoneNumbers,emailAddresses,organizations,biographies&personFields=names,phoneNumbers,emailAddresses,organizations,biographies,memberships", peopleAPIBase, resourceName)
 	body, status, err := c.apiCall(ctx, "PATCH", url, accessToken, person)
@@ -342,14 +330,6 @@ func (c *Client) UpdateContact(ctx context.Context, accessToken string, resource
 		return nil, err
 	}
 
-	// Debug: log what Google returned AFTER our update
-	if len(result.Names) > 0 {
-		log.Printf("[GOOGLE] AFTER update %s: givenName=%q familyName=%q", result.ResourceName, result.Names[0].GivenName, result.Names[0].FamilyName)
-	} else {
-		log.Printf("[GOOGLE] AFTER update %s: no names in response!", result.ResourceName)
-	}
-
-	log.Printf("[GOOGLE] Updated contact: %s", result.ResourceName)
 	return &result, nil
 }
 

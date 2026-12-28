@@ -42,7 +42,7 @@ func extractQuote(message *waE2E.Message, ownJID string, original *domain.Messag
 		return domain.MessageQuote{}
 	}
 	quote := domain.MessageQuote{MessageID: nonemptyQuote(info.GetStanzaID()), Sender: nonemptyQuote(info.GetParticipant())}
-	if inspectEnvelope(info.GetQuotedMessage()).protected() || (original != nil && original.IsViewOnce) {
+	if inspectEnvelope(info.GetQuotedMessage()).protected() || (original != nil && (original.IsViewOnce || original.IsRevoked)) {
 		return quote
 	}
 	if quoted := info.GetQuotedMessage(); quoted != nil {

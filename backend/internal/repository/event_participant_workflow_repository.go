@@ -1102,6 +1102,14 @@ func (r *EventRepository) ReconcileContactMembership(ctx context.Context, accoun
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	impacts, err := reconcileMembershipInTx(ctx, tx, accountID, contactID, source)
+	if err != nil {
+		return nil, err
+	}
+	return impacts, tx.Commit(ctx)
+}
+
+func reconcileMembershipInTx(ctx context.Context, tx pgx.Tx, accountID, contactID uuid.UUID, source string) ([]ContactMembershipImpact, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1::text))`, accountID); err != nil {
 		return nil, err
 	}
@@ -1110,7 +1118,7 @@ func (r *EventRepository) ReconcileContactMembership(ctx context.Context, accoun
 		return nil, err
 	}
 	if !targetedRuleReconciliationEnabled(policyMode) {
-		return []ContactMembershipImpact{}, tx.Commit(ctx)
+		return []ContactMembershipImpact{}, nil
 	}
 	snapshots, err := loadParticipantContactSnapshotsTx(ctx, tx, accountID, []uuid.UUID{contactID})
 	if err != nil {
@@ -1118,7 +1126,7 @@ func (r *EventRepository) ReconcileContactMembership(ctx context.Context, accoun
 	}
 	snapshot, exists := snapshots[contactID]
 	if !exists || snapshot.IsGroup {
-		return []ContactMembershipImpact{}, tx.Commit(ctx)
+		return []ContactMembershipImpact{}, nil
 	}
 	factsByContact, err := loadContactRuleFactsTx(ctx, tx, accountID, []uuid.UUID{contactID})
 	if err != nil {
@@ -1215,9 +1223,7 @@ func (r *EventRepository) ReconcileContactMembership(ctx context.Context, accoun
 			impacts = append(impacts, impact)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
+
 	return impacts, nil
 }
 

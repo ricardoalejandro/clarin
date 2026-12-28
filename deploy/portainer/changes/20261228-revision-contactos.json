@@ -1,0 +1,16 @@
+{
+  "summary": "Revisión de contactos y conversaciones de WhatsApp, confirmación manual y protección de vínculos con Google.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612290001_contact_review"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Verificar base desplegada, respaldo recuperable y PostgreSQL 16. Aplicar primero la migración. Comprobar las tablas de revisiones por cuenta, sus índices y la vigencia del catálogo. Desplegar juntos backend y frontend sin dejar servidores anteriores que autoricen confirmaciones antiguas.",
+    "Comprobar el aviso, las marcas individuales, el rechazo de una revisión caducada y el historial en una cuenta de prueba. Confirmar que arrancar y consultar sugerencias no unifica fichas ni crea envíos.",
+    "Verificar con líneas de prueba autorizadas la entrada y respuesta por teléfono e identificador privado, el rechazo al cambiar de titular y la separación entre líneas. Confirmar permisos, oportunidades, etiquetas, etapas, asistencias, observaciones y No contactar.",
+    "Comprobar que un error al actualizar Google no crea otra ficha. Restringir el acceso a los registros técnicos de recuperación y conservar el respaldo anterior."
+  ],
+  "compatible": false,
+  "recovery": "El esquema es aditivo. Los clientes anteriores no pueden confirmar. Tras una unión no usar el servidor anterior para escribir ni restaurar automáticamente la base. Detener confirmaciones, conservar los recibos privados y conciliar las escrituras posteriores antes de una corrección hacia adelante. Toda restauración necesita autorización independiente."
+}

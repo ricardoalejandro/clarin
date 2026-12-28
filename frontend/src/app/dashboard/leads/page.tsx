@@ -1,5 +1,7 @@
 'use client'
 
+import { contactChange } from '@/components/contact-review/contactReview'
+
 import type { ContactDetailSurfaceHandle } from '@/components/contact-details/ContactDetailSurface'
 import { whatsappUsername } from '@/lib/whatsappUsername'
 import { csvTextRows } from '@/utils/csvExport'
@@ -1167,6 +1169,12 @@ export default function LeadsPage() {
     const unsubscribe = subscribeWebSocket((data: unknown) => {
       const msg = data as { event?: string; action?: string; lead?: Lead; lead_id?: string; stage_id?: string | null; operation_id?: string }
       if (msg.event === 'contact_update') {
+        const change = contactChange(data)
+        if (change?.action === 'merged') {
+          // A reassigned lead cannot be found through the old parent profile.
+          for (const id of change.removed) contactRefreshSequenceRef.current.delete(id)
+          void refreshBoardRef.current()
+        }
         const contactId = contactIdFromRealtimeEvent(data)
         if (contactId) void refreshLoadedContact(contactId)
       }
@@ -2623,7 +2631,8 @@ export default function LeadsPage() {
       const item = response.data?.lead
       if (generation === boardRefresh.current && response.success && item?.id === detailId) {
         setDetailLead(current => current?.id === item.id ? {
-          ...current, stage_id: item.stage_id, stage_name: item.stage_name, stage_color: item.stage_color,
+          ...current, ...(item.contact_id && current.contact_id !== item.contact_id ? item : {}),
+          stage_id: item.stage_id, stage_name: item.stage_name, stage_color: item.stage_color,
           stage_position: item.stage_position, status: item.status, closed_at: item.closed_at, closed_by: item.closed_by, close_reason: item.close_reason,
         } : current)
       }

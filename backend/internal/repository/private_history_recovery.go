@@ -14,13 +14,11 @@ import (
 const privateMutationScopeSQL = `(m.chat_id=$2 OR EXISTS(
  SELECT FROM chats root JOIN chats src ON src.account_id=root.account_id AND src.canonical_chat_id=root.id
  WHERE root.account_id=$1 AND root.id=$2 AND src.id=m.chat_id
- AND src.whatsapp_owner_id=root.whatsapp_owner_id AND src.channel_key='whatsapp_web'
+ AND src.whatsapp_owner_id=root.whatsapp_owner_id
+ AND (src.channel_key='whatsapp_web' OR (src.channel_key=root.channel_key AND src.contact_id=root.contact_id))
  AND root.channel_key='whatsapp_web_owner:'||root.whatsapp_owner_id::text
  AND (root.jid LIKE '%@lid' OR root.jid LIKE '%@s.whatsapp.net')
- AND NOT EXISTS(SELECT FROM messages live WHERE live.account_id=m.account_id AND live.chat_id=root.id
-    AND live.message_id=m.message_id AND NOT EXISTS (SELECT FROM whatsapp_message_aliases a
-       WHERE a.account_id=m.account_id AND (a.alias_message_id,a.canonical_message_id)
-          IN ((m.id,live.id),(live.id,m.id))))))`
+ AND (` + logicalMessageReferenceCountSQL + `)=1))`
 
 const privateHistoryReviewSQL = `
 -- Parameters are account, connected companion and current private root.
@@ -275,6 +273,8 @@ const privateMessageDuplicatesSQL = `WITH copies AS (
  JOIN messages old ON old.account_id=src.account_id AND old.chat_id=src.id
  JOIN messages live ON live.account_id=c.account_id AND live.chat_id=c.id AND live.message_id=old.message_id
  WHERE c.account_id=$1 AND c.id=$2 AND c.channel_key='whatsapp_web_owner:'||c.whatsapp_owner_id::text
+   AND NOT EXISTS (SELECT FROM chats reviewed WHERE reviewed.account_id=c.account_id
+       AND reviewed.canonical_chat_id=c.id AND reviewed.channel_key=c.channel_key)
    AND ($3::text='' OR old.message_id=$3::text)
    AND live.provider='whatsapp_web' AND old.provider=live.provider AND old.is_from_me=live.is_from_me
    AND old.timestamp=live.timestamp AND old.message_type IS NOT DISTINCT FROM live.message_type

@@ -9,6 +9,7 @@ import { LeadPolicyProvider, LeadModuleUnavailable, useAccountLeadPolicy } from 
 import { isLeadModulePath } from '@/lib/leadPolicy'
 import ErosAssistant from '@/components/ErosAssistant'
 import { erosAvailableForRoute } from '@/lib/programRoutePolicy'
+import { ReviewBadge, ReviewCountProvider } from '@/components/contact-review/ReviewCount'
 import TaskBadge from '@/components/TaskBadge'
 import AccountSwitcher from '@/components/AccountSwitcher'
 import { TeamPresenceProvider } from '@/components/chat/TeamPresence'
@@ -767,6 +768,7 @@ function DashboardLayoutContent({
     <NotificationProvider accountId={user.account_id} mobileAppMode={mobileAppMode}>
     <ChatInboxSession.Provider value={chatOwner}>
     <ChatMobileChromeProvider value={chatMobileChromeContextValue}>
+    <ReviewCountProvider key={`${user.account_id}:${user.id}`} enabled={!isOffline && !sessionBlocked && !subscriptionBlocked && hasPermission('/dashboard/contacts')}>
     <TeamPresenceProvider key={`${user.account_id}:${user.id}`} user={user} enabled={!isOffline && !sessionBlocked && !subscriptionBlocked}>
     {sessionBlocked && <OnlineSessionBlock checking={sessionNotice === 'checking'} />}
     {!isOffline && !sessionBlocked && sessionNotice !== 'none' && typeof document !== 'undefined' && createPortal(
@@ -814,6 +816,7 @@ function DashboardLayoutContent({
 
             return (
               <DashboardNavItem key={item.href} item={item} active={isActive} collapsed={isCollapsed} onClick={() => setSidebarOpen(false)}>
+                {!isCollapsed && item.href === '/dashboard/contacts' && <ReviewBadge />}
                 {!isCollapsed && item.href === '/dashboard/tasks' && <TaskBadge />}
               </DashboardNavItem>
             )
@@ -1018,6 +1021,7 @@ function DashboardLayoutContent({
     {!mobileAppMode && !showChangelog && <PwaInstallExperience />}
 
     </TeamPresenceProvider>
+    </ReviewCountProvider>
     </ChatMobileChromeProvider>
     </ChatInboxSession.Provider>
     </NotificationProvider>

@@ -274,6 +274,9 @@ func TestVersionedPostgres(t *testing.T) {
 	checkContactHistoryUpgrade(check, exec)
 	exec(`INSERT INTO contacts(account_id,name,whatsapp_username) SELECT id,'Control','ejemplo.1' FROM accounts LIMIT 2`)
 	check(`SELECT count(distinct account_id)=2 FROM contacts WHERE lower(whatsapp_username)='ejemplo.1'`)
+	exec(`INSERT INTO contact_review_names(account_id,contact_id,label) SELECT account_id,id,'Perfil anterior' FROM contacts WHERE whatsapp_username='ejemplo.1'`)
+	check(`SELECT count(distinct account_id)=2 FROM contact_review_names`)
+	check(`SELECT NOT EXISTS (SELECT FROM contact_review_operations) AND NOT EXISTS (SELECT FROM contact_review_decisions)`)
 	check(`SELECT NOT EXISTS(SELECT FROM whatsapp_transport_pairs) AND NOT EXISTS(SELECT FROM whatsapp_private_history_jobs)`)
 	// The previous server's startup insert must preserve all existing choices.
 	exec(`INSERT INTO event_membership_policy_state (account_id) SELECT id FROM accounts ON CONFLICT DO NOTHING`)

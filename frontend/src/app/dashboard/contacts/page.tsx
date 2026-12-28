@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react'
+import { useReducer, useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import WorkspaceActionsMenu from '@/components/operational-overlay/WorkspaceActionsMenu'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
@@ -33,6 +33,9 @@ import FormulaEditor from '@/components/FormulaEditor'
 import BulkGenerateDocumentModal from '@/components/BulkGenerateDocumentModal'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import { useContainerWidth } from '@/components/responsive/useContainerWidth'
+import ContactReviewWindow from '@/components/contact-review/ContactReviewWindow'
+import { ReviewNotice } from '@/components/contact-review/ReviewCount'
+import { contactChange, updateSelection } from '@/components/contact-review/contactReview'
 import { subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { contactFilterCount, contactFilterParams, emptyContactListFilters, type ContactListFilters } from '@/components/contact-details/contactListFilters'
@@ -114,51 +117,6 @@ interface ContactOpportunity {
   created_at?: string | null
 }
 
-interface ContactRelationCounts {
-  leads: number
-  chats: number
-  tasks: number
-  interactions: number
-  events: number
-  programs: number
-  campaign_recipients: number
-  custom_fields: number
-  tags: number
-}
-
-interface DuplicateCandidate {
-  contact: Contact
-  counts: ContactRelationCounts
-}
-
-interface DuplicateGroup {
-  group_key: string
-  normalized_phone: string
-  confidence: string
-  reason: string
-  recommended_keep_id: string
-  contacts: DuplicateCandidate[]
-}
-
-interface MergePreview {
-  keep_id: string
-  merge_ids: string[]
-  fields: { field: string; label: string; final_value?: string | null; conflict: boolean; candidates?: string[] }[]
-  leads: {
-    id: string
-    contact_id: string
-    name?: string | null
-    phone?: string | null
-    pipeline_name?: string | null
-    stage_name?: string | null
-    is_archived: boolean
-    is_blocked: boolean
-    created_at: string
-  }[]
-  counts: ContactRelationCounts
-  warnings?: string[]
-}
-
 interface Device {
   id: string
   name: string
@@ -185,31 +143,6 @@ function getInitials(c: Contact): string {
   const parts = cleaned.split(/\s+/)
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
   return cleaned.substring(0, 2).toUpperCase()
-}
-
-function getRelationTotal(counts?: ContactRelationCounts): number {
-  if (!counts) return 0
-  return counts.leads + counts.chats + counts.tasks + counts.interactions + counts.events + counts.programs + counts.campaign_recipients + counts.custom_fields + counts.tags
-}
-
-function normalizeDuplicateGroups(raw: any[]): DuplicateGroup[] {
-  return (raw || []).map((group: any, index: number) => {
-    if (Array.isArray(group)) {
-      const contacts = group as Contact[]
-      return {
-        group_key: `legacy-${index}`,
-        normalized_phone: contacts[0]?.phone || '',
-        confidence: 'high',
-        reason: 'same_phone',
-        recommended_keep_id: contacts[0]?.id || '',
-        contacts: contacts.map(contact => ({
-          contact,
-          counts: { leads: contact.lead_count || 0, chats: 0, tasks: 0, interactions: 0, events: 0, programs: 0, campaign_recipients: 0, custom_fields: 0, tags: contact.structured_tags?.length || contact.tags?.length || 0 },
-        })),
-      }
-    }
-    return group as DuplicateGroup
-  })
 }
 
 const DATE_PRESETS = [
@@ -391,7 +324,9 @@ export default function ContactsPage() {
 
   // Selection
   const [selectionMode, setSelectionMode] = useState(false)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [{ ids: selectedIds, bulk: bulkSelection }, select] = useReducer(updateSelection, { ids: new Set<string>(), bulk: false })
+  const outsideSelection = useMemo(() => selectedIds.size - contacts.filter(c => selectedIds.has(c.id)).length, [selectedIds, contacts])
+  const [review, setReview] = useState<'manual' | 'suggestions' | null>(null)
 
   // Detail / Edit
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null)
@@ -403,17 +338,6 @@ export default function ContactsPage() {
   const detailOpportunitiesRequestRef = useRef(0)
   const detailOpportunitiesAbortRef = useRef<AbortController | null>(null)
   const contactDetailSurfaceRef = useRef<ContactDetailSurfaceHandle>(null)
-
-  // Duplicates
-  const [showDuplicates, setShowDuplicates] = useState(false)
-  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([])
-  const [loadingDuplicates, setLoadingDuplicates] = useState(false)
-  const [selectedDuplicateKey, setSelectedDuplicateKey] = useState<string | null>(null)
-  const [mergeKeepByGroup, setMergeKeepByGroup] = useState<Record<string, string>>({})
-  const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
-  const [loadingMergePreview, setLoadingMergePreview] = useState(false)
-  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null)
-  const mergePreviewRequestRef = useRef(0)
 
   // Sort
   const [sortBy, setSortBy] = useState('')
@@ -896,6 +820,16 @@ export default function ContactsPage() {
       if (authScope !== getAuthScope() || isAuthIdentityChanging(authScope)) return
       const msg = data as { event?: string }
       if (msg.event === 'contact_update' || msg.event === 'device_deletion') {
+        const change = contactChange(data)
+        if (change?.action === 'review_changed') return
+        if (change?.action === 'merged' && change.contactId && change.contactId === activeContactIdRef.current) void loadDetailOpportunities(change.contactId)
+        if (change?.removed.length) {
+          select({ type: 'remove', ids: change.removed })
+          if (change.removed.includes(activeContactIdRef.current || '')) {
+            closeDetailPanel()
+            setSelectedContact(null)
+          }
+        }
         void fetchContacts(true, true)
       } else if (msg.event === 'custom_field_def_update') {
         if (token) {
@@ -907,7 +841,7 @@ export default function ContactsPage() {
       }
     })
     return () => unsubscribe()
-  }, [fetchContacts, token, authScope])
+  }, [fetchContacts, token, authScope, closeDetailPanel, loadDetailOpportunities])
 
   // Debounced fetch: resets scroll to top on filter/search change
   useEffect(() => {
@@ -957,9 +891,10 @@ export default function ContactsPage() {
     setShowContactLeads(false)
     setContactLeads([])
     setContactLeadsTarget(null)
-    setShowDuplicates(false)
-    setDuplicateGroups([])
-    setSelectedIds(new Set())
+    setReview(null)
+    setSelectionMode(false)
+    setShowMobileBulkMenu(false)
+    select({ type: 'clear' })
     setAppliedFilters(emptyContactListFilters())
     resetInlineChatState()
     return () => { contactsAbortRef.current?.abort(); contactsRequestRef.current += 1 }
@@ -1024,11 +959,10 @@ export default function ContactsPage() {
       if (actionsMenuId) { setActionsMenuId(null); return }
       if (showMoreMenu) { setShowMoreMenu(false); return }
       if (showFilterDropdown) { setShowFilterDropdown(false); return }
-      if (showDuplicates) { setShowDuplicates(false); return }
     }
     document.addEventListener('keydown', h)
     return () => document.removeEventListener('keydown', h)
-  }, [actionsMenuId, showFilterDropdown, showMobileBulkMenu, showMoreMenu, showDuplicates])
+  }, [actionsMenuId, showFilterDropdown, showMobileBulkMenu, showMoreMenu])
 
   const openDetail = (contact: Contact) => {
     if (showDetailPanel && selectedContact?.id !== contact.id && !requestCloseDetailPanel()) return
@@ -1065,7 +999,7 @@ export default function ContactsPage() {
         setSelectedContact(null)
       }
       setContacts(current => current.filter(contact => !ids.includes(contact.id)))
-      setSelectedIds(current => new Set([...current].filter(id => !ids.includes(id))))
+      select({ type: 'remove', ids })
       setTotal(current => Math.max(0, current - ids.length))
       offsetRef.current = Math.max(0, offsetRef.current - ids.length)
       void fetchContacts(true, true)
@@ -1088,10 +1022,7 @@ export default function ContactsPage() {
   const handleDeleteSelected = () => deleteContacts([...selectedIds])
 
   const toggleSelection = (id: string) => {
-    const next = new Set(selectedIds)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    setSelectedIds(next)
+    if (!review) select({ type: 'toggle', id })
   }
 
   const handleGoogleBatchSync = async () => {
@@ -1107,7 +1038,7 @@ export default function ContactsPage() {
       const data = await res.json()
       if (data.success) {
         fetchContacts()
-        setSelectedIds(new Set())
+        select({ type: 'clear' })
         setSelectionMode(false)
       } else {
         alert(data.error || 'Error al sincronizar')
@@ -1133,7 +1064,7 @@ export default function ContactsPage() {
       const data = await res.json()
       if (data.success) {
         fetchContacts()
-        setSelectedIds(new Set())
+        select({ type: 'clear' })
         setSelectionMode(false)
       } else {
         alert(data.error || 'Error al desincronizar')
@@ -1166,97 +1097,15 @@ export default function ContactsPage() {
     }
   }
 
-  const handleFindDuplicates = async () => {
-    if (!requireOnline('Buscar y combinar contactos duplicados')) return
-    setLoadingDuplicates(true)
-    try {
-      const res = await fetch('/api/contacts/duplicates', {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      const data = await res.json()
-      if (data.success) {
-        const groups = normalizeDuplicateGroups(data.groups || data.duplicates || [])
-        setDuplicateGroups(groups)
-        const keepMap: Record<string, string> = {}
-        groups.forEach(group => {
-          keepMap[group.group_key] = group.recommended_keep_id || group.contacts[0]?.contact.id || ''
-        })
-        setMergeKeepByGroup(keepMap)
-        setSelectedDuplicateKey(groups[0]?.group_key || null)
-        setMergePreview(null)
-        setShowDuplicates(true)
-        if (groups[0]) loadMergePreview(groups[0], keepMap[groups[0].group_key])
-      }
-    } catch {
-      alert('Error buscando duplicados')
-    } finally {
-      setLoadingDuplicates(false)
-    }
+  const openReview = (mode: 'manual' | 'suggestions') => {
+    if (review || !requireOnline('Revisar contactos')) return
+    if (mode === 'manual' && (bulkSelection || selectedIds.size < 2)) return
+    if (showDetailPanel && !requestCloseDetailPanel()) return
+    setShowMobileBulkMenu(false)
+    setShowMoreMenu(false)
+    setReview(mode)
   }
-
-  async function loadMergePreview(group: DuplicateGroup, keepId: string) {
-    const mergeIds = group.contacts.map(c => c.contact.id).filter(id => id !== keepId)
-    if (!keepId || mergeIds.length === 0) {
-      setMergePreview(null)
-      return
-    }
-    const requestId = mergePreviewRequestRef.current + 1
-    mergePreviewRequestRef.current = requestId
-    setLoadingMergePreview(true)
-    try {
-      const res = await fetch('/api/contacts/merge/preview', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds }),
-      })
-      const data = await res.json()
-      if (requestId !== mergePreviewRequestRef.current) return
-      if (data.success) setMergePreview(data.preview)
-      else alert(data.error || 'Error al preparar la unificación')
-    } catch {
-      if (requestId === mergePreviewRequestRef.current) alert('Error al preparar la unificación')
-    } finally {
-      if (requestId === mergePreviewRequestRef.current) setLoadingMergePreview(false)
-    }
-  }
-
-  const handleMerge = async (group: DuplicateGroup) => {
-    const keepId = mergeKeepByGroup[group.group_key] || group.recommended_keep_id || group.contacts[0]?.contact.id
-    const mergeIds = group.contacts.map(c => c.contact.id).filter(id => id !== keepId)
-    if (!keepId || mergeIds.length === 0) return
-    if (!confirm(`¿Unificar ${mergeIds.length + 1} contactos?\n\nLos leads, chats, tareas e historial de los duplicados se sumarán al contacto elegido.`)) return
-    setMergingGroupKey(group.group_key)
-    try {
-      const res = await fetch('/api/contacts/merge', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds }),
-      })
-      const data = await res.json()
-      if (data.success) {
-        fetchContacts()
-        const nextGroups = duplicateGroups.filter(g => g.group_key !== group.group_key)
-        setDuplicateGroups(nextGroups)
-        setSelectedDuplicateKey(nextGroups[0]?.group_key || null)
-        setMergePreview(null)
-        if (nextGroups.length === 0) setShowDuplicates(false)
-      } else {
-        alert(data.error || 'Error al unificar')
-      }
-    } catch {
-      alert('Error al unificar')
-    } finally {
-      setMergingGroupKey(null)
-    }
-  }
-
-
+  const handleFindDuplicates = () => openReview('suggestions')
 
   const handleSendWhatsApp = (phone: string, contactOverride?: Contact) => {
     if (!requireOnline('Abrir WhatsApp')) return
@@ -1468,7 +1317,9 @@ export default function ContactsPage() {
     }
   }
 
-  const selectedDuplicateGroup = duplicateGroups.find(g => g.group_key === selectedDuplicateKey) || duplicateGroups[0] || null
+  const canReview = !bulkSelection && selectedIds.size >= 2 && !review && !deletingContacts && !googleSyncing
+  const compactSelection = isCompactWorkspace || workspaceWidth < (googleConnected ? 1350 : 1120)
+  const showReviewAction = workspaceWidth >= 850
   const mobileActionContact = actionsMenuId ? contacts.find(contact => contact.id === actionsMenuId) || null : null
 
   if (isAuthIdentityChanging(authScope) || contactsScopeRef.current !== authScope || loading && !contactsInitialized) {
@@ -1483,7 +1334,7 @@ export default function ContactsPage() {
     <div ref={workspaceRef} className="flex flex-col h-full min-h-0">
       {/* Header */}
       <div className="flex flex-wrap items-center gap-2 py-2 sm:gap-3 shrink-0">
-        <div className="order-1 flex flex-1 items-center gap-2 min-w-0 sm:order-none sm:flex-none">
+        <div className={`order-1 flex items-center gap-2 sm:order-none ${selectionMode && workspaceWidth < 540 ? 'basis-full' : 'min-w-0 flex-1 sm:flex-none'}`}>
           <h1 className="text-lg font-bold text-slate-900 whitespace-nowrap">Contactos</h1>
           <span className="text-xs text-slate-400 font-medium tabular-nums bg-slate-100 px-2 py-0.5 rounded-full">{total.toLocaleString()}</span>
         </div>
@@ -1995,27 +1846,32 @@ export default function ContactsPage() {
           {selectionMode ? (
             /* Selection mode bar */
             <>
-              <span className="px-1 py-2 text-xs text-slate-600 font-medium sm:px-3 sm:text-sm">
+              <span className="min-w-0 px-1 py-1 text-xs text-slate-600 font-medium sm:px-2 sm:text-sm">
                 {selectedIds.size} seleccionado{selectedIds.size !== 1 ? 's' : ''}
+                {outsideSelection > 0 && <span className="block text-[11px] text-slate-500">{outsideSelection} fuera de la lista</span>}
               </span>
               <button
-                onClick={() => setSelectedIds(new Set(contacts.map(c => c.id)))}
+                disabled={Boolean(review)}
+                onClick={() => select({ type: 'all', ids: contacts.map(c => c.id) })}
                 className="min-h-11 px-2 text-xs border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors sm:min-h-0 sm:px-3 sm:py-2 sm:text-sm sm:rounded-lg"
               >
                 Todos
               </button>
-              {!isCompactWorkspace && <button
+              {showReviewAction && selectedIds.size >= 2 && <button type="button" disabled={!canReview} onClick={() => openReview('manual')} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-45">
+                <Merge className="h-4 w-4" />Unificar contactos
+              </button>}
+              {!compactSelection && <button
                 onClick={handleDeleteSelected}
-                disabled={selectedIds.size === 0 || deletingContacts}
+                disabled={Boolean(review) || selectedIds.size === 0 || deletingContacts}
                 className="rounded-lg bg-red-600 px-3 py-2 text-sm text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deletingContacts ? 'Eliminando…' : `Eliminar (${selectedIds.size})`}
               </button>}
-              {googleConnected && !isCompactWorkspace && (
+              {googleConnected && !compactSelection && (
                 <>
                   <button
                     onClick={handleGoogleBatchSync}
-                    disabled={selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
+                    disabled={Boolean(review) || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                     title="Sincronizar con Google Contacts"
                   >
@@ -2024,7 +1880,7 @@ export default function ContactsPage() {
                   </button>
                   <button
                     onClick={handleGoogleBatchDesync}
-                    disabled={selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
+                    disabled={Boolean(review) || selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                     title="Quitar de Google Contacts"
                   >
@@ -2033,16 +1889,16 @@ export default function ContactsPage() {
                   </button>
                 </>
               )}
-              {!isCompactWorkspace && <button
-                onClick={() => { setSelectionMode(false); setSelectedIds(new Set()) }}
+              {!compactSelection && <button
+                disabled={Boolean(review)} onClick={() => { setSelectionMode(false); select({ type: 'clear' }) }}
                 className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-700"
                 title="Cancelar selección"
               >
                 <X className="w-4 h-4" />
               </button>}
-              {isCompactWorkspace && <button
+              {compactSelection && <button
                 type="button"
-                onClick={() => setShowMobileBulkMenu(true)}
+                disabled={Boolean(review)} onClick={() => setShowMobileBulkMenu(true)}
                 className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 aria-label="Acciones para contactos seleccionados"
               >
@@ -2103,11 +1959,11 @@ export default function ContactsPage() {
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       onClick={() => { handleFindDuplicates(); setShowMoreMenu(false) }}
-                      disabled={loadingDuplicates}
+                      disabled={Boolean(review)}
                       className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors disabled:opacity-50"
                     >
                       <Merge className="w-4 h-4 text-slate-400" />
-                      {loadingDuplicates ? 'Buscando...' : 'Buscar duplicados'}
+                      Buscar duplicados
                     </button>
                     <button
                       onClick={() => { setSelectionMode(true); setShowMoreMenu(false) }}
@@ -2140,6 +1996,11 @@ export default function ContactsPage() {
         </div>
       </div>
 
+      {!selectionMode && !review && <ReviewNotice onReview={handleFindDuplicates} />}
+      {selectionMode && bulkSelection && <div className="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 text-xs text-amber-900">
+        <p>Para unificar, limpia la selección y marca cada contacto por separado.</p>
+        <button type="button" onClick={() => select({ type: 'clear' })} className="min-h-11 shrink-0 font-semibold underline">Limpiar</button>
+      </div>}
       {contactsError && (
         <div className="mb-2 flex shrink-0 flex-col gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between" role="alert">
           <span>{contactsError}. Conservamos los contactos que ya estaban cargados.</span>
@@ -2196,6 +2057,8 @@ export default function ContactsPage() {
                           type="button"
                           onClick={(event) => { event.stopPropagation(); toggleSelection(contact.id) }}
                           className="-ml-1 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          disabled={Boolean(review)}
+                          aria-pressed={selectedIds.has(contact.id)}
                           aria-label={selectedIds.has(contact.id) ? `Quitar selección de ${getDisplayName(contact)}` : `Seleccionar ${getDisplayName(contact)}`}
                         >
                           {selectedIds.has(contact.id) ? <CheckSquare className="h-5 w-5 text-emerald-600" /> : <Square className="h-5 w-5" />}
@@ -2333,7 +2196,7 @@ export default function ContactsPage() {
                   >
                     {selectionMode && (
                       <td className="px-4 py-3">
-                        <button onClick={(e) => { e.stopPropagation(); toggleSelection(contact.id) }}>
+                        <button type="button" disabled={Boolean(review)} aria-pressed={selectedIds.has(contact.id)} aria-label={`Seleccionar ${getDisplayName(contact)}`} onClick={(e) => { e.stopPropagation(); toggleSelection(contact.id) }}>
                           {selectedIds.has(contact.id) ? (
                             <CheckSquare className="w-5 h-5 text-emerald-600" />
                           ) : (
@@ -2473,7 +2336,7 @@ export default function ContactsPage() {
               { group: 'Crear y comunicar', label: 'Masivo', icon: Radio, action: openContactBroadcast, disabled: total === 0 },
               { group: 'Importar', label: 'Pegar desde Excel', icon: ClipboardPaste, action: openContactPasteImport },
               { group: 'Importar', label: 'Importar Excel', icon: Upload, action: openContactFileImport },
-              { group: 'Herramientas', label: loadingDuplicates ? 'Buscando duplicados…' : 'Buscar duplicados', icon: Merge, action: handleFindDuplicates, disabled: loadingDuplicates },
+              { group: 'Herramientas', label: 'Buscar duplicados', icon: Merge, action: handleFindDuplicates, disabled: Boolean(review) },
               { group: 'Herramientas', label: 'Seleccionar contactos', icon: CheckSquare, action: () => setSelectionMode(true) },
               { group: 'Herramientas', label: 'Exportar contactos', icon: Download, action: () => setShowExportModal(true) },
               { group: 'Herramientas', label: 'Generar documentos', icon: FileText, action: () => setShowBulkDocModal(true), disabled: contacts.length === 0 },
@@ -2498,11 +2361,13 @@ export default function ContactsPage() {
         document.body,
       )}
 
-      {typeof document !== 'undefined' && isCompactWorkspace && showMobileBulkMenu && createPortal(
+      {typeof document !== 'undefined' && compactSelection && showMobileBulkMenu && createPortal(
         <div className="app-viewport fixed inset-0 z-[90] flex items-end bg-slate-950/40" onMouseDown={() => setShowMobileBulkMenu(false)}>
-          <div role="dialog" aria-modal="true" aria-label="Acciones de selección" className="w-full rounded-t-3xl bg-white px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-label="Acciones de selección" className="max-h-[90dvh] w-full overflow-y-auto rounded-t-3xl bg-white px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300" />
             <p className="px-2 pb-2 text-sm font-semibold text-slate-800">{selectedIds.size} contacto{selectedIds.size === 1 ? '' : 's'} seleccionado{selectedIds.size === 1 ? '' : 's'}</p>
+            {!showReviewAction && selectedIds.size >= 2 && <button type="button" onClick={() => openReview('manual')} disabled={!canReview} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><Merge className="h-5 w-5" />Unificar contactos</button>}
+            {bulkSelection && <p className="px-3 text-xs text-amber-800">Para unificar, vuelve a marcar los contactos individualmente.</p>}
             <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleDeleteSelected() }} disabled={selectedIds.size === 0 || deletingContacts} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-40"><Trash2 className="h-5 w-5" />Eliminar seleccionados</button>
             {googleConnected && (
               <>
@@ -2510,7 +2375,7 @@ export default function ContactsPage() {
                 <button type="button" onClick={() => { setShowMobileBulkMenu(false); handleGoogleBatchDesync() }} disabled={selectedIds.size === 0 || selectedIds.size > 30 || googleSyncing} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40"><XCircle className="h-5 w-5 text-slate-400" />Quitar de Google</button>
               </>
             )}
-            <button type="button" onClick={() => { setShowMobileBulkMenu(false); setSelectionMode(false); setSelectedIds(new Set()) }} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar selección</button>
+            <button type="button" onClick={() => { setShowMobileBulkMenu(false); setSelectionMode(false); select({ type: 'clear' }) }} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 text-sm font-semibold text-slate-600">Cancelar selección</button>
           </div>
         </div>,
         document.body,
@@ -2631,182 +2496,18 @@ export default function ContactsPage() {
         </OperationalWindowShell>
       )}
 
-      {/* Duplicates Modal */}
-      {showDuplicates && (
-        <div className="responsive-dialog-backdrop fixed inset-0 flex items-center justify-center bg-black/50">
-          <div className="responsive-dialog-panel flex w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:h-[86vh]">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <Merge className="w-4 h-4 text-emerald-600" />
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Unificar contactos</h2>
-                  <p className="text-xs text-slate-500">{duplicateGroups.length} grupo{duplicateGroups.length !== 1 ? 's' : ''} con posible duplicado</p>
-                </div>
-              </div>
-              <button onClick={() => setShowDuplicates(false)} className="p-1 hover:bg-slate-100 rounded">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-              {duplicateGroups.length === 0 ? (
-                <div className="flex-1 flex items-center justify-center text-slate-500">
-                  <div className="text-center">
-                  <CheckSquare className="w-12 h-12 mx-auto mb-3 text-emerald-500" />
-                  <p className="font-medium">No se encontraron duplicados</p>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="w-full md:w-80 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/60 overflow-y-auto">
-                    {duplicateGroups.map((group) => {
-                      const totalLeads = group.contacts.reduce((sum, candidate) => sum + (candidate.counts?.leads || 0), 0)
-                      const selected = selectedDuplicateKey === group.group_key
-                      return (
-                        <button
-                          key={group.group_key}
-                          onClick={() => {
-                            setSelectedDuplicateKey(group.group_key)
-                            const keep = mergeKeepByGroup[group.group_key] || group.recommended_keep_id || group.contacts[0]?.contact.id
-                            loadMergePreview(group, keep)
-                          }}
-                          className={`w-full text-left px-4 py-3 border-b border-slate-200 transition ${selected ? 'bg-white shadow-sm' : 'hover:bg-white/70'}`}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <p className="text-sm font-semibold text-slate-800 truncate">+{group.normalized_phone || 'sin telefono'}</p>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold">{group.contacts.length}</span>
-                          </div>
-                          <p className="text-xs text-slate-500 mt-1">{totalLeads} lead{totalLeads !== 1 ? 's' : ''} vinculados</p>
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  <div className="flex-1 min-w-0 overflow-y-auto">
-                    {selectedDuplicateGroup && (
-                      <div className="p-4 space-y-4">
-                        <div className="flex items-start justify-between gap-4">
-                          <div>
-                            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Grupo</p>
-                            <h3 className="text-base font-semibold text-slate-900">+{selectedDuplicateGroup.normalized_phone || 'sin telefono'}</h3>
-                            <p className="text-xs text-slate-500">El contacto elegido conservará sus datos; los leads e historial de los demás se sumarán.</p>
-                          </div>
-                          <button
-                            onClick={() => loadMergePreview(selectedDuplicateGroup, mergeKeepByGroup[selectedDuplicateGroup.group_key] || selectedDuplicateGroup.recommended_keep_id)}
-                            disabled={loadingMergePreview}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            {loadingMergePreview ? 'Revisando...' : 'Actualizar preview'}
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                          {selectedDuplicateGroup.contacts.map(({ contact, counts }) => {
-                            const keepId = mergeKeepByGroup[selectedDuplicateGroup.group_key] || selectedDuplicateGroup.recommended_keep_id
-                            const isKeep = keepId === contact.id
-                            return (
-                              <label key={contact.id} className={`border rounded-lg p-3 cursor-pointer transition ${isKeep ? 'border-emerald-300 bg-emerald-50/60' : 'border-slate-200 hover:border-slate-300'}`}>
-                                <div className="flex items-start gap-3">
-                                  <input
-                                    type="radio"
-                                    name={`keep-${selectedDuplicateGroup.group_key}`}
-                                    checked={isKeep}
-                                    onChange={() => {
-                                      setMergeKeepByGroup(prev => ({ ...prev, [selectedDuplicateGroup.group_key]: contact.id }))
-                                      loadMergePreview(selectedDuplicateGroup, contact.id)
-                                    }}
-                                    className="mt-1 accent-emerald-600"
-                                  />
-                                  <div className="w-9 h-9 bg-white rounded-full flex items-center justify-center shrink-0 border border-slate-200">
-                                    <span className="text-emerald-700 text-xs font-bold">{getInitials(contact)}</span>
-                                  </div>
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-2">
-                                      <p className="text-sm font-semibold text-slate-900 truncate">{getDisplayName(contact)}</p>
-                                      {isKeep && <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white font-semibold">Se mantiene</span>}
-                                    </div>
-                                    <p className="text-xs text-slate-500 truncate">{contact.jid}</p>
-                                    <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-                                      <span className="px-1.5 py-0.5 bg-white border border-slate-200 rounded">{counts.leads} leads</span>
-                                      <span className="px-1.5 py-0.5 bg-white border border-slate-200 rounded">{counts.chats} chats</span>
-                                      <span className="px-1.5 py-0.5 bg-white border border-slate-200 rounded">{getRelationTotal(counts)} relaciones</span>
-                                    </div>
-                                  </div>
-                                </div>
-                              </label>
-                            )
-                          })}
-                        </div>
-
-                        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                          <div className="border border-slate-200 rounded-lg overflow-hidden">
-                            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                              <p className="text-xs font-semibold text-slate-700">Campos finales</p>
-                              {loadingMergePreview && <RefreshCw className="w-3 h-3 text-slate-400 animate-spin" />}
-                            </div>
-                            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                              {(mergePreview?.fields || []).map(field => (
-                                <div key={field.field} className="px-3 py-2 grid grid-cols-[120px_1fr_auto] gap-2 items-center text-xs">
-                                  <span className="text-slate-500">{field.label}</span>
-                                  <span className="text-slate-900 truncate">{field.final_value || '-'}</span>
-                                  {field.conflict && <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-semibold">conflicto</span>}
-                                </div>
-                              ))}
-                              {!loadingMergePreview && !mergePreview && (
-                                <p className="text-xs text-slate-400 text-center py-6">Selecciona un contacto para revisar la fusión.</p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="border border-slate-200 rounded-lg overflow-hidden">
-                            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200">
-                              <p className="text-xs font-semibold text-slate-700">Leads que quedarán vinculados</p>
-                            </div>
-                            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                              {(mergePreview?.leads || []).map(lead => (
-                                <div key={lead.id} className="px-3 py-2 text-xs">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <p className="font-medium text-slate-900 truncate">{lead.name || lead.phone || lead.id}</p>
-                                    {(lead.is_archived || lead.is_blocked) && <span className="text-[10px] text-slate-500">{lead.is_archived ? 'Archivado' : 'Bloqueado'}</span>}
-                                  </div>
-                                  <p className="text-slate-500 truncate">{lead.pipeline_name || 'Sin pipeline'} / {lead.stage_name || 'Sin etapa'}</p>
-                                </div>
-                              ))}
-                              {!loadingMergePreview && mergePreview?.leads?.length === 0 && (
-                                <p className="text-xs text-slate-400 text-center py-6">No hay leads vinculados en este grupo.</p>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {mergePreview?.warnings && mergePreview.warnings.length > 0 && (
-                          <div className="border border-amber-200 bg-amber-50 rounded-lg px-3 py-2 text-xs text-amber-800">
-                            {mergePreview.warnings.join(' ')}
-                          </div>
-                        )}
-
-                        <div className="sticky bottom-0 bg-white border-t border-slate-200 -mx-4 -mb-4 px-4 py-3 flex items-center justify-between gap-3">
-                          <p className="text-xs text-slate-500">
-                            Se moverán {mergePreview?.counts.leads || 0} leads, {mergePreview?.counts.chats || 0} chats y {mergePreview?.counts.tasks || 0} tareas desde los duplicados.
-                          </p>
-                          <button
-                            onClick={() => handleMerge(selectedDuplicateGroup)}
-                            disabled={!mergePreview || mergingGroupKey === selectedDuplicateGroup.group_key || loadingMergePreview}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-semibold"
-                          >
-                            {mergingGroupKey === selectedDuplicateGroup.group_key ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Merge className="w-4 h-4" />}
-                            Unificar grupo
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {review && <ContactReviewWindow
+        key={authScope}
+        storageScope={crmWindowStorageScope}
+        manualIds={review === 'manual' ? selectedIds : undefined}
+        onRemove={id => select({ type: 'remove', ids: [id] })}
+        onClose={() => setReview(null)}
+        onMerged={() => {
+          select({ type: 'clear' })
+          setSelectionMode(false)
+          void latestFetchContactsRef.current(true, true)
+        }}
+      />}
 
       <WhatsAppDevicePicker
         open={showSendMessage && Boolean(selectedContact)}

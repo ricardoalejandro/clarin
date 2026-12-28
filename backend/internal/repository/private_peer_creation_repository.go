@@ -74,6 +74,9 @@ func verifiedPrivatePeerTx(ctx context.Context, tx pgx.Tx, accountID, deviceID u
 			return nil, err
 		}
 	}
+	if err = resolveReviewedPeerTx(ctx, tx, accountID, deviceID, &peer); err != nil {
+		return nil, err
+	}
 	return &peer, nil
 }
 
@@ -297,7 +300,7 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
 		}
 		// A Contact can own multiple phones. Only this verified pair is eligible;
 		// never reuse an arbitrary chat merely because contact_id happens to match.
-		chats, e := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key=$3::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY id FOR UPDATE`, accountID, addresses, peer.channel)
+		chats, e := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND canonical_chat_id IS NULL AND channel_key=$3::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY id FOR UPDATE`, accountID, addresses, peer.channel)
 		if e != nil {
 			return nil, true, e
 		}
@@ -351,7 +354,7 @@ func createVerifiedPrivatePeer(ctx context.Context, db *pgxpool.Pool, accountID,
  VALUES($1,$2,$3,$4::text,NULLIF($5::text,''),$6::text)
  ON CONFLICT(account_id,channel_key,jid) DO UPDATE SET device_id=EXCLUDED.device_id,
  name=CASE WHEN $7::bool AND BTRIM(chats.name)<>'' THEN chats.name ELSE COALESCE(NULLIF(EXCLUDED.name,''),chats.name) END,
- updated_at=NOW()
+ updated_at=NOW() WHERE chats.canonical_chat_id IS NULL
  RETURNING id,account_id,device_id,contact_id,jid,name,last_message,last_message_at,unread_count,is_archived,is_pinned,created_at,updated_at`, accountID, deviceID, result.contactID, chatJID, name, peer.channel, opts.preserveNames).Scan(&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name, &chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived, &chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt)
 		if err != nil {
 			return nil, true, err
@@ -395,7 +398,7 @@ func reuseVerifiedPrivateChatForContact(ctx context.Context, tx pgx.Tx, accountI
 		return nil, true, ErrContactIdentityConflict
 	}
 
-	rows, err := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND channel_key=$4::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY (LOWER(BTRIM(jid))=$3::text) DESC,id FOR UPDATE`, accountID, privatePeerAddresses(peer), peer.requested, peer.channel)
+	rows, err := tx.Query(ctx, `SELECT id,contact_id,jid FROM chats WHERE account_id=$1 AND canonical_chat_id IS NULL AND channel_key=$3::text AND LOWER(BTRIM(jid))=ANY($2::text[]) ORDER BY id FOR UPDATE`, accountID, privatePeerAddresses(peer), peer.channel)
 	if err != nil {
 		return nil, true, err
 	}
@@ -421,6 +424,12 @@ func reuseVerifiedPrivateChatForContact(ctx context.Context, tx pgx.Tx, accountI
 		return nil, false, nil
 	}
 	chosen := routes[0]
+	for _, c := range routes {
+		if strings.EqualFold(c.jid, peer.requested) {
+			chosen = c
+			break
+		}
+	}
 	if len(routes) > 1 && !strings.EqualFold(chosen.jid, peer.requested) {
 		return nil, true, ErrChatContactConflict
 	}

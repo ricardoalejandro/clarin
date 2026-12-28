@@ -13,7 +13,7 @@ import (
 func (r *ChatRepository) ContactWebConversations(ctx context.Context, accountID, contactID uuid.UUID) ([]*domain.Chat, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT c.id,c.account_id,c.contact_id,c.device_id,c.jid,c.name,c.last_message_at,c.binding_revision,
-			CASE WHEN c.binding_state='conflict' THEN 'conflict'
+			CASE WHEN c.binding_state='conflict' OR `+reviewedChatInvalidSQL+` THEN 'conflict'
 			     WHEN c.channel_key='whatsapp_web_owner:'||c.whatsapp_owner_id::text
 			      AND c.channel_key=clarin_device_chat_channel(c.account_id,c.device_id)
 			     THEN c.binding_state ELSE 'pending' END

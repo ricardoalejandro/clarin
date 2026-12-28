@@ -278,6 +278,10 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202612290001_contact_review": `SELECT to_regclass('contact_review_history') IS NOT NULL AND to_regclass('contact_review_expiry') IS NOT NULL
+ AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='contact_review_operations' AND column_name='recovery' AND data_type='jsonb')
+ AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='contact_review_decisions'::regclass AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id, first_id, second_id)')
+ AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='contact_review_names'::regclass AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id, contact_id, label)')`,
 	"202612280001_contact_observation_history": `SELECT EXISTS (
         SELECT FROM pg_index WHERE indrelid='interactions'::regclass
           AND indexrelid=to_regclass('interactions_contact_history') AND indisvalid AND indisready AND indislive

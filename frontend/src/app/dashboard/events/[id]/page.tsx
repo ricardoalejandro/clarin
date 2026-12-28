@@ -1,5 +1,7 @@
 'use client'
 
+import { contactChange } from '@/components/contact-review/contactReview'
+
 import { whatsappUsername, type WhatsAppHandle } from '@/lib/whatsappUsername'
 import type { ContactDetailSurfaceHandle } from '@/components/contact-details/ContactDetailSurface'
 
@@ -1600,6 +1602,21 @@ export default function EventDetailPage() {
       if ((msg.event === 'event_update' || msg.event === 'event_membership_update') && payload.event_id === eventId) { membershipQueue.schedule(); return }
       if (msg.event === 'event_participant_update' && payload.event_id === eventId && payload.action === 'stages_layout_changed') { applyStageManagementResponse(payload); return }
 	  if (msg.event === 'contact_update') {
+        const change = contactChange(data)
+        if (change?.action === 'review_changed') return
+        if (change?.action === 'merged') {
+          if (detailParticipant?.contact_id && change.removed.includes(detailParticipant.contact_id)) {
+            // The old membership may have been consolidated with an existing
+            // one. Never keep an editor attached to a retired participant.
+            detailParticipantRequestRef.current++
+            setDetailParticipant(null)
+            setShowDetailPanel(false)
+            resetInlineChatState()
+          } else if (showDetailPanel && detailParticipant && detailParticipant.contact_id === change.contactId) {
+            void refreshBoardRef.current()
+            return
+          }
+        }
 		fetchParticipantsPaginated()
 		if (viewMode === 'list') fetchListParticipants(true)
 		return
@@ -1662,7 +1679,7 @@ export default function EventDetailPage() {
       }
     })
     return unsubscribe
-  }, [eventId, fetchParticipantsPaginated, membershipQueue, applyStageManagementResponse, viewMode, fetchListParticipants, listObservations, fetchBatchObservations, stageData, unassignedData])
+  }, [eventId, fetchParticipantsPaginated, membershipQueue, applyStageManagementResponse, viewMode, fetchListParticipants, listObservations, fetchBatchObservations, stageData, unassignedData, detailParticipant, showDetailPanel, resetInlineChatState])
 
   // Escape key
   useEffect(() => {

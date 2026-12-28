@@ -51,3 +51,14 @@ func TestQuoteDirectionDoesNotGuessAcrossPNAndLID(t *testing.T) {
 		t.Fatal("own verified LID not recognized")
 	}
 }
+
+func TestQuoteDoesNotRestoreProtectedReplica(t *testing.T) {
+	info := &waE2E.ContextInfo{StanzaID: strPtr("protected"), QuotedMessage: &waE2E.Message{Conversation: strPtr("provider snapshot")}}
+	reply := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{ContextInfo: info}}
+	for _, original := range []*domain.Message{{IsRevoked: true}, {IsViewOnce: true}} {
+		original.Body = strPtr("physical snapshot")
+		if q := extractQuote(reply, "", original); q.MessageID == nil || q.Body != nil {
+			t.Fatal("protected quote content recovered or reference lost")
+		}
+	}
+}

@@ -1,5 +1,7 @@
 'use client'
 
+import { contactChange } from '@/components/contact-review/contactReview'
+
 import { useContext, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
@@ -1232,6 +1234,14 @@ function ScopedChatsPage() {
       } else if (eventType === 'chat_group_updated' || eventType === 'groups_synced' || eventType === 'whatsapp_identity_updated') {
         scheduleChatReconciliation()
       } else if (eventType === 'contact_update') {
+        const change = contactChange(data)
+        if (change?.action === 'review_changed') return
+        if (change?.action === 'merged') {
+          clearSnapshots()
+          for (const [id, row] of chatCacheRef.current) {
+            if (row.contact_id && (row.contact_id === change.contactId || change.removed.includes(row.contact_id))) chatCacheRef.current.delete(id)
+          }
+        }
         scheduleChatReconciliation()
       } else if (eventType === 'device_status' || eventType === 'device_deletion') {
         if (eventType === 'device_deletion') clearSnapshots()
