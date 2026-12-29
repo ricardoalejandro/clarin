@@ -85,7 +85,8 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		return c.Next()
 	})
 	trials := 0
-	profile := domain.AIBotProfile{Name: "Luna", Tone: "friendly", Personality: "Directa", Topics: "Horarios", Boundaries: "No confirmar citas", Knowledge: "9 a 18"}
+	designs := 0
+	profile := domain.AIBotProfile{Name: "Luna", Model: "gpt-6.2-sol", Tone: "friendly", Personality: "Directa", Topics: "Horarios", Boundaries: "No confirmar citas", Knowledge: "9 a 18"}
 	s.registerAIBotProvider(protected, func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 		trials++
 		if secret != key || p != profile {
@@ -104,6 +105,14 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 			return domain.AIBotReply{}, aibot.ErrKey
 		}
 		return domain.AIBotReply{Text: "De 9 a 18."}, nil
+	}, func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (aibot.Design, error) {
+		designs++
+		if secret != key || p.Model != "gpt-6.1-terra" || q != "Atiende consultas de horarios." || len(h) != 1 {
+			t.Error("unexpected configuration input")
+		}
+		p.Name = "Luz"
+		p.Topics = "Horarios de atención"
+		return aibot.Design{Message: "¿Qué horario quieres comunicar?", Profile: p}, nil
 	})
 	type body = map[string]any
 	request := func(method, path string, in any, expected int, csrf bool) []byte {
@@ -167,6 +176,26 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatal("local handoff called provider")
 	}
 	request("POST", path+"/activate", activate, 409, true)
+	setup := body{"key_revision": 1, "profile": body{"tone": "friendly", "model": "gpt-6.1-terra"},
+		"question": "Atiende consultas de horarios.", "history": []domain.AIBotTurn{{Question: "Ayúdame", Answer: "¿A qué se dedica?"}}}
+	request("POST", "/design", setup, 403, false)
+	setup["key_revision"] = 2
+	request("POST", "/design", setup, 409, true)
+	setup["key_revision"] = 1
+	setup["settings"] = settings
+	request("POST", "/design", setup, 400, true)
+	delete(setup, "settings")
+	setup["question"] = key
+	request("POST", "/design", setup, 400, true)
+	setup["question"] = "Atiende consultas de horarios."
+	var proposed struct {
+		Proposal aibot.Design `json:"proposal"`
+	}
+	check(json.Unmarshal(request("POST", "/design", setup, 200, true), &proposed))
+	if designs != 1 || proposed.Proposal.Profile.Name != "Luz" || proposed.Proposal.Profile.Model != "gpt-6.1-terra" {
+		t.Fatal("designer suggested or spent outside its scope")
+	}
+	request("POST", path+"/activate", activate, 409, true)
 	trial["question"] = "¿En qué horario atienden?"
 	if !bytes.Contains(request("POST", path+"/test", trial, http.StatusFailedDependency, true), []byte(aibot.ErrKey.Error())) {
 		t.Fatal("trial did not report the provider rejection")
@@ -203,7 +232,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		State repository.AIBotOverview `json:"state"`
 	}
 	check(json.Unmarshal(request("GET", "", nil, 200, true), &overview))
-	if len(overview.State.Bots) != 1 || !overview.State.Bots[0].Tested || overview.State.Trials != 3 ||
+	if len(overview.State.Bots) != 1 || overview.State.Bots[0].Profile != profile || !overview.State.Bots[0].Tested || overview.State.Trials != 4 ||
 		overview.State.Bots[0].Publication == nil || !overview.State.Bots[0].Publication.Ready {
 		t.Fatal("unexpected state after activation")
 	}

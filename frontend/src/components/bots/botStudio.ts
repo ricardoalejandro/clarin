@@ -1,4 +1,5 @@
 export type Profile = {
+  model?: string
   name: string
   tone: 'friendly' | 'professional' | 'concise'
   personality: string
@@ -18,6 +19,7 @@ export type Line = {
   active_bot_id?: string
 }
 export type Publication = Pick<Line, 'device_id' | 'provider' | 'name' | 'phone' | 'ready'> & {
+  model?: string
   id: string
   revision: number
   active: boolean
@@ -47,6 +49,7 @@ export type Assistant = {
 export type Snapshot = {
   account_id: string
   model: string
+  models?: string[]
   encryption_ready: boolean
   account_limit: number
   trial_limit: number
@@ -63,7 +66,25 @@ export type Snapshot = {
 export type TrialTurn = { question: string; answer: string; handoff: boolean }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
 export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft }
-export type Section = 'profile' | 'knowledge' | 'channel' | 'test'
+export type Section = 'profile' | 'knowledge' | 'channel' | 'test' | 'design'
+
+export const defaultBotModel = 'gpt-6-luna'
+const modelInfo: Record<string, { name: string; detail: string }> = {
+  'gpt-6-luna': { name: 'GPT-6 Luna', detail: 'Consultas rápidas' },
+  'gpt-6.1-terra': { name: 'GPT-6.1 Terra', detail: 'Redacción natural' },
+  'gpt-6.2-sol': { name: 'GPT-6.2 Sol', detail: 'Análisis y detalle' },
+  'gpt-6.3-astra': { name: 'GPT-6.3 Astra', detail: 'Casos complejos' },
+}
+
+export function botModelName(id: string) {
+  return Object.hasOwn(modelInfo, id) ? modelInfo[id].name : id
+}
+
+export function modelChoices(snapshot: Snapshot) {
+  return (snapshot.models || [snapshot.model]).map(id => ({
+    id, name: botModelName(id), detail: Object.hasOwn(modelInfo, id) ? modelInfo[id].detail : 'OpenAI',
+  }))
+}
 
 export const blankProfile: Profile = { name: '', tone: 'friendly', personality: '', topics: '', boundaries: '', knowledge: '', examples: '' }
 export const starterProfiles: Array<{ title: string; questions: string[]; profile: Partial<Profile> }> = [
@@ -108,7 +129,8 @@ export function profileComplete(p: Profile) {
 }
 
 export function profileDiffers(a: Profile, b: Profile) {
-  return (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
+  return (a.model || defaultBotModel) !== (b.model || defaultBotModel) ||
+    (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
 }
 
 export function dirtyState(editor: BotEditor, bot?: Assistant) {
@@ -131,7 +153,7 @@ export function botStatus(bot?: Assistant) {
   if (!live) return { label: 'Borrador', style: 'bg-slate-100 text-slate-600' }
   if (!live.active) return { label: 'En pausa', style: 'bg-amber-50 text-amber-800' }
   if (!live.ready) return { label: 'Revisar', style: 'bg-rose-50 text-rose-700' }
-  return live.audience === 'pilot' ? { label: 'Piloto', style: 'bg-sky-50 text-sky-700' } : { label: 'Activo', style: 'bg-emerald-50 text-emerald-700' }
+  return live.audience === 'pilot' ? { label: 'En pruebas', style: 'bg-sky-50 text-sky-700' } : { label: 'Activo', style: 'bg-emerald-50 text-emerald-700' }
 }
 
 export function lineReason(line: Line, id: string) {
@@ -194,19 +216,22 @@ export function trialHistory(turns: TrialTurn[]) {
 
 export function validSnapshot(data: Snapshot | undefined, account: string): data is Snapshot {
   const count = (value: number) => Number.isSafeInteger(value) && value >= 0
+  const model = (id: unknown) => typeof id === 'string' && /^gpt-[a-z0-9.-]{1,48}$/.test(id)
   const lineShape = (line: Line) => !!line && typeof line.device_id === 'string' && !!line.device_id &&
     ['whatsapp_web', 'whatsapp_cloud_api'].includes(line.provider) &&
     typeof line.ready === 'boolean' && typeof line.name === 'string' && typeof line.phone === 'string' &&
     (line.reason === undefined || typeof line.reason === 'string')
-  return !!data && !!account && data.account_id === account && typeof data.model === 'string' &&
+  return !!data && !!account && data.account_id === account && model(data.model) &&
+    (data.models === undefined || (Array.isArray(data.models) && data.models.includes(data.model) && data.models.every(model) && new Set(data.models).size === data.models.length)) &&
     typeof data.encryption_ready === 'boolean' && count(data.max_bots) && count(data.account_limit) && count(data.trial_limit) &&
     count(data.state?.key_revision) && typeof data.state?.configured === 'boolean' && count(data.state.requests) && count(data.state.trials) &&
     Array.isArray(data.state?.bots) && Array.isArray(data.state?.lines) &&
     data.state.bots.every(bot => bot && typeof bot.id === 'string' && !!bot.id && count(bot.revision) && typeof bot.tested === 'boolean' &&
       !!bot.usage && [bot.usage.requests, bot.usage.sent, bot.usage.handoffs, bot.usage.incidents].every(count) &&
       Object.keys(blankProfile).every(field => typeof bot.profile?.[field as keyof Profile] === 'string') &&
+      (bot.profile.model === undefined || model(bot.profile.model)) &&
       (bot.publication === null || (lineShape(bot.publication) && count(bot.publication.revision) &&
-        typeof bot.publication.active === 'boolean' && ['all', 'pilot'].includes(bot.publication.audience) &&
+        (bot.publication.model === undefined || model(bot.publication.model)) && typeof bot.publication.active === 'boolean' && ['all', 'pilot'].includes(bot.publication.audience) &&
         Array.isArray(bot.publication.pilot_phones) && bot.publication.pilot_phones.every(phone => typeof phone === 'string')))) &&
     data.state.lines.every(lineShape)
 }

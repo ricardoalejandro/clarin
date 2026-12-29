@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/naperu/clarin/internal/aibot"
 	"github.com/naperu/clarin/internal/domain"
 )
 
@@ -59,8 +58,8 @@ func aiConversations(ctx context.Context, q aiBotControlQuery, actor AIBotActor,
            AND ($5::text='' OR x.jid=$5::text||'@s.whatsapp.net') AND ($6::uuid IS NULL OR x.id=$6::uuid)
          ORDER BY x.last_message_at DESC NULLS LAST,x.id LIMIT 25
        ) c `+aiBotControlScopeSQL+`
-       WHERE p.account_id=$1 AND p.bot_id=$3 AND p.id=$4 AND p.active AND p.model=$7
-       ORDER BY c.last_message_at DESC NULLS LAST,c.id`, actor.Account, actor.User, bot, publication, phone, chat, aibot.Model)
+       WHERE p.account_id=$1 AND p.bot_id=$3 AND p.id=$4 AND p.active AND `+aiPublishedModelSQL+` AND p.model=ANY($7::text[])
+       ORDER BY c.last_message_at DESC NULLS LAST,c.id`, actor.Account, actor.User, bot, publication, phone, chat, domain.AIBotModels())
 	if err != nil {
 		return nil, err
 	}

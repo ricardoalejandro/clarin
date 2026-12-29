@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -18,9 +19,16 @@ const (
 	AIBotAccountDaily = 1000
 	AIBotTrialsDaily  = 50
 	AIBotMaxBots      = 20
+	DefaultAIBotModel = "gpt-6-luna"
 )
 
+// Only models with a tested Responses contract and a bounded inference budget.
+func AIBotModels() []string {
+	return []string{DefaultAIBotModel, "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"}
+}
+
 type AIBotProfile struct {
+	Model       string `json:"model,omitempty"`
 	Name        string `json:"name"`
 	Tone        string `json:"tone"`
 	Personality string `json:"personality"`
@@ -30,7 +38,16 @@ type AIBotProfile struct {
 	Examples    string `json:"examples"`
 }
 
+// Profiles written before model selection always run with their original model.
+func (p AIBotProfile) EffectiveModel() string {
+	if p.Model == "" {
+		return DefaultAIBotModel
+	}
+	return p.Model
+}
+
 type AIBotPublication struct {
+	Model       string    `json:"model"`
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	Revision    int64     `json:"revision"`
@@ -128,6 +145,23 @@ func AIBotOptOut(s string) bool {
 }
 
 func (p *AIBotProfile) Validate(ready bool) error {
+	if err := p.ValidateDraft(); err != nil {
+		return err
+	}
+	if p.Name == "" {
+		return errors.New("Escribe un nombre de una sola línea.")
+	}
+	if ready && (p.Personality == "" || p.Topics == "" || p.Boundaries == "" || p.Knowledge == "") {
+		return errors.New("Completa personalidad, temas, límites y conocimientos antes de probar.")
+	}
+	return nil
+}
+
+// A conversation can start before the administrator chooses a name.
+func (p *AIBotProfile) ValidateDraft() error {
+	if !slices.Contains(AIBotModels(), p.EffectiveModel()) {
+		return errors.New("Elige un modelo compatible de OpenAI.")
+	}
 	for _, field := range []struct {
 		value *string
 		max   int
@@ -138,16 +172,13 @@ func (p *AIBotProfile) Validate(ready bool) error {
 			return errors.New("Respeta la extensión indicada y evita incluir claves en el asistente.")
 		}
 	}
-	if p.Name == "" || strings.ContainsAny(p.Name, "\r\n\t") {
+	if strings.ContainsAny(p.Name, "\r\n\t") {
 		return errors.New("Escribe un nombre de una sola línea.")
 	}
 	switch p.Tone {
 	case "friendly", "professional", "concise":
 	default:
 		return errors.New("Elige un tono disponible.")
-	}
-	if ready && (p.Personality == "" || p.Topics == "" || p.Boundaries == "" || p.Knowledge == "") {
-		return errors.New("Completa personalidad, temas, límites y conocimientos antes de probar.")
 	}
 	return nil
 }

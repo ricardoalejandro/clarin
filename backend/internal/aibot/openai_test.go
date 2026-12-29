@@ -99,7 +99,7 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 			t.Fatal("unsafe output or transport retry")
 		}
 	}
-	reply, err := parseReply([]byte(sample(`{"text":"", "handoff":true}`)))
+	reply, err := parseReply([]byte(sample(`{"text":"", "handoff":true}`)), Model)
 	if err != nil || !reply.Handoff || reply.Text != "" {
 		t.Fatal("model handoff not respected")
 	}
@@ -142,7 +142,7 @@ func TestAIBotOpenAIOnlyDeliversOneFinalMessage(t *testing.T) {
 	prefix := func(item string) []byte {
 		return []byte(strings.Replace(final, `"output":[`, `"output":[`+item+",", 1))
 	}
-	reply, err := parseReply(prefix(`{"type":"reasoning","summary":[]}`))
+	reply, err := parseReply(prefix(`{"type":"reasoning","summary":[]}`), Model)
 	if err != nil || reply.Text != "Te esperamos." || reply.Handoff {
 		t.Fatal("final response with metadata discarded")
 	}
@@ -154,7 +154,7 @@ func TestAIBotOpenAIOnlyDeliversOneFinalMessage(t *testing.T) {
 		[]byte(strings.Replace(final, Model, "gpt-4.1-mini", 1)),
 		[]byte(`{"status":"completed","model":"gpt-6-luna","output":[]}`),
 	} {
-		if reply, err := parseReply(body); !errors.Is(err, ErrUnsafe) || reply.Text != "" {
+		if reply, err := parseReply(body, Model); !errors.Is(err, ErrUnsafe) || reply.Text != "" {
 			t.Fatal("a non-final or incompatible response must be withheld")
 		}
 	}

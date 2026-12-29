@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
 import { Avatar, button, card, primary, quiet } from './BotFields'
 import type { Result } from './useBotWorkspace'
-import { hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import { botModelName, hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 
 type Props = {
   bot?: Assistant
@@ -69,7 +69,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><FlaskConical size={18} /></span>
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-slate-900">Prueba privada</h2>
-        <p className="truncate text-xs text-slate-500">OpenAI · {snapshot.model}</p>
+        <p className="truncate text-xs text-slate-500">OpenAI · {botModelName(profile.model || snapshot.model)}</p>
       </div>
       <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
         onClick={() => { editQuestion(''); setTurns([]); composer.current?.focus() }}><RotateCcw size={16} /></button>
@@ -120,8 +120,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       {reason ? <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-[120px] flex-1 text-xs leading-5 text-slate-600">{reason}</p>
         {!state.configured && snapshot.encryption_ready && <button type="button" className={primary} disabled={busy || stale} onClick={onKey}><KeyRound size={14} />Conectar</button>}
-      </div> : onChannel && !stale && !failure && lastTurn?.handoff === false && bot?.tested && !bot.publication?.active && hasAvailableLine(state.lines, bot.id) &&
-        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} disabled={busy} onClick={onChannel}><CircleCheck size={15} />Versión probada · Elegir línea</button>}
+      </div> : onChannel && !stale && !failure && lastTurn?.handoff === false && bot?.tested && !bot.publication?.active &&
+        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} disabled={busy} onClick={onChannel}><CircleCheck size={15} />{hasAvailableLine(state.lines, bot.id) ? 'Versión probada · Elegir línea' : 'Cómo vincular WhatsApp por QR'}</button>}
       <div className="flex min-w-0 items-end gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/10">
         <textarea ref={composer} className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 outline-none placeholder:text-slate-500" aria-label="Pregunta de prueba" placeholder="Escribe una pregunta…" rows={2}
           disabled={busy} value={question} maxLength={2000} onChange={e => editQuestion(e.target.value)}

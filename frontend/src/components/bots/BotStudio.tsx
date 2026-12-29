@@ -3,16 +3,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle, ArrowRight, BookOpen, Bot, BotMessageSquare, Check, CheckCircle2, ChevronDown, CircleAlert, FlaskConical, Gauge, KeyRound,
-  Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Trash2, Workflow, X,
+  Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Workflow, X,
 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import {
-  botLayout, dirtyState, editorFor, hasAvailableLine, prepareActivation, profileComplete, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
+  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, prepareActivation, profileComplete, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
 import { BotConversations } from './BotConversations'
 import { TrialChat } from './TrialChat'
+import { DesignChat } from './DesignChat'
 import { useBotWorkspace } from './useBotWorkspace'
 
 type Props = { account: string; user: string; onLegacy: () => void }
@@ -21,6 +22,7 @@ const pages = [
   { id: 'profile', label: 'Perfil', short: 'Perfil', icon: Bot },
   { id: 'knowledge', label: 'Conocimiento', short: 'Base', icon: BookOpen },
   { id: 'channel', label: 'WhatsApp', short: 'Canal', icon: MessageSquareText },
+  { id: 'design', label: 'Configurar con IA', short: 'IA', icon: Sparkles },
   { id: 'test', label: 'Prueba', short: 'Prueba', icon: FlaskConical },
 ] as const
 
@@ -33,7 +35,7 @@ function Consumption({ data }: { data: Snapshot }) {
     <progress aria-label="Cupo diario de la cuenta" className="block h-1.5 w-full overflow-hidden rounded-full accent-emerald-600 [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-emerald-600" max={data.account_limit} value={data.state.requests} />
     <div className="flex flex-wrap justify-between gap-1 text-[11px] tabular-nums text-slate-500">
       <span>{data.state.requests} de {data.account_limit}</span>
-      <span>Pruebas {data.state.trials}/{data.trial_limit}</span>
+      <span title="Configuración por chat y pruebas privadas">Privadas {data.state.trials}/{data.trial_limit}</span>
     </div>
   </div>
 }
@@ -59,6 +61,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const { snapshot, busy, load, mutate, denied, error, setError, stale, deny } = useBotWorkspace(account, user)
   const [editing, setEditing] = useState<BotEditor>()
   const [section, setSection] = useState<Section>('profile')
+  const [side, setSide] = useState<'design' | 'test'>()
+  const [designPending, setDesignPending] = useState(false)
+  const [designSession, setDesignSession] = useState(0)
+  const returningFromDevices = useRef(false)
   const [dialog, setDialog] = useState<Dialog>()
   const [notice, setNotice] = useState('')
   const deferred = useRef<(() => void) | undefined>(undefined)
@@ -70,15 +76,17 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const live = bot?.publication
   const complete = profileComplete(draft)
   const hasChanges = live?.active && bot?.revision !== live.revision
-  const activePage = layout.chat && section === 'test' ? 'profile' : section
-  const testing = activePage === 'test'
+  const activePage = layout.chat && (section === 'test' || section === 'design') ? 'profile' : section
+  const testing = activePage === 'test' || activePage === 'design'
+  const chat = layout.chat ? (side || (editor.id ? 'test' : 'design')) : activePage
+  const unsaved = dirty.any || designPending
   const saving = !!busy
   const blocked = saving || stale
   const prepared = snapshot && prepareActivation(editor, bot, snapshot)
   const version = { revision: editor.revision, key_revision: data?.key_revision, publication_id: live?.id || null }
   const newAllowed = !!snapshot && snapshot.state.bots.length < snapshot.max_bots
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
-  const showChannel = bot?.tested && (live?.active || hasAvailableLine(data?.lines || [], bot.id))
+  const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
   const compact = layout.compact
 
@@ -103,11 +111,27 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   }, [denied, data, editing])
 
   useEffect(() => {
-    if (!dirty.any) return
+    if (!unsaved) return
     const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', beforeUnload)
     return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [dirty.any])
+  }, [unsaved])
+
+  // Refresh device availability after linking in another tab without resetting
+  // the editor, the selected audience, or either of the private conversations.
+  useEffect(() => {
+    const refreshLines = () => {
+      if (!returningFromDevices.current || document.hidden || busy || denied || stale) return
+      returningFromDevices.current = false
+      void load()
+    }
+    window.addEventListener('focus', refreshLines)
+    document.addEventListener('visibilitychange', refreshLines)
+    return () => {
+      window.removeEventListener('focus', refreshLines)
+      document.removeEventListener('visibilitychange', refreshLines)
+    }
+  }, [load, busy, denied, stale])
 
   useEffect(() => {
     if (!notice) return
@@ -121,6 +145,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
 
   const reset = useCallback((selected?: Assistant, page: Section = 'profile') => {
     setEditing(editorFor(selected))
+    setSide(undefined)
+    setDesignPending(false)
+    setDesignSession(session => session + 1)
+    returningFromDevices.current = false
     setSection(page)
     setError('')
     setNotice('')
@@ -134,7 +162,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   }
   function protect(action: () => void) {
     if (busy) return
-    if (!dirty.any) { action(); return }
+    if (!unsaved) { action(); return }
     deferred.current = action
     setDialog('discard')
   }
@@ -154,6 +182,14 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     setDialog(name)
   }
 
+  function openChat(mode: 'design' | 'test') {
+    setSide(mode)
+    if (!layout.chat) setSection(mode)
+    requestAnimationFrame(() => host.current?.querySelector<HTMLTextAreaElement>(
+      mode === 'test' ? '[aria-label="Pregunta de prueba"]' : '[aria-label="Instrucciones para configurar el asistente"]'
+    )?.focus())
+  }
+
   async function save() {
     if (blocked || !draft.name.trim() || !dirty.profile) return
     const response = await mutate({ action: 'save', path: editor.id ? '/' + editor.id : '', method: editor.id ? 'PUT' : 'POST', data: { revision: editor.revision, profile: draft } })
@@ -163,7 +199,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     setEditing({ ...editorFor(saved), channel: editor.channel })
     setNotice(saved.publication?.active ? 'Borrador guardado. La versión activa no cambió.' : 'Borrador guardado.')
     if (!saved.profile.knowledge && saved.profile.topics && saved.profile.boundaries && saved.profile.personality) setSection('knowledge')
-    else if (complete && !layout.chat) setSection('test')
+    else if (complete && !designPending) openChat('test')
   }
 
   async function saveKey(key?: string) {
@@ -201,7 +237,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     {snapshot && <div className="mt-auto shrink-0 border-t border-slate-100 bg-slate-50/70 px-4 py-4"><Consumption data={snapshot} /></div>}
   </>
 
-  const canActivate = !!prepared?.settings && !channelUnchanged
+  const canActivate = !!prepared?.settings && !channelUnchanged && !designPending
   return <div ref={host} className={'flex h-full min-h-0 min-w-0 flex-col text-[13px] text-slate-700 ' + (compact ? 'gap-2' : 'gap-4')} data-bot-studio="">
     <header className="flex shrink-0 flex-wrap items-center gap-1.5">
       <div className="mr-auto flex min-w-0 items-center gap-2.5">
@@ -214,7 +250,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       <button type="button" className={quiet + (compact ? ' !px-2' : '')} title="Flujos clásicos" aria-label="Flujos clásicos" disabled={saving} onClick={() => protect(onLegacy)}><Workflow size={16} />{width >= 700 && 'Flujos clásicos'}</button>
       <button type="button" className={quiet + ' !px-2'} aria-label="Actualizar asistentes" title="Actualizar asistentes" onClick={refresh} disabled={saving}><RefreshCw size={16} className={busy === 'load' ? 'motion-safe:animate-spin' : ''} /></button>
       {!!data && !denied && <button type="button" title={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} aria-label={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} className={(data.configured ? secondary : primary) + (compact ? ' !gap-1.5 !px-2' : '')} disabled={blocked} onClick={() => show('openai')}>
-        {width >= 318 && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI
+        {width >= 318 && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI{data.configured && layout.chat && ' · Clave compartida'}
         {data.configured && width >= 318 && <span className={'h-2 w-2 rounded-full ' + (keyAvailable ? 'bg-emerald-500' : 'bg-amber-500')} />}
       </button>}
     </header>
@@ -260,30 +296,33 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             </div>
           </div>}
           <nav className={'flex shrink-0 border-b border-slate-200 ' + (compact ? 'px-1' : 'px-3')} aria-label="Configurar asistente">
-            {pages.filter(item => !layout.chat || item.id !== 'test').map(item =>
-              <button key={item.id} type="button" onClick={() => setSection(item.id)} aria-current={activePage === item.id ? 'page' : undefined}
+            {pages.filter(item => !layout.chat || (item.id !== 'test' && item.id !== 'design')).map(item =>
+              <button key={item.id} type="button" onClick={() => item.id === 'test' || item.id === 'design' ? openChat(item.id) : setSection(item.id)} aria-current={activePage === item.id ? 'page' : undefined}
                 className={'-mb-px flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-1 text-xs font-semibold transition-colors focus-visible:outline-emerald-700 ' +
                   (activePage === item.id ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800')}>
-                {width >= 480 && <item.icon className="shrink-0" size={15} aria-hidden />}{width < 500 ? item.short : item.label}
+                {width >= 580 && <item.icon className="shrink-0" size={15} aria-hidden />}{width < 580 ? item.short : item.label}
               </button>)}
           </nav>
           <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
             <fieldset disabled={saving} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
               {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready}>
-                {layout.library && <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone}.</>}
+                {layout.library && <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
                 {!live.ready && ' Revisa la conexión y los permisos de la línea.'}
                 {hasChanges && ' La nueva versión sigue en borrador.'}
               </Note>}
-              {activePage === 'profile' && <ProfileFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
+              {activePage === 'profile' && <ProfileFields profile={draft} snapshot={snapshot} wide={width >= 1300 || (!layout.chat && width >= 620)}
+                onDesign={layout.chat ? undefined : () => openChat('design')} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
               {activePage === 'knowledge' && <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
-              {activePage === 'channel' && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel} onChange={patch => setEditing({ ...editor, channel: { ...editor.channel, ...patch } })} />}
+              {activePage === 'channel' && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel}
+                onDevices={() => { returningFromDevices.current = true }} onRefresh={() => { returningFromDevices.current = false; void load() }}
+                onChange={patch => setEditing({ ...editor, channel: { ...editor.channel, ...patch } })} />}
             </fieldset>
           </div>
           {!testing && <footer className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-100 bg-slate-50/70 p-3">
             {activePage === 'channel' && !dirty.profile ? <>
-              <span className="min-w-[90px] flex-1 text-xs leading-4 text-slate-600">{channelUnchanged ? 'Publicación al día' : prepared?.error || 'Listo para confirmar'}</span>
+              <span className="min-w-[90px] flex-1 text-xs leading-4 text-slate-600">{designPending ? 'Revisa el chat de configuración.' : channelUnchanged ? 'Publicación al día' : prepared?.error || 'Listo para confirmar'}</span>
               <button type="button" disabled={blocked || !canActivate} className={primary} onClick={() => show('activate')}>
-                <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar piloto' : 'Activar'}
+                <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar'}
               </button>
             </> : <>
               <span className="min-w-[76px] flex-1 text-xs leading-4 text-slate-500">{dirty.profile ? 'Sin guardar' : bot ? 'Borrador v' + bot.revision + (bot.tested ? ' · Probado' : '') : 'Borrador'}</span>
@@ -292,19 +331,37 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                   setSection(draft.knowledge.trim() ? 'profile' : 'knowledge')
                   requestAnimationFrame(() => fields.current?.querySelector<HTMLTextAreaElement>('textarea:placeholder-shown')?.focus())
                 } else if (!keyAvailable) show('openai')
-                else if (!showChannel && layout.chat) host.current?.querySelector<HTMLTextAreaElement>('[aria-label="Pregunta de prueba"]')?.focus()
-                else setSection(showChannel ? 'channel' : 'test')
-              }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : showChannel ? 'Ver canal' : 'Probar'}<ArrowRight size={15} /></button> :
+                else if (!showChannel) openChat('test')
+                else setSection('channel')
+              }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : showChannel ? (!live?.active && !hasAvailableLine(data.lines, bot.id) ? 'Vincular WhatsApp' : 'Ver canal') : 'Probar'}<ArrowRight size={15} /></button> :
                 <button type="button" disabled={blocked || !dirty.profile || !draft.name.trim()} className={primary} onClick={() => void save()}>
                   {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{!compact && ' borrador'}
                 </button>}
             </>}
           </footer>}
         </div>
-        <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision} visible={layout.chat || testing} bot={bot} profile={draft}
-          busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile} snapshot={snapshot} onKey={() => show('openai')}
-          onAsk={(question, history) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history } })}
-          onChannel={activePage === 'channel' ? undefined : () => setSection('channel')} />
+        <div className={layout.chat || testing ? 'flex min-h-0 min-w-0 flex-col gap-2 [&>section]:flex-1' : 'hidden'}>
+          {layout.chat && <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-sm" role="group" aria-label="Chats privados del asistente">
+            {pages.filter(page => page.id === 'design' || page.id === 'test').map(page =>
+              <button type="button" key={page.id} aria-pressed={chat === page.id} onClick={() => openChat(page.id)}
+                className={button + ' flex-1 !shrink !gap-1.5 !px-1 !text-xs ' + (chat === page.id ? 'bg-emerald-50 text-emerald-800' : 'text-slate-600 hover:bg-slate-50')}>
+                <page.icon size={15} aria-hidden />{page.id === 'design' ? page.label : 'Probar bot'}
+                {page.id === 'design' && designPending && <span aria-label="Cambios pendientes" className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+              </button>)}
+          </div>}
+          <DesignChat key={designSession + ':' + data.key_revision} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
+            sending={busy === 'design'} snapshot={snapshot} onKey={() => show('openai')} onPending={setDesignPending}
+            onAsk={(profile, question, history) => mutate({ action: 'design', method: 'POST', path: '/design', data: { key_revision: data.key_revision, profile, question, history } })}
+            onApply={profile => {
+              setEditing({ ...editor, profile })
+              setSection('profile')
+              if (fields.current) fields.current.scrollTop = 0
+            }} />
+          <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision + ':' + (draft.model || snapshot.model)} visible={chat === 'test'} bot={bot} profile={draft}
+            busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile || editor.revision !== bot?.revision} snapshot={snapshot} onKey={() => show('openai')}
+            onAsk={(question, history) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history } })}
+            onChannel={activePage === 'channel' ? undefined : () => setSection('channel')} />
+        </div>
       </div>
       {dialog === 'library' && <AdminFormDialog open title="Mis asistentes" description="Selecciona un borrador o una publicación." icon={Bot} size="password" onClose={close}
         footer={<button type="button" className={secondary} onClick={close}>Cerrar</button>} bodyClassName="!p-0">{library}</AdminFormDialog>}
@@ -313,7 +370,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         <BotConversations account={account} user={user} live={live} bot={editor.id} onClose={close} onDenied={deny} />}
       {dialog && ['discard', 'delete', 'activate', 'pause'].includes(dialog) && <AdminFormDialog open size="role"
         title={dialog === 'discard' ? '¿Descartar los cambios?' : dialog === 'pause' ? '¿Pausar el asistente?' : dialog === 'delete' ? '¿Eliminar el asistente?' : 'Confirmar publicación'}
-        description={dialog === 'discard' ? 'El perfil y la selección de canal sin guardar se perderán.' : bot?.profile.name}
+        description={dialog === 'discard' ? 'Se perderán los cambios sin guardar y las propuestas del chat.' : bot?.profile.name}
         icon={dialog === 'activate' ? Play : dialog === 'pause' ? Pause : CircleAlert} busy={saving} onClose={close}
         footer={<>
           <button type="button" className={quiet} onClick={close} disabled={saving}>Cancelar</button>
@@ -322,16 +379,16 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             else if (dialog === 'delete' || dialog === 'activate' || dialog === 'pause') void publish(dialog)
           }}>
             {saving && <Loader2 size={16} className="motion-safe:animate-spin" />}
-            {dialog === 'discard' ? 'Descartar' : dialog === 'pause' ? 'Pausar' : dialog === 'delete' ? 'Eliminar' : editor.channel.audience === 'pilot' ? 'Activar piloto' : 'Activar en todos los chats privados'}
+            {dialog === 'discard' ? 'Descartar' : dialog === 'pause' ? 'Pausar' : dialog === 'delete' ? 'Eliminar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar en todos los chats privados'}
           </button>
         </>}>
         {dialog === 'activate' && prepared?.settings && <div className="space-y-3 text-[13px] leading-5 text-slate-700">
           <Note icon={MessageSquareText} warn={prepared.settings.audience === 'all'}>
-            <strong>{providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
+            <strong>{prepared.line?.name} · {providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
             {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : 'Responderá a todos los contactos que envíen texto por privado a esta línea.'}
           </Note>
           <p>El perfil, la pregunta y hasta tres intercambios recientes del asistente se enviarán a OpenAI. Los grupos y los archivos quedan excluidos.</p>
-          <p>OpenAI cobra por el uso. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este asistente. Revisa posibles errores de la IA en Chats.</p>
+          <p>OpenAI cobra por el uso de <strong>{botModelName(draft.model || snapshot.model)}</strong>. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este asistente. Revisa posibles errores de la IA en Chats.</p>
           {live?.active && <p>La nueva publicación sustituirá a la versión activa en +{live.phone}.</p>}
         </div>}
         {dialog === 'pause' && <p className="text-sm leading-6">Dejará de responder en +{live?.phone}. Se conservarán el perfil, el canal y los chats. Los envíos ya entregados al proveedor no se pueden cancelar.</p>}

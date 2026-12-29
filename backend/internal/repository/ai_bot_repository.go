@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/naperu/clarin/internal/aibot"
 	"github.com/naperu/clarin/internal/domain"
 )
 
@@ -86,6 +85,11 @@ const aiBotLinesSQL = `SELECT d.account_id,d.id,coalesce(d.name,'') AS name,d.pr
     LEFT JOIN whatsapp_conversation_owners o ON o.account_id=d.account_id AND o.id=e.owner_id
     WHERE d.provider IN ('whatsapp_web','whatsapp_cloud_api')`
 
+// Model selection lives in the revisioned profile. A publication is its own
+// snapshot, even if the operator has edited the draft since publishing it.
+const aiDraftModelSQL = `coalesce(nullif(b.profile->>'model',''),'` + domain.DefaultAIBotModel + `')`
+const aiPublishedModelSQL = `p.model=coalesce(nullif(p.profile->>'model',''),'` + domain.DefaultAIBotModel + `')`
+
 const aiBotToday = `(date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`
 
 func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBotOverview, error) {
@@ -130,13 +134,13 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
 		return nil, err
 	}
 	rows, err = tx.Query(ctx, `SELECT b.id,b.profile,b.revision,b.updated_at,
-        coalesce(b.tested_revision=b.revision AND b.tested_key_revision=$2::bigint AND b.tested_model=$4,false),
+        coalesce(b.tested_revision=b.revision AND b.tested_key_revision=$2::bigint AND b.tested_model=`+aiDraftModelSQL+` AND b.tested_model=ANY($4::text[]),false),
         CASE WHEN p.bot_id IS NOT NULL THEN jsonb_build_object(
            'id',p.id,'name',coalesce((SELECT name FROM devices v WHERE v.account_id=p.account_id AND v.id=p.device_id),p.line_phone),
-           'revision',p.revision,'active',p.active,
+           'revision',p.revision,'active',p.active,'model',p.model,
            'device_id',p.device_id,'provider',p.provider,'phone',p.line_phone,
            'audience',p.audience,'pilot_phones',p.pilot_phones,'daily_limit',p.daily_limit,
-           'activated_at',p.activated_at,'ready',p.key_revision=$2::bigint AND p.model=$4 AND EXISTS (
+           'activated_at',p.activated_at,'ready',p.key_revision=$2::bigint AND `+aiPublishedModelSQL+` AND p.model=ANY($4::text[]) AND EXISTS (
             SELECT FROM (`+aiBotAdminSQL+`) admin WHERE admin.membership=p.activated_membership AND admin.account_id=p.account_id AND admin.user_id=p.activated_by))
         END,p.line_binding,p.line_generation,stats.requests,stats.sent,stats.handoffs,stats.incidents,coalesce(latest.state,''),latest.created_at
         FROM ai_bots b LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
@@ -152,7 +156,7 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
           SELECT state,created_at FROM ai_bot_runs r WHERE r.account_id=b.account_id AND r.bot_id=b.id
             AND r.publication_id IS NOT NULL ORDER BY r.created_at DESC LIMIT 1
         ) latest ON true
-        WHERE b.account_id=$1 ORDER BY b.updated_at DESC,b.id LIMIT $3`, actor.Account, view.KeyRevision, domain.AIBotMaxBots, aibot.Model)
+        WHERE b.account_id=$1 ORDER BY b.updated_at DESC,b.id LIMIT $3`, actor.Account, view.KeyRevision, domain.AIBotMaxBots, domain.AIBotModels())
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +261,9 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 			}
 			return err
 		}
-		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=$4,revision=revision+1,updated_by=$5,updated_at=now(),
+		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=CASE
+            WHEN NOT ($4::jsonb ? 'model') AND profile ? 'model' THEN $4::jsonb || jsonb_build_object('model',profile->'model')
+            ELSE $4::jsonb END,revision=revision+1,updated_by=$5,updated_at=now(),
             tested_revision=NULL,tested_key_revision=NULL,tested_model=NULL WHERE account_id=$1 AND id=$2 AND revision=$3`,
 			actor.Account, id, change.Revision, profile, actor.User))
 	})
@@ -290,10 +296,10 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		var current *uuid.UUID
 		var tested bool
 		err := tx.QueryRow(ctx, `SELECT p.id,coalesce(b.revision=b.tested_revision AND k.revision=b.tested_key_revision
-           AND k.revision=$4 AND b.tested_model=$5 AND k.ciphertext IS NOT NULL,false)
+           AND k.revision=$4 AND b.tested_model=`+aiDraftModelSQL+` AND b.tested_model=ANY($5::text[]) AND k.ciphertext IS NOT NULL,false)
            FROM ai_bots b JOIN ai_bot_credentials k ON k.account_id=b.account_id
            LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
-           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, aibot.Model).Scan(&current, &tested)
+           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()).Scan(&current, &tested)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAIBotConflict
 		}
@@ -399,6 +405,9 @@ func aiTrialState(reply domain.AIBotReply, providerErr error) string {
 // Every provider attempt counts, but only a reply validates the draft. A
 // simulated handoff must neither grant nor revoke a previous successful test.
 func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, reply domain.AIBotReply, providerErr error) error {
+	if change.ID == uuid.Nil {
+		return ErrAIBotConflict
+	}
 	state := aiTrialState(reply, providerErr)
 	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
 		err := aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs r SET state=$5::text WHERE r.account_id=$1 AND r.id=$2 AND r.bot_id=$3
@@ -410,10 +419,11 @@ func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, c
 		if err != nil || state != "tested" {
 			return err
 		}
-		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots b SET tested_revision=b.revision,tested_key_revision=k.revision,tested_model=$5
+		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots b SET tested_revision=b.revision,tested_key_revision=k.revision,tested_model=`+aiDraftModelSQL+`
             FROM ai_bot_credentials k WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3
-            AND k.account_id=b.account_id AND k.revision=$4 AND k.ciphertext IS NOT NULL`,
-			actor.Account, change.ID, change.Revision, change.KeyRevision, aibot.Model))
+            AND k.account_id=b.account_id AND k.revision=$4 AND k.ciphertext IS NOT NULL
+            AND `+aiDraftModelSQL+`=ANY($5::text[])`,
+			actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()))
 	})
 }
 

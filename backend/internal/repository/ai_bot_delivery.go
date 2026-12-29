@@ -127,7 +127,7 @@ func (r *BotRepository) ClaimAI(ctx context.Context) (*AIRun, error) {
 const aiBotDeliverySQL = `SELECT p.bot_id,c.id,m.id,c.binding_revision,d.id,d.provider,d.phone,d.binding,d.session,d.generation,ctl.resumed_at,
     p.profile,k.ciphertext,c.jid,m.body,p.daily_limit
     FROM ai_bot_runs r
-    JOIN ai_bot_publications p ON p.account_id=r.account_id AND p.id=r.publication_id AND p.bot_id=r.bot_id AND p.active AND p.model=$4
+    JOIN ai_bot_publications p ON p.account_id=r.account_id AND p.id=r.publication_id AND p.bot_id=r.bot_id AND p.active AND ` + aiPublishedModelSQL + ` AND p.model=ANY($4::text[])
     JOIN ai_bot_credentials k ON k.account_id=p.account_id AND k.revision=p.key_revision AND k.ciphertext IS NOT NULL
     JOIN (` + aiBotAdminSQL + `) admin ON admin.account_id=p.account_id AND admin.user_id=p.activated_by AND admin.membership=p.activated_membership
     JOIN (` + aiBotLinesSQL + `) d ON d.account_id=p.account_id AND d.id=p.device_id AND d.provider=p.provider
@@ -196,7 +196,7 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 	}
 	j := &AIDelivery{Run: run}
 	line := &j.Line
-	err = tx.QueryRow(ctx, aiBotDeliverySQL, run.Account, run.ID, state, aibot.Model).Scan(&j.Bot, &j.Chat, &j.Incoming, &j.BindingRevision,
+	err = tx.QueryRow(ctx, aiBotDeliverySQL, run.Account, run.ID, state, domain.AIBotModels()).Scan(&j.Bot, &j.Chat, &j.Incoming, &j.BindingRevision,
 		&line.DeviceID, &line.Provider, &line.Phone, &line.Binding, &line.Session, &line.Generation, &j.ResumedAt, &j.Profile, &j.Ciphertext, &j.JID, &j.Question, &j.DailyLimit)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAIBotConflict
@@ -216,7 +216,8 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 	}
 	if expected != nil {
 		if expected.JID != j.JID || expected.Question != j.Question || expected.Incoming != j.Incoming ||
-			expected.Chat != j.Chat || expected.BindingRevision != j.BindingRevision || expected.Line != j.Line {
+			expected.Chat != j.Chat || expected.BindingRevision != j.BindingRevision || expected.Line != j.Line ||
+			expected.Profile != j.Profile {
 			return nil, ErrAIBotConflict
 		}
 		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending' WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID))

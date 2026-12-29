@@ -154,6 +154,8 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	settings := func(line domain.AIBotLine) domain.AIBotActivation {
 		return domain.AIBotActivation{DeviceID: line.DeviceID, Provider: line.Provider, Phone: line.Phone, Audience: "pilot", PilotPhones: []string{peer}, DailyLimit: 100, Confirmed: true}
 	}
+	// New drafts select a model while pre-selector profiles retain Luna.
+	profile.Model = "gpt-6.1-terra"
 	first := draft()
 	answer := domain.AIBotReply{Text: "De lunes a viernes."}
 	handoff := domain.AIBotReply{Handoff: true}
@@ -174,6 +176,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	if !view.Bots[0].Tested || view.Trials != 3 {
 		t.Fatal("a subsequent private handoff invalidated a successful trial or lost usage")
 	}
+	profile.Model = ""
 	second := draft()
 	try(second, answer)
 	check(bots.ActivateAI(ctx, actor, first, settings(qr), qr))
@@ -191,7 +194,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		return nil
 	}
 	live := publication(first)
-	if !live.Ready || !live.Active {
+	if !live.Ready || !live.Active || live.Model != "gpt-6.1-terra" {
 		t.Fatal("activation lost")
 	}
 	first.PublicationID = &live.ID
@@ -200,8 +203,19 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	modified := profile
 	modified.Name = "Otro borrador"
+	modified.Model = "gpt-6.2-sol"
 	_, err = bots.SaveAIProfile(ctx, actor, first, modified)
 	check(err)
+	revisedDraft := first
+	revisedDraft.Revision++
+	if !errors.Is(bots.ActivateAI(ctx, actor, revisedDraft, settings(qr), qr), ErrAIBotTest) {
+		t.Fatal("model change did not require a new private test")
+	}
+	for _, b := range overview().Bots {
+		if b.ID == first.ID && (b.Tested || b.Profile.Model != modified.Model || b.Publication.Model != live.Model || !b.Publication.Ready) {
+			t.Fatal("editing the draft changed the published model")
+		}
+	}
 	if _, err = bots.SaveAIProfile(ctx, actor, first, profile); !errors.Is(err, ErrAIBotConflict) {
 		t.Fatal("stale draft overwrite")
 	}
@@ -263,7 +277,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	assertEmpty()
 	in := enqueue(qr, "Hola")
 	firstJob := reserve()
-	if firstJob.Incoming != in.ID || firstJob.Profile.Name != profile.Name || firstJob.Line.Session != epoch {
+	if firstJob.Incoming != in.ID || firstJob.Profile.Name != profile.Name || firstJob.Profile.Model != live.Model || firstJob.Line.Session != epoch {
 		t.Fatal("new draft or wrong target escaped into publication")
 	}
 	assertEmpty()
@@ -560,6 +574,13 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	check(bots.ControlAIConversation(ctx, actor, second.ID, approved.ID, controls[0].ID, controls[0].Version, false))
 	enqueue(api, "Cambio de clave")
 	rotating := reserve()
+	exec(`UPDATE ai_bot_runs SET requested_at=now()-interval '11 minutes' WHERE account_id=$1 AND publication_id IS NULL`, account)
+	design, err := bots.ReserveAIDesign(ctx, actor, 1)
+	check(err)
+	if !errors.Is(bots.CompleteAIDesign(ctx, foreignActor, 1, design.Run, true), ErrAIBotConflict) ||
+		!errors.Is(bots.CompleteAITrial(ctx, actor, second, design.Run, answer, nil), ErrAIBotConflict) {
+		t.Fatal("a design consultation crossed account or draft boundaries")
+	}
 	inflight, err := bots.ReserveAITrial(ctx, actor, second)
 	check(err)
 	// Failed or incomplete trials count too. New attempts may not exhaust
@@ -569,8 +590,12 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	if _, err = bots.ReserveAITrial(ctx, actor, second); !errors.Is(err, ErrAIBotLimit) {
 		t.Fatal("allowed trial burst")
 	}
+	if _, err = bots.ReserveAIDesign(ctx, actor, 1); !errors.Is(err, ErrAIBotLimit) {
+		t.Fatal("designer bypassed the shared quota")
+	}
 	check(bots.ReplaceAIKey(ctx, actor, 1, nil))
 	if !errors.Is(bots.BeginAISend(ctx, rotating), ErrAIBotConflict) ||
+		!errors.Is(bots.CompleteAIDesign(ctx, actor, 1, design.Run, true), ErrAIBotConflict) ||
 		!errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, handoff, nil), ErrAIBotConflict) ||
 		!errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, answer, nil), ErrAIBotConflict) {
 		t.Fatal("revoking the key allowed an in-flight answer or trial")

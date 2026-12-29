@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, parsePilot, prepareActivation,
+  blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, modelChoices, parsePilot, prepareActivation,
   profileComplete, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Snapshot,
 } from './botStudio'
 
@@ -17,6 +17,21 @@ const initial: Snapshot = {
 const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }
 
 describe('Configuración de asistentes de WhatsApp', () => {
+  it('respeta los modelos del servidor y compara el modelo anterior como Luna', () => {
+    expect(modelChoices(initial).map(item => item.name)).toEqual(['GPT-6 Luna'])
+    const models = [initial.model, 'gpt-6.2-sol']
+    expect(modelChoices({ ...initial, models }).map(item => item.name)).toEqual(['GPT-6 Luna', 'GPT-6.2 Sol'])
+    const editor = { ...editorFor(bot), channel: pilot, profile: { ...bot.profile, model: initial.model } }
+    expect(dirtyState(editor, bot).profile).toBe(false)
+    expect(prepareActivation(editor, bot, initial).settings).not.toBeNull()
+    editor.profile.model = models[1]
+    expect(dirtyState(editor, bot).profile).toBe(true)
+    expect(prepareActivation(editor, bot, initial).settings).toBeNull()
+    expect(validSnapshot({ ...initial, models }, 'a')).toBe(true)
+    for (const invalid of [[], [initial.model, 'mal formado'], [initial.model, initial.model], ['gpt-6.2-sol']]) {
+      expect(validSnapshot({ ...initial, models: invalid }, 'a')).toBe(false)
+    }
+  })
   it('abre el control manual en la bandeja de la publicación y preserva el enlace QR', () => {
     expect(botConversationLink(line, 'thread')).toBe('/dashboard/chats?open=thread')
     const api = { ...line, device_id: 'cloud', provider: 'whatsapp_cloud_api' as const }

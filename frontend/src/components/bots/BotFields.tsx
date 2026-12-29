@@ -1,8 +1,8 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, CircleHelp, MessageCircleHeart, MessageSquareText, QrCode, ShieldCheck, Smile, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
-import { botStatus, lineReason, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
+import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, CircleHelp, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
+import { botStatus, lineReason, modelChoices, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
 
 export const button = 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-[13px] font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
 export const primary = button + ' bg-emerald-700 text-white shadow-sm hover:bg-emerald-800 disabled:hover:bg-emerald-700'
@@ -63,8 +63,13 @@ const tones = [
   { value: 'concise', icon: Zap, label: 'Directo' },
 ] as const
 
-export function ProfileFields({ profile, onChange }: { profile: Profile; onChange: (fields: Partial<Profile>) => void }) {
+export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
+  profile: Profile; snapshot: Snapshot; onChange: (fields: Partial<Profile>) => void; onDesign?: () => void; wide: boolean
+}) {
   return <>
+    {onDesign && <button type="button" className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-left text-emerald-900 hover:bg-emerald-100" onClick={onDesign}>
+      <Sparkles size={17} className="shrink-0" /><span className="flex-1 font-semibold">Configurar por chat</span><ChevronRight size={15} />
+    </button>}
     {!profile.personality && !profile.topics && !profile.boundaries && <div className="grid grid-cols-3 items-center gap-1.5 rounded-xl bg-slate-50 p-2.5">
       <span className="col-span-3 mb-0.5 text-xs font-medium text-slate-600">Empezar con un ejemplo</span>
       {starterProfiles.map(item => <button key={item.title} type="button" className={button + ' border border-slate-200 bg-white !px-1 text-xs text-slate-700 hover:border-emerald-500 hover:text-emerald-800'} onClick={() => onChange(item.profile)}>{item.title}</button>)}
@@ -72,6 +77,21 @@ export function ProfileFields({ profile, onChange }: { profile: Profile; onChang
     <label className="block space-y-1.5 font-semibold text-slate-800">Nombre del asistente
       <input autoComplete="off" className={input + ' min-h-11 font-normal'} maxLength={64} placeholder="Ej. Luna · Atención al cliente" value={profile.name} onChange={e => onChange({ name: e.target.value })} />
     </label>
+    <fieldset className="min-w-0">
+      <legend className="mb-1.5 font-semibold text-slate-800">Modelo de este asistente</legend>
+      <div className={'grid gap-2 ' + (wide ? 'grid-cols-4' : 'grid-cols-2')}>
+        {modelChoices(snapshot).map(({ id, name, detail }) => {
+          const selected = (profile.model || snapshot.model) === id
+          return <label key={id} className={'relative flex min-h-14 cursor-pointer flex-col justify-center rounded-xl border px-2.5 py-2 text-xs focus-within:ring-2 focus-within:ring-emerald-600 focus-within:ring-offset-1 ' +
+            (selected ? 'border-emerald-600 bg-emerald-50 text-emerald-900' : 'border-slate-200 text-slate-800 hover:bg-slate-50')}>
+            <input className="sr-only" type="radio" name="bot-model" value={id} checked={selected} onChange={() => onChange({ model: id })} />
+            <span className="flex items-center justify-between gap-1 font-semibold">{name}{selected && <Check size={13} className="shrink-0" aria-hidden />}</span>
+            <span className={'mt-1 text-[11px] ' + (selected ? 'text-emerald-800' : 'text-slate-500')}>{detail}</span>
+          </label>
+        })}
+      </div>
+      <p className="mt-1.5 text-xs leading-5 text-slate-500">Una clave para todos los asistentes de esta cuenta. El <a className="font-medium text-emerald-700 underline underline-offset-2" target="_blank" rel="noopener noreferrer" href="https://openai.com/api/pricing/">coste de OpenAI</a> varía según el modelo.</p>
+    </fieldset>
     <fieldset>
       <legend className="mb-1.5 font-semibold text-slate-800">Tono de voz</legend>
       <div className="grid grid-cols-3 gap-2 max-[460px]:[&>button]:flex-col max-[460px]:[&>button]:px-0.5">
@@ -117,16 +137,22 @@ export function Activity({ bot }: { bot: Assistant }) {
   </section>
 }
 
-export function ChannelFields({ bot, snapshot, draft, onChange }: {
+export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRefresh }: {
   bot?: Assistant; snapshot: Snapshot; draft: ChannelDraft; onChange: (draft: Partial<ChannelDraft>) => void
+  onDevices: () => void; onRefresh: () => void
 }) {
   const { lines } = snapshot.state
   const line = lines.find(item => item.device_id === draft.device)
   const pilot = parsePilot(draft.recipients, line?.phone || '')
   return <>
     <fieldset className="min-w-0">
-      <legend className="mb-2 font-semibold text-slate-800">Línea de WhatsApp</legend>
-      {lines.length ? <div className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain py-0.5">
+      <legend className="mb-2 font-semibold text-slate-800">1. Número desde el que responde</legend>
+      {!lines.some(item => item.provider === 'whatsapp_web' && item.ready) && <div className="mb-2 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-600">
+        <h3 className="flex items-center gap-2 font-semibold text-slate-800"><QrCode size={16} aria-hidden />Vincula tu WhatsApp por QR</h3>
+        <p className="mt-1.5">Desde una computadora, abre Dispositivos y elige <strong>Agregar → QR WhatsApp Web</strong>. Ponle un nombre y pulsa <strong>Crear y Conectar</strong>. Si la línea ya existe, abre su QR.</p>
+        <p className="mt-1.5">En tu teléfono abre WhatsApp → Dispositivos vinculados → Vincular un dispositivo. Escanea el código y vuelve aquí. Puedes usar QR sin WABA.</p>
+      </div>}
+      {!!lines.length && <div className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain py-0.5">
         {lines.map(item => {
           const selected = draft.device === item.device_id
           const reason = lineReason(item, bot?.id || '')
@@ -145,24 +171,31 @@ export function ChannelFields({ bot, snapshot, draft, onChange }: {
             </span>
           </label>
         })}
-      </div> : <Note icon={QrCode}>Conecta una línea en Dispositivos mediante QR o en WhatsApp API para elegirla aquí.</Note>}
+      </div>}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-1">
+        <a className={(lines.length ? quiet : secondary) + ' !px-2 !text-xs !text-emerald-800'} href="/dashboard/settings?tab=devices" target="_blank" rel="noopener noreferrer" onClick={onDevices}>
+          Abrir Dispositivos<ExternalLink size={14} aria-hidden />
+        </a>
+        <button className={quiet + ' !px-2 !text-xs'} type="button" onClick={onRefresh}><RefreshCw size={14} aria-hidden />Actualizar líneas</button>
+      </div>
     </fieldset>
     <fieldset>
-      <legend className="mb-1.5 font-semibold text-slate-800">A quién responde</legend>
+      <legend className="mb-1.5 font-semibold text-slate-800">2. A quién responde</legend>
       <div className="grid grid-cols-2 gap-2">
-        <Choice label="Piloto" hint="Números de prueba" icon={ShieldCheck} active={draft.audience === 'pilot'} onSelect={() => onChange({ audience: 'pilot' })} />
+        <Choice label="Solo pruebas" hint="De 1 a 10 números" icon={ShieldCheck} active={draft.audience === 'pilot'} onSelect={() => onChange({ audience: 'pilot' })} />
         <Choice label="Todos" hint="Chats privados" icon={MessageCircleHeart} active={draft.audience === 'all'} onSelect={() => onChange({ audience: 'all' })} />
       </div>
     </fieldset>
     {draft.audience === 'pilot' ? <label className="block space-y-1.5 font-semibold text-slate-800">Números de prueba
+      <span className="block text-xs font-normal leading-5 text-slate-600">Indica el número de <strong>otro teléfono</strong>. Una vez activado, escribe desde ese teléfono a {line?.phone ? <strong>+{line.phone}</strong> : 'la línea elegida'} para recibir una respuesta real por WhatsApp.</span>
       <textarea value={draft.recipients} rows={2} maxLength={250} onChange={e => onChange({ recipients: e.target.value })} className={input + ' resize-y font-normal'} placeholder="+51 900 000 001, +51 900 000 002" />
       <span className={'block text-xs font-normal leading-5 ' + (draft.recipients && pilot.error ? 'text-rose-700' : 'text-slate-500')}>{draft.recipients && pilot.error || 'Hasta 10 números con código de país, separados por comas.'}</span>
-    </label> : <Note icon={ShieldCheck} warn>Podrá responder a cualquier contacto que envíe texto por privado a esta línea.</Note>}
+    </label> : <Note icon={ShieldCheck} warn>Responderá a los mensajes de texto que lleguen por privado a {line?.phone ? <strong>+{line.phone}</strong> : 'esta línea'}. No inicia conversaciones ni envía mensajes masivos.</Note>}
     <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
       <span className="min-w-36 flex-1 font-semibold">Consultas diarias a OpenAI<span className="mt-1 block text-xs font-normal text-slate-500">Entre 1 y 500 · Reinicio a las 00:00 UTC</span></span>
       <input type="number" min={1} max={500} step={1} inputMode="numeric" className={input + ' max-w-24 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />
     </label>
-    <Note icon={UserRoundCheck}>Solo texto privado nuevo. Si responde una persona o hay una derivación, el asistente se pausa 24 h en ese chat. En Chat API se respeta la ventana de atención de Meta.</Note>
+    <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el asistente se pausa 24 h en ese chat.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
     {bot && <Activity bot={bot} />}
   </>
 }

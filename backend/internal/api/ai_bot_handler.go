@@ -20,14 +20,15 @@ import (
 type aiBotResponder func(context.Context, string, domain.AIBotProfile, string, []domain.AIBotTurn) (domain.AIBotReply, error)
 
 func (s *Server) registerAIBotRoutes(protected fiber.Router) {
-	s.registerAIBotProvider(protected, aibot.Respond)
+	s.registerAIBotProvider(protected, aibot.Respond, aibot.Suggest)
 }
 
-func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResponder) {
+func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResponder, design aiBotDesigner) {
 	bots := protected.Group("/ai-bots", s.requirePermission(domain.PermBots), s.requirePermission(domain.PermChats), s.requireAIBotAdmin)
 	bots.Get("/", s.aiBotOverview)
 	bots.Put("/openai", s.aiBotKey)
 	bots.Delete("/openai", s.aiBotKey)
+	bots.Post("/design", s.designAIBot(design))
 	bots.Post("/", s.saveAIBot)
 	bots.Put("/:id", s.saveAIBot)
 	bots.Delete("/:id", s.deleteAIBot)
@@ -76,7 +77,7 @@ func aiFailure(c *fiber.Ctx, err error) error {
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAIBotLimit, aibot.ErrQuota:
 		return aiBad(c, 429, err.Error())
-	case aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrUnsafe:
+	case aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrModel, aibot.ErrUnsafe:
 		// Keep a specific dependency failure distinct from a gateway's
 		// generic 502 page and from a Clarín authentication failure.
 		return aiBad(c, fiber.StatusFailedDependency, err.Error())
@@ -143,7 +144,7 @@ func (s *Server) aiBotOverview(c *fiber.Ctx) error {
 	}
 	_, cipherErr := s.cloudTokenCipher()
 	return c.JSON(fiber.Map{"success": true, "account_id": aiActor(c).Account, "state": state,
-		"model": aibot.Model, "encryption_ready": cipherErr == nil, "account_limit": domain.AIBotAccountDaily,
+		"model": aibot.Model, "models": domain.AIBotModels(), "encryption_ready": cipherErr == nil, "account_limit": domain.AIBotAccountDaily,
 		"trial_limit": domain.AIBotTrialsDaily, "max_bots": domain.AIBotMaxBots})
 }
 
@@ -318,7 +319,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		key, err := cipher.Open(trial.Ciphertext, aiKeyAAD(actor.Account))
 		var answer domain.AIBotReply
 		if err == nil {
-			ctx, cancel := context.WithTimeout(c.Context(), 16*time.Second)
+			ctx, cancel := context.WithTimeout(c.Context(), 21*time.Second)
 			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
 			cancel()
 			if err == nil && ((!answer.Handoff && strings.TrimSpace(answer.Text) == "") ||

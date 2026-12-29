@@ -2,16 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
-import { trialFailure, validSnapshot, type Snapshot } from './botStudio'
+import { trialFailure, validSnapshot, type Snapshot, type Profile } from './botStudio'
 
-export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test'
+export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test' | 'design'
 type Mutation = {
   action: BotRequest
   path: string
   method: 'POST' | 'PUT' | 'DELETE'
   data: unknown
 }
-export type BotResult = { bot_id?: string; reply?: { text: string; handoff: boolean }; local?: boolean }
+export type Proposal = { message: string; profile: Profile }
+export type BotResult = { bot_id?: string; reply?: { text: string; handoff: boolean }; local?: boolean; proposal?: Proposal }
 export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted
@@ -34,7 +35,7 @@ export function useBotWorkspace(account: string, user: string) {
     current.current = task
     setError('')
     setBusy(action)
-    const timeout = window.setTimeout(() => task.abort(), action === 'test' ? 24000 : 16000)
+    const timeout = window.setTimeout(() => task.abort(), action === 'design' ? 39000 : action === 'test' ? 28000 : 16000)
     return {
       signal: task.signal, live: () => mounted.current && current.current === task && !task.signal.aborted,
       end() {
@@ -98,7 +99,7 @@ export function useBotWorkspace(account: string, user: string) {
           setSnapshot(undefined)
         }
         if (response.status === 409 || !response.status) setStale(true)
-        if (action === 'test' && response.status && ![401, 403, 409].includes(response.status)) {
+        if ((action === 'test' || action === 'design') && response.status && ![401, 403, 409].includes(response.status)) {
           // The attempt may count against today's budget. Refresh counters
           // without resending the question or hiding a session/refresh error.
           if (response.status >= 500 || response.status === 424 || response.status === 429 || response.success) {

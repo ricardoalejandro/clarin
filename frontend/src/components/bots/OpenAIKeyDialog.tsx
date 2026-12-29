@@ -41,7 +41,7 @@ export function OpenAIKeyDialog({ snapshot, busy, error, onClose, onSave }: {
     </>}>
     {!remove && <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium text-slate-800">{snapshot.model}</span>
+        <span className="text-sm font-medium text-slate-800">Clave de la cuenta</span>
         <span className={'rounded-full px-2.5 py-1 text-xs font-medium ' + (replacing ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600')}>
           {replacing ? 'Clave guardada' : 'Sin configurar'}
         </span>

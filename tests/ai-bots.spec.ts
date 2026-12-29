@@ -26,7 +26,8 @@ function fixture(empty: boolean): Snapshot {
     usage: { requests: 27, sent: 24, handoffs: 3, incidents: 0, last_state: 'sent', last_at: '2026-10-18T14:00:00Z' },
   }
   return {
-    account_id: account, model: 'gpt-6-luna', encryption_ready: true, max_bots: 20, trial_limit: 50, account_limit: 1000,
+    account_id: account, model: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    encryption_ready: true, max_bots: 20, trial_limit: 50, account_limit: 1000,
     state: {
       configured: !empty, key_revision: empty ? 0 : 1, requests: empty ? 0 : 31, trials: empty ? 0 : 4,
       lines: [{ ...line, active_bot_id: empty ? '' : 'luna' }, qr],
@@ -51,6 +52,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
     }]
   }
   const questions: { question: string; history: { question: string; answer: string }[] }[] = []
+  const designs: { profile: Assistant['profile']; question: string; history: { question: string; answer: string }[] }[] = []
   const controls = [
     { id: 'ana', name: 'Ana Torres', phone: '51900000009', state: 'automatic', version: 'a'.repeat(64) },
     { id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64) },
@@ -105,6 +107,16 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
           actions.push('key')
           data.configured = !!body.key
           data.key_revision++
+        } else if (id === 'design') {
+          expect(req.method()).toBe('POST')
+          expect(Object.keys(body).sort()).toEqual(['history', 'key_revision', 'profile', 'question'])
+          expect(body.key_revision).toBe(data.key_revision)
+          designs.push(body)
+          actions.push('design')
+          data.requests++
+          data.trials++
+          const next = { ...body.profile, ...profile, name: 'Inés', tone: designs.length === 1 ? 'friendly' : 'professional' }
+          result = { proposal: { message: designs.length === 1 ? '¿Quieres ajustar el tono?' : 'Te propongo un tono profesional.', profile: next } }
         } else if (action === 'test' && bot) {
           actions.push('test')
           questions.push({ question: body.question, history: body.history })
@@ -115,12 +127,12 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
             data.trials++
           }
           if (!handoff) bot.tested = true
-          const answer = mode === 'private' ? missingHours : '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
+          const answer = bot.profile.knowledge === 'test' ? missingHours : '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
           result = { local, reply: { text: handoff ? '' : answer, handoff } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
           expect(body.settings.confirmed).toBe(true)
-          bot.publication = { ...body.settings, id: 'new-live', active: true, ready: true, revision: bot.revision, name: 'Recepción', activated_at: '2026-10-18T14:00:00Z' }
+          bot.publication = { ...body.settings, model: bot.profile.model || payload.model, id: 'new-live', active: true, ready: true, revision: bot.revision, name: 'Recepción', activated_at: '2026-10-18T14:00:00Z' }
         } else if (action === 'pause' && bot?.publication) {
           actions.push('pause')
           bot.publication.active = false
@@ -144,7 +156,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   await page.goto(baseURL + '/dashboard/bots', { waitUntil: 'domcontentloaded', timeout: 90_000 })
   await expect(page.getByRole('heading', { name: 'Bots con IA' })).toBeVisible({ timeout: 25000 })
   await expect(status !== 200 ? button(page, 'Volver a intentar') : page.getByLabel('Nombre del asistente')).toBeVisible({ timeout: 10000 })
-  return { actions, data, questions, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
+  return { actions, data, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
 async function capture(page: Page, name: string) {
@@ -157,6 +169,116 @@ async function capture(page: Page, name: string) {
   const target = process.env.CLARIN_BOTS_CAPTURE_DIR
   if (target) await page.screenshot({ path: target + '/bots-' + name + '.png', animations: 'disabled', style: 'nextjs-portal { display: none !important }' })
 }
+
+for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat y elegir modelo sin publicar a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width, 'private')
+  await button(page, 'Nuevo asistente').click()
+  const name = page.getByLabel('Nombre del asistente')
+  const designer = page.getByRole('region', { name: 'Configuración por chat' })
+  const composer = designer.getByLabel('Instrucciones para configurar el asistente')
+  const radio = page.getByRole('radio', { name: /Terra/ })
+  await radio.locator('..').click()
+  await expect(radio).toBeChecked()
+  if (!await designer.isVisible()) await button(page, 'Configurar por chat').click()
+  await expect(designer).toContainText('GPT-6.1 Terra')
+  await capture(page, 'configurar-' + width)
+  const first = 'Crea a Inés para atender preguntas en Miraflores de lunes a viernes de 9 a 18 h.'
+  await composer.fill(first)
+  await composer.press('Enter')
+  const apply = button(page, 'Aplicar al borrador')
+  await expect(apply).toBeVisible()
+  expect(app.designs[0]).toMatchObject({ question: first, profile: { name: '', model: 'gpt-6.1-terra' }, history: [] })
+  if (await name.isVisible()) await expect(name).toHaveValue('')
+  await composer.fill('Prefiero un tono profesional')
+  await composer.press('Enter')
+  await expect(designer).toContainText('Te propongo un tono profesional.')
+  expect(app.designs[1]).toMatchObject({ profile: { name: 'Inés', model: 'gpt-6.1-terra' }, history: [{ question: first, answer: '¿Quieres ajustar el tono?' }] })
+  await expect(apply).toBeInViewport()
+  await capture(page, 'propuesta-' + width)
+  await designer.locator('summary').click()
+  await expect(designer.locator('dd').filter({ hasText: 'Profesional' })).toBeVisible()
+  await apply.click()
+  await expect(name).toHaveValue('Inés')
+  await expect(button(page, 'Profesional')).toHaveAttribute('aria-pressed', 'true')
+  expect(app.actions).toEqual(['design', 'design'])
+  await button(page, /^Guardar/).click()
+  const trial = page.getByRole('region', { name: 'Prueba privada' })
+  await expect(trial).toBeVisible()
+  await expect(trial).toContainText('GPT-6.1 Terra')
+  await expect(trial.getByRole('log')).not.toContainText(first)
+  const bot = app.data.bots.find(b => b.id === 'nuevo')!
+  expect(bot.profile).toMatchObject({ name: 'Inés', model: 'gpt-6.1-terra', tone: 'professional' })
+  expect(bot.tested).toBe(false)
+  await trial.getByLabel('Pregunta de prueba').fill('¿Cuándo puedo ir?')
+  await trial.getByLabel('Pregunta de prueba').press('Enter')
+  await expect(trial.getByRole('log')).toContainText('Miraflores')
+  expect(app.questions[0].history).toEqual([])
+  expect(app.actions).toEqual(['design', 'design', 'save', 'test'])
+  expect(bot.tested).toBe(true)
+  expect(bot.publication).toBeNull()
+  await button(page, 'Cómo vincular WhatsApp por QR').click()
+  await expect(page.getByRole('link', { name: 'Abrir Dispositivos' })).toHaveAttribute('href', '/dashboard/settings?tab=devices')
+  await expect(button(page, 'Activar para pruebas')).toBeDisabled()
+  await capture(page, 'sin-linea-' + width)
+  await nav(page, /Perfil/).click()
+  await page.getByRole('radio', { name: /Sol/ }).locator('..').click()
+  await button(page, /^Guardar/).click()
+  await expect(trial).toContainText('GPT-6.2 Sol')
+  await expect(trial.getByRole('log')).not.toContainText('Miraflores')
+  expect(bot.tested).toBe(false)
+  expect(app.data.bots[0].profile.model).toBeUndefined()
+  app.verify()
+})
+
+test('Volver de Dispositivos conserva el borrador y exige elegir el número QR', async ({ page }) => {
+  const app = await openStudio(page, 1440, 'private')
+  const name = page.getByLabel('Nombre del asistente')
+  await name.fill('Mi borrador local')
+  await nav(page, /WhatsApp/).click()
+  const link = page.getByRole('link', { name: 'Abrir Dispositivos' })
+  await expect(link).toHaveAttribute('target', '_blank')
+  await link.evaluate(el => el.addEventListener('click', event => event.preventDefault(), { once: true }))
+  await link.click()
+  app.data.lines.push(fixture(true).state.lines[1])
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const line = page.getByRole('radio', { name: /Recepción/ })
+  await expect(line).not.toBeChecked()
+  await line.locator('..').click()
+  await expect(page.getByText(/Una vez activado/)).toContainText('+51900000002')
+  await nav(page, /Perfil/).click()
+  await expect(name).toHaveValue('Mi borrador local')
+  expect(app.actions).toEqual([])
+  app.verify()
+})
+
+test('Un error del configurador permite reintentar y una propuesta antigua nunca pisa una edición manual', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  await button(page, 'Configurar con IA').click()
+  const composer = page.getByLabel('Instrucciones para configurar el asistente')
+  const name = page.getByLabel('Nombre del asistente')
+  const text = 'Quiero cambiar el tono'
+  await page.route('**/api/ai-bots/design', route => route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' }), { times: 1 })
+  await composer.fill(text)
+  await composer.press('Enter')
+  await expect(page.getByRole('region', { name: 'Configuración por chat' }).getByRole('alert')).toContainText('No se pudo confirmar')
+  await expect(composer).toHaveValue(text)
+  await composer.press('Enter')
+  const apply = button(page, 'Aplicar al borrador')
+  await expect(apply).toBeEnabled()
+  await name.fill('Cambio local')
+  await expect(apply).toBeDisabled()
+  await expect(page.getByText(/El borrador cambió/)).toBeVisible()
+  await button(page, 'Nuevo asistente').click()
+  await button(page, 'Cancelar').click()
+  await composer.fill('Mantén mi nombre')
+  await composer.press('Enter')
+  await expect(apply).toBeEnabled()
+  expect(app.designs[1]).toMatchObject({ profile: { name: 'Cambio local' }, history: [] })
+  await button(page, 'Descartar').click()
+  await expect(name).toHaveValue('Cambio local')
+  expect(app.actions).toEqual(['design', 'design'])
+  app.verify()
+})
 
 for (const width of [1440, 375, 320]) test('Control humano por conversación a ' + width + ' px', async ({ page }) => {
   const app = await openStudio(page, width)
@@ -208,7 +330,7 @@ for (const width of [1440, 1280, 1024, 768, 375, 320]) test('Perfil y canal segu
   await expect(page.getByRole('log')).toContainText('Miraflores')
   await capture(page, 'prueba-' + width)
   await nav(page, /WhatsApp|Canal/).click()
-  await expect(button(page, /^Piloto/)).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, /^Solo pruebas/)).toHaveAttribute('aria-pressed', 'true')
   await capture(page, 'canal-' + width)
   await button(page, /^Todos/).click()
   await button(page, 'Actualizar').click()
@@ -249,7 +371,7 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await page.getByLabel(/^Información verificada/).fill(profile.knowledge)
   await button(page, /^Guardar/).click()
   await nav(page, /WhatsApp|Canal/).click()
-  await expect(button(page, 'Activar piloto')).toBeDisabled()
+  await expect(button(page, 'Activar para pruebas')).toBeDisabled()
   const trial = nav(page, /Prueba/)
   if (await trial.isVisible()) await trial.click()
   await page.getByLabel('Pregunta de prueba').fill('¿Cuándo puedo visitarlos?')
@@ -260,12 +382,12 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await page.getByText('Recepción', { exact: true }).click()
   const contacts = page.getByLabel(/^Números de prueba/)
   await contacts.fill('+51 900 000 002')
-  await expect(button(page, 'Activar piloto')).toBeDisabled()
+  await expect(button(page, 'Activar para pruebas')).toBeDisabled()
   await contacts.fill('+51 900 000 004')
-  await button(page, 'Activar piloto').click()
+  await button(page, 'Activar para pruebas').click()
   await expect(dialog).toContainText('WhatsApp QR')
   await expect(dialog).toContainText('Solo responderá a +51900000004')
-  await dialog.getByRole('button', { name: 'Activar piloto' }).click()
+  await dialog.getByRole('button', { name: 'Activar para pruebas' }).click()
   await expect(dialog).toHaveCount(0)
   expect(app.actions).toEqual(['key', 'save', 'save', 'test', 'activate'])
   expect(app.data.bots[0].publication).toMatchObject({ provider: 'whatsapp_web', audience: 'pilot', pilot_phones: ['51900000004'] })
@@ -299,7 +421,7 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   await expect(button(page, /Elegir línea/)).toHaveCount(0)
   if (width === 1900) {
     await expect(page.getByText('Sin líneas disponibles para activar.')).toBeVisible()
-    await expect(button(page, 'Activar piloto')).toBeDisabled()
+    await expect(button(page, 'Activar para pruebas')).toBeDisabled()
   }
   await capture(page, 'sin-horario-' + width)
   await input.fill('Sí')
@@ -378,7 +500,7 @@ for (const [width, kind] of [
   await expect(input).toHaveValue(question)
   for (const control of [alert, input, submit]) await expect(control).toBeInViewport({ ratio: 0.99 })
   if (width === 1440 || await page.getByRole('progressbar', { name: 'Cupo diario de la cuenta' }).isVisible()) {
-    await expect(page.getByText('Pruebas 5/50')).toBeVisible()
+    await expect(page.getByText('Privadas 5/50')).toBeVisible()
   }
   await capture(page, 'prueba-fallida-' + width)
   expect(app.actions).toEqual(['failed-test'])
