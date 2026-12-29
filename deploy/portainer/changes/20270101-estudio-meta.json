@@ -1,5 +1,5 @@
 {
-  "summary": "Estudio Meta para publicaciones y anuncios, coexistencia y atención en Chat API, asistentes configurables por chat con modelo de OpenAI por asistente, edición ágil de tareas y diseños de Plantillas.",
+  "summary": "Estudio Meta para publicaciones y anuncios, coexistencia y atención en Chat API, asistentes configurables por chat con modelo de OpenAI por asistente, edición ágil de tareas, plantillas para impresión y redes, y guardado de pizarras grandes.",
   "services": [
     "backend",
     "mcp-file-egress",
@@ -32,6 +32,9 @@
     "Comprobar la clave compartida por cuenta, la propuesta por chat y las pruebas privadas con el modelo elegido. Una propuesta no debe guardar ni publicar cambios.",
     "Verificar que los borradores anteriores siguen con Luna y que cambiar de modelo exige guardar y probar de nuevo sin alterar la versión publicada.",
     "Comprobar la selección de una línea QR en Solo pruebas antes de abrir el acceso a Todos.",
+    "Guardar y reabrir una pizarra grande como miembro y como invitado. Verificar que los avisos no desplazan el lienzo y que una pausa por exceso de guardados conserva la última edición.",
+    "Abrir una tarea vencida desde el Dashboard en su entorno. Comprobar que la revocación de la lectura impide volver a abrir sus detalles.",
+    "En Plantillas probar una frase con campos, revisar un nombre largo y recuperar una versión anterior con Deshacer. Generar un ZIP con dos homónimos y comprobar las salidas para redes en PNG y JPEG.",
     "Publicar backend y mcp-file-egress junto al frontend.",
     "Comprobar versión, salud, registros y 401 en /mcp sin credenciales.",
     "Verificar los trabajadores internos de publicación, sincronización de historial y respuestas de asistentes, además de ffprobe y ffmpeg en el backend.",
