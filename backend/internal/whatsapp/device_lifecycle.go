@@ -47,6 +47,7 @@ type workGeneration struct {
 	cancel         context.CancelCauseFunc
 	avatars        automaticAvatarQueue
 	privateHistory privateHistoryWorker
+	privateLinks   privateLinkLookups
 }
 type workGenerationKey struct{}
 type sessionWork struct {

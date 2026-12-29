@@ -1,3 +1,8 @@
+## 2026-12-28 · v1.0.79
+
+### Menos duplicados al vincular WhatsApp
+- Si llega un mensaje antes de que termine de cargar el historial, Clarín comprueba con WhatsApp si el perfil privado corresponde a una ficha que ya tienes. Cuando lo confirma, usa esa ficha y la conversación de la línea. Las fichas existentes siguen requiriendo tu confirmación para unificarse.
+
 ## 2026-12-27 · v1.0.78
 
 ### Buscar y comparar contactos

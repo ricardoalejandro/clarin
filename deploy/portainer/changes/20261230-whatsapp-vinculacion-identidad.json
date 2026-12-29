@@ -1,0 +1,15 @@
+{
+  "summary": "Verificar en la sesión actual de WhatsApp la identidad de un perfil privado conocido antes de crear otra ficha al recibir un mensaje.",
+  "services": ["backend", "mcp-file-egress"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Recibir un mensaje privado al vincular una línea antes de cargar el historial. Con un vínculo previo inequívoco y una respuesta coincidente de WhatsApp, comprobar una ficha, una conversación por línea y un único mensaje visible.",
+    "Repetir con el mismo número en otra cuenta, una sesión reemplazada, un contacto bloqueado y una respuesta contradictoria o tardía. Verificar aislamiento y ausencia de fusiones automáticas.",
+    "Comprobar recepción, reconexión y sincronización posterior. Revisar registros sin exponer números, sesiones ni contenido."
+  ],
+  "compatible": true,
+  "recovery": "El esquema se mantiene. Con autorización independiente se pueden restaurar las imágenes anteriores de ambos servicios conservando los mensajes nuevos. Los duplicados existentes requieren revisión manual."
+}

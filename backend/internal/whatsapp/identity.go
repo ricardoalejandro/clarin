@@ -135,6 +135,14 @@ func (p *DevicePool) getOrCreateMessageChat(
 	if instance == nil || identity.JID.IsEmpty() {
 		return nil, identity, fmt.Errorf("WhatsApp peer identity is unavailable")
 	}
+	if needsPrivateLink(source, identity) && instance.sessionContainer != nil {
+		if err := p.checkPrivateLink(ctx, instance, identity.LID); err != nil {
+			return nil, identity, err
+		}
+		// Only the session's persisted facts count. Another message or history
+		// sync may also have established the pair during the lookup.
+		identity = p.resolveMessagePeerIdentity(ctx, instance, source)
+	}
 	// Preserve the incoming representation when legacy PN/LID histories already
 	// diverge. The repository may reuse one verified representation, but may
 	// never merge Contacts or delete another history as a receive side effect.
