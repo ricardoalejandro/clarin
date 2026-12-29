@@ -626,6 +626,9 @@ test.describe('Plantillas · estudio con API local simulada', () => {
     await expect(page.getByRole('alert').filter({ hasText: 'No se pudo cargar la biblioteca' })).toBeVisible({ timeout: 20_000 })
     await capture(page, 'error-biblioteca')
     fail.list = false
+    await page.route('**/api/document-templates?*', route => route.fulfill({ json: { success: true } }), { times: 1 })
+    await button(page, 'Reintentar').click()
+    await expect(page.getByRole('alert').filter({ hasText: 'No se pudieron cargar las plantillas.' })).toBeVisible()
     await button(page, 'Reintentar').click()
     await expect(page.getByText('Tu próximo documento empieza aquí')).toBeVisible()
     await capture(page, 'vacio')

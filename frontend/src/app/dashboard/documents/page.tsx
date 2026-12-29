@@ -8,7 +8,7 @@ import { DesignGallery, DesignOptions } from '@/components/documents/DesignGalle
 import { buildDocumentDesign, chooseDesign, DOCUMENT_DESIGNS, type DesignChoice, type DocumentDesign } from '@/lib/documents/designs'
 import type { DocumentTemplate } from '@/types/document'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { documentLibraryPath, mergeDocumentPage, safeDocumentFilename, type DocumentLibraryPage } from '@/lib/documents/documentLibrary'
+import { documentLibraryPath, mergeDocumentPage, safeDocumentFilename, usableDocumentPage, type DocumentLibraryPage } from '@/lib/documents/documentLibrary'
 import { DOCUMENT_MAX_BYTES, validateDocumentTemplate, validDocumentAssetURL } from '@/lib/documents/documentValidation'
 import { DocumentRequestTimeoutError, withDocumentRequestDeadline } from '@/lib/documents/documentRequest'
 import { downloadBlob } from '@/lib/fabric/export'
@@ -69,7 +69,12 @@ function DocumentsLibrary() {
     try {
       const result = await withDocumentRequestDeadline(signal => api<DocumentLibraryPage>(documentLibraryPath(settledQuery, next), { signal }), controller.signal)
       if (!current()) return
-      if (result.success && result.data) { setTemplates(previous => next ? mergeDocumentPage(previous, result.data!.templates) : result.data!.templates); setTotal(result.data.total); setCursor(result.data.next_cursor || '') }
+      const page = result.data
+      if (result.success && usableDocumentPage(page)) {
+        setTemplates(previous => next ? mergeDocumentPage(previous, page.templates) : page.templates)
+        setTotal(page.total ?? page.templates.length)
+        setCursor(page.next_cursor || '')
+      }
       else setError(result.error || 'No se pudieron cargar las plantillas.')
     } catch (reason) {
       if (current()) setError(reason instanceof DocumentRequestTimeoutError ? 'No se pudieron cargar las plantillas en 30 segundos. Puedes reintentar.' : 'No se pudieron cargar las plantillas.')
