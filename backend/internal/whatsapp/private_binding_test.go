@@ -40,9 +40,6 @@ func TestPrivateBindingPreservesOrderThroughConnected(t *testing.T) {
 		var got []string
 		next := make(chan struct{})
 		d.work.privateBinding.deliver = func(ctx context.Context, d *DeviceInstance, msg *events.Message) {
-			if p.privateBindingFallback(ctx, d) {
-				t.Error("degraded lookup after binding")
-			}
 			got = append(got, msg.Message.GetConversation())
 			if msg.Info.ID == "one" {
 				<-next
@@ -83,16 +80,24 @@ func TestPrivateBindingCapacityKeepsOldestAndRevalidates(t *testing.T) {
 		p, d := privateBindingFixture()
 		var got []string
 		deliver := func(ctx context.Context, d *DeviceInstance, msg *events.Message) {
-			if p.privateBindingFallback(ctx, d) != (len(got) == 0) {
-				t.Error("only the overflow delivery may skip provider lookup")
+			_, release, err := p.startSessionWork(ctx, d)
+			if err != nil {
+				t.Errorf("delivery outside the bound session: %v", err)
+				return
 			}
+			release()
 			got = append(got, msg.Info.ID)
 		}
-		for i := 0; i <= privateBindingLimit; i++ {
+		enqueue := func(i int) {
 			p.enqueuePrivateBinding(d, 0, privateBindingMessage{t.Context(), privateBindingEvent(strconv.Itoa(i))}, deliver)
 		}
-		if len(d.work.privateBinding.pending) != privateBindingLimit || !slices.Equal(got, []string{"0"}) {
-			t.Fatal("unbounded queue or wrong overflow policy")
+		for i := range privateBindingLimit {
+			enqueue(i)
+		}
+		go enqueue(privateBindingLimit)
+		synctest.Wait()
+		if len(d.work.privateBinding.pending) != privateBindingLimit || len(got) != 0 {
+			t.Fatal("unbounded queue or delivery before binding")
 		}
 		p.finishSessionBinding(d)
 		synctest.Wait()
@@ -103,6 +108,36 @@ func TestPrivateBindingCapacityKeepsOldestAndRevalidates(t *testing.T) {
 			if id != strconv.Itoa(i) {
 				t.Fatalf("out of order at %d: %s", i, id)
 			}
+		}
+	})
+}
+
+func TestPrivateBindingFullQueueReleasedOnDisconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, d := privateBindingFixture()
+		enqueue := func() {
+			p.enqueuePrivateBinding(d, 0, privateBindingMessage{t.Context(), privateBindingEvent("old")}, func(context.Context, *DeviceInstance, *events.Message) {
+				t.Error("message from retired socket reached a new session")
+			})
+		}
+		for range privateBindingLimit {
+			enqueue()
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			enqueue()
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("overflow did not wait for binding")
+		default:
+		}
+		d.work.endSocket(true)
+		<-done
+		if !p.finishSessionBinding(d) || d.work.privateBinding != nil {
+			t.Fatal("new session retained previous queue")
 		}
 	})
 }

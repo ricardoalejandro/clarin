@@ -11,8 +11,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// A private stanza can arrive while the login IQs preceding Connected are
-// still in flight. Never wait for Connected on the provider's event loop.
+// A private stanza can arrive during the asynchronous post-login IQs.
+// Apply backpressure only at capacity, outside the lifecycle and work locks.
 const privateBindingLimit = 64
 
 type privateBindingKey struct{}
@@ -26,6 +26,7 @@ type privateBindingQueue struct {
 	fingerprint string
 	ctx         context.Context
 	cancel      context.CancelFunc
+	bound       chan struct{}
 	deliver     func(context.Context, *DeviceInstance, *events.Message)
 	serial      sync.Mutex
 	pending     []privateBindingMessage
@@ -65,7 +66,7 @@ func (p *DevicePool) enqueuePrivateBinding(d *DeviceInstance, epoch uint64, next
 			return false
 		}
 		_, fp := d.companionIdentity()
-		q = &privateBindingQueue{epoch: epoch, fingerprint: fp, deliver: deliver}
+		q = &privateBindingQueue{epoch: epoch, fingerprint: fp, bound: make(chan struct{}), deliver: deliver}
 		q.ctx, q.cancel = context.WithCancel(context.Background())
 		w.privateBinding = q
 	}
@@ -89,8 +90,19 @@ func (p *DevicePool) enqueuePrivateBinding(d *DeviceInstance, epoch uint64, next
 		return stale || p.requirePeerIdentitySession(d, q.fingerprint) != nil
 	}
 	if len(q.pending) == privateBindingLimit {
-		// Keep the previous admission path for the oldest stanza under
-		// pressure. It may use existing facts but must not issue login IQs.
+		// The first pairing has no durable owner yet. An early write would
+		// fail its session fence. Connected runs independently of message
+		// dispatch and signals us before the drain acquires q.serial.
+		select {
+		case <-q.ctx.Done():
+			return true
+		case <-next.ctx.Done():
+			return true
+		case <-q.bound:
+		}
+		if q.ctx.Err() != nil || p.requirePeerIdentitySession(d, q.fingerprint) != nil {
+			return true
+		}
 		p.popPrivateBinding(d, q)
 	}
 	msg := *next.msg
@@ -140,16 +152,6 @@ func (p *DevicePool) popPrivateBinding(d *DeviceInstance, q *privateBindingQueue
 	if q.ctx.Err() == nil && ctx.Err() == nil && p.requirePeerIdentitySession(d, q.fingerprint) == nil {
 		q.deliver(repository.WithCompanionSession(ctx, q.fingerprint), d, next.msg)
 	}
-}
-
-func (p *DevicePool) privateBindingFallback(ctx context.Context, d *DeviceInstance) bool {
-	q, _ := ctx.Value(privateBindingKey{}).(*privateBindingQueue)
-	if q == nil || ctx.Err() != nil || p.requirePeerIdentitySession(d, q.fingerprint) != nil {
-		return false
-	}
-	d.work.mu.Lock()
-	defer d.work.mu.Unlock()
-	return d.work.privateBinding == q && d.work.epoch == q.epoch && d.work.awaitingBinding && !d.work.stopped
 }
 
 func (p *DevicePool) deliverPrivateBinding(ctx context.Context, d *DeviceInstance, msg *events.Message) {

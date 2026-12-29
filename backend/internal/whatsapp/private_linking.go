@@ -32,10 +32,6 @@ func needsPrivateLink(source types.MessageSource, identity peerIdentityResolutio
 }
 
 func (p *DevicePool) checkPrivateLink(ctx context.Context, d *DeviceInstance, lid types.JID) error {
-	if p.privateBindingFallback(ctx, d) {
-		_, fingerprint := d.companionIdentity()
-		return p.requirePeerIdentitySession(d, fingerprint)
-	}
 	work, finish, err := p.startSessionWork(ctx, d)
 	if err != nil {
 		return err

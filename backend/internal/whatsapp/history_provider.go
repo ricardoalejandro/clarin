@@ -94,6 +94,7 @@ func (p *DevicePool) finishSessionBinding(d *DeviceInstance) bool {
 		return false
 	}
 	if w.awaitingBinding && w.privateBinding != nil {
+		close(w.privateBinding.bound)
 		go p.drainPrivateBinding(d, w.privateBinding)
 	}
 	w.awaitingBinding = false
