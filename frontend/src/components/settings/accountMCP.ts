@@ -1,3 +1,4 @@
+import { canConfigureContacts, contactPermissions, contactPermissionsChanged, type ContactTool } from './mcpContactTools'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 
 export interface DotCheck {
@@ -12,6 +13,9 @@ type Member = { phone: string; name: string; email?: string }
 
 export interface Connection extends NoticePermissions {
   chatgpt_connected?: boolean
+  contact_tools?: string[] | null
+  contact_revision?: number
+  contacts_connected?: boolean
   dot_connection_ref?: string
   events_check?: DotCheck
   id: string; name: string; status: string; allow_send: boolean; oauth_redirect_uri: string; oauth_client_id?: string
@@ -29,6 +33,7 @@ export interface Connection extends NoticePermissions {
 }
 export interface Sender { id: string; epoch_id: string; name: string; phone: string }
 export interface Session {
+  contact_tools?: string[] | null
   id: string; client_id?: string; client_name?: string; status: string; dot_subscription?: boolean
   first_seen_at?: string; last_seen_at: string; disconnected_at?: string | null; expires_at?: string | null
 }
@@ -304,16 +309,17 @@ export function filePolicyPayload(policy: FilePolicyDraft) {
   return { file_download_mode: policy.mode, file_origins: origins }
 }
 
-export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings()) {
+export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(), contacts: ContactTool[] = []) {
   const uri = redirect.trim()
   const access = senderPayload(eventAccess(draft, events), senders)
   const files = filePolicyPayload(policy)
   const reception = eventSettingsPayload(events, draft, senders)
   if (!access || !files || !reception || !name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
-  return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files, ...reception }
+  const tools = canConfigureContacts(draft.profile, events.enabled) ? contactPermissions(contacts) : []
+  return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files, ...reception, ...(tools.length ? { contact_tools: tools } : {}) }
 }
 
-export function editedClientPayload(original: Connection, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original)) {
+export function editedClientPayload(original: Connection, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original), contacts = contactPermissions(original.contact_tools ?? [])) {
   const access = eventAccess(draft, events)
   const before = connectionAccess(original)
   let change = {}
@@ -347,6 +353,12 @@ export function editedClientPayload(original: Connection, draft: Access, senders
     if (listChanged) change = { ...change, events_authorized_phones: reception.events_authorized_phones }
     if (mentionsChanged) change = { ...change, events_group_mentions: !!events.groupMentions }
   }
+  const tools = canConfigureContacts(access.profile, events.enabled) ? contactPermissions(contacts) : []
+  if (contactPermissionsChanged(original.contact_tools ?? [], tools)) {
+    // Never overwrite unknown permissions or save an edit without its original revision.
+    if (original.contact_revision == null || (original.contact_tools ?? []).length !== contactPermissions(original.contact_tools ?? []).length) return null
+    change = { ...change, contact_tools: tools, contact_revision: original.contact_revision }
+  }
   if (!Object.keys(change).length) return null
   return original.events_revision == null ? change : { ...change, events_revision: original.events_revision }
 }
@@ -378,9 +390,11 @@ export function accessProfile(read: boolean, send: boolean): AccessProfile {
 
 export function connectionScopes(connection: Connection) {
   const profile = connectionAccess(connection).profile
-  if (profile === 'read') return 'mcp:read'
-  const scopes = profile === 'read_send' ? ['mcp:read', 'mcp:send'] : ['mcp:send']
-  if (connection.events_enabled) scopes.push('mcp:events')
-  if (connection.events_enabled && noticesEnabled(connection)) scopes.push('mcp:send:authorized_outbound')
+  const scopes = profile === 'read' ? ['mcp:read'] : profile === 'read_send' ? ['mcp:read', 'mcp:send'] : ['mcp:send']
+  if (profile !== 'read' && connection.events_enabled) {
+    scopes.push('mcp:events')
+    if (noticesEnabled(connection)) scopes.push('mcp:send:authorized_outbound')
+  }
+  if (canConfigureContacts(profile, connection.events_enabled) && connection.contact_tools?.length) scopes.push('mcp:contacts')
   return scopes.join(' ')
 }

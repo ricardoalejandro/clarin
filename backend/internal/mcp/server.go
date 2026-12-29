@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ import (
 // MCPServer wraps the MCP SDK server and Clarin repositories.
 // Each HTTP request is authorized by a single-account OAuth grant.
 type MCPServer struct {
+	SyncGoogleContact       func(ctx context.Context, accountID, contactID uuid.UUID) error
+	ContactChanged          func(accountID uuid.UUID, change repository.MCPContactChange)
 	SendDotSignal           func(ctx context.Context, accountID, deviceID uuid.UUID, fingerprint, jid, messageID string, composing bool) error
 	dotChanged              chan struct{}
 	DotReadCommitted        func(account, chat uuid.UUID)
@@ -58,7 +61,7 @@ func readOnlyTool(name string, opts ...mcp.ToolOption) mcp.Tool {
 	return mcp.NewTool(name, opts...)
 }
 
-// New creates a new MCP server with the WhatsApp messaging catalog.
+// New registers the messaging and optional contact catalogs.
 func New(repos *repository.Repositories, services *service.Services, jwtSecret string, buildVersion string) *MCPServer {
 	if strings.TrimSpace(buildVersion) == "" {
 		buildVersion = "dev"
@@ -77,7 +80,7 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 	hooks.AddBeforeCallTool(func(ctx context.Context, _ any, req *mcp.CallToolRequest) {
 		p, err := s.getPrincipal(ctx)
 		scope, _ := chatToolSpec(req.Params.Name)
-		if err == nil && (scope != "" || isNoticeTool(req.Params.Name)) && !p.canUseChatTool(req.Params.Name) {
+		if err == nil && (scope != "" || isNoticeTool(req.Params.Name) || domain.ValidMCPContactTool(req.Params.Name)) && !p.canUseChatTool(req.Params.Name) {
 			_ = s.auditChatTool(ctx, p, req.Params.Name, "tool_denied")
 		}
 	})
@@ -91,6 +94,7 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 	)
 
 	s.registerChatTools(mcpSrv)
+	s.registerContactTools(mcpSrv)
 	s.registerNoticeTools(mcpSrv)
 	s.mcpServer = mcpSrv
 	return s
@@ -163,7 +167,7 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		p := &MCPPrincipal{ClientID: g.ClientID, AccountID: g.AccountID, SessionID: g.SessionID, UserID: g.UserID,
-			GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, Notices: g.Notices,
+			ContactTools: g.ContactTools, GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, Notices: g.Notices,
 			IPHash: hashKey(remoteIP(r)), UserAgentHash: hashKey(r.UserAgent())}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKeyPrincipal, p)))
 	})
@@ -247,6 +251,7 @@ type contextKey string
 const ctxKeyPrincipal contextKey = "mcp_principal"
 
 type MCPPrincipal struct {
+	ContactTools                           []string
 	ClientID, AccountID, UserID, SessionID uuid.UUID
 	GrantedScopes                          []string
 	EventRepliesOnly                       bool
@@ -267,6 +272,9 @@ func (p *MCPPrincipal) HasScope(scope string) bool {
 }
 
 func (p *MCPPrincipal) canUseChatTool(name string) bool {
+	if domain.ValidMCPContactTool(name) {
+		return !p.EventRepliesOnly && p.HasScope("mcp:read") && slices.Contains(p.ContactTools, name)
+	}
 	if isNoticeTool(name) {
 		return p.Notices && p.EventRepliesOnly && p.HasScope(mcpOAuthSendScope)
 	}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { ChevronRight, Clock3, MessageCircle } from 'lucide-react'
 import type { Connection, Session } from './accountMCP'
+import { contactPermissionCount } from './mcpContactTools'
 import { secondary } from './MCPSetup'
 
 type Props = {
@@ -71,6 +72,7 @@ function ActiveSession({ session, mismatch, locked, onClose, confirm, onConfirm 
         <MessageCircle aria-hidden size={13} className="shrink-0"/>Usada por Dot{mismatch && ' · Sesión anterior'}
       </span>}
       {session.status === 'inactive' && <span className="font-medium text-amber-800">Sin permiso de acceso</span>}
+      {session.status === 'active' && session.contact_tools && <span>Contactos · {contactPermissionCount(session.contact_tools)}</span>}
       <SessionDate label="Última actividad" value={session.last_seen_at} />
       <SessionDate label="Inicio" value={session.first_seen_at} />
       {confirm && <span role="status" className="mt-1 font-medium text-amber-900">

@@ -157,7 +157,7 @@ function APIKeysPanel() {
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-slate-600">Estas claves pertenecen a las integraciones de la cuenta. Para autorizar mensajería de WhatsApp desde otra aplicación, abre Conexiones MCP.</p>
+      <p className="text-sm text-slate-600">Estas claves pertenecen a las integraciones de la cuenta. Para autorizar el acceso de ChatGPT a WhatsApp o a Contactos, abre Conexiones MCP.</p>
       {/* Revealed Key Modal */}
       {revealedKey && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">

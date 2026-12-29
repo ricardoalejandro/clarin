@@ -21,12 +21,12 @@ func mcpFail(c *fiber.Ctx, status int, msg string) error {
 	return c.Status(status).JSON(fiber.Map{"success": false, "error": msg})
 }
 func mcpDBFailure(c *fiber.Ctx, err error) error {
-	if errors.Is(err, repository.ErrMCPClientSettings) || errors.Is(err, domain.ErrMCPNoticeMembers) ||
+	if errors.Is(err, domain.ErrMCPContactTools) || errors.Is(err, repository.ErrMCPClientSettings) || errors.Is(err, domain.ErrMCPNoticeMembers) ||
 		errors.Is(err, domain.ErrMCPNoticeConsent) || errors.Is(err, domain.ErrMCPNoticeName) || errors.Is(err, domain.ErrMCPNoticeProfile) ||
 		errors.Is(err, domain.ErrMCPNoticeEmail) {
 		return mcpFail(c, 400, err.Error())
 	}
-	if errors.Is(err, repository.ErrMCPEventSettingsConflict) {
+	if errors.Is(err, repository.ErrMCPContactRevision) || errors.Is(err, repository.ErrMCPEventSettingsConflict) {
 		return mcpFail(c, 409, err.Error())
 	}
 	if errors.Is(err, domain.ErrMCPEventPhone) || errors.Is(err, domain.ErrMCPEventPhoneLimit) ||
@@ -74,6 +74,8 @@ func decodeMessagingJSON(c *fiber.Ctx, v any) bool {
 func messagingID(c *fiber.Ctx) (uuid.UUID, error) { return uuid.Parse(c.Params("id")) }
 
 type messagingSenderConfig struct {
+	ContactTools           json.RawMessage `json:"contact_tools"`
+	ContactRevision        *int64          `json:"contact_revision"`
 	EventsEnabled          *bool           `json:"events_enabled"`
 	EventsGroupMentions    *bool           `json:"events_group_mentions"`
 	EventsAuthorizedPhone  *string         `json:"events_authorized_phone"`
@@ -106,6 +108,18 @@ func (cfg messagingSenderConfig) settings() (repository.MCPClientSettings, error
 		EventsGroupMentions: cfg.EventsGroupMentions, EventsAuthorizedPhone: cfg.EventsAuthorizedPhone, EventsRevision: cfg.EventsRevision,
 		NoticeConsent: cfg.NoticeConsent, NoticeRevision: cfg.NoticeRevision, NoticeMembersRevision: cfg.NoticeMembersRevision,
 		NoticeProactive: cfg.NoticeProactive, NoticeDelegated: cfg.NoticeDelegated, NoticeTeam: cfg.NoticeTeam,
+	}
+	if cfg.ContactTools != nil {
+		var raw []string
+		if json.Unmarshal(cfg.ContactTools, &raw) != nil {
+			return settings, domain.ErrMCPContactTools
+		}
+		normalized, err := domain.NormalizeMCPContactTools(raw)
+		if err != nil {
+			return settings, err
+		}
+		settings.ContactTools = &normalized
+		settings.ContactRevision = cfg.ContactRevision
 	}
 	if cfg.NoticeMembers != nil {
 		var raw []domain.MCPNoticeMember
@@ -263,7 +277,7 @@ func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 		Redirect string `json:"oauth_redirect_uri"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || req.EventsRevision != nil || req.NoticeRevision != nil || req.NoticeMembersRevision != nil {
+	if !decodeMessagingJSON(c, &req) || req.ContactRevision != nil || req.EventsRevision != nil || req.NoticeRevision != nil || req.NoticeMembersRevision != nil {
 		return mcpFail(c, 400, "Configuración de conexión no válida.")
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -298,8 +312,11 @@ func (s *Server) handleMessagingClientUpdate(c *fiber.Ctx) error {
 		Name   *string `json:"name"`
 		messagingSenderConfig
 	}
-	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil && req.EventsEnabled == nil && req.EventsGroupMentions == nil && req.EventsAuthorizedPhone == nil && req.EventsAuthorizedPhones == nil && !req.editsNotices()) {
+	if !decodeMessagingJSON(c, &req) || (req.Status != "" && req.Status != "active" && req.Status != "blocked") || (req.Status == "" && req.Name == nil && req.AllowSend == nil && req.SendOnly == nil && req.FileDownloadMode == nil && req.FileOrigins == nil && req.EventsEnabled == nil && req.EventsGroupMentions == nil && req.EventsAuthorizedPhone == nil && req.EventsAuthorizedPhones == nil && req.ContactTools == nil && !req.editsNotices()) {
 		return mcpFail(c, 400, "Cambio de conexión no válido.")
+	}
+	if (req.ContactTools == nil) != (req.ContactRevision == nil) {
+		return mcpDBFailure(c, repository.ErrMCPContactRevision)
 	}
 	if req.editsNotices() && (req.EventsRevision == nil || req.NoticeRevision == nil || (req.NoticeMembers != nil && req.NoticeMembersRevision == nil)) {
 		return mcpDBFailure(c, repository.ErrMCPEventSettingsConflict)

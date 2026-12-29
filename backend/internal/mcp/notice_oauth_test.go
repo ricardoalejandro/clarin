@@ -57,7 +57,7 @@ func TestNoticeOAuthDiscoveryAndScope(t *testing.T) {
 			Scopes []string `json:"scopes_supported"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil ||
-			!slices.Equal(result.Scopes, []string{"mcp:read", "mcp:send", "mcp:events", "mcp:send:authorized_outbound"}) {
+			!slices.Equal(result.Scopes, []string{"mcp:read", "mcp:send", "mcp:events", "mcp:send:authorized_outbound", "mcp:contacts"}) {
 			t.Fatal("incomplete OAuth discovery", err)
 		}
 	}

@@ -172,3 +172,48 @@ it('validates optional email, preserves the surviving row and sends the last una
       { phone: people[2], name: 'Ana', email: 'ana@example.org' }],
   }))
 })
+
+it('stages only the chosen contact tools without requiring a sending line or granting related access', () => {
+  const onCreate = start(false)
+  const toggle = screen.getByRole('button', { name: /Contactos de Clarín/ })
+  expect(toggle).toHaveTextContent('Sin acceso')
+  expect(screen.queryByRole('checkbox', { name: 'Buscar contactos' })).toBeNull()
+  fireEvent.click(toggle)
+  const choose = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }))
+  const tools = ['Buscar contactos', 'Consultar por lotes y detectar duplicados', 'Ver la ficha y sus etiquetas', 'Crear contactos']
+  for (const name of tools) choose(name)
+  expect(screen.getByText(/Para etiquetar al crear/)).toBeVisible()
+  expect(screen.getByRole('checkbox', { name: 'Leer observaciones' })).not.toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Ver el estado de Google Contacts' })).not.toBeChecked()
+  choose('Asignar y quitar etiquetas')
+  expect(screen.getByText(/contactos de eventos activos/)).toBeVisible()
+  expect(screen.queryByText(/Para etiquetar al crear/)).toBeNull()
+  choose('Sincronizar con Google Contacts')
+  expect(screen.getByText(/cuenta de Google vinculada/)).toBeVisible()
+  expect(toggle).toHaveTextContent(/3 consultas · 3 permisos de cambio/)
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(onCreate).not.toHaveBeenCalled()
+  create()
+  expect(screen.getByText('WhatsApp · Solo lectura')).toBeVisible()
+  expect(screen.getByText(/Crear contactos · Asignar y quitar etiquetas/)).toBeVisible()
+  expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    allow_send: false, send_only: false,
+    contact_tools: ['search_contacts', 'lookup_contacts', 'get_contact', 'create_contact', 'set_contact_tags', 'sync_contact_google'],
+  }))
+})
+
+it('discards contact permissions when switching to Dot even with chat history enabled', () => {
+  const onCreate = start(false)
+  fireEvent.click(screen.getByRole('button', { name: /Contactos de Clarín/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Añadir observaciones' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Atrás' }))
+  fireEvent.click(screen.getByRole('radio', { name: 'Hablar con Dot por WhatsApp' }))
+  fireEvent.click(next())
+  fireEvent.change(screen.getByLabelText('WhatsApp del asistente'), { target: { value: line.epoch_id } })
+  fill(people[0])
+  fireEvent.click(screen.getByRole('checkbox', { name: /lectura del historial/ }))
+  expect(screen.queryByRole('button', { name: /Contactos de Clarín/ })).toBeNull()
+  create()
+  expect(onCreate.mock.calls[0][0]).not.toHaveProperty('contact_tools')
+})

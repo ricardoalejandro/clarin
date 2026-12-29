@@ -4410,6 +4410,7 @@ func (r *ContactRepository) mergeProgramParticipants(ctx context.Context, tx pgx
 
 func (r *ContactRepository) relinkContactReferences(ctx context.Context, tx pgx.Tx, accountID, keepID uuid.UUID, mergeIDs []uuid.UUID) error {
 	statements := []string{
+		`UPDATE contact_external_refs SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
 		`UPDATE leads SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE chats SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE tasks SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,

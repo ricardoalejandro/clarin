@@ -34,12 +34,13 @@ const (
 	mcpOAuthSendScope      = "mcp:send"
 	mcpOAuthEventsScope    = "mcp:events"
 	mcpOAuthNoticeScope    = "mcp:send:authorized_outbound"
+	mcpOAuthContactScope   = "mcp:contacts"
 	mcpOAuthCodeTTL        = 5 * time.Minute
 	mcpOAuthAccessTokenTTL = time.Hour
 	mcpOAuthRefreshTTL     = 30 * 24 * time.Hour
 )
 
-var messagingOAuthScopes = []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope, mcpOAuthNoticeScope}
+var messagingOAuthScopes = []string{mcpOAuthScope, mcpOAuthSendScope, mcpOAuthEventsScope, mcpOAuthNoticeScope, mcpOAuthContactScope}
 
 func setMCPAuthChallenge(w http.ResponseWriter, reason string) {
 	v := `Bearer resource_metadata="` + mcpPublicBaseURL + `/.well-known/oauth-protected-resource"`
@@ -167,6 +168,31 @@ func normalizedMessagingScopes(raw string, c *domain.MCPClient) (base string, ev
 	return base, events, notices, true
 }
 
+// Contact access is a separate explicit capability of a regular reader.
+// Preserve legacy scope handling and allow clients requesting the entire
+// advertised set to receive only the configured subset. A targeted request
+// never silently enables chat read, contacts, or a broader messaging profile.
+func normalizedConsentScopes(raw string, c *domain.MCPClient) (base string, events, notices, contacts, ok bool) {
+	scopes := strings.Fields(raw)
+	if i := slices.Index(scopes, mcpOAuthContactScope); i >= 0 {
+		all := len(scopes) == len(messagingOAuthScopes)
+		for _, scope := range messagingOAuthScopes {
+			all = all && slices.Contains(scopes, scope)
+		}
+		if !all && (!c.CanGrantContactTools() || !slices.Contains(scopes, mcpOAuthScope) ||
+			slices.Contains(scopes, mcpOAuthEventsScope) || slices.Contains(scopes, mcpOAuthNoticeScope)) {
+			return "", false, false, false, false
+		}
+		contacts = c.CanGrantContactTools()
+		raw = strings.Join(slices.Delete(scopes, i, i+1), " ")
+	}
+	base, events, notices, ok = normalizedMessagingScopes(raw, c)
+	if !ok || contacts && (events || notices || !slices.Contains(strings.Fields(base), mcpOAuthScope)) {
+		return "", false, false, false, false
+	}
+	return base, events, notices, contacts, true
+}
+
 func messagingConsentBinding(browser, scope string, senderRevision int64, events bool, eventsRevision int64) string {
 	proof := browser + "/scope/" + scope
 	if strings.Contains(scope, mcpOAuthSendScope) {
@@ -247,7 +273,7 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 <title>Autorizar conexión de mensajería · Clarín</title><style>` + mcpConsentCSS + `</style></head>
 <body><main><div class="brand">Clarín</div><section class="card">
 <h1>Conectar ChatGPT a Clarín</h1>
-<p>La conexión <strong>{{.Client}}</strong> solicita acceso a WhatsApp en la cuenta <strong>{{.Account}}</strong>.</p>
+<p>La conexión <strong>{{.Client}}</strong> solicita acceso {{if .ContactTools}}a WhatsApp y Contactos{{else}}a WhatsApp{{end}} en la cuenta <strong>{{.Account}}</strong>.</p>
 <div class="details"><h2>Permisos solicitados</h2><ul>
 {{if .Read}}<li>Leer mensajes individuales y de grupos habilitados.</li>{{end}}
 {{if .SharedDot}}
@@ -271,6 +297,9 @@ var mcpConsentPage = template.Must(template.New("consent").Parse(`<!doctype html
 {{if .Events}}<li>Con cada mensaje, Dot recibirá el número verificado del autor y un identificador propio de esta conexión. También recibirá su nombre y correo electrónico cuando estén registrados, incluidas las correcciones posteriores. Informa a las personas autorizadas antes de continuar.</li>
 {{if .Reconnect}}<li><strong>Actualizar el Dot ya suscrito.</strong> Al autorizar, aplicas los permisos indicados arriba al mismo Dot, incluidos los datos del autor. La suscripción pasará a esta sesión para los mensajes nuevos. Los eventos pendientes de la sesión anterior se cancelarán y no se reenviarán.</li>
 {{else}}<li>Para recibir mensajes nuevos, comprueba la suscripción en Clarín después de autorizar. Si falta, pide a Dot que se suscriba con esta conexión.</li>{{end}}{{end}}</ul>
+{{if .ContactTools}}<h2>Contactos de esta cuenta</h2>
+<p>Estas operaciones se podrán realizar sin una nueva confirmación en Clarín.</p>
+<ul>{{range .ContactTools}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if and .SharedDot .Events}}<details open><summary>Números autorizados</summary>
 <ul class="numbers">{{range .EventsPhones}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>
 <form method="post"><input type="hidden" name="consent" value="{{.Proof}}">
@@ -328,7 +357,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		// Some browsers apply form-action to the final 303 redirect. Allow the
 		// exact registered callback as well as the same-origin consent submission.
 		w.Header().Set("Content-Security-Policy", mcpConsentCSP(c.OAuthRedirectURI))
-		scope, events, notices, ok := normalizedMessagingScopes(q.Get("scope"), c)
+		scope, events, notices, contacts, ok := normalizedConsentScopes(q.Get("scope"), c)
 		sharedDot := c.EventsRepliesOnly
 		if sharedDot && (!c.SendOnly || scope != mcpOAuthSendScope) {
 			http.Error(w, "Revisa los permisos de la conexión compartida en Clarín.", 400)
@@ -380,6 +409,11 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 		if notices {
 			browserProof += fmt.Sprintf("/notices/%d", c.NoticeRevision)
 		}
+		var contactLabels []string
+		if contacts {
+			browserProof += fmt.Sprintf("/contacts/%d/%s", c.ContactRevision, strings.Join(c.ContactTools, ","))
+			contactLabels = c.ContactToolLabels()
+		}
 		// Only a full event consent may update the already verified Dot.
 		// A narrower request must never displace a grant with notice access.
 		var binding []byte
@@ -401,7 +435,7 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = mcpConsentPage.Execute(w, map[string]any{
-				"Client": c.Name, "Account": name, "Proof": proof, "Reconnect": binding != nil,
+				"Client": c.Name, "Account": name, "Proof": proof, "ContactTools": contactLabels, "Reconnect": binding != nil,
 				"Read": strings.Contains(scope, mcpOAuthScope), "Send": strings.Contains(scope, mcpOAuthSendScope),
 				"Sender": c.SenderPhone, "Events": events, "EventsPhone": c.EventsAuthorizedPhone,
 				"SharedDot": sharedDot, "GroupMentions": c.EventsGroupMentions, "EventsPhones": c.EventsAuthorizedPhones,
@@ -437,6 +471,9 @@ func (s *MCPServer) oauthConsentHandler(validateBrowser func(context.Context, st
 				Scope: scope, UserID: claims.UserID, ExpiresAt: time.Now().Add(mcpOAuthCodeTTL)}
 			if notices {
 				authorization.NoticeRevision = &c.NoticeRevision
+			}
+			if contacts {
+				authorization.ContactRevision = &c.ContactRevision
 			}
 			err = s.repos.MCP.CreateMessagingCode(r.Context(), authorization, hashKey(r.PostForm.Get("consent")), c.SenderRevision, eventRevision...)
 			if err != nil {
@@ -544,6 +581,9 @@ func (s *MCPServer) oauthTokenHandler() http.HandlerFunc {
 		}
 		if g.Notices {
 			externalScope += " " + mcpOAuthNoticeScope
+		}
+		if len(g.ContactTools) > 0 {
+			externalScope += " " + mcpOAuthContactScope
 		}
 		writeOAuthJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(mcpOAuthAccessTokenTTL.Seconds()), "refresh_token": refresh, "resource": resource, "scope": externalScope})
 	}

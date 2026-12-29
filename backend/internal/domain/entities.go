@@ -2803,7 +2803,10 @@ type MCPEventsCheck struct {
 
 // MCPClient is a named connection owned by one account.
 type MCPClient struct {
-	DotConnectionRef string `json:"dot_connection_ref,omitempty"`
+	ContactsConnected *bool    `json:"contacts_connected,omitempty"`
+	ContactTools      []string `json:"contact_tools"`
+	ContactRevision   int64    `json:"contact_revision"`
+	DotConnectionRef  string   `json:"dot_connection_ref,omitempty"`
 	MCPFilePolicy
 	ChatGPTConnected       *bool              `json:"chatgpt_connected,omitempty"` // Only projected by the account dashboard.
 	EventsCheck            *MCPEventsCheck    `json:"events_check,omitempty"`
@@ -2853,6 +2856,7 @@ type MCPClient struct {
 
 // MCPOAuthCode is a short-lived authorization code for MCP OAuth.
 type MCPOAuthCode struct {
+	ContactRevision     *int64     `json:"-"`
 	ReconnectBinding    []byte     `json:"-"`
 	NoticeRevision      *int64     `json:"-"`
 	ID                  uuid.UUID  `json:"id"`
@@ -2894,6 +2898,7 @@ type MCPClientAccount struct {
 
 // MCPSession represents a concrete MCP client session/endpoint.
 type MCPSession struct {
+	ContactTools    []string   `json:"contact_tools"`
 	ID              uuid.UUID  `json:"id"`
 	ClientID        uuid.UUID  `json:"client_id"`
 	ClientName      string     `json:"client_name,omitempty"`

@@ -278,6 +278,23 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+
+	"202612300001_mcp_contact_permissions": `SELECT
+      (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_clients'
+       AND is_nullable='NO' AND ((column_name='contact_tools' AND udt_name='_text' AND column_default='''{}''::text[]')
+       OR (column_name='contact_revision' AND data_type='bigint' AND column_default='1')))
+      AND (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('mcp_sessions','mcp_oauth_codes')
+       AND column_name='contact_revision' AND data_type='bigint' AND column_default IS NULL AND is_nullable='YES')
+      AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='mcp_clients'::regclass AND conname='mcp_client_contact_policy' AND convalidated)
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid='mcp_clients'::regclass AND tgname='mcp_contact_policy_revision'
+       AND tgenabled='O' AND tgfoid=to_regprocedure('mcp_track_contact_policy()'))`,
+	"202612300002_mcp_contacts": `SELECT to_regclass('contact_external_owner') IS NOT NULL
+ AND to_regclass('mcp_contact_google_active') IS NOT NULL
+ AND EXISTS(SELECT FROM pg_index WHERE indexrelid=to_regclass('interaction_external_item') AND indisunique AND indisvalid)
+ AND (SELECT count(*)=4 FROM pg_attribute WHERE attrelid='interactions'::regclass
+ AND attname IN ('external_source','external_id','external_timestamp','external_author') AND NOT attisdropped)
+ AND EXISTS(SELECT FROM pg_index WHERE indrelid='mcp_contact_operations'::regclass AND indisprimary AND indnkeyatts=5)
+ AND EXISTS(SELECT FROM pg_index WHERE indrelid='contact_external_refs'::regclass AND indisprimary AND indnkeyatts=3)`,
 	"202612290001_contact_review": `SELECT to_regclass('contact_review_history') IS NOT NULL AND to_regclass('contact_review_expiry') IS NOT NULL
  AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='contact_review_operations' AND column_name='recovery' AND data_type='jsonb')
  AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='contact_review_decisions'::regclass AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id, first_id, second_id)')

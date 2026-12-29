@@ -587,3 +587,56 @@ it('requires an explicit line selection and acknowledgement before moving Dot to
   await waitFor(() => expect(fixture.writes).toEqual([{allow_send:true, send_only:true,
     sender_device_id:'line', sender_epoch_id:'e1', events_revision:3}]))
 })
+
+it('requires fresh confirmation for changes, shows pending consent until verified and protects stale revisions', async () => {
+  const client: Connection = {
+    id: 'contacts', name: 'Datos QA', status: 'active', allow_send: false, oauth_redirect_uri: '',
+    contact_tools: [], contact_revision: 5, contacts_connected: false, chatgpt_connected: true,
+  }
+  const changes: object[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body))
+      changes.push(body)
+      Object.assign(client, { contact_tools: body.contact_tools, contact_revision: 6 })
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, clients: [{ ...client }], sessions: [], senders: [], events: [] }) }
+  }))
+  render(<AccountMCPPanel accountName="QA" accountId="test-account" />)
+  const card = within(await screen.findByRole('article', { name: 'Datos QA' }))
+  const edit = () => fireEvent.click(card.getByRole('button', { name: 'Editar' }))
+  edit()
+  fireEvent.click(card.getByRole('button', { name: /Contactos de Clarín/ }))
+  const save = card.getByRole('button', { name: 'Guardar cambios' })
+  fireEvent.click(card.getByRole('checkbox', { name: 'Crear etiquetas' }))
+  expect(save).toBeDisabled()
+  const confirm = card.getByRole('checkbox', { name: 'Confirmo el cambio de permisos' })
+  fireEvent.click(confirm)
+  expect(save).toBeEnabled()
+  fireEvent.click(card.getByRole('checkbox', { name: 'Añadir observaciones' }))
+  expect(confirm).not.toBeChecked()
+  expect(save).toBeDisabled()
+  fireEvent.click(confirm)
+  expect(changes).toEqual([])
+  fireEvent.click(save)
+  const review = await card.findByRole('button', { name: 'Autorizar Contactos' })
+  await waitFor(() => expect(review).toBeEnabled())
+  expect(changes).toEqual([{ contact_tools: ['create_contact_tag', 'add_contact_observation'], contact_revision: 5 }])
+  expect(card.getByText(/Por autorizar/)).toBeVisible()
+  fireEvent.click(review)
+  expect(card.getByText('mcp:read mcp:contacts')).toBeVisible()
+  expect(card.getByText(/Reconecta el complemento/)).toBeVisible()
+  client.contacts_connected = true
+  fireEvent.click(screen.getByRole('button', { name: 'Comprobar sesión' }))
+  expect(await card.findByText(/· Autorizado/)).toBeVisible()
+  edit()
+  fireEvent.click(card.getByRole('button', { name: /Contactos de Clarín/ }))
+  const tag = card.getByRole('checkbox', { name: 'Crear etiquetas' })
+  expect(tag).toBeChecked()
+  fireEvent.click(tag)
+  client.contact_revision = 7
+  fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }))
+  expect(await card.findByRole('alert')).toHaveTextContent('Otra sesión cambió esta conexión')
+  expect(card.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled()
+  expect(changes).toHaveLength(1)
+})
