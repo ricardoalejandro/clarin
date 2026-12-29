@@ -150,8 +150,10 @@ func TestVersionedPostgres(t *testing.T) {
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
         CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text, UNIQUE(account_id,id));
         CREATE TABLE whatsapp_opt_ins(account_id uuid,phone varchar(30),UNIQUE(account_id,phone));
-        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
-        CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
+        -- Include the pre-existing Cloud routing fields used by cloud_guard_phone_insert.
+        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, device_id uuid,
+            channel_key varchar(150) NOT NULL DEFAULT 'whatsapp_web', jid varchar(255) NOT NULL, UNIQUE(account_id,id));
+        CREATE TABLE devices(account_id uuid,id uuid, waba_id varchar(100), UNIQUE(account_id,id));
         CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE messages(id uuid,account_id uuid,timestamp timestamptz,body text,media_filename text,is_revoked boolean,is_view_once boolean);
         INSERT INTO messages(account_id,body) SELECT id,'¡Sí, Muñoz!' FROM accounts;
@@ -301,6 +303,8 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612270001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='chats'::regclass
+        AND tgname='cloud_guard_phone_insert' AND tgenabled='O' AND NOT tgisinternal`)
 	checkContactHistoryUpgrade(check, exec)
 	// The combined WhatsApp and Contacts grant from the previous version
 	// remains unchanged. Remove only this synthetic row before legacy checks.
