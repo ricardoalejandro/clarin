@@ -448,6 +448,66 @@ test.describe('Plantillas · estudio con API local simulada', () => {
     expect(writes).toHaveLength(0)
   })
 
+  test('una escritura continua del nombre se deshace de una vez y protege el borrador', async ({ page }) => {
+    const { writes } = await mockDocuments(page)
+    await createCertificate(page)
+    const title = page.getByLabel('Nombre de la plantilla')
+    const undo = button(page, 'Deshacer')
+    const redo = button(page, 'Rehacer')
+    const pending = page.getByText('Cambios sin guardar', { exact: true })
+    await expect(undo).toBeDisabled()
+    await title.fill('Prueba local')
+    await expect(pending).toBeVisible()
+    await title.fill(starterName)
+    await expect(pending).toHaveCount(0)
+    await expect(undo).toBeDisabled()
+    await title.fill('')
+    await title.pressSequentially('Certificado de fotografía')
+    await expect(undo).toBeEnabled()
+    await expect(pending).toBeVisible()
+    await undo.click()
+    await expect(title).toHaveValue(starterName)
+    await expect(undo).toBeDisabled()
+    await expect(pending).toHaveCount(0)
+    await redo.click()
+    await expect(title).toHaveValue('Certificado de fotografía')
+    await expect(pending).toBeVisible()
+    await button(page, 'Volver a plantillas').click()
+    await expect(page.getByRole('dialog', { name: 'Tienes cambios sin guardar' })).toBeVisible()
+    expect(writes).toHaveLength(1)
+  })
+
+  test('Ctrl+S captura el nombre con el foco en el campo y respeta la escritura posterior', async ({ page }) => {
+    const { writes } = await mockDocuments(page)
+    await createCertificate(page)
+    const title = page.getByLabel('Nombre de la plantilla')
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/document-templates/studio-test', async route => {
+      if (route.request().method() === 'PUT') await pending
+      await route.fallback()
+    })
+    const sent = page.waitForRequest(req => req.method() === 'PUT' && req.url().endsWith('/api/document-templates/studio-test'))
+    try {
+      await title.fill('Primer nombre')
+      await title.press('Control+s')
+      expect((await sent).postDataJSON().name).toBe('Primer nombre')
+      await title.fill('Edición durante el guardado')
+      await expect(title).toBeFocused()
+    } finally {
+      release()
+    }
+    await expect(button(page, 'Guardar')).toBeEnabled()
+    await expect(title).toHaveValue('Edición durante el guardado')
+    await expect(page.getByText('Cambios sin guardar', { exact: true })).toBeVisible()
+    await button(page, 'Guardar').click()
+    await expect.poll(() => writes.map(row => row.name)).toEqual([starterName, 'Primer nombre', 'Edición durante el guardado'])
+    await expect(page.getByText('Cambios sin guardar', { exact: true })).toHaveCount(0)
+    await page.reload()
+    await ready(page)
+    await expect(title).toHaveValue('Edición durante el guardado')
+  })
+
   test('fits six widths and preserves manual zoom while the sidebar, editor and Eros resize', async ({ page }) => {
     await mockDocuments(page)
     await createCertificate(page)

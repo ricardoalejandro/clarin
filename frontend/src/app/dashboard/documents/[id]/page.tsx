@@ -79,6 +79,11 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [designConfirm, setDesignConfirm] = useState<DesignChoice | null>(null)
   const [templateName, setTemplateName] = useState('')
+  // The native input owns the typing session, including IME, selection and
+  // undo. A pending title protects navigation without snapshotting Fabric
+  // on every character. Save and preview already commit focused inputs.
+  const titlePending = useRef(false)
+  const [renaming, setRenaming] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [background, setBackground] = useState<{ color: string; imageUrl?: string }>({ color: '#ffffff' })
   const [selectedObjects, setSelectedObjects] = useState<FabricObject[]>([])
@@ -143,7 +148,8 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
 
   const [editorError, setEditorError] = useState('')
   const [imageLoadError, setImageLoadError] = useState<DocumentImageLoadError | null>(null)
-  const [dirty, setDirty] = useState(false)
+  const [documentDirty, setDirty] = useState(false)
+  const dirty = documentDirty || renaming
   const [saveMessage, setSaveMessage] = useState('')
   const [conflict, setConflict] = useState<DocumentTemplate | null>(null)
   const [loadNonce, setLoadNonce] = useState(0)
@@ -191,6 +197,23 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
     setDirty(!!savedSnapshotRef.current&&next!==savedSnapshotRef.current)
     setCanUndo(historyRef.current?.canUndo??false);setCanRedo(historyRef.current?.canRedo??false)
   }
+  const trackTitle = (pending: boolean) => {
+    if (titlePending.current === pending) return
+    titlePending.current = pending
+    dirtyRef.current = documentDirty || pending
+    setRenaming(pending)
+  }
+  const commitTitle = (name: string) => {
+    if (!titlePending.current) return
+    // Blur can occur between pointerdown and pointerup on Undo. Record
+    // the rename now so the control stays enabled for that same click.
+    documentSettingsRef.current.name = name
+    setTemplateName(name)
+    trackTitle(false)
+    setDirty(true)
+    dirtyRef.current = true
+    historyRef.current?.save()
+  }
   const requestLeave = (href:string) => {if(dirtyRef.current)setLeaveTarget(href);else router.push(href)}
   const continueLeave=(target:string)=>{
     dirtyRef.current=false;setDirty(false);setLeaveTarget(null)
@@ -206,7 +229,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
     return()=>{window.removeEventListener('beforeunload',before);document.removeEventListener('click',links,true);uploadAbortRef.current?.abort()}
   },[])
   useEffect(()=>{const el=surfaceRef.current;if(!el)return;const observer=new ResizeObserver(entries=>setSurfaceWidth(entries[0].contentRect.width));observer.observe(el);return()=>observer.disconnect()},[loading])
-  useEffect(()=>{if(fabricReady){historyRef.current?.save();reconcileDirty()}},[templateName,pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides,fabricReady])
+  useEffect(()=>{if(fabricReady){historyRef.current?.save();reconcileDirty()}},[pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides,fabricReady])
 
   useEffect(() => {
     grid.current = { showGrid, gridSize }
@@ -225,6 +248,8 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
     const controller=new AbortController(),generation=++sessionRef.current
     clipboardAbortRef.current.abort();clipboardAbortRef.current=new AbortController()
     setLoading(true);setSaving(false);setEditorError('');setImageLoadError(null);setTemplate(null);setConflict(null);setDirty(false);savedSnapshotRef.current=''
+    titlePending.current = false
+    setRenaming(false)
     ;(async()=>{
       const res = await withDocumentRequestDeadline(
         signal => api<{template: DocumentTemplate}>(`/api/document-templates/${templateId}`, { signal }),
@@ -763,12 +788,12 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       if(!result.data?.template){setEditorError('El servidor no confirmó la versión guardada. Reintenta.');return false}
       const canonical=result.data.template
       if(asCopy){
-        if(JSON.stringify(captureDocument())!==JSON.stringify(captured)){setSaveMessage('Copia guardada. Hay cambios posteriores sin guardar.');setEditorError('La copia se guardó. Tus cambios más recientes siguen en esta plantilla para que puedas guardarlos también.');return true}
+        if(titlePending.current || JSON.stringify(captureDocument())!==JSON.stringify(captured)){setSaveMessage('Copia guardada. Hay cambios posteriores sin guardar.');setEditorError('La copia se guardó. Tus cambios más recientes siguen en esta plantilla para que puedas guardarlos también.');return true}
         dirtyRef.current=false;setDirty(false);router.replace('/dashboard/documents/'+canonical.id);return true
       }
       templateRef.current=canonical;setTemplate(canonical);setConflict(null)
       const canonicalSnapshot={...captured,name:canonical.name}
-      if(documentSettingsRef.current.name===captured.name){documentSettingsRef.current.name=canonical.name;setTemplateName(canonical.name)}
+      if(!titlePending.current && documentSettingsRef.current.name===captured.name){documentSettingsRef.current.name=canonical.name;setTemplateName(canonical.name)}
       savedSnapshotRef.current=JSON.stringify(canonicalSnapshot);reconcileDirty();setSaveMessage(thumbnailFailed?'Cambios guardados. La miniatura se actualizará al volver a guardar.':'Guardado')
       return true
     } catch {setEditorError('No se pudo confirmar el guardado. Tu borrador se conserva. Comprueba la versión actual antes de volver a intentarlo.');return false}
@@ -1240,7 +1265,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   // All entry points execute this registry against the live Fabric selection.
   const getCommandState=():EditorCommandState=>{
     const canvas=fabricRef.current,objects=canvas?editorSelection(canvas):[],only=objects.length===1?objects[0]:null
-    return {ready:fabricReady,busy:restoring||commandPending||uploading||!!historyRef.current?.busy||commandBusyRef.current||!!uploadAbortRef.current,saving,count:objects.length,objectCount:canvas?canvas.getObjects().filter(o=>isDocumentObject(o)&&o.visible&&o.selectable).length:0,locked:objects.some(isObjectLocked),allLocked:objects.length>0&&objects.every(isObjectLocked),image:!!only&&!!imageEditingTarget(only),group:!!only&&isInstance(only,'Group')&&!imageFrameChild(only),clipboard:clipboardRef.current.length>0,canUndo,canRedo,alignToPage}
+    return {ready:fabricReady,busy:restoring||commandPending||uploading||!!historyRef.current?.busy||commandBusyRef.current||!!uploadAbortRef.current,saving,count:objects.length,objectCount:canvas?canvas.getObjects().filter(o=>isDocumentObject(o)&&o.visible&&o.selectable).length:0,locked:objects.some(isObjectLocked),allLocked:objects.length>0&&objects.every(isObjectLocked),image:!!only&&!!imageEditingTarget(only),group:!!only&&isInstance(only,'Group')&&!imageFrameChild(only),clipboard:clipboardRef.current.length>0,canUndo:canUndo||renaming,canRedo:canRedo&&!renaming,alignToPage}
   }
   const visibleCenter=()=>{
     const canvas=fabricRef.current,fc=fabricCoreRef.current;if(!canvas||!fc)return undefined
@@ -1397,8 +1422,9 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
         <button aria-label="Volver a plantillas" title="Volver a plantillas" onClick={() => requestLeave('/dashboard/documents')}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"><ArrowLeft className="h-5 w-5" /></button>
         <div className="min-w-36 flex-1">
-          <input aria-label="Nombre de la plantilla" maxLength={200} value={templateName} disabled={!fabricReady || restoring}
-            onChange={e => setTemplateName(e.target.value)}
+          <input key={templateName} aria-label="Nombre de la plantilla" maxLength={200} defaultValue={templateName} disabled={!fabricReady || restoring}
+            onChange={e => trackTitle(e.currentTarget.value !== templateName)}
+            onBlur={e => commitTitle(e.currentTarget.value)}
             className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:border-slate-200 focus:border-emerald-500" />
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 pb-1 text-[11px] text-slate-500">
             <span className={surfaceWidth < 360 ? 'sr-only' : ''}>{pageWidth} × {pageHeight} mm</span>

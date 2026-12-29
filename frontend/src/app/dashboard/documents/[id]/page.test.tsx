@@ -4,7 +4,7 @@ import { DocumentImageLoadError } from '@/lib/documents/resourceErrors'
 import DocumentEditorPage from './page'
 
 const mocks = vi.hoisted(() => ({
-  api: vi.fn(), upload: vi.fn(), load: vi.fn(), fonts: vi.fn(), createCanvas: vi.fn(),
+  api: vi.fn(), upload: vi.fn(), load: vi.fn(), fonts: vi.fn(), createCanvas: vi.fn(), saveHistory: vi.fn(),
   push: vi.fn(), scope: 'active:qa', id: 'fixture-a', listeners: new Set<() => void>(),
 }))
 
@@ -33,7 +33,7 @@ vi.mock('@/lib/fabric', () => ({
     canRedo = false
     busy = false
     init() {}
-    save() {}
+    save = mocks.saveHistory
   },
   SYSTEM_FONTS: ['Arial'], GOOGLE_FONTS: [], DYNAMIC_FIELD_CATEGORIES: [], PAGE_SIZES: {}, GRID_SIZES: [10],
   MM_TO_PX: 2, GUIDE_COLOR: '#10b981', MARGIN_COLOR: '#f59e0b',
@@ -62,7 +62,7 @@ beforeEach(() => {
   mocks.api.mockReset().mockImplementation(async (path: string) => path.startsWith('/api/document-templates/')
     ? { success: true, data: { template: fixture(path.split('/').at(-1)!) } }
     : { success: true, data: { fields: [] } })
-  mocks.upload.mockReset(); mocks.push.mockReset()
+  mocks.upload.mockReset(); mocks.push.mockReset(); mocks.saveHistory.mockReset()
   mocks.load.mockReset().mockResolvedValue({ color: '#ffffff' })
   mocks.fonts.mockReset().mockResolvedValue(undefined)
   mocks.createCanvas.mockReset().mockImplementation(() => ({
@@ -87,6 +87,35 @@ it('muestra el nombre de cada herramienta dentro de su etiqueta accesible y cons
     expect(name).toContain(button.textContent?.trim())
     expect(button).toHaveAttribute('title', name)
   }
+})
+
+describe('template title editing', () => {
+  it('guards a pending title immediately and records one history entry when the input loses focus', async () => {
+    render(<DocumentEditorPage />)
+    await waitFor(() => expect(screen.getByLabelText('Nombre de la plantilla')).toBeEnabled(), { timeout: 5000 })
+    const input = screen.getByLabelText('Nombre de la plantilla')
+    const initial = input.getAttribute('value')
+    expect(initial).toBe('Ficha fixture-a')
+    mocks.saveHistory.mockClear()
+    const wouldLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(wouldLeave()).toBe(true)
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Curso' } })
+    expect(wouldLeave()).toBe(false)
+    expect(screen.getByRole('button', { name: 'Deshacer' })).toBeEnabled()
+    fireEvent.change(input, { target: { value: initial } })
+    expect(wouldLeave()).toBe(true)
+    expect(screen.getByRole('button', { name: 'Deshacer' })).toBeDisabled()
+    for (const value of ['Cer', 'Certificado de', 'Certificado de edición']) {
+      fireEvent.change(input, { target: { value } })
+    }
+    expect(mocks.saveHistory).not.toHaveBeenCalled()
+    fireEvent.blur(input)
+    expect(mocks.saveHistory).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Nombre de la plantilla')).toHaveValue('Certificado de edición')
+    expect(wouldLeave()).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
 })
 
 describe('document image loading lifecycle', () => {
