@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -382,15 +383,31 @@ func (r *BotRepository) ReserveAITrial(ctx context.Context, actor AIBotActor, ch
 	return trial, err
 }
 
-func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, success bool) error {
+func aiTrialState(reply domain.AIBotReply, providerErr error) string {
+	switch {
+	case providerErr != nil:
+		return "provider_error"
+	case reply.Handoff:
+		return "handoff"
+	case strings.TrimSpace(reply.Text) == "":
+		return "provider_error"
+	default:
+		return "tested"
+	}
+}
+
+// Every provider attempt counts, but only a reply validates the draft. A
+// simulated handoff must neither grant nor revoke a previous successful test.
+func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, reply domain.AIBotReply, providerErr error) error {
+	state := aiTrialState(reply, providerErr)
 	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
-		state := "provider_error"
-		if success {
-			state = "tested"
-		}
-		err := aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state=$5 WHERE account_id=$1 AND id=$2 AND bot_id=$3
-           AND actor_id=$4 AND state='generating' AND publication_id IS NULL`, actor.Account, run, change.ID, actor.User, state))
-		if err != nil || !success {
+		err := aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs r SET state=$5::text WHERE r.account_id=$1 AND r.id=$2 AND r.bot_id=$3
+           AND r.actor_id=$4 AND r.state='generating' AND r.publication_id IS NULL
+           AND ($5::text <> 'handoff' OR EXISTS (
+               SELECT FROM ai_bots b JOIN ai_bot_credentials k ON k.account_id=b.account_id
+               WHERE b.account_id=r.account_id AND b.id=r.bot_id AND b.revision=$6 AND k.revision=$7 AND k.ciphertext IS NOT NULL
+           ))`, actor.Account, run, change.ID, actor.User, state, change.Revision, change.KeyRevision))
+		if err != nil || state != "tested" {
 			return err
 		}
 		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots b SET tested_revision=b.revision,tested_key_revision=k.revision,tested_model=$5

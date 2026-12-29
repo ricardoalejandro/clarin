@@ -66,26 +66,31 @@ export type BotEditor = { id: string; revision: number; profile: Profile; channe
 export type Section = 'profile' | 'knowledge' | 'channel' | 'test'
 
 export const blankProfile: Profile = { name: '', tone: 'friendly', personality: '', topics: '', boundaries: '', knowledge: '', examples: '' }
-export const starterProfiles: Array<{ title: string; profile: Partial<Profile> }> = [
-  { title: 'Atención', profile: {
+export const starterProfiles: Array<{ title: string; questions: string[]; profile: Partial<Profile> }> = [
+  { title: 'Atención', questions: ['¿En qué horario atienden?', '¿Qué servicios ofrecen?'], profile: {
     tone: 'friendly',
     personality: 'Recibe a cada persona con calidez. Usa frases cortas, escucha su consulta y ofrece un siguiente paso concreto.',
     topics: 'Horarios, canales de atención, ubicación y preguntas frecuentes de los servicios disponibles.',
     boundaries: 'Deriva al equipo las quejas, los reembolsos y los casos que requieran consultar una cuenta.',
   } },
-  { title: 'Ventas', profile: {
+  { title: 'Ventas', questions: ['¿Qué formas de pago aceptan?', '¿Cómo hacen las entregas?'], profile: {
     tone: 'professional',
     personality: 'Orienta la compra con preguntas breves y sin presionar. Recomienda solo opciones que respondan a la necesidad del cliente.',
     topics: 'Características, precios publicados, formas de pago y condiciones de entrega confirmadas.',
     boundaries: 'No prometas descuentos, stock ni plazos especiales. Deriva las negociaciones y el cierre de pedidos.',
   } },
-  { title: 'Reservas', profile: {
+  { title: 'Reservas', questions: ['¿Cómo solicito una cita?', '¿Qué debo llevar a mi cita?'], profile: {
     tone: 'concise',
     personality: 'Explica los requisitos de una visita con claridad. Pregunta por el día de preferencia si hace falta.',
     topics: 'Horarios de atención, tipos de cita, preparación y cómo solicitar una reserva.',
     boundaries: 'No confirmes horarios disponibles ni cambies reservas. Deriva la coordinación final a una persona.',
   } },
 ]
+
+export function trialQuestions(topics: string) {
+  const starter = starterProfiles.find(item => item.profile.topics === topics.trim())
+  return [...(starter?.questions ?? ['Hola, ¿en qué puedes ayudarme?']), 'Quiero hablar con un asesor']
+}
 
 export function editorFor(bot?: Assistant): BotEditor {
   const live = bot?.publication
@@ -132,7 +137,12 @@ export function botStatus(bot?: Assistant) {
 export function lineReason(line: Line, id: string) {
   if (!line.ready) return line.reason || 'Sin conexión'
   if (line.active_bot_id && line.active_bot_id !== id) return 'Otro asistente activo'
+  if (!/^[1-9]\d{6,14}$/.test(line.phone)) return 'Número de línea no disponible'
   return ''
+}
+
+export function hasAvailableLine(lines: Line[], id: string) {
+  return lines.some(line => !lineReason(line, id))
 }
 
 export function parsePilot(value: string, ownPhone: string) {
@@ -153,8 +163,9 @@ export function prepareActivation(editor: BotEditor, bot: Assistant | undefined,
   if (!snapshot.encryption_ready || !snapshot.state.configured) error = 'Configura OpenAI para continuar.'
   else if (!bot || bot.id !== editor.id || bot.revision !== editor.revision || dirtyState(editor, bot).profile) error = 'Guarda el borrador antes de activar.'
   else if (!profileComplete(editor.profile)) error = 'Completa el perfil y los conocimientos.'
-  else if (!bot.tested) error = 'Prueba esta versión con OpenAI.'
-  else if (!line || lineReason(line, bot.id) || !/^[1-9]\d{6,14}$/.test(line.phone)) error = 'Elige una línea disponible.'
+  else if (!hasAvailableLine(snapshot.state.lines, bot.id)) error = 'Sin líneas disponibles para activar.'
+  else if (!bot.tested) error = 'Prueba una pregunta que el asistente pueda responder.'
+  else if (!line || lineReason(line, bot.id)) error = 'Elige una línea disponible.'
   else if (audience !== 'all' && audience !== 'pilot') error = 'Elige los destinatarios.'
   else if (audience === 'pilot' && pilot.error) error = pilot.error
   else if (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 500) error = 'Usa un límite diario entre 1 y 500.'

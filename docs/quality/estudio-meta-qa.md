@@ -8,7 +8,10 @@ Se usó la revisión de partida `367ee36`. Las pruebas corrieron en una máquina
 
 Se reprodujo un 502 en la prueba privada de Bots. En la imagen mínima del entorno de demostración, el cliente de Go no encontraba la autoridad certificadora. Una consulta sin credenciales al catálogo de OpenAI reprodujo el fallo de confianza y, después de instalar los certificados del entorno, completó TLS con el 401 esperado. La imagen de producción ya incluye el paquete de certificados. No se comprobó el servidor de producción.
 
-Con la clave configurada en la cuenta de pruebas y preguntas de ejemplo, la interfaz recibió respuestas de texto reales de OpenAI en dos turnos y una indicación de derivación al faltar el horario. La petición explícita de hablar con un asesor se resolvió localmente. No se publicó ningún asistente ni se enviaron mensajes a WhatsApp. Las consultas reales pueden generar consumo en el proyecto de OpenAI.
+La primera comprobación de conectividad obtuvo texto de OpenAI, pero aceptó una derivación cuando faltaba el horario. El criterio de aceptación para una pregunta informativa dentro del alcance incluye leer la respuesta en el chat, comprobar que respeta la información disponible y poder continuar la conversación.
+
+- `tests/ai-bots.spec.ts` simula una cuenta sin líneas a 1900 y 375 px. Comprueba la respuesta, el foco, los cambios de contexto, la derivación al aceptar la oferta, el consumo y la ausencia de una invitación a elegir una línea inexistente.
+- Para comprobar el comportamiento del modelo, usar `node tests/ai-bots-live-smoke.mjs` únicamente en un entorno local con una cuenta de QA sin líneas ni publicaciones, con OpenAI ya configurado. Usa las credenciales de prueba `CLARIN_QA_USER` y `CLARIN_QA_PASSWORD` del entorno y requiere autorización explícita mediante `CLARIN_BOTS_LIVE_QA=1`. Abre `http://localhost:3001` por defecto. La prueba genera cuatro consultas facturables con datos ficticios. Crea un borrador temporal, verifica un reembolso que debe derivarse, un horario ausente, el horario tras guardar datos y una repregunta sobre el sábado. Por último elimina solo el borrador creado. Nunca activa una línea.
 
 ## Qué revisar
 

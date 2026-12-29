@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, parsePilot, prepareActivation,
-  profileComplete, starterProfiles, trialFailure, trialHistory, validSnapshot, type Assistant, type Line, type Snapshot,
+  profileComplete, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Snapshot,
 } from './botStudio'
 
 const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
@@ -56,9 +56,12 @@ describe('Configuración de asistentes de WhatsApp', () => {
     }
     expect(activate({}, { ...bot, tested: false }).settings).toBeNull()
     expect(activate({}, bot, { ...initial, encryption_ready: false }).settings).toBeNull()
-    for (const changed of [{ ...line, ready: false }, { ...line, active_bot_id: 'other' }, { ...line, phone: '51900000001@lid' }]) {
-      expect(activate({}, bot, { ...initial, state: { ...initial.state, lines: [changed] } }).settings).toBeNull()
+    for (const lines of [[], [{ ...line, ready: false }], [{ ...line, active_bot_id: 'other' }], [{ ...line, phone: '51900000001@lid' }]]) {
+      const result = activate({}, bot, { ...initial, state: { ...initial.state, lines } })
+      expect(result.settings).toBeNull()
+      expect(result.error).toMatch(/Sin líneas disponibles/)
     }
+    expect(activate({ channel: { ...pilot, device: '' } }).error).toMatch(/Elige una línea disponible/)
     expect(lineReason({ ...line, active_bot_id: bot.id }, bot.id)).toBe('')
   })
 
@@ -70,6 +73,14 @@ describe('Configuración de asistentes de WhatsApp', () => {
     expect(editorFor(published).channel.audience).toBe('all')
     expect(botStatus({ ...published, publication: { ...published.publication!, ready: false } }).label).toBe('Revisar')
     expect(botStatus({ ...published, publication: { ...published.publication!, active: false } }).label).toBe('En pausa')
+  })
+
+  it('ajusta las preguntas a los temas de cada plantilla sin inferir servicios de temas personalizados', () => {
+    const [support, sales, appointments] = starterProfiles.map(item => trialQuestions(item.profile.topics!))
+    expect(support).toEqual(['¿En qué horario atienden?', '¿Qué servicios ofrecen?', 'Quiero hablar con un asesor'])
+    expect(sales[0]).toMatch(/formas de pago/)
+    expect(appointments[0]).toMatch(/cita/)
+    expect(trialQuestions('Sin horarios ni servicios comerciales')).toEqual(['Hola, ¿en qué puedes ayudarme?', 'Quiero hablar con un asesor'])
   })
 
   it('limita el contexto a tres turnos del asistente y lo corta en una derivación', () => {

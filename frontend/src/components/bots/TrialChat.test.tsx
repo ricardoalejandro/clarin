@@ -1,12 +1,15 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TrialChat } from './TrialChat'
-import { blankProfile, starterProfiles, type Assistant, type Snapshot } from './botStudio'
+import { blankProfile, starterProfiles, type Assistant, type Line, type Snapshot } from './botStudio'
 import type { Result } from './useBotWorkspace'
 
 afterEach(cleanup)
 
-function trial(local: boolean, tested = false, firstResult?: Result) {
+const line: Line = { device_id: 'qr', name: 'Recepción', phone: '51900000001', provider: 'whatsapp_web', ready: true }
+const hours = '¿En qué horario atienden?'
+
+function trial(local: boolean, tested = false, firstResult?: Result, lines: Line[] = []) {
   const bot: Assistant = {
     id: 'bot', revision: 2, tested, publication: null,
     profile: { ...blankProfile, ...starterProfiles[0].profile, name: 'Luna', knowledge: '9 a 18' },
@@ -14,47 +17,66 @@ function trial(local: boolean, tested = false, firstResult?: Result) {
   }
   const snapshot: Snapshot = {
     account_id: 'account', model: 'gpt-6-luna', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
-    state: { key_revision: 1, configured: true, requests: 0, trials: 0, lines: [], bots: [bot] },
+    state: { key_revision: 1, configured: true, requests: 0, trials: 0, lines, bots: [bot] },
   }
   const ask = vi.fn<() => Promise<Result>>()
     .mockResolvedValueOnce(firstResult ?? { result: { local, reply: { handoff: true, text: '' } } })
     .mockResolvedValueOnce({ result: { local: false, reply: { handoff: false, text: 'De 9 a 18.' } } })
+  const onChannel = vi.fn()
   render(<TrialChat bot={bot} profile={bot.profile} snapshot={snapshot} dirty={false} busy={false}
-    sending={false} visible stale={false} onKey={vi.fn()} onAsk={ask} onChannel={vi.fn()} />)
-  fireEvent.click(screen.getByRole('button', { name: local ? 'Quiero hablar con un asesor' : '¿En qué horario atienden?' }))
+    sending={false} visible stale={false} onKey={vi.fn()} onAsk={ask} onChannel={onChannel} />)
+  fireEvent.click(screen.getByRole('button', { name: local ? 'Quiero hablar con un asesor' : hours }))
   const submit = screen.getByRole('button', { name: 'Enviar prueba a OpenAI' })
   fireEvent.click(submit)
-  return { ask, submit }
+  return { ask, submit, onChannel }
 }
 
 describe('Derivación en la prueba privada', () => {
   it('explica el resultado local y deja que el usuario confirme la primera consulta a OpenAI', async () => {
     const { ask, submit } = trial(true)
-    expect(await screen.findByText(/sin consultar a OpenAI ni consumir saldo/)).toBeInTheDocument()
-    expect(screen.getByText(/Para activar esta versión/)).toBeInTheDocument()
+    expect(await screen.findByText(/Sin consumo de OpenAI/)).toBeInTheDocument()
+    expect(screen.getByText('Derivación simulada al equipo')).toBeInTheDocument()
+    expect(screen.queryByText(/24 h|activar esta versión/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Versión probada/)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Usar ejemplo de horarios' }))
+    fireEvent.click(screen.getByRole('button', { name: hours }))
     expect(screen.getByRole('textbox', { name: 'Pregunta de prueba' })).toHaveValue('¿En qué horario atienden?')
     expect(ask).toHaveBeenCalledTimes(1)
     fireEvent.click(submit)
     expect(await screen.findByText('De 9 a 18.')).toBeInTheDocument()
     expect(ask).toHaveBeenLastCalledWith('¿En qué horario atienden?', [])
-    expect(screen.queryByText(/Para activar esta versión/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: hours })).not.toBeInTheDocument()
   })
 
-  it('no describe una derivación del modelo como gratuita', async () => {
-    trial(false)
-    expect(await screen.findByText(/quedaría pendiente/)).toBeInTheDocument()
-    expect(screen.queryByText(/sin consultar a OpenAI/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Usar ejemplo de horarios/)).not.toBeInTheDocument()
-    expect(screen.getByText(/revisa los temas y límites en Perfil y los datos en Conocimiento/)).toBeInTheDocument()
+  it('distingue una derivación del modelo de una respuesta y no la describe como gratuita', async () => {
+    trial(false, true, undefined, [line])
+    expect(await screen.findByText('Derivación simulada al equipo')).toBeInTheDocument()
+    expect(screen.getByText('Puedes seguir probando.')).toBeInTheDocument()
+    expect(screen.queryByText(/24 h|Sin consumo|Versión probada/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: hours })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toBeEnabled()
   })
 
-  it('conserva el acceso al canal si la versión ya estaba probada', async () => {
-    trial(true, true)
-    expect(await screen.findByText(/sin consultar a OpenAI/)).toBeInTheDocument()
-    expect(screen.queryByText(/Para activar esta versión/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Versión probada/ })).toBeEnabled()
+  it('ofrece el canal al recibir una respuesta válida con versión probada y línea elegible', async () => {
+    const { submit, onChannel } = trial(true, true, undefined, [line])
+    expect(await screen.findByText(/Sin consumo de OpenAI/)).toBeInTheDocument()
+    expect(screen.queryByText(/Versión probada/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: hours }))
+    fireEvent.click(submit)
+    expect(await screen.findByText('De 9 a 18.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Versión probada/ }))
+    expect(onChannel).toHaveBeenCalledTimes(1)
+  })
+
+  it('mantiene el hilo al faltar un dato y no pide elegir una línea inexistente', async () => {
+    const answer = 'No tengo el horario confirmado. ¿Quieres hablar con alguien del equipo?'
+    const { ask, submit } = trial(false, true, { result: { reply: { handoff: false, text: answer } } })
+    expect(await screen.findByText(answer)).toBeInTheDocument()
+    expect(screen.queryByText(/24 h|Derivación simulada|Elegir línea/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '¿Y mañana?' } })
+    fireEvent.click(submit)
+    expect(await screen.findByText('De 9 a 18.')).toBeInTheDocument()
+    expect(ask).toHaveBeenLastCalledWith('¿Y mañana?', [{ question: hours, answer }])
+    expect(screen.queryByText(/Elegir línea/)).not.toBeInTheDocument()
   })
 })
 
@@ -65,7 +87,7 @@ describe('Recuperación de una prueba privada', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(message)
     const input = screen.getByRole('textbox', { name: 'Pregunta de prueba' })
     expect(input).toHaveValue('¿En qué horario atienden?')
-    expect(screen.queryByText(/quedaría pendiente/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Derivación simulada/)).not.toBeInTheDocument()
     expect(ask).toHaveBeenCalledTimes(1)
     fireEvent.click(submit)
     expect(await screen.findByText('De 9 a 18.')).toBeInTheDocument()

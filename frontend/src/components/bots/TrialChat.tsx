@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
 import { Avatar, button, card, primary, quiet } from './BotFields'
 import type { Result } from './useBotWorkspace'
-import { profileComplete, trialFailure, trialHistory, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import { hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 
 type Props = {
   bot?: Assistant
@@ -17,7 +17,7 @@ type Props = {
   stale: boolean
   onKey: () => void
   onAsk: (question: string, history: ReturnType<typeof trialHistory>) => Promise<Result | undefined>
-  onChannel: () => void
+  onChannel?: () => void
 }
 
 export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel }: Props) {
@@ -27,6 +27,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   const composer = useRef<HTMLTextAreaElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const { state } = snapshot
+  const samples = trialQuestions(profile.topics)
+  const lastTurn = turns[turns.length - 1]
   const reason = !snapshot.encryption_ready ? 'Falta habilitar el cifrado de credenciales en el servidor.' :
     !state.configured ? 'Conecta OpenAI para probar tus respuestas.' :
     !profileComplete(profile) ? 'Completa el perfil y los conocimientos.' :
@@ -40,6 +42,11 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   function editQuestion(value: string) {
     setFailure('')
     setQuestion(value)
+  }
+
+  function chooseSample(sample: string) {
+    editQuestion(sample)
+    composer.current?.focus()
   }
 
   async function submit() {
@@ -78,34 +85,29 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
           <p className="mt-1 text-[13px] leading-5 text-slate-600">Escribe como lo haría un cliente o elige una pregunta de ejemplo.</p>
         </div>
         <div className="mt-1 flex flex-col items-center gap-2">
-          {['¿En qué horario atienden?', '¿Qué servicios ofrecen?', 'Quiero hablar con un asesor'].map(sample =>
+          {samples.map(sample =>
             <button key={sample} type="button" className={button + ' !min-h-11 rounded-2xl border border-white bg-white/90 text-xs text-slate-700 shadow-sm hover:border-emerald-400 hover:text-emerald-800'}
-              onClick={() => { editQuestion(sample); composer.current?.focus() }}>{sample}</button>)}
+              onClick={() => chooseSample(sample)}>{sample}</button>)}
         </div>
       </div>}
       {turns.map((turn, i) => <div className="mt-4 flex shrink-0 flex-col gap-2" key={i}>
         <Bubble question>{turn.question}</Bubble>
         {turn.handoff ?
-          <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-900">
-            <UserRoundCheck className="mt-0.5 shrink-0" size={16} aria-hidden />
-            <div className="space-y-2">
-              <p>En WhatsApp, el chat quedaría pendiente para el equipo durante 24 h. No se enviaría una respuesta automática.</p>
-              {!turn.local && <p>Si esperabas una respuesta automática, revisa los temas y límites en Perfil y los datos en Conocimiento.</p>}
-              {turn.local && <p>Clarín detectó la solicitud sin consultar a OpenAI ni consumir saldo.</p>}
-              {turn.local && !bot?.tested && i === turns.length - 1 && !reason && <>
-                <p>Para activar esta versión, prueba una pregunta sobre el negocio.</p>
-                {!question.trim() && <button type="button" className={button + ' w-full bg-white text-xs text-amber-950 hover:bg-amber-100'}
-                  disabled={busy || stale} onClick={() => { editQuestion('¿En qué horario atienden?'); composer.current?.focus() }}>
-                  Usar ejemplo de horarios
-                </button>}
-              </>}
-            </div>
+          <div className="self-center rounded-xl bg-white/90 px-3 py-2 text-center text-xs leading-5 text-slate-600 shadow-sm">
+            <p className="flex items-center justify-center gap-1.5 font-medium text-slate-800">
+              <UserRoundCheck className="shrink-0" size={15} aria-hidden />Derivación simulada al equipo
+            </p>
+            {turn.local && <p>Sin consumo de OpenAI.</p>}
+            {i === turns.length - 1 && !sending && <p>Puedes seguir probando.</p>}
           </div> :
           <div className="flex items-end gap-1.5">
             <Avatar name={bot?.profile.name || ''} small />
             <Bubble>{turn.answer}</Bubble>
           </div>}
       </div>)}
+      {lastTurn?.handoff && !busy && !stale && !reason && !question.trim() && lastTurn.question !== samples[0] &&
+        <button type="button" className={button + ' mt-3 self-center bg-white text-xs text-emerald-800 hover:bg-emerald-50'}
+          onClick={() => chooseSample(samples[0])}>{samples[0]}</button>}
       {sending && <div className="mt-4 flex shrink-0 flex-col items-start gap-2">
         <Bubble question>{question}</Bubble><span className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-slate-600"><Loader2 size={14} className="motion-safe:animate-spin" />Procesando prueba…</span>
       </div>}
@@ -118,8 +120,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       {reason ? <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-[120px] flex-1 text-xs leading-5 text-slate-600">{reason}</p>
         {!state.configured && snapshot.encryption_ready && <button type="button" className={primary} disabled={busy || stale} onClick={onKey}><KeyRound size={14} />Conectar</button>}
-      </div> : !failure && bot?.tested && !bot.publication?.active &&
-        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} onClick={onChannel}><CircleCheck size={15} />Versión probada · Elegir línea</button>}
+      </div> : onChannel && !stale && !failure && lastTurn?.handoff === false && bot?.tested && !bot.publication?.active && hasAvailableLine(state.lines, bot.id) &&
+        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} disabled={busy} onClick={onChannel}><CircleCheck size={15} />Versión probada · Elegir línea</button>}
       <div className="flex min-w-0 items-end gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/10">
         <textarea ref={composer} className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 outline-none placeholder:text-slate-500" aria-label="Pregunta de prueba" placeholder="Escribe una pregunta…" rows={2}
           disabled={busy} value={question} maxLength={2000} onChange={e => editQuestion(e.target.value)}

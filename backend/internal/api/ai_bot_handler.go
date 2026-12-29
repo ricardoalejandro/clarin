@@ -331,7 +331,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		} else {
 			err = errors.New("credential unavailable")
 		}
-		if finalErr := s.repos.Bot.CompleteAITrial(c.Context(), actor, change, trial.Run, err == nil); finalErr != nil {
+		if finalErr := s.repos.Bot.CompleteAITrial(c.Context(), actor, change, trial.Run, answer, err); finalErr != nil {
 			return aiFailure(c, finalErr)
 		}
 		if err != nil {

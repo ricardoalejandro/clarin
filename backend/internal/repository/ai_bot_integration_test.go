@@ -15,6 +15,26 @@ import (
 	"github.com/naperu/clarin/pkg/database"
 )
 
+func TestAIBotTrialState(t *testing.T) {
+	for _, tc := range []struct {
+		reply domain.AIBotReply
+		err   error
+		want  string
+	}{
+		{domain.AIBotReply{Text: "Abrimos a las 9."}, nil, "tested"},
+		{domain.AIBotReply{Handoff: true}, nil, "handoff"},
+		{domain.AIBotReply{Handoff: true, Text: "No enviar"}, nil, "handoff"},
+		{domain.AIBotReply{Text: "No enviar"}, aibot.ErrUnsafe, "provider_error"},
+		{domain.AIBotReply{Handoff: true}, aibot.ErrUnsafe, "provider_error"},
+		{domain.AIBotReply{}, nil, "provider_error"},
+		{domain.AIBotReply{Text: "  \t"}, nil, "provider_error"},
+	} {
+		if got := aiTrialState(tc.reply, tc.err); got != tc.want {
+			t.Errorf("got %s, want %s", got, tc.want)
+		}
+	}
+}
+
 func TestAIBotDeliveryPostgres(t *testing.T) {
 	raw := os.Getenv("CLARIN_BOTS_TEST_DATABASE_URL")
 	if raw == "" {
@@ -122,16 +142,40 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	draft := func() AIBotChange {
 		id, err := bots.SaveAIProfile(ctx, actor, AIBotChange{}, profile)
 		check(err)
-		change := AIBotChange{ID: id, Revision: 1, KeyRevision: 1}
+		return AIBotChange{ID: id, Revision: 1, KeyRevision: 1}
+	}
+	try := func(change AIBotChange, reply domain.AIBotReply) uuid.UUID {
+		t.Helper()
 		trial, err := bots.ReserveAITrial(ctx, actor, change)
 		check(err)
-		check(bots.CompleteAITrial(ctx, actor, change, trial.Run, true))
-		return change
+		check(bots.CompleteAITrial(ctx, actor, change, trial.Run, reply, nil))
+		return trial.Run
 	}
-	first, second := draft(), draft()
 	settings := func(line domain.AIBotLine) domain.AIBotActivation {
 		return domain.AIBotActivation{DeviceID: line.DeviceID, Provider: line.Provider, Phone: line.Phone, Audience: "pilot", PilotPhones: []string{peer}, DailyLimit: 100, Confirmed: true}
 	}
+	first := draft()
+	answer := domain.AIBotReply{Text: "De lunes a viernes."}
+	handoff := domain.AIBotReply{Handoff: true}
+	redirected := try(first, handoff)
+	var trialState string
+	check(pool.QueryRow(ctx, `SELECT state FROM ai_bot_runs WHERE account_id=$1 AND id=$2 AND publication_id IS NULL`, account, redirected).Scan(&trialState))
+	view = overview()
+	if trialState != "handoff" || view.Trials != 1 || view.Requests != 1 || view.Bots[0].Tested || view.Bots[0].Usage != (domain.AIBotUsage{}) {
+		t.Fatal("a private handoff should count only as a trial request")
+	}
+	if !errors.Is(bots.CompleteAITrial(ctx, actor, first, redirected, answer, nil), ErrAIBotConflict) ||
+		!errors.Is(bots.ActivateAI(ctx, actor, first, settings(qr), qr), ErrAIBotTest) {
+		t.Fatal("a private handoff allowed replay or activation")
+	}
+	try(first, answer)
+	try(first, handoff)
+	view = overview()
+	if !view.Bots[0].Tested || view.Trials != 3 {
+		t.Fatal("a subsequent private handoff invalidated a successful trial or lost usage")
+	}
+	second := draft()
+	try(second, answer)
 	check(bots.ActivateAI(ctx, actor, first, settings(qr), qr))
 	if !errors.Is(bots.ActivateAI(ctx, actor, second, settings(api), api), ErrAIBotLine) {
 		t.Fatal("QR+Cloud both active on the same line")
@@ -526,7 +570,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("allowed trial burst")
 	}
 	check(bots.ReplaceAIKey(ctx, actor, 1, nil))
-	if !errors.Is(bots.BeginAISend(ctx, rotating), ErrAIBotConflict) || !errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, true), ErrAIBotConflict) {
+	if !errors.Is(bots.BeginAISend(ctx, rotating), ErrAIBotConflict) ||
+		!errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, handoff, nil), ErrAIBotConflict) ||
+		!errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, answer, nil), ErrAIBotConflict) {
 		t.Fatal("revoking the key allowed an in-flight answer or trial")
 	}
 	skip(rotating.Run)

@@ -8,7 +8,7 @@ import {
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import {
-  botLayout, dirtyState, editorFor, prepareActivation, profileComplete, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
+  botLayout, dirtyState, editorFor, hasAvailableLine, prepareActivation, profileComplete, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
 import { BotConversations } from './BotConversations'
@@ -78,6 +78,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const version = { revision: editor.revision, key_revision: data?.key_revision, publication_id: live?.id || null }
   const newAllowed = !!snapshot && snapshot.state.bots.length < snapshot.max_bots
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
+  const showChannel = bot?.tested && (live?.active || hasAvailableLine(data?.lines || [], bot.id))
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
   const compact = layout.compact
 
@@ -291,9 +292,9 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                   setSection(draft.knowledge.trim() ? 'profile' : 'knowledge')
                   requestAnimationFrame(() => fields.current?.querySelector<HTMLTextAreaElement>('textarea:placeholder-shown')?.focus())
                 } else if (!keyAvailable) show('openai')
-                else if (!bot.tested && layout.chat) host.current?.querySelector<HTMLTextAreaElement>('[aria-label="Pregunta de prueba"]')?.focus()
-                else setSection(bot.tested ? 'channel' : 'test')
-              }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : !bot.tested ? 'Probar' : 'Ver canal'}<ArrowRight size={15} /></button> :
+                else if (!showChannel && layout.chat) host.current?.querySelector<HTMLTextAreaElement>('[aria-label="Pregunta de prueba"]')?.focus()
+                else setSection(showChannel ? 'channel' : 'test')
+              }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : showChannel ? 'Ver canal' : 'Probar'}<ArrowRight size={15} /></button> :
                 <button type="button" disabled={blocked || !dirty.profile || !draft.name.trim()} className={primary} onClick={() => void save()}>
                   {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{!compact && ' borrador'}
                 </button>}
@@ -303,7 +304,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision} visible={layout.chat || testing} bot={bot} profile={draft}
           busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile} snapshot={snapshot} onKey={() => show('openai')}
           onAsk={(question, history) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history } })}
-          onChannel={() => setSection('channel')} />
+          onChannel={activePage === 'channel' ? undefined : () => setSection('channel')} />
       </div>
       {dialog === 'library' && <AdminFormDialog open title="Mis asistentes" description="Selecciona un borrador o una publicación." icon={Bot} size="password" onClose={close}
         footer={<button type="button" className={secondary} onClick={close}>Cerrar</button>} bodyClassName="!p-0">{library}</AdminFormDialog>}

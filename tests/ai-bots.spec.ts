@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import type { Assistant, Snapshot } from '../frontend/src/components/bots/botStudio'
+import { starterProfiles, type Assistant, type Snapshot } from '../frontend/src/components/bots/botStudio'
 
 test.setTimeout(120_000)
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
@@ -15,6 +15,7 @@ const profile: Assistant['profile'] = {
   examples: 'Cliente — ¿Abren los sábados?\nLuna — Los sábados descansamos. ¿Te vendría bien venir entre semana?',
 }
 const emptyUsage: Assistant['usage'] = { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null }
+const missingHours = 'No tengo el horario confirmado. ¿Quieres que te atienda alguien del equipo?'
 
 function fixture(empty: boolean): Snapshot {
   const line = { name: 'Sede Miraflores', phone: '51900000001', provider: 'whatsapp_cloud_api' as const, ready: true, device_id: 'api' }
@@ -38,10 +39,18 @@ function fixture(empty: boolean): Snapshot {
   }
 }
 
-async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' = 'ready') {
+async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' | 'private' = 'ready') {
   await page.setViewportSize({ width, height: width >= 1024 ? 960 : width === 320 ? 640 : 844 })
   const payload = fixture(mode === 'empty')
   const data = payload.state
+  if (mode === 'private') {
+    data.lines = []
+    data.bots = [{
+      ...data.bots[0], profile: { ...profile, ...starterProfiles[0].profile, knowledge: 'test', examples: '' },
+      tested: false, publication: null, usage: emptyUsage,
+    }]
+  }
+  const questions: { question: string; history: { question: string; answer: string }[] }[] = []
   const controls = [
     { id: 'ana', name: 'Ana Torres', phone: '51900000009', state: 'automatic', version: 'a'.repeat(64) },
     { id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64) },
@@ -98,10 +107,16 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
           data.key_revision++
         } else if (action === 'test' && bot) {
           actions.push('test')
-          if (!bot.tested) bot.tested = true
-          data.requests++
-          data.trials++
-          result = { reply: { text: '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?', handoff: false } }
+          questions.push({ question: body.question, history: body.history })
+          const local = body.question === 'Quiero hablar con un asesor'
+          const handoff = local || body.question === 'Sí' || body.question === 'Solicito un reembolso'
+          if (!local) {
+            data.requests++
+            data.trials++
+          }
+          if (!handoff) bot.tested = true
+          const answer = mode === 'private' ? missingHours : '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
+          result = { local, reply: { text: handoff ? '' : answer, handoff } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
           expect(body.settings.confirmed).toBe(true)
@@ -129,7 +144,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   await page.goto(baseURL + '/dashboard/bots', { waitUntil: 'domcontentloaded', timeout: 90_000 })
   await expect(page.getByRole('heading', { name: 'Bots con IA' })).toBeVisible({ timeout: 25000 })
   await expect(status !== 200 ? button(page, 'Volver a intentar') : page.getByLabel('Nombre del asistente')).toBeVisible({ timeout: 10000 })
-  return { actions, data, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
+  return { actions, data, questions, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
 async function capture(page: Page, name: string) {
@@ -240,7 +255,8 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await page.getByLabel('Pregunta de prueba').fill('¿Cuándo puedo visitarlos?')
   await button(page, 'Enviar prueba a OpenAI').click()
   await expect(page.getByRole('log')).toContainText('Miraflores')
-  await nav(page, /WhatsApp|Canal/).click()
+  if (await trial.isVisible()) await button(page, /Elegir línea/).click()
+  await expect(button(page, /Elegir línea/)).toHaveCount(0)
   await page.getByText('Recepción', { exact: true }).click()
   const contacts = page.getByLabel(/^Números de prueba/)
   await contacts.fill('+51 900 000 002')
@@ -253,6 +269,57 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await expect(dialog).toHaveCount(0)
   expect(app.actions).toEqual(['key', 'save', 'save', 'test', 'activate'])
   expect(app.data.bots[0].publication).toMatchObject({ provider: 'whatsapp_web', audience: 'pilot', pilot_phones: ['51900000004'] })
+  app.verify()
+})
+
+for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width, 'private')
+  const trial = nav(page, /Prueba/)
+  const input = page.getByLabel('Pregunta de prueba')
+  const log = page.getByRole('log', { name: 'Mensajes de prueba' })
+  const handoff = log.getByText('Derivación simulada al equipo')
+  const hours = '¿En qué horario atienden?'
+  if (await trial.isVisible()) await trial.click()
+  else await nav(page, /WhatsApp/).click()
+  await input.fill('Solicito un reembolso')
+  await input.press('Enter')
+  await expect(handoff).toBeVisible()
+  await expect(log).not.toContainText('Sin consumo de OpenAI')
+  await expect(log).not.toContainText('24 h')
+  await expect(button(page, /Elegir línea/)).toHaveCount(0)
+  expect(app.data.bots[0].tested).toBe(false)
+  await button(page, 'Reiniciar prueba').click()
+  await button(page, hours).click()
+  await expect(input).toHaveValue(hours)
+  await input.press('Enter')
+  await expect(log).toContainText(missingHours)
+  await expect(handoff).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('')
+  await expect(button(page, /Elegir línea/)).toHaveCount(0)
+  if (width === 1900) {
+    await expect(page.getByText('Sin líneas disponibles para activar.')).toBeVisible()
+    await expect(button(page, 'Activar piloto')).toBeDisabled()
+  }
+  await capture(page, 'sin-horario-' + width)
+  await input.fill('Sí')
+  await input.press('Enter')
+  await expect(handoff).toBeVisible()
+  await expect(log).not.toContainText('Sin consumo de OpenAI')
+  expect(app.questions.at(-1)).toEqual({ question: 'Sí', history: [{ question: hours, answer: missingHours }] })
+  expect(app.data.trials).toBe(7)
+  await input.fill('Quiero hablar con un asesor')
+  await input.press('Enter')
+  await expect(log).toContainText('Sin consumo de OpenAI')
+  await expect(handoff).toHaveCount(2)
+  expect(app.questions.at(-1)?.history).toEqual([])
+  expect(app.data.trials).toBe(7)
+  await expect(button(page, hours)).toBeInViewport()
+  await capture(page, 'derivacion-privada-' + width)
+  await button(page, hours).click()
+  await expect(input).toHaveValue(hours)
+  await expect(input).toBeFocused()
+  expect(app.actions).toEqual(['test', 'test', 'test', 'test'])
   app.verify()
 })
 

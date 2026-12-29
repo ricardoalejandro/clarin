@@ -88,8 +88,17 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	profile := domain.AIBotProfile{Name: "Luna", Tone: "friendly", Personality: "Directa", Topics: "Horarios", Boundaries: "No confirmar citas", Knowledge: "9 a 18"}
 	s.registerAIBotProvider(protected, func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 		trials++
-		if secret != key || p != profile || q != "¿Atienden hoy?" || len(h) != 0 {
+		if secret != key || p != profile {
 			t.Error("trial input changed")
+		}
+		if q == "Sí, por favor" {
+			if len(h) != 1 || h[0].Answer != "¿Quieres hablar con el equipo?" {
+				t.Error("missing previous offer in trial context")
+			}
+			return domain.AIBotReply{Handoff: true}, nil
+		}
+		if q != "¿En qué horario atienden?" || len(h) != 0 {
+			t.Error("trial question changed")
 		}
 		if trials == 1 {
 			return domain.AIBotReply{}, aibot.ErrKey
@@ -158,12 +167,28 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatal("local handoff called provider")
 	}
 	request("POST", path+"/activate", activate, 409, true)
-	trial["question"] = "¿Atienden hoy?"
+	trial["question"] = "¿En qué horario atienden?"
 	if !bytes.Contains(request("POST", path+"/test", trial, http.StatusFailedDependency, true), []byte(aibot.ErrKey.Error())) {
 		t.Fatal("trial did not report the provider rejection")
 	}
 	request("POST", path+"/activate", activate, 409, true)
-	request("POST", path+"/test", trial, 200, true)
+	// Accepting an offer can be a valid model decision without proving that
+	// the assistant has answered a question. Only a reply unlocks activation.
+	accept := body{"revision": 1, "key_revision": 1, "question": "Sí, por favor",
+		"history": []domain.AIBotTurn{{Question: "¿Y los sábados?", Answer: "¿Quieres hablar con el equipo?"}}}
+	var result struct {
+		Reply domain.AIBotReply `json:"reply"`
+		Local bool              `json:"local"`
+	}
+	check(json.Unmarshal(request("POST", path+"/test", accept, 200, true), &result))
+	if !result.Reply.Handoff || result.Reply.Text != "" || result.Local {
+		t.Fatal("expected a simulated provider handoff")
+	}
+	request("POST", path+"/activate", activate, 409, true)
+	check(json.Unmarshal(request("POST", path+"/test", trial, 200, true), &result))
+	if result.Reply.Handoff || result.Reply.Text != "De 9 a 18." || result.Local {
+		t.Fatal("expected the verified hours in the trial chat")
+	}
 	settings.Confirmed = false
 	activate["settings"] = settings
 	request("POST", path+"/activate", activate, 400, true)
@@ -178,7 +203,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		State repository.AIBotOverview `json:"state"`
 	}
 	check(json.Unmarshal(request("GET", "", nil, 200, true), &overview))
-	if len(overview.State.Bots) != 1 || !overview.State.Bots[0].Tested || overview.State.Trials != 2 ||
+	if len(overview.State.Bots) != 1 || !overview.State.Bots[0].Tested || overview.State.Trials != 3 ||
 		overview.State.Bots[0].Publication == nil || !overview.State.Bots[0].Publication.Ready {
 		t.Fatal("unexpected state after activation")
 	}
@@ -371,7 +396,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	process("Sin confirmación", "uncertain")
 	process("Mensaje posterior", "skipped")
 	control(list("protected"), "resume", 409)
-	if answered != 8 || sends != 4 || trials != 2 {
+	if answered != 8 || sends != 4 || trials != 3 {
 		t.Fatalf("unexpected provider calls responses=%d WhatsApp=%d trials=%d", answered, sends, trials)
 	}
 	request("DELETE", "/openai", body{"key_revision": 1, "confirmed": true}, 200, true)
