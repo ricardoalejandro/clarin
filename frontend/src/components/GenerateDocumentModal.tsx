@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import { X, FileText, Download, Loader2, Sparkles, ArrowLeft, Eye } from 'lucide-react'
 import { api } from '@/lib/api'
-import { getAuthScope } from '@/lib/authScope'
+import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
+import { prepareDocumentRecipients } from '@/lib/documents/prepareDocumentRecipients'
 import { useDocumentLibrary } from '@/lib/documents/useDocumentLibrary'
 import type { DocumentTemplate } from '@/types/document'
 import type { Lead } from '@/types/contact'
@@ -20,7 +21,13 @@ interface Props {
   onClose: () => void
 }
 
-export default function GenerateDocumentModal({ lead, onClose }: Props) {
+export default function GenerateDocumentModal(props: Props) {
+  const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
+  if (isAuthIdentityChanging(scope)) return null
+  return <DocumentPreview key={`${scope}:${props.lead.id}:${props.lead.contact_id}`} {...props} />
+}
+
+function DocumentPreview({ lead, onClose }: Props) {
   const library = useDocumentLibrary()
   const { templates, loading } = library
   const generation = useRef<AbortController | null>(null)
@@ -77,15 +84,11 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
       }
       const fullTemplate = fullRes.data.template
 
-      // Enrich lead with custom field values if available
-      const enrichedLead = { ...lead }
-      if (lead.contact_id && (!lead.custom_field_values || lead.custom_field_values.length === 0)) {
-        try {
-          const cfRes = await api<{ values: any[] }>(`/api/contacts/${lead.contact_id}/custom-fields`, { signal: controller.signal })
-          if (cfRes.success && Array.isArray(cfRes.data?.values)) {
-            enrichedLead.custom_field_values = cfRes.data.values
-          }
-        } catch { /* non-critical */ }
+      const { recipients, issue } = await prepareDocumentRecipients(fullTemplate, [lead], controller.signal)
+      if (!current()) return
+      if (issue) {
+        setError(issue.failures.get(lead.id) || 'No se pudieron consultar los campos personalizados.')
+        return
       }
 
       const opts: RenderOptions = {
@@ -93,7 +96,7 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
         scale: 4, // HD (~200 DPI)
         signal: controller.signal,
       }
-      const blob = await generateForLead(fullTemplate, enrichedLead, opts)
+      const blob = await generateForLead(fullTemplate, recipients[0], opts)
       if (!current()) return
       const leadName = `${lead.name || ''} ${lead.last_name || ''}`.trim() || lead.phone || 'documento'
       const safeName = leadName.replace(/[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\s_-]/g, '').replace(/\s+/g, '_')
@@ -169,7 +172,7 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
               <p className="text-xs text-slate-500">{previewUrl ? previewFilename : leadFullName}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 hover:bg-slate-100 rounded-lg transition">
+          <button onClick={onClose} aria-label="Cerrar" className="p-1.5 hover:bg-slate-100 rounded-lg transition">
             <X className="w-4 h-4 text-slate-400" />
           </button>
         </div>
@@ -210,7 +213,8 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
                   {templates.map(t => (
                     <button
                       key={t.id}
-                      onClick={() => setSelectedTemplate(t)}
+                      disabled={generating}
+                      onClick={() => { setSelectedTemplate(t); setError('') }}
                       className={`flex flex-col items-start p-3 rounded-xl border-2 transition text-left ${
                         selectedTemplate?.id === t.id
                           ? 'border-emerald-500 bg-emerald-50'
@@ -261,7 +265,7 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
           )}
 
           {error && (
-            <p className="text-xs text-red-500 bg-red-50 px-3 py-2 rounded-lg">{error}</p>
+            <p role="alert" className="text-sm text-rose-800 bg-rose-50 px-3 py-2 rounded-lg">{error}</p>
           )}
         </div>
 
@@ -304,7 +308,7 @@ export default function GenerateDocumentModal({ lead, onClose }: Props) {
                 ) : (
                   <>
                     <Eye className="w-4 h-4" />
-                    Generar y previsualizar
+                    {error ? 'Reintentar' : 'Generar y previsualizar'}
                   </>
                 )}
               </button>

@@ -181,7 +181,7 @@ function DocumentsLibrary() {
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Plantillas</h1>
-        <p className="mt-1 text-sm text-slate-500">Diseña fichas, certificados y documentos con los datos de tus contactos.</p>
+        <p className="mt-1 text-sm text-slate-600">Diseña certificados, fichas personalizadas y piezas para redes.</p>
       </div>
       <div className="flex flex-wrap gap-2">
         <input type="file" accept=".json,application/json" ref={importRef} className="hidden"

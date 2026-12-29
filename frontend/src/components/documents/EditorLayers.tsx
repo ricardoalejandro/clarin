@@ -14,7 +14,7 @@ import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { Group, type Canvas, type FabricObject } from '@/lib/fabric/runtime'
 import { editorSelection, isObjectLocked, normalizeEditorColor } from '@/lib/fabric/editorModel'
 import {
-  layerLabel, layerMatches, moveEditorLayers, selectEditorLayers, selectLayerRange, setEditorLayerLocks,
+  layerLabel, layerMatches, moveEditorLayers, resolveEditorLayerTarget, selectEditorLayers, selectLayerRange, setEditorLayerLocks,
 } from '@/lib/fabric/editorLayers'
 
 type Layer = FabricObject & { objectId?: string; elementName?: string; text?: unknown; isDynamic?: boolean }
@@ -136,11 +136,8 @@ export default function EditorLayers({ objects, selected, canvas, onChange, onEd
   const selectionFor = (layer: FabricObject) => selected.includes(layer) ? selected : [layer]
   const select = (layer: FabricObject, event: MouseEvent) => {
     if (!canvas) return
-    let target = layer
-    for (let ancestor = layer.parent; ancestor; ancestor = ancestor.parent) {
-      if (isObjectLocked(ancestor) || !ancestor.visible) target = ancestor
-    }
-    if (!target.visible) {
+    const target = resolveEditorLayerTarget(layer)
+    if (!target) {
       setAnnouncement('Muestra la capa para poder seleccionarla.')
       return
     }

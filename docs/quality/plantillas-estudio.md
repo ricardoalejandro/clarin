@@ -2,9 +2,9 @@
 
 ## Decisión técnica
 
-El objetivo es diseñar documentos imprimibles con datos variables. La unidad de trabajo es una página en milímetros, con objetos ordenados por profundidad. Una pista de vídeo requiere información temporal y codificación multimedia que el generador de certificados, fichas y credenciales no utiliza.
+Plantillas se usa para dos salidas. Los documentos impresos conservan sus medidas físicas y sus datos variables. Las piezas de redes identifican la proporción y el tamaño del archivo final en píxeles. Ambos flujos mantienen un único lienzo editable y pueden alimentar la biblioteca privada de Estudio Meta. Una línea de tiempo de vídeo necesitaría codificación, pistas y otro tipo de proyecto.
 
-Se mantienen dos dependencias del frontend, verificadas en los paquetes instalados. Esta entrega no incorpora librerías nuevas. Las cuatro composiciones, sus paletas y sus ornamentos geométricos son originales. No se importaron ejecutables, recursos de marca, interfaces, código de Adobe ni material procedente de descompilación.
+Se conservan las dependencias del frontend, verificadas en los paquetes instalados. Las ocho composiciones, sus paletas y sus ornamentos geométricos son originales. Esta entrega no incorpora código de Adobe, código descompilado, recursos de marca ni dependencias nuevas de edición.
 
 | Componente aprovechado | Licencia y evidencia | Uso |
 | --- | --- | --- |
@@ -25,6 +25,19 @@ Se contrastaron el propósito declarado y las licencias públicas. La licencia d
 | [OpenCut](https://github.com/OpenCut-app/OpenCut) | [MIT](https://raw.githubusercontent.com/OpenCut-app/OpenCut/main/LICENSE). | Su organización en paneles resulta útil como referencia de interacción. Las pistas, clips y códecs añadirían peso y un segundo formato de proyecto. |
 | [OpenVideo](https://github.com/openvideodev/react-video-editor) | [Licencia propia](https://github.com/openvideodev/react-video-editor/blob/main/LICENSE). | La modalidad gratuita contempla particulares, organizaciones sin ánimo de lucro, evaluación y empresas de hasta tres empleados. Limita la comercialización de derivados. Otras entidades requieren licencia empresarial. Se excluyó. |
 | [Konva](https://github.com/konvajs/konva) | [MIT](https://github.com/konvajs/konva/blob/master/LICENSE). | Alternativa válida para gráficos 2D. Mantener Fabric evita un segundo motor y la conversión de modelos, grupos, marcadores y exportaciones existentes. |
+| [adobe-project-skills](https://github.com/KyleTryon/adobe-project-skills) | MIT para el repositorio. | Herramientas para interpretar formatos de proyecto como `.prproj`. No proporcionan un lienzo web compatible con las fichas de Clarín. |
+| [pdfme 6.2.8](https://github.com/pdfme/pdfme/tree/3a86609aee27ca44bbda3f382ed96a4593bff201) | MIT. | Opción para un generador nuevo de PDF. El formato de capas sería otro. |
+| [Ascentspark React Image Editor 1.3.0](https://github.com/ascentspark/react-image-editor/tree/125ae084c4f68dc516702440e4e0d20ab17e581c) | MIT para el editor. Los módulos opcionales con otras licencias se dejaron fuera del ensayo. | Es un posible editor de imágenes individuales. La salida aplana las capas y los datos variables. |
+
+### Ensayos aislados con editores externos
+
+La descripción de la consulta coincide en parte con [FilmCraft](https://github.com/storytold/filmcraft/blob/94a22d7a833d8897bce35291a406ce36b6ad4265/README.md). El proyecto se presenta como una implementación independiente. No se pudo determinar si era el repositorio exacto que se mencionó.
+
+Probamos dos alternativas de uso web en directorios independientes. El navegador trabajó con material sintético y no se observaron peticiones externas durante los recorridos. El archivo de dependencias de Clarín permaneció intacto.
+
+* **pdfme** guardó cuatro capas en formato propio, incluido un QR. El generador produjo un PDF A5 de dos páginas. Su entrada rechazó el certificado V3 de 35 capas de Clarín. A 390 px, el prototipo mantuvo un ancho de contenido de 1.400 px. Haría falta adaptar el formato, los datos variables y la interacción táctil.
+* **Ascentspark** abrió una imagen de 640 × 360. La exportación con la configuración inicial midió 1.018 × 791 e incorporó márgenes. Al fijar proporción y tamaño de destino, el modo avanzado sí entregó 640 × 360. El modo básico dio 640 × 359 en la prueba correspondiente. El contrato de salida fue una imagen.
+* **Decisión**. Mantener el motor de Clarín conserva la edición por objetos, el formato de diseños guardados, los campos vinculados, el historial y la exportación individual o por lote. Integrar un segundo editor completo exigiría una migración y una verificación de equivalencia que estos ensayos no demostraron.
 
 ## Compatibilidad con imágenes de documentos anteriores
 
@@ -32,7 +45,11 @@ Al abrir una plantilla V2, el tamaño del marco se aplica una sola vez a la imag
 
 ## Cómo comprobarlo
 
-- En **Plantillas**, elegir certificado A4 horizontal, ficha A4 vertical, invitación A5 o credencial de 85 × 55 mm. Probar las paletas Marino y oro, Jade, Terracota y Violeta. Hasta pulsar **Crear y diseñar** se trabaja localmente.
+- En **Plantillas** se puede empezar en blanco o elegir uno de ocho diseños. **Impresión** contiene certificado, ficha, invitación, credencial y diploma. **Redes** incluye Ciclo de charlas, Taller de cerámica y Feria del libro. Probar las paletas Marino y oro, Jade, Terracota y Violeta. Hasta pulsar **Crear y diseñar** se trabaja localmente.
+- En un texto elegir **Editar texto y campos**. Insertar uno o varios campos en el cursor, conservar el resto de la frase y aplicar con Ctrl o ⌘ + S. Esc cancela. La clave explícita `{{personalizado:notas}}` identifica el campo personalizado si existe un nombre reservado. Comprobar que la vista previa se corresponda con el valor seleccionado y que volver a abrir el diseño recupere los marcadores.
+- En **Vista previa**, elegir un nombre largo y limitar el ancho de su capa. Se comprueban las líneas que compone Fabric y los márgenes de los campos o frases vinculadas. **Ir a capa** respeta grupos, visibilidad y bloqueo. Los saltos manuales son intencionados. Esta ayuda no verifica solapamientos, máscaras, texto sobre trazados ni todos los datos reales del lote.
+- En **Exportar** elegir PNG o JPEG en el perfil **Redes**. Verificar 1080 × 1080, 1080 × 1350 y 1080 × 1920 px según la página. La preferencia habitual de impresión se mantiene y el archivo descargado no se publica.
+- Para un lote, comparar los destinatarios seleccionados con la lista al recibir una actualización. Eliminar o reasignar un destinatario antes de terminar obliga a revisar la selección. Comprobar que los campos personalizados solo se consulten para capas visibles que los requieren. Si faltan respuestas, la descarga parcial requiere una decisión explícita. Comprobar 50 personas del mismo nombre sin sobreescribir archivos.
 - En **Propiedades**, cambiar la paleta de una composición reconocida. Se actualizan el papel y los colores originales de las capas visibles y desbloqueadas. Se conservan los colores personalizados, imágenes, textos y geometrías. **Deshacer** revierte la operación completa.
 - En **Diseños**, aplicar una composición a una página existente. El editor pide confirmar antes de sustituir las capas, tamaño, guías y fondo. El nombre del archivo se conserva. **Deshacer** restaura la composición anterior y **Rehacer** recupera la elegida.
 - En **Capas**, buscar por nombre, seleccionar un intervalo con Mayús o alternar capas con Ctrl o ⌘. En pantallas táctiles se ofrece selección múltiple. La búsqueda espera 500 ms y se limpia de inmediato. El orden se modifica entre elementos del mismo nivel con el filtro vacío. El bloqueo explícito persiste en el documento.
@@ -76,7 +93,7 @@ CLARIN_TEMPLATES_STUDIO_QA=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3011 \
 
 La variable opcional `CLARIN_TEMPLATES_QA_EVIDENCE_DIR` permite guardar capturas locales. La prueba limita el servidor a la interfaz de bucle local, simula la sesión, las API y la conexión WebSocket de la cuenta. Se ejercitan los componentes reales del panel, Fabric y el renderizado de imágenes. La integración con base de datos, almacenamiento y permisos reales corresponde a [las pruebas de aceptación nativas](../../tests/templates-quality-live.spec.ts).
 
-Pasaron las 167 pruebas de 22 archivos y la comprobación de TypeScript. Las pruebas de lienzo comprueban medidas, márgenes, esquinas y proporciones en los tres formatos de Instagram. Los seis recorridos para Chromium cubren la comparación byte por byte del JPEG visible y el recibido en la API simulada, la selección con teclado y el guardado de una historia a 320 px. Incluyen las vistas de 320, 375, 768, 1024, 1280 y 1440 px, el estado vacío, la recuperación tras un error, la edición de capas y el cambio de ancho al abrir Eros.
+En la primera fase pasaron las 167 pruebas de 22 archivos y la comprobación de TypeScript. Las pruebas de lienzo comprueban medidas, márgenes, esquinas y proporciones en los tres formatos de Instagram. Los seis recorridos para Chromium cubren la comparación byte por byte del JPEG visible y el recibido en la API simulada, la selección con teclado y el guardado de una historia a 320 px. Incluyen las vistas de 320, 375, 768, 1024, 1280 y 1440 px, el estado vacío, la recuperación tras un error, la edición de capas y el cambio de ancho al abrir Eros.
 
 ### Pruebas con el servidor y almacenamiento real de laboratorio
 

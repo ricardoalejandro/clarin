@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DocumentTemplate } from '@/types/document'
 import { DYNAMIC_FIELD_CATEGORIES, MM_TO_PX } from '@/lib/fabric/constants'
-import { buildDocumentDesign, chooseDesign, DESIGN_PALETTES, DOCUMENT_DESIGNS, designIds, type DesignPalette } from './designs'
+import { buildDocumentDesign, chooseDesign, DESIGN_PALETTES, DOCUMENT_DESIGNS, designIds, socialDesignSize, type DesignPalette } from './designs'
+import { studioImageFormats } from './studioImage'
 import { previewDocument } from './designPreview'
 import { validateDocumentTemplate } from './documentValidation'
 
@@ -35,7 +36,13 @@ describe.each(designIds)('editable design %s', id => {
         fields.add(object.fieldName)
       }
     }
-    expect(fields.has('nombre_completo')).toBe(true)
+    const dimensions = socialDesignSize(id)
+    if (dimensions) {
+      expect(fields.size).toBe(0)
+      expect(studioImageFormats[dimensions.format].frame).toEqual({ width: dimensions.width, height: dimensions.height })
+    } else {
+      expect(fields.has('nombre_completo')).toBe(true)
+    }
     expect([...fields]).toEqual(design.fields_used)
     expect(JSON.stringify(design)).not.toMatch(/https?:|data:|blob:/)
   })
@@ -45,8 +52,14 @@ describe.each(designIds)('editable design %s', id => {
     const before = JSON.stringify(template)
     const proof = previewDocument(template, 'example')
     const long = previewDocument(template, 'long')
-    expect(JSON.stringify(proof.snapshot)).toContain('Alex Rivera Modelo')
-    expect(JSON.stringify(long.snapshot)).toContain('Alex Valentina Rivera de la Cruz Montenegro')
+    if (socialDesignSize(id)) {
+      expect(proof.snapshot.canvasJson).toEqual(template.canvas_json)
+      expect(long.snapshot.canvasJson).toEqual(template.canvas_json)
+      expect(JSON.stringify(proof.snapshot)).not.toMatch(/Rivera|Modelo/)
+    } else {
+      expect(JSON.stringify(proof.snapshot)).toContain('Alex Rivera Modelo')
+      expect(JSON.stringify(long.snapshot)).toContain('Alex Valentina Rivera de la Cruz Montenegro')
+    }
     expect(JSON.stringify(long.snapshot)).not.toContain('{{')
     expect(proof.missing).toEqual([])
     expect(Math.max(proof.snapshot.width, proof.snapshot.height) * proof.multiplier).toBeLessThanOrEqual(1800.001)

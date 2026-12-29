@@ -1,5 +1,6 @@
 import type { Canvas, StaticCanvas } from 'fabric'
 import { validateDocumentCanvas } from '@/lib/documents/documentValidation'
+import { reviewFields, type FieldNotice } from './fieldReview'
 export const DOCUMENT_EXPORT_PROFILES = {
   compact: { label: 'Ligero', dpi: 96, quality: 0.72 },
   balanced: { label: 'Equilibrado', dpi: 150, quality: 0.85 },
@@ -14,6 +15,8 @@ export interface ExportOptions {
   transparent?: boolean
   signal?: AbortSignal
   jpegFrame?: { width: number; height: number }
+  onFieldReview?: (notices: FieldNotice[]) => void
+  inlineLayers?: ReadonlySet<string>
 }
 export interface DocumentRenderSnapshot { canvasJson: Record<string, unknown>; width: number; height: number }
 export function documentExportGeometry(width: number, height: number, options: Pick<ExportOptions, 'dpi' | 'multiplier'>) {
@@ -38,6 +41,10 @@ export async function renderDocumentSnapshotWithPreview(snapshot: DocumentRender
     if (options.transparent && options.format === 'png') canvas.backgroundColor = ''
     else if (!canvas.backgroundColor) canvas.backgroundColor = '#ffffff'
     canvas.setViewportTransform([1, 0, 0, 1, 0, 0]); canvas.renderAll(); abortCheck(options.signal)
+    if (options.onFieldReview) {
+      // Advisory only. An unsupported layout cannot prevent a preview or export.
+      try { options.onFieldReview(reviewFields(canvas, options.inlineLayers)) } catch { /* Keep the rendered image available. */ }
+    }
     const quality = Math.min(1, Math.max(0.1, options.quality ?? 0.85))
     const element = canvas.toCanvasElement(geometry.multiplier, { left: 0, top: 0, width: snapshot.width, height: snapshot.height })
     let output = element

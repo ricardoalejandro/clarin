@@ -40,6 +40,18 @@ export function selectLayerRange<T>(siblings: T[], previous: T[], target: T, anc
   return [target]
 }
 
+/** Resolve before opening groups. Fabric keeps a group's lock on the group
+ * itself, so selecting a child directly would expose its transform handles. */
+export function resolveEditorLayerTarget(layer: FabricObject): FabricObject | null {
+  if (!layer.visible) return null
+  let target = layer
+  for (let parent = layer.parent; parent; parent = parent.parent) {
+    if (!parent.visible) return null
+    if (isObjectLocked(parent)) target = parent
+  }
+  return target
+}
+
 export function selectEditorLayers(canvas: Canvas, layers: FabricObject[]) {
   canvas.discardActiveObject()
   if (layers.length) canvas.setActiveObject(layers.length === 1 ? layers[0] : new ActiveSelection(layers, { canvas }))

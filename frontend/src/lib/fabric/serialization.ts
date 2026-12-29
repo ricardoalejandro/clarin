@@ -10,6 +10,7 @@ import {
 import {preflightDocumentImages} from './imageBudget'
 import { restoreEditorLocks } from './editorModel'
 import { DynamicText } from './objects'
+import { documentMarkers } from '@/lib/documents/fieldSyntax'
 import { CUSTOM_PROPS, MM_TO_PX, DYNAMIC_COLOR, GOOGLE_FONTS_URL } from './constants'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -282,7 +283,7 @@ export function extractFieldsUsed(canvas: Canvas): string[] {
       const item = obj as FabricObject & { fieldName?: string; isDynamic?: boolean; text?: string; getObjects?: () => FabricObject[] }
       if (item.isDynamic && typeof item.fieldName === 'string' && item.fieldName) fields.add(item.fieldName)
       else if (typeof item.text === 'string') {
-        for (const match of item.text.matchAll(/\{\{(\w+)\}\}/g)) fields.add(match[1])
+        for (const match of item.text.matchAll(documentMarkers())) fields.add(match[1])
       }
       if (typeof item.getObjects === 'function') visit(item.getObjects())
     }

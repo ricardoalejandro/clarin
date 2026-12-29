@@ -1,11 +1,12 @@
 'use client'
 import { useEffect, useId, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Images, Loader2, LockKeyhole, Scan, ZoomIn, ZoomOut } from 'lucide-react'
+import { AlertCircle, ArrowUpRight, CheckCircle2, ChevronLeft, ChevronRight, Images, Loader2, LockKeyhole, Scan, ZoomIn, ZoomOut } from 'lucide-react'
 import { StorageDialog as DocumentDialog } from '@/components/storage/StorageDialog'
 import { getAuthScope } from '@/lib/authScope'
 import { withDocumentRequestDeadline, DocumentRequestTimeoutError } from '@/lib/documents/documentRequest'
 import { previewDocument, type PreviewMode } from '@/lib/documents/designPreview'
 import { renderDocumentSnapshot } from '@/lib/fabric/export'
+import type { FieldNotice } from '@/lib/fabric/fieldReview'
 import { studioImageFormats, studioImageSize, type StudioImageFormat } from '@/lib/documents/studioImage'
 import { useStudioImage } from './useStudioImage'
 import type { DocumentTemplate } from '@/types/document'
@@ -35,11 +36,50 @@ function OutputFormat({ value, disabled, onChange }: {
   </fieldset>
 }
 
-export default function DesignPreviewDialog({ template, onClose }: { template: DocumentTemplate; onClose: () => void }) {
+type SelectLayer = (objectId: string) => void
+
+function FieldReview({ notices, onSelectLayer }: { notices: FieldNotice[]; onSelectLayer?: SelectLayer }) {
+  const [index, setIndex] = useState(0)
+  const { layer, objectId, wrappedLines, outsidePage } = notices[index]
+  const control = 'grid size-11 shrink-0 place-items-center rounded-xl hover:bg-amber-100 focus-visible:outline-emerald-700 disabled:opacity-35'
+  return <section aria-label="Revisión antes de imprimir"
+    className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
+    <div className="flex min-w-0 flex-auto basis-56 items-start gap-2">
+      <AlertCircle aria-hidden size={16} className="mt-0.5 shrink-0 text-amber-700" />
+      <div className="min-w-0 text-xs leading-5" aria-live="polite" aria-atomic="true">
+        <h3 className="font-semibold">Revisión antes de imprimir
+          {notices.length > 1 && <span className="ml-2 whitespace-nowrap font-normal tabular-nums">{index + 1} de {notices.length}</span>}
+        </h3>
+        <p className="[overflow-wrap:anywhere]"><strong className="font-medium">{layer}</strong> · {wrappedLines
+          ? `El texto ocupa ${wrappedLines} líneas${outsidePage ? ' y sale de la página' : ''}.`
+          : 'El texto sale de la página.'}</p>
+      </div>
+    </div>
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+      {objectId && onSelectLayer && <button type="button" aria-label={'Ir a capa ' + layer} onClick={() => onSelectLayer(objectId)}
+        className="inline-flex min-h-11 items-center gap-1 rounded-xl px-2 text-xs font-semibold text-emerald-800 hover:bg-white focus-visible:outline-emerald-700">
+        Ir a capa <ArrowUpRight aria-hidden size={15} />
+      </button>}
+      {notices.length > 1 && <>
+        <button type="button" aria-label="Aviso anterior" className={control} disabled={index === 0}
+          onClick={() => setIndex(index - 1)}><ChevronLeft aria-hidden size={17} /></button>
+        <button type="button" aria-label="Aviso siguiente" className={control} disabled={index === notices.length - 1}
+          onClick={() => setIndex(index + 1)}><ChevronRight aria-hidden size={17} /></button>
+      </>}
+    </div>
+  </section>
+}
+
+export default function DesignPreviewDialog({ template, onClose, onSelectLayer }: {
+  template: DocumentTemplate; onClose: () => void; onSelectLayer?: SelectLayer
+}) {
   const [mode, setMode] = useState<PreviewMode>(template.fields_used.length ? 'example' : 'markers')
   const [enlarged, setEnlarged] = useState(false)
   const [retry, setRetry] = useState(0)
-  const [picture, setPicture] = useState<{ url: string; missing: string[]; mode: PreviewMode } | null>(null)
+  const [rendered, setPicture] = useState<{
+    url: string; missing: string[]; mode: PreviewMode; notices: FieldNotice[]; source: DocumentTemplate; scope: string
+  } | null>(null)
+  const picture = rendered?.source === template && rendered.mode === mode && rendered.scope === getAuthScope() ? rendered : null
   const [error, setError] = useState('')
   const close = useRef<HTMLButtonElement>(null)
   const studioButton = useRef<HTMLButtonElement>(null)
@@ -68,11 +108,15 @@ export default function DesignPreviewDialog({ template, onClose }: { template: D
     setError('')
     setEnlarged(false)
     void withDocumentRequestDeadline(async signal => {
-      const { snapshot, multiplier, missing } = previewDocument(template, mode)
-      const blob = await renderDocumentSnapshot(snapshot, { format: 'png', multiplier, signal })
+      const { snapshot, multiplier, missing, inlineLayers } = previewDocument(template, mode)
+      let notices: FieldNotice[] = []
+      const blob = await renderDocumentSnapshot(snapshot, {
+        format: 'png', multiplier, signal, inlineLayers,
+        onFieldReview: mode === 'markers' ? undefined : findings => { notices = findings },
+      })
       if (!signal.aborted && current()) {
         url = URL.createObjectURL(blob)
-        setPicture({ url, missing, mode })
+        setPicture({ url, missing, mode, notices, source: template, scope })
       }
     }, controller.signal).catch(reason => {
       if (!current()) return
@@ -159,7 +203,7 @@ export default function DesignPreviewDialog({ template, onClose }: { template: D
           className={`min-h-11 rounded-xl px-3 text-xs font-medium ${mode === option ? 'bg-emerald-50 text-emerald-800' : 'text-slate-600 hover:bg-slate-100'}`}>
           {modes[option]}
         </button>)}
-      {studio.available && <button ref={studioButton} type="button" onClick={() => void studio.prepare()} disabled={!picture || picture.mode !== mode}
+      {studio.available && <button ref={studioButton} type="button" onClick={() => void studio.prepare()} disabled={!picture}
         className="ml-auto flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50">
         <Images size={16} aria-hidden />Guardar en Estudio Meta
       </button>}
@@ -172,10 +216,12 @@ export default function DesignPreviewDialog({ template, onClose }: { template: D
     {!!picture?.missing.length && <p className="mb-3 break-words text-xs text-amber-800">
       Campos sin valor de ejemplo ({picture.missing.length}) · {picture.missing.slice(0, 6).join(', ')}{picture.missing.length > 6 ? '…' : ''}
     </p>}
+    {!!picture?.notices.length && <FieldReview key={picture.url} notices={picture.notices}
+      onSelectLayer={onSelectLayer && (id => { if (picture.scope === getAuthScope()) onSelectLayer(id) })} />}
     <div className="flex min-h-44 overflow-x-auto rounded-2xl bg-slate-100 p-3">
       {error ? <div role="alert" className="m-auto text-center text-sm text-rose-800">
         <p>{error}</p><button type="button" className="mt-2 min-h-11 rounded-xl border border-rose-200 px-4" onClick={() => setRetry(n => n + 1)}>Reintentar</button>
-      </div> : picture && picture.mode === mode
+      </div> : picture
         ? <img src={picture.url} alt={'Vista previa · ' + modes[mode]} className={enlarged ? 'm-auto max-w-none shrink-0 shadow' : 'm-auto max-h-[55dvh] max-w-full object-contain shadow'} />
         : <p role="status" className="m-auto flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />Preparando vista previa…</p>}
     </div>

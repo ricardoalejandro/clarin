@@ -125,11 +125,16 @@ it('bounds library loading and creation without accepting late results or losing
 
 it('presenta los diseños por su nombre, con formato y medidas separados del texto de muestra', async () => {
   render(<DocumentsPage />)
+  expect(screen.getAllByRole('button', { name: /^Diseñar con / }).slice(0, 2).map(item => item.getAttribute('aria-label')))
+    .toEqual(['Diseñar con Certificado de participación', 'Diseñar con Taller de cerámica'])
   await screen.findByText('Ficha original')
   expect(screen.getByRole('button', { name: 'Nueva plantilla' })).toHaveClass('bg-emerald-700', 'text-white', 'hover:bg-emerald-800')
   for (const design of Object.values(DOCUMENT_DESIGNS)) {
     const button = screen.getByRole('button', { name: 'Diseñar con ' + design.name })
-    expect(button).toHaveAccessibleDescription(design.format + ' · ' + design.width + ' × ' + design.height + ' mm')
+    const dimensions = 'output' in design
+      ? { square: '1080 × 1080 px', portrait: '1080 × 1350 px', story: '1080 × 1920 px' }[design.output]
+      : design.width + ' × ' + design.height + ' mm'
+    expect(button).toHaveAccessibleDescription(design.format + ' · ' + dimensions)
     expect(button.querySelector('svg')).toBeNull()
     expect(button.parentElement?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   }

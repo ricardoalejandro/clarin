@@ -1,11 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { orderLayers, selectLayerRange } from './editorLayers'
+import { orderLayers, resolveEditorLayerTarget, selectLayerRange } from './editorLayers'
+import { applyObjectLock } from './editorModel'
+import { Group, Rect } from './runtime'
 import { editorShortcutCommand } from './editorCommands'
 import { fitEditorBounds, rulerSteps, supportsDockedPanel } from './editorViewport'
 import { MM_TO_PX, ZOOM_MAX, ZOOM_MIN } from './constants'
 
 describe('page layers', () => {
   const stack = ['a', 'b', 'c', 'd', 'e']
+  it('stops at the outermost locked group and refuses any hidden layer in the path', () => {
+    const child = new Rect({ width: 20, height: 10 })
+    const inner = new Group([child])
+    const outer = new Group([inner])
+    expect(resolveEditorLayerTarget(child)).toBe(child)
+    applyObjectLock(inner, true)
+    expect(resolveEditorLayerTarget(child)).toBe(inner)
+    applyObjectLock(outer, true)
+    expect(resolveEditorLayerTarget(child)).toBe(outer)
+    inner.set('visible', false)
+    expect(resolveEditorLayerTarget(child)).toBeNull()
+    inner.set('visible', true)
+    child.set('visible', false)
+    expect(resolveEditorLayerTarget(child)).toBeNull()
+    expect(outer.interactive).toBe(false)
+    expect(inner.interactive).toBe(false)
+    expect(child.lockMovementX).toBe(false)
+  })
   it('moves contiguous and disjoint selections without changing their relative order', () => {
     expect(orderLayers(stack, ['c', 'b'], 'up')).toEqual(['a', 'd', 'b', 'c', 'e'])
     expect(orderLayers(stack, ['d', 'b'], 'up')).toEqual(['a', 'c', 'b', 'e', 'd'])

@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const base = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3001'
@@ -34,7 +35,7 @@ type Template = {
   canvas_json: { fabricJson?: { objects: PageLayer[] } }; thumbnail_url: string; fields_used: string[]
 }
 
-async function mockDocuments(page: Page) {
+async function mockDocuments(page: Page, options: { narrowName?: boolean } = {}) {
   let row: Template = {
     id: 'studio-test', account_id: 'sample', name: 'Página en blanco', revision: 1, page_width: 210, page_height: 297, page_orientation: 'portrait',
     canvas_json: {}, thumbnail_url: '', fields_used: [],
@@ -81,7 +82,9 @@ async function mockDocuments(page: Page) {
       const id = '10000000-0000-4000-8000-000000000019'
       return reply({ asset: { id, kind: 'image', size: file.length, url: 'asset:' + id + '.jpg' } })
     }
-    if (path === '/api/custom-fields/') return reply({ fields: [] })
+    if (path === '/api/custom-fields/' || path === '/api/custom-fields') return reply({ fields: [
+      { id: 'custom-1', name: 'Notas', slug: 'notas' }, { id: 'custom-2', name: 'Sede', slug: 'sede' },
+    ] })
     if (path === '/api/document-templates/assets') {
       const body = req.postDataBuffer()!
       jpeg = body.subarray(body.indexOf(Buffer.from([255, 216, 255])), body.lastIndexOf(Buffer.from([255, 217])) + 2)
@@ -94,6 +97,13 @@ async function mockDocuments(page: Page) {
       const body = req.postDataJSON() as Template
       writes.push(body)
       row = { ...row, ...body, revision: row.revision + 1, updated_at: '2026-10-20T12:00:00Z' }
+      if (options.narrowName && req.method() === 'POST') {
+        // Emulate a saved design with room for the brief example but not
+        // the long one. Font metrics differ across Linux, macOS and Windows.
+        row = structuredClone(row)
+        const name = row.canvas_json.fabricJson!.objects.find(item => item.elementName === 'Nombre completo')
+        if (name) Object.assign(name, { left: 161, width: 272 })
+      }
       return reply({ template: row }, req.method() === 'POST' ? 201 : 200)
     }
     if (path === '/api/document-templates') {
@@ -129,6 +139,14 @@ async function createCertificate(page: Page) {
   await ready(page)
 }
 
+async function inspectLayer(page: Page, name: string) {
+  const inspector = page.getByRole('complementary', { name: 'Propiedades y capas' })
+  await inspector.getByRole('button', { name: /^Capas \(/ }).click()
+  await button(inspector.getByRole('tree', { name: 'Capas del documento' }), name).click()
+  await button(inspector, 'Propiedades').click()
+  return inspector
+}
+
 async function workspaceFits(page: Page) {
   return page.locator('.clarin-document-editor').evaluate(element => {
     const canvas = element.querySelector('canvas.upper-canvas')!
@@ -159,6 +177,193 @@ test.describe('Plantillas · estudio con API local simulada', () => {
     page.on('pageerror', event => detected.push(event.message))
   })
   test.afterEach(({ page }) => expect(errors.get(page)).toEqual([]))
+
+  test('recorre la galería por categorías en un teléfono y personaliza un diploma en escritorio', async ({ page }) => {
+    const { writes } = await mockDocuments(page)
+    await visit(page, library)
+    const gallery = page.getByRole('region', { name: 'Diseños de inicio' })
+    await expect(gallery.getByRole('button', { name: /^Diseñar con / })).toHaveCount(8)
+    await capture(page, 'galeria')
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 866 })
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+      await button(gallery, 'Redes').click()
+      await expect(gallery.getByRole('button', { name: /^Diseñar con / })).toHaveCount(3)
+      if (width === 390) {
+        await button(gallery, 'Diseños siguientes').click()
+        await expect(button(gallery, 'Diseñar con Feria del libro')).toBeInViewport()
+        await capture(page, 'redes-movil')
+        await button(gallery, 'Diseños anteriores').click()
+        await expect(button(gallery, 'Diseñar con Ciclo de charlas')).toBeInViewport()
+        await button(gallery, 'Diseñar con Ciclo de charlas').click()
+        const chooser = page.getByRole('dialog', { name: 'Nueva plantilla' })
+        await expect(chooser).toContainText('1080 × 1080 px')
+        await expect(button(chooser, 'Crear y diseñar')).toBeInViewport()
+        await button(chooser, 'Cancelar').click()
+      }
+      await button(gallery, 'Impresión').click()
+      await expect(gallery.getByRole('button', { name: /^Diseñar con / })).toHaveCount(5)
+      await button(gallery, 'Todos').click()
+    }
+    await button(gallery, 'Ocultar diseños').click()
+    await expect(gallery.getByRole('button', { name: /^Diseñar con / })).toHaveCount(0)
+    await button(gallery, 'Mostrar diseños').click()
+    await button(gallery, 'Impresión').click()
+    await capture(page, 'impresion')
+    await button(gallery, 'Diseñar con Diploma de mérito').click()
+    await button(page, 'Crear y diseñar').click()
+    await ready(page)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].fields_used).toEqual(['nombre_completo', 'fecha_actual'])
+    await button(page, 'Vista previa').click()
+    const dialog = page.getByRole('dialog', { name: 'Vista previa' })
+    await expect(dialog.getByRole('img', { name: /Datos de ejemplo/ })).toBeVisible()
+    await expect(dialog.getByRole('region', { name: 'Revisión antes de imprimir' })).toHaveCount(0)
+    await capture(page, 'diploma')
+    expect(JSON.stringify(writes)).not.toContain('Rivera Modelo')
+  })
+
+  for (const [title, height] of [['Ciclo de charlas', 1080], ['Taller de cerámica', 1350], ['Feria del libro', 1920]] as const) {
+    test('descarga PNG y JPEG en formato de redes sin publicar ni cargar datos de contacto · ' + title, async ({ page }) => {
+      const { writes, meta } = await mockDocuments(page)
+      await visit(page, library)
+      const gallery = page.getByRole('region', { name: 'Diseños de inicio' })
+      await button(gallery, 'Redes').click()
+      if (height === 1080) await capture(page, 'redes')
+      await button(gallery, 'Diseñar con ' + title).click()
+      await button(page, 'Crear y diseñar').click()
+      await ready(page)
+      expect(writes[0].fields_used).toEqual([])
+      await capture(page, 'redes-' + height)
+      await button(page, 'Exportar').click()
+      const dialog = page.getByRole('dialog', { name: 'Exportar documento' })
+      const dimensions = '1080 × ' + height + ' px'
+      for (const format of ['PNG', 'JPEG']) {
+        await button(dialog, format).click()
+        const preset = button(dialog, 'Redes · ' + dimensions)
+        await expect(preset).toHaveAttribute('aria-pressed', 'false')
+        await preset.click()
+        await expect(preset).toHaveAttribute('aria-pressed', 'true')
+        const download = button(dialog, 'Descargar')
+        await expect(download).toBeEnabled({ timeout: 30_000 })
+        await expect(dialog.getByRole('img', { name: /Vista previa del archivo/ })).toBeVisible()
+        if (format === 'PNG') await capture(page, 'descargar-' + height)
+        const [file] = await Promise.all([page.waitForEvent('download'), download.click()])
+        const bytes = readFileSync(await file.path())
+        expect(bytes.subarray(0, 2).toString('hex')).toBe(format === 'PNG' ? '8950' : 'ffd8')
+        const size = await page.evaluate(async encoded => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))]))
+          const result = [image.width, image.height]
+          image.close()
+          return result
+        }, bytes.toString('base64'))
+        expect(size).toEqual([1080, height])
+        if (artifacts) await file.saveAs(resolve(artifacts, 'redes-' + height + (format === 'PNG' ? '.png' : '.jpg')))
+      }
+      expect(writes).toHaveLength(1)
+      expect(meta.calls).toHaveLength(0)
+    })
+  }
+
+  test('cambia el campo por teclado, cancela y guarda una frase con Ctrl+S y la vuelve a abrir', async ({ page }) => {
+    const { writes, meta } = await mockDocuments(page)
+    await createCertificate(page)
+    const inspector = await inspectLayer(page, 'Nombre completo')
+    await button(inspector, 'Cambiar campo de Nombre completo').click()
+    const search = page.getByRole('textbox', { name: 'Buscar campo' })
+    await expect(search).toBeFocused()
+    await search.fill('dni')
+    await search.press('Enter')
+    await expect(page.getByRole('dialog', { name: 'Campos dinámicos' })).toHaveCount(1)
+    await expect(page.getByRole('button', { name: /DNI.*\{\{dni\}\}/ })).toBeEnabled()
+    await capture(page, 'cambiar-campo')
+    await search.press('Enter')
+    await expect(button(inspector, 'Cambiar campo de DNI')).toBeVisible()
+    await button(page, 'Deshacer').click()
+    await inspectLayer(page, 'Nombre completo')
+    await button(inspector, 'Usar en una frase').click()
+    const edit = page.getByRole('dialog', { name: 'Editar texto y campos' })
+    const text = edit.getByRole('textbox', { name: 'Texto con campos' })
+    await text.fill('Descartar')
+    await page.keyboard.press('Escape')
+    await expect(edit).toHaveCount(0)
+    await button(inspector, 'Usar en una frase').click()
+    await expect(text).toHaveValue('{{nombre_completo}}')
+    await text.fill('Para {{nombre_completo}} · ')
+    await edit.getByLabel('Insertar campo').selectOption({ label: 'Notas (personalizado)' })
+    const phrase = 'Para {{nombre_completo}} · {{personalizado:notas}}'
+    await expect(text).toHaveValue(phrase)
+    await capture(page, 'una-frase')
+    await text.press('Control+s')
+    await expect(edit).toHaveCount(0)
+    await expect.poll(() => writes.length).toBe(2)
+    expect(writes[1].fields_used).toEqual(['nombre_completo', 'personalizado:notas', 'fecha_actual'])
+    expect(writes[1].canvas_json.fabricJson!.objects.find(layer => layer.text === phrase)).toMatchObject({ isDynamic: false, fieldName: '' })
+    await expect(page.getByText('Cambios sin guardar', { exact: true })).toHaveCount(0)
+    await visit(page, editor)
+    await ready(page)
+    await inspectLayer(page, phrase)
+    await button(inspector, 'Editar texto y campos').click()
+    await expect(text).toHaveValue(phrase)
+    await text.fill('{{dni}}')
+    await button(edit, 'Aplicar').click()
+    await expect(button(inspector, 'Cambiar campo de DNI')).toBeVisible()
+    await button(page, 'Guardar').click()
+    await expect.poll(() => writes.length).toBe(3)
+    expect(writes[2].fields_used).toEqual(['dni', 'fecha_actual'])
+    expect(meta.calls).toHaveLength(0)
+  })
+
+  test('revisa el nombre largo, selecciona la capa correcta y guarda un formato de fecha real', async ({ page }) => {
+    const { writes } = await mockDocuments(page, { narrowName: true })
+    await createCertificate(page)
+    await button(page, 'Vista previa').click()
+    const proof = page.getByRole('dialog', { name: 'Vista previa' })
+    await button(proof, 'Nombre largo').click()
+    await expect(proof.getByRole('img', { name: /Nombre largo/ })).toBeVisible()
+    const check = proof.getByRole('region', { name: 'Revisión antes de imprimir' })
+    await expect(check).toContainText('El texto ocupa')
+    await capture(page, 'preimpresion')
+    await button(check, 'Ir a capa Nombre completo').click()
+    await expect(button(page, 'Cambiar campo de Nombre completo')).toBeVisible()
+    await expect(proof).toHaveCount(0)
+    await expect(button(page, 'Deshacer')).toBeDisabled()
+    const inspector = await inspectLayer(page, 'Fecha actual')
+    const format = inspector.locator('select').filter({ has: page.locator('option[value="datetime"]') })
+    await format.selectOption('date')
+    const preset = inspector.getByLabel('Formato de fecha', { exact: true })
+    await expect(preset).not.toHaveValue(/date_long_es|datetime_short/)
+    await preset.selectOption('custom')
+    const pattern = inspector.getByLabel('Patrón de fecha')
+    await pattern.fill('yyyy-MM-dd')
+    await pattern.press('Control+s')
+    await expect.poll(() => writes.length).toBe(2)
+    expect(writes[1].canvas_json.fabricJson!.objects.find(layer => layer.elementName === 'Fecha actual'))
+      .toMatchObject({ fieldFormat: { type: 'date', datePreset: 'yyyy-MM-dd' } })
+    expect(JSON.stringify(writes)).not.toMatch(/Rivera Modelo|Montenegro/)
+  })
+
+  test('Ir a capa respeta el bloqueo del grupo que contiene el campo', async ({ page }) => {
+    const { writes } = await mockDocuments(page, { narrowName: true })
+    await createCertificate(page)
+    const inspector = page.getByRole('complementary', { name: 'Propiedades y capas' })
+    await inspector.getByRole('button', { name: /^Capas \(/ }).click()
+    const tree = inspector.getByRole('tree', { name: 'Capas del documento' })
+    await button(tree, 'Nombre completo').click()
+    await button(tree, 'Línea izquierda').click({ modifiers: ['Control'] })
+    await page.keyboard.press('Control+g')
+    await button(tree, 'Bloquear Grupo').click()
+    await expect(button(tree, 'Mover capa Grupo')).toBeDisabled()
+    await button(page, 'Vista previa').click()
+    const proof = page.getByRole('dialog', { name: 'Vista previa' })
+    await button(proof, 'Nombre largo').click()
+    await button(proof, 'Ir a capa Nombre completo').click()
+    await expect(inspector.getByTitle('Grupo', { exact: true })).toBeVisible()
+    await expect(button(inspector, 'Cambiar campo de Nombre completo')).toHaveCount(0)
+    await button(inspector, 'Desbloquear capa').click()
+    await expect(button(inspector, 'Bloquear capa')).toBeEnabled()
+    expect(writes).toHaveLength(1)
+  })
 
   test('keeps example data transient, reorders layers and preserves locks and history', async ({ page }) => {
     const { writes, meta } = await mockDocuments(page)

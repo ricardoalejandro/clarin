@@ -8,6 +8,8 @@ import {
   Briefcase, FileText, QrCode, Workflow, GraduationCap, CalendarClock,
 } from 'lucide-react'
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '@/lib/useDebouncedValue'
+import { OPERATIONAL_OVERLAY_LAYERS } from '@/components/operational-overlay/operationalOverlayLayers'
+import { fieldContextHint } from '@/lib/documents/fieldBinding'
 
 export interface DynamicField {
   key: string
@@ -63,9 +65,8 @@ export default function DynamicFieldsPicker({
   const [debouncedQuery, setDebouncedQuery] = useDebouncedValue(query, SEARCH_DEBOUNCE_MS)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [activeIdx, setActiveIdx] = useState(0)
-  const [pos, setPos] = useState<{ left: number; top: number; placement: 'right' | 'left' } | null>(null)
+  const [pos, setPos] = useState<{ left: number; top: number; width: number } | null>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   // Position with auto-flip
@@ -75,18 +76,18 @@ export default function DynamicFieldsPicker({
       const el = anchorRef.current
       if (!el) return
       const r = el.getBoundingClientRect()
-      const W = 320
       const margin = 8
+      const width = Math.max(0, Math.min(336, window.innerWidth - 2 * margin))
       const spaceRight = window.innerWidth - r.right - margin
-      const placement: 'right' | 'left' = spaceRight >= W + margin ? 'right' : 'left'
-      const left = placement === 'right' ? r.right + margin : Math.max(margin, r.left - W - margin)
+      const left = spaceRight >= width + margin ? r.right + margin : Math.max(margin, r.left - width - margin)
       // Vertical: prefer top-aligned with anchor; clamp into viewport
       const maxH = Math.min(520, window.innerHeight * 0.75)
       let top = r.top
       if (top + maxH > window.innerHeight - margin) {
         top = Math.max(margin, window.innerHeight - maxH - margin)
       }
-      setPos({ left, top, placement })
+      setPos(current => current && current.top === top && current.left === left && current.width === width
+        ? current : { left, top, width })
     }
     update()
     window.addEventListener('resize', update)
@@ -104,7 +105,6 @@ export default function DynamicFieldsPicker({
       setDebouncedQuery('')
       setActiveIdx(0)
       setCollapsed({})
-      requestAnimationFrame(() => inputRef.current?.focus())
     }
   }, [open])
 
@@ -118,25 +118,31 @@ export default function DynamicFieldsPicker({
       onClose()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose() }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+        anchorRef.current?.focus({ preventScroll: true })
+      }
     }
     document.addEventListener('mousedown', onDown, true)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onDown, true)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
     }
   }, [open, onClose, anchorRef])
 
   // Filtered categories
   const filtered = useMemo(() => {
-    const q = debouncedQuery.trim().toLowerCase()
+    const fold = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+    const q = fold(debouncedQuery.trim())
     if (!q) return categories
     return categories
       .map(cat => ({
         ...cat,
         fields: cat.fields.filter(f =>
-          f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q),
+          fold(f.label).includes(q) || fold(f.key).includes(q),
         ),
       }))
       .filter(cat => cat.fields.length > 0)
@@ -162,10 +168,15 @@ export default function DynamicFieldsPicker({
   // Scroll active into view
   useEffect(() => {
     const el = itemRefs.current[activeIdx]
-    el?.scrollIntoView({ block: 'nearest' })
+    el?.scrollIntoView?.({ block: 'nearest' })
   }, [activeIdx])
 
   const handleKey = useCallback((e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
+    if (query !== debouncedQuery || !flat.length) {
+      if (e.key === 'Enter') e.preventDefault()
+      return
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setActiveIdx(i => Math.min(flat.length - 1, i + 1))
@@ -177,7 +188,7 @@ export default function DynamicFieldsPicker({
       const item = flat[activeIdx]
       if (item) onSelect(item.field)
     }
-  }, [flat, activeIdx, onSelect])
+  }, [flat, activeIdx, onSelect, query, debouncedQuery])
 
   if (!open || !pos || typeof document === 'undefined') return null
 
@@ -190,27 +201,31 @@ export default function DynamicFieldsPicker({
   return createPortal(
     <div
       ref={popoverRef}
-      className="fixed bg-[#1e1e2e] border border-[#3a3a4d] rounded-xl shadow-2xl flex flex-col overflow-hidden"
+      role="dialog"
+      aria-label="Campos dinámicos"
+      data-editor-input
+      className="fixed flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl shadow-slate-900/15"
       style={{
         left: `${pos.left}px`,
         top: `${pos.top}px`,
-        width: '320px',
-        maxHeight: 'min(520px, 75vh)',
-        zIndex: 100,
+        width: pos.width,
+        maxHeight: 'min(520px, 75dvh)',
+        zIndex: OPERATIONAL_OVERLAY_LAYERS.picker,
       }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {/* Header */}
-      <div className="px-3 py-2 border-b border-[#2a2a3d] flex items-center justify-between">
+      <div className="flex items-center justify-between pb-1.5 pl-4 pr-1.5 pt-2">
         <div>
-          <p className="text-xs font-semibold text-slate-100">Campos dinámicos</p>
-          <p className="text-[10px] text-slate-500">
+          <p className="text-sm font-semibold tracking-tight">Campos dinámicos</p>
+          <p className="text-xs text-slate-600" role="status">
             {debouncedQuery ? `${filteredCount} de ${total}` : `${total} campos disponibles`}
           </p>
         </div>
         <button
-          onClick={onClose}
-          className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-white/10 transition"
+          type="button"
+          onClick={() => { onClose(); anchorRef.current?.focus({ preventScroll: true }) }}
+          className="grid h-11 w-11 place-items-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900"
           title="Cerrar (Esc)"
         >
           <X className="w-4 h-4" />
@@ -218,11 +233,11 @@ export default function DynamicFieldsPicker({
       </div>
 
       {/* Search */}
-      <div className="px-3 py-2 border-b border-[#2a2a3d] bg-[#1a1a26]">
+      <div className="border-b border-slate-100 px-3 pb-3">
         <div className="relative">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
           <input
-            ref={inputRef}
+            autoFocus
             type="text"
             value={query}
             onChange={e => {
@@ -233,17 +248,18 @@ export default function DynamicFieldsPicker({
             }}
             onKeyDown={handleKey}
             placeholder="Buscar campo…"
-            className="w-full py-1.5 pl-7 pr-7 text-xs text-slate-100 bg-[#2a2a3d] border border-[#3a3a4d] rounded focus:bg-[#333348] focus:border-emerald-500 outline-none placeholder:text-slate-600 dark-input"
+            aria-label="Buscar campo"
+            className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 text-sm text-slate-900 outline-none placeholder:text-slate-500 focus:border-emerald-600 focus:bg-white focus:ring-2 focus:ring-emerald-600/10"
           />
           {queryPending && <Loader2 className="absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-slate-500" aria-label="Buscando campos" />}
         </div>
       </div>
 
       {/* List */}
-      <div className="flex-1 overflow-y-auto py-1">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 [scrollbar-width:thin]" aria-busy={queryPending}>
         {filtered.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-slate-500">
-            No se encontraron campos para <span className="text-slate-300 font-medium">"{debouncedQuery}"</span>
+            No se encontraron campos para <span className="break-words font-medium text-slate-800">«{debouncedQuery}»</span>
           </div>
         ) : (
           filtered.map(cat => {
@@ -251,8 +267,11 @@ export default function DynamicFieldsPicker({
             return (
               <div key={cat.label} className="mb-0.5">
                 <button
+                  type="button"
+                  aria-expanded={!isCollapsed}
+                  disabled={!!debouncedQuery.trim()}
                   onClick={() => setCollapsed(c => ({ ...c, [cat.label]: !isCollapsed }))}
-                  className="w-full px-3 py-1.5 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-white/5 transition"
+                  className="flex min-h-11 w-full items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-600 enabled:hover:bg-slate-50"
                 >
                   {isCollapsed
                     ? <ChevronRight className="w-3 h-3" />
@@ -264,30 +283,34 @@ export default function DynamicFieldsPicker({
                   const idx = runningIdx++
                   const Icon = iconForField(field)
                   const isActive = idx === activeIdx
+                  const hint = fieldContextHint(field.key)
                   return (
                     <button
+                      type="button"
+                      disabled={queryPending}
+                      title={hint || field.label}
                       key={field.key}
                       ref={(el) => { itemRefs.current[idx] = el }}
                       onMouseDown={(e) => { e.preventDefault(); e.stopPropagation() }}
                       onMouseEnter={() => setActiveIdx(idx)}
                       onClick={() => onSelect(field)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left transition ${
+                      className={`flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left disabled:opacity-60 ${
                         isActive
-                          ? 'bg-emerald-600/20 text-emerald-100'
-                          : 'text-slate-200 hover:bg-white/5'
+                          ? 'bg-emerald-50 text-emerald-900'
+                          : 'text-slate-800 hover:bg-slate-50'
                       }`}
                     >
-                      <span className={`w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0 ${
-                        isActive ? 'bg-emerald-600/40 text-emerald-300' : 'bg-[#2a2a3d] text-slate-400'
+                      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                        isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
                       }`}>
                         <Icon className="w-3.5 h-3.5" />
                       </span>
-                      <div className="flex-1 min-w-0">
-                        <p className="truncate font-medium">{field.label}</p>
-                        <p className={`text-[10px] truncate font-mono ${isActive ? 'text-emerald-300/70' : 'text-slate-500'}`}>
-                          {field.template}
-                        </p>
-                      </div>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium">{field.label}</span>
+                        <span className="block truncate text-[11px] text-slate-600">
+                          {hint ? (field.key === 'qr_code' ? 'Valor de texto · sin imagen' : 'Requiere datos personalizados') : field.template}
+                        </span>
+                      </span>
                     </button>
                   )
                 })}
@@ -298,15 +321,15 @@ export default function DynamicFieldsPicker({
       </div>
 
       {/* Footer hints */}
-      <div className="px-3 py-1.5 border-t border-[#2a2a3d] bg-[#1a1a26] flex items-center justify-between text-[10px] text-slate-500">
+      <div className="hidden items-center justify-between border-t border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 sm:flex [&_kbd]:rounded-md [&_kbd]:border [&_kbd]:border-slate-200 [&_kbd]:bg-white [&_kbd]:px-1.5 [&_kbd]:py-0.5">
         <div className="flex items-center gap-2">
-          <kbd className="px-1.5 py-0.5 bg-[#2a2a3d] border border-[#3a3a4d] rounded font-mono">↑↓</kbd>
+          <kbd>↑↓</kbd>
           <span>navegar</span>
-          <kbd className="px-1.5 py-0.5 bg-[#2a2a3d] border border-[#3a3a4d] rounded font-mono">↵</kbd>
-          <span>insertar</span>
+          <kbd>↵</kbd>
+          <span>elegir</span>
         </div>
         <div className="flex items-center gap-1">
-          <kbd className="px-1.5 py-0.5 bg-[#2a2a3d] border border-[#3a3a4d] rounded font-mono">Esc</kbd>
+          <kbd>Esc</kbd>
           <span>cerrar</span>
         </div>
       </div>

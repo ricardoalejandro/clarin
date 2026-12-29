@@ -13,9 +13,21 @@ export const DOCUMENT_DESIGNS = {
   record: { name: 'Ficha de inscripción', format: 'A4 vertical', width: 210, height: 297, palette: 'jade' },
   invitation: { name: 'Invitación a evento', format: 'A5 vertical', width: 148, height: 210, palette: 'clay' },
   pass: { name: 'Credencial de acceso', format: 'Tarjeta', width: 85, height: 55, palette: 'violet' },
+  diploma: { name: 'Diploma de mérito', format: 'A4 horizontal', width: 297, height: 210, palette: 'jade' },
+  talk: { name: 'Ciclo de charlas', format: 'Cuadrado', width: 180, height: 180, palette: 'violet', output: 'square' },
+  workshop: { name: 'Taller de cerámica', format: 'Vertical', width: 180, height: 225, palette: 'clay', output: 'portrait' },
+  bookfair: { name: 'Feria del libro', format: 'Historia', width: 180, height: 320, palette: 'navy', output: 'story' },
 } as const
 export type DocumentDesign = keyof typeof DOCUMENT_DESIGNS
 export const designIds = Object.keys(DOCUMENT_DESIGNS) as DocumentDesign[]
+
+// Keep the same 2 units/mm scene and export at exactly 3× for these pieces.
+// No composer, account preferences or personal data are needed to start.
+export function socialDesignSize(id: DocumentDesign) {
+  const model = DOCUMENT_DESIGNS[id]
+  if (!('output' in model)) return null
+  return { format: model.output, width: model.width * MM_TO_PX * 3, height: model.height * MM_TO_PX * 3 }
+}
 
 type Point = { x: number; y: number }
 type ObjectBase = { left: number; top: number; fill: string; elementName: string; strokeWidth: number }
@@ -156,13 +168,98 @@ export function buildDocumentDesign({ id, palette }: DesignChoice) {
     rect(122, 320, 52, .9, accent, 'Separador')
     label('24 DE ABRIL   ·   18:00', 24, 342, 248, 10, { ...centered, charSpacing: 100, fontWeight: 'bold' })
     label('Auditorio principal', 20, 366, 256, 11, centered)
-  } else {
+  } else if (id === 'pass') {
     rect(0, 0, w, 32, ink, 'Cabecera')
     rect(0, h - 8, w, 8, accent, 'Franja')
     star(151, 16, 10, 8, .51, soft, 'Estrella')
     label('ACCESO GENERAL', 10, 12, 122, 7, { fill: paper, charSpacing: 170, fontWeight: 'bold' })
     label('Nombre completo', 10, 43, 150, 12, { fontWeight: 'bold', fieldName: 'nombre_completo' })
     label('Ocupación', 10, 76, 150, 8, { fieldName: 'ocupacion' })
+  } else if (id === 'diploma') {
+    rect(0, 0, 122, h, ink, 'Banda lateral')
+    rect(122, 0, 5, h, accent, 'Filete de color')
+    for (let i = 0; i < 9; i++) {
+      const y = 188 + i * 24
+      polygon([[0, y], [61, y + 30], [122, y], [122, y + 4], [61, y + 34], [0, y + 4]],
+        i === 6 ? paper : accent, 'Trama ' + (i + 1))
+    }
+    polygon([[41, 82], [81, 82], [81, 148], [61, 134], [41, 148]], accent, 'Cinta')
+    circle(61, 81, 39, soft, 'Medalla')
+    circle(61, 81, 34, ink, 'Fondo de medalla')
+    star(61, 81, 29, 16, .67, accent, 'Roseta')
+    star(61, 81, 17, 4, .37, paper, 'Luz')
+    label('FORMACIÓN CONTINUA', 165, 50, 360, 10, { fontWeight: 'bold', charSpacing: 275 })
+    rect(166, 75, 41, 2.5, accent, 'Acento de título')
+    label('Diploma', 163, 90, 380, 60, { fontFamily: serif })
+    label('En reconocimiento al mérito de', 166, 177, 370, 14, { fontFamily: serif, fontStyle: 'italic' })
+    label('Nombre completo', 165, 203, 399, 24, { fontFamily: serif, fontWeight: 'bold', fieldName: 'nombre_completo' })
+    label('por su destacada participación en el ciclo de', 166, 255, 380, 12)
+    label('Innovación y desarrollo de proyectos', 166, 275, 385, 16, { fontWeight: 'bold' })
+    label('Fecha actual', 166, 336, 148, 12, { fieldName: 'fecha_actual' })
+    for (const [x, caption] of [[166, 'FECHA DE EMISIÓN'], [386, 'COORDINACIÓN']] as const) {
+      rect(x, 356, 152, .8, accent, 'Línea de firma')
+      label(caption, x, 364, 155, 8, { fontWeight: 'bold', charSpacing: 140 })
+    }
+  } else if (id === 'talk') {
+    rect(0, 0, w, h, ink, 'Fondo nocturno')
+    const overline = { fontWeight: 'bold' as const, fill: soft, charSpacing: 160 }
+    label('CICLO DE CHARLAS', 28, 29, 220, 11, overline)
+    circle(272, 98, 58, accent, 'Órbita')
+    circle(272, 98, 39, soft, 'Planeta')
+    circle(285, 90, 31, ink, 'Eclipse')
+    star(310, 58, 22, 4, .28, paper, 'Destello principal')
+    star(217, 62, 9, 4, .32, paper, 'Destello')
+    label('Ideas', 24, 83, 190, 64, { fill: paper, fontWeight: 'bold', charSpacing: -40 })
+    label('en vivo', 24, 144, 307, 64, { fill: paper, fontWeight: 'bold', charSpacing: -40 })
+    label('Diseño, cultura y tecnología', 29, 224, 305, 17, { fill: soft })
+    rect(29, 267, w - 58, 1.5, accent, 'Divisor')
+    label('18 JUN', 28, 287, 144, 22, { fontWeight: 'bold', fill: paper })
+    label('19:00 h   /   Auditorio', 163, 295, 170, 14, { fill: paper, textAlign: 'right' })
+  } else if (id === 'workshop') {
+    rect(0, 0, w, 249, soft, 'Pared')
+    circle(180, 147, 100, paper, 'Luz natural')
+    circle(265, 74, 31, accent, 'Sol')
+    circle(228, 166, 39, ink, 'Asa exterior')
+    circle(228, 166, 26, paper, 'Asa interior')
+    circle(171, 175, 72, accent, 'Cuerpo de la jarra')
+    polygon([[137, 91], [205, 91], [201, 130], [141, 130]], accent, 'Cuello')
+    rect(129, 82, 84, 15, ink, 'Borde de la jarra', 7)
+    rect(123, 227, 96, 22, accent, 'Base de la jarra', 4)
+    for (let i = 0; i < 7; i++) {
+      const x = 115 + 16 * i
+      polygon([[x, 189], [x + 8, 160], [x + 16, 189]], paper, 'Esmalte ' + (i + 1))
+    }
+    rect(112, 194, 118, 3, ink, 'Banda de esmalte')
+    star(65, 104, 19, 4, .35, ink, 'Destello')
+    star(87, 76, 9, 4, .35, accent, 'Reflejo')
+    rect(0, 249, w, 3, ink, 'Mesa')
+    label('TALLER PRESENCIAL', 27, 279, 308, 11, { ...centered, charSpacing: 220, fontWeight: 'bold' })
+    label('Cerámica', 9, 301, 342, 50, { ...centered, fontFamily: serif, fontStyle: 'italic' })
+    label('Modela y pinta tu primera pieza', 20, 363, 320, 15, centered)
+    label('12 DE JULIO    /    10:00 H', 22, 407, 316, 11, { ...centered, fontWeight: 'bold', charSpacing: 110 })
+  } else if (id === 'bookfair') {
+    rect(0, 0, w, h, ink, 'Fondo de la historia')
+    rect(0, 0, w, 11, accent, 'Franja superior')
+    rect(0, h - 11, w, 11, accent, 'Franja inferior')
+    label('ENTRADA LIBRE', 28, 96, w - 56, 12, { ...centered, fontWeight: 'bold', fill: soft, charSpacing: 255 })
+    label('Feria', 12, 122, w - 24, 70, { ...centered, fill: paper, fontFamily: serif })
+    label('del libro', 12, 181, w - 24, 67, { ...centered, fill: paper, fontFamily: serif, fontStyle: 'italic' })
+    star(54, 172, 18, 4, .29, accent, 'Estrella izquierda')
+    star(299, 143, 11, 4, .33, paper, 'Estrella derecha')
+    star(283, 166, 5, 4, .33, accent, 'Destello')
+    for (const side of [-1, 1]) {
+      const leaf = (points: number[][]) => points.map(([x, y]) => [180 + side * x, y])
+      polygon(leaf([[0, 340], [126, 310], [126, 397], [0, 420]]), accent, 'Tapa')
+      polygon(leaf([[0, 332], [114, 304], [114, 386], [0, 415]]), paper, 'Página exterior')
+      polygon(leaf([[0, 322], [99, 287], [99, 377], [0, 412]]), soft, 'Página intermedia')
+      polygon(leaf([[0, 319], [78, 271], [78, 361], [0, 409]]), paper, 'Página interior')
+      for (let line = 0; line < 5; line++) {
+        const y = 325 + line * 12
+        polygon(leaf([[11, y], [66, y - 34], [66, y - 32], [11, y + 2]]), accent, 'Línea de lectura')
+      }
+    }
+    label('Del 7 al 10 de agosto', 22, 452, w - 44, 23, { ...centered, fill: paper, fontWeight: 'bold' })
+    label('Plaza Mayor   ·   10:00 a 19:00 h', 16, 492, w - 32, 16, { ...centered, fill: soft })
   }
   return {
     page_width: width, page_height: height,

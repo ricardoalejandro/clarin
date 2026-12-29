@@ -21,9 +21,11 @@ export function previewDocument(template: DocumentTemplate, mode: PreviewMode) {
     ? { ...example, name: 'Alex Valentina', last_name: 'Rivera de la Cruz Montenegro' }
     : example
   const width = template.page_width * MM_TO_PX, height = template.page_height * MM_TO_PX
+  const inlineLayers = new Set<string>()
   return {
+    inlineLayers,
     snapshot: {
-      canvasJson: mode === 'markers' ? template.canvas_json : substituteDocumentFields(template, person),
+      canvasJson: mode === 'markers' ? template.canvas_json : substituteDocumentFields(template, person, inlineLayers),
       width, height,
     },
     multiplier: Math.min(8, 1800 / Math.max(width, height)),

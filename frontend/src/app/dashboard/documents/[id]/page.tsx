@@ -27,8 +27,10 @@ import type {
 
 import type { CanvasHistory as CanvasHistoryType } from '@/lib/fabric/history'
 import type { SnapGuide, DistanceLabel, ExportOptions } from '@/lib/fabric'
-import { formatFieldValue, DATE_PRESETS, DEFAULT_FIELD_FORMAT, type FieldFormat, type FieldFormatType, type TextTransform } from '@/lib/dynamicFieldFormat'
-import DynamicFieldsPicker from '@/components/DynamicFieldsPicker'
+import { formatFieldValue, resolveDatePreset, DATE_PRESETS, DEFAULT_FIELD_FORMAT, type FieldFormat, type FieldFormatType, type TextTransform } from '@/lib/dynamicFieldFormat'
+import DynamicFieldsPicker, { type DynamicFieldCategory } from '@/components/DynamicFieldsPicker'
+import LinkedFieldPanel from '@/components/documents/LinkedFieldPanel'
+import { documentFieldCategories, rebindDocumentText, type DocumentTextBinding } from '@/lib/documents/fieldBinding'
 import EditorPopover from '@/components/documents/EditorPopover'
 import EditorColorPicker from '@/components/documents/EditorColorPicker'
 import EditorFontPicker from '@/components/documents/EditorFontPicker'
@@ -38,7 +40,7 @@ import { EditorDesignLibrary, PagePalette } from '@/components/documents/DesignG
 import { applyDesignPalette, detectDesignPalette } from '@/lib/fabric/editorPalette'
 import DesignPreviewDialog from '@/components/documents/DesignPreviewDialog'
 import EditorToolbar, { EditorSelectionTools, EditorShortcutsDialog, EditorViewTools, hasContextBar } from '@/components/documents/EditorToolbar'
-import { layerLabel, moveEditorLayers, setEditorLayerLocks } from '@/lib/fabric/editorLayers'
+import { layerLabel, moveEditorLayers, resolveEditorLayerTarget, selectEditorLayers, setEditorLayerLocks } from '@/lib/fabric/editorLayers'
 import { EDITOR_PANEL_WIDTH, supportsDockedPanel, rulerSteps } from '@/lib/fabric/editorViewport'
 import { withDocumentRequestDeadline, DocumentRequestTimeoutError } from '@/lib/documents/documentRequest'
 import EditorLayers from '@/components/documents/EditorLayers'
@@ -169,6 +171,8 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const [brushWidth, setBrushWidth] = useState(2)
   const [editingGroup, setEditingGroup] = useState<FabricObject | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const inspectorRef = useRef<HTMLDivElement>(null)
+  const fieldCategoriesRef = useRef<DynamicFieldCategory[]>([])
   const latestActionsRef = useRef<Record<string, (...args:any[])=>any>>({})
   const templateRef = useRef<DocumentTemplate | null>(null)
   const sessionRef = useRef(0)
@@ -342,6 +346,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
         onZoomChange: z => { fitPage.current = false; setZoom(z) },
         onSelectionChange: (objs) => {
           setSelectedObjects(objs)
+          if (objs.length && inspectorRef.current) inspectorRef.current.scrollTop = 0
           if (objs.length) setRightTab(current => current === 'designs' ? 'properties' : current)
           forceRender()
         },
@@ -391,13 +396,25 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
         }
       })
 
-      // Text editing state
+      // A field may be edited in place as well as with the inspector.
+      // Track its starting binding through every keystroke so Ctrl+S and
+      // preview never substitute an old key for the whole edited phrase.
+      let editingField: { target: FabricObject & DocumentTextBinding; before: DocumentTextBinding } | null = null
       canvas.on('text:editing:entered', (e: any) => {
+        const target = e?.target
+        editingField = target instanceof fabricMod.DynamicText ? {
+          target,
+          before: {
+            text: target.text, isDynamic: target.isDynamic, fieldName: target.fieldName,
+            elementName: target.elementName, fieldFormat: target.fieldFormat,
+          },
+        } : null
         editingTextRef.current = true
         setEditingText(true)
         setEditingTextObj(e?.target ?? null)
       })
       canvas.on('text:editing:exited', () => {
+        editingField = null
         editingTextRef.current = false
         setEditingText(false)
         setEditingTextObj(null)
@@ -406,7 +423,15 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       })
       // Track cursor/selection changes inside an IText for toolbar active state.
       canvas.on('text:selection:changed', () => setEditingSelVersion(v => v + 1))
-      canvas.on('text:changed', () => {setEditingSelVersion(v => v + 1);reconcileDirty()})
+      canvas.on('text:changed', event => {
+        if (editingField && Object.is(event.target, editingField.target)) {
+          const { target, before } = editingField
+          const next = target.text === before.text ? before : rebindDocumentText(before, target.text, fieldCategoriesRef.current)
+          target.set({ fieldName: next.fieldName, isDynamic: next.isDynamic, fieldFormat: next.fieldFormat, elementName: next.elementName })
+        }
+        setEditingSelVersion(v => v + 1)
+        reconcileDirty()
+      })
 
       // Load template data
       try {
@@ -912,8 +937,10 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       canvas.setCursor('default')
       canvas.defaultCursor = 'default'
 
-      // Enter text editing mode
-      text.enterEditing()
+      if (dynField) {
+        setRightTab('properties')
+        setPanelOpen(true)
+      } else text.enterEditing()
       canvas.renderAll()
       historyRef.current?.save()
       refreshObjectList()
@@ -1148,6 +1175,35 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
     canvas.renderAll()
     pushHistory()
   }, [selectedObj, pushHistory])
+
+  const inspectPreviewLayer = (objectId: string) => {
+    const canvas = fabricRef.current
+    if (!canvas || !fabricCoreRef.current) return
+    const { Group } = fabricCoreRef.current
+    const findLayer = (objects: FabricObject[]): FabricObject | undefined => {
+      for (const object of objects) {
+        if ((object as FabricObject & { objectId?: string }).objectId === objectId) return object
+        if (object instanceof Group) {
+          const match = findLayer(object.getObjects())
+          if (match) return match
+        }
+      }
+    }
+    const match = findLayer(canvas.getObjects().filter(isDocumentObject))
+    const layer = match && resolveEditorLayerTarget(match)
+    setProof(null)
+    if (!layer) { setEditorError('La capa cambió. Abre de nuevo la vista previa para revisarla.'); return }
+    for (let group: FabricObject | undefined = editingGroup || undefined; group; group = group.parent) group.set({ interactive: false })
+    for (let parent = layer.parent; parent; parent = parent.parent) parent.set({ interactive: true, subTargetCheck: true })
+    setEditingGroup(layer.parent || null)
+    selectEditorLayers(canvas, [layer])
+    setRightTab('properties')
+    setPanelOpen(true)
+    requestAnimationFrame(() => {
+      const panel = inspectorRef.current
+      if (panel) { panel.scrollTop = 0; panel.focus({ preventScroll: true }) }
+    })
+  }
 
   // ─── Background color ─────────────────────────────────────────────────
   const handleBgColorChange = useCallback((color: string) => {
@@ -1397,20 +1453,9 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   // Constants for rendering (from module or defaults)
   const SYSTEM_FONTS = fabricModRef.current?.SYSTEM_FONTS ?? ['Arial', 'Helvetica', 'Times New Roman', 'Georgia', 'Verdana', 'Courier New']
   const GOOGLE_FONTS = fabricModRef.current?.GOOGLE_FONTS ?? ['Roboto', 'Open Sans', 'Montserrat', 'Poppins']
-  const DYNAMIC_FIELD_CATEGORIES = (() => {
-    const base = (fabricModRef.current?.DYNAMIC_FIELD_CATEGORIES ?? []) as Array<{ label: string; fields: Array<{ key: string; label: string; template: string }> }>
-    if (customFields.length === 0) return base
-    const personalizados = {
-      label: 'Personalizados',
-      fields: customFields.map(f => ({
-        key: f.slug,
-        label: f.name,
-        template: `{{${f.slug}}}`,
-      })),
-    }
-    return [...base, personalizados]
-  })()
+  const DYNAMIC_FIELD_CATEGORIES = documentFieldCategories(fabricModRef.current?.DYNAMIC_FIELD_CATEGORIES ?? [], customFields)
   const PAGE_SIZES = fabricModRef.current?.PAGE_SIZES ?? {}
+  fieldCategoriesRef.current = DYNAMIC_FIELD_CATEGORIES
   const GRID_SIZES = fabricModRef.current?.GRID_SIZES ?? [10, 20, 40, 50]
   const MM_TO_PX = fabricModRef.current?.MM_TO_PX ?? 2
   const GUIDE_COLOR = fabricModRef.current?.GUIDE_COLOR ?? '#10b981'
@@ -1538,7 +1583,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
             <DynamicFieldsPicker
               open={showDynamicFields}
               anchorRef={dynamicFieldsBtnRef}
-              categories={DYNAMIC_FIELD_CATEGORIES as any}
+              categories={DYNAMIC_FIELD_CATEGORIES}
               onSelect={(f) => { addDynamicField(f); setShowDynamicFields(false) }}
               onClose={() => setShowDynamicFields(false)}
             />
@@ -2036,7 +2081,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
             </button>)}
             {!docked && <button type="button" onClick={() => setDrawerOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100" aria-label="Cerrar panel"><X className="h-4 w-4" /></button>}
           </div>
-          <div key={rightTab} inert={!fabricReady || commandState.busy} className="min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 [scrollbar-width:thin]">
+          <div key={rightTab} ref={inspectorRef} tabIndex={-1} inert={!fabricReady || commandState.busy} className="min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 outline-none [scrollbar-width:thin]">
             {rightTab === 'designs' ? (
               <EditorDesignLibrary disabled={!fabricReady || saving || commandState.busy} onApply={choice => {
                 if (allObjects.length || background.imageUrl || background.color.toUpperCase() !== '#FFFFFF' || userGuides.length || dirty) setDesignConfirm(choice)
@@ -2055,6 +2100,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
                   </div>
                   <fieldset disabled={isObjectLocked(selectedObj)} className="min-w-0 space-y-4 disabled:opacity-60"><PropertiesContent key={(selectedObj as any).objectId}
                   selectedObj={selectedObj}
+                  fieldCategories={DYNAMIC_FIELD_CATEGORIES}
                   updateProp={updateProp}
                   pushHistory={pushHistory}
                   isInstance={isInstance}
@@ -2146,7 +2192,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
           : <EditorViewTools views={views} state={commandState} run={runCommand} />}
       </div>}
 
-      {proof && <DesignPreviewDialog template={proof} onClose={() => setProof(null)} />}
+      {proof && <DesignPreviewDialog template={proof} onClose={() => setProof(null)} onSelectLayer={inspectPreviewLayer} />}
       {showShortcuts && <EditorShortcutsDialog state={commandState} onClose={() => setShowShortcuts(false)} />}
       {designConfirm && <EditorConfirmDialog title="Reemplazar diseño de página" onCancel={() => setDesignConfirm(null)}
         actions={<>
@@ -2174,11 +2220,12 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
 // ─── Properties Panel Sub-Component ─────────────────────────────────────────
 
 function PropertiesContent({
-  selectedObj, updateProp, pushHistory, isInstance, fabricRef, fileInputRef, replaceImageInputRef, onCommand,
+  selectedObj, fieldCategories, updateProp, pushHistory, isInstance, fabricRef, fileInputRef, replaceImageInputRef, onCommand,
   SYSTEM_FONTS, GOOGLE_FONTS, bringForward, sendBackward, bringToFront, sendToBack,
   copiedFieldFormatRef,
 }: {
   selectedObj: FabricObject
+  fieldCategories: DynamicFieldCategory[]
   updateProp: (prop: string, value: any) => void
   pushHistory: () => void
   isInstance: (obj: any, type: string) => boolean
@@ -2208,6 +2255,15 @@ function PropertiesContent({
   const heading='text-xs font-semibold text-slate-600'
   const fonts=[...SYSTEM_FONTS,...GOOGLE_FONTS]
   return <>
+    {isInstance(obj, 'DynamicText') && !obj.isEditing && <LinkedFieldPanel binding={obj} categories={fieldCategories} onSave={() => onCommand('save')} onApply={changes => {
+      const canvas = fabricRef.current
+      if (!canvas || canvas.getActiveObject() !== selectedObj || isObjectLocked(selectedObj)) return false
+      selectedObj.set(changes)
+      selectedObj.setCoords()
+      canvas.requestRenderAll()
+      pushHistory()
+      return true
+    }} />}
     <section className="space-y-2"><h3 className={heading}>Posición y tamaño <span className="font-normal text-slate-600">mm</span></h3>
       <div className="grid grid-cols-2 gap-2"><EditorNumberField label="X" value={position.x/2} onCommit={v=>setPosition('x',v)}/><EditorNumberField label="Y" value={position.y/2} onCommit={v=>setPosition('y',v)}/><EditorNumberField label="Ancho" min={.1} value={selectedObj.getScaledWidth()/2} onCommit={v=>setSize('x',v)}/><EditorNumberField label="Alto" min={.1} value={selectedObj.getScaledHeight()/2} onCommit={v=>setSize('y',v)}/></div>
       <label className="flex min-h-11 items-center gap-2 text-xs"><input type="checkbox" checked={linked} onChange={e=>setLinked(e.target.checked)} className="accent-emerald-600"/>Mantener proporción</label>
@@ -2617,6 +2673,9 @@ function DynamicFormatSection({
   const allSameSerialized = objs.every(o => JSON.stringify(o.fieldFormat ?? DEFAULT_FIELD_FORMAT) === JSON.stringify(firstFmt))
   const fmt: FieldFormat = allSameSerialized ? firstFmt : DEFAULT_FIELD_FORMAT
   const mixed = !allSameSerialized
+  const firstObject = objs[0]
+  const [editingDatePattern, setEditingDatePattern] = useState(false)
+  useEffect(() => { setEditingDatePattern(false) }, [firstObject, objs.length, fmt.type])
 
   const [, force] = useReducer((x: number) => x + 1, 0)
 
@@ -2651,7 +2710,7 @@ function DynamicFormatSection({
     } else if (type === 'percent') {
       base.decimals = fmt.decimals ?? 2
     } else if (type === 'date' || type === 'datetime') {
-      base.datePreset = fmt.datePreset ?? (type === 'datetime' ? 'datetime_short' : 'date_long_es')
+      base.datePreset = resolveDatePreset(type, fmt)
     }
     writeFormat(base)
   }
@@ -2714,7 +2773,7 @@ function DynamicFormatSection({
       <div className="mt-1.5 space-y-1.5">
         <div>
           <span className="text-[10px] text-slate-500">Tipo</span>
-          <select value={fmt.type} onChange={e => setType(e.target.value as FieldFormatType)} className={selCls}>
+          <select aria-label="Tipo de formato" value={fmt.type} onChange={e => setType(e.target.value as FieldFormatType)} className={selCls}>
             <option value="general">General</option>
             <option value="number">Número</option>
             <option value="currency">Moneda</option>
@@ -2766,21 +2825,18 @@ function DynamicFormatSection({
         )}
 
         {(fmt.type === 'date' || fmt.type === 'datetime') && (() => {
-          const currentPreset = fmt.datePreset ?? (fmt.type === 'datetime' ? 'dd/MM/yyyy HH:mm' : 'dd/MM/yyyy')
+          const currentPreset = resolveDatePreset(fmt.type, fmt)
           const matchesPreset = DATE_PRESETS.some(p => p.value === currentPreset)
-          const selectValue = matchesPreset ? currentPreset : 'custom'
+          const selectValue = matchesPreset && !editingDatePattern ? currentPreset : 'custom'
           return (
             <>
               <div>
-                <span className="text-[10px] text-slate-500">Preset</span>
-                <select value={selectValue}
+                <span className="text-[10px] text-slate-500">Formato de fecha</span>
+                <select aria-label="Formato de fecha" value={selectValue}
                   onChange={e => {
-                    if (e.target.value === 'custom') {
-                      // Keep the current pattern; if it already matches a preset, start with same
-                      writeFormat({ datePreset: currentPreset })
-                    } else {
-                      writeFormat({ datePreset: e.target.value })
-                    }
+                    const custom = e.target.value === 'custom'
+                    setEditingDatePattern(custom)
+                    if (!custom) writeFormat({ datePreset: e.target.value })
                   }}
                   className={selCls}>
                   {DATE_PRESETS.map(p => (
@@ -2789,13 +2845,16 @@ function DynamicFormatSection({
                   <option value="custom">Personalizado…</option>
                 </select>
               </div>
-              {!matchesPreset && (
+              {selectValue === 'custom' && (
                 <div>
                   <span className="text-[10px] text-slate-500">Patrón</span>
-                  <input type="text" value={currentPreset}
-                    onChange={e => writeFormat({ datePreset: e.target.value })}
+                  <input type="text" aria-label="Patrón de fecha" value={fmt.datePreset === '' ? '' : currentPreset}
+                    onChange={e => {
+                      setEditingDatePattern(true)
+                      writeFormat({ datePreset: e.target.value })
+                    }}
                     className={inputCls} placeholder="dd/MM/yyyy HH:mm" />
-                  <span className="text-[9px] text-slate-500 block mt-0.5">dd, MM, MMMM, yyyy, HH, mm, ss, EEEE</span>
+                  <span className="text-[9px] text-slate-500 block mt-0.5">dd, dddd, MM, MMMM, yyyy, HH, mm, ss, tt</span>
                 </div>
               )}
             </>
