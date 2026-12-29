@@ -69,7 +69,12 @@ func TestPrivatePeerLinkingPatricia(t *testing.T) {
 	}
 
 	// Model a successful independent provider check before materialization.
-	privatePeerProof(t, p, a, d, historyPeer, linkingLID)
+	now := time.Now().UTC()
+	if _, err = r.Chat.ObserveWhatsAppPeersForSession(ctx, a, d, historySession, []domain.WhatsAppPeerObservation{{
+		JID: linkingLID, LID: linkingLID, PN: hint, Source: "user_info", ObservedAt: &now, ReceivedAt: now,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := r.Chat.PrivateLinkingCandidate(ctx, a, d, historySession, linkingLID); err != nil || got != "" {
 		t.Fatalf("known pair would be queried again: %v", err)
 	}
@@ -123,6 +128,8 @@ func TestPrivatePeerLinkingConflicts(t *testing.T) {
  SELECT account_id,id,jid,'QA',true FROM contacts WHERE account_id=$1`},
 		{"suppressed LID", `INSERT INTO contact_suppressions(account_id,identity_type,normalized_value)
  SELECT account_id,'jid',normalized_value FROM contact_aliases WHERE account_id=$1`},
+		{"suppressed local phone without contact", `INSERT INTO contact_suppressions(account_id,identity_type,normalized_value)
+ VALUES($1,'phone','900000118')`},
 		{"review conflict", `INSERT INTO contact_review_decisions(account_id,first_id,second_id,evidence,decision,actor_id)
  SELECT account_id,id,id,'qa','conflict',gen_random_uuid() FROM contacts WHERE account_id=$1`},
 	} {

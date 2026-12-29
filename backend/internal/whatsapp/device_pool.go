@@ -505,6 +505,9 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		if p.queueHistoryNotification(instance, msg) {
 			return
 		}
+		if p.queuePrivateBinding(ctx, instance, msg) {
+			return
+		}
 	}
 	if history, ok := rawEvt.(*events.HistorySync); ok {
 		// History has its own short leases, including the identity pre-pass.
@@ -568,11 +571,7 @@ func (p *DevicePool) handleEvent(ctx context.Context, instance *DeviceInstance, 
 		p.handleDisconnected(ctx, instance, p.repos.Device)
 
 	case *events.Message:
-		evt = sessionForMessages(instance).project(projectPrivateEvent(evt))
-		if evt.Info.Chat.Server != types.BroadcastServer {
-			p.observePeerMessage(ctx, instance, evt)
-		}
-		p.handleMessage(ctx, instance, evt)
+		p.handleProviderMessage(ctx, instance, evt)
 
 	case *events.Receipt:
 		p.handleReceipt(ctx, instance, evt)

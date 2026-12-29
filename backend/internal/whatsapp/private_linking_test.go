@@ -40,10 +40,10 @@ func TestPrivateLinkInitialBindingAndStaleSocket(t *testing.T) {
 	d.sessionContainer = newActiveDeviceContainer(p, d.AccountID, d.ID, d.Client.Store)
 	d.work.awaitingBinding = true
 	lid := types.NewJID("7001", types.HiddenUserServer)
-	// No repository is installed. A pending initial binding cannot reach a
-	// lookup, but leaves admission of the message to the fenced transaction.
-	if err := p.checkPrivateLink(t.Context(), d, lid); err != nil {
-		t.Fatalf("initial binding lost live message: %v", err)
+	// No repository is installed. A pending binding must defer admission to
+	// the session queue rather than issue lookups under the previous owner.
+	if err := p.checkPrivateLink(t.Context(), d, lid); !errors.Is(err, ErrDeviceDisconnected) {
+		t.Fatalf("admitted a pre-binding lookup: %v", err)
 	}
 	d.work.endSocket(true)
 	if err := p.checkPrivateLink(t.Context(), d, lid); err == nil {
@@ -96,7 +96,7 @@ func TestPrivateLinkOnlyPersistsExactFreshProviderReply(t *testing.T) {
 			}, func(_ context.Context, row domain.WhatsAppPeerObservation) error {
 				observed = true
 				if row.PN != pn.String() || row.LID != lid.String() || row.Source != "user_info" || row.ObservedAt == nil {
-					t.Fatal("invalid provider evidence")
+					t.Error("invalid provider evidence")
 				}
 				return tc.saveErr
 			})
@@ -134,6 +134,27 @@ func TestPrivateLinkTimeoutAndDuplicateFirstMessages(t *testing.T) {
 		synctest.Wait()
 		if calls != 1 || lookups != 1 {
 			t.Fatal("concurrent checks were not shared")
+		}
+		// A follower may be a history import that was canceled while a
+		// live event still owns the check. It cannot cancel the live event.
+		follower, cancel := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- q.check(follower, lid, func(context.Context) (string, error) {
+				t.Error("unexpected second lookup")
+				return "", nil
+			}, nil, nil)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-stopped:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("unexpected follower result: %v", err)
+			}
+		default:
+			t.Fatal("canceled history still waiting for the provider")
 		}
 		time.Sleep(privateLinkTimeout)
 		if <-done != nil || <-done != nil || t.Context().Err() != nil {

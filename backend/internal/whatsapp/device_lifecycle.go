@@ -54,6 +54,7 @@ type sessionWork struct {
 	notifications   []historyNotification
 	historySpace    chan struct{}
 	downloading     bool
+	privateBinding  *privateBindingQueue
 	mu              sync.Mutex
 	current         *workGeneration
 	stopped         bool
@@ -86,6 +87,10 @@ func (w *sessionWork) endSocket(reconnect bool) {
 	w.awaitingBinding = !w.stopped
 	w.epoch++
 	w.notifications = nil
+	if w.privateBinding != nil {
+		w.privateBinding.cancel()
+		w.privateBinding = nil
+	}
 	w.wakeHistorySender()
 	w.interruptLocked(ErrDeviceDisconnected)
 	w.mu.Unlock()
@@ -116,6 +121,10 @@ func (p *DevicePool) startSessionWork(ctx context.Context, d *DeviceInstance) (c
 	_, fingerprint := d.companionIdentity()
 	if fingerprint == "" {
 		return ctx, nil, repository.ErrDeviceSessionConflict
+	}
+	if q, ok := ctx.Value(privateBindingKey{}).(*privateBindingQueue); ok &&
+		(q != w.privateBinding || q.epoch != w.epoch || q.fingerprint != fingerprint) {
+		return ctx, nil, ErrDeviceDisconnected
 	}
 	if parent, ok := ctx.Value(workGenerationKey{}).(*workGeneration); ok && parent != w.current {
 		return ctx, nil, ErrDeviceDisconnected

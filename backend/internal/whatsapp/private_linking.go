@@ -32,20 +32,12 @@ func needsPrivateLink(source types.MessageSource, identity peerIdentityResolutio
 }
 
 func (p *DevicePool) checkPrivateLink(ctx context.Context, d *DeviceInstance, lid types.JID) error {
+	if p.privateBindingFallback(ctx, d) {
+		_, fingerprint := d.companionIdentity()
+		return p.requirePeerIdentitySession(d, fingerprint)
+	}
 	work, finish, err := p.startSessionWork(ctx, d)
 	if err != nil {
-		// A live stanza can race Connected's owner binding. Do not start a
-		// provider request yet or reject an otherwise admissible message.
-		// The original companion context still fences the chat transaction.
-		if errors.Is(err, ErrDeviceDisconnected) && ctx.Value(workGenerationKey{}) == nil {
-			d.work.mu.Lock()
-			initial := d.work.awaitingBinding && !d.work.stopped && d.work.epoch == 0 && d.work.changes == 0
-			d.work.mu.Unlock()
-			if initial {
-				_, fingerprint := d.companionIdentity()
-				return p.requirePeerIdentitySession(d, fingerprint)
-			}
-		}
 		return err
 	}
 	defer finish()
@@ -79,7 +71,7 @@ func (q *privateLinkLookups) check(ctx context.Context, lid types.JID,
 	observe func(context.Context, domain.WhatsAppPeerObservation) error,
 ) error {
 	key := lid.String()
-	_, err, _ := q.flights.Do(key, func() (any, error) {
+	pending := q.flights.DoChan(key, func() (any, error) {
 		check, cancel := context.WithTimeout(ctx, privateLinkTimeout)
 		defer cancel()
 		raw, err := candidate(check)
@@ -119,9 +111,14 @@ func (q *privateLinkLookups) check(ctx context.Context, lid types.JID,
 			return nil, observe(check, row)
 		}
 	})
-	// Lookup errors are optional. Propagate only a positive session fence.
-	if errors.Is(err, repository.ErrWhatsAppIdentitySessionChanged) || errors.Is(err, repository.ErrDeviceSessionConflict) {
-		return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-pending:
+		// An optional lookup failure must not discard an inbound message.
+		if errors.Is(res.Err, repository.ErrWhatsAppIdentitySessionChanged) || errors.Is(res.Err, repository.ErrDeviceSessionConflict) {
+			return res.Err
+		}
 	}
 	return nil
 }

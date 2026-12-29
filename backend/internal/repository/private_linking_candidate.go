@@ -77,7 +77,8 @@ const privateLinkingCandidateSQL = `WITH scope AS (` + currentTransportScope + `
    )
    AND NOT EXISTS (
      SELECT FROM contact_suppressions b WHERE b.account_id=c.account_id AND b.active
-       AND (b.contact_id=c.id OR b.normalized_value IN ($5::text,c.pn,c.phone))
+       AND (b.contact_id=c.id OR b.normalized_value IN ($5::text,c.pn,c.phone)
+         OR (b.identity_type='phone' AND clarin_peer_lookup_phone(b.normalized_value)=c.phone))
    )
    AND NOT EXISTS (
      SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked
