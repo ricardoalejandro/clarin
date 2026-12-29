@@ -9,6 +9,7 @@
     "Respaldar PostgreSQL, aplicar las dos migraciones con un único backend y verificar catálogo, columnas, índices y permisos vacíos de clientes previos.",
     "Actualizar los servicios juntos. Comprobar que una sesión anterior, una de Dot y una de solo envío no reciben herramientas de Contactos. Autorizar solo los permisos seleccionados en una cuenta de prueba y verificar la revocación.",
     "Simular y luego crear un contacto de prueba con etiqueta de evento. Verificar primera etapa, repetición sin cambios, aislamiento y observaciones sin duplicados. Revisar el estado de Google sin activar envíos en cuentas reales.",
+    "Probar con datos sintéticos el alta y la edición al vincular una línea. Verificar que un vínculo privado vigente permite frenar el duplicado sin divulgar la ficha y que las sesiones antiguas u otras cuentas no interfieren.",
     "Comprobar que una unificación manual preserva las referencias de origen y que las operaciones de Google sin confirmar requieren revisión."
   ],
   "compatible": false,

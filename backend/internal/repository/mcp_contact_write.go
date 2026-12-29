@@ -137,6 +137,13 @@ func (r *ContactProfileRepository) writeMCPProfile(ctx context.Context, tx pgx.T
 	if create && !in.hasKey() {
 		return nil, MCPContactError("Indica teléfono, correo, usuario de WhatsApp o una referencia externa para verificar duplicados.")
 	}
+	// WhatsApp may be attaching the same phone while an import is in flight.
+	// Wait before taking row locks, then read a fresh READ COMMITTED snapshot.
+	if in.Phone != "" {
+		if err = lockPrivatePeerAddress(ctx, tx, account, in.Phone+"@s.whatsapp.net"); err != nil {
+			return nil, err
+		}
+	}
 	if !create {
 		old, e := scanContactProfile(tx.QueryRow(ctx, contactProfileSelect+" AND NOT c.is_group FOR UPDATE OF c", account, in.ContactID))
 		if errors.Is(e, ErrContactProfileNotFound) {
@@ -164,6 +171,9 @@ func (r *ContactProfileRepository) writeMCPProfile(ctx context.Context, tx pgx.T
 		matches, e := mcpMatchContacts(ctx, tx, account, []MCPContactIdentity{in.MCPContactIdentity})
 		if e != nil {
 			return nil, e
+		}
+		if matches[0].privateConflict {
+			return contactResult{"status": "needs_review", "reason": "possible_duplicate"}, nil
 		}
 		for _, id := range matches[0].ids {
 			if create || id != in.ContactID {

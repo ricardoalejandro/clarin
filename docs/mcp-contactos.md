@@ -44,7 +44,7 @@ Primero consulta `lookup_contacts`. Usa un nombre de origen estable que distinga
 ```
 
 - Con `matched`, si el par de origen e ID ya está vinculado, la respuesta incluye `source_version`. Si coincide con una versión que cubre todos los cambios del origen, puedes omitir el registro. En otro caso, revisa la ficha con `get_contact` y compara sus `external_references`, los campos y las etiquetas. Una coincidencia puede corresponder a un teléfono o correo compartido. Comprueba la identidad antes de vincular o modificar.
-- Con `needs_review`, detén los cambios para ese registro y presenta los candidatos en Contactos. Se devuelven hasta diez identificadores por elemento. Una coincidencia solo por usuario de WhatsApp también requiere revisión. Estas herramientas nunca unifican fichas.
+- Con `needs_review`, detén los cambios para esa persona y revisa Contactos. Puede haber varias fichas, una coincidencia solo por usuario o número histórico, o un vínculo vigente de WhatsApp con una ficha sin teléfono registrado. Se devuelven hasta diez identificadores de coincidencias visibles. Si el único indicio viene de un vínculo privado, `contact_ids` estará vacío. En ese caso omite el alta. Estas herramientas nunca unifican fichas.
 - Con `not_found`, consulta las etiquetas y simula `create_contact` con el UUID real de la etiqueta.
 
 ```json

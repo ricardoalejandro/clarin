@@ -84,7 +84,7 @@ func contactDefinitions() []contactDefinition {
 	add("get_contact", "Devuelve la ficha, teléfonos, campos personalizados, referencias externas y etiquetas asignadas. El historial de observaciones y Google tienen permisos separados.", false, contactSchema{"contact_id": id}, "contact_id")
 	item := object(identity)
 	item["minProperties"] = 1
-	add("lookup_contacts", "Contrasta hasta 100 identidades en orden por teléfono, email, usuario de WhatsApp o el par source y external_id. Incluye source_version para referencias ya vinculadas. Una coincidencia solo por usuario exige revisión. No unifiques automáticamente.", false, contactSchema{"identities": contactSchema{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "identities")
+	add("lookup_contacts", "Contrasta hasta 100 identidades en orden por teléfono, email, usuario de WhatsApp o el par source y external_id. Incluye source_version para referencias ya vinculadas. Con needs_review, detén la importación de esa persona y revisa Contactos, incluso si contact_ids está vacío por privacidad. No unifiques automáticamente.", false, contactSchema{"identities": contactSchema{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "identities")
 	add("create_contact", "Crea una ficha si no hay coincidencias. Incluye al menos teléfono, correo, usuario de WhatsApp o referencia externa. tag_ids requiere set_contact_tags y activa las reglas existentes. Fecha de nacimiento AAAA-MM-DD.", true, fields)
 	update := maps.Clone(fields)
 	delete(update, "tag_ids")

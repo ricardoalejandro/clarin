@@ -64,7 +64,7 @@ func (r *ContactProfileRepository) readMCPContacts(ctx context.Context, tx pgx.T
 			if len(ids) > 0 {
 				status = "matched"
 			}
-			if len(ids) > 1 || len(ids) == 1 && !match.nonHandle {
+			if match.privateConflict || len(ids) > 1 || len(ids) == 1 && !match.direct {
 				status = "needs_review"
 			}
 			counts[status]++
@@ -147,36 +147,60 @@ func (r *ContactProfileRepository) readMCPContacts(ctx context.Context, tx pgx.T
 }
 
 type mcpIdentityMatch struct {
-	ids       []uuid.UUID
-	nonHandle bool
-	version   *string
+	ids             []uuid.UUID
+	direct          bool
+	privateConflict bool
+	version         *string
 }
 
-// One set query per batch. An alias, shared mailbox or username is a
-// candidate for review, never authority to edit, merge, or send a message.
+// One set query per batch. Historical aliases, JIDs and usernames are
+// review hints. A current provider link may precede the CRM phone/aliases.
+// It can veto a duplicate, but never reveal the private contact or qualify
+// it for an automatic update. Collapse evidence per contact before counting.
 func mcpMatchContacts(ctx context.Context, tx pgx.Tx, account uuid.UUID, inputs []MCPContactIdentity) ([]mcpIdentityMatch, error) {
 	rows, err := tx.Query(ctx, `WITH keys AS MATERIALIZED (
  SELECT ord,k->>'phone' phone,lower(k->>'email') email,lower(k->>'whatsapp_username') handle,
  k->>'source' src,k->>'external_id' ref FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY q(k,ord)
- ), primary_hits AS (
- SELECT k.ord,x.contact_id id FROM keys k JOIN contact_external_refs x ON x.account_id=$1 AND x.source=k.src AND x.external_id=k.ref
- UNION ALL SELECT k.ord,c.id FROM keys k JOIN contacts c ON c.account_id=$1 AND clarin_peer_lookup_phone(c.phone)=k.phone AND c.phone ~ '^[+]?[0-9 ()-]+$'
- UNION ALL SELECT k.ord,c.id FROM keys k JOIN contacts c ON c.account_id=$1 AND c.jid=k.phone||'@s.whatsapp.net'
- UNION ALL SELECT k.ord,cp.contact_id FROM keys k JOIN contact_phones cp ON clarin_peer_lookup_phone(cp.phone)=k.phone AND cp.phone ~ '^[+]?[0-9 ()-]+$'
+ ), current_links AS MATERIALIZED (
+ SELECT k.ord,a.lid_jid,a.device_id,e.owner_id
+ FROM keys k JOIN whatsapp_peer_identity_aliases a ON a.account_id=$1 AND a.pn_jid=k.phone||'@s.whatsapp.net'
+ JOIN whatsapp_identity_scopes s ON s.account_id=a.account_id AND s.device_id=a.device_id
+   AND s.session_generation=a.session_generation AND s.session_generation>0 AND s.session_fingerprint<>''
+ JOIN devices d ON d.id=s.device_id AND d.account_id=s.account_id AND d.delete_operation_id IS NULL
+   AND coalesce(nullif(d.provider,''),'whatsapp_web')='whatsapp_web'
+ JOIN whatsapp_device_owner_epochs e ON e.account_id=s.account_id AND e.device_id=s.device_id
+   AND e.session_fingerprint=s.session_fingerprint AND e.ended_at IS NULL
+ WHERE a.source_priority>=80 AND a.observed_at IS NOT NULL
+ ), private_hints AS (
+ SELECT l.ord,c.id FROM current_links l JOIN contacts c ON c.account_id=$1 AND c.jid=l.lid_jid
+ UNION ALL SELECT l.ord,ch.contact_id FROM current_links l JOIN chats ch ON ch.account_id=$1 AND ch.device_id=l.device_id
+   AND ch.channel_key='whatsapp_web_owner:'||l.owner_id::text AND ch.jid=l.lid_jid AND ch.canonical_chat_id IS NULL
+ UNION ALL SELECT l.ord,a.contact_id FROM current_links l JOIN contact_aliases a
+   ON a.account_id=$1 AND a.alias_type='jid' AND a.normalized_value=l.lid_jid
+ ), crm_hits AS (
+ SELECT k.ord,x.contact_id id,true AS direct FROM keys k JOIN contact_external_refs x ON x.account_id=$1 AND x.source=k.src AND x.external_id=k.ref
+ UNION ALL SELECT k.ord,c.id,true FROM keys k JOIN contacts c ON c.account_id=$1 AND clarin_peer_lookup_phone(c.phone)=k.phone AND c.phone ~ '^[+]?[0-9 ()-]+$'
+ UNION ALL SELECT k.ord,cp.contact_id,true FROM keys k JOIN contact_phones cp ON clarin_peer_lookup_phone(cp.phone)=k.phone AND cp.phone ~ '^[+]?[0-9 ()-]+$'
  JOIN contacts c ON c.account_id=$1 AND c.id=cp.contact_id
- UNION ALL SELECT k.ord,a.contact_id FROM keys k JOIN contact_aliases a ON a.account_id=$1 AND
+ UNION ALL SELECT k.ord,c.id,true FROM keys k JOIN contacts c ON c.account_id=$1 AND lower(trim(c.email))=k.email
+ UNION ALL SELECT k.ord,c.id,false FROM keys k JOIN contacts c ON c.account_id=$1 AND c.jid=k.phone||'@s.whatsapp.net'
+ UNION ALL SELECT k.ord,a.contact_id,false FROM keys k JOIN contact_aliases a ON a.account_id=$1 AND
  ((a.alias_type='phone' AND a.normalized_value=k.phone) OR (a.alias_type='jid' AND a.normalized_value=k.phone||'@s.whatsapp.net'))
- UNION ALL SELECT k.ord,c.id FROM keys k JOIN contacts c ON c.account_id=$1 AND lower(trim(c.email))=k.email
- ), hits AS (
- SELECT ord,id,true AS non_handle FROM primary_hits
  UNION ALL SELECT k.ord,c.id,false FROM keys k JOIN contacts c ON c.account_id=$1 AND lower(c.whatsapp_username)=k.handle
  UNION ALL SELECT k.ord,c.id,false FROM keys k JOIN whatsapp_peer_identity_fields f ON f.account_id=$1 AND f.field='username' AND lower(ltrim(f.value,'@'))=k.handle
  JOIN chats ch ON ch.account_id=f.account_id AND ch.device_id=f.device_id
  JOIN contacts c ON c.id=ch.contact_id AND c.account_id=$1
  WHERE (ch.jid=f.jid OR EXISTS(SELECT FROM whatsapp_peer_identity_aliases w WHERE w.account_id=$1 AND w.device_id=f.device_id AND w.session_generation=f.session_generation AND w.pn_jid=ch.jid AND w.lid_jid=f.jid))
  AND lower(`+contactObservedUsernameSQL+`)=k.handle
+ ), hits AS (
+ SELECT ord,id,bool_or(direct) AS direct,bool_or(visible) AS visible FROM (
+   SELECT ord,id,direct,true AS visible FROM crm_hits
+   UNION ALL SELECT ord,id,false,false FROM private_hints
+ ) evidence GROUP BY ord,id
  )
- SELECT k.ord,coalesce((array_agg(DISTINCT c.id ORDER BY c.id) FILTER (WHERE c.id IS NOT NULL))[1:10],ARRAY[]::uuid[]),coalesce(bool_or(h.non_handle) FILTER (WHERE c.id IS NOT NULL),false),max(ref.source_version)
+ SELECT k.ord,coalesce((array_agg(c.id ORDER BY c.id) FILTER (WHERE c.id IS NOT NULL AND h.visible))[1:10],ARRAY[]::uuid[]),
+   coalesce(bool_or(h.direct) FILTER (WHERE c.id IS NOT NULL),false),
+   coalesce(bool_or(NOT h.visible) FILTER (WHERE c.id IS NOT NULL),false),max(ref.source_version)
  FROM keys k LEFT JOIN hits h ON h.ord=k.ord LEFT JOIN contacts c ON c.account_id=$1 AND c.id=h.id AND NOT c.is_group
  LEFT JOIN contact_external_refs ref ON ref.account_id=$1 AND ref.source=k.src AND ref.external_id=k.ref AND ref.contact_id=c.id
  GROUP BY k.ord ORDER BY k.ord`, account, inputs)
@@ -188,7 +212,7 @@ func mcpMatchContacts(ctx context.Context, tx pgx.Tx, account uuid.UUID, inputs 
 	for rows.Next() {
 		var ord int
 		var match mcpIdentityMatch
-		if err = rows.Scan(&ord, &match.ids, &match.nonHandle, &match.version); err != nil {
+		if err = rows.Scan(&ord, &match.ids, &match.direct, &match.privateConflict, &match.version); err != nil {
 			return nil, err
 		}
 		out[ord-1] = match
