@@ -354,6 +354,14 @@ func TestCloudCoexistenceIntegration(t *testing.T) {
 	check(`SELECT count(*)=0 FROM leads WHERE account_id=$1`, account)
 	check(`SELECT count(*)=0 FROM whatsapp_webhook_events WHERE account_id=$1`, account)
 	check(`SELECT count(*)=2 AND bool_and(state='complete' AND progress=100) FROM cloud_sync_requests WHERE account_id=$1`, account)
+	// A provider replay of a historical WAMID must not grant consent,
+	// open a service window or enqueue the imported turn for automation.
+	historicalReplay := webhook("messages", `"messages":[{"id":"wamid.image","from":"16505550101","timestamp":"`+stamp+`","type":"media_placeholder"}]`)
+	post("/webhook", historicalReplay, 200, false)
+	check(`SELECT NOT EXISTS(SELECT FROM whatsapp_opt_ins WHERE account_id=$1)
+		AND NOT EXISTS(SELECT FROM leads WHERE account_id=$1)
+		AND NOT EXISTS(SELECT FROM chats WHERE account_id=$1 AND customer_service_window_expires_at IS NOT NULL)
+		AND NOT EXISTS(SELECT FROM ai_bot_runs WHERE account_id=$1)`, account)
 	for raw, want := range map[string]string{"pending": "pending", "error": "failed", "played": "read"} {
 		event := strings.Replace(history, `"id":"wamid.before"`, `"id":"wamid.history.`+raw+`","history_context":{"status":"`+raw+`"}`, 1)
 		post("/webhook", event, 200, false)
@@ -522,6 +530,30 @@ func TestCloudCoexistenceIntegration(t *testing.T) {
 	post("/webhook", retry, 200, false)
 	post("/webhook", retry, 200, false)
 	check(`SELECT count(*)=1 FROM messages WHERE account_id=$1 AND message_id='wamid.retry'`, account)
+	// Fail after the message INSERT but before the service window commits.
+	// The next delivery must still be a first insert, including its lead.
+	exec(`CREATE FUNCTION test_window_outage() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF EXISTS (SELECT FROM messages WHERE account_id=NEW.account_id AND device_id=NEW.device_id
+			AND chat_id=NEW.id AND message_id='wamid.window') THEN RAISE EXCEPTION 'confidential-test'; END IF;
+		RETURN NEW; END $$;
+		CREATE TRIGGER window_outage BEFORE UPDATE OF customer_service_window_expires_at ON chats
+		FOR EACH ROW EXECUTE FUNCTION test_window_outage()`)
+	windowRetry := strings.NewReplacer("16505550101", "16505550198", "wamid.livephone", "wamid.window").Replace(live)
+	post("/webhook", windowRetry, 500, false)
+	check(`SELECT EXISTS(SELECT FROM whatsapp_webhook_events WHERE account_id=$1 AND device_id=$2
+			AND event_id='wamid.window' AND NOT processed AND error_message='retry')
+		AND NOT EXISTS(SELECT FROM messages WHERE account_id=$1 AND message_id='wamid.window')
+		AND NOT EXISTS(SELECT FROM whatsapp_opt_ins WHERE account_id=$1 AND phone='16505550198')
+		AND NOT EXISTS(SELECT FROM leads WHERE account_id=$1 AND jid='16505550198@s.whatsapp.net')`, account, d.ID)
+	exec(`DROP TRIGGER window_outage ON chats`)
+	post("/webhook", windowRetry, 200, false)
+	post("/webhook", windowRetry, 200, false)
+	check(`SELECT count(*)=1 AND bool_and(c.unread_count=1 AND c.last_message_at=m.timestamp AND c.last_message=m.body
+		AND c.customer_service_window_expires_at=m.timestamp+interval '24 hours')
+		FROM messages m JOIN chats c ON c.account_id=m.account_id AND c.device_id=m.device_id AND c.id=m.chat_id
+		JOIN whatsapp_opt_ins i ON i.account_id=c.account_id AND i.contact_id=c.contact_id AND i.phone='16505550198'
+		JOIN leads l ON l.account_id=c.account_id AND l.contact_id=c.contact_id AND l.source='whatsapp_api'
+		WHERE m.account_id=$1 AND m.device_id=$2 AND m.message_id='wamid.window'`, account, d.ID)
 	exec(`UPDATE whatsapp_webhook_events SET payload='{"private":"legacy"}',error_message='confidential-test' WHERE account_id=$1 AND event_id='wamid.retry'`, account)
 	events := post("/events", `{}`, 200, false)
 	for _, secret := range []string{"legacy", "confidential-test", "wamid", "payload", "mensaje del móvil"} {

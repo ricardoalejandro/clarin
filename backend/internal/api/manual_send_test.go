@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -12,8 +13,65 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
 )
+
+func TestManualQRTurnBeforeRecordingStanza(t *testing.T) {
+	ctx := context.Background()
+	a, d, chat := uuid.New(), uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		name, jid string
+		busy      error
+		code      string
+		legacy    bool
+		want      string
+	}{
+		{"bot sending", "51900000001@s.whatsapp.net", repository.ErrAIBotSending, "ai_bot_sending", false, "reserve"},
+		{"timeout", "51900000001@s.whatsapp.net", context.DeadlineExceeded, "ai_bot_reservation_unavailable", false, "reserve"},
+		{"manual", "51900000001@s.whatsapp.net", nil, "", false, "reserve,record"},
+		{"legacy manual", "51900000001@s.whatsapp.net", nil, "", true, "reserve"},
+		{"group", "51900000001@g.us", repository.ErrAIBotSending, "", false, "record"},
+		{"private identifier", "51900000001@lid", repository.ErrAIBotSending, "", false, "record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := manualSend{account: a, device: d, target: &domain.Chat{ID: chat, JID: tc.jid}}
+			var events []string
+			send := domain.MessageSendContext{ChatID: chat}
+			if !tc.legacy {
+				send.RecordProviderAttempt = func(_ context.Context, device uuid.UUID, stanza string) error {
+					if device != d || stanza != "s1" {
+						t.Fatal("rewrote the receipt")
+					}
+					events = append(events, "record")
+					m.stanza = stanza
+					return nil
+				}
+			}
+			m.protectManualTurn(&send, func(_ context.Context, account, device, peer uuid.UUID) error {
+				if account != a || device != d || peer != chat {
+					t.Fatal("wrong account, line or peer")
+				}
+				events = append(events, "reserve")
+				return tc.busy
+			})
+			if len(events) > 0 {
+				t.Fatal("reserved during preparation")
+			}
+			err := send.RecordProviderAttempt(ctx, d, "s1")
+			if strings.Join(events, ",") != tc.want {
+				t.Fatalf("unexpected order %v", events)
+			}
+			if tc.code != "" {
+				if !errors.Is(err, repository.ErrAIBotControl) || m.botProblem == nil || m.botProblem.status != 409 || m.botProblem.code != tc.code || m.stanza != "" {
+					t.Fatalf("unsafe replay state: %v %+v", err, m.botProblem)
+				}
+			} else if err != nil || m.botProblem != nil {
+				t.Fatalf("unexpected rejection: %v", err)
+			}
+		})
+	}
+}
 
 func TestManualSendScopeAndBinding(t *testing.T) {
 	s := &Server{}

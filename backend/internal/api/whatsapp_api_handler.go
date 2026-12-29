@@ -558,11 +558,6 @@ func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Devi
 	body, msgType, mediaMimetype, mediaFilename := cloudMessageBody(message)
 	timestamp := parseCloudTimestamp(message.Timestamp)
 	contactID := chat.ContactID
-	if phone != "" {
-		if err := s.repos.WhatsAppAPI.RecordInboundOptIn(ctx, device.AccountID, contactID, phone, "Mensaje iniciado por el contacto: "+message.ID, timestamp); err != nil {
-			return fmt.Errorf("failed to record inbound opt-in: %w", err)
-		}
-	}
 	provider := domain.DeviceProviderWhatsAppCloudAPI
 	status := "received"
 	dbMessage := &domain.Message{
@@ -584,21 +579,14 @@ func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Devi
 	if message.Context != nil && message.Context.ID != "" {
 		dbMessage.QuotedMessageID = &message.Context.ID
 	}
-	insertErr := s.repos.Message.Create(ctx, dbMessage)
-	if err := insertErr; err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("failed to save message: %w", err)
-	}
-	if err := s.cloudSync().LinkMedia(ctx, dbMessage, cloudMediaID(message)); err != nil {
-		return err
-	}
-	if insertErr == nil {
-		_ = s.repos.Chat.UpdateLastMessage(ctx, device.AccountID, chat.ID, body, timestamp, true)
-	}
-	if err = s.repos.WhatsAppAPI.UpdateChatServiceWindow(ctx, chat.ID, provider, true, timestamp); err != nil {
-		return fmt.Errorf("failed to update service window: %w", err)
-	}
-	if insertErr != nil {
-		return nil
+	media := cloudMediaID(message)
+	if err = s.repos.Message.CreateCloudInbound(ctx, dbMessage, chat, phone, media); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A duplicate may complete a media placeholder, but must never
+			// turn imported history into a live interaction.
+			return s.cloudSync().LinkMedia(ctx, dbMessage, media)
+		}
+		return fmt.Errorf("failed to save inbound message: %w", err)
 	}
 	if msgType == domain.MessageTypeText && len(message.Contacts) == 0 && message.live && phone != "" && !dbMessage.IsRevoked && !strings.HasSuffix(jid, "@bsuid") {
 		s.enqueueCloudAIBot(ctx, device, chat, dbMessage, message)

@@ -161,13 +161,58 @@ func (r CloudSync) Available(ctx context.Context, account, device, chat uuid.UUI
 	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
+// CreateCloudInbound commits live-message state together. Otherwise a
+// provider retry after a window failure would find an existing WAMID and
+// skip the lead, bot and inbox notifications for that turn.
+func (r *MessageRepository) CreateCloudInbound(ctx context.Context, m *domain.Message, chat *domain.Chat, phone, media string) error {
+	if m == nil || chat == nil || m.AccountID != chat.AccountID || m.ChatID != chat.ID ||
+		m.DeviceID == nil || chat.DeviceID == nil || *m.DeviceID != *chat.DeviceID ||
+		m.FromJID == nil || *m.FromJID != chat.JID || m.Provider == nil ||
+		*m.Provider != domain.DeviceProviderWhatsAppCloudAPI || m.IsFromMe || m.Sender != nil ||
+		(phone != "" && *m.FromJID != phone+"@s.whatsapp.net") {
+		return ErrChatBindingChanged
+	}
+	return r.createMessage(ctx, m, nil, func(tx pgx.Tx) error {
+		// The insert already holds the chat lock. Keep consent and the
+		// subsequent lead tied to the same contact on this exact line.
+		var current bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM chats c
+ JOIN devices d ON d.account_id=c.account_id AND d.id=c.device_id
+ WHERE c.account_id=$1 AND c.device_id=$2 AND c.id=$3 AND c.jid=$4
+ AND d.provider='whatsapp_cloud_api' AND c.channel_key='whatsapp_cloud_api:'||d.id::text
+ AND c.cloud_address_retired_at IS NULL AND c.canonical_chat_id IS NULL
+ AND c.contact_id IS NOT DISTINCT FROM $5::uuid)`,
+			m.AccountID, *m.DeviceID, m.ChatID, *m.FromJID, chat.ContactID).Scan(&current)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return ErrContactIdentityConflict
+		}
+		api := WhatsAppAPIRepository{db: tx}
+		if phone != "" {
+			if err = api.RecordInboundOptIn(ctx, m.AccountID, chat.ContactID, phone, "Mensaje iniciado por el contacto: "+m.MessageID, m.Timestamp); err != nil {
+				return err
+			}
+		}
+		if err = linkCloudMedia(ctx, tx, m, media); err != nil {
+			return err
+		}
+		return api.UpdateChatServiceWindow(ctx, m.ChatID, *m.Provider, true, m.Timestamp)
+	})
+}
+
 // History is delivered separately from its media. Upgrade only a matching
 // placeholder or a missing reference, never undo a later edit or deletion.
 func (r CloudSync) LinkMedia(ctx context.Context, m *domain.Message, media string) error {
+	return linkCloudMedia(ctx, r.DB, m, media)
+}
+
+func linkCloudMedia(ctx context.Context, db whatsAppAPIDatabase, m *domain.Message, media string) error {
 	if media == "" || m.DeviceID == nil {
 		return nil
 	}
-	_, err := r.DB.Exec(ctx, `WITH changed AS (
+	_, err := db.Exec(ctx, `WITH changed AS (
  UPDATE messages SET cloud_media_id=$5,
  body=CASE WHEN message_type='media_placeholder' AND cloud_mutation_at IS NULL THEN $6::text ELSE body END,
  message_type=$7,media_mimetype=$8,media_filename=$9

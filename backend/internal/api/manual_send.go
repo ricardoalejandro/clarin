@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ type manualSend struct {
 	queued                      bool
 	stanza                      string
 	target                      *domain.Chat
+	botProblem                  *cloudSendProblem
 }
 
 func manualScopeMatches(c *fiber.Ctx, account, user uuid.UUID) bool {
@@ -153,8 +155,46 @@ func (s *Server) authorizeManualSend(c *fiber.Ctx) error {
 			}
 		}
 	}
+	// A deployment without the shared cipher cannot start a bot worker.
+	// Preserve its existing QR path without extra requests to PostgreSQL.
+	if s.cfg != nil && s.cfg.WhatsAppCloudTokenEncryptionKey != "" {
+		m.protectManualTurn(&send, s.noteAIBotManualSend)
+	}
 	c.Context().SetUserValue(domain.MessageSendContextKey, send)
-	return c.Next()
+	err = c.Next()
+	if m.botProblem != nil {
+		// The provider was never called. Even when an audio or file service
+		// wrapped the error, this attempt is safe for a deliberate retry.
+		return m.botProblem.respond(c)
+	}
+	return err
+}
+
+// For private Chats, take the same turn as a Cloud operator. This runs once
+// after uploads, immediately before recording the stanza. The earlier
+// BeforeProviderSend checks can also run while preparing or retrying media.
+func (m *manualSend) protectManualTurn(send *domain.MessageSendContext, reserve func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error) {
+	if m.target == nil || send.ChatID == uuid.Nil || send.ChatID != m.target.ID {
+		return
+	}
+	phone, direct := strings.CutSuffix(m.target.JID, "@s.whatsapp.net")
+	if !direct || !domain.ValidAIBotPhone(phone) {
+		return
+	}
+	record, chat := send.RecordProviderAttempt, send.ChatID
+	send.RecordProviderAttempt = func(ctx context.Context, device uuid.UUID, stanza string) error {
+		if device != m.device || stanza == "" || m.stanza != "" {
+			return &chatBindingError{}
+		}
+		if err := reserve(ctx, m.account, device, chat); err != nil {
+			m.botProblem = cloudManualReservationProblem(err)
+			return repository.ErrAIBotControl
+		}
+		if record != nil {
+			return record(ctx, device, stanza)
+		}
+		return nil
+	}
 }
 
 func (s *Server) handleManualSendOutcome(c *fiber.Ctx) error {

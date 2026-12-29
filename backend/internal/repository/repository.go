@@ -2269,7 +2269,7 @@ func (r *MediaAssetRepository) Upsert(ctx context.Context, input MediaAssetUpser
 }
 
 func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) error {
-	return r.createMessage(ctx, msg, nil)
+	return r.createMessage(ctx, msg, nil, nil)
 }
 
 // CreateHistoricalPoll commits the message (including a repaired placeholder)
@@ -2280,7 +2280,7 @@ func (r *MessageRepository) CreateHistoricalPoll(ctx context.Context, msg *domai
 		msg.MessageType == nil || *msg.MessageType != domain.MessageTypePoll || len(options) == 0 {
 		return errors.New("invalid historical poll")
 	}
-	return r.createMessage(ctx, msg, options)
+	return r.createMessage(ctx, msg, options, nil)
 }
 
 func insertHistoryPollOptionsTx(ctx context.Context, tx pgx.Tx, msg *domain.Message, options []string) error {
@@ -2303,7 +2303,7 @@ func insertHistoryPollOptionsTx(ctx context.Context, tx pgx.Tx, msg *domain.Mess
 	return nil
 }
 
-func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Message, historyPollOptions []string) error {
+func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Message, historyPollOptions []string, afterInsert func(pgx.Tx) error) error {
 	msg.RepairedPlaceholder = false
 	if msg.SharingLimits != nil && !msg.SharingLimits.Valid() {
 		return fmt.Errorf("invalid message sharing limits")
@@ -2479,6 +2479,11 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 		}
 		if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
 			return err
+		}
+		if afterInsert != nil {
+			if err := afterInsert(tx); err != nil {
+				return err
+			}
 		}
 		if queuedEvents, err = enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
 			return err

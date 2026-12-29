@@ -272,8 +272,8 @@ func (s *Server) sendAICloud(ctx context.Context, job *repository.AIDelivery, te
 	return message, nil
 }
 
-// The Cloud transport cannot record a WAMID until Meta returns. Secure
-// the human turn before handing the message to Meta, including on timeout.
+// Reserve the human turn before QR records its stanza or Cloud calls Meta.
+// BeginAISend checks it under the same lock even across the two transports.
 func (s *Server) noteAIBotManualSend(ctx context.Context, account, device, chat uuid.UUID) error {
 	if s.repos == nil || s.repos.Bot == nil || s.repos.DB() == nil || account == uuid.Nil || device == uuid.Nil || chat == uuid.Nil {
 		return repository.ErrAIBotControl

@@ -224,6 +224,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	assertEmpty()
 	check(bots.BeginAISend(ctx, firstJob))
+	if err := bots.NoteAIManual(ctx, account, web, in.ChatID); !errors.Is(err, ErrAIBotSending) {
+		t.Fatalf("QR operator bypassed the bot on the same line: %v", err)
+	}
 	if err := bots.NoteAIManual(ctx, account, cloud, cloudSibling.ChatID); !errors.Is(err, ErrAIBotSending) {
 		t.Fatalf("manual Cloud send bypassed a QR bot already sending to the same peer: %v", err)
 	}
@@ -402,6 +405,43 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	enqueue(api, "Mensaje tras la respuesta del móvil")
 	assertBlocked(*claim())
 	exec(`UPDATE messages SET body=$3 WHERE account_id=$1 AND id=$2`, account, shadow.ID, body)
+	// Race an operator on QR with a Cloud publication on the same number.
+	// If the operator takes the lock first, no provider stanza exists yet:
+	// the manual reservation alone must make the generated reply obsolete.
+	// Keep only these four simulated attempts outside the ten-minute
+	// per-conversation quota once they finish, like separate operator shifts.
+	ageAttempt := func(run AIRun) {
+		exec(`UPDATE ai_bot_runs SET requested_at=now()-interval '11 minutes' WHERE account_id=$1 AND id=$2`, account, run.ID)
+	}
+	for i := 0; i < 3; i++ {
+		enqueue(api, "Confirmación del horario de mañana")
+		job := reserve()
+		manualResult, botResult := make(chan error, 1), make(chan error, 1)
+		start := make(chan struct{})
+		go func() { <-start; manualResult <- bots.NoteAIManual(ctx, account, web, shadow.ChatID) }()
+		go func() { <-start; botResult <- bots.BeginAISend(ctx, job) }()
+		close(start)
+		humanErr, botErr := <-manualResult, <-botResult
+		switch {
+		case humanErr == nil && errors.Is(botErr, ErrAIBotConflict):
+			skip(job.Run)
+			exec(`DELETE FROM ai_bot_chat_controls WHERE account_id=$1 AND manual_at IS NOT NULL`, account)
+		case errors.Is(humanErr, ErrAIBotSending) && botErr == nil:
+			check(bots.FinishAI(ctx, job.Run, "provider_error", nil))
+		default:
+			t.Fatalf("expected one winner for the same peer: human=%v bot=%v", humanErr, botErr)
+		}
+		ageAttempt(job.Run)
+	}
+	enqueue(api, "¿El horario incluye los domingos?")
+	manualFirst := reserve()
+	check(bots.NoteAIManual(ctx, account, web, shadow.ChatID))
+	if !errors.Is(bots.BeginAISend(ctx, manualFirst), ErrAIBotConflict) {
+		t.Fatal("the QR reservation alone did not stop a generated Cloud reply")
+	}
+	skip(manualFirst.Run)
+	ageAttempt(manualFirst.Run)
+	exec(`DELETE FROM ai_bot_chat_controls WHERE account_id=$1 AND manual_at IS NOT NULL`, account)
 	enqueue(api, "Enviando por QR")
 	pending := reserve()
 	manual := uuid.New()

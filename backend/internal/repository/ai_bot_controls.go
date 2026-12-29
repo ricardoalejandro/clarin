@@ -41,7 +41,7 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
 	      AND sibling.provider IN ('whatsapp_web','whatsapp_cloud_api')
 	      AND (sibling.id=d.id OR regexp_replace(sibling.phone,'[^0-9]','','g')=regexp_replace(d.phone,'[^0-9]','','g'))
 	) FROM devices d JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id
-	WHERE d.account_id=$1 AND d.id=$2 AND d.provider='whatsapp_cloud_api' AND c.id=$3`,
+	WHERE d.account_id=$1 AND d.id=$2 AND d.provider IN ('whatsapp_web','whatsapp_cloud_api') AND c.id=$3`,
 		account, device, chat).Scan(&sending)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
 	_, err = tx.Exec(ctx, `INSERT INTO ai_bot_chat_controls(account_id,peer_digest,manual_at)
         SELECT p.account_id,`+aiBotPeerSQL+`,clock_timestamp()
         FROM ai_bot_publications p JOIN devices d ON d.account_id=p.account_id
-          AND d.id=$2 AND d.provider='whatsapp_cloud_api' AND regexp_replace(d.phone,'[^0-9]','','g')=p.line_phone
+          AND d.id=$2 AND d.provider IN ('whatsapp_web','whatsapp_cloud_api') AND regexp_replace(d.phone,'[^0-9]','','g')=p.line_phone
         JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id AND c.id=$3
         WHERE p.account_id=$1 AND p.active AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
           AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
