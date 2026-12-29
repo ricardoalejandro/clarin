@@ -59,6 +59,25 @@ En una sesión nueva con 12.000 rectángulos, mover un objeto produjo un cambio 
 
 El [cliente de invitados](../../frontend/src/components/whiteboards/GuestWhiteboardEditor.tsx#L585) clasifica el 429 como transitorio y usa [dos esperas de 1 y 2,5 segundos](../../frontend/src/lib/whiteboards.ts#L36). Puede agotar los tres intentos antes de que acabe la ventana de un minuto. Esta consecuencia se deduce del código. La respuesta 429 sí se observó en la prueba.
 
+## 4. Un aviso durante el trazo puede cambiar la figura de un invitado
+
+Si aparece una franja de aviso mientras el puntero está presionado, conviene revisar la última figura antes de continuar. En la vista compartida, [el mensaje de estado ocupa una fila antes del editor](../../frontend/src/components/whiteboards/GuestWhiteboardEditor.tsx#L993). En la [vista de miembros](../../frontend/src/components/whiteboards/WhiteboardEditor.tsx#L3039) el aviso se superpone y conserva el origen del lienzo.
+
+Se ejecutaron ocho escenarios dos veces cada uno (16 recorridos) con la interfaz compilada en Chromium a 1440 × 900, zoom al 100 %, un lienzo sin objetos y transporte simulado. Con la cabecera estabilizada se arrastró la herramienta de rectángulo 130 píxeles hacia la derecha y 80 hacia abajo. El simulador emitió por WebSocket un aviso `rate_limited` para `cursor.update`. El aviso de colaboración y el límite HTTP de guardado son mecanismos distintos.
+
+| Momento del aviso | Invitado, figura guardada | Miembro, figura guardada |
+| --- | ---: | ---: |
+| Sin aviso | 130 × 80 | 130 × 80 |
+| Antes de pulsar | 130 × 80 | 130 × 80 |
+| A mitad del trazo | **130 × 27** | 130 × 80 |
+| Después de soltar | 130 × 80 | 130 × 80 |
+
+El contenedor del invitado descendió 53 px a mitad del gesto. La diferencia de altura se encontró en el objeto enviado a guardar. La misma instancia del lienzo siguió montada, el primer objeto conservó su ID y se pudo añadir un segundo. En otras pruebas durante la apertura, una variación de la cabecera de −33 px coincidió con una figura de 113 px de alto. Las dimensiones dependen del ancho y del texto del aviso.
+
+Para reproducirlo, usar las utilidades de [aislamiento de Pizarras](../../tests/whiteboards-isolation.spec.ts), con una sesión editable, y esperar la sincronización inicial. Interrumpir la entrega de sincronizaciones con `pauseSyncFor`. Tras mover el puntero 65 × 40, llamar a `rateLimitFor`, esperar a que aparezca el aviso y terminar el recorrido sin soltar antes el botón. Comparar la posición del editor antes y después, y la geometría recibida por el transporte. Reanudar la sincronización y dibujar de nuevo. Repetir sin aviso y en ambos editores.
+
+Una ejecución concurrente de la [prueba unitaria de invitado](../../frontend/src/components/whiteboards/GuestWhiteboardSave.test.tsx#L221) observó una lista vacía en el componente simulado tras un aviso. La misma suite pasó cinco veces por separado. El navegador reprodujo el cambio de geometría, sin evidencia de borrado de la escena por ese aviso.
+
 ## Verificación y límites
 
 Se trabajó sobre el código de Pizarras de `367ee36` con [Excalidraw `0.18.1-clarin.9`](../../frontend/vendor/excalidraw-clarin/UPSTREAM.md), basado en [v0.18.1, a2ec288](https://github.com/excalidraw/excalidraw/commit/a2ec2889babf7d2295469c6d90ebe77fae57df84), [MIT](../../frontend/vendor/excalidraw-clarin/LICENSE). El paquete instalado es un enlace local al árbol Git `75eadba4e8626e318c97a189d74e24730bae878e` del proveedor, con [adaptaciones de Clarín](../../frontend/vendor/excalidraw-clarin/PATCHES.md) de tipografía, presión, trazos y exportación. Se mantuvo el formato `excalidraw` versión 2 y no se modificaron el motor, sus dependencias ni sus licencias.
@@ -104,4 +123,5 @@ La misma [biblioteca pública de Excalidraw](https://libraries.excalidraw.com/li
 1. Medir el cambio serializado en UTF-8 antes de elegir transporte y operación. Cuando la escena sea válida y el cambio exceda el presupuesto, preparar un guardado completo que respete la secuencia confirmada. Separar los rechazos definitivos de los resultados inciertos. Ante pérdida de confirmación conservar el identificador y el contenido hasta conocer el resultado.
 2. Aplicar el límite de la escena a la misma representación compacta en lectura y escritura, manteniendo límites previos de entrada, recursos y cantidad de objetos. Añadir pruebas que guarden, relean desde PostgreSQL y muevan un solo objeto justo a cada lado del límite.
 3. Mostrar avisos distintos para cambio grande, escena grande y exceso de frecuencia. Mantener la copia editable accesible cuando se autorice. En 429 comunicar cuándo reintentar y agrupar los cambios pendientes respetando el límite.
-4. Registrar solo métricas de diagnóstico, como código, transporte, tamaño del cambio y de la escena compacta, cantidad de elementos modificados, tiempo hasta confirmación y motivo de reintento. Evitar contenido del lienzo, imágenes, enlaces de acceso y credenciales.
+4. Mantener fijo el origen del lienzo de invitados. Superponer el aviso sin bloquear las herramientas ni capturar el trazo en curso y comprobar también la desaparición de la franja.
+5. Registrar solo métricas de diagnóstico, como código, transporte, tamaño del cambio y de la escena compacta, cantidad de elementos modificados, tiempo hasta confirmación y motivo de reintento. Evitar contenido del lienzo, imágenes, enlaces de acceso y credenciales.

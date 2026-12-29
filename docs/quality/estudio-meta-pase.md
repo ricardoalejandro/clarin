@@ -1,0 +1,38 @@
+# Plan manual de publicación de Estudio Meta, Coexistencia y Bots
+
+La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye el [manifiesto](../../deploy/portainer/changes/20270101-estudio-meta.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
+
+## Por qué se requiere una revisión aparte
+
+| Aviso de `validar` | Motivo comprobado en la rama | Decisión antes de publicar |
+| --- | --- | --- |
+| `review_configuration_storage_or_incompatibility` | Hay seis parámetros nuevos, una biblioteca privada en MinIO y estados que la versión anterior no interpreta. | Comprobar la persistencia de las claves, el inventario de objetos, las cuotas y la recuperación. Mantener `compatible: false`. |
+| `review_non_additive_sql` | El detector encuentra escrituras y eventos `UPDATE` en los disparadores de asistentes e inventario. Al desactivar o retirar al operador que publicó un asistente, se desactiva su publicación y se renueva su identificador. | Verificar revocación y deduplicación. Revisar la instalación de los disparadores y los bloqueos sobre tablas activas. Verificar también la protección de chat `cloud_guard_phone_insert`, limitada al teléfono de esa línea Cloud. No deshabilitar estos controles para un pase rápido. |
+| `review_stack_changes` | Cambian la configuración de Compose, la migración de entornos y los contratos de validación. | Comparar la configuración resuelta del servicio con los archivos revisados. Verificar que las variables llegan solo al servidor y que las imágenes de frontend, backend y mcp-file-egress corresponden al mismo commit. |
+
+## Orden de publicación
+
+1. **Identificar la versión instalada.** Confirmar el SHA en el servidor autorizado, verificar su ascendencia y revisar el delta completo. Si el despliegue es anterior a la revisión base, incluir sus manifiestos y dependencias. Guardar las comprobaciones e identificadores de las imágenes previas. No conservar secretos en el informe.
+2. **Preparar una recuperación verificable.** Respaldar PostgreSQL, MinIO y las claves estables mediante los mecanismos seguros del entorno. Verificar una restauración aislada. Detener la preparación ante un fallo de integridad, diferencias inexplicadas en las migraciones o imposibilidad de preservar escrituras.
+3. **Revisar la configuración.** Seguir [Estudio Meta](../estudio-meta.md), [WhatsApp](../whatsapp-cloud-tech-provider.md) y [Bots](../bots-ia.md). `META_STUDIO_ENCRYPTION_KEY` debe ser exclusiva. Conservar `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY` para las credenciales de las líneas y asistentes. Los permisos publicitarios, sociales y de mensajería son independientes. Evitar registros de cuerpos, cabeceras de autorización, códigos de retorno OAuth y enlaces firmados. Las aplicaciones sin configurar deben quedar inactivas sin afectar al QR existente.
+4. **Preparar y verificar la versión exacta.** Construir desde el commit revisado, confirmar etiquetas, versión, artefactos, servicios y catálogo de migraciones. Comparar el catálogo con el registro instalado. Comprobar `ffprobe` y `ffmpeg`, la conectividad de PostgreSQL, Redis y MinIO y las rutas HTTPS de retorno y webhook.
+5. **Aplicar las migraciones pendientes según el procedimiento manual.** Reservar una ventana adecuada para los bloqueos de DDL. Si aparece un error, detener el pase y consultar el estado. Cada migración tiene una transacción independiente. No editar el historial ni asumir que se deshicieron las anteriores.
+6. **Publicar los tres servicios juntos.** Comprobar que no quedan trabajadores antiguos procesando envíos. Validar salud, versión pública e interna, protección de `/mcp`, recursos sin conexión y logs de arranque e inventario. Verificar acceso por roles de dos usuarios y por cuentas con permisos distintos, sin publicar ni gastar.
+7. **Habilitar por etapas.** Primero probar los borradores y el acceso de lectura. Con permiso del titular validar las autorizaciones en cuentas de prueba. Confirmar recepción, ecos, historial opcional, adjuntos, bajas y entrega única en un número elegible. Probar OpenAI en privado, limitar el piloto a un destinatario autorizado y comprobar una intervención humana. No habilitar la atención general ni activar gasto como parte de estas comprobaciones.
+
+## Cambios de esquema y cuentas
+
+| Migración | Efecto en cuentas existentes y nuevas |
+| --- | --- |
+| `202701010001_cloud_coexistence` | Estado de la línea, solicitudes, lotes, direcciones privadas y números retirados. La marca por cuenta, línea y negocio sobrevive al borrado del chat. Se comprueba al insertar la conversación para impedir que un mensaje atrasado la reactive. Las nuevas referencias de medios, mutación y retirada de dirección son nulas para mensajes y chats anteriores. El alta y la importación requieren acciones explícitas. |
+| `202701010002_ai_bots` | Credenciales, perfiles, publicaciones, controles por chat e intentos separados de los flujos clásicos. Ningún asistente se activa al migrar. |
+| `202701010003_meta_studio` | Autorizaciones y operaciones de salida por usuario y cuenta. Las conexiones MCP de entrada no se reutilizan. |
+| `202701010004_meta_assets` | Objetos de la biblioteca y seguimiento en el inventario. Los archivos se crean bajo demanda con su propietario y cuota. |
+| `202701010005_cloud_marketing` | Evidencias y preferencias comerciales sin inferir nuevos permisos de contactos anteriores. |
+| `202701010006_meta_plans` | Agrupaciones privadas de actividad y referencia opcional. Las operaciones anteriores conservan su estado y quedan sin agrupar. |
+
+No se requiere ejecutar una carga manual de datos de clientes ni un proceso independiente de inicialización. Comprobar el registro Goose y cada postcondición. Los permisos de uso y de publicación deben revisarse en los roles de cada cuenta.
+
+## Si hay que detener el pase
+
+Antes de migrar, conservar el servicio previo. Si ya hay escrituras, detener las tareas de salida y restringir las operaciones incompatibles. Reconciliar los objetos y envíos en Meta antes de decidir si se reanuda un trabajo. Conservar claves, autorizaciones, registros de bajas, archivos, identificadores y estados pendientes. Una restauración local no revierte una publicación externa. Priorizar una corrección que mantenga las escrituras. Una vuelta de versión, una restauración o un cambio de datos requieren autorización y un plan revisado por separado.
