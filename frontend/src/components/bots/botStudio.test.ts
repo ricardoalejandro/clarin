@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, parsePilot, prepareActivation,
-  profileComplete, starterProfiles, trialHistory, validSnapshot, type Assistant, type Line, type Snapshot,
+  profileComplete, starterProfiles, trialFailure, trialHistory, validSnapshot, type Assistant, type Line, type Snapshot,
 } from './botStudio'
 
 const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
@@ -92,5 +92,17 @@ describe('Configuración de asistentes de WhatsApp', () => {
     expect(botLayout(320)).toEqual({ compact: true, chat: false, library: false })
     expect(botLayout(850)).toEqual({ compact: false, chat: true, library: false })
     expect(botLayout(1100)).toEqual({ compact: false, chat: true, library: true })
+  })
+})
+
+describe('Diagnóstico de OpenAI', () => {
+  it('usa los mensajes de Clarín y descarta códigos sin contexto o contenido externo', () => {
+    const error = 'OpenAI alcanzó un límite de uso. Revisa el saldo y los límites del proyecto.'
+    expect(trialFailure({ success: false, error }, 429)).toBe(error)
+    expect(trialFailure(undefined, 429)).toMatch(/límite/)
+    for (const data of [undefined, { error }, ...['Error 502', '<html>Error</html>', 'Bearer example', 'sk-example', '', {}]
+      .map(error => ({ success: false, error }))]) {
+      expect(trialFailure(data, 502)).toMatch(/No se pudo confirmar/)
+    }
   })
 })

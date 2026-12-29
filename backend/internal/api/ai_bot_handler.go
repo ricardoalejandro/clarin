@@ -76,7 +76,11 @@ func aiFailure(c *fiber.Ctx, err error) error {
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAIBotLimit, aibot.ErrQuota:
 		return aiBad(c, 429, err.Error())
-	case aibot.ErrKey, aibot.ErrUnsafe, aibot.ErrUnavailable:
+	case aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrUnsafe:
+		// Keep a specific dependency failure distinct from a gateway's
+		// generic 502 page and from a Clarín authentication failure.
+		return aiBad(c, fiber.StatusFailedDependency, err.Error())
+	case aibot.ErrUnavailable:
 		return aiBad(c, 502, err.Error())
 	default:
 		log.Printf("[AI bots] operation failed account=%s (%T)", aiActor(c).Account, err)

@@ -12,6 +12,12 @@ En **Bots** se gestionan asistentes por cuenta. Los **Flujos clásicos** siguen 
 6. Mantén **Piloto**, registra entre 1 y 10 números de prueba con código de país y ajusta el límite diario. Lee y confirma la publicación. Verifica el resultado en Chats antes de ampliar el alcance. **Todos** incluye a todos los contactos que escriban por privado a esa línea y requiere confirmación explícita del alcance y del coste.
 7. Usa **Pausar** para interrumpir la atención automática. Una versión guardada no sustituye a la publicada hasta completar otra prueba y confirmar la actualización. Reemplazar o quitar la clave pausa todos los asistentes e invalida sus pruebas. Una solicitud ya entregada al proveedor puede terminar aunque el asistente se pause.
 
+### Qué comprobar en la prueba privada
+
+El indicador de OpenAI muestra que se guardó una clave. Para comprobar la conexión, pregunta «¿Eres un asistente virtual?» y espera una respuesta en la conversación. Si pruebas con «¿En qué horario atienden?», incluye primero un horario real en **Conocimiento** y guarda el borrador. Sin ese dato, el asistente puede derivar la consulta al equipo en lugar de inventar un horario.
+
+Si falla la consulta, la pregunta se conserva. Revisa el aviso antes de enviarla de nuevo. El intento puede contar para el límite diario de Clarín. Ante una respuesta incompleta, el consumo en OpenAI puede haberse producido aunque no veas el mensaje. Clarín no repite la consulta automáticamente.
+
 ## Tomar el control de una conversación
 
 1. Abre **Conversaciones** en la publicación activa. En el móvil se identifica con dos globos de chat. Se muestran hasta 25 chats privados recientes dentro del alcance de la línea. Busca un número completo con el código de país para localizar otro. La lista muestra el nombre, el teléfono y el estado de atención. Para leer mensajes usa **Abrir en Chats**.
@@ -31,6 +37,10 @@ Las bajas detectadas, por ejemplo «BAJA» o «No me escribas», y las entregas 
 - El procesamiento es asíncrono. Se espera brevemente para detectar un mensaje más reciente. La cola no recupera consultas antiguas ni reintenta un envío incierto. Cuando falla una comprobación, se conserva el chat para revisión. Los registros operativos de intentos conservan referencias, horas y estado sin copiar textos ni credenciales. La limpieza retira por lotes registros de más de siete días, sin borrar conversaciones.
 
 ## Operación del servidor
+
+El proceso que atiende la API necesita acceso HTTPS a `api.openai.com` con una cadena de confianza válida. La imagen de producción instala `ca-certificates`. En un entorno de pruebas con una imagen mínima, instala el paquete o monta en modo de solo lectura el conjunto de certificados de confianza del entorno. Si hay un proxy HTTPS, comprueba también su autoridad certificadora. Reinicia el proceso tras cambiar la confianza. Mantén siempre activa la verificación TLS.
+
+Comprueba la conexión desde el mismo contenedor. Una petición sin credenciales a `https://api.openai.com/v1/models` debe completar TLS y recibir un 401 de OpenAI. Esa comprobación no valida la clave. Confirma después una respuesta en **Bots → Prueba privada**, sin publicar el asistente. Nunca registres la clave, la pregunta, las cabeceras ni el cuerpo devuelto por el proveedor.
 
 El asistente usa GPT-6 Luna mediante Responses, con `reasoning.effort` en `none` para respuestas de atención breves, sin herramientas y con un máximo de 400 tokens de salida. El límite diario se aplica además al número de consultas. Una respuesta intermedia, un intento de invocar una herramienta o una salida de otro modelo se descartan. Prueba el nombre de modelo que aparece en la interfaz con la clave del proyecto antes de publicar. OpenAI identifica Luna como reemplazo de GPT-4.1 mini en su [calendario de retiradas](https://developers.openai.com/api/docs/deprecations).
 

@@ -159,7 +159,9 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	}
 	request("POST", path+"/activate", activate, 409, true)
 	trial["question"] = "¿Atienden hoy?"
-	request("POST", path+"/test", trial, 502, true)
+	if !bytes.Contains(request("POST", path+"/test", trial, http.StatusFailedDependency, true), []byte(aibot.ErrKey.Error())) {
+		t.Fatal("trial did not report the provider rejection")
+	}
 	request("POST", path+"/activate", activate, 409, true)
 	request("POST", path+"/test", trial, 200, true)
 	settings.Confirmed = false

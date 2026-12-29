@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
-import { validSnapshot, type Snapshot } from './botStudio'
+import { trialFailure, validSnapshot, type Snapshot } from './botStudio'
 
 export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test'
 type Mutation = {
@@ -12,7 +12,7 @@ type Mutation = {
   data: unknown
 }
 export type BotResult = { bot_id?: string; reply?: { text: string; handoff: boolean }; local?: boolean }
-export type Result = { snapshot?: Snapshot; result: BotResult }
+export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted
 // workspace belongs to one account/user and owns its requests and timers.
@@ -98,9 +98,18 @@ export function useBotWorkspace(account: string, user: string) {
           setSnapshot(undefined)
         }
         if (response.status === 409 || !response.status) setStale(true)
-        if (action === 'test' && response.status && (response.status >= 500 || response.status === 429)) {
-          await read(task.signal, false)
-          if (!task.live()) return
+        if (action === 'test' && response.status && ![401, 403, 409].includes(response.status)) {
+          // The attempt may count against today's budget. Refresh counters
+          // without resending the question or hiding a session/refresh error.
+          if (response.status >= 500 || response.status === 424 || response.status === 429 || response.success) {
+            const next = await read(task.signal, false)
+            if (!task.live()) return
+            if (!next) {
+              setError('No se pudo comprobar el resultado de la prueba. Actualiza los datos antes de volver a intentarlo.')
+              return
+            }
+          }
+          return { result: {}, trialError: trialFailure(response.data, response.status) }
         }
         setError(response.error || 'No se pudo confirmar la operación. Actualiza los datos.')
         return

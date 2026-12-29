@@ -2,6 +2,7 @@ package aibot
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -108,6 +109,31 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 	}), key, profile(), "Quiero hablar con una persona", nil)
 	if err != nil || !reply.Handoff {
 		t.Fatal("missing local stop")
+	}
+}
+
+func TestAIBotPrivateTransportFailure(t *testing.T) {
+	key := "sk-" + strings.Repeat("x", 32)
+	for _, tc := range []struct {
+		name        string
+		cause, want error
+	}{
+		{"untrusted certificate", &tls.CertificateVerificationError{Err: errors.New(key)}, ErrCertificate},
+		{"request timeout", context.DeadlineExceeded, ErrTimeout},
+		{"cancelled request", context.Canceled, ErrUnavailable},
+		{"network failure", errors.New("proxy " + key), ErrNetwork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			transport := testTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, tc.cause
+			})
+			reply, err := respond(context.Background(), transport, key, profile(), "Hola", nil)
+			if calls != 1 || err != tc.want || strings.Contains(err.Error(), key) || reply != (domain.AIBotReply{}) {
+				t.Fatal("unexpected diagnostic, retry or credential disclosure")
+			}
+		})
 	}
 }
 

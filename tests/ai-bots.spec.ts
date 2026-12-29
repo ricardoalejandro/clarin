@@ -281,3 +281,44 @@ test('Control de acceso, reintento y conflicto sin sobrescribir', async ({ page 
   await expect(name).toHaveValue(profile.name)
   app.verify()
 })
+
+for (const [width, kind] of [
+  [320, 'html'], [375, 'json'], [768, 'empty'], [1024, 'json'], [1280, 'empty'], [1440, 'html'],
+] as const) test('Prueba privada recuperable a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const testTab = nav(page, /Prueba/)
+  if (await testTab.isVisible()) await testTab.click()
+  const input = page.getByLabel('Pregunta de prueba')
+  const submit = button(page, 'Enviar prueba a OpenAI')
+  const question = '¿En qué horario atienden?'
+  const reason = 'No se pudo conectar con OpenAI. Revisa la conexión del servidor e inténtalo de nuevo.'
+  await page.route('**/api/ai-bots/luna/test', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toMatchObject({ question, history: [] })
+    app.actions.push('failed-test')
+    app.data.requests++
+    app.data.trials++
+    if (kind === 'json') return route.fulfill({ status: 424, json: { success: false, error: reason } })
+    return route.fulfill({ status: 502, contentType: 'text/html', body: kind === 'empty' ? '' : '<html>Bad Gateway</html>' })
+  }, { times: 1 })
+  await input.fill(question)
+  await input.press('Enter')
+  // Next.js mounts its own offscreen route announcer outside the studio.
+  const alert = page.locator('[data-bot-studio]').getByRole('alert')
+  await expect(alert).toHaveCount(1)
+  await expect(alert).toContainText(kind === 'json' ? reason : 'No se pudo confirmar la respuesta de OpenAI')
+  await expect(page.getByRole('region', { name: 'Prueba privada' })).toContainText(await alert.innerText())
+  await expect(input).toHaveValue(question)
+  for (const control of [alert, input, submit]) await expect(control).toBeInViewport({ ratio: 0.99 })
+  if (width === 1440 || await page.getByRole('progressbar', { name: 'Cupo diario de la cuenta' }).isVisible()) {
+    await expect(page.getByText('Pruebas 5/50')).toBeVisible()
+  }
+  await capture(page, 'prueba-fallida-' + width)
+  expect(app.actions).toEqual(['failed-test'])
+  await submit.click()
+  await expect(page.getByRole('log')).toContainText('Miraflores')
+  await expect(alert).toHaveCount(0)
+  await expect(input).toHaveValue('')
+  expect(app.actions).toEqual(['failed-test', 'test'])
+  app.verify()
+})

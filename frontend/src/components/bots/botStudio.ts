@@ -164,6 +164,17 @@ export function prepareActivation(editor: BotEditor, bot: Assistant | undefined,
   } : null }
 }
 
+// A gateway can replace an API failure with HTML, an empty response or a
+// technical error. Only surface messages from Clarín's explicit error envelope.
+export function trialFailure(data?: unknown, status?: number) {
+  if (data && typeof data === 'object' && 'success' in data && data.success === false && 'error' in data && typeof data.error === 'string') {
+    const detail = data.error.trim()
+    if (detail && detail.length <= 300 && !/^(?:error\s+)?\d{3}\b|[<>\r\n]|https?:|bearer\s|sk-/i.test(detail)) return detail
+  }
+  if (status === 429) return 'Se alcanzó el límite de consultas. Vuelve a probar más tarde.'
+  return 'No se pudo confirmar la respuesta de OpenAI. Puedes reenviar la pregunta en unos instantes.'
+}
+
 export function trialHistory(turns: TrialTurn[]) {
   const trim = (value: string) => Array.from(value).slice(0, 600).join('')
   return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1).slice(-3)

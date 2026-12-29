@@ -3,9 +3,11 @@ package aibot
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -23,6 +25,9 @@ const (
 var (
 	ErrKey         = errors.New("OpenAI rechazó la clave. Revisa sus permisos para usar el modelo.")
 	ErrQuota       = errors.New("OpenAI alcanzó un límite de uso. Revisa el saldo y los límites del proyecto.")
+	ErrCertificate = errors.New("Clarín no pudo verificar el certificado de OpenAI. Pide al administrador que revise los certificados del servidor.")
+	ErrTimeout     = errors.New("OpenAI tardó demasiado en responder. No se recibió una respuesta completa. Puedes volver a probar.")
+	ErrNetwork     = errors.New("Clarín no pudo conectarse a OpenAI. Si el problema continúa, pide al administrador que revise la conexión del servidor.")
 	ErrUnavailable = errors.New("OpenAI no pudo completar la respuesta. Vuelve a probar más tarde.")
 	ErrUnsafe      = errors.New("La respuesta no cumplió las reglas de seguridad y se descartó.")
 )
@@ -99,7 +104,7 @@ func respond(ctx context.Context, transport http.RoundTripper, key string, profi
 	client := http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return empty, ErrUnavailable
+		return empty, transportFailure(err)
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
@@ -113,10 +118,30 @@ func respond(ctx context.Context, transport http.RoundTripper, key string, profi
 	}
 	const maxBody = 64 * 1024
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
-	if err != nil || len(data) > maxBody {
+	if err != nil {
+		return empty, transportFailure(err)
+	}
+	if len(data) > maxBody {
 		return empty, ErrUnavailable
 	}
 	return parseReply(data)
+}
+
+// Only expose fixed messages. A URL or network error can include private
+// proxy settings. A failed exchange never triggers an automatic retry.
+func transportFailure(err error) error {
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case errors.As(err, &cert):
+		return ErrCertificate
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &network) && network.Timeout():
+		return ErrTimeout
+	case errors.Is(err, context.Canceled):
+		return ErrUnavailable
+	default:
+		return ErrNetwork
+	}
 }
 
 func parseReply(data []byte) (domain.AIBotReply, error) {

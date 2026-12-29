@@ -2,7 +2,13 @@
 
 Se usó la revisión de partida `367ee36`. Las pruebas corrieron en una máquina de desarrollo con PostgreSQL 16, Redis, MinIO y Chromium desechables. Los usuarios, identificadores, teléfonos, permisos y contenidos son de prueba. La aplicación se comprobó con el servidor Go, el frontend de producción y una sesión iniciada por el formulario de Clarín en el mismo origen local. Otros recorridos interceptan HTTP y WebSocket para reproducir estados que requieren proveedores externos.
 
-**Límite de la evidencia.** No se utilizaron autorizaciones comerciales reales, no hubo anuncios activos, gasto ni envío de mensajes a terceros. Las credenciales y respuestas de Meta, WhatsApp y OpenAI se simularon. Los dos vídeos de revisión sirven de ensayo. Antes de enviarlos a Meta, repetir los recorridos con una aplicación y destinatario de prueba autorizados y grabar la recepción efectiva en WhatsApp. Consultar la [guía del proveedor](../whatsapp-cloud-tech-provider.md).
+**Límite del ensayo inicial.** No se utilizaron autorizaciones comerciales reales, no hubo anuncios activos, gasto ni envío de mensajes a terceros. Las credenciales y respuestas de Meta, WhatsApp y OpenAI se simularon. Los dos vídeos de revisión sirven de ensayo. Antes de enviarlos a Meta, repetir los recorridos con una aplicación y destinatario de prueba autorizados y grabar la recepción efectiva en WhatsApp. Consultar la [guía del proveedor](../whatsapp-cloud-tech-provider.md).
+
+## Prueba adicional con OpenAI
+
+Se reprodujo un 502 en la prueba privada de Bots. En la imagen mínima del entorno de demostración, el cliente de Go no encontraba la autoridad certificadora. Una consulta sin credenciales al catálogo de OpenAI reprodujo el fallo de confianza y, después de instalar los certificados del entorno, completó TLS con el 401 esperado. La imagen de producción ya incluye el paquete de certificados. No se comprobó el servidor de producción.
+
+Con la clave configurada en la cuenta de pruebas y preguntas de ejemplo, la interfaz recibió respuestas de texto reales de OpenAI en dos turnos y una indicación de derivación al faltar el horario. La petición explícita de hablar con un asesor se resolvió localmente. No se publicó ningún asistente ni se enviaron mensajes a WhatsApp. Las consultas reales pueden generar consumo en el proyecto de OpenAI.
 
 ## Qué revisar
 
