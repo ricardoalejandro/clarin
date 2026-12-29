@@ -74,6 +74,13 @@ const task = {
   permissions: { can_view: true, can_comment: true, can_edit: true, can_delete: true, can_administer: true },
 } as unknown as Task
 
+const missingEnvironmentAccess = {
+  success: false,
+  status: 422,
+  error: 'Solicita acceso al Entorno para la persona seleccionada.',
+  data: { code: 'participant_environment_access_required' },
+}
+
 function mockTaskDetailAPI(tasks: Task[], children: Record<string, Task[]> = {}, comments: Record<string, TaskComment[]> = {}) {
   apiMocks.get.mockImplementation(async (endpoint: string) => {
     const taskMatch = endpoint.match(/^\/api\/tasks\/([^/?]+)$/)
@@ -204,6 +211,132 @@ describe('TaskDetailDrawer simplified full-editor access', () => {
     vi.clearAllMocks()
     accessPanelMocks.callbacks.clear()
     apiMocks.subscribe.mockImplementation((_listener: (raw: unknown) => void) => () => {})
+  })
+
+  describe('first collaborator with an omitted empty collection', () => {
+    const actor = { id: 'user-2', username: 'ana', display_name: 'Ana Torres', role: 'Usuario' }
+    const collaborator = { user_id: actor.id, username: actor.username, display_name: actor.display_name, created_at: task.created_at }
+    const requiresGrant = { success: false, status: 409, data: { code: 'access_change_confirmation_required', affected_user_ids: [actor.id] } }
+
+    async function openDetail(original: Task = task) {
+      mockTaskDetailAPI([original])
+      const changed = vi.fn()
+      render(<TaskDetailDrawer taskId={task.id} allTasks={[original]} users={[actor]} lists={[]} folders={[]} workflows={[]} onClose={vi.fn()} onEdit={vi.fn()} onOpenTask={vi.fn()} onCreateSubtask={vi.fn()} onChanged={changed} onDeleted={vi.fn(() => true)} />)
+      await screen.findByDisplayValue(task.title)
+      return changed
+    }
+    async function add() {
+      fireEvent.click(screen.getByRole('button', { name: 'Añadir colaborador' }))
+      fireEvent.click(await screen.findByRole('option', { name: /Ana Torres/ }))
+    }
+
+    it('removes the collaborator preview and keeps the server guidance without a grant or retry', async () => {
+      const changed = await openDetail()
+      apiMocks.put.mockResolvedValueOnce(missingEnvironmentAccess)
+      await add()
+      expect(await screen.findByRole('alert')).toHaveTextContent(missingEnvironmentAccess.error)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Reintentar/i })).not.toBeInTheDocument()
+      expect(screen.queryByText(/Guardado automáticamente/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Quitar a Ana Torres' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Añadir colaborador' })).toBeEnabled()
+      expect(apiMocks.put).toHaveBeenCalledTimes(1)
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it('asks again if another user revises the task before the owner grant is applied', async () => {
+      const changed = await openDetail({ ...task, assigned_to_name: 'Responsable inicial' })
+      apiMocks.put.mockResolvedValueOnce(requiresGrant).mockResolvedValueOnce(requiresGrant)
+      fireEvent.click(screen.getByRole('button', { name: 'Responsable inicial' }))
+      fireEvent.click(await screen.findByRole('option', { name: /Ana Torres/ }))
+      await screen.findByRole('alertdialog')
+      const listener = apiMocks.subscribe.mock.calls.at(-1)![0]
+      await act(async () => listener({ event: 'task_update', data: { action: 'updated', task: { ...task, version: 2 } } }))
+      fireEvent.click(screen.getByRole('button', { name: 'Conceder Editar y guardar' }))
+      await screen.findByRole('alertdialog')
+      expect(apiMocks.put.mock.calls[1][1]).toMatchObject({ assigned_to: actor.id, version: 2, confirm_grants: false })
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it('keeps the existing owner if the participant loses environment access before confirmation', async () => {
+      const changed = await openDetail({ ...task, assigned_to_name: 'Responsable inicial' })
+      apiMocks.put.mockResolvedValueOnce(requiresGrant).mockResolvedValueOnce(missingEnvironmentAccess)
+      fireEvent.click(screen.getByRole('button', { name: 'Responsable inicial' }))
+      fireEvent.click(await screen.findByRole('option', { name: /Ana Torres/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Conceder Editar y guardar' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(missingEnvironmentAccess.error)
+      expect(screen.getByRole('button', { name: 'Responsable inicial' })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: /Reintentar/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(apiMocks.put.mock.calls.map(([, body]) => body.confirm_grants)).toEqual([false, true])
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { status: 422, code: 'invalid_task_access' },
+      { status: 503, code: missingEnvironmentAccess.data.code },
+    ])('retains the existing retry for other responses ($status, $code)', async ({ status, code }) => {
+      await openDetail()
+      apiMocks.put.mockResolvedValueOnce({ success: false, status, error: 'Otro error', data: { code } })
+      await add()
+      expect(await screen.findByRole('button', { name: 'Reintentar' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'No se pudo guardar · Reintentar' })).toBeVisible()
+    })
+
+    it('restores the empty list on cancellation and resends only after an explicit grant', async () => {
+      const changed = await openDetail()
+      apiMocks.put.mockResolvedValueOnce(requiresGrant).mockResolvedValueOnce(requiresGrant)
+      await add()
+      const dialogue = await screen.findByRole('alertdialog')
+      fireEvent.click(within(dialogue).getByRole('button', { name: 'Cancelar' }))
+      expect(changed).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Quitar a Ana Torres' })).not.toBeInTheDocument()
+      expect(apiMocks.put).toHaveBeenCalledTimes(1)
+      await add()
+      await screen.findByRole('alertdialog')
+      apiMocks.put.mockResolvedValueOnce({ success: true, data: { task: { ...task, version: 2 }, collaborators: [collaborator] } })
+      fireEvent.click(screen.getByRole('button', { name: 'Conceder Editar y guardar' }))
+      await waitFor(() => expect(changed).toHaveBeenCalledOnce())
+      expect(apiMocks.put.mock.calls.map(([, body]) => body.confirm_grants)).toEqual([false, false, true])
+      expect(apiMocks.put.mock.calls[2][1].user_ids).toEqual([actor.id])
+      expect(screen.getByRole('button', { name: 'Quitar a Ana Torres' })).toBeVisible()
+    })
+
+    it('does not carry grant approval into a different task revision', async () => {
+      const changed = await openDetail()
+      apiMocks.put.mockResolvedValueOnce(requiresGrant).mockResolvedValueOnce(requiresGrant)
+      await add()
+      await screen.findByRole('alertdialog')
+      const listener = apiMocks.subscribe.mock.calls.at(-1)![0]
+      await act(async () => listener({ event: 'task_update', data: { action: 'updated', task: { ...task, version: 2 } } }))
+      fireEvent.click(screen.getByRole('button', { name: 'Conceder Editar y guardar' }))
+      await screen.findByRole('alertdialog')
+      expect(apiMocks.put.mock.calls[1][1]).toMatchObject({ user_ids: [actor.id], version: 2, confirm_grants: false })
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it('keeps pending feedback separate from a newer version on failure', async () => {
+      const changed = await openDetail()
+      const response = deferred<unknown>()
+      apiMocks.put.mockImplementationOnce(() => response.promise)
+      await add()
+      expect(screen.getByRole('button', { name: 'Quitar a Ana Torres' })).toBeDisabled()
+      const listener = apiMocks.subscribe.mock.calls.at(-1)![0]
+      await act(async () => listener({ event: 'task_update', data: { action: 'updated', task: { ...task, title: 'Revisión posterior', version: 2 } } }))
+      await act(async () => response.resolve({ success: false, status: 503, error: 'Sin red' }))
+      expect(screen.queryByRole('button', { name: 'Quitar a Ana Torres' })).not.toBeInTheDocument()
+      expect(screen.getByDisplayValue('Revisión posterior')).toBeVisible()
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it('distinguishes a partial update from a remote removal of the last collaborator', async () => {
+      await openDetail({ ...task, collaborators: [collaborator] })
+      const listener = apiMocks.subscribe.mock.calls.at(-1)![0]
+      await act(async () => listener({ event: 'task_update', data: { action: 'updated', task: { ...task, version: 2 } } }))
+      expect(screen.getByRole('button', { name: 'Quitar a Ana Torres' })).toBeVisible()
+      await act(async () => listener({ event: 'task_update', data: { action: 'collaborators_updated', task: { ...task, version: 3 }, collaborators: [] } }))
+      expect(screen.queryByRole('button', { name: 'Quitar a Ana Torres' })).not.toBeInTheDocument()
+    })
   })
 
   it('removes the redundant properties action and keeps one accessible pencil entry', async () => {
@@ -465,6 +598,24 @@ describe('TaskDetailDrawer simplified full-editor access', () => {
     })))
   })
 
+  it('rolls back the child completion without a retry when its owner cannot see the environment', async () => {
+    const child = { ...task, id: 'child-1', title: 'Verificar guardias', parent_task_id: task.id }
+    const done = { ...task.status_detail!, id: 'status-done', name: 'Finalizada', category: 'done' as const, sort_order: 2 }
+    mockTaskDetailAPI([task], { [task.id]: [child] })
+    apiMocks.put.mockResolvedValueOnce(missingEnvironmentAccess)
+    const onChanged = vi.fn()
+    render(<TaskDetailDrawer taskId={task.id} allTasks={[task]} users={[]} lists={[]} folders={[]}
+      workflows={[{ id: 'workflow-1', is_default: true, statuses: [task.status_detail!, done] } as never]}
+      onClose={vi.fn()} onEdit={vi.fn()} onOpenTask={vi.fn()} onCreateSubtask={vi.fn()} onChanged={onChanged} onDeleted={vi.fn(() => true)} />)
+    const row = (await screen.findByRole('button', { name: /Verificar guardias/ })).parentElement!
+    fireEvent.click(within(row).getByRole('button', { name: 'Marcar como finalizada' }))
+    expect(await screen.findByText(missingEnvironmentAccess.error)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Reintentar/i })).not.toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Marcar como finalizada' })).toBeEnabled()
+    expect(onChanged).toHaveBeenLastCalledWith(child, expect.any(String))
+    expect(apiMocks.put).toHaveBeenCalledTimes(1)
+  })
+
   it('creates a real child with the selected quick fields and canonical reconciliation envelope', async () => {
     const child = { ...task, id: 'child-1', title: 'Confirmar cobertura', parent_task_id: task.id, version: 1 }
     mockTaskDetailAPI([task])
@@ -507,6 +658,28 @@ describe('TaskDetailDrawer simplified full-editor access', () => {
     })))
     expect(onChanged).toHaveBeenCalledWith(child, 'child-operation', { task_count: 2 })
     expect(title).toHaveValue('')
+  })
+
+  it('unlocks the unchanged child draft when the server rejects access after a lost response', async () => {
+    mockTaskDetailAPI([task])
+    apiMocks.post.mockResolvedValueOnce({ success: false, status: 503 }).mockResolvedValueOnce(missingEnvironmentAccess)
+    const onChanged = vi.fn()
+    render(<TaskDetailDrawer taskId={task.id} allTasks={[task]} users={[{ id: 'user-1', display_name: 'Usuario', username: 'usuario' }]}
+      lists={[{ id: 'list-1', workflow_id: 'workflow-1', name: 'Seguridad' } as never]} folders={[]}
+      workflows={[{ id: 'workflow-1', is_default: true, statuses: [{ ...task.status_detail!, is_default: true }] } as never]}
+      onClose={vi.fn()} onEdit={vi.fn()} onOpenTask={vi.fn()} onCreateSubtask={vi.fn()} onChanged={onChanged} onDeleted={vi.fn(() => true)} />)
+    const title = await screen.findByRole('textbox', { name: 'Nombre de la subtarea' })
+    fireEvent.focus(title)
+    fireEvent.change(title, { target: { value: 'Borrador con responsable' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Reintentar creación' }))
+    expect(await screen.findByText(missingEnvironmentAccess.error)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Reintentar/i })).not.toBeInTheDocument()
+    expect(title).toBeEnabled()
+    expect(title).toHaveValue('Borrador con responsable')
+    expect(apiMocks.post).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post.mock.calls[1][1]).toEqual(apiMocks.post.mock.calls[0][1])
+    expect(onChanged).not.toHaveBeenCalled()
   })
 
   it('retains a quick-child operation per parent across a lost response and task navigation', async () => {

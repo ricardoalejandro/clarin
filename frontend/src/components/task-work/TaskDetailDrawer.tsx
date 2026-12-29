@@ -119,7 +119,7 @@ type PendingOperations = Record<string, number>
 type Failure = {
   message: string
   canRetry: boolean
-  scope: 'operation' | 'save' | 'comment'
+  scope: 'operation' | 'save' | 'comment' | 'participant-access'
   kind: TaskSaveFailureKind
 }
 type TaskCommentCreatePayload = {
@@ -136,6 +136,11 @@ type TaskMutationResponse = {
   affected_user_ids?: string[]
   current?: TaskDescriptionConflict
 }
+
+function needsParticipantEnvironmentAccess(result: { status?: number; data?: { code?: string } }) {
+  return result.status === 422 && result.data?.code === 'participant_environment_access_required'
+}
+
 type TaskCommentPage = { comments: TaskComment[]; has_more: boolean; next_offset: number }
 type TaskDetailDraft = {
   title: string
@@ -234,6 +239,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const [loading, setLoading] = useState(false)
   const [sectionsLoading, setSectionsLoading] = useState(false)
   const [pending, setPending] = useState<PendingOperations>({})
+  const [collaboratorPreview, setCollaboratorPreview] = useState<{ taskId: string; operationID: string; version: Task['version']; ids: string[] } | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [lastConfirmedAtByTask, setLastConfirmedAtByTask] = useState<Record<string, string>>({})
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false)
@@ -333,7 +339,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const editingProgressRef = useRef(false)
   const taskNavigationReturnRef = useRef<{ parentTaskId: string; childTaskId: string; scrollTop: number; tab: DetailTab } | null>(null)
   const pendingParentRestoreRef = useRef<{ parentTaskId: string; childTaskId: string; scrollTop: number; tab: DetailTab } | null>(null)
-  const updateTaskRef = useRef<(key: string, body: Record<string, unknown>, confirmGrants?: boolean) => Promise<boolean>>(async () => false)
+  const updateTaskRef = useRef<(key: string, body: Record<string, unknown>, grantVersion?: Task['version']) => Promise<boolean>>(async () => false)
   const descriptionSaveHandlerRef = useRef<(request: TaskDescriptionSaveRequest) => Promise<TaskDescriptionSaveOutcome>>(async () => ({ kind: 'error', message: 'No se pudo guardar la descripción.' }))
   const descriptionAutosaveRef = useRef<TaskDescriptionAutosaveCoordinator | null>(null)
   const detailWindow = useTaskDetailWindow(storageScope, availableWorkspaceWidth)
@@ -432,6 +438,9 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     failureRetryRef.current = entry.retry
     setFailure(entry.failure)
   }, [])
+  const showParticipantAccessFailure = useCallback((message: string | undefined, taskID: string) => {
+    showFailure(message || 'El participante necesita acceso al Entorno de la tarea.', undefined, taskID, { scope: 'participant-access' })
+  }, [showFailure])
   const clearFailure = useCallback((taskID = taskIdRef.current) => {
     if (taskID) failuresByTaskRef.current.delete(taskID)
     if (taskIdRef.current !== taskID) return
@@ -580,7 +589,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     if (!token) return
     const response = await apiGet<{ task: Task }>(historicalReadURL(`/api/tasks/${token.taskId}`), { signal: token.signal })
     if (!acceptsReadToken(token)) return
-    if (response.success && response.data?.task) applyTask(response.data.task)
+    if (response.success && response.data?.task) applyTask({ ...response.data.task, collaborators: response.data.task.collaborators ?? [] })
     else showFailure(response.error || 'No se pudo actualizar la tarea', () => { void refreshTask() }, token.taskId)
   }, [acceptsReadToken, applyTask, captureReadToken, historicalReadURL, showFailure])
 
@@ -722,7 +731,9 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       showFailure(taskRes.error || 'No se pudo abrir la tarea', () => { void load() }, requestedTaskId)
       return
     }
-    applyTask(taskRes.data.task, !draftsByTaskRef.current.has(requestedTaskId))
+    // Full reads omit an empty collaborator list. Partial task updates do not
+    // replace that list unless they include it explicitly.
+    applyTask({ ...taskRes.data.task, collaborators: taskRes.data.task.collaborators ?? [] }, !draftsByTaskRef.current.has(requestedTaskId))
     const [childRes, commentRes, activityRes, attachmentRes, dependencyRes] = await Promise.all(sectionRequests)
     if (controller.signal.aborted || loadSequenceRef.current !== sequence || taskIdRef.current !== requestedTaskId) return
     setChildren(childRes.data?.tasks || [])
@@ -914,7 +925,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   useEffect(() => subscribeWebSocket(raw => {
     const envelope = raw as {
       event?: string
-      data?: { action?: string; task_id?: string; description?: string; version?: number; updated_at?: string; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts; related_task_ids?: string[]; task?: Task; subtask?: Task; comment_id?: string; comment?: TaskComment; attachment_id?: string; attachment_scope?: string; origin?: string }
+      data?: { action?: string; task_id?: string; description?: string; version?: number; updated_at?: string; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts; related_task_ids?: string[]; task?: Task; collaborators?: Task['collaborators']; subtask?: Task; comment_id?: string; comment?: TaskComment; attachment_id?: string; attachment_scope?: string; origin?: string }
     }
     if (envelope.event !== 'task_update' && envelope.event !== 'task_overdue') return
     const message = envelope.data || {}
@@ -959,7 +970,12 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       window.setTimeout(() => { void refreshActivity() }, 120)
       return
     }
-    if (message.task?.id === currentTaskId) applyTask(message.task)
+    if (message.task?.id === currentTaskId) {
+      const incoming = message.task
+      applyTask(message.action === 'collaborators_updated' && Array.isArray(message.collaborators)
+        ? { ...incoming, collaborators: message.collaborators }
+        : incoming)
+    }
     if (message.action === 'subtasks_updated' && (message.task_id === currentTaskId || message.task_id === currentParentId)) {
       void refreshTask()
       if (message.task_id === currentTaskId) void refreshChildren()
@@ -1138,6 +1154,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     commentPhase,
   })
   const compactSaveStatus = detailWindow.isMobile || (panelWidth > 0 && panelWidth < 620)
+  const showSaveStatus = failure?.scope !== 'participant-access' || saveStatusModel.phase !== 'saved'
   const revealSaveFeedback = useCallback((description: boolean) => {
     setTab('details')
     window.requestAnimationFrame(() => {
@@ -1203,7 +1220,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     onOpenTask(currentTask.parent_task_id)
   }
 
-  const updateTask = useCallback((key: string, body: Record<string, unknown>, confirmGrants = false): Promise<boolean> => {
+  const updateTask = useCallback((key: string, body: Record<string, unknown>, grantVersion?: Task['version']): Promise<boolean> => {
     const requestedTaskId = taskIdRef.current
     if (!requestedTaskId) return Promise.resolve(false)
     beginPending(key, requestedTaskId)
@@ -1227,11 +1244,18 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
         applyTask(optimistic)
         onChanged(optimistic, operationID)
       }
+      // Writes may queue behind another edit. Only use the approval for
+      // the same version that prompted the user, even after that wait.
+      const confirmGrants = !!grantVersion && current.version === grantVersion
       const result = await apiPut<TaskMutationResponse>(`/api/tasks/${requestedTaskId}`, { ...body, version: current.version, operation_id: operationID, confirm_grants: confirmGrants })
       if (!result.success || !result.data?.task) {
         if (hasVisualUpdate) {
           applyTask(current)
           onChanged(current, operationID)
+        }
+        if (needsParticipantEnvironmentAccess(result)) {
+          showParticipantAccessFailure(result.error, requestedTaskId)
+          return false
         }
         if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
           const retryBody = body
@@ -1239,7 +1263,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
             setParticipantGrantPrompt({
               taskId: requestedTaskId,
               affectedUserIDs: result.data.affected_user_ids || [],
-              retry: () => { void updateTaskRef.current(key, retryBody, true) },
+              retry: () => { void updateTaskRef.current(key, retryBody, current.version) },
             })
           } else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
           return false
@@ -1267,7 +1291,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     const queued = previousQueue.then(execute, execute)
     taskWriteQueuesRef.current.set(requestedTaskId, queued.then(() => undefined, () => undefined))
     return queued.finally(() => endPending(key, requestedTaskId))
-  }, [applyTask, beginPending, clearFailure, endPending, onChanged, refreshTask, showFailure, workflows])
+  }, [applyTask, beginPending, clearFailure, endPending, onChanged, refreshTask, showFailure, showParticipantAccessFailure, workflows])
   updateTaskRef.current = updateTask
 
 	const changeColor = async (nextColor: string | null) => {
@@ -1413,40 +1437,51 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       return
     }
     const next = shouldSelect ? [...ids, userId] : ids.filter(id => id !== userId)
-    const participant = users.find(user => user.id === userId)
-    const optimisticCollaborators = shouldSelect
-      ? [...(currentTask.collaborators || []), { user_id: userId, display_name: participant?.display_name || participant?.username || 'Usuario', username: participant?.username || '', created_at: new Date().toISOString() }]
-      : (currentTask.collaborators || []).filter(item => item.user_id !== userId)
-    beginPending('collaborators', requestedTaskId)
-    applyTask({ ...currentTask, collaborators: optimisticCollaborators })
     const operationID = crypto.randomUUID()
-    const result = await apiPut<{ task?: Task; collaborators?: Task['collaborators']; version?: number; code?: string; affected_user_ids?: string[] }>(`/api/tasks/${currentTask.id}/collaborators`, {
-      user_ids: next,
-      version: currentTask.version,
-      operation_id: operationID,
-      confirm_grants: confirmGrants,
-    })
-    if (result.success && result.data?.task) {
-      const canonical = { ...result.data.task, collaborators: result.data.collaborators ?? [] }
-      applyTask(canonical)
-      onChanged(canonical)
-      clearFailure(requestedTaskId)
-    } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
-      applyTask(currentTask)
-      if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
+    beginPending('collaborators', requestedTaskId)
+    // A 409 can require an explicit grant. Preview the selection without
+    // changing the confirmed snapshot used to decide whether to resubmit.
+    setCollaboratorPreview({ taskId: requestedTaskId, operationID, version: currentTask.version, ids: next })
+    const retry = () => {
+      if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId)
+      else void setCollaborator(userId, shouldSelect)
+    }
+    try {
+      const result = await apiPut<{ task?: Task; collaborators?: Task['collaborators']; version?: number; code?: string; affected_user_ids?: string[] }>(`/api/tasks/${currentTask.id}/collaborators`, {
+        user_ids: next,
+        version: currentTask.version,
+        operation_id: operationID,
+        confirm_grants: confirmGrants,
+      })
+      if (result.success && result.data?.task?.id === requestedTaskId) {
+        const canonical = { ...result.data.task, collaborators: result.data.collaborators ?? result.data.task.collaborators ?? [] }
+        applyTask(canonical)
+        onChanged(canonical)
+        clearFailure(requestedTaskId)
+      } else if (needsParticipantEnvironmentAccess(result)) {
+        showParticipantAccessFailure(result.error, requestedTaskId)
+      } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
+        if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
           taskId: requestedTaskId,
           affectedUserIDs: result.data.affected_user_ids || [],
-          retry: () => { void setCollaborator(userId, shouldSelect, true) },
+          retry: () => {
+            const latest = taskRef.current
+            if (latest?.id !== requestedTaskId) return
+            // A newer version may require grants for different people.
+            void setCollaborator(userId, shouldSelect, !!currentTask.version && latest.version === currentTask.version)
+          },
         })
-      else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
-    } else if (result.status === 409) {
-      if (taskIdRef.current === requestedTaskId) await refreshTask()
-      showFailure('La tarea cambió en otra sesión. Ya cargamos la versión reciente; puedes aplicar tu selección nuevamente.', () => { if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId); else void setCollaborator(userId, shouldSelect) }, requestedTaskId, { scope: 'save', kind: 'conflict' })
-    } else if (!result.success) {
-      applyTask(currentTask)
-      showFailure(result.error || 'No se pudieron actualizar los colaboradores', () => { if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId); else void setCollaborator(userId, shouldSelect) }, requestedTaskId, { scope: 'save', kind: 'error' })
+        else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
+      } else if (result.status === 409) {
+        if (taskIdRef.current === requestedTaskId) await refreshTask()
+        showFailure('La tarea cambió en otra sesión. Revisa la lista de colaboradores antes de volver a intentarlo.', retry, requestedTaskId, { scope: 'save', kind: 'conflict' })
+      } else {
+        showFailure(result.error || 'No se pudieron actualizar los colaboradores.', retry, requestedTaskId, { scope: 'save', kind: 'error' })
+      }
+    } finally {
+      setCollaboratorPreview(current => current?.operationID === operationID ? null : current)
+      endPending('collaborators', requestedTaskId)
     }
-    endPending('collaborators', requestedTaskId)
   }
 
   const setCollaboratorSelection = (nextIDs: string[]) => {
@@ -1480,7 +1515,8 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     } else {
       if (taskIdRef.current === ownerTaskId) setChildren(current => current.map(item => item.id === child.id ? child : item))
       onChanged(child, operationID)
-      showFailure(result.error || 'No se pudo actualizar la subtarea', () => onOpenTaskRef.current(ownerTaskId), ownerTaskId)
+      if (needsParticipantEnvironmentAccess(result)) showParticipantAccessFailure(result.error, ownerTaskId)
+      else showFailure(result.error || 'No se pudo actualizar la subtarea', () => onOpenTaskRef.current(ownerTaskId), ownerTaskId)
     }
     endPending(`child:${child.id}`, ownerTaskId)
   }
@@ -1529,6 +1565,10 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       const saved = draftsByTaskRef.current.get(requestedTaskId)
       if (saved) draftsByTaskRef.current.set(requestedTaskId, { ...saved, subtaskDraft: createTaskQuickSubtaskDraft(currentTask, statuses), subtaskDraftTouched: false })
       onChanged(createdChild, result.data.operation_id || operationID, result.data.hierarchy_counts)
+    } else if (needsParticipantEnvironmentAccess(result)) {
+      // El rechazo definitivo permite corregir el responsable sin perder el borrador.
+      subtaskCreateOperationsRef.current.delete(requestedTaskId)
+      showParticipantAccessFailure(result.error, requestedTaskId)
     } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
       if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
         taskId: requestedTaskId,
@@ -1917,7 +1957,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       onRetry={() => { void descriptionAutosaveRef.current?.retry(task.id) }}
       onKeepLocal={() => { void descriptionAutosaveRef.current?.keepLocal(task.id) }}
       onUseRemote={useRemoteDescription}
-      saveIndicator={<TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} />}
+      saveIndicator={showSaveStatus && <TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} />}
       error={failure && <div role="alert" className="mb-3 flex shrink-0 items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 leading-5">{failure.message}</span>{failure.canRetry && <button type="button" onClick={() => { const retry = failureRetryRef.current; clearFailure(); retry?.() }} className="shrink-0 rounded-lg bg-white px-2.5 py-1 font-semibold shadow-sm hover:bg-rose-100">Reintentar</button>}</div>}
     />
 
@@ -1929,7 +1969,11 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
 
     <section>
       <div className="mb-2 flex items-center gap-2"><UserRound className="h-4 w-4 text-emerald-600" /><h3 className="text-sm font-bold text-slate-800">Colaboradores</h3>{isPending('collaborators') && <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />}</div>
-      <TaskCollaboratorPicker users={users} value={task.collaborators?.map(item => item.user_id) || []} ownerID={task.assigned_to} disabled={!canEdit} pending={isPending('collaborators')} onChange={setCollaboratorSelection} />
+      <TaskCollaboratorPicker users={users}
+        value={collaboratorPreview?.taskId === task.id && collaboratorPreview.version === task.version
+          ? collaboratorPreview.ids
+          : task.collaborators?.map(item => item.user_id) || []}
+        ownerID={task.assigned_to} disabled={!canEdit} pending={isPending('collaborators')} onChange={setCollaboratorSelection} />
     </section>
 
     <section>
@@ -2003,7 +2047,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
               </div>
             </div>
             <div data-no-window-drag className="relative"><textarea ref={titleFieldRef} rows={1} value={titleDraft} disabled={!canEdit || isPending('title')} onFocus={() => { editingTitleRef.current = true }} onChange={event => setTitleDraft(event.target.value.replace(/\n/g, ' '))} onBlur={() => { void saveTitle() }} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); skipTitleSaveRef.current = true; setTitleDraft(task.title); event.currentTarget.blur() } }} aria-label="Título de la tarea" className="block max-h-[min(6rem,18dvh)] min-h-9 w-full resize-none overflow-y-auto [overflow-wrap:anywhere] rounded-lg border border-transparent bg-transparent py-1 pr-1 text-lg font-bold leading-7 text-slate-900 outline-none transition hover:border-slate-200 focus:border-emerald-300 focus:bg-white focus:ring-4 focus:ring-emerald-50 disabled:opacity-80 sm:text-xl" />{isPending('title') && <Loader2 className="absolute right-2 top-2 h-4 w-4 animate-spin motion-reduce:animate-none text-emerald-600" />}</div>
-            <div data-no-window-drag className="mt-0.5 min-w-0"><TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} announce={!descriptionExpanded} /></div>
+            <div data-no-window-drag className="mt-0.5 min-w-0">{showSaveStatus && <TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} announce={!descriptionExpanded} />}</div>
             {!isWide && <nav data-no-window-drag aria-label="Panel de tarea" className="mt-2 flex rounded-xl bg-slate-100 p-1">{([['details', 'Detalles'], ['activity', `Actividad${comments.length ? ` · ${comments.length}${commentsHasMore ? '+' : ''}` : ''}`]] as [DetailTab, string][]).map(([key, label]) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)} className={`min-h-9 flex-1 rounded-lg [@media(pointer:coarse)]:min-h-11 px-3 text-xs font-semibold transition ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-700'}`}>{label}</button>)}</nav>}
           </header>
 

@@ -973,7 +973,7 @@ export default function TaskWorkspace() {
 					if (typeof window !== 'undefined') {
 						const url = new URL(window.location.href)
 						url.searchParams.delete('work_view')
-						window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+						window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
 					}
 					setError(locationWritesConfirmed
 						? 'La ubicación de esta pizarra pasó a Papelera. Los cambios confirmados permanecen conservados; restaura la ubicación para volver a abrirla.'
@@ -1098,6 +1098,9 @@ export default function TaskWorkspace() {
 		locationViewRouteAbortRef.current = null
 		locationViewRouteGenerationRef.current += 1
 		const url = new URL(window.location.href)
+		// Leaving a built-in view still invalidates pending loads, but doesn't
+		// create another browser history entry for the very same task list.
+		if (!viewID && !url.searchParams.has('work_view')) return
 		if (viewID) {
 			url.searchParams.set('work_view', viewID)
 			url.searchParams.delete('task')
@@ -1106,8 +1109,11 @@ export default function TaskWorkspace() {
 			url.searchParams.delete('work_view')
 		}
 		const next = `${url.pathname}${url.search}${url.hash}`
-		if (replace) window.history.replaceState(window.history.state, '', next)
-		else window.history.pushState(window.history.state, '', next)
+		if (url.href === window.location.href) return
+		// Next treats a copy of history.state as its own navigation and skips
+		// updating the router. A pending task close could then erase work_view.
+		if (replace) window.history.replaceState({}, '', next)
+		else window.history.pushState({}, '', next)
 	}, [])
 
 	const clearLocationViewRouteForWorkNavigation = useCallback(() => {
@@ -1860,7 +1866,7 @@ export default function TaskWorkspace() {
         localStorage.removeItem(taskEnvironmentPreferenceKey(currentAccountId, currentUserId))
         const url = new URL(window.location.href)
         url.searchParams.delete('environment'); url.searchParams.delete('task'); url.searchParams.delete('work_view')
-        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
       }
     }
     const refreshed = await loadEnvironmentIndex()
@@ -2722,7 +2728,15 @@ export default function TaskWorkspace() {
 			setScope(environment.archived_at ? { type: 'archive' } : { type: 'environment', id: environment.id })
 			setSelectedTaskId(null)
 			setSidebarOpen(false)
-			if (typeof window !== 'undefined') localStorage.setItem(`clarin:tasks:${storageScope}:active-environment:v1`, environment.id)
+			if (typeof window !== 'undefined') {
+				localStorage.setItem(`clarin:tasks:${storageScope}:active-environment:v1`, environment.id)
+				const url = new URL(window.location.href)
+				if (url.searchParams.has('task') || url.searchParams.has('environment')) {
+					url.searchParams.delete('task')
+					if (url.searchParams.has('environment')) url.searchParams.set('environment', environment.id)
+					if (url.href !== window.location.href) window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+				}
+			}
 		})()
   }
 	const openAttentionTask = useCallback(async (task: Task, attention: 'overdue' | 'my-work' = 'overdue') => {
@@ -2750,6 +2764,7 @@ export default function TaskWorkspace() {
 		if (typeof window !== 'undefined') {
 			localStorage.setItem(taskEnvironmentPreferenceKey(currentAccountId, currentUserId), environment.id)
 			const url = new URL(window.location.href)
+			if (url.searchParams.has('environment')) url.searchParams.set('environment', environment.id)
 			url.searchParams.set('attention', attention)
 			url.searchParams.set('task', task.id)
 			window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)

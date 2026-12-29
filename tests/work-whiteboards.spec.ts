@@ -916,9 +916,23 @@ test('creación desde una Lista · cierra TaskDetail antes de montar la pizarra'
 
     await expect(taskDetail).toBeHidden()
     await expect(page.locator('.whiteboard-editor-shell')).toBeVisible({ timeout: 30_000 })
-    await expect(page).toHaveURL(/work_view=/)
-    expect(new URL(page.url()).searchParams.get('task')).toBeNull()
+    const createdID = state.views.at(-1)!.id
+    const createdURL = `${baseURL}/dashboard/tasks?work_view=${createdID}`
+    await expect(page).toHaveURL(createdURL)
     expect(state.createdScopes.at(-1)).toEqual({ scopeType: 'list', scopeID: listID })
+
+    await page.goBack()
+    await expect(page).toHaveURL(`${baseURL}/dashboard/tasks`)
+    await expect(page.locator('.whiteboard-editor-shell')).toBeHidden()
+    await expect(taskDetail).toBeHidden()
+    await page.goForward()
+    await expect(page).toHaveURL(createdURL)
+    await expect(page.locator('.whiteboard-editor-shell')).toBeVisible({ timeout: 30_000 })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.whiteboard-editor-shell')).toBeVisible({ timeout: 30_000 })
+    await expect(page).toHaveURL(createdURL)
+    await expect(taskDetail).toBeHidden()
+    expect(state.createdScopes).toHaveLength(1)
   } finally {
     await context.close()
   }

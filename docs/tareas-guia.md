@@ -21,8 +21,14 @@ La tasa de finalización mide cuántas tareas están terminadas. El avance admit
 - Al abrir una subtarea desde el detalle de su tarea principal, **Escape** te devuelve primero a la tarea principal. Si hay un menú abierto, se cierra primero el menú.
 - Para crear con descripción, responsables o adjuntos, elige **Nueva tarea**. En el formulario ampliado puedes confirmar con **Ctrl + Enter**. Si falla la carga de una imagen después de crear la tarea, reintenta los adjuntos pendientes.
 
+## Asignar trabajo sin confundir permisos
+
+1. Abre el detalle y busca por nombre, usuario o rol en **Responsable** o **Añadir colaborador**. Espera a que aparezca el resultado y confirma con **Enter** o selecciónalo con un clic. Si la búsqueda sigue filtrando, Enter no cambia la asignación.
+2. El responsable y los colaboradores necesitan al menos **Ver** en el entorno. Si falta ese permiso, solicita acceso a quien lo administra o elige a otra persona.
+3. Si la persona puede ver el entorno y necesita editar la tarea, revisa los nombres antes de pulsar **Conceder Editar y guardar**. El acceso se concede a la tarea principal y sus subtareas. Cancelar mantiene la asignación anterior. Si alguien actualiza la ficha mientras decides, Clarín puede pedirte una nueva confirmación.
+
 ## Cambiar de contexto con seguridad
 
 El texto de una creación rápida pertenece a la lista o columna donde lo escribiste. Al pasar a otra lista, verifica el nombre de destino. Una respuesta tardía de la lista anterior no debe borrar el texto de la actual. Confirma las altas importantes antes de recargar o salir. Un borrador local aún no está disponible para el resto del equipo.
 
-Si una asignación requiere conceder acceso, revisa quién lo recibirá antes de pulsar **Conceder Editar y guardar**. Para apartar trabajo terminado conservando su historial utiliza **Archivar**. Cuando retires una carpeta, revisa qué listas conservarás y adónde se moverán antes de confirmar.
+Para apartar trabajo terminado conservando su historial utiliza **Archivar**. Cuando retires una carpeta, revisa qué listas conservarás y adónde se moverán antes de confirmar.

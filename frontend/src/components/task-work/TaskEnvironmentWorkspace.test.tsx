@@ -11,7 +11,10 @@ vi.mock('@/lib/api', () => ({
 }))
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/offline-v5/ClarinRuntimeProvider', () => ({ useClarinRuntime: () => ({ isOffline: false, requireOnline: () => true }) }))
-vi.mock('@/lib/taskLocationViewsApi', () => ({ collectTaskLocationViews: vi.fn(async () => ({ success: true, data: { views: [], feature_enabled: false } })) }))
+vi.mock('@/lib/taskLocationViewsApi', () => ({
+  collectTaskLocationViews: vi.fn(async () => ({ success: true, data: { views: [], feature_enabled: false } })),
+  loadTaskLocationView: vi.fn(async () => ({ success: false, status: 404, error: 'Vista no disponible' })),
+}))
 vi.mock('./TaskHierarchyTree', () => ({ default: ({ onSelect }: { onSelect: (scope: { type: 'list'; id: string }) => void }) => <button onClick={() => onSelect({ type: 'list', id: 'mauritius' })}>Seleccionar Mauritius</button> }))
 vi.mock('./TaskListView', () => ({ default: ({ tasks, onCanonicalTasks }: any) => <div><button onClick={() => onCanonicalTasks(tasks.map((task: Task) => ({ ...task, status: 'completed', status_id: 'done', status_detail: { category: 'done' }, version: 2 })), 'updated')}>Completar QA</button>{tasks.map((task: Task) => <span key={task.id}>{task.title}</span>)}</div> }))
 vi.mock('./TaskBoard', () => ({ default: () => null }))
@@ -25,7 +28,10 @@ vi.mock('./TaskSummaryView', () => ({ default: () => null }))
 vi.mock('./TaskStructureModal', () => ({ default: () => null }))
 vi.mock('./TaskEnvironmentSwitcher', () => ({ default: ({ active, onRemove, onConfigure, onSelect, environments }: any) => <aside aria-label="Entornos QA"><span>{active ? `Activo ${active.name}` : 'Sin Entornos'}</span>{active && <><button onClick={() => onConfigure(active)}>Administrar actual QA</button><button onClick={() => onRemove(active)}>Eliminar actual QA</button></>}{environments.map((item: any) => <button key={item.id} onClick={() => onSelect(item)}>Seleccionar {item.name} QA</button>)}</aside> }))
 vi.mock('./TaskEnvironmentWindow', () => ({ default: ({ open, environment }: any) => open ? <section aria-label="Administración QA">Abiertas canónicas {environment?.open_task_count}</section> : null }))
-vi.mock('./TaskLocationViewBar', () => ({ default: () => null }))
+vi.mock('./TaskLocationViewBar', () => ({
+  default: ({ onSelectBuiltin }: { onSelectBuiltin: (view: 'board') => void }) =>
+    <button onClick={() => onSelectBuiltin('board')}>Tablero QA</button>,
+}))
 vi.mock('./TaskViewCustomization', () => ({ default: () => null }))
 vi.mock('./TaskFilters', async importOriginal => ({ ...await importOriginal<typeof import('./TaskFilters')>(), default: () => null, TaskFilterChips: () => null }))
 
@@ -96,6 +102,39 @@ it('does not open the linked task in a fallback environment when the requested e
   render(<TaskWorkspace />)
   expect(await screen.findByText('Activo General')).toBeVisible()
   expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+})
+
+it('notifies the router when removing an unavailable whiteboard without losing the environment or fragment', async () => {
+  window.history.replaceState({ __NA: true }, '', '/dashboard/tasks?environment=env&work_view=removed#work')
+  render(<TaskWorkspace />)
+  await waitFor(() => expect(window.location.search).toBe('?environment=env'))
+  expect(window.location.hash).toBe('#work')
+  // In a browser Next copies its own metadata after handling an external write.
+  // Forwarding its marker here would bypass the canonical URL update.
+  expect(window.history.state).not.toHaveProperty('__NA')
+  expect(screen.getByText('Activo QA Work')).toBeVisible()
+})
+
+it('keeps the chosen environment on reload without reopening a task from a previous link', async () => {
+  window.history.replaceState({}, '', '/dashboard/tasks?environment=env&task=task#work')
+  const initial = render(<TaskWorkspace />)
+  expect(await screen.findByLabelText('Detalle QA')).toHaveTextContent('task')
+  fireEvent.click(screen.getByRole('button', { name: 'Seleccionar General QA' }))
+  expect(await screen.findByText('Activo General')).toBeVisible()
+  expect(window.location.search).toBe('?environment=general')
+  expect(window.location.hash).toBe('#work')
+  initial.unmount()
+  render(<TaskWorkspace />)
+  expect(await screen.findByText('Activo General')).toBeVisible()
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+})
+
+it('does not duplicate the current address when switching between built-in views', async () => {
+  render(<TaskWorkspace />)
+  expect(await screen.findByText('Activo QA Work')).toBeVisible()
+  const length = window.history.length
+  fireEvent.click(screen.getByRole('button', { name: 'Tablero QA' }))
+  expect(window.history.length).toBe(length)
 })
 
 it('opens the explicitly linked environment ahead of the last visited one', async () => {

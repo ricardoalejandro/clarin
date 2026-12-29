@@ -1,4 +1,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
+import type { Task, WorkEventOccurrence } from '../frontend/src/types/task'
+
+type FixtureTask = ReturnType<typeof makeTask> & Pick<Task, 'folder_id' | 'folder_name' | 'is_all_day'>
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
 const now = '2026-07-30T12:00:00.000Z'
@@ -44,7 +47,7 @@ async function json(route: Route, body: unknown, status = 200) {
 }
 
 async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; calendarItems?: boolean; summaryTotal?: number } = {}) {
-  let task = {
+  let task: FixtureTask = {
     ...makeTask(),
     ...(options.subtasks ? { subtask_count: 2, subtask_done: 1, progress_mode: 'automatic' as const, progress: 50 } : {}),
     ...(options.calendarItems ? { start_at: '2026-08-22T13:00:00.000Z', due_at: '2026-08-22T14:00:00.000Z', is_all_day: false } : {}),
@@ -58,7 +61,7 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
   }] : []
   const subtaskReads: string[] = []
   const subtaskWrites: Array<Record<string, unknown>> = []
-  let createdTasks: ReturnType<typeof makeTask>[] = []
+  let createdTasks: FixtureTask[] = []
   let workspaceSocket: { send(message: string): void } | undefined
   let trashTasks = [{ ...makeTask(), id: 'task-trash', title: 'Tarea eliminada explícitamente', deleted_at: '2026-06-20T12:00:00.000Z', version: 4 }]
   let trashRetentionDays: number | null = 30
@@ -90,7 +93,7 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
     environment_id: 'env-work', environment_name: 'General', breadcrumbs_visible: false, access_mode: 'private' as const, effective_access_level: 'view' as const,
     permissions: viewPermissions, collaborators: [],
   }
-  let calendarEvent = {
+  let calendarEvent: WorkEventOccurrence = {
     event: {
       id: 'event-calendar', account_id: 'account-work', list_id: 'list-work', environment_id: 'env-work', organizer_id: 'user-owner', organizer_name: 'Ricardo Rojas',
       title: 'Revisión del calendario', description: 'Resumen operativo antes de editar el evento.', location: 'Sala Norte', resolved_color: '#8b5cf6', color_source: 'item',
@@ -287,20 +290,21 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
     if (path === '/api/tasks/events/event-calendar' && request.method() === 'PUT') {
       eventWrites.push(body)
       const nextVersion = calendarEvent.event.version + 1
+      const timing = {
+        start_at: !body.is_all_day && typeof body.start_at === 'string' ? body.start_at : undefined,
+        end_at: !body.is_all_day && typeof body.end_at === 'string' ? body.end_at : undefined,
+        start_date: body.is_all_day && typeof body.start_date === 'string' ? body.start_date : undefined,
+        end_date_exclusive: body.is_all_day && typeof body.end_date_exclusive === 'string' ? body.end_date_exclusive : undefined,
+      }
       const nextEvent = {
         ...calendarEvent.event,
         ...body,
         version: nextVersion,
-        ...(body.is_all_day
-          ? { start_at: undefined, end_at: undefined, start_date: body.start_date, end_date_exclusive: body.end_date_exclusive }
-          : { start_at: body.start_at, end_at: body.end_at, start_date: undefined, end_date_exclusive: undefined }),
+        ...timing,
       }
       calendarEvent = {
         ...calendarEvent,
-        start_at: body.is_all_day ? undefined : String(body.start_at),
-        end_at: body.is_all_day ? undefined : String(body.end_at),
-        start_date: body.is_all_day ? String(body.start_date) : undefined,
-        end_date_exclusive: body.is_all_day ? String(body.end_date_exclusive) : undefined,
+        ...timing,
         is_exception: body.scope === 'occurrence' || calendarEvent.is_exception,
         event: nextEvent,
       }
@@ -1789,6 +1793,8 @@ test.describe('Clarin Work workspace refinement', () => {
   })
 
   test('uses accessible property pickers and represents zero collaborators canonically', async ({ page }) => {
+    const now = Date.now()
+    await page.clock.install({ time: now })
     const mock = await installWorkspaceMock(page)
     await page.setViewportSize({ width: 1398, height: 760 })
     await page.goto(`${baseURL}/dashboard/tasks`)
@@ -1814,7 +1820,23 @@ test.describe('Clarin Work workspace refinement', () => {
     await expect.poll(() => mock.collaboratorWrites.length).toBe(1)
     expect(mock.collaboratorWrites[0].user_ids).toEqual([])
     await expect(detail.getByRole('button', { name: 'Quitar a Administrador' })).toHaveCount(0)
-    await expect(detail.getByRole('button', { name: 'Añadir colaborador' })).toBeVisible()
+    await detail.getByRole('button', { name: 'Añadir colaborador' }).click()
+    const search = page.getByRole('combobox', { name: 'Buscar por nombre, usuario o rol' })
+    await expect(search).toBeFocused()
+    await page.clock.pauseAt(now + 120_000)
+    await search.fill('Ana Analista')
+    await page.clock.runFor(499)
+    await search.press('Enter')
+    expect(mock.collaboratorWrites).toHaveLength(1)
+    await expect(search).toBeVisible()
+    await page.clock.runFor(1)
+    await expect(page.getByRole('option', { name: /Administrador/ })).toHaveCount(0)
+    await expect(page.getByRole('option', { name: /Ana Analista/ })).toBeVisible()
+    await page.clock.resume()
+    await search.press('Enter')
+    await expect(detail.getByRole('button', { name: 'Quitar a Ana Analista' })).toBeVisible()
+    expect(mock.collaboratorWrites).toHaveLength(2)
+    expect(mock.collaboratorWrites[1].user_ids).toEqual(['user-analyst'])
   })
 
   test('opens one-level subtasks as cached accessible accordions and persists only the global mode', async ({ page }, testInfo) => {
