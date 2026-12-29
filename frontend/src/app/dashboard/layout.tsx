@@ -830,23 +830,19 @@ function DashboardLayoutContent({
         {!isOffline && <PwaInstallMenuAction compact={isCollapsed} onInvoked={() => setSidebarOpen(false)} />}
 
         {/* Eros launcher stays visible without exposing the mascot while closed. */}
-        {!isOffline && erosAvailable && <div className={`shrink-0 border-t border-slate-700/50 ${isCollapsed ? 'p-2' : 'px-2.5 py-2'}`}>
+        {!isOffline && erosAvailable && <div className={`relative shrink-0 border-t border-slate-700/50 ${isCollapsed ? 'p-2' : 'px-2.5 py-2'}`}>
           <button
             type="button"
             onClick={() => { if (requireOnline('Abrir Eros')) setIsErosOpen(true) }}
             aria-label="Abrir Eros"
             aria-keyshortcuts="Control+I Meta+I"
-            className={`w-full min-h-11 lg:min-h-0 flex items-center ${isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-3 py-2'} rounded-lg border border-emerald-500/20 bg-emerald-500/10 text-emerald-300 transition-all hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60`}
+            className={`w-full min-h-11 lg:min-h-0 flex items-center ${isCollapsed ? 'justify-center p-2' : 'gap-2.5 pl-3 pr-16 py-2'} rounded-lg border border-emerald-500/20 bg-emerald-500/10 text-emerald-300 transition-all hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60`}
             title={isOffline ? 'Eros necesita conexión' : isCollapsed ? 'Abrir Eros (Ctrl+I)' : undefined}
           >
             <Sparkles className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
-            {!isCollapsed && (
-              <>
-                <span className="flex-1 text-left text-[13px] font-semibold">Eros</span>
-                <span className="text-[10px] text-emerald-400/70">Ctrl+I</span>
-              </>
-            )}
+            {!isCollapsed && <span className="flex-1 text-left text-[13px] font-semibold">Eros</span>}
           </button>
+          {!isCollapsed && <kbd aria-hidden="true" className="pointer-events-none absolute right-6 top-1/2 -translate-y-1/2 font-sans text-[11px] text-emerald-300">Ctrl+I</kbd>}
         </div>}
 
         {/* Account name / switcher */}
@@ -882,7 +878,7 @@ function DashboardLayoutContent({
                 <p className="font-medium text-slate-200 truncate text-sm leading-tight">
                   {user.display_name || user.username}
                 </p>
-                <p className="text-[11px] text-slate-500 truncate">
+                <p className="text-[11px] text-slate-400 truncate">
                   {user.is_super_admin ? 'Super Admin' : user.is_admin ? 'Admin' : user.role || 'Usuario'}
                 </p>
               </div>
@@ -903,7 +899,7 @@ function DashboardLayoutContent({
             onClick={openChangelog}
             title={isCollapsed ? `Novedades · v${productVersion}` : 'Ver novedades'}
             data-build-version={clientVersion}
-            aria-label={`Novedades de Clarín, versión ${productVersion}`}
+            aria-label={isCollapsed ? `Novedades de Clarín, versión ${productVersion}` : undefined}
             className={`flex min-h-11 w-full items-center rounded-xl text-slate-300 transition-colors hover:bg-slate-700/60 hover:text-white focus-visible:outline-emerald-300 lg:min-h-9 ${isCollapsed ? 'justify-center' : 'gap-2 px-3'}`}
           >
             <Newspaper aria-hidden="true" className={isCollapsed ? 'h-5 w-5' : 'h-4 w-4'} />

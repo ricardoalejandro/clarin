@@ -98,7 +98,8 @@ export function Agenda({ owner: { user, account }, operations, refresh, open, cr
     <div className="grid grid-cols-7 gap-0.5 sm:gap-2">{display.map(({ date, entries }, i) => {
       const selected = i === day
       const today = date.getTime() === isToday
-      return <button key={date.getTime()} type="button" aria-pressed={selected} aria-label={longDay(date) + ', ' + entries.length + ' programadas'}
+      return <button key={date.getTime()} type="button" aria-pressed={selected}
+        aria-description={longDay(date) + ', ' + (entries.length === 1 ? '1 publicación programada' : entries.length + ' publicaciones programadas')}
         onClick={() => setDay(selected ? undefined : i)}
         className={'flex min-h-20 min-w-0 flex-col items-center justify-center gap-1 rounded-xl py-2 transition-colors motion-reduce:transition-none ' +
           (selected ? 'bg-emerald-700 text-white' : today ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600 hover:bg-slate-100')}>

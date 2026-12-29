@@ -10,6 +10,7 @@ import {
 import { matchesInboxEvent } from '@/components/chat/chatInboxSession'
 import { apiGet, apiPost, subscribeWebSocket } from '@/lib/api'
 import { isImportable, isImporting, observeSync, quietSync, syncLabel, syncPollDelay, waitForCompanion, type WhatsAppSync } from '@/lib/cloudCoexistence'
+import { CloudSections, type CloudSection } from '@/components/settings/CloudSections'
 import { CloudTemplateEditor } from '@/components/settings/CloudTemplateEditor'
 import { useCloudSignup } from '@/components/settings/useCloudSignup'
 import { StudioDialog, studioPrimary, studioQuiet, studioSecondary } from '@/components/meta/StudioDialog'
@@ -77,7 +78,6 @@ interface ConversationWindow {
 }
 
 
-type Section = 'Números' | 'Plantillas' | 'Actividad'
 type Notice = { type: 'success' | 'error'; text: string }
 type Action = 'import' | 'pause' | 'templates/sync' | 'refresh'
 type Modal =
@@ -97,7 +97,6 @@ const channelName = (channel: CloudChannel) => channel.api_display_phone || chan
 const empty = 'px-4 py-8 text-center text-sm text-slate-500'
 const panel = 'min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white'
 const smallAction = 'inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50'
-const pageTabs: Section[] = ['Números', 'Plantillas', 'Actividad']
 
 function ImportStatus({ item, select, disabled }: { item: WhatsAppSync; select: () => void; disabled: boolean }) {
   const contacts = item.kind === 'smb_app_state_sync'
@@ -133,7 +132,7 @@ export default function WhatsAppAPISettingsPanel({ accountID, canChats }: { acco
   const [windows, setWindows] = useState<ConversationWindow[]>([])
   const [loading, setLoading] = useState(true)
   const [working, setWorking] = useState('')
-  const [section, setSection] = useState<Section>('Números')
+  const [section, setSection] = useState<CloudSection>('Números')
   const [message, setMessage] = useState<Notice>()
   const [modal, setModal] = useState<Modal>()
   const [contacts, setContacts] = useState(false)
@@ -260,13 +259,7 @@ export default function WhatsAppAPISettingsPanel({ accountID, canChats }: { acco
         </div>
         {canChats && active.length > 0 && <Link href="/dashboard/chat-api" className={studioSecondary}><MessageCircle size={16} />Abrir Chat API</Link>}
       </header>
-      <div className="flex gap-4 overflow-x-auto border-b border-slate-200 sm:gap-6" aria-label="Secciones de WhatsApp">
-        {pageTabs.map(tab => <button key={tab} type="button" aria-label={tab} onClick={() => setSection(tab)} aria-pressed={section === tab}
-          className={`flex min-h-11 items-center gap-1.5 border-b-2 text-[13px] font-medium transition-colors ${tab === section ? 'border-emerald-700 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
-          {tab}
-          {tab !== 'Actividad' && <span className="hidden rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 sm:inline">{tab === 'Números' ? channels.length : templates.length}</span>}
-        </button>)}
-      </div>
+      <CloudSections active={section} onSelect={setSection} lines={channels.length} templates={templates.length} />
       {message && <div role={message.type === 'error' ? 'alert' : 'status'}
         className={`flex items-start gap-2 rounded-xl p-3 text-[13px] ${message.type === 'error' ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-900'}`}>
         {message.type === 'error' ? <AlertCircle className="mt-0.5 size-4 shrink-0" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" />}

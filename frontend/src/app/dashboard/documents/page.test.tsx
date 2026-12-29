@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import DocumentsPage from './page'
-import { buildDocumentDesign } from '@/lib/documents/designs'
+import { buildDocumentDesign, DOCUMENT_DESIGNS } from '@/lib/documents/designs'
 import { api } from '@/lib/api'
 const state=vi.hoisted(()=>({scope:'active:a',listeners:new Set<()=>void>(),push:vi.fn()}))
 vi.mock('next/navigation',()=>({useRouter:()=>({push:state.push})}))
@@ -123,6 +123,18 @@ it('bounds library loading and creation without accepting late results or losing
  await act(async () => finishCreate({ success: true, data: { template: { id: 'late' } } })); expect(state.push).not.toHaveBeenCalled()
 })
 
+it('presenta los diseños por su nombre, con formato y medidas separados del texto de muestra', async () => {
+  render(<DocumentsPage />)
+  await screen.findByText('Ficha original')
+  expect(screen.getByRole('button', { name: 'Nueva plantilla' })).toHaveClass('bg-emerald-700', 'text-white', 'hover:bg-emerald-800')
+  for (const design of Object.values(DOCUMENT_DESIGNS)) {
+    const button = screen.getByRole('button', { name: 'Diseñar con ' + design.name })
+    expect(button).toHaveAccessibleDescription(design.format + ' · ' + design.width + ' × ' + design.height + ' mm')
+    expect(button.querySelector('svg')).toBeNull()
+    expect(button.parentElement?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  }
+})
+
 it('prepares a starter design locally, keeps the palette across a failed submission and saves only on confirmation', async () => {
   let writes = 0
   vi.mocked(api).mockImplementation(async (_, options) => {
@@ -135,6 +147,7 @@ it('prepares a starter design locally, keeps the palette across a failed submiss
   await screen.findByText('Ficha original')
   const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
   click('Diseñar con Certificado de participación')
+  expect(screen.getByRole('button', { name: 'Crear y diseñar' })).toHaveClass('bg-emerald-700', 'text-white')
   click('Jade')
   fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Acto de clausura' } })
   click('Cancelar')

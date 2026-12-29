@@ -151,7 +151,7 @@ export default function DesignPreviewDialog({ template, onClose }: { template: D
     description={template.name + ' · ' + template.page_width + ' × ' + template.page_height + ' mm'}
     footer={<>
       <p className="mr-auto max-w-md text-xs leading-relaxed text-slate-600">Los datos de ejemplo solo se muestran aquí. La plantilla y su exportación conservan los marcadores.</p>
-      <button ref={close} onClick={onClose} className="min-h-11 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700">Volver al editor</button>
+      <button ref={close} onClick={onClose} className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Volver al editor</button>
     </>}>
     <div className="mb-3 flex flex-wrap items-center gap-1">
       {(Object.keys(modes) as PreviewMode[]).map(option =>

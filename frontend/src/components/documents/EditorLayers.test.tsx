@@ -55,6 +55,7 @@ it('commits a rename only on confirmation and lets the keyboard reorder an unloc
   const original = layer('Nombre')
   const objects = [original, layer('Marco')]
   const { onChange, canvas } = setup(objects, [original])
+  expect(button('Renombrar capa')).toHaveTextContent('Renombrar')
   for (const key of ['Escape', 'Enter']) {
     fireEvent.click(button('Renombrar capa'))
     const input = screen.getByRole('textbox', { name: 'Nombre de capa' })

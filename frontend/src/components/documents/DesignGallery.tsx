@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Check, ChevronLeft, FilePlus2 } from 'lucide-react'
 import {
   buildDocumentDesign, chooseDesign, DESIGN_PALETTES, DOCUMENT_DESIGNS, designIds,
@@ -34,6 +34,7 @@ export function DesignGallery({ onSelect, onBlank, compact = false, disabled }: 
   onSelect: (id: DocumentDesign) => void; onBlank?: () => void; compact?: boolean; disabled?: boolean
 }) {
   const [collapsed, setCollapsed] = useState(false)
+  const galleryId = useId()
   return <section aria-label="Diseños de inicio">
     <div className="mb-3 flex items-center justify-between gap-2">
       <h2 className={compact ? 'text-sm font-semibold' : 'text-base font-semibold tracking-tight'}>Diseños de inicio</h2>
@@ -49,16 +50,20 @@ export function DesignGallery({ onSelect, onBlank, compact = false, disabled }: 
       </button>}
       {designIds.map(id => {
         const model = DOCUMENT_DESIGNS[id]
-        return <button key={id} type="button" aria-label={'Diseñar con ' + model.name} onClick={() => onSelect(id)} disabled={disabled}
-          className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-left transition hover:border-emerald-500 hover:shadow-sm focus-visible:outline-emerald-600 disabled:opacity-50 motion-reduce:transition-none">
-          <span className="flex h-32 w-full items-center justify-center p-3" style={{ backgroundColor: DESIGN_PALETTES[model.palette].soft }}>
+        const formatId = galleryId + '-' + id
+        // The preview contains sample text. Keep it outside the button label
+        // and describe the card with just the format and physical dimensions.
+        return <div key={id} className={`group relative flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white text-left transition hover:border-emerald-500 hover:shadow-sm motion-reduce:transition-none ${disabled ? 'opacity-50' : ''}`}>
+          <span aria-hidden="true" className="flex h-32 w-full items-center justify-center overflow-hidden rounded-t-2xl p-3" style={{ backgroundColor: DESIGN_PALETTES[model.palette].soft }}>
             <DesignThumbnail choice={chooseDesign(id)} />
           </span>
           <span className="px-3 py-2.5">
-            <span className="block text-[13px] font-semibold leading-snug text-slate-800 group-hover:text-emerald-700">{model.name}</span>
-            <span className="mt-1 block text-[11px] text-slate-500">{model.format} · {model.width} × {model.height} mm</span>
+            <span aria-hidden="true" className="block text-[13px] font-semibold leading-snug text-slate-800 group-hover:text-emerald-700">{model.name}</span>
+            <span id={formatId} aria-hidden="true" className="mt-1 block text-[11px] text-slate-500">{model.format} · {model.width} × {model.height} mm</span>
           </span>
-        </button>
+          <button type="button" aria-label={'Diseñar con ' + model.name} aria-describedby={formatId} onClick={() => onSelect(id)} disabled={disabled}
+            className="absolute -inset-px rounded-2xl focus-visible:outline-emerald-700" />
+        </div>
       })}
     </div>}
   </section>
@@ -129,7 +134,7 @@ export function EditorDesignLibrary({ disabled, onApply }: { disabled: boolean; 
     <DesignOptions choice={choice} onChange={setChoice} disabled={disabled} />
     <p className="text-xs leading-relaxed text-slate-600">Cada texto, forma y campo quedará en una capa editable. El diseño incluye el tamaño de página y el fondo.</p>
     <button type="button" onClick={() => onApply(choice)} disabled={disabled}
-      className="min-h-11 w-full rounded-xl bg-emerald-600 px-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+      className="min-h-11 w-full rounded-xl bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
       Usar este diseño
     </button>
   </div>

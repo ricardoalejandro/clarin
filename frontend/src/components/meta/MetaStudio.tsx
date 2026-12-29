@@ -19,10 +19,10 @@ import { StudioDialog, studioPrimary, studioSecondary } from './StudioDialog'
 import { messageFor, useStudio, type Studio } from './useStudio'
 
 const sections = [
-  ['social','Publicaciones', FilePenLine, 'Publicar'],
-  ['ads','Publicidad', Megaphone, 'Anuncios'],
-  ['activity','Actividad', Clock3, 'Actividad'],
-  ['connections','Conexiones', Plug, 'Conectar'],
+  ['social','Publicaciones', FilePenLine],
+  ['ads','Publicidad', Megaphone],
+  ['activity','Actividad', Clock3],
+  ['connections','Conexiones', Plug],
 ] as const
 
 type Modal = { data: OperationData; confirming: boolean; opener: Element | null }
@@ -209,12 +209,11 @@ export function MetaStudio(owner: Owner) {
             <p className="hidden text-xs text-slate-500 [@container(min-width:480px)]:block">Contenido y campañas</p></div>
         </div>
         <nav aria-label="Herramientas de Meta" className="order-last flex w-full items-center justify-between gap-1 [@container(min-width:510px)]:justify-start [@container(min-width:1040px)]:order-none [@container(min-width:1040px)]:w-auto">
-          {sections.map(([key, label, Icon, mobile]) => <button type="button" key={key} onClick={() => change(key)} disabled={requestsPending && section !== key}
-            aria-label={label} aria-current={section === key ? 'page' : undefined}
-            className={'relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 border-b-2 px-0.5 py-2 text-[11px] font-medium transition-colors disabled:opacity-60 motion-reduce:transition-none [@container(min-width:510px)]:flex-none [@container(min-width:510px)]:flex-row [@container(min-width:510px)]:gap-1.5 [@container(min-width:510px)]:px-2 [@container(min-width:510px)]:text-[13px] [@container(min-width:650px)]:px-3.5 [@container(min-width:1040px)]:min-h-[76px] ' +
+          {sections.map(([key, label, Icon]) => <button type="button" key={key} onClick={() => change(key)} disabled={requestsPending && section !== key}
+            aria-current={section === key ? 'page' : undefined}
+            className={'relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 border-b-2 [@container(max-width:359px)]:flex-auto px-0.5 py-2 text-[11px] font-medium transition-colors disabled:opacity-60 motion-reduce:transition-none [@container(min-width:510px)]:flex-none [@container(min-width:510px)]:flex-row [@container(min-width:510px)]:gap-1.5 [@container(min-width:510px)]:px-2 [@container(min-width:510px)]:text-[13px] [@container(min-width:650px)]:px-3.5 [@container(min-width:1040px)]:min-h-[76px] ' +
               (key === section ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-900')}>
-            <Icon size={16} aria-hidden /><span className="hidden [@container(min-width:510px)]:inline">{label}</span>
-            <span className="[@container(min-width:510px)]:hidden">{mobile}</span>
+            <Icon size={16} aria-hidden /><span className="[@container(max-width:359px)]:tracking-tight">{label}</span>
           </button>)}
         </nav>
         <div className="flex shrink-0 items-center gap-1">

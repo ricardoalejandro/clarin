@@ -77,6 +77,18 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
+it('muestra el nombre de cada herramienta dentro de su etiqueta accesible y conserva los atajos', async () => {
+  render(<DocumentEditorPage />)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar' })).toBeEnabled(), { timeout: 5000 })
+  expect(screen.getByRole('button', { name: 'Guardar' })).toHaveClass('bg-emerald-700', 'text-white', 'hover:bg-emerald-800')
+  for (const name of ['Seleccionar (V)', 'Rectángulo (R)', 'Dibujo libre (B)']) {
+    const button = screen.getByRole('button', { name })
+    expect(button.textContent?.trim()).toBeTruthy()
+    expect(name).toContain(button.textContent?.trim())
+    expect(button).toHaveAttribute('title', name)
+  }
+})
+
 describe('document image loading lifecycle', () => {
   it('shows both failed resources, prevents writes and enables editing only after a successful retry', async () => {
     mocks.load.mockRejectedValueOnce(failedImages())

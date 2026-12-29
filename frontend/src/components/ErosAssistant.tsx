@@ -1875,6 +1875,8 @@ export default function ErosAssistant({ isOpenProp = false, onClose }: { isOpenP
             </div>
             <button
               onClick={() => sendMessage()}
+              type="button"
+              aria-label="Enviar a Eros"
               data-eros-send
               disabled={!input.trim() || isLoading || activeRun?.status === 'waiting_for_input' || !erosConfigured}
               className="p-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-40 disabled:hover:bg-emerald-500 transition-all shrink-0 active:scale-95"

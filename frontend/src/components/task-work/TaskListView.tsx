@@ -445,7 +445,7 @@ function SortableRow({ task, recent, users, onOwner, onPriority, onDates, busy, 
     <button type="button" {...attributes} {...listeners} disabled={!editable} data-task-row-grip onPointerDown={event => { event.stopPropagation(); listeners?.onPointerDown?.(event) }} onClick={event => event.stopPropagation()} aria-label={editable ? `Arrastrar ${task.title}` : `${task.title}: solo lectura`} title={editable ? 'Arrastrar tarea' : 'No tienes permiso para mover esta tarea'} className={`flex h-11 w-6 cursor-grab items-center justify-center rounded-lg text-slate-300 outline-none transition-[opacity,color,background-color] duration-150 hover:bg-slate-100 hover:text-slate-600 focus:ring-2 focus:ring-emerald-400 active:cursor-grabbing disabled:cursor-default disabled:[&>svg]:opacity-25 motion-reduce:transition-none [@media(pointer:coarse)]:w-11 ${progressiveControlClass}`}><GripVertical className="h-4 w-4" /></button>
     <div className="flex min-w-0 items-center gap-1.5">
       {!stacked && disclosure}
-      <span data-task-row-completion className="flex h-11 w-8 shrink-0 [@media(pointer:coarse)]:w-11 items-center justify-center"><TaskCompletionButton compact task={task} statuses={allowed} disabled={!editable} onChange={onStatus} className="pointer-events-auto opacity-100" /></span><span className="h-5 w-1 shrink-0 rounded-full" style={{ backgroundColor: identityColor }} aria-label={`Color de identidad ${identityColor}`} />
+      <span data-task-row-completion className="flex h-11 w-8 shrink-0 [@media(pointer:coarse)]:w-11 items-center justify-center"><TaskCompletionButton compact task={task} statuses={allowed} disabled={!editable} onChange={onStatus} className="pointer-events-auto opacity-100" /></span><span className="h-5 w-1 shrink-0 rounded-full" style={{ backgroundColor: identityColor }} aria-hidden="true" />
       {rename.editing ? <TaskRowRenameField task={task} metadata={metadata} rename={rename} /> : <TaskListTitleButton stacked={stacked} title={task.title} metadata={metadata} done={done} editable={editable} selectionMode={selectionMode} onOpen={onOpen} onSelect={onSelect} />}
       {!stacked && Boolean(task.subtask_count) && <span data-task-subtask-summary className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-500" title={`${task.subtask_done || 0} de ${task.subtask_count} subtareas completadas`}><Layers3 className="h-3 w-3 text-slate-400" />{task.subtask_done || 0}/{task.subtask_count}<span className="sr-only"> subtareas</span></span>}
       <TaskRowActions task={task} editable={editable} pinned={controlsPinned} rename={rename} density={density} onAddSubtask={onAddSubtask} onStar={onStar} />
@@ -481,7 +481,7 @@ function SubtaskRow({ task, allStatuses, density, active, pending, onOpen, onSta
 			{!stacked && <span aria-hidden="true" className="h-10 w-6 shrink-0 [@media(pointer:coarse)]:w-11" />}
 			<span data-task-row-completion className="flex h-10 w-8 shrink-0 [@media(pointer:coarse)]:w-11 items-center justify-center"><TaskCompletionButton compact task={task} statuses={allowed} disabled={!editable} pending={pending} onChange={onStatus} className="pointer-events-auto opacity-100" /></span>
 			<span aria-hidden="true" className="flex h-5 w-5 shrink-0 items-center justify-center text-slate-300"><CornerDownRight className="h-3.5 w-3.5" /></span>
-			{rename.editing ? <TaskRowRenameField task={task} metadata="" rename={rename} /> : <button type="button" data-task-subtask-title onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget) }} className="min-w-0 flex-1 rounded-lg py-1 text-left outline-none focus:ring-2 focus:ring-emerald-400"><span className={`${stacked ? 'line-clamp-2 [overflow-wrap:anywhere]' : 'block truncate'} text-[13px] font-semibold ${done ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{task.title}</span></button>}<TaskRowActions task={task} editable={editable} pinned={controlsPinned} rename={rename} density={density} onStar={onStar} />{!stacked && <TaskPriorityIndicator priority={task.priority} />}
+			{rename.editing ? <TaskRowRenameField task={task} metadata="" rename={rename} /> : <button type="button" data-task-subtask-title onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onOpen(event.currentTarget) }} className="min-w-0 flex-1 rounded-lg py-1 text-left outline-none focus:ring-2 focus:ring-emerald-400"><span className={`${stacked ? 'line-clamp-2 [overflow-wrap:anywhere]' : 'block truncate'} text-[13px] font-semibold ${done ? 'text-slate-600 line-through' : 'text-slate-700'}`}>{task.title}</span></button>}<TaskRowActions task={task} editable={editable} pinned={controlsPinned} rename={rename} density={density} onStar={onStar} />{!stacked && <TaskPriorityIndicator priority={task.priority} />}
     </div>
     {stacked && <span aria-hidden="true" />}
     <RowFields task={task} density={density} statuses={allowed} disabled={!editable || pending} onStatus={onStatus} />
@@ -884,7 +884,7 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
                 <ChevronDown className={`h-4 w-4 text-slate-400 transition motion-reduce:transition-none ${collapsed ? '-rotate-90' : ''}`} />
                 <i className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: group.color }} />
                 <span className="truncate text-sm font-semibold text-slate-700">{group.label}</span>
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">{group.tasks.length}</span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">{group.tasks.length}</span>
                 {density !== 'stacked' && !collapsed && <span aria-hidden="true" className="ml-auto w-[72px] text-center">Prioridad</span>}
               </span>
               {density !== 'stacked' && !collapsed && <>
@@ -935,7 +935,7 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
                                 onStatus={statusID => void mutateSubtaskStatus(task, child, statusID)}
                                 onStar={() => onStar(child)} onRenameTask={onRenameTask}
                               />)}
-                              {entry.phase === 'ready' && !entry.items.length && <p className="px-4 py-3 text-xs text-slate-400">Esta tarea ya no tiene subtareas activas.</p>}
+                              {entry.phase === 'ready' && !entry.items.length && <p className="px-4 py-3 text-xs text-slate-500">Esta tarea ya no tiene subtareas activas.</p>}
                               {entry.phase === 'error' && <div role="alert" className="flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-2 text-xs font-semibold text-rose-700">
                                 <span className="min-w-0 flex-1">{entry.error}</span>
                                 <button type="button" onClick={() => queueSubtaskLoad(task.id, true)} className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-400"><RotateCcw className="h-3.5 w-3.5" />Reintentar</button>
@@ -945,7 +945,7 @@ export default function TaskListView({ tasks, statuses, lists, folders, users, g
                         </div>}
                       </div>
                     })}
-                    {!group.tasks.length && <p className="px-4 py-6 text-center text-xs text-slate-400">Suelta aquí para quitar la fecha, previa confirmación.</p>}
+                    {!group.tasks.length && <p className="px-4 py-6 text-center text-xs text-slate-500">Suelta aquí para quitar la fecha, previa confirmación.</p>}
                   </div>
                 </SortableContext>
               </div>

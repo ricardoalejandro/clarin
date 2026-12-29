@@ -8,6 +8,7 @@ import { creationNotice, fieldTitle, pausedCreation, thresholdTitle, translatedV
 import type { AdStep } from './adSteps'
 import { Campaigns } from './Campaigns'
 import { Agenda } from './Agenda'
+import { focusOverflow } from './focusOverflow'
 import { AdResultView } from './AdResultView'
 import { InlineError, NetworkIcon, Spinner, field, iconButton, panel, subtle } from './Controls'
 import {
@@ -119,7 +120,7 @@ function ReviewedArguments({ args }: { args: Fields }) {
         const label = typeof value === 'boolean' ? value ? 'Sí' : 'No' : typeof value === 'string' && /^[A-Z_0-9]+$/.test(value) ? translatedValue(value) : undefined
         return <div className={'grid grid-cols-1 gap-1 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:gap-3 ' + (financial ? 'bg-amber-50' : '')} key={key}>
           <dt className="font-medium text-slate-600 [overflow-wrap:anywhere]">{budgetRule ? thresholdTitle(args.trigger_type) : fieldTitle(key)}</dt>
-          <dd className="max-h-48 overflow-auto whitespace-pre-wrap tabular-nums text-slate-900 [overflow-wrap:anywhere]">
+          <dd ref={focusOverflow} className="max-h-48 overflow-auto focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 whitespace-pre-wrap tabular-nums text-slate-900 [overflow-wrap:anywhere]">
             {label && <span className="mr-1.5 font-medium">{label}</span>}
             <span className={label ? 'text-xs text-slate-600' : financial ? 'font-semibold' : ''}>{raw}</span>
             {financial && <span className="mt-1 block text-xs text-amber-900">Valor en la unidad solicitada por Meta</span>}
@@ -129,7 +130,7 @@ function ReviewedArguments({ args }: { args: Fields }) {
     </dl>
     <details className="text-xs text-slate-600">
       <summary className="cursor-pointer py-2">Ver parámetros exactos</summary>
-      <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-50 p-3 font-mono leading-5 [overflow-wrap:anywhere]">{JSON.stringify(args, null, 2)}</pre>
+      <pre ref={focusOverflow} className="max-h-72 overflow-auto focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 whitespace-pre-wrap rounded-xl bg-slate-50 p-3 font-mono leading-5 [overflow-wrap:anywhere]">{JSON.stringify(args, null, 2)}</pre>
     </details>
   </div>
 }
@@ -214,7 +215,7 @@ export function OperationDialog({ data, owner, studio, close, edit, success, all
                 {post.link && <div><dt className="text-slate-500">Enlace</dt><dd>{post.link}</dd></div>}
                 {!!post.media?.length && <div><dt className="text-slate-500">Archivos · {post.media.length}</dt>
                   {post.media.map((ref, i) => <dd key={i}>{ref.startsWith('asset:') ? 'Archivo privado ' + (i+1) + ' · ' + ref.slice(6,14) : ref}</dd>)}
-                  {confirm && post.media.some(ref => ref.startsWith('asset:')) && <p className="mt-2 text-xs text-slate-500">Al publicar, Meta recibirá acceso temporal a los archivos seleccionados.</p>}</div>}
+                  {confirm && post.media.some(ref => ref.startsWith('asset:')) && <dd className="mt-2 text-xs text-slate-500">Al publicar, Meta recibirá acceso temporal a los archivos seleccionados.</dd>}</div>}
                 {post.alt_text && <div><dt className="text-slate-500">Texto alternativo</dt><dd>{post.alt_text}</dd></div>}
                 {result && 'id' in result && <div><dt className="text-slate-500">ID en Meta</dt><dd>{result.id}</dd></div>}
               </dl>

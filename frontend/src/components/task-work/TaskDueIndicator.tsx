@@ -24,11 +24,15 @@ export function taskDuePresentation(task: Partial<Pick<Task, 'due_at' | 'is_all_
   }
 }
 
-export default function TaskDueIndicator({ presentation, compact = false }: { presentation: ReturnType<typeof taskDuePresentation>; compact?: boolean }) {
+export default function TaskDueIndicator({ presentation, compact = false, descriptionId }: {
+  presentation: ReturnType<typeof taskDuePresentation>
+  compact?: boolean
+  descriptionId?: string
+}) {
   const { title, label, overdue, today } = presentation
-  return <span data-task-due={overdue ? 'overdue' : today ? 'today' : undefined} title={title} className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-md py-1 text-xs ${overdue ? 'font-semibold text-rose-700' : today ? 'font-semibold text-emerald-700' : 'font-medium text-slate-500'}`}>
+  return <span data-task-due={overdue ? 'overdue' : today ? 'today' : undefined} title={title} className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-md py-1 text-xs ${overdue ? 'font-semibold text-rose-700' : today ? 'font-semibold text-emerald-700' : 'font-medium text-slate-600'}`}>
     {!compact && <CalendarClock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
     <span aria-hidden="true">{label}</span>
-    <span className="sr-only">{title}</span>
+    <span id={descriptionId} hidden={Boolean(descriptionId)} className="sr-only">{title}</span>
   </span>
 }

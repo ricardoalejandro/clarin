@@ -1,6 +1,7 @@
 'use client'
 
 import { useId, useState } from 'react'
+import { focusOverflow } from './focusOverflow'
 import { ChevronDown, CodeXml, ListChecks, Info } from 'lucide-react'
 import { creationArguments, fieldTitle, fieldType, pausedCreation, statusField, toolFields, valueTitle } from './ads'
 import { adGuide } from './adGuidance'
@@ -134,7 +135,7 @@ export function AdFields({ tool, draft, edit }: { tool: Tool; draft: AdDraft; ed
     </div>
     {wantsJSON && <details className="text-xs text-slate-600">
       <summary className="cursor-pointer py-2">Esquema de parámetros</summary>
-      <pre className="max-h-64 overflow-auto rounded-xl bg-slate-50 p-3">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
+      <pre ref={focusOverflow} className="focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 max-h-64 overflow-auto rounded-xl bg-slate-50 p-3">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
     </details>}
   </div>
 }

@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { focusOverflow } from './focusOverflow'
 import { ArrowUpRight, Check, ChevronRight, Copy, Download, LockKeyhole, Table2 } from 'lucide-react'
 import { dataURLCSV, fieldTitle, metaPreviewURL, resultBlocks, resultRows } from './ads'
 import { iconButton, subtle } from './Controls'
@@ -47,7 +48,7 @@ function UploadInstructions({ raw }: { raw: string }) {
       Completa la carga fuera de Clarín antes de que caduquen y conserva el código de finalización que devuelva Meta.</p>
     <button type="button" aria-expanded={visible} className={studioQuiet + ' !px-0 text-emerald-800'} onClick={() => setVisible(v => !v)}>
       {visible ? 'Ocultar instrucciones' : 'Mostrar instrucciones de Meta'}</button>
-    {visible && <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-white p-3 text-xs [overflow-wrap:anywhere]">{raw}</pre>}
+    {visible && <pre ref={focusOverflow} className="focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-white p-3 text-xs [overflow-wrap:anywhere]">{raw}</pre>}
   </div>
 }
 
@@ -99,7 +100,7 @@ export function AdResultView({ output, action, useRow }: { output: AdResult; act
     <details className="text-xs text-slate-600">
       <summary className="cursor-pointer py-3">Respuesta completa</summary>
       <button type="button" className={studioQuiet + ' !text-xs'} onClick={() => exportFile(raw, 'meta-respuesta.json', 'application/json')}>Descargar JSON</button>
-      <pre className="max-h-72 overflow-auto rounded-xl bg-slate-50 p-3 text-xs leading-5">{raw.length > 100000 ? raw.slice(0,100000) + '…' : raw}</pre>
+      <pre ref={focusOverflow} className="focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 max-h-72 overflow-auto rounded-xl bg-slate-50 p-3 text-xs leading-5">{raw.length > 100000 ? raw.slice(0,100000) + '…' : raw}</pre>
     </details>
   </div>
 }

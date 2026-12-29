@@ -1,6 +1,6 @@
 'use client'
 
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2 } from 'lucide-react'
 import type { Task } from '@/types/task'
@@ -98,7 +98,7 @@ function DatePanel({ task, anchor, onClose, onSave }: {
       {(failure || changedElsewhere) && <p role="alert" className="mt-2 text-xs text-rose-700">{changedElsewhere ? 'Las fechas cambiaron. Cierra el panel y ábrelo de nuevo para revisarlas.' : 'No se guardaron las fechas. Revisa los datos y reintenta.'}</p>}
       <div className="mt-2 flex items-center justify-end gap-2 border-t border-slate-100 pt-2">
         <button type="button" disabled={saving} onClick={onClose} className="min-h-11 rounded-xl px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-400">Cancelar</button>
-        <button type="button" disabled={saving || !fields.valid || changedElsewhere} onClick={() => void save()} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-50">
+        <button type="button" disabled={saving || !fields.valid || changedElsewhere} onClick={() => void save()} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-50">
           {saving && <Loader2 className="h-4 w-4 animate-spin" />}Aplicar
         </button>
       </div>
@@ -108,6 +108,7 @@ function DatePanel({ task, anchor, onClose, onSave }: {
 
 export default function TaskInlineDates({ task, compact, onSave }: { task: Task; compact: boolean; onSave: SaveTaskDates }) {
   const presentation = taskDuePresentation(task)
+  const descriptionId = useId()
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const close = () => {
@@ -115,8 +116,8 @@ export default function TaskInlineDates({ task, compact, onSave }: { task: Task;
     requestAnimationFrame(() => anchor.current?.focus({ preventScroll: true }))
   }
   return <div className="min-w-0" onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
-    <button type="button" ref={anchor} aria-haspopup="dialog" aria-expanded={open} aria-label={`Fechas de ${task.title}, ${presentation.title}`} onClick={() => setOpen(true)} className="flex min-h-9 w-full items-center rounded-lg outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-60 [@media(pointer:coarse)]:min-h-11">
-      <TaskDueIndicator presentation={presentation} compact={compact} />
+    <button type="button" ref={anchor} aria-haspopup="dialog" aria-expanded={open} aria-label={`Fechas de ${task.title}, ${presentation.label}`} aria-describedby={descriptionId} onClick={() => setOpen(true)} className="flex min-h-9 w-full items-center rounded-lg outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-60 [@media(pointer:coarse)]:min-h-11">
+      <TaskDueIndicator presentation={presentation} compact={compact} descriptionId={descriptionId} />
     </button>
     {open && <DatePanel task={task} anchor={anchor} onClose={close} onSave={onSave} />}
   </div>

@@ -344,6 +344,13 @@ for (const width of [320, 375, 768, 1024, 1280, 1440]) test('Estudio Meta · anc
   }
   await expect(page.getByRole('button', { name: /Elegir destino/ })).toBeVisible()
   await fits()
+  const nav = page.getByRole('navigation', { name: 'Herramientas de Meta' })
+  for (const label of ['Publicaciones', 'Publicidad', 'Actividad', 'Conexiones']) {
+    const tab = nav.getByRole('button', { name: label, exact: true })
+    await expect(tab).toHaveText(label)
+    await expect(tab).toBeInViewport()
+    expect(await tab.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  }
   await shot(page, 'inicio-' + width)
   await btn(page,'Instagram').click()
   await btn(page,'Carrusel').click()

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { focusOverflow } from './focusOverflow'
 import { FilePenLine, Save, Trash2 } from 'lucide-react'
 import { toolTitle } from './ads'
 import { InlineError, Spinner, panel } from './Controls'
@@ -42,7 +43,7 @@ export function AdRecovery({ draft, busy, ready, available, submit, edit, discar
     </div>
     <details className="min-w-0 rounded-xl bg-slate-50 px-3 text-[13px] text-slate-700">
       <summary className="cursor-pointer py-3 font-medium">Ver contenido del borrador</summary>
-      <pre className="max-h-56 overflow-auto whitespace-pre-wrap pb-3 font-mono text-xs [overflow-wrap:anywhere]">
+      <pre ref={focusOverflow} className="focus-visible:outline-emerald-700 focus-visible:-outline-offset-2 max-h-56 overflow-auto whitespace-pre-wrap pb-3 font-mono text-xs [overflow-wrap:anywhere]">
         {draft.raw}{draft.incomplete && '\n\nSin completar\n' + JSON.stringify(draft.incomplete, null, 2)}
       </pre>
     </details>

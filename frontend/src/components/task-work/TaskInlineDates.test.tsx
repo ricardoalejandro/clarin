@@ -15,6 +15,15 @@ const task = {
 describe('inline dates in a task row', () => {
   afterEach(cleanup)
 
+  it('names the date action with the visible date and describes the full deadline', () => {
+    const date = new Date(2020, 7, 22, 15, 30)
+    render(<TaskInlineDates task={{ ...task, due_at: date.toISOString() }} compact onSave={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /Fechas de Revisar materiales/ })
+    const label = new Intl.DateTimeFormat('es-PE', { day: 'numeric', month: 'short' }).format(date)
+    expect(trigger).toHaveAccessibleName(`Fechas de Revisar materiales, ${label}`)
+    expect(trigger).toHaveAccessibleDescription(/Vencida · 22 de agosto de 2020/)
+  })
+
   function setup() {
     const save = vi.fn(async () => task as Task | undefined)
     const view = render(<TaskInlineDates task={task} compact onSave={save} />)

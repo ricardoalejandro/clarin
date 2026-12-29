@@ -74,7 +74,7 @@ function LayerRow({ layer, checked, multiple, depth, open, filter, dragging, exp
     <div ref={setTargetRef}>
       <div ref={setNodeRef} data-layer-row className={`flex min-h-11 items-center rounded-xl text-xs
         ${checked ? 'bg-emerald-50 font-medium text-emerald-900' : 'text-slate-700 hover:bg-slate-50'}
-        ${dragging.includes(layer) ? 'opacity-40' : ''} ${isOver ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-500' : ''}`}
+        ${dragging.includes(layer) ? 'opacity-90' : ''} ${isOver ? 'bg-emerald-50 ring-2 ring-inset ring-emerald-500' : ''}`}
         style={{ paddingLeft: Math.min(depth, 3) * 8 }}>
         <button {...attributes} {...listeners} ref={setActivatorNodeRef} type="button" disabled={!canMove}
           aria-label={'Mover capa ' + name} title={filter ? 'Limpia la búsqueda para ordenar' : 'Arrastra o usa las flechas arriba y abajo'}
@@ -99,7 +99,7 @@ function LayerRow({ layer, checked, multiple, depth, open, filter, dragging, exp
             if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
           }} className="mr-1 h-9 min-w-0 flex-1 rounded-lg border border-emerald-400 px-1" />
         : <button type="button" onClick={select} onDoubleClick={startRename} aria-pressed={checked} title={name}
-          className={`flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left ${layer.visible ? '' : 'text-slate-400 line-through'}`}>
+          className={`flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left ${layer.visible ? '' : 'text-slate-600 line-through'}`}>
           <Icon className={`h-3.5 w-3.5 shrink-0 ${layer.isDynamic ? 'text-emerald-700' : ''}`}
             style={color ? { fill: color, stroke: '#64748B' } : undefined} />
           <span className="truncate">{name}</span>
@@ -113,7 +113,7 @@ function LayerRow({ layer, checked, multiple, depth, open, filter, dragging, exp
       </div>
     </div>
     {checked && !multiple && <div className="flex flex-wrap justify-end gap-1 pb-1">
-      <button type="button" disabled={locked} onClick={startRename} aria-label="Renombrar capa" className={orderButton}><Pencil className="h-3 w-3" />Nombre</button>
+      <button type="button" disabled={locked} onClick={startRename} aria-label="Renombrar capa" className={orderButton}><Pencil className="h-3 w-3" />Renombrar</button>
       <button type="button" disabled={!canMove} aria-label="Subir capa" onClick={() => move('up')} className={orderButton}><ArrowUp className="h-3 w-3" />Subir</button>
       <button type="button" disabled={!canMove} aria-label="Bajar capa" onClick={() => move('down')} className={orderButton}><ArrowDown className="h-3 w-3" />Bajar</button>
     </div>}

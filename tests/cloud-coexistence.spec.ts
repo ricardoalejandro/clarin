@@ -1041,6 +1041,7 @@ test('Chat API · mantiene el borrador y la última burbuja al acoplar Eros', as
   const collapsed = await available()
   await page.locator('button[aria-label="Abrir Eros"]:visible').click()
   const eros = page.locator('[aria-label="Asistente Eros"]')
+  await expect(eros.getByRole('button', { name: 'Enviar a Eros', exact: true })).toBeVisible()
   await eros.getByTitle('Acoplar a la derecha', { exact: true }).click()
   await expect.poll(available).toBeLessThan(collapsed - 200)
   await button(page, 'Expandir menú').click()

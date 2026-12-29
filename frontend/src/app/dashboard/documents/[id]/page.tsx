@@ -1351,7 +1351,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
           {editorError || 'No se ha encontrado la plantilla en esta cuenta.'}
         </p>
         <div className="mt-5 flex flex-wrap justify-center gap-2 text-sm font-medium">
-          <button className="min-h-11 rounded-xl bg-emerald-600 px-4 text-white hover:bg-emerald-700" onClick={() => setLoadNonce(n => n + 1)}>Reintentar</button>
+          <button className="min-h-11 rounded-xl bg-emerald-700 px-4 text-white hover:bg-emerald-800" onClick={() => setLoadNonce(n => n + 1)}>Reintentar</button>
           <button className="min-h-11 rounded-xl px-4 text-slate-700 hover:bg-slate-100" onClick={() => router.push('/dashboard/documents')}>Volver a plantillas</button>
         </div>
       </section>
@@ -1361,7 +1361,6 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const zoomPercent = Math.round(zoom * 100)
   const views = { grid: showGrid, rulers: showRulers, margins: showMargins }
   const wideTools = hasContextBar(surfaceWidth)
-  const toolLabels = { select: 'Cursor', hand: 'Mover', text: 'Texto', rect: 'Cuadro', circle: 'Círculo', triangle: 'Triángulo', pencil: 'Dibujar', line: 'Línea' }
   const toolClass = (active = false) => 'flex w-full shrink-0 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-medium transition-colors disabled:opacity-40 motion-reduce:transition-none ' +
     (wideTools ? 'h-12' : 'h-11') + (active ? ' bg-emerald-50 text-emerald-800' : ' text-slate-600 hover:bg-slate-100 hover:text-slate-900')
   const hint = activeTool === 'pencil' ? 'Dibujo libre · Esc para terminar'
@@ -1420,7 +1419,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
           <button aria-label="Exportar" title="Exportar" disabled={command('export').disabled} onClick={() => runCommand('export')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-slate-200 px-2.5 text-sm font-medium hover:bg-slate-50 disabled:opacity-40">
             <Download className="h-4 w-4" />{surfaceWidth >= 680 && 'Exportar'}
           </button>
-          <button aria-label={saving ? 'Guardando…' : 'Guardar'} disabled={command('save').disabled} onClick={() => void runCommand('save')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+          <button aria-label={saving ? 'Guardando…' : 'Guardar'} disabled={command('save').disabled} onClick={() => void runCommand('save')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
             {surfaceWidth >= 346 && <Save className="h-4 w-4" />}{saving && surfaceWidth >= 380 ? 'Guardando…' : 'Guardar'}
           </button>
           <button aria-label="Más acciones" title="Más acciones" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setContextMenu({ x: r.right - 288, y: r.bottom + 6, documentActions: true }) }} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100"><MoreHorizontal className="h-5 w-5" /></button>
@@ -1447,11 +1446,12 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
           onClick={() => { if (drawerOpen) setDrawerOpen(false) }}
           className={`z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-slate-200 bg-white px-1 py-2 [scrollbar-width:thin] ${wideTools ? 'w-[72px]' : 'w-14'}`}>
           {(['select','hand','text','rect','circle','triangle','pencil','line'] as const).map(id => {
-            const action = command(id), label = (action.toolbarLabel || action.label) + (action.shortcut ? ' (' + action.shortcut + ')' : '')
+            const action = command(id), title = action.toolbarLabel || action.label
+            const label = title + (action.shortcut ? ' (' + action.shortcut + ')' : '')
             return <button key={id} onClick={() => runCommand(id)} title={label} aria-label={label} aria-pressed={activeTool === id}
               disabled={action.disabled} className={toolClass(activeTool === id)}>
               <EditorCommandIcon name={action.icon} className="h-[18px] w-[18px]" />
-              {wideTools && toolLabels[id]}
+              {wideTools && <span className="tracking-tight">{id === 'hand' ? 'Mover' : id === 'pencil' ? 'Dibujo' : title}</span>}
             </button>
           })}
           <hr className="my-1 w-7 border-slate-200" />
@@ -1833,8 +1833,9 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
               }
 
               const hasSel = getSel()[0] < getSel()[1]
-              const btn = "h-7 w-7 shrink-0 flex items-center justify-center rounded-md text-slate-800 hover:bg-slate-100 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              const activeBtn = "bg-emerald-600 text-white hover:bg-emerald-500"
+              const buttonBase = "h-7 w-7 shrink-0 flex items-center justify-center rounded-md transition disabled:opacity-40 disabled:cursor-not-allowed"
+              const btn = buttonBase + " text-slate-800 hover:bg-slate-100"
+              const activeBtn = buttonBase + " bg-emerald-700 text-white hover:bg-emerald-800"
 
               return (
                 <div
@@ -1849,19 +1850,19 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
                   onMouseDown={(e) => e.preventDefault()}
                 >
                   <button
-                    className={`${btn} ${styleActive('fontWeight', 'bold') ? activeBtn : ''}`}
+                    className={styleActive('fontWeight', 'bold') ? activeBtn : btn}
                     title="Negrita"
                     disabled={!hasSel}
                     onClick={toggleBold}
                   ><Bold className="w-3.5 h-3.5" /></button>
                   <button
-                    className={`${btn} ${styleActive('fontStyle', 'italic') ? activeBtn : ''}`}
+                    className={styleActive('fontStyle', 'italic') ? activeBtn : btn}
                     title="Cursiva"
                     disabled={!hasSel}
                     onClick={toggleItalic}
                   ><Italic className="w-3.5 h-3.5" /></button>
                   <button
-                    className={`${btn} ${styleActive('underline', true) ? activeBtn : ''}`}
+                    className={styleActive('underline', true) ? activeBtn : btn}
                     title="Subrayado"
                     disabled={!hasSel}
                     onClick={toggleUnderline}
@@ -2124,7 +2125,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       {designConfirm && <EditorConfirmDialog title="Reemplazar diseño de página" onCancel={() => setDesignConfirm(null)}
         actions={<>
           <button className="min-h-11 rounded-xl border px-3" onClick={() => setDesignConfirm(null)}>Cancelar</button>
-          <button className="min-h-11 rounded-xl bg-emerald-600 px-3 text-white disabled:opacity-50" disabled={saving || commandState.busy}
+          <button className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" disabled={saving || commandState.busy}
             onClick={() => void applyDesign(designConfirm)}>Reemplazar diseño</button>
         </>}>
         «{DOCUMENT_DESIGNS[designConfirm.id].name}» sustituirá el tamaño de página, el fondo, las guías y las capas actuales ({allObjects.length}).
@@ -2133,12 +2134,12 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       {contextMenu&&<EditorCommandMenu state={commandState} point={contextMenu} documentActions={!!contextMenu.documentActions} onClose={()=>setContextMenu(null)} onCommand={id=>{void runCommand(id,{point:contextMenu.scene||visibleCenter()})}}/>}
       {imageEditorTarget&&<ImageDraft image={imageEditorTarget.image} frame={imageEditorTarget.frame} canvas={fabricRef.current} anchor={null} point={imageEditorTarget.point} onClose={()=>setImageEditorTarget(null)} onCommit={pushHistory}/>}
       {showExportMenu&&fabricRef.current&&<DocumentExportDialog canvas={fabricRef.current} templateName={templateName} pageWidth={pageWidth} pageHeight={pageHeight} onClose={()=>setShowExportMenu(false)}/>}
-      {leaveTarget&&<EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}}>Seguir editando</button><button className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700" onClick={()=>{const target=leaveTarget;continueLeave(target)}}>Descartar cambios</button><button disabled={saving} className="min-h-11 rounded-xl bg-emerald-600 px-3 text-white disabled:opacity-50" onClick={async()=>{if(await handleSave()){const target=leaveTarget;continueLeave(target)}}}>Guardar y continuar</button></>}>Guarda esta versión antes de salir o descarta tus cambios para continuar.</EditorConfirmDialog>}
+      {leaveTarget&&<EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}}>Seguir editando</button><button className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700" onClick={()=>{const target=leaveTarget;continueLeave(target)}}>Descartar cambios</button><button disabled={saving} className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" onClick={async()=>{if(await handleSave()){const target=leaveTarget;continueLeave(target)}}}>Guardar y continuar</button></>}>Guarda esta versión antes de salir o descarta tus cambios para continuar.</EditorConfirmDialog>}
       {deleteConfirm&&<EditorConfirmDialog title="Eliminar esta plantilla" onCancel={()=>setDeleteConfirm(false)} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>setDeleteConfirm(false)}>Cancelar</button><button disabled={deleting} className="min-h-11 rounded-xl bg-rose-600 px-3 text-white disabled:opacity-50" onClick={()=>void handleDeleteTemplate()}>{deleting?'Eliminando…':'Eliminar plantilla'}</button></>}>La plantilla se eliminará de la biblioteca. Los documentos que ya exportaste se conservan.</EditorConfirmDialog>}
       {(restoring||commandPending)&&<div role="status" className="absolute inset-0 z-50 flex items-center justify-center bg-white/70 text-sm text-slate-600">{restoring?'Restaurando cambios…':'Preparando elementos…'}</div>}
       {uploading&&<div role="status" className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border bg-white px-4 py-2 text-sm shadow-lg">Preparando imagen…<button className="min-h-11 text-emerald-700" onClick={()=>{uploadAbortRef.current?.abort();setUploading(false)}}>Cancelar</button></div>}
       {activeTool==='pencil'&&<div className="absolute bottom-4 left-20 z-20 flex max-w-[calc(100%-120px)] items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg"><EditorColorPicker value={brushColor} onChange={setBrushColor} label="Color del pincel" allowNone={false}/><label className="shrink-0 text-xs">Grosor<input aria-label="Grosor del pincel" type="number" min=".5" max="100" step=".5" value={brushWidth} onChange={e=>setBrushWidth(Math.max(.5,Math.min(100,Number(e.target.value)||.5)))} className="ml-2 h-11 w-16 rounded-xl border px-2"/></label></div>}
-      <style jsx global>{'.clarin-document-editor button:not([data-user-guide]){min-height:36px}.clarin-document-editor input[type=number],.clarin-document-editor select{min-height:36px}.clarin-document-editor button:focus-visible,.clarin-document-editor input:focus-visible{outline:2px solid #10b981;outline-offset:2px}@media(pointer:coarse){.clarin-document-editor button:not([data-user-guide]),.clarin-document-editor input,.clarin-document-editor select{min-height:44px}}'}</style>
+      <style jsx global>{'.clarin-document-editor button:not([data-user-guide]){min-height:36px}.clarin-document-editor input[type=number],.clarin-document-editor select{min-height:36px}.clarin-document-editor button:focus-visible,.clarin-document-editor input:focus-visible{outline:2px solid #047857;outline-offset:2px}@media(pointer:coarse){.clarin-document-editor button:not([data-user-guide]),.clarin-document-editor input,.clarin-document-editor select{min-height:44px}}'}</style>
     </div></EditorDesignProvider>
   )
 }
@@ -2181,7 +2182,7 @@ function PropertiesContent({
   const heading='text-xs font-semibold text-slate-600'
   const fonts=[...SYSTEM_FONTS,...GOOGLE_FONTS]
   return <>
-    <section className="space-y-2"><h3 className={heading}>Posición y tamaño <span className="font-normal text-slate-400">mm</span></h3>
+    <section className="space-y-2"><h3 className={heading}>Posición y tamaño <span className="font-normal text-slate-600">mm</span></h3>
       <div className="grid grid-cols-2 gap-2"><EditorNumberField label="X" value={position.x/2} onCommit={v=>setPosition('x',v)}/><EditorNumberField label="Y" value={position.y/2} onCommit={v=>setPosition('y',v)}/><EditorNumberField label="Ancho" min={.1} value={selectedObj.getScaledWidth()/2} onCommit={v=>setSize('x',v)}/><EditorNumberField label="Alto" min={.1} value={selectedObj.getScaledHeight()/2} onCommit={v=>setSize('y',v)}/></div>
       <label className="flex min-h-11 items-center gap-2 text-xs"><input type="checkbox" checked={linked} onChange={e=>setLinked(e.target.checked)} className="accent-emerald-600"/>Mantener proporción</label>
       <EditorNumberField label="Rotación (°)" value={obj.angle||0} onCommit={v=>updateProp('angle',v%360)}/>
@@ -2317,7 +2318,7 @@ function DocumentProperties({
       <EditorColorPicker label="Color del área de trabajo" value={pasteboardColor} onChange={onPasteboardColorChange} allowNone={false}/>
       <p className="text-xs leading-relaxed text-slate-500">Las ayudas y el área de trabajo no aparecen en la exportación. Arrastra desde una regla para crear una guía. Haz doble clic en la guía para quitarla.</p>
     </section>
-    <p className="text-center text-xs text-slate-400">{allObjects.length} elementos en la página</p>
+    <p className="text-center text-xs text-slate-600">{allObjects.length} elementos en la página</p>
   </div>
 }
 
@@ -2394,7 +2395,7 @@ function MultiSelectProperties({
   return (
     <>
       <div className="flex items-center gap-2 px-1">
-        <div className="w-7 h-7 rounded-md bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-700 text-[11px] font-bold">{count}</div>
+        <div className="w-7 h-7 rounded-md bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-800 text-[11px] font-bold">{count}</div>
         <div>
           <p className="text-xs font-semibold text-slate-900">Selección múltiple</p>
           <p className="text-[10px] text-slate-500">{count} objetos</p>
@@ -2524,17 +2525,17 @@ function MultiSelectProperties({
             <div className="flex items-center gap-1 mt-2">
               <button
                 onClick={() => writeAll('fontWeight', fontWeight === 'bold' ? 'normal' : 'bold')}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${fontWeight === 'bold' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${fontWeight === 'bold' ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={fontWeight === null ? 'Negrita (mixto)' : 'Negrita'}
               ><strong>B</strong></button>
               <button
                 onClick={() => writeAll('fontStyle', fontStyle === 'italic' ? 'normal' : 'italic')}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${fontStyle === 'italic' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${fontStyle === 'italic' ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={fontStyle === null ? 'Cursiva (mixto)' : 'Cursiva'}
               ><em>I</em></button>
               <button
                 onClick={() => writeAll('underline', !underline)}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${underline === true ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${underline === true ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={underline === null ? 'Subrayado (mixto)' : 'Subrayado'}
               ><u>U</u></button>
             </div>
@@ -2543,7 +2544,7 @@ function MultiSelectProperties({
                 <button
                   key={a}
                   onClick={() => writeAll('textAlign', a)}
-                  className={`px-2 py-1 text-[10px] rounded border ${textAlign === a ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                  className={`px-2 py-1 text-[10px] rounded border ${textAlign === a ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 >{a}</button>
               ))}
             </div>

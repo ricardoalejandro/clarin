@@ -8,13 +8,21 @@ interface IndicatorProps {
   className?: string
 }
 
+// Small labels must stay legible on both the tinted badges and the white picker.
+export const taskPriorityAppearance = {
+  low: TASK_PRIORITY_CONFIG.low,
+  medium: { ...TASK_PRIORITY_CONFIG.medium, color: 'text-blue-700' },
+  high: { ...TASK_PRIORITY_CONFIG.high, color: 'text-orange-700' },
+  urgent: { ...TASK_PRIORITY_CONFIG.urgent, color: 'text-red-700' },
+} satisfies typeof TASK_PRIORITY_CONFIG
+
 export function TaskPriorityIndicator({
   priority,
   compact = false,
   className = '',
 }: IndicatorProps & { priority?: TaskPriority | null }) {
   const normalizedPriority: TaskPriority = priority && priority in TASK_PRIORITY_CONFIG ? priority : 'medium'
-  const semantics = TASK_PRIORITY_CONFIG[normalizedPriority]
+  const semantics = taskPriorityAppearance[normalizedPriority]
   const label = `Prioridad: ${semantics.label}`
 
   return <span
