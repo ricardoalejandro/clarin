@@ -1,0 +1,17 @@
+{
+  "summary": "Conexiones de ChatGPT para Contactos sin WhatsApp, permisos opcionales en mensajería y comprobación de la solicitud privada de Dot.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612310001_mcp_contacts_only"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Respaldar PostgreSQL y verificar las migraciones del PR 80. Aplicar el nuevo SQL, comprobar el catálogo, el perfil anterior por defecto y los controles de autorización.",
+    "Actualizar backend y frontend juntos. Verificar la salud, la versión, ambos documentos de descubrimiento OAuth y la respuesta 401 de /mcp sin credenciales.",
+    "Probar en una cuenta sin dispositivos tres clientes ChatGPT con permisos distintos. Verificar el catálogo y el rechazo al invocar directamente herramientas excluidas. Revocar uno y comprobar los dos restantes.",
+    "Comprobar el consentimiento de Contactos con permisos explícitos y con descubrimiento completo. Verificar que cambiar permisos invalida códigos, accesos y renovaciones anteriores de solo Contactos.",
+    "Probar mensajería previa y reconexión de Dot. Verificar que solo una petición privada vigente del número autorizado permite usar Contactos y que una autorización parcial no desplaza la suscripción."
+  ],
+  "compatible": false,
+  "recovery": "Conservar el esquema aditivo y los controles de perfil. La versión anterior desconoce las sesiones de solo Contactos y los permisos personales de Dot. Antes de volver a ella bloquear esas conexiones, conservar la auditoría y revisar las solicitudes pendientes. Reautorizar después de la corrección. No revertir el esquema ni restaurar datos automáticamente."
+}

@@ -1,4 +1,4 @@
-import { canConfigureContacts, contactPermissions, contactPermissionsChanged, type ContactTool } from './mcpContactTools'
+import { contactPermissions, contactPermissionsChanged, type ContactTool } from './mcpContactTools'
 import { getAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 
 export interface DotCheck {
@@ -13,6 +13,7 @@ type Member = { phone: string; name: string; email?: string }
 
 export interface Connection extends NoticePermissions {
   chatgpt_connected?: boolean
+  contacts_only?: boolean
   contact_tools?: string[] | null
   contact_revision?: number
   contacts_connected?: boolean
@@ -50,16 +51,18 @@ export function connectionSender(connection: Connection, senders: Sender[]) {
 }
 
 // 'none' exists only while the administrator is changing checkboxes. It can never be saved.
-export type AccessProfile = 'read' | 'read_send' | 'send_only' | 'none'
+export type AccessProfile = 'read' | 'read_send' | 'send_only' | 'contacts' | 'none'
 export type Access = { profile: AccessProfile; epoch: string }
 export const profileLabels: Record<AccessProfile, string> = {
   none: 'Sin permisos seleccionados',
   read: 'Solo lectura',
+  contacts: 'Solo Contactos de Clarín',
   read_send: 'Lectura y envío directo',
   send_only: 'Envío sin acceso al historial',
 }
 
 export function connectionAccess(connection: Connection): Access {
+  if (connection.contacts_only) return { profile: 'contacts', epoch: '' }
   return {
     profile: connection.allow_send ? (connection.send_only ? 'send_only' : 'read_send') : 'read',
     epoch: connection.line_epoch_id ?? connection.sender_epoch_id ?? '',
@@ -68,7 +71,7 @@ export function connectionAccess(connection: Connection): Access {
 
 export function senderPayload(access: Access, senders: Sender[]) {
   const { profile, epoch } = access
-  if (profile === 'none') return null
+  if (profile === 'none' || profile === 'contacts') return null
   if (profile === 'read' && !epoch) return { allow_send: false, send_only: false }
   const sender = senders.find(s => s.epoch_id === epoch)
   if (!sender) return null
@@ -217,6 +220,21 @@ export function usesSharedDot(settings: EventSettingsDraft) {
   return settings.enabled && (noticesEnabled(settings) || !!settings.groupMentions || eventDraftPhones(settings).length > 1)
 }
 
+export function canConfigureContacts(profile: AccessProfile, events: EventSettingsDraft) {
+  if (!events.enabled) return profile !== 'none'
+  const phones = eventDraftPhones(events)
+  return (profile === 'read_send' || profile === 'send_only') && !usesSharedDot(events) &&
+    phones.length === 1 && !!normalizedEventPhone(phones[0])
+}
+
+// A draft grant must never follow a different Dot recipient, even when
+// changing back to a private connection after briefly choosing a team.
+export function contactRecipientChanged(before: EventSettingsDraft, after: EventSettingsDraft) {
+  return before.enabled !== after.enabled || (after.enabled && (
+    usesSharedDot(after) || eventDraftPhones(before)[0] !== eventDraftPhones(after)[0]
+  ))
+}
+
 export function eventAccess(access: Access, settings: EventSettingsDraft): Access {
   return usesSharedDot(settings) && access.profile === 'read_send'
     ? { ...access, profile: 'send_only' } : access
@@ -311,17 +329,31 @@ export function filePolicyPayload(policy: FilePolicyDraft) {
 
 export function newClientPayload(name: string, redirect: string, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(), contacts: ContactTool[] = []) {
   const uri = redirect.trim()
+  if (!name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
+  const tools = canConfigureContacts(draft.profile, events) ? contactPermissions(contacts) : []
+  if (draft.profile === 'contacts') {
+    if (draft.epoch || !tools.length) return null
+    return { name: name.trim(), oauth_redirect_uri: uri, contacts_only: true, contact_tools: tools }
+  }
   const access = senderPayload(eventAccess(draft, events), senders)
   const files = filePolicyPayload(policy)
   const reception = eventSettingsPayload(events, draft, senders)
-  if (!access || !files || !reception || !name.trim() || Array.from(name.trim()).length > 100 || !validMCPRedirect(uri)) return null
-  const tools = canConfigureContacts(draft.profile, events.enabled) ? contactPermissions(contacts) : []
+  if (!access || !files || !reception) return null
   return { name: name.trim(), oauth_redirect_uri: uri, ...access, ...files, ...reception, ...(tools.length ? { contact_tools: tools } : {}) }
 }
 
 export function editedClientPayload(original: Connection, draft: Access, senders: Sender[], policy: FilePolicyDraft, events: EventSettingsDraft = connectionEventSettings(original), contacts = contactPermissions(original.contact_tools ?? [])) {
   const access = eventAccess(draft, events)
   const before = connectionAccess(original)
+  const tools = canConfigureContacts(access.profile, events) ? contactPermissions(contacts) : []
+  const changesTools = contactPermissionsChanged(original.contact_tools ?? [], tools)
+  // Never overwrite unknown permissions or save an edit without its original revision.
+  if (changesTools && (original.contact_revision == null || (original.contact_tools ?? []).length !== contactPermissions(original.contact_tools ?? []).length)) return null
+  const contactChange = changesTools ? { contact_tools: tools, contact_revision: original.contact_revision } : null
+  if (original.contacts_only || access.profile === 'contacts') {
+    if (!original.contacts_only || access.profile !== 'contacts' || access.epoch || !tools.length) return null
+    return contactChange
+  }
   let change = {}
   if (before.profile !== access.profile || before.epoch !== access.epoch) {
     const sender = senderPayload(access, senders)
@@ -353,12 +385,7 @@ export function editedClientPayload(original: Connection, draft: Access, senders
     if (listChanged) change = { ...change, events_authorized_phones: reception.events_authorized_phones }
     if (mentionsChanged) change = { ...change, events_group_mentions: !!events.groupMentions }
   }
-  const tools = canConfigureContacts(access.profile, events.enabled) ? contactPermissions(contacts) : []
-  if (contactPermissionsChanged(original.contact_tools ?? [], tools)) {
-    // Never overwrite unknown permissions or save an edit without its original revision.
-    if (original.contact_revision == null || (original.contact_tools ?? []).length !== contactPermissions(original.contact_tools ?? []).length) return null
-    change = { ...change, contact_tools: tools, contact_revision: original.contact_revision }
-  }
+  if (contactChange) change = { ...change, ...contactChange }
   if (!Object.keys(change).length) return null
   return original.events_revision == null ? change : { ...change, events_revision: original.events_revision }
 }
@@ -381,7 +408,7 @@ export async function mcpRequest<T>(path: string, scope: string, signal: AbortSi
   return result as T
 }
 
-export type ConnectionGoal = 'chatgpt' | 'dot'
+export type ConnectionGoal = 'chatgpt' | 'dot' | 'contacts'
 
 export function accessProfile(read: boolean, send: boolean): AccessProfile {
   if (send) return read ? 'read_send' : 'send_only'
@@ -390,11 +417,12 @@ export function accessProfile(read: boolean, send: boolean): AccessProfile {
 
 export function connectionScopes(connection: Connection) {
   const profile = connectionAccess(connection).profile
+  if (profile === 'contacts') return 'mcp:contacts'
   const scopes = profile === 'read' ? ['mcp:read'] : profile === 'read_send' ? ['mcp:read', 'mcp:send'] : ['mcp:send']
   if (profile !== 'read' && connection.events_enabled) {
     scopes.push('mcp:events')
     if (noticesEnabled(connection)) scopes.push('mcp:send:authorized_outbound')
   }
-  if (canConfigureContacts(profile, connection.events_enabled) && connection.contact_tools?.length) scopes.push('mcp:contacts')
+  if (canConfigureContacts(profile, connectionEventSettings(connection)) && connection.contact_tools?.length) scopes.push('mcp:contacts')
   return scopes.join(' ')
 }

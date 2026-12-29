@@ -131,9 +131,13 @@ func TestVersionedPostgres(t *testing.T) {
         INSERT INTO mcp_event_code_grants VALUES(gen_random_uuid());
         INSERT INTO mcp_event_session_grants VALUES(gen_random_uuid());
         ALTER TABLE mcp_clients ADD COLUMN sender_device_id uuid, ADD COLUMN sender_epoch_id uuid,
-          ADD COLUMN sender_owner_id uuid, ADD COLUMN status text DEFAULT 'active';
-        CREATE TABLE mcp_oauth_codes(id uuid);
-        CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
+          ADD COLUMN sender_owner_id uuid, ADD COLUMN status text DEFAULT 'active',
+          ADD COLUMN read_device_id uuid, ADD COLUMN read_epoch_id uuid,
+          ADD COLUMN read_owner_id uuid, ADD COLUMN read_phone text,
+          ADD COLUMN allow_write boolean NOT NULL DEFAULT false,
+          ADD COLUMN file_download_mode text NOT NULL DEFAULT 'restricted', ADD COLUMN file_origins text[];
+        CREATE TABLE mcp_oauth_codes(id uuid, client_id uuid, scope text);
+        CREATE TABLE mcp_sessions(id uuid PRIMARY KEY, client_id uuid, scope text);
         INSERT INTO mcp_sessions VALUES(gen_random_uuid());
         INSERT INTO mcp_oauth_codes VALUES(gen_random_uuid());
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
@@ -246,6 +250,23 @@ func TestVersionedPostgres(t *testing.T) {
 			AND pg_get_expr(d.adbin,d.adrelid)='''audit_only''::text')`)
 	exec(`ALTER TABLE event_membership_policy_state DROP CONSTRAINT reject_backfill`)
 	exec(contactHistoryFixtureSQL)
+	// A conflicting guard must leave the previous release usable. No part of
+	// the new profile or either version record may survive the failed upgrade.
+	exec(`CREATE FUNCTION mcp_enforce_contacts_only_scope() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RETURN NEW; END $$`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("conflicting contact scope guard accepted")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202612300002_mcp_contacts')
+        AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='mcp_clients'::regclass AND attname='contacts_only')
+        AND to_regprocedure('mcp_protect_contact_profile()') IS NULL
+        AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202612310001_mcp_contacts_only')
+        AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202612310001)`)
+	exec(`DROP FUNCTION mcp_enforce_contacts_only_scope();
+        INSERT INTO mcp_clients(account_id,contact_tools,contact_revision)
+          SELECT id,ARRAY['search_contacts'],7 FROM accounts LIMIT 1;
+        INSERT INTO mcp_sessions(id,client_id,scope,contact_revision)
+          SELECT gen_random_uuid(),id,'mcp:read',contact_revision FROM mcp_clients WHERE contact_revision=7`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -274,6 +295,13 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612270001 AND is_applied`)
 	checkContactHistoryUpgrade(check, exec)
+	// The combined WhatsApp and Contacts grant from the previous version
+	// remains unchanged. Remove only this synthetic row before legacy checks.
+	check(`SELECT count(*)=1 FROM mcp_clients c JOIN mcp_sessions s ON s.client_id=c.id
+        WHERE NOT c.contacts_only AND c.contact_tools=ARRAY['search_contacts']
+          AND c.contact_revision=7 AND s.scope='mcp:read' AND s.contact_revision=7`)
+	exec(`DELETE FROM mcp_sessions WHERE contact_revision=7;
+        DELETE FROM mcp_clients WHERE contact_revision=7`)
 	check(`SELECT bool_and(contact_tools='{}'::text[] AND contact_revision=1) FROM mcp_clients`)
 	check(`SELECT bool_and(contact_revision IS NULL) FROM mcp_sessions`)
 	check(`SELECT bool_and(contact_revision IS NULL) FROM mcp_oauth_codes`)
@@ -411,10 +439,10 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(owner_recipient_id IS NULL) FROM mcp_direct_sends`)
 	// A rollback image starts with the previous catalog and still verifies
 	// its own triggers. Its read-only startup accepts only a newer suffix.
-	t.Run("previous release startup", func(t *testing.T) {
+	checkPreviousStartup := func(t *testing.T, firstUnknown int64) {
 		var prior []MigrationInfo
 		for _, m := range before {
-			if m.version < 202612170004 {
+			if m.version < firstUnknown {
 				prior = append(prior, m)
 			}
 		}
@@ -434,7 +462,9 @@ func TestVersionedPostgres(t *testing.T) {
 		if err = verifyInstalled(ctx, tx, prior); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}
+	t.Run("previous release startup", func(t *testing.T) { checkPreviousStartup(t, 202612170004) })
+	t.Run("previous contacts release startup", func(t *testing.T) { checkPreviousStartup(t, 202612310001) })
 	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_owner_delivery`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("disabled owner delivery guard accepted")
@@ -472,6 +502,7 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`INSERT INTO mcp_clients(account_id) SELECT id FROM accounts`)
 	check(`SELECT count(*)=2 AND bool_and(events_authorized_phones='{}'::text[] AND NOT events_group_mentions)
         FROM mcp_clients WHERE NOT events_enabled`)
+	checkMCPContactProfileUpgrade(t, ctx, db, exec, check)
 	exec(`INSERT INTO api_keys(account_id,key_hash) SELECT id, 'synthetic' FROM accounts`)
 	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(name='' AND key_prefix='' AND permissions='read'
 		AND is_active AND last_used_at IS NULL AND created_at IS NOT NULL AND updated_at IS NOT NULL) FROM api_keys`)

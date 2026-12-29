@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, Info } from 'lucide-react'
 import {
-  connectionEventSettings, connectionFilePolicy, eventAccess, eventDraftPhones, eventSettingsProblem, filePolicyPayload,
+  canConfigureContacts, contactRecipientChanged, connectionEventSettings, connectionFilePolicy, eventAccess, eventDraftPhones, eventSettingsProblem, filePolicyPayload,
   eventDraftMembers, newClientPayload, noticesEnabled, noticeSummary, profileLabels, senderPayload, usesSharedDot, validMCPRedirect, type Access, type ConnectionGoal, type Sender,
 } from './accountMCP'
-import { canConfigureContacts, type ContactTool } from './mcpContactTools'
+import type { ContactTool } from './mcpContactTools'
 import { ContactToolSummary, MCPContactFields } from './MCPContactFields'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
-import { GoalPicker, Progress, RegisterFields, primary, secondary } from './MCPSetup'
+import { ConnectionName, GoalPicker, Progress, RegisterFields, primary, secondary } from './MCPSetup'
 
 export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked, hasAssistant, onCancel, onCreate }: {
   senders: Sender[]; senderListAvailable: boolean; defaultOrigins?: string[]; locked: boolean; hasAssistant: boolean
@@ -23,6 +23,8 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   const [files, setFiles] = useState(() => connectionFilePolicy())
   const form = useRef<HTMLFormElement>(null)
   const dot = goal === 'dot'
+  const contactsOnly = goal === 'contacts'
+  const needsName = contactsOnly && !name.trim()
   const phones = eventDraftPhones(events)
   const multi = usesSharedDot(events)
   const notices = noticesEnabled(events)
@@ -30,8 +32,9 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   const line = senders.find(sender => sender.epoch_id === access.epoch)
   const sending = access.profile === 'send_only' || access.profile === 'read_send'
   const policy = sending ? files : connectionFilePolicy()
-  const canProceed = !!senderPayload(access, senders) && !eventSettingsProblem(events, access, senders) && !!filePolicyPayload(policy)
-  const supportsContacts = canConfigureContacts(access.profile, dot)
+  const canProceed = contactsOnly ? contacts.length > 0
+    : !!senderPayload(access, senders) && !eventSettingsProblem(events, access, senders) && !!filePolicyPayload(policy)
+  const supportsContacts = canConfigureContacts(access.profile, events)
   const payload = newClientPayload(name, redirect, access, senders, policy, events, contacts)
   function move(next: 1 | 2 | 3) {
     setStep(next)
@@ -42,7 +45,8 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
     if (goal === next) return
     setGoal(next)
     setContacts([])
-    setDraft({ profile: next === 'dot' ? 'send_only' : 'read', epoch: '' })
+    setRedirect('')
+    setDraft({ profile: next === 'dot' ? 'send_only' : next === 'contacts' ? 'contacts' : 'read', epoch: '' })
     setEvents({ enabled: next === 'dot', phones: [] })
     setFiles(connectionFilePolicy())
   }
@@ -55,14 +59,18 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
     onSubmit={event => {
       event.preventDefault()
       if (locked) return
-      if (step === 1) move(2)
+      if (step === 1 && !needsName) move(2)
       else if (step === 2 && canProceed) move(3)
       else if (step === 3 && payload) onCreate(payload)
     }}>
-    <Progress step={step}/>
+    <Progress step={step} contactsOnly={contactsOnly}/>
     <fieldset className="min-w-0 space-y-3" disabled={locked}>
       {step === 1 && <>
         <GoalPicker value={goal} onChange={choose}/>
+        {contactsOnly && <div className="space-y-1.5">
+          <ConnectionName name={name} onName={setName}/>
+          <p className="text-[13px] text-slate-600">Crea una conexión por cada cuenta de ChatGPT. Puedes elegir permisos distintos para cada una.</p>
+        </div>}
         {dot && hasAssistant && <p className="rounded-xl bg-emerald-50 p-3 text-emerald-950">¿Ya envías mensajes con el asistente? Vuelve a tus conexiones y pulsa <strong>Activar Dot</strong> en esa misma conexión.</p>}
         {dot && <div className="rounded-xl bg-slate-50 px-3 pt-3 text-[13px] text-slate-700">
           <p className="flex gap-2"><Info aria-hidden size={16} className="mt-0.5 shrink-0"/>Necesitas una línea para el asistente y un Dot de ChatGPT que admita suscripciones. Cada persona le escribirá desde su propio WhatsApp.</p>
@@ -73,13 +81,13 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
         </div>}
       </>}
       {step === 2 && <>
-        <h3 className="text-lg font-semibold text-slate-900">{dot ? 'Configura el WhatsApp de Dot' : '¿Qué podrá hacer ChatGPT?'}</h3>
-        <AccessFields access={access} senders={senders} senderListAvailable={senderListAvailable} dot={dot} multi={multi} onChange={setDraft}/>
-        {supportsContacts && <MCPContactFields tools={contacts} onChange={setContacts}/>}
-        {!dot && !supportsContacts && <p className="text-[13px] text-slate-600">
-          Contactos está disponible en conexiones con «Consultar chats». {contacts.length > 0 && 'Los permisos de Contactos seleccionados quedarán fuera de esta conexión.'}
-        </p>}
+        <h3 className="text-lg font-semibold text-slate-900">{dot ? 'Configura el WhatsApp de Dot' : contactsOnly ? <>Permisos de <bdi>{name}</bdi></> : '¿Qué podrá hacer ChatGPT?'}</h3>
+        {!contactsOnly && <AccessFields access={access} senders={senders} senderListAvailable={senderListAvailable} dot={dot} multi={multi} onChange={value => {
+          if (dot && value.epoch !== access.epoch) setContacts([])
+          setDraft(value)
+        }}/>}
         {dot && senders.length > 0 && <EventSettingsFields required settings={events} access={access} senders={senders} locked={locked} onChange={value => {
+          if (contactRecipientChanged(events, value)) setContacts([])
           setEvents(value)
           if (usesSharedDot(value)) setDraft(current => ({ ...current, profile: 'send_only' }))
         }}/>}
@@ -91,12 +99,14 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
               <span className="block text-[13px] text-slate-600">Opcional para un único número. Permite consultar los chats disponibles de esta cuenta.</span></span>
           </label>
         }
+        {supportsContacts && <MCPContactFields tools={contacts} required={contactsOnly} dot={dot} onChange={setContacts}/>}
+        {dot && multi && <p className="text-[13px] text-slate-600">Contactos requiere un solo número autorizado, sin menciones en grupos ni avisos privados.</p>}
         {sending && senders.length > 0 && <FilePolicyFields policy={files} defaultOrigins={defaultOrigins} redirect={redirect} onChange={setFiles}/>}
       </>}
       {step === 3 && <>
-        <RegisterFields name={name} redirect={redirect} onName={setName} onRedirect={setRedirect} invalid={!!redirect.trim() && !validMCPRedirect(redirect)}/>
+        <RegisterFields name={name} redirect={redirect} onName={contactsOnly ? undefined : setName} onRedirect={setRedirect} invalid={!!redirect.trim() && !validMCPRedirect(redirect)}/>
         <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-[13px] text-slate-700">
-          <p className="font-semibold text-slate-900">{notices ? 'Dot · Respuestas y avisos privados' : multi ? 'Dot · Solo respuestas en el chat de origen' : (supportsContacts && contacts.length ? 'WhatsApp · ' : '') + profileLabels[access.profile]}</p>
+          <p className="font-semibold text-slate-900">{contactsOnly ? profileLabels.contacts : notices ? 'Dot · Respuestas y avisos privados' : multi ? 'Dot · Solo respuestas en el chat de origen' : (supportsContacts && contacts.length ? 'WhatsApp · ' : '') + profileLabels[access.profile]}</p>
           {supportsContacts && <ContactToolSummary tools={contacts}/>}
           {line && <p>{line.name} · {line.phone}</p>}
           {dot && <p>Dot recibirá mensajes nuevos de {phones.length > 1 ? `estos ${phones.length} números` : 'este número'}.</p>}
@@ -118,7 +128,7 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
         {onCancel && <button type="button" className="min-h-11 px-2 text-slate-600 hover:underline" disabled={locked} onClick={cancel}>Cancelar</button>}
         {step === 1 && !onCancel && <span className="text-xs text-slate-600">Paso 1 de 4</span>}
       </div>
-      {step < 3 ? <button type="submit" className={primary} disabled={locked || (step === 2 && !canProceed)}>Continuar <ArrowRight size={16}/></button>
+      {step < 3 ? <button type="submit" className={primary} disabled={locked || (step === 1 ? needsName : !canProceed)}>Continuar <ArrowRight size={16}/></button>
         : <button type="submit" className={primary} disabled={!payload || locked}>Crear conexión <ChevronRight size={16}/></button>}
     </div>
   </form>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { RefreshCw, Check, Copy, ExternalLink, MessageCircle, MessagesSquare, ShieldCheck } from 'lucide-react'
+import { BookUser, RefreshCw, Check, Copy, ExternalLink, MessageCircle, MessagesSquare, ShieldCheck } from 'lucide-react'
 import { ContactToolSummary } from './MCPContactFields'
 import { connectionAccess, connectionScopes, type Connection, type ConnectionGoal } from './accountMCP'
 
@@ -8,16 +8,18 @@ export const secondary = 'inline-flex min-h-11 items-center justify-center gap-2
 export const field = 'mt-1.5 min-h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100'
 const goals = [
   { id: 'chatgpt', icon: MessagesSquare, title: 'Gestionar WhatsApp desde ChatGPT',
-    text: 'Elige si ChatGPT puede consultar chats, enviar mensajes o gestionar contactos de Clarín.', example: 'Resume los mensajes de hoy.' },
+    text: 'Consulta chats o envía mensajes por WhatsApp. Puedes añadir permisos de Contactos.', example: 'Resume los mensajes de hoy.' },
   { id: 'dot', icon: MessageCircle, title: 'Hablar con Dot por WhatsApp',
     text: 'Hasta 20 integrantes pueden hablar con Dot. También puedes habilitar avisos privados para ese equipo.', example: 'Dot, ayúdame a redactar una propuesta.' },
+  { id: 'contacts', icon: BookUser, title: 'Gestionar Clarín desde ChatGPT',
+    text: 'Trabaja con los contactos de esta cuenta sin vincular una línea, usar Dot ni dar acceso a tus chats.', example: 'Busca a Ana y añade una observación.' },
 ] as const
 
 export function GoalPicker({ value, onChange }: { value: ConnectionGoal; onChange: (goal: ConnectionGoal) => void }) {
   const group = useId()
   return <fieldset className="min-w-0">
-    <legend className="mb-3 text-lg font-semibold text-slate-900">¿Dónde quieres empezar la conversación?</legend>
-    <div className="grid gap-3 [@container(min-width:590px)]:grid-cols-2">
+    <legend className="mb-3 text-lg font-semibold text-slate-900">¿Qué quieres hacer?</legend>
+    <div className="grid gap-3 [@container(min-width:768px)]:grid-cols-3">
     {goals.map(({ id, icon: Icon, title, text, example }) => {
       const active = value === id
       return <label key={id} className={'flex min-w-0 cursor-pointer flex-col gap-2 rounded-2xl border p-3 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-emerald-600 has-[:focus-visible]:ring-offset-2 motion-reduce:transition-none [@container(min-width:500px)]:p-4 ' +
@@ -37,9 +39,9 @@ export function GoalPicker({ value, onChange }: { value: ConnectionGoal; onChang
   </fieldset>
 }
 
-export function Progress({ step }: { step: 1 | 2 | 3 | 4 }) {
+export function Progress({ step, contactsOnly }: { step: 1 | 2 | 3 | 4; contactsOnly?: boolean }) {
   return <ol aria-label="Pasos de conexión" className="flex items-start gap-1 text-[11px] [@container(min-width:360px)]:text-xs">
-    {['Objetivo', 'WhatsApp', 'ChatGPT', 'Prueba'].map((label, i) => <li key={label} aria-current={step === i + 1 ? 'step' : undefined}
+    {['Objetivo', contactsOnly ? 'Permisos' : 'WhatsApp', 'ChatGPT', 'Prueba'].map((label, i) => <li key={label} aria-current={step === i + 1 ? 'step' : undefined}
       className={'flex min-w-0 flex-col items-center gap-1.5 last:flex-none [@container(min-width:440px)]:flex-row [@container(min-width:440px)]:gap-2 ' +
       (i < 3 ? 'flex-1 ' : '') + (step > i ? 'font-semibold text-emerald-800' : 'text-slate-600')}>
       <span className={'grid h-6 w-6 shrink-0 place-items-center rounded-full font-semibold ' + (step > i ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600')}>
@@ -98,8 +100,14 @@ export function isMCPPreview(origin = window.location.origin) {
   return origin !== 'https://clarin.naperu.cloud'
 }
 
+export function ConnectionName({ name, onName }: { name: string; onName: (value: string) => void }) {
+  return <label className="block font-medium">Nombre de la conexión
+    <input className={field} value={name} onChange={e => onName(e.target.value)} maxLength={100} placeholder="Ej. Ventas" required />
+  </label>
+}
+
 export function RegisterFields({ name, redirect, onName, onRedirect, invalid }: {
-  name: string; redirect: string; onName: (value: string) => void; onRedirect: (value: string) => void; invalid: boolean
+  name: string; redirect: string; onName?: (value: string) => void; onRedirect: (value: string) => void; invalid: boolean
 }) {
   const hint = useId()
   return <div className="space-y-3">
@@ -111,9 +119,7 @@ export function RegisterFields({ name, redirect, onName, onRedirect, invalid }: 
     <p>Abre <PluginsLink /> y elige crear un complemento. Selecciona <strong>OAuth manual</strong> y pega esta dirección en el campo del servidor MCP.</p>
     <CopyValue label="URL del servidor MCP" value={window.location.origin + '/mcp'}/>
     </>}
-    <label className="block font-medium">Nombre de la conexión
-      <input className={field} value={name} onChange={e => onName(e.target.value)} maxLength={100} placeholder="Ej. Asistente de ventas" required />
-    </label>
+    {onName ? <ConnectionName name={name} onName={onName}/> : <p>Conexión · <strong><bdi>{name}</bdi></strong></p>}
     <label className="block font-medium">URL de retorno de ChatGPT
       <input className={field} type="url" value={redirect} onChange={e => onRedirect(e.target.value)} placeholder="https://chatgpt.com/connector/oauth/…" autoComplete="off"
         spellCheck={false} aria-invalid={invalid} aria-describedby={hint} required />
@@ -133,7 +139,7 @@ export function ConnectionSetup({ connection, session, onRefresh, locked }: {
       <h4 className="font-semibold text-slate-900">{session ? 'Datos de conexión' : 'Termina de vincular ChatGPT'}</h4>
       {!isMCPPreview() && <PluginsLink/>}
     </div>
-    {isMCPPreview() ? <p className="rounded-xl bg-amber-50 p-3 text-amber-950">Este ID es de prueba. La autorización y el envío de mensajes desde ChatGPT solo están disponibles en la instalación pública.</p> :
+    {isMCPPreview() ? <p className="rounded-xl bg-amber-50 p-3 text-amber-950">Este ID es de prueba. La autorización desde ChatGPT solo está disponible en la instalación pública.</p> :
     <p>En el mismo complemento, pega el ID de cliente y deja vacío el secreto. Revisa los permisos y autoriza el acceso a esta cuenta en Clarín.</p>}
     <CopyValue label="ID de cliente" value={connection.oauth_client_id || connection.id} />
     <CopyValue label="Permisos de ChatGPT" value={connectionScopes(connection)}/>
@@ -151,10 +157,12 @@ export function ConnectionSetup({ connection, session, onRefresh, locked }: {
       </div>
     </details>}
     {!connection.events_enabled && <div className="space-y-2 rounded-xl bg-emerald-50 p-3 text-emerald-950">
-      <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={17}/> Prueba sin enviar mensajes</p>
+      <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={17}/> Prueba sin hacer cambios</p>
       <p>Una vez conectado, selecciona el complemento en ChatGPT y prueba esta pregunta.</p>
       <p className="font-medium">{connection.contact_tools?.includes('search_contacts')
         ? '«Busca contactos con el nombre Ana en Clarín. Solo consulta sus datos.»'
+        : profile === 'contacts'
+        ? '«¿Qué herramientas de Contactos ofrece este complemento de Clarín? Solo enuméralas, sin ejecutarlas.»'
         : profile === 'send_only'
         ? '«¿Qué línea de WhatsApp está conectada? No envíes nada.»'
         : '«Muéstrame los tres chats más recientes de Clarín, sin enviar mensajes.»'}</p>

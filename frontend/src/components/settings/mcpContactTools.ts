@@ -1,5 +1,3 @@
-import type { AccessProfile } from './accountMCP'
-
 export const contactToolGroups = [
   {
     title: 'Consultas',
@@ -27,9 +25,8 @@ export const contactToolGroups = [
 
 export type ContactTool = typeof contactToolGroups[number]['tools'][number][0]
 const catalog = contactToolGroups.flatMap(group => [...group.tools])
-export function canConfigureContacts(profile: AccessProfile, dot?: boolean) {
-  return !dot && (profile === 'read' || profile === 'read_send')
-}
+export const allContactTools = catalog.map(([id]) => id)
+export const readContactTools = contactToolGroups[0].tools.map(([id]) => id)
 
 export function contactPermissions(tools: readonly string[] = []) {
   return catalog.filter(([id]) => tools.includes(id)).map(([id]) => id)

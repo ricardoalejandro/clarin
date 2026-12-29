@@ -273,8 +273,9 @@ func (s *Server) handleMessagingClient(c *fiber.Ctx) error {
 }
 func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	var req struct {
-		Name     string `json:"name"`
-		Redirect string `json:"oauth_redirect_uri"`
+		ContactsOnly bool   `json:"contacts_only"`
+		Name         string `json:"name"`
+		Redirect     string `json:"oauth_redirect_uri"`
 		messagingSenderConfig
 	}
 	if !decodeMessagingJSON(c, &req) || req.ContactRevision != nil || req.EventsRevision != nil || req.NoticeRevision != nil || req.NoticeMembersRevision != nil {
@@ -296,6 +297,7 @@ func (s *Server) handleMessagingClientCreate(c *fiber.Ctx) error {
 	if err != nil {
 		return mcpFail(c, 400, err.Error())
 	}
+	settings.ContactsOnly = req.ContactsOnly
 	x, err := s.repos.MCP.CreateMessagingClient(c.Context(), messagingAccount(c), messagingUser(c), req.Name, req.Redirect, sender, settings)
 	if err != nil {
 		return mcpDBFailure(c, err)

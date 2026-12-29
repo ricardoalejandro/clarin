@@ -278,7 +278,19 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
-
+	"202612310001_mcp_contacts_only": `SELECT
+      EXISTS(SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_clients'
+        AND column_name='contacts_only' AND data_type='boolean' AND is_nullable='NO' AND column_default='false')
+      AND EXISTS(SELECT FROM pg_constraint WHERE conrelid='mcp_clients'::regclass
+        AND conname='mcp_contacts_only_profile' AND contype='c' AND convalidated
+        AND pg_get_constraintdef(oid) LIKE '%NOT contacts_only%sender_device_id IS NULL%read_device_id IS NULL%NOT events_enabled%')
+      AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid='mcp_clients'::regclass AND tgname='mcp_protect_contact_profile'
+        AND tgenabled='O' AND tgtype=19 AND tgfoid=to_regprocedure('mcp_protect_contact_profile()'))
+      AND (SELECT count(*)=2 FROM pg_trigger WHERE tgenabled='O' AND tgtype=23 AND tgqual IS NULL
+        AND tgfoid=to_regprocedure('mcp_enforce_contacts_only_scope()')
+        AND pg_get_triggerdef(oid) LIKE '%UPDATE OF scope, client_id, contact_revision ON %'
+        AND ((tgrelid='mcp_sessions'::regclass AND tgname='mcp_contacts_only_session')
+          OR (tgrelid='mcp_oauth_codes'::regclass AND tgname='mcp_contacts_only_code')))`,
 	"202612300001_mcp_contact_permissions": `SELECT
       (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_clients'
        AND is_nullable='NO' AND ((column_name='contact_tools' AND udt_name='_text' AND column_default='''{}''::text[]')

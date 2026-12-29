@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,7 +60,13 @@ func contactDefinitions() []contactDefinition {
 			props["dry_run"] = contactSchema{"type": "boolean", "description": "Simula sin guardar ni activar reglas."}
 			required = append(required, "idempotency_key")
 		}
-		b, err := json.Marshal(object(props, required...))
+		tool := mcp.NewTool(name, mcp.WithDescription(desc), mcp.WithReadOnlyHintAnnotation(!write),
+			mcp.WithDestructiveHintAnnotation(name == "update_contact" || name == "set_contact_tags"),
+			mcp.WithIdempotentHintAnnotation(true), mcp.WithOpenWorldHintAnnotation(write))
+		tool.InputSchema.Properties = props
+		tool.InputSchema.Required = required
+		tool.InputSchema.AdditionalProperties = false
+		b, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			panic(err)
 		}
@@ -71,9 +78,6 @@ func contactDefinitions() []contactDefinition {
 		if err != nil {
 			panic(err)
 		}
-		tool := mcp.NewTool(name, mcp.WithDescription(desc), mcp.WithRawInputSchema(b), mcp.WithReadOnlyHintAnnotation(!write),
-			mcp.WithDestructiveHintAnnotation(name == "update_contact" || name == "set_contact_tags"),
-			mcp.WithIdempotentHintAnnotation(true), mcp.WithOpenWorldHintAnnotation(write))
 		defs = append(defs, contactDefinition{tool, resolved})
 	}
 	search := maps.Clone(paging)
@@ -110,10 +114,43 @@ func contactDefinitions() []contactDefinition {
 	return defs
 }
 
-func (s *MCPServer) registerContactTools(srv *server.MCPServer) {
-	permission := &mcp.Meta{AdditionalFields: map[string]any{"securitySchemes": []any{
-		map[string]any{"type": "oauth2", "scopes": []string{mcpOAuthScope, mcpOAuthContactScope}},
+func contactToolPermission(scopes ...string) *mcp.Meta {
+	return &mcp.Meta{AdditionalFields: map[string]any{"securitySchemes": []any{
+		map[string]any{"type": "oauth2", "scopes": scopes},
 	}}}
+}
+
+// Never add the private event requirement to another connection's catalog.
+func dotContactTool(tool mcp.Tool, base []string) mcp.Tool {
+	tool.Meta = contactToolPermission(append(slices.Clone(base), mcpOAuthEventsScope, mcpOAuthContactScope)...)
+	tool.InputSchema.Properties = maps.Clone(tool.InputSchema.Properties)
+	tool.InputSchema.Required = slices.Clone(tool.InputSchema.Required)
+	mcp.WithString("event_id", mcp.Required(), mcp.Pattern(`^[a-zA-Z0-9_-]{1,128}$`),
+		mcp.Description("Usa el eventId de la solicitud privada actual de WhatsApp. Solo se admite durante 30 minutos y mientras la tarea siga abierta."))(&tool)
+	return tool
+}
+
+// Keep the authorization selector out of the contact data and receipt. The
+// repository verifies it in the same transaction that checks the tool grant.
+func contactCallArgs(ctx context.Context, p *MCPPrincipal, req mcp.CallToolRequest) (context.Context, map[string]any, bool) {
+	args := getArgs(req)
+	if !p.DotContacts {
+		_, hasEvent := args["event_id"]
+		return ctx, args, !hasEvent
+	}
+	event, _ := args["event_id"].(string)
+	if !validMCPEventID(event) {
+		return ctx, nil, false
+	}
+	args = maps.Clone(args)
+	delete(args, "event_id")
+	return repository.WithMCPContactEvent(ctx, event), args, true
+}
+
+const contactEventRequired = "Revisa el campo event_id. Solo Dot requiere el evento de la solicitud privada actual."
+
+func (s *MCPServer) registerContactTools(srv *server.MCPServer) {
+	permission := contactToolPermission(mcpOAuthContactScope)
 	for _, d := range contactDefinitions() {
 		d.tool.Meta = permission
 		srv.AddTool(d.tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -121,7 +158,10 @@ func (s *MCPServer) registerContactTools(srv *server.MCPServer) {
 			if err != nil || !p.canUseChatTool(d.tool.Name) {
 				return errResult("Acceso a Contactos no autorizado."), nil
 			}
-			args := getArgs(req)
+			ctx, args, ok := contactCallArgs(ctx, p, req)
+			if !ok {
+				return errResult(contactEventRequired), nil
+			}
 			if d.schema.Validate(args) != nil {
 				return errResult("Revisa los campos y tipos requeridos por " + d.tool.Name + "."), nil
 			}
@@ -189,7 +229,11 @@ func (s *MCPServer) registerContactTools(srv *server.MCPServer) {
 			if e != nil || !p.canUseChatTool(tool.Name) {
 				return errResult("Acceso a Google Contacts no autorizado."), nil
 			}
-			return s.contactGoogle(ctx, p, tool.Name, getArgs(req))
+			ctx, args, ok := contactCallArgs(ctx, p, req)
+			if !ok {
+				return errResult(contactEventRequired), nil
+			}
+			return s.contactGoogle(ctx, p, tool.Name, args)
 		})
 	}
 }

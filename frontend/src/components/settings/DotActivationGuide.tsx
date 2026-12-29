@@ -92,7 +92,7 @@ export function DotActivationGuide({ connection, lineConnected, session, onRefre
   const needsSetup = !failed && !subscribed && !offline && !lineIssue &&
     ((!evidence && status === 'pending') || ['missing', 'permission', 'expired', 'changed', 'error'].includes(reason ?? ''))
   const prompt = !refreshing && !failed && !offline && (mismatch || ((ready || needsSetup) && phones.length > 0))
-    ? <CopyPrompt key={[connection.id, connection.events_revision, connection.notice_revision, connection.notice_members_revision, mismatch].join('-')}
+    ? <CopyPrompt key={[connection.id, connection.events_revision, connection.notice_revision, connection.notice_members_revision, connection.contact_revision, mismatch].join('-')}
         prompt={dotInstructions(connection)} recovery={mismatch} />
     : null
   const headline = failed ? 'No se pudo comprobar la suscripción'

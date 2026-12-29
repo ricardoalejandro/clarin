@@ -281,3 +281,10 @@ it.each([
   expect(screen.queryByText(/Vuelve a conectarla|Hola, Dot|No hay una sesión|Para usar avisos/)).toBeNull()
   expect(screen.queryByRole('button',{name:'Copiar mensaje'})).toBeNull()
 })
+
+it('explains event binding only for personal Dot with Contactos', () => {
+  const personal = { ...assistant, contact_tools: ['search_contacts'] }
+  expect(dotInstructions(personal)).toMatch(/Contactos de Clarín.*chat privado.*event_id/)
+  expect(dotInstructions(assistant)).not.toContain('Contactos de Clarín')
+  expect(dotInstructions({ ...personal, events_group_mentions: true })).not.toContain('Contactos de Clarín')
+})
