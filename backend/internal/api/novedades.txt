@@ -1,3 +1,9 @@
+## 2026-12-28 · v1.0.81
+
+### Contactos desde ChatGPT sin WhatsApp
+- En Configuración → Conexiones MCP, elige «Gestionar Clarín desde ChatGPT» para trabajar con tus contactos sin vincular un dispositivo ni un asistente de WhatsApp.
+- Puedes crear una conexión por cada cuenta de ChatGPT, darle un nombre y decidir qué puede consultar o modificar. Si revocas una conexión, las demás siguen funcionando.
+
 ## 2026-12-28 · v1.0.80
 
 ### Contactos desde tu asistente
