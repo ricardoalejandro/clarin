@@ -23,6 +23,11 @@ var (
 	ErrTaskEnvironmentNameConflict = errors.New("task environment name already exists")
 )
 
+// Keep compatibility with offline commands that classify invalid grants.
+var ErrTaskParticipantEnvironmentRequired = fmt.Errorf("%w: participant needs environment view", ErrTaskAccessInvalid)
+
+const taskEnvironmentRequiredSource = "environment_required"
+
 type taskAccessQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -168,7 +173,7 @@ func explicitOrInherited(level *string, manage *bool, mode, inheritedLevel strin
 
 func resolveTaskHierarchyAccess(state taskHierarchyAccessState) (access *domain.TaskEffectiveAccess, folderVisible, listVisible bool) {
 	if taskAccessRank(state.EnvironmentLevel) < taskAccessRank(domain.TaskAccessView) {
-		return buildTaskEffectiveAccess(domain.TaskAccessNone, false, "environment_required"), false, false
+		return buildTaskEffectiveAccess(domain.TaskAccessNone, false, taskEnvironmentRequiredSource), false, false
 	}
 	folderLevel, folderManage, folderSource := explicitOrInherited(state.FolderLevel, state.FolderManage, state.FolderMode,
 		state.EnvironmentLevel, state.EnvironmentManage, "folder_grant", "folder_private", state.EnvironmentSource)

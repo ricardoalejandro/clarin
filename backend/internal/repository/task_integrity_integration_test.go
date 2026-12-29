@@ -66,6 +66,91 @@ func (f taskIntegrityFixture) task(title string) *domain.Task {
 	return &domain.Task{AccountID: f.account, CreatedBy: f.actor, AssignedTo: f.actor, Title: title, Type: domain.TaskTypeReminder, Priority: domain.TaskPriorityMedium, Status: domain.TaskStatusPending, ListID: &f.list, StatusID: &f.status, MutationActor: &f.actor, ProgressMode: "manual"}
 }
 
+func TestTaskIntegrityParticipantRequiresEnvironmentBeforeConfirmation(t *testing.T) {
+	f := newTaskIntegrityFixture(t)
+	repo, work, ctx := &TaskRepository{db: f.pool}, &TaskWorkRepository{db: f.pool}, context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := f.pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE task_environments SET visibility='restricted',default_access_level='none' WHERE account_id=$1 AND id=$2`, f.account, f.environment)
+	exec(`UPDATE task_lists SET access_mode='private' WHERE account_id=$1 AND id=$2`, f.account, f.list)
+	blocked, viewer := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{blocked, viewer} {
+		exec(`INSERT INTO users(id,account_id,username,email,password_hash,display_name,role,is_active)
+			VALUES($1,$2,$3,$4,'synthetic-hash','QA Participant','agent',TRUE)`, id, f.account, id.String(), id.String()+"@test.invalid")
+		exec(`INSERT INTO user_accounts(user_id,account_id,role,is_default) VALUES($1,$2,'agent',TRUE)`, id, f.account)
+	}
+	exec(`INSERT INTO task_environment_grants(account_id,environment_id,user_id,access_level,created_by)
+		VALUES($1,$2,$3,'view',$4)`, f.account, f.environment, viewer, f.actor)
+	task := f.task("Existing")
+	if err := repo.Create(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	rejected := func(action string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrTaskParticipantEnvironmentRequired) || !errors.Is(err, ErrTaskAccessInvalid) {
+			t.Fatalf("%s should require environment access before any confirmation, got %v", action, err)
+		}
+	}
+	for _, confirmed := range []bool{false, true} {
+		fresh := f.task("New")
+		fresh.AssignedTo, fresh.ConfirmParticipantGrants = blocked, confirmed
+		rejected("create", repo.Create(ctx, fresh))
+		child := f.task("Child")
+		child.ParentTaskID, child.AssignedTo, child.ConfirmParticipantGrants = &task.ID, blocked, confirmed
+		rejected("child", repo.Create(ctx, child))
+		change := *task
+		change.AssignedTo, change.ConfirmParticipantGrants = blocked, confirmed
+		change.Version = 1
+		rejected("owner", repo.Update(ctx, &change))
+		_, err := work.SetCollaborators(ctx, f.account, task.ID, f.actor, []uuid.UUID{viewer, blocked}, 1, confirmed, nil)
+		rejected("mixed participants", err)
+		_, err = work.BulkUpdateTasks(ctx, f.account, TaskBulkUpdateInput{
+			Items: []TaskVersionInput{{ID: task.ID, Version: 1}}, Property: "assigned_to", Value: blocked,
+			ActorID: f.actor, ConfirmParticipantGrants: confirmed,
+		})
+		rejected("bulk", err)
+	}
+	// A private list with environment visibility is a valid case for an
+	// explicit task-level grant. Declining it must not persist any changes.
+	var confirmation *TaskParticipantAccessConfirmationError
+	checkConfirmation := func(err error) {
+		t.Helper()
+		if !errors.As(err, &confirmation) || len(confirmation.AffectedUserIDs) != 1 || confirmation.AffectedUserIDs[0] != viewer {
+			t.Fatalf("expected confirmation for viewer, got %v", err)
+		}
+	}
+	fresh := f.task("Private list")
+	fresh.AssignedTo = viewer
+	checkConfirmation(repo.Create(ctx, fresh))
+	_, err := work.SetCollaborators(ctx, f.account, task.ID, f.actor, []uuid.UUID{viewer}, 1, false, nil)
+	checkConfirmation(err)
+	assertState := func(want int) {
+		t.Helper()
+		var tasks, version, collaborators, grants, audit int
+		if err := f.pool.QueryRow(ctx, `SELECT
+			(SELECT COUNT(*) FROM tasks WHERE account_id=$1),
+			(SELECT version FROM tasks WHERE account_id=$1 AND id=$2 AND assigned_to=$3),
+			(SELECT COUNT(*) FROM task_collaborators WHERE account_id=$1),
+			(SELECT COUNT(*) FROM task_access_grants WHERE account_id=$1),
+			(SELECT COUNT(*) FROM task_access_audit WHERE account_id=$1 AND action='participant_grants_confirmed')`,
+			f.account, task.ID, f.actor).Scan(&tasks, &version, &collaborators, &grants, &audit); err != nil {
+			t.Fatal(err)
+		}
+		if tasks != 1 || version != 1+want || collaborators != want || grants != want || audit != want {
+			t.Fatalf("expected %d changes, got tasks=%d version=%d participants=%d grants=%d audit=%d", want, tasks, version, collaborators, grants, audit)
+		}
+	}
+	assertState(0)
+	if _, err := work.SetCollaborators(ctx, f.account, task.ID, f.actor, []uuid.UUID{viewer}, 1, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertState(1)
+}
+
 func TestTaskIntegrityOnlineCreateConcurrentReplayAndPayloadConflict(t *testing.T) {
 	f := newTaskIntegrityFixture(t)
 	repo := &TaskRepository{db: f.pool}
