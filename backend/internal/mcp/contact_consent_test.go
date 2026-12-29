@@ -29,6 +29,11 @@ func TestMCPContactScopes(t *testing.T) {
 	dot := domain.MCPClient{SendOnly: true, AllowSend: true, EventsEnabled: true, EventsRepliesOnly: true}
 	onlySend, withEvents := mixed, mixed
 	onlySend.SendOnly, withEvents.EventsEnabled = true, true
+	private := onlySend
+	private.EventsEnabled = true
+	private.EventsAuthorizedPhones = []string{"+12025550109"}
+	isolated := client
+	isolated.ContactsOnly = true
 	const ask = "mcp:read mcp:contacts"
 	for _, tc := range []struct {
 		raw      string
@@ -37,6 +42,17 @@ func TestMCPContactScopes(t *testing.T) {
 		contacts bool
 	}{
 		{"", client, "mcp:read", false},
+		{"mcp:contacts", isolated, "mcp:contacts", true},
+		{full, isolated, "mcp:contacts", true},
+		{"", isolated, "", false},
+		{ask, isolated, "", false},
+		{"mcp:contacts mcp:send", isolated, "", false},
+		{"mcp:contacts mcp:contacts", isolated, "", false},
+		{"mcp:contacts mcp:events", isolated, "", false},
+		{"mcp:send mcp:contacts", onlySend, "mcp:send", true},
+		{"mcp:contacts mcp:send mcp:events", private, "mcp:send", true},
+		{full, private, "mcp:send", true},
+		{"mcp:send mcp:contacts", private, "", false},
 		{"mcp:read", client, "mcp:read", false},
 		{"mcp:contacts", client, "", false},
 		{ask, client, "mcp:read", true},
@@ -65,6 +81,10 @@ func TestMCPContactScopes(t *testing.T) {
 // The browser login is synthetic; all consent, token, grant and catalog
 // checks use the production handlers against an isolated PostgreSQL database.
 func TestMCPContactConsentLifecycle(t *testing.T) {
+	t.Run("messaging", func(t *testing.T) { exerciseContactConsent(t, false) })
+	t.Run("contacts_only", func(t *testing.T) { exerciseContactConsent(t, true) })
+}
+func exerciseContactConsent(t *testing.T, isolated bool) {
 	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 		t.Skip("requires disposable PostgreSQL")
 	}
@@ -73,8 +93,12 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 	h := newDotCompatibilityHarness(t, ctx, "https://qa.example.invalid", "synthetic-contact-consent")
 	repo := h.server.repos.MCP
 	callback := "https://chatgpt.com/connector/oauth/contacts-" + uuid.NewString()
-	client, err := repo.CreateMessagingClient(ctx, h.account, h.user, "Contacts QA", callback, nil, repository.MCPClientSettings{})
-	if err != nil || len(client.ContactTools) > 0 {
+	settings := repository.MCPClientSettings{ContactsOnly: isolated}
+	if isolated {
+		settings.ContactTools = &[]string{"get_contact"}
+	}
+	client, err := repo.CreateMessagingClient(ctx, h.account, h.user, "Contacts QA", callback, nil, settings)
+	if err != nil || client.ContactsOnly != isolated || (len(client.ContactTools) > 0) != isolated {
 		t.Fatal("unexpected initial policy", err)
 	}
 	permissions := []string{"create_contact", "search_contacts"}
@@ -94,8 +118,10 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 		}
 	}
 	verifier := strings.Repeat("k", 64)
-	const base = "mcp:read"
-	const full = base + " mcp:contacts"
+	base, full := "mcp:read", "mcp:read mcp:contacts"
+	if isolated {
+		base, full = mcpOAuthContactScope, mcpOAuthContactScope
+	}
 	authorize := h.server.oauthConsentHandler(func(context.Context, string) (*service.JWTClaims, error) {
 		return &service.JWTClaims{AccountID: h.account, UserID: h.user}, nil
 	})
@@ -119,7 +145,7 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 		}
 		if rec.Code == http.StatusOK {
 			page := rec.Body.String()
-			if strings.Contains(page, "Crear contactos") != (scope == full) || strings.Contains(page, "Enviar mensajes y archivos") || strings.Contains(page, "Google Contacts") {
+			if strings.Contains(page, "Crear contactos") != (scope == full || isolated) || strings.Contains(page, "Leer mensajes individuales") == isolated || strings.Contains(page, "Sin acceso a chats") != isolated || strings.Contains(page, "Enviar mensajes y archivos") || strings.Contains(page, "Google Contacts") {
 				t.Fatal("incorrect disclosure")
 			}
 			m := regexp.MustCompile(`name="consent" value="([^"]+)"`).FindStringSubmatch(page)
@@ -185,6 +211,9 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 		if rec.Code != 200 || strings.Contains(page, `"create_contact"`) != enabled || strings.Contains(page, `"search_contacts"`) != enabled || strings.Contains(page, `"get_contact"`) || strings.Contains(page, `"send_chat_message"`) {
 			t.Fatalf("catalog differs from consent HTTP %d", rec.Code)
 		}
+		if isolated && (strings.Contains(page, `"list_chats"`) || strings.Contains(page, `"mcp:read"`) || strings.Contains(page, `"mcp:send"`) || strings.Contains(page, `"get_connected_line"`) || !strings.Contains(page, `"mcp:contacts"`)) {
+			t.Fatal("incorrect isolated catalog")
+		}
 		return g.SessionID
 	}
 	connected := func(want bool) {
@@ -198,13 +227,24 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 			t.Fatal("wrong session indicator", e)
 		}
 	}
-	consent(full, "", 400)
-	old := exchange(code(base), "", base)
-	update(permissions)
-	connected(false)
-	check(old, false)
-	check(exchange("", old.Refresh, base), false)
-	check(exchange(code(base), "", base), false)
+	if isolated {
+		for _, invalid := range []string{"", "mcp:read", "mcp:send", "mcp:read mcp:contacts", "mcp:contacts mcp:events"} {
+			consent(invalid, "", 400)
+		}
+		update(permissions)
+		discoveryCode := code(strings.Join(messagingOAuthScopes, " "))
+		check(exchange(discoveryCode, "", full), true)
+		exchange(discoveryCode, "", "")
+		connected(true)
+	} else {
+		consent(full, "", 400)
+		old := exchange(code(base), "", base)
+		update(permissions)
+		connected(false)
+		check(old, false)
+		check(exchange("", old.Refresh, base), false)
+		check(exchange(code(base), "", base), false)
+	}
 	staleProof, staleCode := consent(full, "", 200), code(full)
 	active := exchange(code(full), "", full)
 	active = exchange("", active.Refresh, full)
@@ -230,13 +270,24 @@ func TestMCPContactConsentLifecycle(t *testing.T) {
 	authorizeTool(h.account, "search_contacts", true)
 	authorizeTool(h.account, "get_contact", false)
 	authorizeTool(uuid.New(), "create_contact", false)
-	update([]string{})
+	if isolated {
+		update([]string{"get_contact"})
+	} else {
+		update([]string{})
+	}
 	update(permissions)
 	consent(full, staleProof, 403)
 	exchange(staleCode, "", "")
 	connected(false)
-	check(active, false)
-	check(exchange("", active.Refresh, base), false)
+	if isolated {
+		if _, err := repo.AuthenticateMessagingToken(ctx, hashKey(active.Access), mcpResourceURI); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal("old contacts-only grant still active", err)
+		}
+		exchange("", active.Refresh, "")
+	} else {
+		check(active, false)
+		check(exchange("", active.Refresh, base), false)
+	}
 	authorizeTool(h.account, "create_contact", false)
 	session = check(exchange(code(full), "", full), true)
 	if e := repo.CloseMessagingSession(ctx, h.account, h.user, session); e != nil {

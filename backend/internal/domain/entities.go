@@ -2803,6 +2803,7 @@ type MCPEventsCheck struct {
 
 // MCPClient is a named connection owned by one account.
 type MCPClient struct {
+	ContactsOnly      bool     `json:"contacts_only"`
 	ContactsConnected *bool    `json:"contacts_connected,omitempty"`
 	ContactTools      []string `json:"contact_tools"`
 	ContactRevision   int64    `json:"contact_revision"`

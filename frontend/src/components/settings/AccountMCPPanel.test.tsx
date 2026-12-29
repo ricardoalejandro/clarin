@@ -640,3 +640,43 @@ it('requires fresh confirmation for changes, shows pending consent until verifie
   expect(card.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled()
   expect(changes).toHaveLength(1)
 })
+
+it('keeps three independent contacts-only connections and edits just one without WhatsApp controls', async () => {
+  const clients = ['Ventas', 'Lectura', 'Seguimiento'].map((name, index) => ({
+    id: 'contact-' + index, name, status: 'active', allow_send: false, oauth_redirect_uri: '',
+    contacts_only: true, contact_tools: ['create_contact'], contact_revision: 3, events_revision: 4,
+    contacts_connected: index !== 1, chatgpt_connected: index !== 1,
+  }))
+  const changes: object[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (init.method === 'PATCH') {
+      const body = JSON.parse(String(init.body))
+      changes.push({ path, body })
+      clients[1] = { ...clients[1], contact_tools: body.contact_tools, contact_revision: 4 }
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, clients, sessions: [], senders: [], events: [] }) }
+  }))
+  render(<AccountMCPPanel accountName="QA" accountId="test-account" />)
+  const card = within(await screen.findByRole('article', { name: 'Lectura' }))
+  expect(screen.getAllByText('Solo Contactos de Clarín')).toHaveLength(3)
+  expect(screen.getAllByText('ChatGPT conectado')).toHaveLength(2)
+  fireEvent.click(card.getByRole('button', { name: 'Autorizar Contactos' }))
+  expect(card.getByText('mcp:contacts')).toBeVisible()
+  expect(card.getByText(/Solo enuméralas/)).toBeVisible()
+  expect(card.queryByText(/WhatsApp|tres chats/)).toBeNull()
+  fireEvent.click(card.getByRole('button', { name: 'Editar' }))
+  expect(card.queryByRole('combobox')).toBeNull()
+  expect(card.queryByRole('checkbox', { name: /chats|Dot|Enviar mensajes/ })).toBeNull()
+  fireEvent.click(card.getByRole('button', { name: 'Limpiar' }))
+  const save = card.getByRole('button', { name: 'Guardar cambios' })
+  expect(save).toBeDisabled()
+  fireEvent.click(card.getByRole('checkbox', { name: 'Ver la ficha y sus etiquetas' }))
+  expect(save).toBeDisabled()
+  fireEvent.click(card.getByRole('checkbox', { name: 'Confirmo el cambio de permisos' }))
+  fireEvent.click(save)
+  await waitFor(() => expect(changes).toEqual([{ path: '/api/settings/mcp/clients/contact-1', body: {
+    contact_tools: ['get_contact'], contact_revision: 3,
+  } }]))
+  expect(await card.findByText(/1 consulta/)).toBeVisible()
+  expect(screen.getAllByText(/1 permiso de cambio/)).toHaveLength(2)
+})

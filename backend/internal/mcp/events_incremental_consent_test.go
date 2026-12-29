@@ -55,7 +55,7 @@ func TestMCPEventIncrementalConsentReusesExistingConnection(t *testing.T) {
 		h.server.routes().ServeHTTP(rec, req)
 		var out rpcReply
 		if json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.ID != 37 {
-			t.Fatal("incremental-consent MCP response lost its JSON-RPC identity")
+			t.Fatalf("incremental-consent MCP response lost its JSON-RPC identity for %s (HTTP %d)", method, rec.Code)
 		}
 		return rec, out
 	}

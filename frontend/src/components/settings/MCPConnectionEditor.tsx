@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, X } from 'lucide-react'
 import {
-  connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, usesSharedDot,
+  canConfigureContacts, contactRecipientChanged, connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, usesSharedDot,
   type Connection, type Sender,
 } from './accountMCP'
-import { canConfigureContacts, contactPermissions, contactPermissionsChanged } from './mcpContactTools'
+import { contactPermissions, contactPermissionsChanged } from './mcpContactTools'
 import { ContactToolSummary, MCPContactFields } from './MCPContactFields'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
 import { primary, secondary } from './MCPSetup'
@@ -22,8 +22,9 @@ type Props = {
 
 export function MCPConnectionEditor({ connection, activateDot, senders, senderListAvailable, defaultOrigins, locked, onCancel, onSave }: Props) {
   const [initial] = useState(connection)
+  const contactsOnly = !!initial.contacts_only
   const [access, setAccess] = useState(() => connectionAccess(initial))
-  const [contacts, setContacts] = useState(() => contactPermissions(initial.contact_tools ?? []))
+  const [contacts, setContacts] = useState(() => contactPermissions(activateDot ? [] : initial.contact_tools ?? []))
   const [policy, setPolicy] = useState(() => connectionFilePolicy(initial))
   const [events, setEvents] = useState(() => {
     const saved = connectionEventSettings(initial)
@@ -37,12 +38,13 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
   const restricted = eventAccess(access, events)
   const changesMode = wasShared !== shared
   const changesLine = initial.events_enabled && events.enabled && connectionAccess(initial).epoch !== restricted.epoch
-  const supportsContacts = canConfigureContacts(restricted.profile, events.enabled)
+  const supportsContacts = canConfigureContacts(restricted.profile, events)
   const tools = supportsContacts ? contacts : []
-  const changesContacts = contactPermissionsChanged(initial.contact_tools ?? [], tools)
-  const needsConfirmation = changesLine || changesMode || changesContacts
+  const changesContacts = contactPermissionsChanged(initial.contact_tools ?? [], tools) ||
+    (tools.length > 0 && contactRecipientChanged(connectionEventSettings(initial), events))
+  const needsConfirmation = (changesLine || changesMode || changesContacts) && (!contactsOnly || tools.length > 0)
   const payload = editedClientPayload(initial, restricted, senders, policy, events, tools)
-  const stale = initial.contact_revision !== connection.contact_revision || initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
+  const stale = initial.contacts_only !== connection.contacts_only || initial.contact_revision !== connection.contact_revision || initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
     initial.notice_revision !== connection.notice_revision || initial.notice_members_revision !== connection.notice_members_revision
   const canSave = !locked && !stale && payload && (!needsConfirmation || confirmed)
   const dirty = changesContacts || JSON.stringify([access, policy, events]) !== JSON.stringify([connectionAccess(initial), connectionFilePolicy(initial), connectionEventSettings(initial)])
@@ -70,26 +72,29 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
       onSave(payload, events.enabled)
     }}>
     <fieldset disabled={locked || stale} className="min-w-0 space-y-4">
-      <legend className="text-base font-semibold text-slate-900">Permisos y línea de WhatsApp</legend>
-      <AccessFields access={restricted} multi={shared} senders={senders} senderListAvailable={senderListAvailable}
+      <legend className="text-base font-semibold text-slate-900">{contactsOnly ? 'Permisos de esta conexión' : 'Permisos y línea de WhatsApp'}</legend>
+      {!contactsOnly && <AccessFields access={restricted} multi={shared} senders={senders} senderListAvailable={senderListAvailable}
         onChange={value => {
+          if (events.enabled && (value.epoch !== access.epoch || value.profile === 'read' || value.profile === 'none')) setContacts([])
           setAccess(value)
           if (value.profile === 'read' || value.profile === 'none') setEvents(prev => ({ ...prev, enabled: false }))
           setConfirmed(false)
-        }} />
-      {supportsContacts && initial.contact_revision != null && <MCPContactFields tools={contacts} onChange={value => {
-        setContacts(value)
-        setConfirmed(false)
-      }}/>}
-      {!supportsContacts && !events.enabled && <p className="text-[13px] text-slate-600">Contactos está disponible en conexiones con «Consultar chats» y sin Dot.</p>}
-      <EventSettingsFields settings={events} access={restricted} senders={senders} locked={locked}
+        }} />}
+      {!contactsOnly && <EventSettingsFields settings={events} access={restricted} senders={senders} locked={locked}
         onChange={value => {
+          if (contactRecipientChanged(events, value)) setContacts([])
           setEvents(value)
           if (usesSharedDot(value) && access.profile === 'read_send') setAccess(current => ({ ...current, profile: 'send_only' }))
           setConfirmed(false)
-        }} />
+        }} />}
+      {supportsContacts && initial.contact_revision != null && <MCPContactFields tools={contacts} dot={events.enabled} required={contactsOnly} onChange={value => {
+        setContacts(value)
+        setDiscard(false)
+        setConfirmed(false)
+      }}/>}
+      {shared && <p className="text-[13px] text-slate-600">Contactos requiere un solo número autorizado, sin menciones en grupos ni avisos privados.</p>}
       {initial.events_enabled && !events.enabled && <p className="text-[13px] font-medium text-amber-900">Al guardar se cancelarán la suscripción de Dot y las entregas pendientes.</p>}
-      <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>
+      {!contactsOnly && <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>}
       {needsConfirmation && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">
         <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />{changesMode || changesContacts ? 'Cambian los permisos de esta conexión' : 'Vas a cambiar la línea de Dot'}</p>
         {changesContacts && <>

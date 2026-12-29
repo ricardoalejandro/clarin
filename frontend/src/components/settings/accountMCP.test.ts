@@ -265,9 +265,33 @@ describe('contact permissions for a connection', () => {
   it('adds mcp:contacts only for compatible profiles with an explicit selection', () => {
     expect(connectionScopes(connection)).toBe('mcp:read mcp:contacts')
     expect(connectionScopes({ ...connection, allow_send: true })).toBe('mcp:read mcp:send mcp:contacts')
-    expect(connectionScopes({ ...connection, allow_send: true, send_only: true })).toBe('mcp:send')
+    expect(connectionScopes({ ...connection, allow_send: true, send_only: true })).toBe('mcp:send mcp:contacts')
     expect(connectionScopes({ ...connection, allow_send: true, events_enabled: true })).toBe('mcp:read mcp:send mcp:events')
     expect(connectionScopes({ ...connection, contact_tools: [] })).toBe('mcp:read')
+  })
+  it('creates and patches a dedicated profile without messaging defaults, even if senders exist', () => {
+    const standalone = { ...connection, contacts_only: true, events_revision: 4 }
+    const access = connectionAccess(standalone)
+    expect(access).toEqual({ profile: 'contacts', epoch: '' })
+    expect(connectionScopes(standalone)).toBe('mcp:contacts')
+    expect(senderPayload(access, [])).toBeNull()
+    expect(newClientPayload('QA', connection.oauth_redirect_uri, access, [], policy)).toBeNull()
+    expect(newClientPayload('QA', connection.oauth_redirect_uri, access, [], policy, undefined, ['get_contact'])).toEqual({
+      name: 'QA', oauth_redirect_uri: connection.oauth_redirect_uri, contacts_only: true, contact_tools: ['get_contact'],
+    })
+    expect(editedClientPayload(standalone, access, [], policy, undefined, ['get_contact'])).toEqual({ contact_revision: 6, contact_tools: ['get_contact'] })
+    expect(editedClientPayload(standalone, access, [], policy, undefined, [])).toBeNull()
+    expect(editedClientPayload(standalone, draft, [], policy)).toBeNull()
+    expect(editedClientPayload(connection, access, [], policy)).toBeNull()
+  })
+  it('allows contacts for personal Dot only, with an explicit recipient and no notices or group access', () => {
+    const personal = { ...connection, allow_send: true, send_only: true, events_enabled: true, events_authorized_phones: ['+12025550101'] }
+    expect(connectionScopes(personal)).toBe('mcp:send mcp:events mcp:contacts')
+    expect(connectionScopes({ ...personal, send_only: false })).toBe('mcp:read mcp:send mcp:events mcp:contacts')
+    expect(connectionScopes({ ...personal, events_authorized_phones: [] })).toBe('mcp:send mcp:events')
+    expect(connectionScopes({ ...personal, events_group_mentions: true })).toBe('mcp:send mcp:events')
+    expect(connectionScopes({ ...personal, events_authorized_phones: ['+12025550101', '+12025550102'] })).toBe('mcp:send mcp:events')
+    expect(connectionScopes({ ...personal, notice_proactive: true })).toBe('mcp:send mcp:events mcp:send:authorized_outbound')
   })
   it('preserves grants on unrelated edits and only sends an explicit, revision-checked diff', () => {
     expect(editedClientPayload(connection, draft, [], policy, undefined, ['search_contacts', 'update_contact'])).toBeNull()
@@ -276,12 +300,12 @@ describe('contact permissions for a connection', () => {
     expect(editedClientPayload({ ...connection, contact_revision: undefined }, draft, [], policy, undefined, [])).toBeNull()
     expect(editedClientPayload({ ...connection, contact_tools: ['future_contact_action'] }, draft, [], policy, undefined, [])).toBeNull()
   })
-  it('withdraws old grants before changing to send only, independent of the draft', () => {
+  it('supports independently consented contact grants without enabling chat read', () => {
     const sender = { id: 'd', epoch_id: 'e', name: 'QA', phone: '+12025550101' }
     const next = { profile: 'send_only', epoch: sender.epoch_id } as const
     expect(editedClientPayload(connection, next, [sender], policy, undefined, ['get_contact'])).toMatchObject({
-      contact_tools: [], contact_revision: 6, send_only: true,
+      contact_tools: ['get_contact'], contact_revision: 6, send_only: true,
     })
-    expect(newClientPayload('Test', connection.oauth_redirect_uri, next, [sender], policy, undefined, ['get_contact'])).not.toHaveProperty('contact_tools')
+    expect(newClientPayload('Test', connection.oauth_redirect_uri, next, [sender], policy, undefined, ['get_contact'])).toHaveProperty('contact_tools', ['get_contact'])
   })
 })

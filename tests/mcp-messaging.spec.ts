@@ -73,7 +73,7 @@ const creationDefaults = {file_download_mode:'restricted',file_origins:null,even
 const openSettings = (page: Page) => page.goto(settings, {waitUntil:'domcontentloaded'})
 async function startCreation(page: Page, goal = 'Gestionar WhatsApp desde ChatGPT') {
   await openSettings(page)
-  await expect(page.getByRole('radio')).toHaveCount(2)
+  await expect(page.getByRole('radio')).toHaveCount(3)
   await page.getByRole('radio', {name:goal}).check()
   await page.getByRole('button',{name:'Continuar'}).click()
 }
@@ -613,4 +613,60 @@ test('shows an existing Dot while WhatsApp is offline and verifies the server st
   await expect(page.getByText('1 activa en 1 conexión')).toBeVisible()
   await expectPanelFits(page)
   expect(fixture.changes).toEqual([])
+})
+
+test('registers a contacts-only connection without devices or chat permissions at desktop and mobile widths', async ({page}) => {
+  const fixture = await setup(page)
+  fixture.senders = []
+  await openSettings(page)
+  await page.getByRole('radio', {name:'Gestionar Clarín desde ChatGPT'}).check()
+  const next = page.getByRole('button', {name:'Continuar'})
+  await expect(next).toBeDisabled()
+  await page.getByLabel('Nombre de la conexión').fill('Contactos QA')
+  for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+    await page.setViewportSize({width, height:800})
+    await expectPanelFits(page)
+  }
+  await next.press('Enter')
+  await expect(next).toBeDisabled()
+  await expect(page.getByRole('combobox')).toHaveCount(0)
+  await page.getByRole('button', {name:'Solo lectura'}).click()
+  await page.getByRole('button', {name:'Personalizar'}).click()
+  await expect(page.getByRole('checkbox', {checked:true})).toHaveCount(6)
+  await page.getByRole('button', {name:'Limpiar'}).click()
+  await page.getByRole('checkbox', {name:'Crear contactos'}).check()
+  await page.getByRole('checkbox', {name:'Asignar y quitar etiquetas'}).check()
+  for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+    await page.setViewportSize({width, height:800})
+    await expectPanelFits(page)
+  }
+  await next.click()
+  await page.getByRole('button', {name:'Usar URL de ejemplo'}).click()
+  await page.getByRole('button', {name:'Crear conexión'}).click()
+  const card = page.getByRole('article', {name:'Contactos QA'})
+  await expect(card.getByText('mcp:contacts', {exact:true})).toBeVisible()
+  await expect(card.getByText(/tres chats|WhatsApp/)).toHaveCount(0)
+  await expectPanelFits(page)
+  expect(fixture.changes).toEqual([{method:'POST', body:{
+    name:'Contactos QA', oauth_redirect_uri:'https://chatgpt.com/connector/oauth/ejemplo',
+    contacts_only:true, contact_tools:['create_contact', 'set_contact_tags'],
+  }}])
+})
+
+test('includes event and contact scopes for a single private Dot contact without history', async ({page}) => {
+  const fixture = await setup(page)
+  await startCreation(page, 'Hablar con Dot por WhatsApp')
+  await page.getByLabel('WhatsApp del asistente').selectOption(first.epoch_id)
+  await page.getByLabel('Número con código de país').fill(authorized[0])
+  await page.getByRole('button', {name:/Contactos de Clarín/}).click()
+  await page.getByRole('checkbox', {name:'Buscar contactos'}).check()
+  await finishCreation(page)
+  const card = page.getByRole('article', {name:'ChatGPT QA'})
+  await expect(card.getByText('mcp:send mcp:events mcp:contacts', {exact:true})).toBeVisible()
+  await card.getByRole('button', {name:'Ver mensaje'}).click()
+  await expect(card.getByText(/Contactos de Clarín.*chat privado.*event_id/)).toBeVisible()
+  expect(fixture.changes).toEqual([{method:'POST', body:{
+    ...creationDefaults, ...directPayload(first), name:'ChatGPT QA', oauth_redirect_uri:redirect,
+    send_only:true, events_enabled:true, events_authorized_phones:[authorized[0]], contact_tools:['search_contacts'],
+  }}])
 })

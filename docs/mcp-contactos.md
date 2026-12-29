@@ -1,14 +1,27 @@
 # Contactos desde MCP
 
-Una integración puede comparar sus registros con Clarín, crear las fichas que falten, asignar etiquetas, añadir el historial y consultar la sincronización con Google. La automatización externa decide qué revisar y cuándo. Puede usar cualquier origen. Las herramientas de Contactos no inician sesiones en esa aplicación.
+ChatGPT puede consultar contactos, crear fichas, asignar etiquetas, registrar observaciones y consultar o activar la sincronización con Google. Un administrador elige las operaciones de cada conexión. Las herramientas no abren sesiones en aplicaciones externas.
 
 ## Conectar
 
-1. Un administrador de la cuenta abre **Configuración → Conexiones MCP** y crea o edita una conexión con lectura de WhatsApp. Usa una conexión independiente para cada integración. Dot y las conexiones de solo envío quedan excluidos.
-2. En **Contactos de Clarín**, marca únicamente las consultas y cambios necesarios. Para crear con etiquetas activa también **Asignar y quitar etiquetas**. Guardar una modificación a esta lista invalida el acceso anterior a Contactos.
-3. Vuelve a autorizar la conexión en el navegador. Incluye `mcp:read mcp:contacts` y, únicamente si deseas enviar mensajes por WhatsApp, `mcp:send`. Revisa la cuenta y la lista exacta de permisos en el consentimiento. Actualiza el catálogo del cliente MCP.
+1. En la cuenta de Clarín que quieres usar, abre **Configuración → Conexiones MCP → Nueva conexión**. Elige **Gestionar Clarín desde ChatGPT** y dale un nombre que te ayude a identificarla. No necesitas un dispositivo, un número autorizado ni un asistente.
+2. Elige **Solo lectura**, **Seleccionar todos** o **Personalizar**. Al principio no hay permisos marcados. Selecciona al menos uno. Para crear con etiquetas activa también **Asignar y quitar etiquetas**. Ver la ficha, leer observaciones y consultar Google son permisos separados.
+3. Sigue la [configuración de OAuth manual](mcp-mensajeria.md#conectar-una-cuenta) desde la cuenta de ChatGPT correspondiente. Copia su URL de retorno exacta y el ID de cliente de esa conexión. El permiso del perfil independiente es `mcp:contacts`. Comprueba el nombre de la cuenta y las operaciones en Clarín antes de autorizar.
+4. Comprueba la sesión y actualiza el catálogo de ChatGPT. Solo deben aparecer las herramientas seleccionadas. Este perfil nunca permite consultar conversaciones, enviar mensajes, leer eventos de WhatsApp ni acceder a dispositivos.
 
-Las sesiones existentes conservan sus permisos de mensajería. Ni actualizar un token ni desactivar y reactivar una opción concede acceso a Contactos. La cuenta se obtiene de la sesión. Los parámetros de las herramientas no aceptan otra cuenta ni otro usuario.
+Para conectar tres cuentas de ChatGPT, repite el proceso tres veces. Cada conexión tiene su propio cliente, consentimiento, sesiones y auditoría. Las tres trabajan sobre los contactos de la misma cuenta de Clarín. Los permisos limitan operaciones sobre toda la cuenta. No dividen el directorio por equipos o por etiquetas. Revocar una conexión no afecta a las demás.
+
+## Usar Contactos junto con WhatsApp
+
+- **Gestionar WhatsApp desde ChatGPT** permite añadir Contactos a las consultas, a los envíos o a ambos. Usa los permisos OAuth que muestra la conexión.
+- **Hablar con Dot por WhatsApp** permite añadir Contactos para un único número autorizado en privado, sin menciones en grupos ni avisos. Dot debe incluir el `eventId` de la petición como `event_id` en cada llamada. Solo se aceptan solicitudes de esa sesión mientras estén en curso y durante los primeros 30 minutos. Los mensajes editados, revocados o cerrados dejan de servir.
+- Una autorización parcial de eventos no desplaza a una suscripción que ya tiene acceso a Contactos. Para actualizarla, autoriza los permisos completos y comprueba la suscripción.
+
+## Cambiar o retirar el acceso
+
+Cambiar las herramientas invalida el consentimiento anterior para Contactos. Vuelve a autorizar la conexión en ChatGPT. Al cambiar de número o línea en Dot también se necesita una autorización nueva. Las sesiones anteriores mantienen únicamente los permisos de mensajería que sigan vigentes. En el perfil independiente, tanto el acceso como la renovación anterior dejan de funcionar. Para quitarle todo acceso, bloquea o revoca la conexión.
+
+Los permisos solo se conceden tras el consentimiento de un administrador activo de la cuenta. La petición del catálogo completo se limita a los permisos configurados. Si el cliente solicita explícitamente una combinación incompatible, Clarín la rechaza. En una vista de prueba privada se puede registrar una URL de ejemplo. La autorización real desde ChatGPT requiere el origen público configurado en el servidor.
 
 ## Herramientas
 

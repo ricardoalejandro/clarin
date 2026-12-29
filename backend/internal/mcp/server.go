@@ -85,7 +85,7 @@ func New(repos *repository.Repositories, services *service.Services, jwtSecret s
 		}
 	})
 	mcpSrv := server.NewMCPServer(
-		"Clarín · Chats de WhatsApp",
+		"Clarín · WhatsApp y Contactos",
 		buildVersion,
 		server.WithToolCapabilities(true),
 		server.WithHooks(hooks),
@@ -167,7 +167,7 @@ func (s *MCPServer) authenticatedMCPHandler(next http.Handler, _ string) http.Ha
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		p := &MCPPrincipal{ClientID: g.ClientID, AccountID: g.AccountID, SessionID: g.SessionID, UserID: g.UserID,
-			ContactTools: g.ContactTools, GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, Notices: g.Notices,
+			DotContacts: g.DotContacts, ContactTools: g.ContactTools, GrantedScopes: strings.Fields(g.Scope), EventRepliesOnly: g.EventRepliesOnly, Notices: g.Notices,
 			IPHash: hashKey(remoteIP(r)), UserAgentHash: hashKey(r.UserAgent())}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKeyPrincipal, p)))
 	})
@@ -251,6 +251,7 @@ type contextKey string
 const ctxKeyPrincipal contextKey = "mcp_principal"
 
 type MCPPrincipal struct {
+	DotContacts                            bool
 	ContactTools                           []string
 	ClientID, AccountID, UserID, SessionID uuid.UUID
 	GrantedScopes                          []string
@@ -260,7 +261,7 @@ type MCPPrincipal struct {
 }
 
 func (p *MCPPrincipal) HasScope(scope string) bool {
-	if scope != "mcp:read" && scope != "mcp:send" {
+	if scope != mcpOAuthScope && scope != mcpOAuthSendScope && scope != mcpOAuthContactScope {
 		return false
 	}
 	for _, v := range p.GrantedScopes {
@@ -273,7 +274,8 @@ func (p *MCPPrincipal) HasScope(scope string) bool {
 
 func (p *MCPPrincipal) canUseChatTool(name string) bool {
 	if domain.ValidMCPContactTool(name) {
-		return !p.EventRepliesOnly && p.HasScope("mcp:read") && slices.Contains(p.ContactTools, name)
+		return !p.EventRepliesOnly && slices.Contains(p.ContactTools, name) &&
+			(p.HasScope(mcpOAuthContactScope) || p.HasScope(mcpOAuthScope) || p.HasScope(mcpOAuthSendScope))
 	}
 	if isNoticeTool(name) {
 		return p.Notices && p.EventRepliesOnly && p.HasScope(mcpOAuthSendScope)
@@ -293,7 +295,18 @@ func (s *MCPServer) authorizedChatTools(ctx context.Context, tools []mcp.Tool) [
 	available := make([]mcp.Tool, 0, len(tools))
 	for _, tool := range tools {
 		if p.canUseChatTool(tool.Name) {
-			if p.EventRepliesOnly && !isNoticeTool(tool.Name) {
+			if domain.ValidMCPContactTool(tool.Name) {
+				if p.DotContacts {
+					tool = dotContactTool(tool, p.GrantedScopes)
+				} else if !p.HasScope(mcpOAuthContactScope) {
+					// Do not ask a reader to grant sends just for a Contact query.
+					scope := mcpOAuthScope
+					if !p.HasScope(mcpOAuthScope) {
+						scope = mcpOAuthSendScope
+					}
+					tool.Meta = contactToolPermission(scope, mcpOAuthContactScope)
+				}
+			} else if p.EventRepliesOnly && !isNoticeTool(tool.Name) {
 				tool = eventReplyTool(tool)
 			}
 			available = append(available, tool)

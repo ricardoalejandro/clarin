@@ -157,7 +157,7 @@ function AccountConnections({ scope, accountName, accountId, reviewId }: { scope
     {error && <p ref={banner} role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-900">{error}{stale && data && ' Mostramos la última información disponible. Pulsa Actualizar antes de hacer más cambios.'}</p>}
     {loading && !data && <p role="status" className="text-slate-600">Cargando conexiones…</p>}
     {data && <>
-      {wizard ? <div className="mx-auto max-w-2xl space-y-4 rounded-2xl border border-slate-200 p-3 shadow-sm [@container(min-width:500px)]:p-5">
+      {wizard ? <div className="mx-auto max-w-4xl space-y-4 rounded-2xl border border-slate-200 p-3 shadow-sm [@container(min-width:500px)]:p-5">
         <MCPWizard senders={data.senders} senderListAvailable={data.senderListAvailable} defaultOrigins={data.defaultOrigins}
           locked={locked} hasAssistant={clients.some(c => c.allow_send && c.status === 'active' && !c.events_enabled)}
           onCancel={empty ? undefined : () => changeView(false)}

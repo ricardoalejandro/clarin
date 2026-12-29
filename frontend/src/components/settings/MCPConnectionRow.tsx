@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react'
-import { AtSign, Ban, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, TriangleAlert, Users } from 'lucide-react'
+import { AtSign, Ban, BookUser, ChevronDown, CircleCheck, CirclePause, Ellipsis, Link2, MessageCircle, Pencil, Power, ShieldCheck, Smartphone, TriangleAlert, Users } from 'lucide-react'
 import {
   connectionAccess, connectionEventSettings, connectionEventStatus, connectionSender, eventDeliveryErrorLabel, eventPhones,
   dotLabel, dotLineIssue, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
@@ -56,7 +56,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const lineIssue = active && c.events_enabled && checkResult !== 'failed' && !!dotLineIssue(c.events_check?.state)
   const warnLine = lineIssue || (active && (!sender || c.events_check?.state === 'offline') && (!!phone || c.allow_send))
   const mismatch = active && c.events_enabled && c.events_check?.state === 'session_mismatch'
-  const Identity = mismatch || lineIssue ? TriangleAlert : c.events_enabled ? MessageCircle : Link2
+  const Identity = mismatch || lineIssue ? TriangleAlert : c.contacts_only ? BookUser : c.events_enabled ? MessageCircle : Link2
   const toggle = (next: ConnectionAction) => onOpen(next === action ? undefined : next)
   useEffect(() => {
     if (previous.current && !action && !locked) {
@@ -81,7 +81,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
         onOpen()
       }
     }}>
-    {action === 'created' && <div className="px-4 pt-4"><Progress step={4}/></div>}
+    {action === 'created' && <div className="px-4 pt-4"><Progress step={4} contactsOnly={c.contacts_only}/></div>}
     <div className="grid min-w-0 items-center gap-x-3 gap-y-2 px-3 py-4 [@container(min-width:500px)]:px-5 [@container(min-width:730px)]:grid-cols-[minmax(0,1fr)_auto]">
       <div className="flex min-w-0 items-start gap-3">
         <span className={'hidden h-10 w-10 shrink-0 place-items-center rounded-xl [@container(min-width:410px)]:grid ' + (mismatch || lineIssue ? 'bg-amber-50 text-amber-800' : c.events_enabled && active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600')}>
@@ -103,7 +103,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
             </span>}
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck size={15} aria-hidden className="shrink-0"/>
-              {shared && noticesEnabled(c) ? 'Respuestas y avisos privados' : shared ? 'Solo respuestas en el chat de origen' : (contacts ? 'WhatsApp · ' : '') + profileLabels[connectionAccess(c).profile]}
+              {c.contacts_only ? profileLabels.contacts : shared && noticesEnabled(c) ? 'Respuestas y avisos privados' : shared ? 'Solo respuestas en el chat de origen' : (contacts ? 'WhatsApp · ' : '') + profileLabels[connectionAccess(c).profile]}
             </span>
           </div>
           {contacts && canEdit && <p className="text-[13px] text-slate-600">
@@ -156,7 +156,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
       {editing && <MCPConnectionEditor connection={c} activateDot={action === 'activate'} senders={senders} senderListAvailable={senderListAvailable}
         defaultOrigins={defaultOrigins} locked={locked} onCancel={() => onOpen()} onSave={onUpdate}/>}
       {active && setup && <ConnectionSetup connection={c} session={session} onRefresh={onRefresh} locked={locked}/>}
-      {active && guide && <>
+      {active && guide && c.events_enabled && <>
         {action === 'guide' && !session && !lineIssue && status !== 'active' && <button type="button" className={secondary} disabled={locked} onClick={() => onOpen('setup')}><Link2 size={15} aria-hidden/>Vincular con ChatGPT</button>}
         <DotActivationGuide connection={c} onRefresh={onRefresh} session={session} checkResult={checkResult} refreshing={locked && checkResult !== 'failed'} lineConnected={lineConnected}/>
       </>}

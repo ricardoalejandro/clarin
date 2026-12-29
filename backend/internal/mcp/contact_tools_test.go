@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -54,6 +55,11 @@ func TestContactToolSchemas(t *testing.T) {
 }
 
 func TestMCPContactsFlow(t *testing.T) {
+	t.Run("messaging", func(t *testing.T) { exerciseContactsFlow(t, false) })
+	t.Run("contacts_only", func(t *testing.T) { exerciseContactsFlow(t, true) })
+}
+
+func exerciseContactsFlow(t *testing.T, isolated bool) {
 	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 		t.Skip("disposable PostgreSQL required")
 	}
@@ -61,14 +67,19 @@ func TestMCPContactsFlow(t *testing.T) {
 	defer cancel()
 	h := newDotCompatibilityHarness(t, ctx, "https://qa.example.invalid", "contacts-http-test")
 	repo := h.server.repos.MCP
+	scope := mcpOAuthScope
+	if isolated {
+		scope = mcpOAuthContactScope
+	}
+	var clients []uuid.UUID
 	grant := func(permissions []string) string {
 		t.Helper()
 		callback := "https://chatgpt.com/connector/oauth/contact-flow-" + uuid.NewString()
-		client, err := repo.CreateMessagingClient(ctx, h.account, h.user, "Synthetic "+uuid.NewString(), callback, nil, repository.MCPClientSettings{ContactTools: &permissions})
+		client, err := repo.CreateMessagingClient(ctx, h.account, h.user, "Synthetic "+uuid.NewString(), callback, nil, repository.MCPClientSettings{ContactsOnly: isolated, ContactTools: &permissions})
 		if err != nil {
 			t.Fatal(err)
 		}
-		code := domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(uuid.NewString()), ClientID: client.ID, UserID: h.user, CodeChallenge: pkceChallenge(strings.Repeat("k", 64)), RedirectURI: callback, Resource: mcpResourceURI, Scope: mcpOAuthScope, ExpiresAt: time.Now().Add(time.Minute), ContactRevision: &client.ContactRevision}
+		code := domain.MCPOAuthCode{ID: uuid.New(), CodeHash: hashKey(uuid.NewString()), ClientID: client.ID, UserID: h.user, CodeChallenge: pkceChallenge(strings.Repeat("k", 64)), RedirectURI: callback, Resource: mcpResourceURI, Scope: scope, ExpiresAt: time.Now().Add(time.Minute), ContactRevision: &client.ContactRevision}
 		if err = repo.CreateMessagingCode(ctx, &code, hashKey(uuid.NewString()), client.SenderRevision); err != nil {
 			t.Fatal(err)
 		}
@@ -77,6 +88,7 @@ func TestMCPContactsFlow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		clients = append(clients, client.ID)
 		return access
 	}
 	var names []string
@@ -86,6 +98,7 @@ func TestMCPContactsFlow(t *testing.T) {
 	names = append(names, "get_contact_google_sync", "sync_contact_google")
 	slices.Sort(names)
 	access, partial := grant(names), grant([]string{"create_contact"})
+	reader := grant([]string{"get_contact", "search_contacts"})
 	handler := h.server.routes()
 	invoke := func(token, name string, args contactArgs) (contactArgs, error) {
 		b, e := json.Marshal(contactArgs{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": contactArgs{"name": name, "arguments": args}})
@@ -237,9 +250,13 @@ func TestMCPContactsFlow(t *testing.T) {
 	// Concurrent identical deliveries and an independent importer for the
 	// same source must result in one and only one contact, even without a phone.
 	requests := make(chan error, 3)
-	for _, key := range []string{"simultaneous1", "simultaneous1", "simultaneous2"} {
+	for i, key := range []string{"simultaneous1", "simultaneous1", "simultaneous2"} {
 		go func() {
-			reply, e := invoke(access, "create_contact", contactArgs{"name": "Prueba", "source": "origin1", "external_id": "ref2", "idempotency_key": key})
+			token := access
+			if i == 2 {
+				token = partial
+			}
+			reply, e := invoke(token, "create_contact", contactArgs{"name": "Prueba", "source": "origin1", "external_id": "ref2", "idempotency_key": key})
 			if e == nil && reply["status"] != "created" && reply["status"] != "needs_review" {
 				e = fmt.Errorf("unexpected concurrent result %v", reply["status"])
 			}
@@ -271,5 +288,43 @@ func TestMCPContactsFlow(t *testing.T) {
 	page := call("search_contacts", contactArgs{"limit": 1, "offset": 1}, "")
 	if page["contacts"].([]any)[0].(contactArgs)["contact_id"] == next["contacts"].([]any)[0].(contactArgs)["contact_id"] {
 		t.Fatal("repeated page")
+	}
+
+	// Three ChatGPT connectors share the contact, never their privileges.
+	if _, err := invoke(reader, "get_contact", person); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(reader, "create_contact", args); err == nil {
+		t.Fatal("read-only client created a contact")
+	}
+	if _, err := invoke(partial, "get_contact", person); err == nil {
+		t.Fatal("write client inherited read access")
+	}
+	if isolated {
+		if _, err := invoke(reader, "list_chats", contactArgs{}); err == nil {
+			t.Fatal("contacts-only client listed chats")
+		}
+		if _, err := invoke(access, "get_connected_line", contactArgs{}); err == nil {
+			t.Fatal("contacts-only client queried a line")
+		}
+		off := false
+		for _, settings := range []repository.MCPClientSettings{
+			{SendOnly: &off}, {EventsEnabled: &off}, {ContactTools: &[]string{}, ContactRevision: new(int64)},
+		} {
+			if e := repo.ChangeMessagingClient(ctx, h.account, h.user, clients[0], "", "", nil, settings); !errors.Is(e, domain.ErrMCPContactTools) {
+				t.Fatal("invalid isolated profile patch", e)
+			}
+		}
+	}
+	if e := repo.ChangeMessagingClient(ctx, h.account, h.user, clients[1], "revoked", "", nil, repository.MCPClientSettings{}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := repo.AuthenticateMessagingToken(ctx, hashKey(partial), mcpResourceURI); e == nil {
+		t.Fatal("revoked client remains active")
+	}
+	for _, token := range []string{reader, access} {
+		if _, err := invoke(token, "get_contact", person); err != nil {
+			t.Fatal("revoke leaked across clients", err)
+		}
 	}
 }

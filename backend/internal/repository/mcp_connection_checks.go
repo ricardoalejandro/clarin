@@ -73,7 +73,7 @@ SELECT c.*, base.client_id IS NOT NULL, COALESCE(base.has_contacts,false), NOW()
        ) THEN sub.last_delivered_at END, COALESCE(sub.delivery_error,'')
 FROM (SELECT ` + mcpClientColumns + ` FROM mcp_clients c WHERE account_id=$1 AND status<>'revoked') c
 LEFT JOIN (SELECT g.account_id,g.client_id,bool_or(cardinality(` + mcpContactToolsSQL + `)>0) AS has_contacts
-    FROM mcp_active_chat_grants_v2 g
+    FROM ` + mcpActiveGrantsSQL + ` g
     JOIN mcp_sessions s ON s.id=g.session_id AND s.client_id=g.client_id
     JOIN mcp_clients c ON c.id=g.client_id AND c.account_id=g.account_id
     WHERE g.account_id=$1 GROUP BY g.account_id,g.client_id) base
@@ -143,7 +143,7 @@ func (e mcpConnectionEvidence) apply(c *domain.MCPClient) {
 const mcpSessionChecksSQL = `
 WITH live AS (
 	SELECT s.id, true AS operational, sub.id IS NOT NULL AS subscribed
-	FROM mcp_active_chat_grants_v2 base
+	FROM ` + mcpActiveGrantsSQL + ` base
 	JOIN mcp_sessions s ON s.id=base.session_id AND s.client_id=base.client_id
 	LEFT JOIN mcp_authorized_event_grants g ON g.account_id=base.account_id AND g.client_id=base.client_id
 	  AND g.user_id=base.user_id AND g.session_id=base.session_id AND g.device_status IS DISTINCT FROM 'logged_out'

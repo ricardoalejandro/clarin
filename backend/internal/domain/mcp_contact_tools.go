@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-var ErrMCPContactTools = errors.New("Revisa los permisos de Contactos. Elige herramientas válidas sin repetirlas, en una conexión sin Dot ni envío exclusivo.")
+var ErrMCPContactTools = errors.New("Revisa los permisos de Contactos. Elige herramientas válidas sin repetirlas. Dot requiere un solo número, sin grupos ni avisos.")
 
 // The same allowlist backs account configuration and the OAuth disclosure.
 // Unknown operations never inherit the rights of another contact tool.
@@ -41,7 +41,13 @@ func NormalizeMCPContactTools(names []string) ([]string, error) {
 }
 
 func (c *MCPClient) CanGrantContactTools() bool {
-	return !c.EventsEnabled && !c.SendOnly && !c.EventsRepliesOnly && len(c.ContactTools) != 0 && c.ContactRevision > 0
+	if len(c.ContactTools) == 0 || c.ContactRevision <= 0 || c.EventsRepliesOnly {
+		return false
+	}
+	if c.ContactsOnly {
+		return !c.AllowSend && !c.SendOnly && !c.EventsEnabled && c.LineDeviceID == nil
+	}
+	return !c.EventsEnabled || (c.AllowSend && !c.EventsGroupMentions && len(c.EventsAuthorizedPhones) == 1 && !c.NoticesEnabled())
 }
 
 func (c *MCPClient) ContactToolLabels() []string {

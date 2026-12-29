@@ -14,6 +14,7 @@ var ErrMCPClientSettings = errors.New("Revisa el modo de descarga y la línea co
 // Pointers distinguish unmodified settings on PATCH. With Origins, a pointer
 // to a nil slice also permits restoring the installation defaults.
 type MCPClientSettings struct {
+	ContactsOnly           bool // Creation only. Switching profiles requires a separate connection.
 	ContactTools           *[]string
 	ContactRevision        *int64
 	SendOnly               *bool
