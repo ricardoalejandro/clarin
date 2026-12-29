@@ -68,7 +68,7 @@ export type Snapshot = {
 }
 export type TrialTurn = { question: string; answer: string; handoff: boolean }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
-export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft }
+export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recovered?: boolean }
 export type Section = 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
@@ -144,6 +144,14 @@ export function dirtyState(editor: BotEditor, bot?: Assistant) {
   return { profile, channel, any: profile || channel }
 }
 
+// A removed assistant cannot be the target of another write. Keep the local
+// work independent of the rest of the library, with no inherited publication.
+export function recoverAsNewDraft(editor: BotEditor, previous?: Assistant): BotEditor {
+  const fresh = editorFor()
+  return { ...fresh, profile: editor.profile, recovered: true,
+    channel: dirtyState(editor, previous).channel ? editor.channel : fresh.channel }
+}
+
 export function botLayout(width: number) {
   return { library: width >= 1050, chat: width >= 786, compact: width < 580 }
 }
@@ -199,6 +207,15 @@ export function prepareActivation(editor: BotEditor, bot: Assistant | undefined,
     device_id: line.device_id, provider: line.provider, phone: line.phone,
     audience, pilot_phones: audience === 'pilot' ? pilot.phones : [], daily_limit: Number(limit),
   } : null }
+}
+
+// Another administrator can publish while access is interrupted. Compare the
+// actual target and normalized settings, including every pilot recipient.
+export function matchesActivation(live: Publication, revision: number, settings?: ReturnType<typeof prepareActivation>['settings']) {
+  return !!settings && live.active && live.revision === revision &&
+    live.device_id === settings.device_id && live.provider === settings.provider && live.phone === settings.phone &&
+    live.audience === settings.audience && live.daily_limit === settings.daily_limit &&
+    live.pilot_phones.length === settings.pilot_phones.length && settings.pilot_phones.every(phone => live.pilot_phones.includes(phone))
 }
 
 // A gateway can replace an API failure with HTML, an empty response or a

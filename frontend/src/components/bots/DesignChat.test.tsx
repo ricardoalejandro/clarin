@@ -85,6 +85,21 @@ describe('Asistente de configuración', () => {
     expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [])
     await screen.findByText('Revisa los cambios')
   })
+  it('no permite que una segunda propuesta copie una regla pausada del borrador a una fila activa', async () => {
+    const { input, submit, onAsk, onApply } = setup(original)
+    const edited = { ...original, instructions: [first, { ...paused, text: 'Recomienda las visitas guiadas.' }] }
+    const moved = { ...edited, instructions: [...edited.instructions, { ...added, text: paused.text }] }
+    onAsk.mockResolvedValueOnce(response(edited)).mockResolvedValueOnce(response(moved))
+    fireEvent.click(submit)
+    await screen.findByText('Revisar 1 cambio')
+    const followUp = 'Revisa también las demás pautas'
+    fireEvent.change(input, { target: { value: followUp } })
+    fireEvent.click(submit)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(input).toHaveValue(followUp)
+    fireEvent.click(screen.getByText('Aplicar al borrador'))
+    expect(onApply).toHaveBeenCalledWith(edited)
+  })
   it.each([
     ['borrar', [first]], ['reordenar', [paused, first]],
     ['reanudar', [first, { ...paused, disabled: false }]], ['duplicar ID', [first, paused, { ...added, id: first.id }]],

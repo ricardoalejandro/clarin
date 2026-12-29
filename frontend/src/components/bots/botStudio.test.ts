@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, modelChoices, parsePilot, prepareActivation,
-  profileComplete, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Snapshot,
+  blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, matchesActivation, modelChoices, parsePilot, prepareActivation,
+  profileComplete, recoverAsNewDraft, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
 } from './botStudio'
 
 const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
@@ -48,6 +48,34 @@ describe('Configuración de asistentes de WhatsApp', () => {
     expect(profileComplete({ ...bot.profile, topics: '   ' })).toBe(false)
     expect(dirtyState({ ...editorFor(bot), channel: pilot }, bot)).toEqual({ profile: false, channel: true, any: true })
     expect(dirtyState({ ...editorFor(bot), profile: { ...bot.profile, examples: 'Prueba' } }, bot)).toEqual({ profile: true, channel: false, any: true })
+  })
+
+  it('solo reconcilia una publicación activa que coincida con la versión, la línea y la audiencia solicitadas', () => {
+    const draft = { ...editorFor(bot), channel: { ...pilot, recipients: '+51 900 000 002; +51 900 000 003' } }
+    const { settings } = prepareActivation(draft, bot, initial)
+    const live: Publication = { ...line, id: 'otra', audience: 'pilot', revision: bot.revision, pilot_phones: ['51900000003', '51900000002'],
+      active: true, daily_limit: 50, activated_at: '' }
+    expect(matchesActivation(live, bot.revision, settings)).toBe(true)
+    expect(matchesActivation(live, bot.revision, null)).toBe(false)
+    const changes: Partial<Publication>[] = [
+      { revision: bot.revision + 1 }, { active: false }, { device_id: 'api' }, { provider: 'whatsapp_cloud_api' }, { phone: '51900000010' },
+      { daily_limit: 80 }, { audience: 'all' }, { pilot_phones: ['51900000002'] }, { pilot_phones: ['51900000003', '51900000005'] },
+    ]
+    for (const change of changes) expect(matchesActivation({ ...live, ...change }, bot.revision, settings)).toBe(false)
+  })
+
+  it('recupera un borrador sin heredar la identidad ni el canal publicado del asistente eliminado', () => {
+    const previous: Assistant = { ...bot, publication: { ...line, id: 'live', audience: 'all', revision: 4, pilot_phones: [],
+      active: true, daily_limit: 75, activated_at: '' } }
+    const profile = { ...bot.profile, instructions: [{ id: 'd5f169ea-4465-416c-8433-4e812713750f', text: 'Solo un saludo.' }] }
+    const local = { ...editorFor(previous), profile }
+    const draft = recoverAsNewDraft(local, previous)
+    expect(draft).toEqual({ ...editorFor(), profile, recovered: true })
+    expect(dirtyState(draft)).toEqual({ any: true, profile: true, channel: false })
+    const custom = recoverAsNewDraft({ ...local, channel: pilot }, previous)
+    expect(custom.channel).toEqual(pilot)
+    expect(prepareActivation(custom, previous, initial).settings).toBeNull()
+    expect(prepareActivation(custom, undefined, initial).settings).toBeNull()
   })
 
   it('acepta números con formato internacional, rechaza ambigüedades, duplicados y la propia línea', () => {

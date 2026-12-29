@@ -8,7 +8,8 @@ import {
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import {
-  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, prepareActivation, profileComplete, profileDiffers, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
+  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, matchesActivation, prepareActivation, profileComplete, profileDiffers, providerName,
+  recoverAsNewDraft, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
 import { BotConversations } from './BotConversations'
@@ -89,6 +90,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const prepared = snapshot && prepareActivation(editor, bot, snapshot)
   const version = { revision: editor.revision, key_revision: data?.key_revision, publication_id: live?.id || null }
   const newAllowed = !!snapshot && snapshot.state.bots.length < snapshot.max_bots
+  const canSave = !blocked && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
   const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
@@ -193,16 +195,22 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     const id = interrupted.savedId || editor.id
     const current = next.state.bots.find(item => item.id === id)
     if (id && !current) {
+      if (unsaved && interrupted.action !== 'delete') {
+        setEditing(recoverAsNewDraft(editor, bot))
+        return
+      }
       reset(next.state.bots[0])
       setError('El asistente ya no figura en esta cuenta. Se actualizó la lista.')
       return
     }
+    const replacement = interrupted.action === 'activate' && current?.publication?.active && current.publication.id !== live?.id
+      ? current.publication : null
+    const published = replacement && matchesActivation(replacement, editor.revision, prepared?.settings)
     if (current) {
       // A PUT can have succeeded even when the browser never received its
       // response. Adopt the matching revision without discarding local edits.
       const latest = editorFor(current)
       const keepDraft = !interrupted.savedId && dirty.profile && profileDiffers(current.profile, editor.profile)
-      const published = interrupted.action === 'activate' && current.publication?.active && current.publication.id !== live?.id
       setEditing({
         ...(keepDraft ? editor : latest),
         channel: dirty.channel && !published ? editor.channel : latest.channel,
@@ -213,6 +221,11 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       // actually returned by this account, even if it changed in another tab.
       const active = current.publication?.active
       setSection('channel')
+      if (replacement && !published && dirty.channel) {
+        const audience = replacement.audience === 'all' ? 'todos los chats privados' : 'solo pruebas'
+        setError('La publicación activa usa otra configuración en +' + replacement.phone + ' (' + audience + '). Tu selección se conserva en el borrador.')
+        return
+      }
       setNotice(active && !current.publication?.ready ? 'La publicación requiere revisar la conexión de WhatsApp.' :
         active ? 'El asistente está activo. Revisa la línea y los destinatarios.' :
         'El asistente está inactivo. Puedes revisar la configuración antes de activarlo.')
@@ -237,7 +250,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   }
 
   async function save() {
-    if (blocked || !draft.name.trim() || !dirty.profile) return
+    if (!canSave) return
     // Older clients omit this key to preserve unknown rows. This editor
     // explicitly clears the last row even when undo restores a legacy draft.
     const profile = { ...draft, instructions: draft.instructions ?? [] }
@@ -317,6 +330,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         </button>
         {editor.id && <button type="button" disabled={blocked || !newAllowed} aria-label="Nuevo asistente" title="Nuevo asistente" onClick={() => protect(() => reset())} className={secondary + ' !px-2'}><Plus size={18} /></button>}
       </div>}
+      {editor.recovered && !dialog && <div role="status" className="shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+        El asistente ya no figura en esta cuenta. Conservamos tus cambios en un borrador nuevo.
+        {!newAllowed && ' Alcanzaste el máximo de asistentes.'}
+      </div>}
       {(error || notice || !snapshot.encryption_ready) && !dialog && <div role={error ? 'alert' : 'status'} className={'flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs leading-5 ' +
         (error ? 'border-rose-200 bg-rose-50 text-rose-800' : !snapshot.encryption_ready ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900')}>
         {error || !snapshot.encryption_ready ? <AlertCircle className="shrink-0" size={16} /> : <CheckCircle2 className="shrink-0" size={16} />}
@@ -391,8 +408,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 else if (!showChannel) openChat('test')
                 else setSection('channel')
               }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : showChannel ? (!live?.active && !hasAvailableLine(data.lines, bot.id) ? 'Vincular WhatsApp' : 'Ver canal') : 'Probar'}<ArrowRight size={15} /></button> :
-                <button type="button" disabled={blocked || !dirty.profile || !draft.name.trim()} className={primary} onClick={() => void save()}>
-                  {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{!compact && ' borrador'}
+                <button type="button" disabled={!canSave} className={primary} onClick={() => void save()}>
+                  {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{editor.recovered ? ' como nuevo' : !compact && ' borrador'}
                 </button>}
             </>}
           </footer>}

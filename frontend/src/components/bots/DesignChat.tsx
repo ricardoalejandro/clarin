@@ -5,7 +5,7 @@ import { ArrowUp, Check, ChevronDown, KeyRound, Loader2, RotateCcw, Sparkles, Un
 import { button, card, primary, quiet } from './BotFields'
 import { botModelName, profileDiffers, trialFailure, trialHistory, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 import { draftChanges, selectedProfile, validProposal } from './designProposal'
-import { instructionError } from './instructions'
+import { instructionError, validInstructionProposal } from './instructions'
 import type { Result } from './useBotWorkspace'
 type Suggestion = { base: Profile; next: Profile; applied: boolean; partial?: boolean }
 type Props = {
@@ -81,6 +81,12 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
     const proposal = result.result.proposal
     if (!validProposal(proposal, input)) {
       setFailure(result.trialError || trialFailure())
+      return
+    }
+    // A refinement may no longer contain the original text of a paused row.
+    // Check against the operator's draft too, before replacing the proposal.
+    if (input !== profile && !validInstructionProposal(profile.instructions, proposal.profile.instructions)) {
+      setFailure('La propuesta traslada una instrucción a otra fila. Conservamos la propuesta anterior.')
       return
     }
     // Keep the context even when the designer only asks a question. Any
