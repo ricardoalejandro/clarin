@@ -121,7 +121,7 @@ export function BotConversations({ account, user, bot, live, onClose, onDenied }
     void refresh(phone)
   }
   return <AdminFormDialog open size="user" icon={MessagesSquare} title="Conversaciones"
-    description={live.name + ' · +' + live.phone + (live.audience === 'pilot' ? ' · Piloto' : '')}
+    description={live.name + ' · +' + live.phone + (live.audience === 'pilot' ? ' · Solo pruebas' : ' · Todos los chats privados')}
     onClose={onClose} busy={busy === 'write'} bodyClassName="!p-0"
     footer={selected ? <>
       <button type="button" className={quiet} onClick={() => setSelected(undefined)}>Volver</button>

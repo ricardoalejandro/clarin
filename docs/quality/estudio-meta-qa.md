@@ -15,7 +15,7 @@ La primera comprobación de conectividad obtuvo texto de OpenAI, pero aceptó un
 
 ### Configuración y modelo por asistente
 
-- En una cuenta de pruebas sin publicaciones ni dispositivos, el ensayo local anterior admite `CLARIN_BOTS_QA_SUITE=design` para preparar y refinar el perfil sin guardarlo (dos consultas), `models` para probar el mismo ejemplo con los cuatro modelos (cuatro consultas) y `replies` para los casos originales (cuatro consultas). Se requiere autorización para el gasto. Espacia los ensayos para respetar las cinco consultas privadas por minuto. Los borradores sintéticos se retiran al finalizar.
+- En una cuenta de pruebas sin publicaciones ni dispositivos, el ensayo local anterior admite `CLARIN_BOTS_QA_SUITE=design` para preparar y refinar el perfil sin guardarlo (dos consultas), `models` para probar el mismo ejemplo con los cuatro modelos (cuatro consultas), `detail` para contrastar instrucciones de varios pasos con Luna y Sol (dos consultas) y `replies` para los casos originales (cuatro consultas). Se requiere autorización para el gasto. Espacia los ensayos para respetar las cinco consultas privadas por minuto. Los borradores sintéticos se retiran al finalizar.
 - Las pruebas de navegador simulan el retorno de Dispositivos y exigen selección y confirmación explícitas. Cubren las propuestas pendientes, la corrección manual, los fallos de red, la configuración de un perfil sin nombre inicial y el reinicio de la prueba tras cambiar de modelo.
 - PostgreSQL comprueba la separación de cuentas, los permisos, el cupo compartido y las revisiones de la clave. Ni diseñar un perfil ni cambiar el modelo del borrador puede publicar cambios. Una línea QR publicada debe seguir usando el perfil y el modelo que se probaron y confirmaron.
 

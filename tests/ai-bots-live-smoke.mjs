@@ -7,7 +7,7 @@ import { chromium, expect } from '@playwright/test'
 
 const env = process.env
 const suite = env.CLARIN_BOTS_QA_SUITE || 'replies'
-assert.ok(['design', 'models', 'replies'].includes(suite))
+assert.ok(['design', 'models', 'detail', 'replies'].includes(suite))
 assert.ok(env.CLARIN_BOTS_LIVE_QA === '1' && env.CLARIN_QA_USER && env.CLARIN_QA_PASSWORD,
   'Requires explicit live QA consent and local test account credentials.')
 const base = new URL(env.PLAYWRIGHT_BASE_URL || 'http://localhost:3001')
@@ -80,8 +80,13 @@ try {
   } else {
     await button('Atención').click()
     await page.getByLabel('Nombre del asistente').fill(name)
+    if (suite === 'detail') {
+      await page.getByLabel(/^Personalidad/).fill('Guía las inscripciones en español. Explica cada paso, qué llevar y cuándo acudir, con un cierre breve.')
+      await page.getByLabel(/^Qué puede responder/).fill('Horarios, inscripciones, requisitos de ingreso y próximos pasos.')
+    }
     await settings.getByRole('button', { name: /Conocimiento/ }).click()
-    await knowledge.fill(suite === 'models' ? hours : 'test')
+    const admission = 'Para ingresar al taller se completa la ficha en recepción, se presenta una foto y se asiste a una orientación de 30 minutos. La orientación se realiza los sábados a las 11:00.'
+    await knowledge.fill(suite === 'detail' ? admission : suite === 'models' ? hours : 'test')
     const [saved, loaded] = await Promise.all([response('POST'), snapshot(), button('Guardar borrador').click()])
     const id = (await saved.json()).bot_id
     assert.ok(saved.ok() && id && !previous.has(id))
@@ -117,11 +122,16 @@ try {
           assert.ok(/horario/i.test(reply.text) && /equipo|persona|asesor|alguien|agente/i.test(reply.text), 'Missing next step')
         }
         if (kind === 'known') assert.ok(/9|nueve/i.test(reply.text) && /18|6|seis/i.test(reply.text), 'Missing weekday hours')
+        if (kind === 'detail') {
+          const facts = [/ficha/i, /recepci[oó]n/i, /foto/i, /orientaci[oó]n/i, /30|treinta|media hora/i, /s[aá]bado/i, /11|once/i]
+          assert.ok(facts.every(fact => fact.test(reply.text)), 'Missing instructions for ' + model)
+        }
         if (kind === 'saturday') assert.ok(/10|diez/i.test(reply.text) && /13|1:00|una|1\s*p/i.test(reply.text), 'Lost context for Saturday')
       }
       await expect(region).not.toContainText(/Elegir línea|24 h/)
       await expect(input).toHaveValue('')
-      if (env.CLARIN_BOTS_CAPTURE_DIR) await region.screenshot({ path: join(env.CLARIN_BOTS_CAPTURE_DIR, (model || kind) + '.png') })
+      const label = kind === 'detail' ? kind + '-' + model : model || kind
+      if (env.CLARIN_BOTS_CAPTURE_DIR) await region.screenshot({ path: join(env.CLARIN_BOTS_CAPTURE_DIR, label + '.png') })
       console.log('OK', kind, model)
     }
     try {
@@ -133,9 +143,10 @@ try {
         await checkDraft()
         assert.equal(own().tested, false)
       }
-      if (suite === 'models') {
+      if (suite === 'models' || suite === 'detail') {
         await settings.getByRole('button', { name: 'Perfil' }).click()
-        for (const [index, model] of ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'].entries()) {
+        const models = suite === 'detail' ? ['gpt-6-luna', 'gpt-6.2-sol'] : ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra']
+        for (const [index, model] of models.entries()) {
           const radio = page.locator('input[name="bot-model"][value="' + model + '"]')
           if (index > 0) {
             await radio.locator('..').click()
@@ -144,7 +155,8 @@ try {
             assert.equal(own().profile.model, model)
           }
           await expect(radio).toBeChecked()
-          await ask(question, 'known', 0, model)
+          if (suite === 'detail') await ask('Explícame paso a paso cómo ingresar al taller, qué debo llevar, dónde, a qué hora y cuánto dura la orientación.', 'detail', 0, model)
+          else await ask(question, 'known', 0, model)
         }
       } else {
         await ask('Deseo solicitar un reembolso', 'refund')

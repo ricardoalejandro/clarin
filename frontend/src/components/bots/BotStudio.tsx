@@ -306,7 +306,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
             <fieldset disabled={saving} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
               {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready}>
-                {layout.library && <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
+                {layout.library ? <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</> :
+                  hasChanges && <>La versión activa usa {botModelName(live.model || snapshot.model)}.</>}
                 {!live.ready && ' Revisa la conexión y los permisos de la línea.'}
                 {hasChanges && ' La nueva versión sigue en borrador.'}
               </Note>}
@@ -349,7 +350,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 {page.id === 'design' && designPending && <span aria-label="Cambios pendientes" className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
               </button>)}
           </div>}
-          <DesignChat key={designSession + ':' + data.key_revision} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
+          {/* Keep unsent instructions when adding the first key. A rotation or removal starts a fresh conversation. */}
+          <DesignChat key={designSession + ':' + Math.max(1, data.key_revision)} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
             sending={busy === 'design'} snapshot={snapshot} onKey={() => show('openai')} onPending={setDesignPending}
             onAsk={(profile, question, history) => mutate({ action: 'design', method: 'POST', path: '/design', data: { key_revision: data.key_revision, profile, question, history } })}
             onApply={profile => {

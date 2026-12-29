@@ -114,11 +114,14 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
           <p className="ml-auto w-fit max-w-[92%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-emerald-100 px-3 py-2.5 text-emerald-950">{turn.question}</p>
           <p className="flex items-start gap-2 whitespace-pre-wrap"><Sparkles aria-hidden size={15} className="mt-0.5 shrink-0 text-emerald-700" />{turn.answer}</p>
         </div>)}
-        {sending && <div role="status" className="flex items-center gap-2 text-xs text-emerald-800"><Loader2 className="motion-safe:animate-spin" size={16} />Preparando la propuesta…</div>}
+        {sending && <div className="space-y-3">
+          <p className="ml-auto w-fit max-w-[92%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-emerald-100 px-3 py-2.5 text-emerald-950">{question}</p>
+          <div role="status" className="flex items-center gap-2 text-xs text-emerald-800"><Loader2 className="motion-safe:animate-spin" size={16} />Preparando la propuesta…</div>
+        </div>}
       </div>
       {suggestion && !sending && <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         {pending && <>
-          <details key={turns.length} className="group text-xs">
+          <details key={turns.length} className="group peer text-xs">
             <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-semibold text-slate-800">
               Revisar {changed.length} {changed.length === 1 ? 'cambio' : 'cambios'}<ChevronDown className="shrink-0 group-open:rotate-180" size={15} aria-hidden />
             </summary>
@@ -129,7 +132,8 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
               </div>)}
             </dl>
           </details>
-          <p className="mb-3 text-xs leading-5 text-slate-600">{outdated ? 'El borrador cambió. Escribe de nuevo para usar la última versión.' : changed.map(key => labels[key]).join(' · ')}</p>
+          {outdated ? <p className="mb-3 text-xs leading-5 text-amber-800">El borrador cambió. Escribe de nuevo para usar la última versión.</p> :
+            <p className="mb-3 text-xs leading-5 text-slate-600 peer-open:hidden max-[460px]:hidden">{changed.map(key => labels[key]).join(' · ')}</p>}
           <div className="flex flex-wrap items-center gap-1">
             <button type="button" className={primary + ' flex-1 !shrink !px-2 !text-xs'} disabled={busy || stale || !!outdated}
               onClick={() => { onApply(suggestion.next); setSuggestion({ ...suggestion, applied: true }) }}>Aplicar al borrador</button>
@@ -140,6 +144,8 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
           <Check size={15} className="text-emerald-700" /><span className="min-w-24 flex-1 font-medium text-emerald-800">Cambios aplicados</span>
           {!outdated && <button type="button" className={quiet + ' !px-2 !text-xs'} disabled={busy || stale} onClick={() => { onApply(suggestion.base); clear() }}><Undo2 size={13} />Deshacer</button>}
         </div>}
+        {suggestion.applied && !outdated && !profile.knowledge.trim() &&
+          <p className="mt-1 text-xs leading-5 text-slate-600">Falta información verificada. Puedes dármela aquí o añadirla en Conocimiento.</p>}
       </div>}
     </div>
     <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white p-3">
