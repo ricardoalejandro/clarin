@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useDraftNavigation } from '@/hooks/useDraftNavigation'
 import { AlertCircle, CheckCircle2, CircleHelp, Clock3, FilePenLine, Infinity as Meta, Megaphone, Plug, RefreshCw, X } from 'lucide-react'
 import { Activity, OperationDialog } from './Activity'
 import type { Promotion } from './instagramPromotion'
@@ -83,12 +84,7 @@ export function MetaStudio(owner: Owner) {
     }
     previousAds.current = adsGeneration
   }, [adsGeneration])
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  const exit = useDraftNavigation(dirty && !!data && !!social && !studio.blocked, social, ad)
 
   const submit = useCallback(async (body: SaveRequest) => {
     const opener = document.activeElement
@@ -255,6 +251,12 @@ export function MetaStudio(owner: Owner) {
     {modal && <OperationDialog key={modal.data.operation.id} data={modal.data} owner={owner} studio={studio} allowConfirm={modal.confirming} opener={modal.opener}
       copy={target => copyPost(modal.data, target)} preserveChanges={preserveChanges}
       step={step} prepareNext={prepareNext} close={() => setModal(undefined)} edit={() => resume(modal)} success={concluded} />}
+    {exit.confirming && <StudioDialog title="¿Salir sin guardar?" onClose={exit.stay} footer={<>
+      <button type="button" className={studioSecondary} onClick={exit.stay}>Seguir editando</button>
+      <button type="button" className={studioPrimary} onClick={exit.leave}>Salir sin guardar</button>
+    </>}>
+      <p>Si sales de Estudio Meta, perderás los cambios sin guardar de Publicaciones y Publicidad.</p>
+    </StudioDialog>}
     {replacing && <StudioDialog title={replacing.title} onClose={() => setReplacing(undefined)} footer={<>
       <button type="button" className={studioSecondary} onClick={() => setReplacing(undefined)}>Volver</button>
       <button type="button" className={studioPrimary} onClick={() => { replacing.run(studio); setReplacing(undefined) }}>Descartar cambios</button></>}>

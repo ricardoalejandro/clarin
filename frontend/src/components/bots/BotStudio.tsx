@@ -6,6 +6,7 @@ import {
   ListChecks, Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Workflow, X,
 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
+import { useDraftNavigation } from '@/hooks/useDraftNavigation'
 import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import {
   botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, matchesActivation, prepareActivation, profileComplete, profileDiffers, providerName,
@@ -122,12 +123,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     if (!editing && data?.bots[0]) setEditing(editorFor(data.bots[0]))
   }, [denied, interrupted, data, editing])
 
-  useEffect(() => {
-    if (!unsaved) return
-    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-    window.addEventListener('beforeunload', beforeUnload)
-    return () => window.removeEventListener('beforeunload', beforeUnload)
-  }, [unsaved])
+  const exit = useDraftNavigation(unsaved && !denied, editing, designPending)
 
   // Refresh device availability after linking in another tab without resetting
   // the editor, the selected audience, or either of the private conversations.
@@ -443,7 +439,15 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       {dialog === 'openai' && <OpenAIKeyDialog snapshot={snapshot} busy={saving} error={error} onClose={close} onSave={key => void saveKey(key)} />}
       {dialog === 'conversations' && live?.active && live.ready &&
         <BotConversations account={account} user={user} live={live} bot={editor.id} onClose={close} onAccessFailure={accessFailure} />}
-      {dialog && ['discard', 'delete', 'activate', 'pause'].includes(dialog) && <AdminFormDialog open size="role"
+    {exit.confirming && <AdminFormDialog open size="role" icon={CircleAlert}
+      title="¿Salir sin guardar?" description="Hay cambios pendientes en el asistente." onClose={exit.stay}
+      footer={<>
+        <button type="button" className={quiet} onClick={exit.stay}>Seguir editando</button>
+        <button type="button" className={button + ' bg-rose-700 text-white hover:bg-rose-800'} onClick={exit.leave}>Salir sin guardar</button>
+      </>}>
+      <p className="text-sm leading-6">Si sales, perderás las ediciones sin guardar y las propuestas del chat.</p>
+    </AdminFormDialog>}
+    {dialog && ['discard', 'delete', 'activate', 'pause'].includes(dialog) && <AdminFormDialog open size="role"
         title={dialog === 'discard' ? '¿Descartar los cambios?' : dialog === 'pause' ? '¿Pausar el asistente?' : dialog === 'delete' ? '¿Eliminar el asistente?' : 'Confirmar publicación'}
         description={dialog === 'discard' ? 'Se perderán los cambios sin guardar y las propuestas del chat.' : bot?.profile.name}
         icon={dialog === 'activate' ? Play : dialog === 'pause' ? Pause : CircleAlert} busy={saving} onClose={close}

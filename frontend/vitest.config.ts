@@ -42,6 +42,7 @@ export default defineConfig({
       'src/lib/avatarImageEditor.test.ts',
       'src/lib/imageViewportGeometry.test.ts',
       'src/hooks/useImageViewportGestures.test.tsx',
+      'src/hooks/useDraftNavigation.test.tsx',
       'src/components/image-viewer/**/*.test.{ts,tsx}',
       'src/lib/programRoutePolicy.test.ts',
       'src/lib/mobileApp.test.ts',

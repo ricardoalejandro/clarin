@@ -159,6 +159,29 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   return { actions, data, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
+test('Bots · protege la edición al usar Atrás y respeta la salida confirmada', async ({ page }) => {
+  const fixture = await openStudio(page, 1440)
+  await page.route('**/api/document-templates?*', route => route.fulfill({ json: { success: true, templates: [], total: 0, has_more: false, next_cursor: '' } }))
+  await page.getByRole('link', { name: 'Plantillas', exact: true }).click()
+  await expect(page).toHaveURL(baseURL + '/dashboard/documents')
+  await expect(page.getByRole('heading', { name: 'Plantillas', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Bots', exact: true }).click()
+  const name = page.getByLabel('Nombre del asistente')
+  await name.fill('Atención de prueba')
+  await page.goBack()
+  const prompt = page.getByRole('dialog', { name: '¿Salir sin guardar?' })
+  await expect(prompt).toBeVisible()
+  await expect(page).toHaveURL(baseURL + '/dashboard/bots')
+  await page.keyboard.press('Escape')
+  await expect(prompt).toBeHidden()
+  await expect(name).toHaveValue('Atención de prueba')
+  await page.goBack()
+  await prompt.getByRole('button', { name: 'Salir sin guardar', exact: true }).click()
+  await expect(page).toHaveURL(baseURL + '/dashboard/documents')
+  expect(fixture.actions).toEqual([])
+  fixture.verify()
+})
+
 async function capture(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready)
   const overflow = await page.evaluate(() => {
@@ -572,7 +595,7 @@ test.describe('Recuperación', () => {
     const bot = app.data.bots[0]
     bot.publication = { ...bot.publication!, id: 'concurrente', active: true, audience: 'all', pilot_phones: [], daily_limit: 95 }
     await button(page, 'Comprobar acceso').click()
-    await expect(page.getByRole('alert')).toContainText('otra configuración en +51900000001 (todos los chats privados)')
+    await expect(page.getByRole('alert').filter({ hasText: 'otra configuración' })).toContainText('otra configuración en +51900000001 (todos los chats privados)')
     await expect(line).toBeChecked()
     await expect(contacts).toHaveValue(recipients)
     await expect(limit).toHaveValue('65')
