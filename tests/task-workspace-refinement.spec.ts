@@ -151,7 +151,6 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
   let failNextAttachmentUpload = false
   let failNextCreateStatus = 0
   let requireNextBulkParticipantGrant = false
-  let createDelayMs = 0
   let nextCreateWait: Promise<void> | undefined
 
   if (process.env.PLAYWRIGHT_LOCAL_SERVER === '1') {
@@ -547,7 +546,6 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
       const wait = nextCreateWait
       nextCreateWait = undefined
       if (wait) await wait
-      if (createDelayMs) await new Promise(resolve => setTimeout(resolve, createDelayMs))
       await json(route, { task: created, operation_id: body.operation_id }, 201)
       setTimeout(() => workspaceSocket?.send(JSON.stringify({ event: 'task_update', data: { action: 'created', task: created, operation_id: body.operation_id } })), 20)
       return
@@ -748,7 +746,6 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
         start_at: '2026-08-23T10:00:00.000Z', due_at: '2026-08-23T11:00:00.000Z', is_all_day: false,
       }, ...createdTasks]
     },
-    setCreateDelay: (milliseconds: number) => { createDelayMs = milliseconds },
     holdNextCreate: () => {
       let release!: () => void
       nextCreateWait = new Promise(resolve => { release = resolve })
@@ -2348,28 +2345,39 @@ test.describe('Clarin Work workspace refinement', () => {
     await expect(listbox).toBeVisible()
     const listSearch = listbox.getByPlaceholder('Buscar listas…')
     await listSearch.press('Control+Enter')
-    await page.waitForTimeout(80)
-    expect(mock.createWrites).toHaveLength(0)
+    await expect(listbox).toBeVisible()
     await listSearch.press('Escape')
     await expect(listbox).toHaveCount(0)
     await expect(dialog).toBeVisible()
+    expect(mock.createWrites).toHaveLength(0)
 
-    mock.setCreateDelay(180)
-    await firstTitle.focus()
-    await page.keyboard.press('Control+Enter')
-    await page.keyboard.press('Control+Enter')
-    await expect.poll(() => mock.createWrites.length).toBe(1)
+    const release = mock.holdNextCreate()
+    try {
+      await firstTitle.focus()
+      await page.keyboard.press('Control+Enter')
+      await page.keyboard.press('Control+Enter')
+      await expect.poll(() => mock.createWrites.length).toBe(1)
+      await expect(dialog).toHaveAttribute('aria-busy', 'true')
+      await page.keyboard.press('Control+Enter')
+    } finally {
+      release()
+    }
     await expect(dialog).toHaveCount(0)
+    const created = page.locator('[data-task-list-row^="task-created-"]')
+    await expect(created).toHaveCount(1)
+    await expect(created).toContainText('Creación única con Control')
+    expect(mock.createWrites).toHaveLength(1)
 
-    mock.setCreateDelay(0)
     await page.getByRole('button', { name: 'Nueva tarea' }).click()
     dialog = page.getByRole('dialog', { name: 'Crear una tarea' })
     const secondTitle = dialog.getByPlaceholder('¿Qué hay que lograr?')
     await secondTitle.fill('Creación con Command')
     await secondTitle.press('Meta+Enter')
-    await expect.poll(() => mock.createWrites.length).toBe(2)
-    expect(mock.createWrites.map(write => write.title)).toEqual(['Creación única con Control', 'Creación con Command'])
+    await page.keyboard.press('Meta+Enter')
     await expect(dialog).toHaveCount(0)
+    await expect(created).toHaveCount(2)
+    expect(mock.createWrites.map(write => write.title)).toEqual(['Creación única con Control', 'Creación con Command'])
+    expect(mock.createWrites[1].operation_id).not.toBe(mock.createWrites[0].operation_id)
   })
 
   test('keeps the expanded creation draft and focus after a Ctrl+Enter conflict, then closes only after retry succeeds', async ({ page }) => {
@@ -2728,7 +2736,16 @@ test.describe('Clarin Work workspace refinement', () => {
     expect(mock.createWrites).toHaveLength(0)
     await composer.getByRole('button', { name: /Selecciona una lista/ }).click()
     await page.getByRole('option', { name: /Trabajo principal/ }).click()
-    await title.press('Enter')
+    const release = mock.holdNextCreate()
+    try {
+      await title.press('Enter')
+      await expect.poll(() => mock.createWrites.length).toBe(1)
+      await expect(title).toBeDisabled()
+      await expect(composer.getByRole('button', { name: 'Crear', exact: true })).toBeDisabled()
+      await page.keyboard.press('Enter')
+    } finally {
+      release()
+    }
     const created = page.locator('[data-task-list-row^="task-created-"]')
     await expect(created).toHaveCount(1)
     await expect(page.locator('#task-search')).toHaveValue('acta')

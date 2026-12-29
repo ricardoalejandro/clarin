@@ -145,6 +145,9 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   const fileRef = useRef<HTMLInputElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
+  // The ref owns the synchronous lock. React may render before setSaving
+  // commits or accept another shortcut before the parent commits open=false.
+  // Release only on a recoverable error or a new editor session.
   const savingRef = useRef(false)
   const attachmentObjectURLsRef = useRef(new Map<string, string>())
   const dirtyRef = useRef(false)
@@ -153,7 +156,6 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   const closeDecisionPromiseRef = useRef<Promise<boolean> | null>(null)
   const taskWindow = useTaskWindow({ storageKey: 'clarin:tasks:editor-window', storageScope, defaultMode: 'floating', defaultWidth: 980, defaultHeight: 820, minWidth: 560, minHeight: 520, align: 'center' })
   onCloseRef.current = onClose
-  savingRef.current = saving
   dirtyRef.current = dirty || dateFields.dirty
   const markDirty = () => setDirty(true)
 
@@ -425,9 +427,8 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   useEffect(() => () => settleCloseDecision(false), [settleCloseDecision])
 
   const save = async (confirmGrants = false) => {
-    if (!dateFields.validate()) return false
+    if (savingRef.current || !taskEditable || !dateFields.validate() || !canSave) return false
     const submittedStart = dateFields.value('start', startAt), submittedDue = dateFields.value('due', dueAt)
-    if (!taskEditable || !canSave || savingRef.current) return false
     const creationSession = creationSessionRef.current
     savingRef.current = true
     setSaving(true)
@@ -435,9 +436,9 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
     if (saveIntent === 'retry-attachments' && createdTask) {
       const failed = await uploadCreationAttachments(createdTask.id, creationSession)
       if (creationSession !== creationSessionRef.current) return false
-      savingRef.current = false
-      setSaving(false)
       if (failed) {
+        savingRef.current = false
+        setSaving(false)
         setError(`La tarea ya está creada. ${failed} ${failed === 1 ? 'archivo sigue pendiente' : 'archivos siguen pendientes'}; puedes reintentar sin duplicarla.`)
         return false
       }
@@ -490,7 +491,7 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
             confirm_grants: body.confirm_grants,
           })
         : await apiPost<TaskMutationResponse>('/api/tasks', body)
-    if (!task && creationSession !== creationSessionRef.current) {
+    if (creationSession !== creationSessionRef.current) {
       onOperation?.(operationId, false)
       return false
     }
@@ -500,6 +501,10 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
         setError('')
       } else if (task && result.status === 409) {
         const latest = await apiGet<{ task: Task }>(`/api/tasks/${task.id}`)
+        if (creationSession !== creationSessionRef.current) {
+          onOperation?.(operationId, false)
+          return false
+        }
         if (latest.success && latest.data?.task) setEditVersion(latest.data.task.version || editVersion)
         setError('La tarea cambió en otra sesión. Conservamos todos tus campos; revisa y vuelve a guardar sobre la versión más reciente.')
       } else if (!task && (!result.status || result.status >= 500 || result.status === 408)) {
@@ -527,20 +532,16 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
       setDirty(false)
       const failed = await uploadCreationAttachments(result.data.task.id, creationSession)
       if (creationSession !== creationSessionRef.current) return false
-      savingRef.current = false
-      setSaving(false)
       if (failed) {
+        savingRef.current = false
+        setSaving(false)
         setError(`La tarea quedó creada correctamente. ${failed} ${failed === 1 ? 'archivo no pudo adjuntarse' : 'archivos no pudieron adjuntarse'}; reintenta y no crearemos otra tarea.`)
         // The task already exists and the enclosing retry controls now own
         // the remaining upload work. Closing only the expanded editor exposes
         // those controls without ever creating the task again.
         return true
       }
-      onClose()
-      return true
     }
-    savingRef.current = false
-    setSaving(false)
     onClose()
     return true
   }

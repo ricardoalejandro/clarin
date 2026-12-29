@@ -348,20 +348,44 @@ describe('TaskEditorModal', () => {
     expect(apiPost).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({ manual_progress: 63, progress: 63 }))
   })
 
-  it('ignores repeated submit shortcuts while a request is active', async () => {
-    let resolveCreate!: (value: { success: true; data: { task: Task } }) => void
-    vi.mocked(apiPost).mockReturnValue(new Promise(resolve => { resolveCreate = resolve }))
-    renderEditor()
+  it.each(['immediate', 'delayed'])('locks %s submissions until the parent closes the editor and resets only on reopen', async timing => {
+    const reply = { success: true, data: { task: savedTask } }
+    let release!: () => void
+    if (timing === 'delayed') {
+      vi.mocked(apiPost).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(reply) }))
+    }
+    vi.mocked(apiPost).mockResolvedValue(reply)
+    // The parent may receive another keyboard event before React commits open=false.
+    const onClose = vi.fn().mockImplementationOnce(() => {
+      fireEvent.keyDown(screen.getByPlaceholderText('¿Qué hay que lograr?'), { key: 'Enter', ctrlKey: true })
+    })
+    const rendered = renderEditor({ onClose })
     const title = screen.getByPlaceholderText('¿Qué hay que lograr?')
     fireEvent.change(title, { target: { value: 'Una sola tarea' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Crear tarea' })).toBeEnabled())
-
     fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true })
-    fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true, repeat: true })
+    if (timing === 'delayed') {
+      rendered.rerender(<TaskEditorModal {...rendered.props} />)
+      fireEvent.keyDown(title, { key: 'Enter', ctrlKey: true, repeat: true })
+      fireEvent.keyDown(title, { key: 'Enter', metaKey: true })
+      expect(apiPost).toHaveBeenCalledTimes(1)
+      await act(async () => release())
+    }
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    rendered.rerender(<TaskEditorModal {...rendered.props} />)
+    fireEvent.keyDown(title, { key: 'Enter', metaKey: true })
     expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(rendered.props.onSaved).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'Crear una tarea' })).toHaveAttribute('aria-busy', 'true')
 
-    resolveCreate({ success: true, data: { task: savedTask } })
-    await waitFor(() => expect(screen.queryByLabelText('Guardando')).not.toBeInTheDocument())
+    rendered.rerender(<TaskEditorModal {...rendered.props} open={false} />)
+    rendered.rerender(<TaskEditorModal {...rendered.props} defaultTitle="Otra tarea" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tarea' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(2))
+    const writes = vi.mocked(apiPost).mock.calls.map(call => call[1]) as Array<{ operation_id: string; title: string }>
+    expect(writes.map(write => write.title)).toEqual(['Una sola tarea', 'Otra tarea'])
+    expect(writes[1].operation_id).not.toBe(writes[0].operation_id)
   })
 
   it('keeps the expanded description draft and focus after a create conflict', async () => {
@@ -418,7 +442,10 @@ describe('TaskEditorModal', () => {
     vi.mocked(apiUpload)
       .mockResolvedValueOnce({ success: false, error: 'sin conexión' })
       .mockResolvedValueOnce({ success: true, data: { success: true, attachment, operation_id: 'attachment-operation' } })
-    const { props } = renderEditor()
+    const onClose = vi.fn().mockImplementationOnce(() => {
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Crear una tarea' }), { key: 'Enter', ctrlKey: true })
+    })
+    const { props } = renderEditor({ onClose })
     fireEvent.change(screen.getByPlaceholderText('¿Qué hay que lograr?'), { target: { value: 'Nueva tarea' } })
     const formFields = screen.getByPlaceholderText('¿Qué hay que lograr?').closest('[aria-disabled]')
     expect(formFields).not.toHaveAttribute('inert')
@@ -442,9 +469,9 @@ describe('TaskEditorModal', () => {
     expect(props.onSaved).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Reintentar 1 adjunto' }))
-    await waitFor(() => expect(apiUpload).toHaveBeenCalledTimes(2))
-    expect(apiPost).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1))
+    expect(apiUpload).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenCalledTimes(1)
   })
 
   it('confirms an explicit Edit grant and retries without losing the draft', async () => {
@@ -527,6 +554,37 @@ describe('TaskEditorModal', () => {
 
 
 describe('TaskEditorModal creation session', () => {
+  it.each(['edit', 'conflict reload'])('keeps a new creation locked when an old %s settles', async phase => {
+    type Reply = Awaited<ReturnType<typeof apiPost>>
+    let finishPrevious!: (value: Reply) => void
+    let finishCurrent!: (value: Reply) => void
+    const previous = new Promise<Reply>(resolve => { finishPrevious = resolve })
+    vi.mocked(apiPost).mockImplementationOnce(() => new Promise(resolve => { finishCurrent = resolve }))
+    if (phase === 'edit') {
+      vi.mocked(apiPut).mockReturnValueOnce(previous)
+    } else {
+      vi.mocked(apiPut).mockResolvedValueOnce({ success: false, status: 409 })
+      vi.mocked(apiGet).mockReturnValueOnce(previous)
+    }
+    const task = { ...savedTask, permissions: { can_edit: true } } as Task
+    const rendered = renderEditor({ task })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(phase === 'edit' ? apiPut : apiGet).toHaveBeenCalledTimes(1))
+    rendered.rerender(<TaskEditorModal {...rendered.props} open={false} />)
+    rendered.rerender(<TaskEditorModal {...rendered.props} task={undefined} defaultTitle="Nueva sesión" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tarea' }))
+    await act(async () => finishPrevious({ success: true, data: { task } }))
+    expect(screen.queryByText(/La tarea cambió en otra sesión/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled()
+    fireEvent.keyDown(screen.getByDisplayValue('Nueva sesión'), { key: 'Enter', ctrlKey: true })
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(rendered.props.onSaved).not.toHaveBeenCalled()
+    expect(rendered.props.onClose).not.toHaveBeenCalled()
+    await act(async () => finishCurrent({ success: true, data: { task: { ...savedTask, id: 'current' } } }))
+    expect(rendered.props.onSaved).toHaveBeenCalledTimes(1)
+    expect(rendered.props.onClose).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['success', 'unknown'])('ignores the previous session %s after a forced close and a new creation', async outcome => {
     type CreationReply = Awaited<ReturnType<typeof apiPost>>
     let finishPrevious!: (value: CreationReply) => void

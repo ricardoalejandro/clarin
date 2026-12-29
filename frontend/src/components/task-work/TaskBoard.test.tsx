@@ -321,6 +321,39 @@ describe('TaskBoard semantic visibility', () => {
     expect(onMore).toHaveBeenCalledWith(undefined, expect.objectContaining({ title: 'Acordar agenda', listId: '', statusId: '' }))
   })
 
+  it('ignores Enter while clearing a completed quick draft and accepts the next explicit creation', async () => {
+    const drafts = createTaskInlineDrafts()
+    const scope = 'account:user:env:list:1'
+    const onCreated = vi.fn()
+    vi.mocked(apiPost).mockResolvedValue({ success: true, data: { task: task('high', 2) } })
+    render(<TaskInlineDraftContext.Provider value={{ drafts, scope }}>
+      <TaskInlineCreate {...props} onCreated={onCreated} onMore={vi.fn()} />
+    </TaskInlineDraftContext.Provider>)
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Agregar tarea' }))
+    const name = () => screen.getByRole('textbox', { name: 'Nombre de la tarea' })
+    open()
+    const title = name()
+    fireEvent.change(title, { target: { value: 'Primera tarea' } })
+    // Exercise an event before React unmounts the title after the store clears.
+    const unsubscribe = drafts.subscribe(() => {
+      if (!onCreated.mock.calls.length) return
+      unsubscribe()
+      fireEvent.keyDown(title, { key: 'Enter' })
+    })
+    fireEvent.keyDown(title, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Agregar tarea' })).toBeVisible())
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    expect(onCreated).toHaveBeenCalledTimes(1)
+    open()
+    expect(name()).toHaveValue('')
+    fireEvent.change(name(), { target: { value: 'Segunda tarea' } })
+    fireEvent.keyDown(name(), { key: 'Enter' })
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(2))
+    const writes = vi.mocked(apiPost).mock.calls.map(call => call[1]) as Array<{ operation_id: string; title: string }>
+    expect(writes.map(write => write.title)).toEqual(['Primera tarea', 'Segunda tarea'])
+    expect(writes[1].operation_id).not.toBe(writes[0].operation_id)
+  })
+
   it('waits for explicit participant access before replaying the same operation', async () => {
     const onCreated = vi.fn()
     vi.mocked(apiPost)

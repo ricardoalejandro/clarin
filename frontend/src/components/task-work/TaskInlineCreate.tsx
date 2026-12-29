@@ -125,7 +125,9 @@ function Composer({
     dateFields.reset()
   }
   const create = async (confirmGrants = false) => {
-    if (!title.trim() || !ownerId || !list || !targetStatus || drafts.read(draftKey)?.saving || (!confirmGrants && grantPrompt.length)) return
+    // A completed draft may already be cleared while its input still receives Enter.
+    if (!stored?.open || stored.saving || drafts.read(draftKey) !== stored) return
+    if (!title.trim() || !ownerId || !list || !targetStatus || (!confirmGrants && grantPrompt.length)) return
     if (!dateFields.validate()) return
     const latestDate = dateFields.value('due', dueDate)
     const dueAt = taskDueDateOnlyValue(latestDate)
