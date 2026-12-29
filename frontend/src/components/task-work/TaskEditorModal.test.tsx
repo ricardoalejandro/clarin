@@ -334,6 +334,20 @@ describe('TaskEditorModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps advanced options folded and submits the live progress when the shortcut precedes blur', async () => {
+    vi.mocked(apiPost).mockResolvedValue({ success: true, data: { task: savedTask } })
+    renderEditor()
+    const advanced = document.querySelector<HTMLDetailsElement>('[data-task-advanced]')!
+    expect(advanced.open).toBe(false)
+    fireEvent.change(screen.getByPlaceholderText('¿Qué hay que lograr?'), { target: { value: 'Informe de tareas' } })
+    fireEvent.click(advanced.querySelector('summary')!)
+    const progress = screen.getByRole('spinbutton', { name: 'Porcentaje manual' })
+    fireEvent.change(progress, { target: { value: '63' } })
+    fireEvent.keyDown(progress, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1))
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({ manual_progress: 63, progress: 63 }))
+  })
+
   it('ignores repeated submit shortcuts while a request is active', async () => {
     let resolveCreate!: (value: { success: true; data: { task: Task } }) => void
     vi.mocked(apiPost).mockReturnValue(new Promise(resolve => { resolveCreate = resolve }))

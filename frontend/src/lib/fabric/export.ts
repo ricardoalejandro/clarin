@@ -5,7 +5,16 @@ export const DOCUMENT_EXPORT_PROFILES = {
   balanced: { label: 'Equilibrado', dpi: 150, quality: 0.85 },
   print: { label: 'Impresión', dpi: 300, quality: 0.95 },
 } as const
-export interface ExportOptions { format: 'png' | 'pdf' | 'jpeg'; multiplier?: number; dpi?: number; quality?: number; scope?: 'page' | 'selection'; transparent?: boolean; signal?: AbortSignal }
+export interface ExportOptions {
+  format: 'png' | 'pdf' | 'jpeg'
+  multiplier?: number
+  dpi?: number
+  quality?: number
+  scope?: 'page' | 'selection'
+  transparent?: boolean
+  signal?: AbortSignal
+  jpegFrame?: { width: number; height: number }
+}
 export interface DocumentRenderSnapshot { canvasJson: Record<string, unknown>; width: number; height: number }
 export function documentExportGeometry(width: number, height: number, options: Pick<ExportOptions, 'dpi' | 'multiplier'>) {
   if (![width, height].every(n => Number.isFinite(n) && n > 0 && n <= 1e7)) throw new Error('El área de exportación no es válida.')
@@ -31,10 +40,29 @@ export async function renderDocumentSnapshotWithPreview(snapshot: DocumentRender
     canvas.setViewportTransform([1, 0, 0, 1, 0, 0]); canvas.renderAll(); abortCheck(options.signal)
     const quality = Math.min(1, Math.max(0.1, options.quality ?? 0.85))
     const element = canvas.toCanvasElement(geometry.multiplier, { left: 0, top: 0, width: snapshot.width, height: snapshot.height })
+    let output = element
     try {
+      // Frame the rendered page before the first JPEG encoding. Keep Fabric's
+      // original page bounds so a background photo never expands into the margins.
+      if (options.format === 'jpeg' && options.jpegFrame) {
+        const { width, height } = options.jpegFrame
+        if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 16384) || width * height > 32_000_000 ||
+            !element.width || !element.height || element.width > width || element.height > height) {
+          throw new Error('No se pudo encajar la página completa.')
+        }
+        output = document.createElement('canvas')
+        output.width = width
+        output.height = height
+        const context = output.getContext('2d')
+        if (!context) throw new Error('No se pudo preparar el formato de imagen.')
+        const color = canvas.backgroundColor
+        context.fillStyle = typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffffff'
+        context.fillRect(0, 0, width, height)
+        context.drawImage(element, Math.floor((width - element.width) / 2), Math.floor((height - element.height) / 2))
+      }
       const lossless = options.format === 'png' || (options.format === 'pdf' && (options.dpi ?? geometry.effectiveDpi) >= 300)
       const mime = lossless ? 'image/png' : 'image/jpeg'
-      const image = await new Promise<Blob>((resolve, reject) => element.toBlob(blob => blob ? resolve(blob) : reject(new Error('No se pudo codificar la imagen.')), mime, quality))
+      const image = await new Promise<Blob>((resolve, reject) => output.toBlob(blob => blob ? resolve(blob) : reject(new Error('No se pudo codificar la imagen.')), mime, quality))
       abortCheck(options.signal)
       if (options.format !== 'pdf') return { blob: image, preview: image }
       const { jsPDF } = await import('jspdf')
@@ -42,7 +70,11 @@ export async function renderDocumentSnapshotWithPreview(snapshot: DocumentRender
       const bytes = new Uint8Array(await image.arrayBuffer()); abortCheck(options.signal)
       pdf.addImage(bytes, lossless ? 'PNG' : 'JPEG', 0, 0, snapshot.width / 2, snapshot.height / 2)
       return { blob: pdf.output('blob'), preview: image }
-    } finally { element.width = 0; element.height = 0 }
+    } finally {
+      if (output !== element) { output.width = 0; output.height = 0 }
+      element.width = 0
+      element.height = 0
+    }
   } finally { await canvas.dispose() }
 }
 export async function renderDocumentSnapshot(snapshot: DocumentRenderSnapshot, options: ExportOptions): Promise<Blob> { return (await renderDocumentSnapshotWithPreview(snapshot, options)).blob }

@@ -2,7 +2,7 @@
 export interface EditorCommandState {
  ready:boolean;busy:boolean;saving:boolean;count:number;objectCount:number;locked:boolean;allLocked:boolean;image:boolean;group:boolean;clipboard:boolean;canUndo:boolean;canRedo:boolean;alignToPage:boolean
 }
-export type EditorCommandIcon='save'|'undo'|'redo'|'select'|'hand'|'text'|'rect'|'circle'|'triangle'|'line'|'pencil'|'image'|'copy'|'paste'|'group'|'ungroup'|'front'|'back'|'up'|'down'|'lock'|'unlock'|'delete'|'crop'|'replace'|'align'|'left'|'centerH'|'right'|'top'|'centerV'|'bottom'|'distributeH'|'distributeV'|'fit'|'zoomIn'|'zoomOut'|'grid'|'rulers'|'margins'|'export'|'document'
+export type EditorCommandIcon='save'|'undo'|'redo'|'select'|'hand'|'text'|'rect'|'circle'|'triangle'|'line'|'pencil'|'image'|'copy'|'paste'|'group'|'ungroup'|'front'|'back'|'up'|'down'|'lock'|'unlock'|'delete'|'crop'|'replace'|'align'|'left'|'centerH'|'right'|'top'|'centerV'|'bottom'|'distributeH'|'distributeV'|'fit'|'zoomIn'|'zoomOut'|'grid'|'rulers'|'margins'|'export'|'document'|'preview'|'shortcuts'
 type Definition={toolbarLabel?:string;label:string|((s:EditorCommandState)=>string);icon:EditorCommandIcon;shortcut?:string;available?:(s:EditorCommandState)=>boolean;mutates?:boolean}
 const selected=(s:EditorCommandState)=>s.count>0
 const mutable=(s:EditorCommandState)=>selected(s)&&!s.locked
@@ -24,10 +24,10 @@ export const EDITOR_COMMANDS={
  duplicate:{label:'Duplicar',icon:'copy',shortcut:'Ctrl+D',available:mutable,mutates:true},
  group:{label:'Agrupar',icon:'group',shortcut:'Ctrl+G',available:s=>s.count>1&&!s.locked,mutates:true},
  ungroup:{label:'Desagrupar',icon:'ungroup',shortcut:'Ctrl+Mayús+G',available:s=>s.group&&!s.locked,mutates:true},
- front:{label:'Traer al frente',icon:'front',available:mutable,mutates:true},
- back:{label:'Enviar al fondo',icon:'back',available:mutable,mutates:true},
- forward:{label:'Adelantar',icon:'up',available:mutable,mutates:true},
- backward:{label:'Retroceder',icon:'down',available:mutable,mutates:true},
+ front:{label:'Traer al frente',icon:'front',shortcut:'Alt+Mayús+↑',available:mutable,mutates:true},
+ back:{label:'Enviar al fondo',icon:'back',shortcut:'Alt+Mayús+↓',available:mutable,mutates:true},
+ forward:{label:'Adelantar',icon:'up',shortcut:'Alt+↑',available:mutable,mutates:true},
+ backward:{label:'Retroceder',icon:'down',shortcut:'Alt+↓',available:mutable,mutates:true},
  lock:{label:s=>s.allLocked?'Desbloquear':'Bloquear',icon:'lock',available:selected,mutates:true},
  delete:{label:'Eliminar selección',icon:'delete',shortcut:'Supr',available:mutable,mutates:true},
  crop:{label:'Recortar y ajustar',icon:'crop',available:image,mutates:true},
@@ -42,9 +42,12 @@ export const EDITOR_COMMANDS={
  distributeH:{label:'Distribuir horizontalmente',icon:'distributeH',available:s=>s.count>=3&&!s.locked,mutates:true},
  distributeV:{label:'Distribuir verticalmente',icon:'distributeV',available:s=>s.count>=3&&!s.locked,mutates:true},
  selectAll:{label:'Seleccionar todo',icon:'select',shortcut:'Ctrl+A',available:s=>s.objectCount>0},
- fit:{label:'Ajustar página',icon:'fit'},
+ fit:{label:'Ajustar página',icon:'fit',shortcut:'Mayús+1'},
+ fitSelection:{label:'Encuadrar selección',icon:'fit',shortcut:'Mayús+2',available:selected},
+ preview:{label:'Vista previa',icon:'preview',shortcut:'P'},
+ shortcuts:{label:'Atajos de teclado',icon:'shortcuts',shortcut:'?' },
  zoomIn:{label:'Acercar',icon:'zoomIn'},zoomOut:{label:'Alejar',icon:'zoomOut'},zoom100:{label:'Restablecer zoom al 100%',icon:'fit'},
- grid:{label:'Grilla',icon:'grid'},rulers:{label:'Reglas',icon:'rulers'},margins:{label:'Márgenes',icon:'margins'},
+ grid:{label:'Cuadrícula',icon:'grid'},rulers:{label:'Reglas',icon:'rulers'},margins:{label:'Márgenes',icon:'margins'},
  export:{label:'Exportar',icon:'export'},
  saveCopy:{label:'Guardar como copia',icon:'copy',available:s=>!s.saving},
  deleteTemplate:{label:'Eliminar plantilla…',icon:'delete',available:s=>!s.saving},
@@ -67,7 +70,7 @@ export type EditorMenuSection='root'|'align'|'arrange'|'document'
 export type EditorMenuItem={kind:'command';id:EditorCommandId}|{kind:'submenu';id:Exclude<EditorMenuSection,'root'>;label:string;icon:EditorCommandIcon}|{kind:'separator'}
 export function editorMenuItems(s:EditorCommandState,section:EditorMenuSection='root',documentActions=false):EditorMenuItem[]{
  const command=(id:EditorCommandId):EditorMenuItem=>({kind:'command',id}),separator:EditorMenuItem={kind:'separator'}
- if(section==='document')return [command('saveCopy'),command('export'),separator,command('deleteTemplate')]
+ if(section==='document')return [command('saveCopy'),command('preview'),command('export'),command('shortcuts'),separator,command('deleteTemplate')]
  if(section==='arrange')return ['front','forward','backward','back'].map(id=>command(id as EditorCommandId))
  if(section==='align')return [...(s.count>1?[command('alignTarget'),separator]:[]),...['alignLeft','alignCenterH','alignRight','alignTop','alignCenterV','alignBottom'].map(id=>command(id as EditorCommandId)),...(s.count>=3?[separator,command('distributeH'),command('distributeV')]:[])]
  const groups:EditorMenuItem[][]=[]
@@ -84,10 +87,18 @@ export function editorMenuItems(s:EditorCommandState,section:EditorMenuSection='
  if(documentActions)groups.push([{kind:'submenu',id:'document',label:'Documento',icon:'document'}])
  return groups.filter(g=>g.length).flatMap((group,index)=>index?[separator,...group]:group)
 }
-export function editorShortcutCommand(e:Pick<KeyboardEvent,'key'|'ctrlKey'|'metaKey'|'altKey'|'shiftKey'>):EditorCommandId|undefined{
+export function editorShortcutCommand(e:Pick<KeyboardEvent,'key'|'ctrlKey'|'metaKey'|'altKey'|'shiftKey'> & {code?:string}):EditorCommandId|undefined{
  const key=e.key.toLowerCase()
+ if(e.altKey){
+  if(e.ctrlKey||e.metaKey)return
+  if(key==='arrowup')return e.shiftKey?'front':'forward'
+  if(key==='arrowdown')return e.shiftKey?'back':'backward'
+  return
+ }
  if(e.ctrlKey||e.metaKey)return ({s:'save',z:e.shiftKey?'redo':'undo',y:'redo',d:'duplicate',g:e.shiftKey?'ungroup':'group',a:'selectAll',c:'copy',v:'paste'} as Record<string,EditorCommandId>)[key]
  if(key==='delete'||key==='backspace')return 'delete'
  if(key==='escape')return 'cancel'
- if(!e.altKey)return ({v:'select',t:'text',r:'rect',c:'circle',l:'line',b:'pencil'} as Record<string,EditorCommandId>)[key]
+ if(e.shiftKey&&e.code==='Digit1')return 'fit'
+ if(e.shiftKey&&e.code==='Digit2')return 'fitSelection'
+ return ({'?':'shortcuts',p:'preview',v:'select',t:'text',r:'rect',c:'circle',l:'line',b:'pencil'} as Record<string,EditorCommandId>)[key]
 }

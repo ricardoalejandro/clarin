@@ -341,9 +341,21 @@ describe('AdminPage administrative creation flows', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Crear rol' })
     const permissionControls = within(dialog).getAllByRole('button').filter(control => control.hasAttribute('aria-pressed'))
-    expect(permissionControls).toHaveLength(21)
+    expect(permissionControls).toHaveLength(23)
     expect(within(dialog).getByRole('button', { name: 'Utilitarios' })).toBeInTheDocument()
     expect(permissionControls.every(control => control.getAttribute('aria-pressed') === 'false')).toBe(true)
+
+    const read = within(dialog).getByRole('button', { name: 'Estudio Meta' })
+    const publish = within(dialog).getByRole('button', { name: 'Publicar y gestionar anuncios en Meta' })
+    fireEvent.click(read)
+    expect(publish).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(read)
+    fireEvent.click(publish)
+    expect(read).toHaveAttribute('aria-pressed', 'true')
+    expect(publish).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(read)
+    expect(publish).toHaveAttribute('aria-pressed', 'false')
+    expect(read).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.change(within(dialog).getByLabelText('Nombre del rol'), { target: { value: 'Supervisor local' } })
     fireEvent.click(permissionControls[0])

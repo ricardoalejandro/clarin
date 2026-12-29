@@ -1,3 +1,19 @@
+## 2026-12-29 · v1.0.82
+
+### Estudio Meta
+- Prepara publicaciones de Facebook e Instagram, revisa cómo quedarán y prográmalas en la agenda. Puedes guardar diseños de Plantillas en tu biblioteca privada.
+- En Actividad → Campañas puedes reunir publicaciones y anuncios por objetivo y ver cuáles requieren tu atención.
+- Consulta resultados y crea campañas, conjuntos de anuncios y anuncios en pausa. La activación requiere una confirmación aparte. Las opciones disponibles dependen de los permisos de Meta.
+
+### WhatsApp Business y asistentes
+- En Configuración → WhatsApp API puedes conectar un número compatible de WhatsApp Business y seguir usándolo en el móvil. Tú decides si quieres traer los contactos y el historial disponibles.
+- En Chat API puedes adjuntar fotos, vídeos, PDF y MP3 al responder. También puedes consultar cuándo termina la ventana de atención y qué permiso necesitas para una plantilla.
+- En Bots puedes definir cómo responde tu asistente de OpenAI, probarlo en privado y elegir una línea de WhatsApp por QR o API. Puedes retomar la conversación en cualquier momento. Los flujos clásicos siguen disponibles.
+
+### Tareas y Plantillas
+- Tareas reúne la lista, el tablero, el calendario y el resumen. Puedes editar desde la misma vista y conservar el borrador de una tarea al cambiar de lista.
+- En Plantillas puedes partir de un certificado o una ficha, cambiar la paleta, ordenar capas y probar cómo se verán los datos antes de exportar.
+
 ## 2026-12-28 · v1.0.81
 
 ### Contactos desde ChatGPT sin WhatsApp

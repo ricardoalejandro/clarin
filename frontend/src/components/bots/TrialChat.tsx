@@ -1,0 +1,123 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
+import { Avatar, button, card, primary, quiet } from './BotFields'
+import { profileComplete, trialHistory, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import type { Result } from './useBotWorkspace'
+
+type Props = {
+  bot?: Assistant
+  profile: Profile
+  snapshot: Snapshot
+  dirty: boolean
+  busy: boolean
+  sending: boolean
+  visible: boolean
+  stale: boolean
+  onKey: () => void
+  onAsk: (question: string, history: ReturnType<typeof trialHistory>) => Promise<Result | undefined>
+  onChannel: () => void
+}
+
+export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel }: Props) {
+  const [question, setQuestion] = useState('')
+  const [turns, setTurns] = useState<(TrialTurn & { local: boolean })[]>([])
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const { state } = snapshot
+  const reason = !snapshot.encryption_ready ? 'Falta habilitar el cifrado de credenciales en el servidor.' :
+    !state.configured ? 'Conecta OpenAI para probar tus respuestas.' :
+    !profileComplete(profile) ? 'Completa el perfil y los conocimientos.' :
+    !bot || dirty ? 'Guarda el borrador antes de probarlo.' :
+    state.trials >= snapshot.trial_limit || state.requests >= snapshot.account_limit ? 'Se agotó el cupo diario de pruebas.' : ''
+
+  useEffect(() => {
+    if (visible && transcript.current) transcript.current.scrollTop = turns.length || sending ? transcript.current.scrollHeight : 0
+  }, [turns, sending, visible])
+
+  async function submit() {
+    if (busy || stale || reason || !question.trim()) return
+    const result = await onAsk(question.trim(), trialHistory(turns))
+    const reply = result?.result.reply
+    if (!reply || typeof reply.handoff !== 'boolean' || typeof reply.text !== 'string') return
+    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, local: result?.result.local === true }])
+    setQuestion('')
+    requestAnimationFrame(() => composer.current?.focus())
+  }
+
+  return <section aria-label="Prueba privada" className={visible ? card : 'hidden'}>
+    <header className="flex shrink-0 items-center gap-2.5 border-b border-slate-100 px-4 py-3">
+      <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><FlaskConical size={18} /></span>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-sm font-semibold text-slate-900">Prueba privada</h2>
+        <p className="truncate text-xs text-slate-500">OpenAI · {snapshot.model}</p>
+      </div>
+      <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
+        onClick={() => { setQuestion(''); setTurns([]); composer.current?.focus() }}><RotateCcw size={16} /></button>
+    </header>
+    <div ref={transcript} role="log" aria-label="Mensajes de prueba" aria-live="polite" className="wa-chat-bg flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-4">
+      <span className="mx-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-sm">
+        <LockKeyhole size={12} aria-hidden /> Sin enviar a WhatsApp
+      </span>
+      {!turns.length && !sending && <div className="my-auto flex shrink-0 flex-col items-center gap-3 py-6 text-center">
+        <div className="grid h-14 w-14 place-items-center rounded-2xl bg-white text-emerald-700 shadow-sm"><BotMessageSquare size={28} strokeWidth={1.7} /></div>
+        <div className="max-w-[18rem] px-2">
+          <h3 className="text-[15px] font-semibold text-slate-900">Ensaya una conversación</h3>
+          <p className="mt-1 text-[13px] leading-5 text-slate-600">Escribe como lo haría un cliente o elige una pregunta de ejemplo.</p>
+        </div>
+        <div className="mt-1 flex flex-col items-center gap-2">
+          {['¿En qué horario atienden?', '¿Qué servicios ofrecen?', 'Quiero hablar con un asesor'].map(sample =>
+            <button key={sample} type="button" className={button + ' !min-h-11 rounded-2xl border border-white bg-white/90 text-xs text-slate-700 shadow-sm hover:border-emerald-400 hover:text-emerald-800'}
+              onClick={() => { setQuestion(sample); composer.current?.focus() }}>{sample}</button>)}
+        </div>
+      </div>}
+      {turns.map((turn, i) => <div className="mt-4 flex shrink-0 flex-col gap-2" key={i}>
+        <Bubble question>{turn.question}</Bubble>
+        {turn.handoff ?
+          <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-900">
+            <UserRoundCheck className="mt-0.5 shrink-0" size={16} aria-hidden />
+            <div className="space-y-2">
+              <p>En WhatsApp, el chat quedaría pendiente para el equipo durante 24 h. No se enviaría una respuesta automática.</p>
+              {turn.local && <p>Clarín detectó la solicitud sin consultar a OpenAI ni consumir saldo.</p>}
+              {turn.local && !bot?.tested && i === turns.length - 1 && !reason && <>
+                <p>Para activar esta versión, prueba una pregunta sobre el negocio.</p>
+                {!question.trim() && <button type="button" className={button + ' w-full bg-white text-xs text-amber-950 hover:bg-amber-100'}
+                  disabled={busy || stale} onClick={() => { setQuestion('¿En qué horario atienden?'); composer.current?.focus() }}>
+                  Usar ejemplo de horarios
+                </button>}
+              </>}
+            </div>
+          </div> :
+          <div className="flex items-end gap-1.5">
+            <Avatar name={bot?.profile.name || ''} small />
+            <Bubble>{turn.answer}</Bubble>
+          </div>}
+      </div>)}
+      {sending && <div className="mt-4 flex shrink-0 flex-col items-start gap-2">
+        <Bubble question>{question}</Bubble><span className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-slate-600"><Loader2 size={14} className="motion-safe:animate-spin" />Procesando prueba…</span>
+      </div>}
+    </div>
+    <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white p-3">
+      {reason ? <div className="flex flex-wrap items-center gap-2">
+        <p className="min-w-[120px] flex-1 text-xs leading-5 text-slate-600">{reason}</p>
+        {!state.configured && snapshot.encryption_ready && <button type="button" className={primary} disabled={busy || stale} onClick={onKey}><KeyRound size={14} />Conectar</button>}
+      </div> : bot?.tested && !bot.publication?.active &&
+        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} onClick={onChannel}><CircleCheck size={15} />Versión probada · Elegir línea</button>}
+      <div className="flex min-w-0 items-end gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/10">
+        <textarea ref={composer} className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 outline-none placeholder:text-slate-500" aria-label="Pregunta de prueba" placeholder="Escribe una pregunta…" rows={2}
+          disabled={busy} value={question} maxLength={2000} onChange={e => setQuestion(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit() } }} />
+        <button type="button" className={primary + ' !px-2'} aria-label="Enviar prueba a OpenAI" title={reason || 'Enviar prueba a OpenAI'} disabled={busy || stale || !!reason || !question.trim()} onClick={() => void submit()}>
+          {sending ? <Loader2 size={18} className="motion-safe:animate-spin" /> : <ArrowUp size={20} />}
+        </button>
+      </div>
+      <p className="text-center text-[11px] leading-4 text-slate-500">Las consultas consumen saldo de OpenAI. Usa datos ficticios.</p>
+    </div>
+  </section>
+}
+
+function Bubble({ children, question = false }: { children: string; question?: boolean }) {
+  return <div className={'min-w-0 max-w-[88%] whitespace-pre-wrap rounded-xl px-3 py-2.5 text-sm leading-[1.45] text-slate-900 shadow-sm [overflow-wrap:anywhere] ' +
+    (question ? 'self-end rounded-tr-sm bg-[#d9fdd3]' : 'rounded-bl-sm bg-white')}>{children}</div>
+}

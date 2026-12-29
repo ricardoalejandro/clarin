@@ -1311,13 +1311,16 @@ func (r *ProgramRepository) classifySessionObservationMutation(ctx context.Conte
 	return ErrProgramSessionObservationConflict
 }
 
+// A first WhatsApp interaction may arrive without a saved name or a phone.
+const attendanceParticipantName = `COALESCE(
+	         NULLIF(c.custom_name, ''), NULLIF(c.name, ''), NULLIF(c.push_name, ''),
+	         NULLIF(c.phone, ''), 'Sin nombre'
+	       )`
+
 const getAttendanceBySessionQuery = `
 	SELECT a.id, a.session_id, a.participant_id, COALESCE(a.status, ''), a.notes,
 	       a.created_at, a.updated_at,
-	       COALESCE(
-	         NULLIF(c.custom_name, ''), NULLIF(c.name, ''), NULLIF(c.push_name, ''),
-	         NULLIF(c.phone, ''), 'Sin nombre'
-	       ) AS participant_name,
+	       ` + attendanceParticipantName + ` AS participant_name,
 	       c.phone,
 	       latest.id, latest.notes, latest.created_by, latest.created_by_name,
 	       latest.created_at, latest.source_label,
@@ -1555,7 +1558,7 @@ func (r *ProgramRepository) DeleteAttendanceObservation(ctx context.Context, acc
 
 const getParticipantsByAttendanceStatusQuery = `
 SELECT pp.id, pp.program_id, pp.contact_id, pp.status, pp.enrolled_at,
-c.name, c.phone
+` + attendanceParticipantName + ` AS contact_name, c.phone
 FROM program_participants pp
 JOIN programs p ON p.id = pp.program_id AND p.account_id = $1
 JOIN program_sessions s ON s.id = $3 AND s.program_id = p.id AND s.account_id = p.account_id
@@ -1569,7 +1572,7 @@ WHERE pp.program_id = $2 AND a.status = $4
 
 const getUnmarkedParticipantsByAttendanceStatusQuery = `
 SELECT pp.id, pp.program_id, pp.contact_id, pp.status, pp.enrolled_at,
-c.name, c.phone
+` + attendanceParticipantName + ` AS contact_name, c.phone
 FROM program_participants pp
 JOIN programs p ON p.id = pp.program_id AND p.account_id = $1
 JOIN contacts c ON c.id = pp.contact_id AND c.account_id = p.account_id

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { apiGet } from '@/lib/api'
+import { apiGet, apiPost, apiPut } from '@/lib/api'
+import { completeAuthIdentityChange } from '@/lib/authScope'
 import type { Task } from '@/types/task'
 import TaskWorkspace from './TaskWorkspace'
 
@@ -12,8 +13,26 @@ vi.mock('@/lib/api', () => ({
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/offline-v5/ClarinRuntimeProvider', () => ({ useClarinRuntime: () => ({ isOffline: false, requireOnline: () => true }) }))
 vi.mock('@/lib/taskLocationViewsApi', () => ({ collectTaskLocationViews: vi.fn(async () => ({ success: true, data: { views: [], feature_enabled: false } })) }))
-vi.mock('./TaskHierarchyTree', () => ({ default: ({ onSelect }: { onSelect: (scope: { type: 'list'; id: string }) => void }) => <button onClick={() => onSelect({ type: 'list', id: 'mauritius' })}>Seleccionar Mauritius</button> }))
-vi.mock('./TaskListView', () => ({ default: ({ tasks, onRefresh }: { tasks: Task[]; onRefresh: () => void }) => <div><button onClick={onRefresh}>Actualizar tareas</button>{tasks.length ? tasks.map(task => <div key={task.id}>{task.title}</div>) : <div>Lista vacía</div>}</div> }))
+vi.mock('./TaskHierarchyTree', () => ({ default: ({ onSelect }: { onSelect: (scope: { type: 'list'; id: string }) => void }) => <>
+  <button onClick={() => onSelect({ type: 'list', id: 'mauritius' })}>Seleccionar Mauritius</button>
+  <button onClick={() => onSelect({ type: 'list', id: 'zambia' })}>Seleccionar Zambia</button>
+</> }))
+vi.mock('./TaskListView', async () => {
+  const { default: TaskInlineDates } = await import('./TaskInlineDates')
+  type List = React.ComponentProps<typeof import('./TaskListView').default>
+  return { default: ({ tasks, onRefresh, inlineCreate, onDates, onPriority }: List) =>
+    <div>
+      <button onClick={() => void onRefresh()}>Actualizar tareas</button>
+      {tasks.length ? tasks.map(task => <div key={task.id}>
+        <span>{task.title}</span>
+        {task.permissions?.can_edit && onDates && <>
+          <button onClick={() => onPriority?.(task, 'high')}>Cambiar prioridad</button>
+          <TaskInlineDates task={task} compact onSave={onDates} />
+        </>}
+      </div>) : <div>Lista vacía</div>}
+      {inlineCreate}
+    </div> }
+})
 vi.mock('./TaskBoard', () => ({ default: () => null }))
 vi.mock('./TaskDetailDrawer', () => ({ default: () => null }))
 vi.mock('./TaskEditorModal', () => ({ default: () => null }))
@@ -38,14 +57,20 @@ beforeEach(() => {
   harness.page = { tasks: [task], total: 1, next_cursor: '' }
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
   vi.mocked(apiGet).mockReset()
+  vi.mocked(apiPost).mockReset()
+  vi.mocked(apiPut).mockReset()
   vi.mocked(apiGet).mockImplementation(async url => {
     const path = String(url)
+    if (path.startsWith('/api/tasks/environments/env/lists')) return { success: true, data: { lists: [list, { ...list, id: 'zambia', name: 'Zambia' }] } }
+    if (path.startsWith('/api/tasks/environments/env/folders')) return { success: true, data: { folders: [] } }
     if (path.startsWith('/api/tasks/environments')) return { success: true, data: { environments: [environment] } }
     if (path === '/api/me') return { success: true, data: { user: { id: 'actor', account_id: 'account' } } }
     if (path === '/api/account/users') return { success: true, data: { users: [] } }
     if (path.startsWith('/api/tasks/folders')) return { success: true, data: { folders: [] } }
     if (path.startsWith('/api/tasks/lists')) return { success: true, data: { lists: [list] } }
-    if (path.startsWith('/api/tasks/workflows')) return { success: true, data: { workflows: [] } }
+    if (path.startsWith('/api/tasks/workflows')) return { success: true, data: { workflows: [
+      { id: 'flow', is_default: true, statuses: [{ id: 'todo', workflow_id: 'flow', category: 'not_started', is_default: true }] },
+    ] } }
     if (path.startsWith('/api/tasks?')) return { success: true, data: harness.page }
     return { success: true, data: {} }
   })
@@ -86,5 +111,103 @@ describe('Work canonical empty pages', () => {
     await act(async () => finish({ success: true, data: { tasks: [task], total: 1, next_cursor: '' } }))
     expect(screen.queryByText(task.title)).not.toBeInTheDocument()
     expect(screen.getByText('Lista vacía')).toBeVisible()
+  })
+
+  it.each(['pending', 'complete', 'queued update'])('does not cancel or populate another list when a create settles and its GET is %s', async phase => {
+    let finishCreate!: (result: { success: boolean; data: { task: Task } }) => void
+    vi.mocked(apiPost).mockImplementationOnce(() => new Promise(resolve => { finishCreate = resolve }))
+    render(<TaskWorkspace />)
+    await screen.findByText(task.title)
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Zambia' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Agregar tarea' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nombre de la tarea' }), { target: { value: 'Creada en Zambia' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({ list_id: 'zambia' }))
+
+    harness.page = { tasks: [], total: 0, next_cursor: '' }
+    let finishRead!: () => void
+    const wait = new Promise<void>(resolve => { finishRead = resolve })
+    const read = vi.mocked(apiGet).getMockImplementation()!
+    const requests: AbortSignal[] = []
+    vi.mocked(apiGet).mockImplementation(async (url, options) => {
+      if (url.includes('list_id=mauritius')) {
+        requests.push(options!.signal!)
+        await wait
+      }
+      return read(url, options)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Mauritius' }))
+    await waitFor(() => expect(requests).toHaveLength(1))
+    const finishNewList = async () => {
+      await act(async () => finishRead())
+      await screen.findByText('Lista vacía')
+    }
+    if (phase !== 'pending') await finishNewList()
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar tarea' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nombre de la tarea' }), { target: { value: 'Borrador de Mauritius' } })
+    if (phase === 'queued update') {
+      await act(async () => harness.listener({ event: 'task_update', data: { action: 'updated', task_id: 'remote' } }))
+    }
+    const saved = { ...task, id: 'created', title: 'Creada en Zambia', account_id: 'account' }
+    await act(async () => finishCreate({ success: true, data: { task: saved } }))
+    if (phase === 'queued update') {
+      await waitFor(() => expect(requests).toHaveLength(2))
+      const taskReads = vi.mocked(apiGet).mock.calls.filter(([url]) => url.startsWith('/api/tasks?'))
+      expect(taskReads.at(-1)![0]).toContain('list_id=mauritius')
+    } else expect(requests[0].aborted).toBe(false)
+    expect(screen.queryByText(saved.title)).toBeNull()
+    expect(screen.getByDisplayValue('Borrador de Mauritius')).toBeEnabled()
+    if (phase === 'pending') await finishNewList()
+    expect(screen.queryByText(saved.title)).toBeNull()
+    expect(screen.queryByText('Tarea creada y lista para trabajar.')).toBeNull()
+    expect(apiPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops all private quick drafts when a new browser session replaces the actor', async () => {
+    render(<TaskWorkspace />)
+    await screen.findByText(task.title)
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar tarea' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nombre de la tarea' }), { target: { value: 'Solo mi sesión' } })
+    act(() => { completeAuthIdentityChange() })
+    expect(screen.queryByDisplayValue('Solo mi sesión')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar tarea' }))
+    expect(screen.getByRole('textbox', { name: 'Nombre de la tarea' })).toHaveValue('')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('rechecks a queued date range after a priority conflict (remote start changed: %s)', async changed => {
+    const scheduled = {
+      ...task, permissions, priority: 'medium', is_all_day: false,
+      start_at: new Date(2030, 0, 12, 9).toISOString(), due_at: new Date(2030, 0, 13, 10).toISOString(),
+    } as Task
+    harness.page = { tasks: [scheduled], total: 1, next_cursor: '' }
+    const refreshed = { ...scheduled, version: 2, start_at: changed ? new Date(2030, 0, 11, 9).toISOString() : scheduled.start_at }
+    const read = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (url, options) => url === '/api/tasks/task'
+      ? { success: true, data: { task: refreshed } } : read(url, options))
+    const due = new Date(2030, 0, 20, 10).toISOString()
+    let conflict!: () => void
+    vi.mocked(apiPut).mockImplementationOnce(() => new Promise(resolve => { conflict = () => resolve({ success: false, status: 409 }) }))
+      .mockResolvedValueOnce({ success: true, data: { task: { ...refreshed, due_at: due, version: 3 } } })
+    render(<TaskWorkspace />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cambiar prioridad' }))
+    fireEvent.click(screen.getByRole('button', { name: /Fechas de Tarea de otra lista/ }))
+    const end = screen.getByRole('textbox', { name: 'Fecha de entrega' })
+    fireEvent.change(end, { target: { value: '20/01/2030' } })
+    fireEvent.blur(end)
+    fireEvent.click(screen.getByRole('button', { name: 'Aplicar' }))
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    expect(apiPut).toHaveBeenCalledWith('/api/tasks/task', expect.objectContaining({ version: 1, priority: 'high' }))
+    await act(async () => conflict())
+    expect(apiGet).toHaveBeenCalledWith('/api/tasks/task')
+    if (changed) {
+      expect(apiPut).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Las fechas cambiaron. Cierra el panel y ábrelo de nuevo para revisarlas.')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Aplicar' })).toBeDisabled()
+    } else {
+      expect(apiPut).toHaveBeenCalledTimes(2)
+      expect(apiPut).toHaveBeenLastCalledWith('/api/tasks/task', expect.objectContaining({ version: 2, start_at: scheduled.start_at, due_at: due }))
+      expect(screen.queryByRole('dialog', { name: /Fechas de/ })).toBeNull()
+    }
   })
 })

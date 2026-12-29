@@ -3,6 +3,17 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
 const now = '2026-07-30T12:00:00.000Z'
 
+function firstCalendarDay(page: Page) {
+  return page.locator('[data-calendar-month-grid]').getByRole('button', { name: /^Crear el / }).first()
+}
+
+function quickTaskLists(page: Page) {
+  return {
+    source: page.getByRole('button', { name: /^Trabajo principal \d+ tareas abiertas$/ }),
+    inbox: page.getByRole('button', { name: /^Bandeja general \d+ tareas abiertas$/ }),
+  }
+}
+
 const todoStatus = { id: 'status-todo', account_id: 'account-work', workflow_id: 'workflow-main', name: 'Por hacer', color: '#64748b', category: 'not_started', sort_order: 0, is_default: true, created_at: now, updated_at: now }
 const activeStatus = { id: 'status-active', account_id: 'account-work', workflow_id: 'workflow-main', name: 'En curso', color: '#3b82f6', category: 'active', sort_order: 1, is_default: false, created_at: now, updated_at: now }
 const doneStatus = { id: 'status-done', account_id: 'account-work', workflow_id: 'workflow-main', name: 'Completada', color: '#10b981', category: 'done', sort_order: 2, is_default: false, created_at: now, updated_at: now }
@@ -141,6 +152,7 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
   let failNextCreateStatus = 0
   let requireNextBulkParticipantGrant = false
   let createDelayMs = 0
+  let nextCreateWait: Promise<void> | undefined
 
   if (process.env.PLAYWRIGHT_LOCAL_SERVER === '1') {
     await page.route(`${baseURL}/dashboard/tasks**`, async route => {
@@ -396,8 +408,28 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
       return
     }
 
-    const listTrashMatch = path.match(/^\/api\/tasks\/lists\/([^/]+)$/)
-    if (listTrashMatch && request.method() === 'DELETE') {
+    if (request.method() === 'DELETE' && /^\/api\/tasks\/lists\/[^/]+$/.test(path)) {
+      containerLifecycleWrites.push({ path, method: request.method(), body })
+      await json(route, { success: false, error: 'Se requiere una vista previa.' }, 409)
+      return
+    }
+    const removalPreview = path.match(/^\/api\/tasks\/lists\/([^/]+)\/removal-preview$/)
+    if (removalPreview && request.method() === 'POST') {
+      const target = [...hierarchy.root_lists, ...hierarchy.folders.flatMap(folder => folder.lists)].find(item => item.id === removalPreview[1])
+      if (!target) { await json(route, { success: false, error: 'Lista no encontrada.' }, 404); return }
+      await json(route, { success: true, preview: {
+        type: 'list', id: target.id, name: target.name, environment_id: target.environment_id,
+        lifecycle: 'active', mode: body.mode, preview_token: 'preview-' + target.id, requires_name: true,
+        can_execute: target.permissions.can_trash, blockers: [], requires_destination: false,
+        counts: {
+          lists: 0, tasks: target.task_count, subtasks: 0, events: 0, whiteboards: 0,
+          open_tasks: target.open_task_count, completed_tasks: target.completed_task_count, cancelled_tasks: target.cancelled_task_count,
+        },
+      } })
+      return
+    }
+    const listTrashMatch = path.match(/^\/api\/tasks\/lists\/([^/]+)\/remove$/)
+    if (listTrashMatch && request.method() === 'POST') {
       const listID = listTrashMatch[1]
       containerLifecycleWrites.push({ path, method: request.method(), body })
       hierarchy = {
@@ -512,6 +544,9 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
       }
       const created = { ...makeTask(), ...body, id: `task-created-${createdTasks.length + 1}`, title: String(body.title || ''), version: 1, collaborators: [] }
       createdTasks = [created, ...createdTasks]
+      const wait = nextCreateWait
+      nextCreateWait = undefined
+      if (wait) await wait
       if (createDelayMs) await new Promise(resolve => setTimeout(resolve, createDelayMs))
       await json(route, { task: created, operation_id: body.operation_id }, 201)
       setTimeout(() => workspaceSocket?.send(JSON.stringify({ event: 'task_update', data: { action: 'created', task: created, operation_id: body.operation_id } })), 20)
@@ -714,6 +749,11 @@ async function installWorkspaceMock(page: Page, options: { subtasks?: boolean; c
       }, ...createdTasks]
     },
     setCreateDelay: (milliseconds: number) => { createDelayMs = milliseconds },
+    holdNextCreate: () => {
+      let release!: () => void
+      nextCreateWait = new Promise(resolve => { release = resolve })
+      return release
+    },
     addClosedHistoryList: () => {
       hierarchy = {
         ...hierarchy,
@@ -1006,7 +1046,7 @@ test.describe('Clarin Work workspace refinement', () => {
     await page.goto(`${baseURL}/dashboard/tasks`)
     await page.getByRole('button', { name: 'Calendario' }).click()
     await expect(page.locator('[data-task-calendar]')).toBeVisible()
-    await page.locator('[data-task-calendar] [role="button"].group').first().click()
+    await firstCalendarDay(page).click()
     const composer = page.getByRole('dialog', { name: 'Crear en este horario' })
     await expect(composer).toBeVisible()
     await composer.getByRole('button', { name: 'Tarea', exact: true }).click()
@@ -1035,7 +1075,7 @@ test.describe('Clarin Work workspace refinement', () => {
     const mock = await installWorkspaceMock(page)
     await page.goto(`${baseURL}/dashboard/tasks`)
     await page.getByRole('button', { name: 'Calendario' }).click()
-    await page.locator('[data-task-calendar] [role="button"].group').first().click()
+    await firstCalendarDay(page).click()
     const composer = page.getByRole('dialog', { name: 'Crear en este horario' })
     const eventTitle = composer.getByPlaceholder('Nombre del evento')
     await eventTitle.fill('Revisión de campaña')
@@ -1057,8 +1097,8 @@ test.describe('Clarin Work workspace refinement', () => {
     await installWorkspaceMock(page)
     await page.goto(`${baseURL}/dashboard/tasks`)
     await page.getByRole('button', { name: 'Calendario' }).click()
-    const origin = page.locator('[data-task-calendar] [role="button"].group').first()
-    await origin.click()
+    const origin = firstCalendarDay(page)
+    await origin.press('Enter')
     const composer = page.getByRole('dialog', { name: 'Crear en este horario' })
     await composer.getByRole('button', { name: 'Tarea', exact: true }).click()
     await composer.getByRole('button', { name: 'Evento', exact: true }).click()
@@ -1075,9 +1115,10 @@ test.describe('Clarin Work workspace refinement', () => {
 
   test('opens the complete Calendar task form with its draft and schedule intact', async ({ page }) => {
     await installWorkspaceMock(page)
+    await page.clock.setFixedTime(new Date('2026-08-22T12:00:00.000Z'))
     await page.goto(`${baseURL}/dashboard/tasks`)
     await page.getByRole('button', { name: 'Calendario' }).click()
-    await page.locator('[data-task-calendar] [role="button"].group').first().click()
+    await page.getByRole('button', { name: 'Crear el 27 de julio de 2026', exact: true }).click()
     const composer = page.getByRole('dialog', { name: 'Crear en este horario' })
     await composer.getByRole('button', { name: 'Tarea', exact: true }).click()
     await composer.getByPlaceholder('¿Qué hay que lograr?').fill('Borrador completo desde Calendario')
@@ -1086,9 +1127,10 @@ test.describe('Clarin Work workspace refinement', () => {
     const editor = page.getByRole('dialog', { name: 'Crear una tarea' })
     await expect(editor).toBeVisible()
     await expect(editor.getByPlaceholder('¿Qué hay que lograr?')).toHaveValue('Borrador completo desde Calendario')
-    const dateRange = editor.locator('[data-task-date-range-trigger]')
-    await expect(dateRange).toHaveAttribute('aria-label', /^Fecha de entrega:/)
-    await expect(dateRange).toContainText('Todo el día')
+    const dateRange = editor.locator('[data-task-date-range-field]')
+    await expect(dateRange.getByRole('textbox', { name: 'Inicio opcional', exact: true })).toHaveValue('27/07/2026')
+    await expect(dateRange.getByRole('textbox', { name: 'Fecha de entrega', exact: true })).toHaveValue('27/07/2026')
+    await expect(dateRange.getByRole('button', { name: 'Añadir hora' })).toBeVisible()
   })
 
   test('keeps Calendario usable at the six supported responsive widths', async ({ page }) => {
@@ -1131,10 +1173,14 @@ test.describe('Clarin Work workspace refinement', () => {
     await page.keyboard.press('Escape')
     await expect(modeTrigger).toBeFocused()
 
-    const taskBlock = calendar.getByTitle('Preparar propuesta profesional')
+    const day = calendar.getByRole('button', { name: /^Ver 2 elementos del 22/ })
+    await expect(day).toBeVisible()
+    const agenda = page.getByRole('dialog', { name: /Agenda del 22/ })
+    const taskBlock = agenda.getByTitle('Preparar propuesta profesional')
     const monthScreenshot = testInfo.outputPath('calendario-mes-375.png')
     await page.screenshot({ path: monthScreenshot, fullPage: false, animations: 'disabled' })
     await testInfo.attach('QA visual: calendario mes 375 px', { path: monthScreenshot, contentType: 'image/png' })
+    await day.click()
     await taskBlock.click()
     let summary = page.getByRole('dialog', { name: 'Resumen de tarea: Preparar propuesta profesional' })
     await expect(summary).toBeVisible()
@@ -1152,13 +1198,15 @@ test.describe('Clarin Work workspace refinement', () => {
     await page.keyboard.press('Escape')
     await expect(page.locator('[data-task-detail-window]')).toHaveCount(0)
 
+    await day.click()
     await taskBlock.click()
     summary = page.getByRole('dialog', { name: 'Resumen de tarea: Preparar propuesta profesional' })
     await summary.getByRole('button', { name: 'Editar', exact: true }).click()
     await expect(page.getByRole('dialog', { name: 'Editar tarea' })).toBeVisible()
     await page.getByRole('dialog', { name: 'Editar tarea' }).getByRole('button', { name: 'Cancelar', exact: true }).click()
 
-    const eventBlock = calendar.getByTitle('Revisión del calendario')
+    await day.click()
+    const eventBlock = agenda.getByTitle('Revisión del calendario')
     await eventBlock.click()
     const eventSummary = page.getByRole('dialog', { name: 'Resumen de evento: Revisión del calendario' })
     await expect(eventSummary).toContainText('Sala Norte')
@@ -1166,7 +1214,7 @@ test.describe('Clarin Work workspace refinement', () => {
     await expect(page.getByRole('dialog', { name: /Editar evento/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(eventSummary).toHaveCount(0)
-    await expect(eventBlock).toBeFocused()
+    await expect(day).toBeFocused()
 
     const firstMonthCell = calendar.locator('[data-calendar-month-day]').first()
     await expect(firstMonthCell).toHaveCSS('border-right-color', 'rgb(226, 232, 240)')
@@ -1849,9 +1897,10 @@ test.describe('Clarin Work workspace refinement', () => {
     await page.getByText('Preparar propuesta profesional', { exact: true }).click()
     const detail = page.locator('[data-task-detail-window]')
     const scrollOwner = detail.locator('main').first()
-    await scrollOwner.evaluate(element => { element.scrollTop = element.scrollHeight })
-    const parentScrollTop = await scrollOwner.evaluate(element => element.scrollTop)
     const childLink = detail.locator('[data-task-child-link="subtask-open"]')
+    await childLink.evaluate(element => element.scrollIntoView({ block: 'center' }))
+    const parentScrollTop = await scrollOwner.evaluate(element => element.scrollTop)
+    expect(parentScrollTop).toBeGreaterThan(0)
     await childLink.click()
     await expect(detail.getByRole('textbox', { name: 'Título de la tarea' })).toHaveValue('Preparar materiales')
 
@@ -2197,11 +2246,16 @@ test.describe('Clarin Work workspace refinement', () => {
     await expect(detail).toHaveAttribute('data-qa-cross-view-inspector', 'yes')
 
     await page.getByRole('button', { name: 'Calendario', exact: true }).click()
+    // Docking the inspector leaves the calendar in its narrow month layout.
+    const analystDay = page.getByRole('button', { name: /^Ver 1 elemento del 23/ })
+    await analystDay.click()
     const analystCalendarBlock = page.locator('[data-calendar-agenda-block="task:task-analyst"]')
     await analystCalendarBlock.locator('button').first().click()
     await expect(detail.getByRole('textbox', { name: 'Título de la tarea' })).toHaveValue('Tarea de Ana')
     await expect(page.locator('[data-task-calendar-summary]')).toHaveCount(0)
+    await analystDay.click()
     await expect(analystCalendarBlock.locator('button').first()).toHaveAttribute('aria-current', 'true')
+    await page.getByRole('button', { name: 'Cerrar agenda del día' }).click()
     await expect(detail).toHaveAttribute('data-qa-cross-view-inspector', 'yes')
     await expect(detail.getByPlaceholder('Escribe un comentario…')).toBeVisible()
 
@@ -2365,7 +2419,9 @@ test.describe('Clarin Work workspace refinement', () => {
     // Chromium, Firefox and WebKit without privileged clipboard permissions.
     await title.fill('Texto: pegado sin convertirse en archivo')
     await expect(title).toHaveValue('Texto: pegado sin convertirse en archivo')
-    await expect(dialog.getByText('Todavía no hay archivos en la cola.')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Adjuntar', exact: true })).toBeEnabled()
+    await expect(dialog.getByText(/^Adjuntos \d+\/\d+$/)).toHaveCount(0)
+    expect(mock.attachmentUploads).toHaveLength(0)
 
     expect(await pasteImageFiles(dialog, ['captura-uno.png', 'captura-dos.png'])).toBe(true)
     await expect(dialog.getByText('captura-uno.png')).toBeVisible()
@@ -2519,18 +2575,20 @@ test.describe('Clarin Work workspace refinement', () => {
     await page.getByRole('button', { name: 'Opciones de la lista Ernesto' }).click()
     await expect(page.getByRole('button', { name: 'Archivar como histórico' })).toBeVisible()
 
-    await page.getByRole('button', { name: 'Mover a Papelera' }).click()
-    let dialog = page.getByRole('alertdialog', { name: 'Ernesto no se movió a Papelera' })
-    await expect(dialog).toContainText('31 tareas (0 abiertas, 31 completadas y 0 canceladas)')
-    await expect(dialog.getByRole('button', { name: 'Mover a Papelera' })).toHaveCount(0)
-    expect(mock.containerLifecycleWrites.filter(write => write.method === 'DELETE')).toHaveLength(0)
+    await page.getByRole('button', { name: 'Eliminar…', exact: true }).click()
+    let dialog = page.getByRole('alertdialog', { name: 'Eliminar lista' })
+    await expect(dialog.getByRole('region', { name: 'Contenido afectado' })).toContainText('0 abiertas · 31 completadas · 0 canceladas')
+    await dialog.getByRole('textbox', { name: 'Nombre para confirmar' }).fill('Ernesto')
+    await expect(dialog.getByRole('button', { name: 'Mover todo a Papelera' })).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Cancelar' }).click()
+    expect(mock.containerLifecycleWrites).toHaveLength(0)
 
-    await dialog.getByRole('button', { name: 'Archivar como histórico' }).click()
+    await page.getByRole('button', { name: 'Archivar como histórico' }).click()
     dialog = page.getByRole('alertdialog', { name: 'Archivar lista' })
     await dialog.getByRole('button', { name: 'Archivar como histórico' }).click()
 
     await expect.poll(() => mock.containerLifecycleWrites.filter(write => write.path === '/api/tasks/lists/list-ernesto/archive').length).toBe(1)
-    expect(mock.containerLifecycleWrites.filter(write => write.method === 'DELETE')).toHaveLength(0)
+    expect(mock.containerLifecycleWrites.filter(write => write.method === 'DELETE' || write.path.endsWith('/remove'))).toHaveLength(0)
     await expect(ernesto).toHaveCount(0)
     await expect(page.getByRole('heading', { name: 'Todo en General' })).toBeVisible()
 
@@ -2555,13 +2613,19 @@ test.describe('Clarin Work workspace refinement', () => {
     await expect(page.getByRole('heading', { name: 'Lista de carpeta' })).toBeVisible()
     await page.getByRole('button', { name: 'Abrir navegación de Clarin Work' }).click()
     await page.getByRole('button', { name: 'Opciones de la lista Lista de carpeta' }).click()
-    await page.getByRole('button', { name: 'Mover a Papelera' }).click()
+    await page.getByRole('button', { name: 'Eliminar…', exact: true }).click()
 
-    const dialog = page.getByRole('alertdialog', { name: 'Mover lista a Papelera' })
-    await dialog.getByRole('textbox').fill('Lista de carpeta')
-    await dialog.getByRole('button', { name: 'Mover a Papelera' }).click()
+    const dialog = page.getByRole('alertdialog', { name: 'Eliminar lista' })
+    const confirm = dialog.getByRole('button', { name: 'Mover todo a Papelera' })
+    await expect(confirm).toBeDisabled()
+    await dialog.getByRole('textbox', { name: 'Nombre para confirmar' }).fill('Lista de carpeta')
+    await confirm.click()
 
-    await expect.poll(() => mock.containerLifecycleWrites.filter(write => write.path === '/api/tasks/lists/list-folder' && write.method === 'DELETE').length).toBe(1)
+    await expect.poll(() => mock.containerLifecycleWrites.length).toBe(1)
+    expect(mock.containerLifecycleWrites[0]).toMatchObject({
+      path: '/api/tasks/lists/list-folder/remove', method: 'POST',
+      body: { mode: 'trash_all', confirmation_name: 'Lista de carpeta', preview_token: 'preview-list-folder' },
+    })
     await expect(nested).toHaveCount(0)
     await page.getByRole('button', { name: 'Cerrar navegación de Clarin Work' }).click()
     await expect(page.getByRole('heading', { name: 'Todo en General' })).toBeVisible()
@@ -2610,5 +2674,253 @@ test.describe('Clarin Work workspace refinement', () => {
     await input.fill('Lista archivada')
     await dialog.getByRole('button', { name: 'Eliminar permanentemente' }).click()
     await expect.poll(() => mock.trashWrites.some(write => write.path === '/api/tasks/lists/list-trash/purge' && write.body.confirmation_name === 'Lista archivada')).toBeTruthy()
+  })
+
+  test('quick task actions keep ownership grants explicit and save dates from the same row', async ({ page }) => {
+    const mock = await installWorkspaceMock(page, { calendarItems: true })
+    mock.requireNextBulkParticipantGrant()
+    await page.clock.setFixedTime(new Date('2026-08-22T12:00:00.000Z'))
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    const row = page.locator('[data-task-list-row="task-refinement"]')
+    await expect(row).toBeVisible({ timeout: 30_000 })
+    await row.getByRole('button', { name: 'Prioridad: Media' }).click()
+    await page.getByRole('option', { name: /Urgente/ }).click()
+    await expect(row.getByRole('button', { name: 'Prioridad: Urgente' })).toBeVisible()
+    await expect.poll(() => mock.taskWrites.length).toBe(1)
+    expect(mock.taskWrites[0]).toMatchObject({ priority: 'urgent', version: 1 })
+
+    await row.getByRole('button', { name: /^Responsable de/ }).click()
+    await page.getByRole('option', { name: /Ana Analista/ }).click()
+    const confirm = page.getByRole('button', { name: 'Conceder Editar y guardar' })
+    await expect(confirm).toBeVisible()
+    expect(mock.bulkUpdates).toHaveLength(1)
+    expect(mock.bulkUpdates[0]).toMatchObject({ property: 'assigned_to', value: 'user-analyst', confirm_grants: false })
+    await confirm.click()
+    await expect(row.getByRole('button', { name: /^Responsable de .*Ana Analista/ })).toBeVisible()
+    expect(mock.bulkUpdates).toHaveLength(2)
+    expect(mock.bulkUpdates[1]).toMatchObject({ confirm_grants: true })
+
+    await row.getByRole('button', { name: /^Fechas de/ }).click()
+    const panel = page.locator('[data-task-inline-dates]')
+    await panel.getByRole('textbox', { name: 'Fecha de entrega', exact: true }).fill('24/08/2026')
+    expect(mock.taskWrites).toHaveLength(1)
+    await panel.getByRole('button', { name: 'Aplicar' }).click()
+    await expect(panel).toHaveCount(0)
+    expect(mock.taskWrites).toHaveLength(2)
+    expect(mock.taskWrites[1]).toMatchObject({ start_at: '2026-08-22T13:00:00.000Z', due_at: '2026-08-24T14:00:00.000Z', is_all_day: false, version: 3 })
+    await expect(page.locator('[data-task-detail-window]')).toHaveCount(0)
+  })
+
+  test('quick task creation chooses a real list and reveals the new task without duplicate writes', async ({ page }) => {
+    const mock = await installWorkspaceMock(page)
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    const add = page.getByRole('button', { name: 'Agregar tarea', exact: true })
+    await expect(add).toBeVisible({ timeout: 30_000 })
+    await page.keyboard.press('/')
+    await page.locator('#task-search').fill('acta')
+    await expect(page.getByText('No hay tareas para esta vista.')).toBeVisible()
+    await add.click()
+    const composer = page.locator('[data-task-inline-create]')
+    const title = composer.getByRole('textbox', { name: 'Nombre de la tarea' })
+    await title.fill('Revisar acta semanal')
+    await title.press('Enter')
+    await expect(composer.getByRole('button', { name: 'Crear', exact: true })).toBeDisabled()
+    expect(mock.createWrites).toHaveLength(0)
+    await composer.getByRole('button', { name: /Selecciona una lista/ }).click()
+    await page.getByRole('option', { name: /Trabajo principal/ }).click()
+    await title.press('Enter')
+    const created = page.locator('[data-task-list-row^="task-created-"]')
+    await expect(created).toHaveCount(1)
+    await expect(page.locator('#task-search')).toHaveValue('acta')
+    await expect(created).toContainText('Revisar acta semanal')
+    await expect(created).toHaveAttribute('data-task-recent', 'true')
+    expect(mock.createWrites).toHaveLength(1)
+    expect(mock.createWrites[0]).toMatchObject({ title: 'Revisar acta semanal', list_id: 'list-work', status_id: 'status-todo', assigned_to: 'user-owner' })
+    await expect(page.locator('[data-task-editor-modal]')).toHaveCount(0)
+    await expect(composer).toHaveCount(0)
+  })
+
+  test('quick task responses never populate another list or erase its draft', async ({ page }) => {
+    const mock = await installWorkspaceMock(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    const { source, inbox } = quickTaskLists(page)
+    const add = page.getByRole('button', { name: 'Agregar tarea', exact: true })
+    const title = page.locator('[data-task-inline-create]').getByRole('textbox', { name: 'Nombre de la tarea' })
+    const created = page.locator('[data-task-list-row^="task-created-"]')
+    await source.click()
+    await expect(page.getByRole('heading', { name: 'Trabajo principal' })).toBeVisible()
+    await expect(page.locator('[data-task-list-row="task-refinement"]')).toBeVisible()
+    const release = mock.holdNextCreate()
+    await add.click()
+    await title.fill('Solo para Trabajo principal')
+    await title.press('Enter')
+    await expect.poll(() => mock.createWrites.length).toBe(1)
+    await inbox.click()
+    await expect(page.getByRole('heading', { name: 'Bandeja general' })).toBeVisible()
+    await expect(page.locator('[data-task-list-row="task-refinement"]')).toHaveCount(0)
+    await add.click()
+    await title.fill('Borrador de bandeja')
+    const response = page.waitForResponse(result =>
+      new URL(result.url()).pathname === '/api/tasks' && result.request().method() === 'POST')
+    release()
+    await (await response).finished()
+    await expect(title).toHaveValue('Borrador de bandeja')
+    await expect(created).toHaveCount(0)
+    await page.getByRole('button', { name: 'Nueva tarea', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: 'Crear una tarea' })
+    await expect(editor).toBeVisible()
+    await editor.getByRole('button', { name: 'Cancelar', exact: true }).click()
+    await expect(title).toHaveValue('Borrador de bandeja')
+    await expect(created).toHaveCount(0)
+    await source.click()
+    await expect(created).toHaveCount(1)
+    await expect(created).toContainText('Solo para Trabajo principal')
+    await expect(title).toHaveCount(0)
+    await inbox.click()
+    await expect(title).toHaveValue('Borrador de bandeja')
+    await expect(created).toHaveCount(0)
+    expect(mock.createWrites).toHaveLength(1)
+    expect(mock.createWrites[0].list_id).toBe('list-work')
+  })
+
+  test('quick task drafts in the same board column stay bound to their own lists', async ({ page }, testInfo) => {
+    const mock = await installWorkspaceMock(page)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    const { source, inbox } = quickTaskLists(page)
+    await source.click()
+    await page.getByRole('button', { name: 'Tablero' }).click()
+    const column = page.locator('section[data-task-column-id="status-todo"]')
+    const add = column.getByRole('button', { name: 'Agregar tarea' })
+    const title = column.getByPlaceholder('Nombre de la tarea…')
+    await add.click()
+    await title.fill('Primera lista')
+    await page.getByRole('button', { name: 'Nueva tarea', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: 'Crear una tarea' })
+    await editor.getByRole('button', { name: 'Acoplar a la derecha' }).click()
+    await expect(editor).toHaveAttribute('data-window-mode', 'docked')
+    const fullTitle = editor.getByPlaceholder('¿Qué hay que lograr?')
+    await fullTitle.fill('Borrador de ventana acoplada')
+    await expect(column.getByRole('button', { name: 'Abrir formulario completo' })).toHaveCount(0)
+    await expect(column.getByTitle('Crear tarea con todos los campos')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Continuar editando' }).click()
+    await expect(fullTitle).toHaveValue('Borrador de ventana acoplada')
+    await page.screenshot({ path: testInfo.outputPath('tablero-borrador-acoplado.png'), animations: 'disabled' })
+    await editor.getByRole('button', { name: 'Cancelar', exact: true }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Descartar', exact: true }).click()
+    await expect(title).toHaveValue('Primera lista')
+    expect(mock.createWrites).toHaveLength(0)
+    await inbox.click()
+    await expect(title).toHaveCount(0)
+    await add.click()
+    await expect(title).toHaveValue('')
+    await title.fill('Segunda lista')
+    await source.click()
+    await expect(title).toHaveValue('Primera lista')
+    await title.press('Enter')
+    await expect.poll(() => mock.createWrites.length).toBe(1)
+    await expect(column.getByText('Primera lista', { exact: true })).toHaveCount(1)
+    await inbox.click()
+    await expect(title).toHaveValue('Segunda lista')
+    expect(mock.createWrites[0]).toMatchObject({ title: 'Primera lista', list_id: 'list-work', status_id: 'status-todo' })
+  })
+
+  test('quick task calendar and summary keep seven touchable days and compact metrics at 320px', async ({ page }, testInfo) => {
+    const mock = await installWorkspaceMock(page, { calendarItems: true, summaryTotal: 150 })
+    await page.clock.setFixedTime(new Date('2026-08-22T12:00:00.000Z'))
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    await page.getByRole('button', { name: 'Calendario', exact: true }).click()
+    const calendar = page.locator('[data-task-calendar]')
+    const day = calendar.getByRole('button', { name: /^Ver 2 elementos del 22 de/ })
+    await expect(day).toHaveAttribute('data-calendar-month-day', '2026-08-22')
+    await expect.poll(() => calendar.locator('[data-calendar-scroll]').evaluate(scroll => {
+      const days = Array.from(scroll.querySelectorAll('[data-calendar-month-day]'))
+      return scroll.scrollWidth <= scroll.clientWidth + 1 && days.length === 42 && days.every(cell => {
+        const rect = cell.getBoundingClientRect()
+        return rect.left >= 0 && rect.right <= innerWidth + 0.5 && rect.width >= 44 && rect.height >= 44
+      })
+    })).toBe(true)
+    const monthScreenshot = testInfo.outputPath('calendario-mensual-320.png')
+    await page.screenshot({ path: monthScreenshot, animations: 'disabled' })
+    await testInfo.attach('Calendario mensual a 320 px', { path: monthScreenshot, contentType: 'image/png' })
+    await day.press('End')
+    await expect(calendar.locator('[data-calendar-month-day="2026-08-23"]')).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(day).toBeFocused()
+    await page.keyboard.press('Enter')
+    const agenda = page.getByRole('dialog', { name: /Agenda del 22 de/ })
+    await expect(agenda).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(agenda.getByRole('button', { name: 'Crear en este día' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog', { name: 'Crear en este horario' })).toContainText('22 de agosto')
+    await page.keyboard.press('Escape')
+    await expect(day).toBeFocused()
+    expect(mock.createWrites).toHaveLength(0)
+    expect(mock.eventWrites).toHaveLength(0)
+
+    await selectAdvancedWorkspaceView(page, 'Resumen')
+    const summary = page.getByRole('region', { name: 'Resumen de tareas' })
+    const metrics = summary.getByLabel('Indicadores de tareas')
+    await expect(metrics).toContainText('150')
+    await expect(metrics).toContainText('35%')
+    await expect(summary.getByRole('heading', { name: 'Distribución por estado' })).toBeInViewport()
+    expect(await metrics.evaluate(el => {
+      const rects = Array.from(el.children, item => item.getBoundingClientRect())
+      return rects.length === 5 && rects[0].top === rects[1].top && rects[2].top === rects[3].top
+        && rects[4].width > rects[0].width && el.clientHeight < 250
+    })).toBe(true)
+    expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    const summaryScreenshot = testInfo.outputPath('resumen-de-tareas-320.png')
+    await page.screenshot({ path: summaryScreenshot, animations: 'disabled' })
+    await testInfo.attach('Resumen de tareas a 320 px', { path: summaryScreenshot, contentType: 'image/png' })
+    await summary.press('End')
+    await expect(summary.getByRole('heading', { name: 'Tareas completadas' })).toBeInViewport()
+  })
+
+  test('quick task shortcuts keep search and advanced fields independent at mobile widths', async ({ page }) => {
+    const mock = await installWorkspaceMock(page, { subtasks: true })
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    const row = page.locator('[data-task-list-row="task-refinement"]')
+    await expect(row).toBeVisible({ timeout: 30_000 })
+    await expect(row.getByRole('button', { name: 'Prioridad: Media' })).toBeVisible()
+    await expect(row.getByRole('button', { name: /^Responsable de/ })).toBeVisible()
+    await expect(row.getByRole('button', { name: /^Fechas de/ })).toBeVisible()
+    const viewButtons = page.getByRole('group', { name: 'Vistas de tareas' }).getByRole('button')
+    await expect(viewButtons).toHaveCount(4)
+    await expect.poll(() => viewButtons.evaluateAll(nodes => Math.min(...nodes.map(node => node.getBoundingClientRect().width)))).toBeGreaterThanOrEqual(44)
+    await page.keyboard.press('/')
+    const search = page.locator('#task-search')
+    await expect(search).toBeFocused()
+    await search.press('n')
+    await expect(search).toHaveValue('n')
+    await expect(page.locator('[data-task-editor-modal]')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Limpiar búsqueda' }).click()
+    await page.keyboard.press('n')
+    const editor = page.locator('[data-task-editor-modal]')
+    await expect(editor).toBeVisible()
+    await expect(editor.locator('[data-task-advanced]')).not.toHaveAttribute('open', '')
+    await editor.getByText('Opciones avanzadas', { exact: true }).click()
+    await expect(editor.getByRole('spinbutton', { name: 'Porcentaje manual' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+    expect(mock.createWrites).toHaveLength(0)
+  })
+
+  test('quick task board priority changes keep the card in place and do not open a second window', async ({ page }) => {
+    const mock = await installWorkspaceMock(page)
+    await page.goto(`${baseURL}/dashboard/tasks`)
+    await page.getByRole('button', { name: 'Tablero', exact: true }).click()
+    const card = page.locator('[data-task-board-card="task-refinement"]')
+    await card.getByRole('button', { name: 'Prioridad: Media' }).click()
+    await page.getByRole('option', { name: /Urgente/ }).click()
+    await expect(card.getByRole('button', { name: 'Prioridad: Urgente' })).toBeVisible()
+    await expect.poll(() => mock.taskWrites.length).toBe(1)
+    expect(mock.taskWrites[0]).toMatchObject({ priority: 'urgent', version: 1 })
+    await expect(page.locator('[data-task-detail-window]')).toHaveCount(0)
+    await expect(page.locator('[data-task-bulk-actions]')).toHaveCount(0)
   })
 })

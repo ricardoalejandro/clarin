@@ -1363,6 +1363,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		"is_from_me":  isFromMe,
 	})
 
+	if p.repos.Bot != nil && liveAIText(evt) {
+		_, session := instance.companionIdentity()
+		p.repos.Bot.EnqueueAI(ctx, msg, domain.DeviceProviderWhatsAppWeb, session)
+	}
+
 	// Keep the provider evidence discoverable without logging content, names
 	// or WhatsApp addresses. Text and timing are never evidence of authorship.
 	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t peer=%t bot=%t routed=%t initiated=%t device_copy=%t history=%t",
@@ -3267,7 +3272,12 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
-	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.Sender.Origin == "mcp" {
+	// AI replies need the same one-shot, account- and session-scoped peer
+	// proof as MCP. Never retry a failed send against a different address.
+	if actor, ok := domain.MessageSendContextFrom(ctx); ok && (actor.Sender.Origin == "mcp" || actor.Sender.Origin == "ai_bot") {
+		if actor.Sender.Origin == "ai_bot" && (actor.BeforeProviderSend == nil || jid.Server != types.DefaultUserServer) {
+			return whatsmeow.SendResponse{}, jid, ErrMCPDestinationUnverified
+		}
 		return deliverMCPChatOnce(jid, func(lookup bool) (types.JID, error) { return p.mcpTransportTarget(ctx, instance, jid, lookup) },
 			func(to types.JID) error {
 				if err := p.ensureOutboundAllowed(ctx, instance, to); err != nil {
@@ -3275,7 +3285,7 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 				}
 				return nil
 			}, func(to types.JID) (whatsmeow.SendResponse, error) {
-				if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+				if err := p.validateManualHandoff(ctx, instance); err != nil {
 					return whatsmeow.SendResponse{}, err
 				}
 				if final, err := p.mcpTransportTarget(ctx, instance, jid, false); err != nil || final != to {

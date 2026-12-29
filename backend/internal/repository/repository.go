@@ -159,7 +159,7 @@ type UserRepository struct {
 func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
 	user := &domain.User{}
 	err := r.db.QueryRow(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		WHERE u.username = $1 AND u.is_active = TRUE
 	`, username).Scan(
@@ -175,7 +175,7 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*d
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	user := &domain.User{}
 	err := r.db.QueryRow(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name, u.seen_product_release
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name, u.seen_product_release
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		WHERE u.id = $1
 	`, id).Scan(
@@ -190,7 +190,7 @@ func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Use
 
 func (r *UserRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID) ([]*domain.User, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin,
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin,
 		       COALESCE(ua.role, u.role), COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM user_accounts ua
 		JOIN users u ON u.id = ua.user_id
@@ -219,7 +219,7 @@ func (r *UserRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID
 
 func (r *UserRepository) GetAll(ctx context.Context) ([]*domain.User, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		ORDER BY u.created_at DESC
 	`)
@@ -1834,7 +1834,8 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		SELECT c.id, c.account_id, c.device_id, c.contact_id, c.jid, c.name, c.last_message, c.last_message_at,
 		       c.unread_count, c.is_archived, c.is_pinned, c.created_at, c.updated_at,
 		       d.name, d.phone,
-		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,COALESCE(ctc.whatsapp_username,''),`+chatObservedUsernameSQL+`, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
+		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,COALESCE(ctc.whatsapp_username,''),`+chatObservedUsernameSQL+`, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version,
+		       c.last_inbound_at,c.customer_service_window_expires_at,c.cloud_address_retired_at
 		FROM chats c
 		LEFT JOIN devices d ON c.device_id = d.id
 		LEFT JOIN contacts ctc ON ctc.id = c.contact_id AND ctc.account_id = c.account_id
@@ -1845,6 +1846,7 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt,
 		&chat.DeviceName, &chat.DevicePhone,
 		&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName, &chat.WhatsAppUsername, &chat.ObservedUsername, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
+		&chat.LastInboundAt, &chat.CustomerServiceWindowExpiresAt, &chat.CloudAddressRetiredAt,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -2073,7 +2075,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	selectQuery += `) SELECT
 		c.id,c.account_id,c.device_id,c.contact_id,c.jid,c.name,c.last_message,c.last_message_at,
 		c.unread_count,c.is_archived,cp.is_pinned,cp.pinned_at,cp.pin_version,
-		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,
+		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,c.cloud_address_retired_at,
 		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,COALESCE(ctc.whatsapp_username,''),` + chatObservedUsernameSQL + `,
 		(c.jid NOT LIKE '%@g.us' AND EXISTS (SELECT 1 FROM leads l WHERE l.account_id=c.account_id AND l.jid=c.jid AND l.is_blocked)),
 		` + conversationWaitingSQL + `,c.state_version
@@ -2094,7 +2096,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 			&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name,
 			&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
 			&chat.IsPinned, &chat.PinnedAt, &chat.PinVersion, &chat.LastInboundAt, &chat.LastOutboundAt,
-			&chat.CustomerServiceWindowExpiresAt, &chat.LastMessageProvider,
+			&chat.CustomerServiceWindowExpiresAt, &chat.LastMessageProvider, &chat.CloudAddressRetiredAt,
 			&chat.CreatedAt, &chat.UpdatedAt,
 			&chat.DeviceName, &chat.DevicePhone,
 			&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName,
@@ -2409,6 +2411,15 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 				}
 				return tx.Commit(ctx)
 			}
+		}
+		if errors.Is(err, pgx.ErrNoRows) && aiBotEcho(ctx, msg) {
+			if err = attachAIBotEcho(ctx, tx, msg); err != nil {
+				return err
+			}
+			if err = ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) || msg.Sender == nil || msg.Sender.UserID == nil {
 			if errors.Is(err, pgx.ErrNoRows) && (msg.ForwardingHydrated || privacyChanged) {

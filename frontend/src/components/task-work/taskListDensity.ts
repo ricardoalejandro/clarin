@@ -7,7 +7,7 @@ export const TASK_LIST_PRESENTATION = {
     groupHeight: 40,
     actionMode: 'direct',
     actionSlotClass: 'w-[104px] [@media(pointer:coarse)]:w-11',
-    gridClass: 'grid-cols-[26px_minmax(260px,1fr)_minmax(136px,160px)_minmax(112px,140px)_76px] [@media(pointer:coarse)]:grid-cols-[44px_minmax(260px,1fr)_minmax(136px,160px)_minmax(112px,140px)_76px]',
+    gridClass: 'grid-cols-[26px_minmax(260px,1fr)_minmax(136px,160px)_minmax(112px,140px)_80px] [@media(pointer:coarse)]:grid-cols-[44px_minmax(260px,1fr)_minmax(136px,160px)_minmax(112px,140px)_80px]',
   },
   compact: {
     rowHeight: 44,
@@ -15,7 +15,7 @@ export const TASK_LIST_PRESENTATION = {
     groupHeight: 40,
     actionMode: 'menu',
     actionSlotClass: 'w-9 [@media(pointer:coarse)]:w-11',
-    gridClass: 'grid-cols-[26px_minmax(200px,1fr)_136px_minmax(96px,120px)_68px] [@media(pointer:coarse)]:grid-cols-[44px_minmax(200px,1fr)_136px_minmax(96px,120px)_68px]',
+    gridClass: 'grid-cols-[26px_minmax(200px,1fr)_136px_minmax(96px,120px)_80px] [@media(pointer:coarse)]:grid-cols-[44px_minmax(200px,1fr)_136px_minmax(96px,120px)_80px]',
   },
   stacked: {
     rowHeight: 44,

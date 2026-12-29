@@ -119,5 +119,7 @@ export const CUSTOM_PROPS = [
   'isDynamic', 'fieldName', 'elementType', 'elementName',
   'verticalAlign', 'qrData', 'lineHeightRatio', 'letterSpacingValue',
   'fieldFormat',
+  // Store the user's lock separately from Fabric's temporary text editing locks.
+  'editorLocked',
   '__isPage', '__isDocumentBackground', 'objectId', 'imageFit',
 ]

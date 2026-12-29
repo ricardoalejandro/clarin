@@ -188,7 +188,7 @@ describe('TaskListView compact interaction', () => {
     expect(taskListShouldShowLocation('list', 'none')).toBe(false)
     expect(taskListShouldShowLocation('environment', 'list')).toBe(false)
     expect(taskListShouldShowLocation('environment', 'none')).toBe(true)
-    expect(taskListRowMetadata(task, 'comfortable', false, true)).toBe('')
+    expect(taskListRowMetadata(task, false, true)).toBe('')
 
     const view = render(<TaskListView {...props} />)
     expect(document.querySelector(`[data-task-list-row="${task.id}"] [data-task-title-metadata]`)).not.toBeInTheDocument()
@@ -205,7 +205,7 @@ describe('TaskListView compact interaction', () => {
       permissions: { can_view: true, can_edit: false, can_delete: false },
     } as Task
 
-    expect(taskListRowMetadata(readOnlyShared, 'comfortable', false, false)).toBe('Compartida contigo · Solo lectura')
+    expect(taskListRowMetadata(readOnlyShared, false, false)).toBe('Compartida contigo · Solo lectura')
     render(<TaskListView {...props} tasks={[readOnlyShared]} />)
 
     expect(document.querySelector('[data-task-title-metadata]')).toHaveTextContent('Compartida contigo · Solo lectura')
@@ -389,6 +389,48 @@ describe('TaskListView compact interaction', () => {
     fireEvent.click(row!, { ctrlKey: true })
     expect(row).toHaveClass('ring-emerald-200')
     expect(row).toHaveAttribute('aria-current', 'true')
+  })
+
+  it.each([320, 900, 1240])('changes priority in place at %ipx without opening the inspector', width => {
+    resizeObserverWidth = width
+    const onPriority = vi.fn()
+    const item = { ...task, priority: 'medium' as const }
+    render(<TaskListView {...props} tasks={[item]} onPriority={onPriority} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Prioridad: Media' }))
+    fireEvent.click(screen.getByRole('option', { name: /Urgente/ }))
+    expect(onPriority).toHaveBeenCalledWith(item, 'urgent')
+    expect(props.onOpen).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-task-list-selection-toolbar]')).toBeNull()
+  })
+
+  it('uses the versioned owner action and requires confirmation before granting edit', async () => {
+    const users = [{ id: 'analyst', username: 'ana', display_name: 'Ana Analista' }]
+    const updated = { ...task, assigned_to: 'analyst', assigned_to_name: 'Ana Analista', version: 2 }
+    apiMocks.post
+      .mockResolvedValueOnce({ success: false, status: 409, data: { code: 'access_change_confirmation_required', affected_user_ids: ['analyst'] } })
+      .mockResolvedValueOnce({ success: true, data: { tasks: [updated] } })
+    render(<TaskListView {...props} users={users} />)
+    fireEvent.click(screen.getByRole('button', { name: /Responsable de Una tarea/ }))
+    fireEvent.click(screen.getByRole('option', { name: /Ana Analista/ }))
+    const confirm = await screen.findByRole('button', { name: 'Conceder Editar y guardar' })
+    expect(apiMocks.post).toHaveBeenCalledWith('/api/tasks/bulk-update', expect.objectContaining({
+      items: [{ id: task.id, version: 1 }], property: 'assigned_to', value: 'analyst', confirm_grants: false,
+    }))
+    expect(props.onCanonicalTasks).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await waitFor(() => expect(props.onCanonicalTasks).toHaveBeenCalledWith([updated], 'bulk_updated'))
+    expect(props.onRefresh).not.toHaveBeenCalled()
+    expect(apiMocks.post).toHaveBeenCalledTimes(2)
+    expect(apiMocks.post).toHaveBeenLastCalledWith('/api/tasks/bulk-update', expect.objectContaining({ confirm_grants: true }))
+    expect(props.onOpen).not.toHaveBeenCalled()
+  })
+
+  it('does not expose owner or priority controls for a read-only task', () => {
+    const readOnly = { ...task, permissions: { ...task.permissions, can_edit: false } } as Task
+    render(<TaskListView {...props} users={[{ id: 'analyst', username: 'ana', display_name: 'Ana Analista' }]} tasks={[readOnly]} onPriority={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: /Responsable de/ })).not.toBeInTheDocument()
+    expect(document.querySelector('[data-task-priority-picker]')).toBeNull()
+    expect(document.querySelector('[data-task-status-picker]')).toBeDisabled()
   })
 
   it('renders each priority permanently instead of hiding low and medium tasks', () => {

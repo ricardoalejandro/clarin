@@ -1,0 +1,343 @@
+'use client'
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  AlertCircle, ArrowRight, BookOpen, Bot, BotMessageSquare, Check, CheckCircle2, ChevronDown, CircleAlert, FlaskConical, Gauge, KeyRound,
+  Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Trash2, Workflow, X,
+} from 'lucide-react'
+import AdminFormDialog from '@/components/admin/AdminFormDialog'
+import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
+import {
+  botLayout, dirtyState, editorFor, prepareActivation, profileComplete, providerName, type Assistant, type BotEditor, type Section, type Snapshot,
+} from './botStudio'
+import { OpenAIKeyDialog } from './OpenAIKeyDialog'
+import { BotConversations } from './BotConversations'
+import { TrialChat } from './TrialChat'
+import { useBotWorkspace } from './useBotWorkspace'
+
+type Props = { account: string; user: string; onLegacy: () => void }
+type Dialog = 'openai' | 'library' | 'discard' | 'activate' | 'delete' | 'pause' | 'conversations'
+const pages = [
+  { id: 'profile', label: 'Perfil', short: 'Perfil', icon: Bot },
+  { id: 'knowledge', label: 'Conocimiento', short: 'Base', icon: BookOpen },
+  { id: 'channel', label: 'WhatsApp', short: 'Canal', icon: MessageSquareText },
+  { id: 'test', label: 'Prueba', short: 'Prueba', icon: FlaskConical },
+] as const
+
+function Consumption({ data }: { data: Snapshot }) {
+  return <div className="space-y-2">
+    <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+      <Gauge aria-hidden size={15} />Consultas de hoy
+      <span className="ml-auto text-[11px] font-normal text-slate-500">UTC</span>
+    </div>
+    <progress aria-label="Cupo diario de la cuenta" className="block h-1.5 w-full overflow-hidden rounded-full accent-emerald-600 [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-emerald-600" max={data.account_limit} value={data.state.requests} />
+    <div className="flex flex-wrap justify-between gap-1 text-[11px] tabular-nums text-slate-500">
+      <span>{data.state.requests} de {data.account_limit}</span>
+      <span>Pruebas {data.state.trials}/{data.trial_limit}</span>
+    </div>
+  </div>
+}
+
+function EmptyLibrary({ data }: { data: Snapshot }) {
+  const steps = ['Diseña la personalidad', 'Añade conocimientos', 'Prueba con OpenAI', 'Conecta WhatsApp']
+  return <div className="p-4">
+    <p className="mb-4 text-[13px] font-semibold leading-5 text-slate-800">Tu primer asistente</p>
+    <ol className="space-y-4">
+      {steps.map((step, i) => <li key={step} className="flex items-center gap-2.5 text-xs leading-5 text-slate-600">
+        <span className={'grid h-6 w-6 shrink-0 place-items-center rounded-full text-[11px] font-semibold ' + (i === 0 ? 'bg-emerald-700 text-white' : 'bg-slate-100 text-slate-600')}>{i + 1}</span>{step}
+      </li>)}
+    </ol>
+    <p className="mt-5 text-xs leading-5 text-slate-500">{data.state.configured ? 'Tu clave está guardada.' : 'Puedes empezar sin clave.'} Los borradores no responden a clientes.</p>
+  </div>
+}
+
+export function BotStudio({ account, user, onLegacy }: Props) {
+  const host = useRef<HTMLDivElement>(null)
+  const fields = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const layout = botLayout(width)
+  const { snapshot, busy, load, mutate, denied, error, setError, stale, deny } = useBotWorkspace(account, user)
+  const [editing, setEditing] = useState<BotEditor>()
+  const [section, setSection] = useState<Section>('profile')
+  const [dialog, setDialog] = useState<Dialog>()
+  const [notice, setNotice] = useState('')
+  const deferred = useRef<(() => void) | undefined>(undefined)
+  const data = snapshot?.state
+  const bot = editing ? data?.bots.find(item => item.id === editing.id) : data?.bots[0]
+  const editor = editing || editorFor(bot)
+  const draft = editor.profile
+  const dirty = dirtyState(editor, bot)
+  const live = bot?.publication
+  const complete = profileComplete(draft)
+  const hasChanges = live?.active && bot?.revision !== live.revision
+  const activePage = layout.chat && section === 'test' ? 'profile' : section
+  const testing = activePage === 'test'
+  const saving = !!busy
+  const blocked = saving || stale
+  const prepared = snapshot && prepareActivation(editor, bot, snapshot)
+  const version = { revision: editor.revision, key_revision: data?.key_revision, publication_id: live?.id || null }
+  const newAllowed = !!snapshot && snapshot.state.bots.length < snapshot.max_bots
+  const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
+  const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
+  const compact = layout.compact
+
+  useLayoutEffect(() => {
+    const element = host.current
+    if (!element) return
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
+    setWidth(element.getBoundingClientRect().width)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (denied) {
+      setDialog(undefined)
+      setEditing(undefined)
+      setNotice('')
+      deferred.current = undefined
+      return
+    }
+    if (!editing && data?.bots[0]) setEditing(editorFor(data.bots[0]))
+  }, [denied, data, editing])
+
+  useEffect(() => {
+    if (!dirty.any) return
+    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => window.removeEventListener('beforeunload', beforeUnload)
+  }, [dirty.any])
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(''), 4200)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  useEffect(() => {
+    if (fields.current) fields.current.scrollTop = 0
+  }, [activePage, editor.id])
+
+  const reset = useCallback((selected?: Assistant, page: Section = 'profile') => {
+    setEditing(editorFor(selected))
+    setSection(page)
+    setError('')
+    setNotice('')
+    setDialog(undefined)
+  }, [setError])
+
+  function close() {
+    setDialog(undefined)
+    if (!stale) setError('')
+    deferred.current = undefined
+  }
+  function protect(action: () => void) {
+    if (busy) return
+    if (!dirty.any) { action(); return }
+    deferred.current = action
+    setDialog('discard')
+  }
+  function pick(next: Assistant) {
+    if (next.id === editor.id) { close(); return }
+    protect(() => reset(next))
+  }
+  function refresh() {
+    protect(async () => {
+      const next = await load()
+      if (next) reset(next.state.bots.find(item => item.id === editor.id) || next.state.bots[0], section)
+    })
+  }
+  function show(name: Dialog) {
+    if (!stale) setError('')
+    setNotice('')
+    setDialog(name)
+  }
+
+  async function save() {
+    if (blocked || !draft.name.trim() || !dirty.profile) return
+    const response = await mutate({ action: 'save', path: editor.id ? '/' + editor.id : '', method: editor.id ? 'PUT' : 'POST', data: { revision: editor.revision, profile: draft } })
+    if (!response?.snapshot) return
+    const saved = response.snapshot.state.bots.find(item => item.id === response.result.bot_id)
+    if (!saved) { setError('El asistente no figura en los datos actualizados. Vuelve a cargar la lista.'); return }
+    setEditing({ ...editorFor(saved), channel: editor.channel })
+    setNotice(saved.publication?.active ? 'Borrador guardado. La versión activa no cambió.' : 'Borrador guardado.')
+    if (!saved.profile.knowledge && saved.profile.topics && saved.profile.boundaries && saved.profile.personality) setSection('knowledge')
+    else if (complete && !layout.chat) setSection('test')
+  }
+
+  async function saveKey(key?: string) {
+    const response = await mutate({ action: 'key', path: '/openai', method: key ? 'PUT' : 'DELETE', data: { key_revision: data?.key_revision, confirmed: true, key } })
+    if (!response) return
+    setDialog(undefined)
+    if (response.snapshot) setNotice(key ? 'Clave cifrada y guardada. Envía una prueba para verificarla.' : 'Clave eliminada. Los asistentes quedaron en pausa.')
+  }
+
+  async function publish(action: 'activate' | 'pause' | 'delete') {
+    if (!bot || (action === 'activate' && !prepared?.settings)) return
+    const response = await mutate({
+      action, path: '/' + bot.id + (action === 'delete' ? '' : '/' + action), method: action === 'delete' ? 'DELETE' : 'POST',
+      data: action === 'activate' ? { ...version, settings: { ...prepared?.settings, confirmed: true } } : version,
+    })
+    if (!response) return
+    setDialog(undefined)
+    if (!response.snapshot) return
+    if (action === 'delete') reset(response.snapshot.state.bots[0])
+    else if (action === 'activate') reset(response.snapshot.state.bots.find(item => item.id === bot.id), 'channel')
+    setNotice(action === 'delete' ? 'Asistente eliminado.' : action === 'pause' ? 'Asistente en pausa.' : 'Asistente activo en la línea elegida.')
+  }
+
+  const library = data && <>
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 py-3">
+      <h2 className="flex items-center gap-2 pl-1 text-sm font-semibold text-slate-900">Asistentes<span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">{data.bots.length}</span></h2>
+      <button type="button" className={secondary + ' !px-2'} aria-label="Nuevo asistente" title={newAllowed ? 'Nuevo asistente' : 'Límite de asistentes alcanzado'} disabled={blocked || !newAllowed || !editor.id} onClick={() => protect(() => reset())}><Plus size={17} /></button>
+    </div>
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      {!!data.bots.length && !editor.id && <div className="mx-2 mt-2 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-[13px] font-semibold text-emerald-900"><Avatar name={draft.name} small /><span className="truncate">{draft.name || 'Nuevo asistente'}</span></div>}
+      {!!data.bots.length && <BotList bots={data.bots} selected={bot} onSelect={pick} />}
+      {!data.bots.length && snapshot && <EmptyLibrary data={snapshot} />}
+      {!newAllowed && <p className="px-4 py-2 text-xs text-slate-500">Alcanzaste el máximo de asistentes.</p>}
+    </div>
+    {snapshot && <div className="mt-auto shrink-0 border-t border-slate-100 bg-slate-50/70 px-4 py-4"><Consumption data={snapshot} /></div>}
+  </>
+
+  const canActivate = !!prepared?.settings && !channelUnchanged
+  return <div ref={host} className={'flex h-full min-h-0 min-w-0 flex-col text-[13px] text-slate-700 ' + (compact ? 'gap-2' : 'gap-4')} data-bot-studio="">
+    <header className="flex shrink-0 flex-wrap items-center gap-1.5">
+      <div className="mr-auto flex min-w-0 items-center gap-2.5">
+        {!compact && <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-emerald-700 text-white shadow-sm"><BotMessageSquare size={23} aria-hidden /></span>}
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Bots con IA</h1>
+          {!compact && <p className="mt-0.5 text-xs text-slate-500">Asistentes para WhatsApp</p>}
+        </div>
+      </div>
+      <button type="button" className={quiet + (compact ? ' !px-2' : '')} title="Flujos clásicos" aria-label="Flujos clásicos" disabled={saving} onClick={() => protect(onLegacy)}><Workflow size={16} />{width >= 700 && 'Flujos clásicos'}</button>
+      <button type="button" className={quiet + ' !px-2'} aria-label="Actualizar asistentes" title="Actualizar asistentes" onClick={refresh} disabled={saving}><RefreshCw size={16} className={busy === 'load' ? 'motion-safe:animate-spin' : ''} /></button>
+      {!!data && !denied && <button type="button" title="Gestionar clave de OpenAI" aria-label="Gestionar clave de OpenAI" className={(data.configured ? secondary : primary) + (compact ? ' !gap-1.5 !px-2' : '')} disabled={blocked} onClick={() => show('openai')}>
+        {width >= 318 && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI
+        {data.configured && width >= 318 && <span className={'h-2 w-2 rounded-full ' + (keyAvailable ? 'bg-emerald-500' : 'bg-amber-500')} />}
+      </button>}
+    </header>
+    {!data || !snapshot || denied ? <div className={card + ' flex-1 items-center justify-center gap-4 p-4 text-center'}>
+      {saving ? <><Loader2 className="motion-safe:animate-spin text-emerald-700" size={26} /><p role="status">Cargando asistentes…</p></> :
+        <><ShieldCheck size={28} className="text-slate-500" />
+          <div><h2 className="text-base font-semibold text-slate-900">{denied ? 'Acceso restringido' : 'No se pudieron cargar los asistentes'}</h2><p role="alert" className="mt-1 max-w-md leading-5">{error}</p></div>
+          <button type="button" className={secondary} onClick={() => void load()}>Volver a intentar</button></>}
+    </div> : <>
+      {!layout.library && <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <button type="button" disabled={saving} onClick={() => show('library')} className={secondary + ' min-w-0 flex-1 !shrink !justify-start'}>
+          <PanelLeft size={16} className="shrink-0" /><span className="flex-1 truncate text-left">{bot?.profile.name || 'Nuevo asistente'}</span>
+          <Badge bot={bot} /><ChevronDown className="shrink-0" size={15} />
+        </button>
+        {editor.id && <button type="button" disabled={blocked || !newAllowed} aria-label="Nuevo asistente" title="Nuevo asistente" onClick={() => protect(() => reset())} className={secondary + ' !px-2'}><Plus size={18} /></button>}
+      </div>}
+      {(error || notice || !snapshot.encryption_ready) && !dialog && <div role={error ? 'alert' : 'status'} className={'flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs leading-5 ' +
+        (error ? 'border-rose-200 bg-rose-50 text-rose-800' : !snapshot.encryption_ready ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900')}>
+        {error || !snapshot.encryption_ready ? <AlertCircle className="shrink-0" size={16} /> : <CheckCircle2 className="shrink-0" size={16} />}
+        <span className="min-w-0 flex-1">{error || (!snapshot.encryption_ready ? 'El servidor debe habilitar el cifrado para usar OpenAI. Puedes editar borradores.' : notice)}</span>
+        {stale ? <button type="button" onClick={refresh} disabled={saving} className="min-h-11 font-semibold underline">Actualizar</button> :
+          (error || snapshot.encryption_ready) && <button type="button" onClick={() => { setError(''); setNotice('') }} aria-label="Cerrar aviso" className="-my-2 grid h-11 w-11 shrink-0 place-items-center"><X size={15} /></button>}
+      </div>}
+      <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateRows: testing ? 'auto minmax(0,1fr)' : 'minmax(0,1fr)', gridTemplateColumns: layout.library ? 'clamp(216px, 20%, 272px) minmax(0, 1fr) clamp(312px, 30%, 430px)' : layout.chat ? 'minmax(0, 1fr) minmax(302px, 39%)' : 'minmax(0, 1fr)' }}>
+        {layout.library && <aside className={card}>{library}</aside>}
+        <div className={card}>
+          {!testing && (layout.library || !!bot) && <div className={'flex shrink-0 items-center gap-2 px-4 ' + (compact ? 'py-1' : 'py-3')}>
+            {layout.library && <>
+              <Avatar name={draft.name} small />
+              <h2 className="min-w-0 truncate text-[15px] font-semibold text-slate-900">{draft.name || 'Nuevo asistente'}</h2>
+              <Badge bot={bot} />
+            </>}
+            {!layout.library && <span className="min-w-0 text-xs text-slate-500">
+              {live?.active ? <><strong className="block truncate font-semibold text-slate-800">{live.name} · v{live.revision}</strong>{providerName(live.provider)} · +{live.phone}</> : 'Borrador v' + editor.revision}
+            </span>}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {live?.active && live.ready && <button type="button" disabled={blocked} className={secondary + ' !px-2 text-xs'}
+                aria-label="Conversaciones del asistente" title="Conversaciones del asistente" onClick={() => show('conversations')}>
+                <MessageSquareText size={15} aria-hidden />{width >= 520 && 'Conversaciones'}
+              </button>}
+              {live?.active ? <button type="button" disabled={blocked} className={secondary + ' !px-2 text-xs'} onClick={() => show('pause')}><Pause size={14} />Pausar</button> :
+                bot && <button disabled={blocked} type="button" aria-label="Eliminar asistente" title="Eliminar asistente" onClick={() => show('delete')} className={quiet + ' !px-2 hover:!bg-rose-50 hover:!text-rose-700'}><Trash2 size={16} /></button>}
+            </div>
+          </div>}
+          <nav className={'flex shrink-0 border-b border-slate-200 ' + (compact ? 'px-1' : 'px-3')} aria-label="Configurar asistente">
+            {pages.filter(item => !layout.chat || item.id !== 'test').map(item =>
+              <button key={item.id} type="button" onClick={() => setSection(item.id)} aria-current={activePage === item.id ? 'page' : undefined}
+                className={'-mb-px flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-1 text-xs font-semibold transition-colors focus-visible:outline-emerald-700 ' +
+                  (activePage === item.id ? 'border-emerald-600 text-emerald-800' : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800')}>
+                {width >= 480 && <item.icon className="shrink-0" size={15} aria-hidden />}{width < 500 ? item.short : item.label}
+              </button>)}
+          </nav>
+          <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
+            <fieldset disabled={saving} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
+              {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready}>
+                {layout.library && <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone}.</>}
+                {!live.ready && ' Revisa la conexión y los permisos de la línea.'}
+                {hasChanges && ' La nueva versión sigue en borrador.'}
+              </Note>}
+              {activePage === 'profile' && <ProfileFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
+              {activePage === 'knowledge' && <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
+              {activePage === 'channel' && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel} onChange={patch => setEditing({ ...editor, channel: { ...editor.channel, ...patch } })} />}
+            </fieldset>
+          </div>
+          {!testing && <footer className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-100 bg-slate-50/70 p-3">
+            {activePage === 'channel' && !dirty.profile ? <>
+              <span className="min-w-[90px] flex-1 text-xs leading-4 text-slate-600">{channelUnchanged ? 'Publicación al día' : prepared?.error || 'Listo para confirmar'}</span>
+              <button type="button" disabled={blocked || !canActivate} className={primary} onClick={() => show('activate')}>
+                <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar piloto' : 'Activar'}
+              </button>
+            </> : <>
+              <span className="min-w-[76px] flex-1 text-xs leading-4 text-slate-500">{dirty.profile ? 'Sin guardar' : bot ? 'Borrador v' + bot.revision + (bot.tested ? ' · Probado' : '') : 'Borrador'}</span>
+              {(!dirty.profile && bot) ? <button type="button" className={primary} disabled={blocked} onClick={() => {
+                if (!complete) {
+                  setSection(draft.knowledge.trim() ? 'profile' : 'knowledge')
+                  requestAnimationFrame(() => fields.current?.querySelector<HTMLTextAreaElement>('textarea:placeholder-shown')?.focus())
+                } else if (!keyAvailable) show('openai')
+                else if (!bot.tested && layout.chat) host.current?.querySelector<HTMLTextAreaElement>('[aria-label="Pregunta de prueba"]')?.focus()
+                else setSection(bot.tested ? 'channel' : 'test')
+              }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : !bot.tested ? 'Probar' : 'Ver canal'}<ArrowRight size={15} /></button> :
+                <button type="button" disabled={blocked || !dirty.profile || !draft.name.trim()} className={primary} onClick={() => void save()}>
+                  {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{!compact && ' borrador'}
+                </button>}
+            </>}
+          </footer>}
+        </div>
+        <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision} visible={layout.chat || testing} bot={bot} profile={draft}
+          busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile} snapshot={snapshot} onKey={() => show('openai')}
+          onAsk={(question, history) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history } })}
+          onChannel={() => setSection('channel')} />
+      </div>
+      {dialog === 'library' && <AdminFormDialog open title="Mis asistentes" description="Selecciona un borrador o una publicación." icon={Bot} size="password" onClose={close}
+        footer={<button type="button" className={secondary} onClick={close}>Cerrar</button>} bodyClassName="!p-0">{library}</AdminFormDialog>}
+      {dialog === 'openai' && <OpenAIKeyDialog snapshot={snapshot} busy={saving} error={error} onClose={close} onSave={key => void saveKey(key)} />}
+      {dialog === 'conversations' && live?.active && live.ready &&
+        <BotConversations account={account} user={user} live={live} bot={editor.id} onClose={close} onDenied={deny} />}
+      {dialog && ['discard', 'delete', 'activate', 'pause'].includes(dialog) && <AdminFormDialog open size="role"
+        title={dialog === 'discard' ? '¿Descartar los cambios?' : dialog === 'pause' ? '¿Pausar el asistente?' : dialog === 'delete' ? '¿Eliminar el asistente?' : 'Confirmar publicación'}
+        description={dialog === 'discard' ? 'El perfil y la selección de canal sin guardar se perderán.' : bot?.profile.name}
+        icon={dialog === 'activate' ? Play : dialog === 'pause' ? Pause : CircleAlert} busy={saving} onClose={close}
+        footer={<>
+          <button type="button" className={quiet} onClick={close} disabled={saving}>Cancelar</button>
+          <button type="button" className={dialog === 'activate' ? primary : button + ' bg-rose-700 text-white hover:bg-rose-800'} disabled={blocked && dialog !== 'discard'} onClick={() => {
+            if (dialog === 'discard') { const fn = deferred.current; close(); fn?.() }
+            else if (dialog === 'delete' || dialog === 'activate' || dialog === 'pause') void publish(dialog)
+          }}>
+            {saving && <Loader2 size={16} className="motion-safe:animate-spin" />}
+            {dialog === 'discard' ? 'Descartar' : dialog === 'pause' ? 'Pausar' : dialog === 'delete' ? 'Eliminar' : editor.channel.audience === 'pilot' ? 'Activar piloto' : 'Activar en todos los chats privados'}
+          </button>
+        </>}>
+        {dialog === 'activate' && prepared?.settings && <div className="space-y-3 text-[13px] leading-5 text-slate-700">
+          <Note icon={MessageSquareText} warn={prepared.settings.audience === 'all'}>
+            <strong>{providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
+            {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : 'Responderá a todos los contactos que envíen texto por privado a esta línea.'}
+          </Note>
+          <p>El perfil, la pregunta y hasta tres intercambios recientes del asistente se enviarán a OpenAI. Los grupos y los archivos quedan excluidos.</p>
+          <p>OpenAI cobra por el uso. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este asistente. Revisa posibles errores de la IA en Chats.</p>
+          {live?.active && <p>La nueva publicación sustituirá a la versión activa en +{live.phone}.</p>}
+        </div>}
+        {dialog === 'pause' && <p className="text-sm leading-6">Dejará de responder en +{live?.phone}. Se conservarán el perfil, el canal y los chats. Los envíos ya entregados al proveedor no se pueden cancelar.</p>}
+        {dialog === 'delete' && <p className="text-sm leading-6">Se eliminarán el perfil y su configuración de canal. Se conservarán la clave de la cuenta y las conversaciones. Esta acción no se puede deshacer.</p>}
+        {dialog === 'discard' && <p className="text-sm leading-6">Puedes cancelar para volver al borrador.</p>}
+        {error && <p className="mt-3 text-sm text-rose-700" role="alert">{error}</p>}
+      </AdminFormDialog>}
+    </>}
+  </div>
+}

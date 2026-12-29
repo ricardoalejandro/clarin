@@ -1,0 +1,194 @@
+package domain
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+const (
+	AIBotMaxMessage   = 2000
+	AIBotMaxReply     = 1200
+	AIBotMaxDaily     = 500
+	AIBotAccountDaily = 1000
+	AIBotTrialsDaily  = 50
+	AIBotMaxBots      = 20
+)
+
+type AIBotProfile struct {
+	Name        string `json:"name"`
+	Tone        string `json:"tone"`
+	Personality string `json:"personality"`
+	Topics      string `json:"topics"`
+	Boundaries  string `json:"boundaries"`
+	Knowledge   string `json:"knowledge"`
+	Examples    string `json:"examples"`
+}
+
+type AIBotPublication struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Revision    int64     `json:"revision"`
+	Active      bool      `json:"active"`
+	DeviceID    uuid.UUID `json:"device_id"`
+	Provider    string    `json:"provider"`
+	Phone       string    `json:"phone"`
+	Audience    string    `json:"audience"`
+	PilotPhones []string  `json:"pilot_phones"`
+	DailyLimit  int       `json:"daily_limit"`
+	Ready       bool      `json:"ready"`
+	ActivatedAt time.Time `json:"activated_at"`
+}
+
+type AIBot struct {
+	ID          uuid.UUID         `json:"id"`
+	Profile     AIBotProfile      `json:"profile"`
+	Revision    int64             `json:"revision"`
+	Tested      bool              `json:"tested"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+	Publication *AIBotPublication `json:"publication"`
+	Usage       AIBotUsage        `json:"usage"`
+}
+
+type AIBotUsage struct {
+	Requests  int        `json:"requests"`
+	Sent      int        `json:"sent"`
+	Handoffs  int        `json:"handoffs"`
+	Incidents int        `json:"incidents"`
+	LastState string     `json:"last_state"`
+	LastAt    *time.Time `json:"last_at"`
+}
+
+type AIBotLine struct {
+	DeviceID uuid.UUID `json:"device_id"`
+	Name     string    `json:"name"`
+	Provider string    `json:"provider"`
+	Phone    string    `json:"phone"`
+	Ready    bool      `json:"ready"`
+	Reason   string    `json:"reason,omitempty"`
+	// A current QR companion epoch or Cloud number ID, never client-supplied.
+	Binding     string     `json:"-"`
+	Session     string     `json:"-"`
+	Generation  string     `json:"-"`
+	ActiveBotID *uuid.UUID `json:"active_bot_id,omitempty"`
+}
+
+type AIBotActivation struct {
+	DeviceID    uuid.UUID `json:"device_id"`
+	Provider    string    `json:"provider"`
+	Phone       string    `json:"phone"`
+	Audience    string    `json:"audience"`
+	PilotPhones []string  `json:"pilot_phones"`
+	DailyLimit  int       `json:"daily_limit"`
+	Confirmed   bool      `json:"confirmed"`
+}
+
+type AIBotTurn struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+type AIBotReply struct {
+	Text    string `json:"text"`
+	Handoff bool   `json:"handoff"`
+}
+
+var (
+	aiBotPhone         = regexp.MustCompile(`^[1-9][0-9]{6,14}$`)
+	aiBotSecret        = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{14,}|EAA[a-z0-9_-]{28,}|(?:access_token|api[_-]?key|client_secret|appsecret_proof)[ \t]*[:=][ \t]*[a-z0-9_./+-]{8,}|bearer[ \t]+[a-z0-9_./+-]{14,})`)
+	aiBotKey           = regexp.MustCompile(`^sk-[a-zA-Z0-9_-]{16,509}$`)
+	aiBotOptOut        = regexp.MustCompile(`(?i)(^|[^\pL\pN])(stop|baja|no\s+me\s+(escriba[ns]?|contacte[ns]?|env[ií]e[ns]?)|no\s+quiero\s+(m[aá]s\s+)?(mensajes|recibir)|cancelar\s+suscripci[oó]n|unsubscribe)([^\pL\pN]|$)`)
+	aiBotPriceOrSeason = regexp.MustCompile(`(?i)\b(temporada[ \t]+baja|baja[ \t]+temporada|baja[ \t]+(el|de)[ \t]+precio)\b`)
+	aiBotHandoff       = regexp.MustCompile(`(?i)(^|[^\pL\pN])(asesor[a]?|agente|humano|humana|operador[a]?|representante|persona (real|del equipo)|hablar con (alguien|(una |otra )?persona)|quiero (una |otra )?persona|atenci[oó]n personal|speak (to|with) (a )?(person|agent)|human)([^\pL\pN]|$)`)
+)
+
+func ValidAIBotKey(key string) bool     { return aiBotKey.MatchString(key) }
+func ValidAIBotPhone(phone string) bool { return aiBotPhone.MatchString(phone) }
+
+func SafeAIBotText(s string, limit int) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= limit &&
+		!aiBotSecret.MatchString(s) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
+	}) < 0
+}
+
+func AIBotHandoffNeeded(s string) bool {
+	return !SafeAIBotText(s, AIBotMaxMessage) || AIBotOptOut(s) || aiBotHandoff.MatchString(s)
+}
+
+func AIBotOptOut(s string) bool {
+	// Ignore only the incidental use of "baja", never a separate request to
+	// stop in the same message. Keep standalone BAJA as a protected opt-out.
+	return aiBotOptOut.MatchString(s) && aiBotOptOut.MatchString(aiBotPriceOrSeason.ReplaceAllString(s, " "))
+}
+
+func (p *AIBotProfile) Validate(ready bool) error {
+	for _, field := range []struct {
+		value *string
+		max   int
+	}{{&p.Name, 64}, {&p.Personality, 1000}, {&p.Topics, 1500}, {&p.Boundaries, 1500},
+		{&p.Knowledge, 8000}, {&p.Examples, 2000}} {
+		*field.value = strings.TrimSpace(*field.value)
+		if !SafeAIBotText(*field.value, field.max) {
+			return errors.New("Respeta la extensión indicada y evita incluir claves en el asistente.")
+		}
+	}
+	if p.Name == "" || strings.ContainsAny(p.Name, "\r\n\t") {
+		return errors.New("Escribe un nombre de una sola línea.")
+	}
+	switch p.Tone {
+	case "friendly", "professional", "concise":
+	default:
+		return errors.New("Elige un tono disponible.")
+	}
+	if ready && (p.Personality == "" || p.Topics == "" || p.Boundaries == "" || p.Knowledge == "") {
+		return errors.New("Completa personalidad, temas, límites y conocimientos antes de probar.")
+	}
+	return nil
+}
+
+func (a AIBotActivation) Valid() bool {
+	if !a.Confirmed || a.DeviceID == uuid.Nil || !ValidAIBotPhone(a.Phone) ||
+		(a.Provider != DeviceProviderWhatsAppWeb && a.Provider != DeviceProviderWhatsAppCloudAPI) ||
+		a.DailyLimit < 1 || a.DailyLimit > AIBotMaxDaily {
+		return false
+	}
+	if a.Audience == "all" {
+		return len(a.PilotPhones) == 0
+	}
+	if a.Audience != "pilot" || len(a.PilotPhones) < 1 || len(a.PilotPhones) > 10 {
+		return false
+	}
+	seen := map[string]bool{a.Phone: true}
+	for _, phone := range a.PilotPhones {
+		if !ValidAIBotPhone(phone) || seen[phone] {
+			return false
+		}
+		seen[phone] = true
+	}
+	return true
+}
+
+// Repeated relays between two auto-responders must not keep buying turns.
+// Compare only this publication's short, already authorized context.
+func AIBotLoop(question string, history []AIBotTurn) bool {
+	normalize := func(s string) string {
+		return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+	}
+	if len(history) == 0 {
+		return false
+	}
+	incoming := normalize(question)
+	duplicate := 0
+	for _, turn := range history {
+		if incoming == normalize(turn.Question) {
+			duplicate++
+		}
+	}
+	return duplicate >= 2 || (incoming != "" && incoming == normalize(history[len(history)-1].Answer))
+}

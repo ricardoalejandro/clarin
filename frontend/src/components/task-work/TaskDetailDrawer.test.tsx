@@ -227,6 +227,8 @@ describe('TaskDetailDrawer simplified full-editor access', () => {
     await screen.findByDisplayValue(task.title)
     expect(screen.getByRole('complementary', { name: 'Detalle de tarea' })).toHaveAttribute('data-backdrop-mode', 'docked')
     expect(screen.getByText('Propiedades')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Buscar tarea predecesora' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Añadir dependencia' })).toBeDisabled()
     expect(screen.queryByText('Más opciones')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Crear con detalles' })).toBeInTheDocument()
     const fullEditorButtons = screen.getAllByRole('button', { name: 'Editar todas las propiedades' })

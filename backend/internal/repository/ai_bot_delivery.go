@@ -1,0 +1,334 @@
+package repository
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/naperu/clarin/internal/aibot"
+	"github.com/naperu/clarin/internal/domain"
+)
+
+// Called ONLY by the two live ingress paths after a successful new message
+// insert. Historical sync, retries of an existing row and the ordinary
+// Message.Create path cannot enlist work. An unavailable bot must never
+// prevent a WhatsApp message from reaching Chats.
+func (r *BotRepository) EnqueueAI(ctx context.Context, msg *domain.Message, provider, session string) {
+	if provider == domain.DeviceProviderWhatsAppWeb && ctx.Value(companionSessionKey{}) != session {
+		return
+	}
+	if !eligibleAIIncoming(msg, provider, session, time.Now()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	digest := sha256.Sum256([]byte(msg.MessageID))
+	state := "queued"
+	if domain.AIBotHandoffNeeded(*msg.Body) {
+		state = "handoff"
+	}
+	_, err := r.db.Exec(ctx, `INSERT INTO ai_bot_runs
+        (account_id,bot_id,publication_id,chat_id,contact_id,binding_revision,incoming_id,incoming_digest,state,hard_stop)
+        SELECT p.account_id,p.bot_id,p.id,c.id,c.contact_id,c.binding_revision,m.id,$7,$8,$10
+        FROM ai_bot_publications p
+        JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$3
+        JOIN messages m ON m.account_id=c.account_id AND m.chat_id=c.id AND m.device_id=c.device_id AND m.id=$4
+        JOIN contacts ct ON ct.account_id=c.account_id AND ct.id=c.contact_id
+        WHERE p.account_id=$1 AND p.device_id=$2 AND p.active AND p.provider=$5
+          AND NOT ct.is_group AND NOT ct.do_not_contact AND c.canonical_chat_id IS NULL AND NOT c.is_archived
+          AND c.cloud_address_retired_at IS NULL
+          AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' AND m.from_jid=c.jid
+          AND m.provider=p.provider AND m.message_id=$9 AND NOT m.is_from_me AND m.message_type='text'
+          AND m.timestamp>=p.activated_at AND m.created_at>=p.activated_at
+          AND split_part(c.jid,'@',1)<>p.line_phone
+          AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
+          AND (p.provider='whatsapp_cloud_api' OR EXISTS (
+            SELECT FROM whatsapp_device_owner_epochs e WHERE e.account_id=p.account_id AND e.device_id=p.device_id
+              AND e.id::text=p.line_binding AND e.ended_at IS NULL AND e.session_fingerprint=$6::text))
+        ON CONFLICT DO NOTHING`, msg.AccountID, *msg.DeviceID, msg.ChatID, msg.ID, provider, session, digest[:], state, msg.MessageID, domain.AIBotOptOut(*msg.Body))
+	if err != nil {
+		log.Printf("[AI bots] queue unavailable account=%s (%T)", msg.AccountID, err)
+	}
+}
+
+func eligibleAIIncoming(msg *domain.Message, provider, session string, now time.Time) bool {
+	if msg == nil || msg.AccountID == uuid.Nil || msg.ID == uuid.Nil || msg.ChatID == uuid.Nil ||
+		msg.DeviceID == nil || *msg.DeviceID == uuid.Nil || msg.MessageID == "" || msg.IsFromMe ||
+		msg.IsRevoked || msg.IsViewOnce || msg.IsEdited || msg.MCPHideAfter != nil || msg.RepairedPlaceholder ||
+		msg.Body == nil || strings.TrimSpace(*msg.Body) == "" || msg.MessageType == nil || *msg.MessageType != domain.MessageTypeText ||
+		msg.Sender != nil || msg.FromJID == nil || msg.Timestamp.Before(now.Add(-aiBotFresh)) || msg.Timestamp.After(now.Add(15*time.Second)) {
+		return false
+	}
+	phone, private := strings.CutSuffix(*msg.FromJID, "@s.whatsapp.net")
+	if !private || !domain.ValidAIBotPhone(phone) {
+		return false
+	}
+	switch provider {
+	case domain.DeviceProviderWhatsAppWeb:
+		return session != "" && (msg.Provider == nil || *msg.Provider == provider) && msg.Forwarding.State == domain.ForwardingNotForwarded
+	case domain.DeviceProviderWhatsAppCloudAPI:
+		return msg.Provider != nil && *msg.Provider == provider
+	default:
+		return false
+	}
+}
+
+type AIRun struct{ Account, ID uuid.UUID }
+
+type AIDelivery struct {
+	Run                 AIRun
+	Bot, Chat, Incoming uuid.UUID
+	BindingRevision     int64
+	ResumedAt           *time.Time
+	Line                domain.AIBotLine
+	Profile             domain.AIBotProfile
+	Ciphertext          []byte `json:"-"`
+	JID, Question       string
+	History             []domain.AIBotTurn
+	DailyLimit          int
+}
+
+// Reserve one conversation. SKIP LOCKED and the partial unique index also
+// arbitrate concurrent replicas. A claimed delivery is never replayed.
+func (r *BotRepository) ClaimAI(ctx context.Context) (*AIRun, error) {
+	var run AIRun
+	err := r.db.QueryRow(ctx, `WITH candidate AS (
+        SELECT q.account_id,q.id FROM ai_bot_runs q WHERE q.state='queued'
+          AND q.created_at<now()-interval '2 seconds'
+          AND NOT EXISTS (SELECT FROM ai_bot_runs other WHERE other.account_id=q.account_id
+            AND other.chat_id=q.chat_id AND other.state IN ('processing','generating','sending'))
+        ORDER BY q.created_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+    )
+    UPDATE ai_bot_runs r SET state='processing' FROM candidate x WHERE r.account_id=x.account_id AND r.id=x.id
+    RETURNING r.account_id,r.id`).Scan(&run.Account, &run.ID)
+	var pg *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "ai_bot_busy_chat") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
+// Re-evaluate all authority before disclosing any text to OpenAI and again
+// immediately before WhatsApp handoff. A different epoch, publication,
+// Contact, channel, membership, revoked message or newer turn cancels it.
+// Cloud chat rows use the exact device channel; the QR binding state applies
+// only to verified owner channels (Cloud defaults to 'pending' in chats).
+// Use the other channel on this exact number/peer only to suppress unsafe
+// sends. Its messages can never enter the model's conversation history.
+const aiBotDeliverySQL = `SELECT p.bot_id,c.id,m.id,c.binding_revision,d.id,d.provider,d.phone,d.binding,d.session,d.generation,ctl.resumed_at,
+    p.profile,k.ciphertext,c.jid,m.body,p.daily_limit
+    FROM ai_bot_runs r
+    JOIN ai_bot_publications p ON p.account_id=r.account_id AND p.id=r.publication_id AND p.bot_id=r.bot_id AND p.active AND p.model=$4
+    JOIN ai_bot_credentials k ON k.account_id=p.account_id AND k.revision=p.key_revision AND k.ciphertext IS NOT NULL
+    JOIN (` + aiBotAdminSQL + `) admin ON admin.account_id=p.account_id AND admin.user_id=p.activated_by AND admin.membership=p.activated_membership
+    JOIN (` + aiBotLinesSQL + `) d ON d.account_id=p.account_id AND d.id=p.device_id AND d.provider=p.provider
+        AND d.phone=p.line_phone AND d.binding=p.line_binding AND d.generation=p.line_generation AND d.reason=''
+    JOIN chats c ON c.account_id=r.account_id AND c.id=r.chat_id AND c.device_id=p.device_id
+        AND c.binding_revision=r.binding_revision AND c.contact_id=r.contact_id
+    JOIN contacts ct ON ct.account_id=r.account_id AND ct.id=r.contact_id
+    JOIN messages m ON m.account_id=r.account_id AND m.id=r.incoming_id AND m.chat_id=c.id AND m.device_id=p.device_id
+` + aiBotControlScopeSQL + `
+    WHERE r.account_id=$1 AND r.id=$2 AND r.state=$3
+      AND c.id=ANY(pair.ids)
+      AND NOT ct.is_group AND NOT ct.do_not_contact AND NOT c.is_archived AND c.canonical_chat_id IS NULL
+      AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' AND m.from_jid=c.jid
+      AND c.waiting_since IS NOT NULL
+      AND (ct.jid=c.jid OR EXISTS(SELECT FROM contact_aliases a WHERE a.account_id=c.account_id AND a.contact_id=ct.id
+         AND a.alias_type='jid' AND a.normalized_value=c.jid))
+      AND NOT EXISTS (SELECT FROM contact_review_decisions x WHERE x.account_id=c.account_id AND x.decision='conflict'
+         AND (x.first_id IN (c.id,ct.id) OR x.second_id IN (c.id,ct.id)))
+      AND NOT EXISTS (SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked AND (l.contact_id=ct.id OR l.jid=c.jid))
+      AND m.provider=p.provider AND m.message_type='text' AND m.sender IS NULL AND NOT m.is_from_me
+      AND NOT coalesce(m.is_revoked,false) AND NOT coalesce(m.is_view_once,false) AND NOT coalesce(m.is_edited,false)
+      AND m.mcp_hide_after IS NULL AND m.media_url IS NULL AND length(m.body) BETWEEN 1 AND 2000
+      AND m.timestamp>=p.activated_at AND m.timestamp BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp()+interval '15 seconds'
+      AND split_part(c.jid,'@',1)<>p.line_phone
+      AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
+      AND NOT EXISTS(SELECT FROM whatsapp_message_aliases a WHERE a.account_id=c.account_id AND a.alias_message_id=m.id)
+      AND NOT EXISTS(SELECT FROM messages next WHERE next.account_id=c.account_id AND next.chat_id=c.id
+            AND next.timestamp>=m.timestamp AND (next.timestamp,next.created_at,next.id)>(m.timestamp,m.created_at,m.id))
+      AND gate.mode='automatic'
+      AND (ctl.resumed_at IS NULL OR (m.timestamp>ctl.resumed_at AND m.created_at>ctl.resumed_at))
+      AND NOT EXISTS(SELECT FROM ai_bot_runs other JOIN messages prior
+            ON prior.account_id=other.account_id AND prior.id=other.incoming_id
+            WHERE other.account_id=r.account_id AND other.chat_id=ANY(pair.ids) AND other.chat_id<>c.id
+              AND other.created_at>=now()-interval '6 minutes'
+              AND (other.state='sending' OR (other.state='sent' AND prior.body=m.body
+                AND prior.timestamp BETWEEN m.timestamp-interval '15 seconds' AND m.timestamp+interval '15 seconds')))
+      AND ((p.provider='whatsapp_cloud_api' AND c.channel_key='whatsapp_cloud_api:'||p.device_id::text
+            AND c.binding_state<>'conflict' AND c.cloud_address_retired_at IS NULL AND c.last_inbound_at>=m.timestamp
+            AND c.customer_service_window_expires_at>clock_timestamp()+interval '10 seconds'
+            AND c.customer_service_window_expires_at<=c.last_inbound_at+interval '24 hours')
+        OR (p.provider='whatsapp_web' AND c.binding_state='verified_continuity'
+            AND c.channel_key='whatsapp_web_owner:'||c.whatsapp_owner_id::text AND NOT ` + reviewedChatInvalidSQL + `
+            AND EXISTS (SELECT FROM whatsapp_device_owner_epochs e
+                WHERE e.account_id=c.account_id AND e.device_id=c.device_id AND e.owner_id=c.whatsapp_owner_id
+                  AND e.id::text=p.line_binding AND e.ended_at IS NULL)
+            AND (m.wa_inbound_lid IS NULL OR EXISTS (
+                SELECT FROM whatsapp_identity_scopes s
+                JOIN whatsapp_transport_pairs t ON t.account_id=s.account_id AND t.device_id=s.device_id
+                    AND t.session_generation=s.session_generation AND t.pn_jid=c.jid AND t.lid_jid=m.wa_inbound_lid
+                WHERE s.account_id=c.account_id AND s.device_id=c.device_id AND s.session_fingerprint=d.session
+            ))
+        ))`
+
+func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDelivery) (*AIDelivery, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT FROM ai_bot_credentials WHERE account_id=$1 FOR UPDATE`, run.Account); err != nil {
+		return nil, err
+	}
+	state := "processing"
+	if expected != nil {
+		state = "generating"
+	}
+	j := &AIDelivery{Run: run}
+	line := &j.Line
+	err = tx.QueryRow(ctx, aiBotDeliverySQL, run.Account, run.ID, state, aibot.Model).Scan(&j.Bot, &j.Chat, &j.Incoming, &j.BindingRevision,
+		&line.DeviceID, &line.Provider, &line.Phone, &line.Binding, &line.Session, &line.Generation, &j.ResumedAt, &j.Profile, &j.Ciphertext, &j.JID, &j.Question, &j.DailyLimit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrAIBotConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	if j.Profile.Validate(true) != nil || domain.AIBotHandoffNeeded(j.Question) {
+		return nil, ErrAIBotDenied
+	}
+	blocked, err := isOutboundSuppressed(ctx, tx, run.Account, []string{j.JID})
+	if err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, ErrAIBotDenied
+	}
+	if expected != nil {
+		if expected.JID != j.JID || expected.Question != j.Question || expected.Incoming != j.Incoming ||
+			expected.Chat != j.Chat || expected.BindingRevision != j.BindingRevision || expected.Line != j.Line {
+			return nil, ErrAIBotConflict
+		}
+		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending' WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID))
+	} else {
+		if err = aiBudget(ctx, tx, run.Account, j.Bot, &j.Chat, j.DailyLimit); err != nil {
+			return nil, err
+		}
+		if err = j.loadHistory(ctx, tx); err != nil {
+			return nil, err
+		}
+		if domain.AIBotLoop(j.Question, j.History) {
+			return nil, ErrAIBotLoop
+		}
+		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='generating',requested_at=clock_timestamp()
+            WHERE account_id=$1 AND id=$2 AND state='processing'`, run.Account, run.ID))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
+func (r *BotRepository) ReserveAI(ctx context.Context, run AIRun) (*AIDelivery, error) {
+	return r.prepareAI(ctx, run, nil)
+}
+
+func (r *BotRepository) BeginAISend(ctx context.Context, job *AIDelivery) error {
+	_, err := r.prepareAI(ctx, job.Run, job)
+	return err
+}
+
+// Only short turns answered by this very publication in this binding.
+// Never draw from arbitrary chat history, a human, an echo or a previous bot.
+func (j *AIDelivery) loadHistory(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT left(q.body,$3::integer),left(a.body,$3::integer)
+        FROM ai_bot_runs current_run
+        JOIN ai_bot_runs r ON r.account_id=current_run.account_id AND r.publication_id=current_run.publication_id
+            AND r.chat_id=current_run.chat_id AND r.binding_revision=current_run.binding_revision AND r.contact_id=current_run.contact_id
+        JOIN messages q ON q.account_id=r.account_id AND q.id=r.incoming_id AND q.chat_id=r.chat_id
+        JOIN messages a ON a.account_id=r.account_id AND a.id=r.outgoing_id AND a.chat_id=q.chat_id AND a.device_id=q.device_id
+        WHERE current_run.account_id=$1 AND current_run.id=$2 AND r.state='sent' AND r.created_at>=now()-interval '30 minutes'
+          AND NOT q.is_from_me AND q.sender IS NULL AND q.from_jid=$5 AND a.is_from_me AND a.sender->>'origin'='ai_bot'
+          AND q.message_type='text' AND a.message_type='text' AND q.body IS NOT NULL AND a.body IS NOT NULL
+          AND NOT q.is_revoked AND NOT a.is_revoked AND NOT q.is_edited AND NOT a.is_edited
+          AND NOT q.is_view_once AND NOT a.is_view_once AND q.mcp_hide_after IS NULL AND a.mcp_hide_after IS NULL
+          AND a.status<>'failed' AND ($6::timestamptz IS NULL OR r.created_at>$6)
+        ORDER BY r.created_at DESC LIMIT $4`, j.Run.Account, j.Run.ID, aibot.MaxTurnLength, aibot.MaxTurns, j.JID, j.ResumedAt)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t domain.AIBotTurn
+		if err = rows.Scan(&t.Question, &t.Answer); err != nil {
+			return err
+		}
+		j.History = append([]domain.AIBotTurn{t}, j.History...)
+	}
+	return rows.Err()
+}
+
+func (r *BotRepository) FinishAI(ctx context.Context, run AIRun, state string, outgoing *uuid.UUID) error {
+	return aiChanged(r.db.Exec(ctx, `UPDATE ai_bot_runs SET state=$3::text,outgoing_id=$4
+       WHERE account_id=$1 AND id=$2 AND publication_id IS NOT NULL AND (
+        (state='sending' AND $3::text IN ('sent','uncertain','provider_error')) OR
+        (state IN ('processing','generating') AND $3::text IN ('skipped','limit','handoff','provider_error'))
+       )`, run.Account, run.ID, state, outgoing))
+}
+
+// Never redrive an ambiguous send after a restart. Sweep by bounded batches.
+func (r *BotRepository) SweepAI(ctx context.Context) error {
+	_, err := r.db.Exec(ctx, `WITH expired AS (
+        SELECT account_id,id FROM ai_bot_runs WHERE created_at<now()-interval '6 minutes'
+         AND state IN ('processing','generating','sending','queued') ORDER BY created_at LIMIT 500 FOR UPDATE SKIP LOCKED
+    ) UPDATE ai_bot_runs r SET state=CASE WHEN r.state='sending' THEN 'uncertain' ELSE 'skipped' END
+       FROM expired x WHERE x.account_id=r.account_id AND x.id=r.id`)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(ctx, `WITH retired AS (
+        SELECT account_id,id FROM ai_bot_runs WHERE created_at<now()-interval '7 days' ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM ai_bot_runs r USING retired x WHERE x.account_id=r.account_id AND x.id=r.id`)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(ctx, `WITH retired AS (
+        SELECT account_id,peer_digest FROM ai_bot_chat_controls WHERE NOT paused AND updated_at<now()-interval '7 days'
+        ORDER BY updated_at LIMIT 500 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM ai_bot_chat_controls h USING retired x WHERE h.account_id=x.account_id AND h.peer_digest=x.peer_digest`)
+	return err
+}
+
+// An ordinary from-me event can beat the HTTP/QR response to the INSERT.
+// Reconcile only a verified automatic send, never a human-attributed row.
+func aiBotEcho(ctx context.Context, msg *domain.Message) bool {
+	sent, ok := domain.MessageSendContextFrom(ctx)
+	return ok && sent.Sender.Origin == "ai_bot" && sent.BeforeProviderSend != nil && sent.AccountID == msg.AccountID &&
+		sent.ChatID == msg.ChatID && msg.IsFromMe && msg.DeviceID != nil && msg.MessageID != "" && msg.Body != nil
+}
+
+func attachAIBotEcho(ctx context.Context, tx pgx.Tx, msg *domain.Message) error {
+	provider := domain.DeviceProviderWhatsAppWeb
+	if msg.Provider != nil {
+		provider = *msg.Provider
+	}
+	return tx.QueryRow(ctx, `UPDATE messages SET sender=$6 WHERE account_id=$1 AND chat_id=$2 AND device_id=$3
+       AND message_id=$4 AND provider=$5 AND is_from_me AND body=$7 AND message_type='text'
+       AND NOT coalesce(is_revoked,false) AND NOT coalesce(is_edited,false) AND send_operation_id IS NULL
+       AND sender->>'user_id' IS NULL AND coalesce(sender->>'origin','') IN ('','automation','whatsapp_external')
+       RETURNING id,created_at,timestamp,status`, msg.AccountID, msg.ChatID, msg.DeviceID, msg.MessageID, provider, msg.Sender, msg.Body).
+		Scan(&msg.ID, &msg.CreatedAt, &msg.Timestamp, &msg.Status)
+}

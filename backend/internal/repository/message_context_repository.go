@@ -56,7 +56,7 @@ const visibleMessageKeys = `
 `
 
 const windowMessages = `
-	SELECT ` + contextMessageColumns + ` FROM messages
+	SELECT ` + contextMessageColumns + `,cloud_mutation_at FROM messages
 	WHERE account_id=$1 AND id IN (SELECT id FROM page)
 	ORDER BY timestamp,id`
 
@@ -122,7 +122,7 @@ func (r *MessageRepository) readMessageWindow(ctx context.Context, accountID, ca
 	defer rows.Close()
 	messages := make([]*domain.Message, 0, limit)
 	for rows.Next() {
-		message, err := scanContextMessage(rows)
+		message, err := scanContextProjection(rows, true)
 		if err != nil {
 			return nil, err
 		}
@@ -143,8 +143,14 @@ type messageScanner interface {
 }
 
 func scanContextMessage(scanner messageScanner) (*domain.Message, error) {
+	return scanContextProjection(scanner, false)
+}
+
+// Storage cleanup and single references use the original narrow projection.
+// Window pages additionally carry the provider's edit/revocation watermark.
+func scanContextProjection(scanner messageScanner, window bool) (*domain.Message, error) {
 	message := &domain.Message{}
-	if err := scanner.Scan(
+	columns := []any{
 		&message.ID, &message.AccountID, &message.DeviceID, &message.ChatID, &message.MessageID,
 		&message.FromJID, &message.FromName, &message.Body, &message.MessageType, &message.MediaURL,
 		&message.MediaMimetype, &message.MediaFilename, &message.MediaSize, &message.MediaAssetID,
@@ -154,7 +160,12 @@ func scanContextMessage(scanner messageScanner) (*domain.Message, error) {
 		&message.QuotedSender, &message.QuotedIsFromMe, &message.IsRevoked, &message.IsViewOnce, &message.MediaDeleted,
 		&message.Latitude, &message.Longitude, &message.ContactName, &message.ContactPhone,
 		&message.ContactVCard, &message.Sender, &message.LinkPreview, &message.LinkPreviewMediaAssetID, &message.LinkPreviewVersion, &message.Forwarding, &message.AudioPTT, &message.SharingLimits, &message.AlbumID, &message.AlbumIndex,
-	); err != nil {
+		&message.CloudMutationAt,
+	}
+	if !window {
+		columns = columns[:len(columns)-1]
+	}
+	if err := scanner.Scan(columns...); err != nil {
 		return nil, err
 	}
 	return message, nil

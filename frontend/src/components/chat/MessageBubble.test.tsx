@@ -39,6 +39,17 @@ describe('MessageBubble message actions', () => {
     expect(bubble.querySelectorAll('time')).toHaveLength(1)
   })
 
+  it('distinguishes a pending history snapshot from a sent message or a local retry', () => {
+    const history = { ...baseMessage, is_from_me: true, sender: { origin: 'history' }, status: 'pending' }
+    const { rerender } = render(<MessageBubble message={history} onRetry={vi.fn()} />)
+    expect(screen.getByLabelText('Pendiente al importar de WhatsApp')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Enviado')).toBeNull()
+    expect(screen.queryByText(/Reintentar|Comprobar/)).toBeNull()
+    rerender(<MessageBubble message={{ ...history, status: 'read' }} />)
+    expect(screen.getByLabelText('Leído en WhatsApp')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Pendiente al importar de WhatsApp')).toBeNull()
+  })
+
   it('keeps queue actions and reaction summaries outside the text', () => {
     const onRetry = vi.fn()
     const failed = { ...baseMessage, is_from_me: true, status: 'failed' }

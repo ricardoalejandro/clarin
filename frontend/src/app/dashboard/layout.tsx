@@ -69,6 +69,7 @@ import {
   Workflow,
   CalendarCheck,
   Megaphone,
+  Infinity as MetaIcon,
   ClipboardPenLine,
   ListTodo,
   Gamepad2,
@@ -606,6 +607,7 @@ function DashboardLayoutContent({
     '/dashboard/devices': 'devices',
     '/dashboard/leads': 'leads',
     '/dashboard/events': 'events',
+    '/dashboard/meta': 'meta',
     '/dashboard/broadcasts': 'broadcasts',
     '/dashboard/surveys': 'surveys',
     '/dashboard/dynamics': 'dynamics',
@@ -641,6 +643,7 @@ function DashboardLayoutContent({
     { href: '/dashboard/devices', icon: Smartphone, label: 'Dispositivos', desc: 'Canales WhatsApp' },
     { href: '/dashboard/leads', icon: Kanban, label: 'Leads', desc: 'Prospectos y oportunidades' },
     { href: '/dashboard/events', icon: CalendarCheck, label: 'Eventos', desc: 'Gestión de eventos' },
+    { href: '/dashboard/meta', icon: MetaIcon, label: 'Estudio Meta', desc: 'Publicaciones y publicidad' },
     { href: '/dashboard/broadcasts', icon: Megaphone, label: 'Difusión', desc: 'Mensajes masivos' },
     { href: '/dashboard/surveys', icon: ClipboardPenLine, label: 'Encuestas', desc: 'Formularios y encuestas' },
     { href: '/dashboard/tasks', icon: ListTodo, label: 'Tareas', desc: 'Pendientes y seguimiento' },
@@ -990,7 +993,7 @@ function DashboardLayoutContent({
 
         {/* Page content */}
         <main className={`flex-1 flex flex-col overflow-hidden min-h-0 ${
-          mobileNoModules || mobilePathUnavailable || pathname === '/dashboard/chats' || pathname === '/dashboard/chat-api' || pathname === '/dashboard/tasks' || isUtilitiesPath(pathname) || pathname?.startsWith('/dashboard/documents') || pathname?.startsWith('/dashboard/whiteboards') ? 'p-0' : mobileAppMode ? 'p-3 sm:p-4 lg:p-5' : 'p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 lg:p-5'
+          mobileNoModules || mobilePathUnavailable || pathname === '/dashboard/chats' || pathname === '/dashboard/chat-api' || pathname === '/dashboard/meta' || pathname === '/dashboard/tasks' || isUtilitiesPath(pathname) || pathname?.startsWith('/dashboard/documents') || pathname?.startsWith('/dashboard/whiteboards') ? 'p-0' : mobileAppMode ? 'p-3 sm:p-4 lg:p-5' : 'p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 lg:p-5'
         } ${(chatComposerKeyboardOpen || chatComposerAccessoryOpen) && !updateAvailable ? 'pt-[env(safe-area-inset-top)]' : ''}`}>
           {mobileNoModules ? (
             <MobileUnavailableSurface returnHref="" noModules />

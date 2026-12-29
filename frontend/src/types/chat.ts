@@ -132,6 +132,7 @@ export interface Message {
   is_read: boolean
   is_revoked?: boolean
   is_edited?: boolean
+  cloud_mutation_at?: string
   is_view_once?: boolean
   status: string
   timestamp: string

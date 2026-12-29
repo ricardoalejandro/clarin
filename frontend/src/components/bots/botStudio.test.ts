@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import {
+  blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, parsePilot, prepareActivation,
+  profileComplete, starterProfiles, trialHistory, validSnapshot, type Assistant, type Line, type Snapshot,
+} from './botStudio'
+
+const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
+const bot: Assistant = {
+  id: 'bot', revision: 4, tested: true, publication: null,
+  profile: { ...blankProfile, ...starterProfiles[0].profile, name: 'Luna', knowledge: '9 a 18' },
+  usage: { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null },
+}
+const initial: Snapshot = {
+  account_id: 'a', model: 'gpt-4.1-mini', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
+  state: { key_revision: 1, configured: true, requests: 1, trials: 1, lines: [line], bots: [bot] },
+}
+const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }
+
+describe('Configuración de asistentes de WhatsApp', () => {
+  it('abre el control manual en la bandeja de la publicación y preserva el enlace QR', () => {
+    expect(botConversationLink(line, 'thread')).toBe('/dashboard/chats?open=thread')
+    const api = { ...line, device_id: 'cloud', provider: 'whatsapp_cloud_api' as const }
+    expect(botConversationLink(api, 'thread')).toBe('/dashboard/chat-api?open=thread&device=cloud')
+    expect(botConversationLink(api, 'id&device=otra')).toBe('/dashboard/chat-api?open=id%26device%3Dotra&device=cloud')
+  })
+
+  it('mantiene borrador y canal separados, con piloto sin destinatarios por defecto', () => {
+    const draft = editorFor()
+    expect(draft.channel).toEqual({ ...pilot, device: '', recipients: '' })
+    expect(dirtyState(draft).any).toBe(false)
+    expect(profileComplete(draft.profile)).toBe(false)
+    expect(profileComplete(bot.profile)).toBe(true)
+    expect(profileComplete({ ...bot.profile, topics: '   ' })).toBe(false)
+    expect(dirtyState({ ...editorFor(bot), channel: pilot }, bot)).toEqual({ profile: false, channel: true, any: true })
+    expect(dirtyState({ ...editorFor(bot), profile: { ...bot.profile, examples: 'Prueba' } }, bot)).toEqual({ profile: true, channel: false, any: true })
+  })
+
+  it('acepta números con formato internacional, rechaza ambigüedades, duplicados y la propia línea', () => {
+    expect(parsePilot('+51 (900) 000-002; 51900000003\n51900000004', line.phone)).toEqual({ phones: ['51900000002', '51900000003', '51900000004'], error: '' })
+    for (const invalid of ['', '123', '04121234567', line.phone, '51900000002@lid', '51900000002, +51 900 000 002',
+      'cloud.test@bsuid', Array.from({ length: 11 }, (_, i) => String(51900000010 + i)).join(',')]) {
+      expect(parsePilot(invalid, line.phone).error).not.toBe('')
+    }
+  })
+
+  it('requiere versión probada, clave, canal disponible y límites válidos al confirmar', () => {
+    const draft = { ...editorFor(bot), channel: pilot }
+    const activate = (partial = {}, saved = bot, data = initial) => prepareActivation({ ...draft, ...partial }, saved, data)
+    expect(activate().settings).toEqual({ device_id: 'qr', phone: line.phone, provider: line.provider, audience: 'pilot', pilot_phones: ['51900000002'], daily_limit: 50 })
+    expect(activate({ channel: { ...pilot, audience: 'all' } }).settings?.pilot_phones).toEqual([])
+    for (const change of [{ id: 'other' }, { revision: 2 }, { profile: { ...bot.profile, tone: 'concise' } }]) {
+      expect(activate(change).settings).toBeNull()
+    }
+    for (const invalid of [{ limit: '0' }, { limit: '501' }, { limit: '1e2' }, { device: '' }, { audience: '' }, { recipients: '' }]) {
+      expect(activate({ channel: { ...pilot, ...invalid } }).settings).toBeNull()
+    }
+    expect(activate({}, { ...bot, tested: false }).settings).toBeNull()
+    expect(activate({}, bot, { ...initial, encryption_ready: false }).settings).toBeNull()
+    for (const changed of [{ ...line, ready: false }, { ...line, active_bot_id: 'other' }, { ...line, phone: '51900000001@lid' }]) {
+      expect(activate({}, bot, { ...initial, state: { ...initial.state, lines: [changed] } }).settings).toBeNull()
+    }
+    expect(lineReason({ ...line, active_bot_id: bot.id }, bot.id)).toBe('')
+  })
+
+  it('no muestra como activa una publicación cuya línea perdió autorización', () => {
+    const published: Assistant = { ...bot, publication: {
+      ...line, id: 'v', audience: 'all', revision: 2, pilot_phones: [], active: true, daily_limit: 15, activated_at: '',
+    } }
+    expect(botStatus(published).label).toBe('Activo')
+    expect(editorFor(published).channel.audience).toBe('all')
+    expect(botStatus({ ...published, publication: { ...published.publication!, ready: false } }).label).toBe('Revisar')
+    expect(botStatus({ ...published, publication: { ...published.publication!, active: false } }).label).toBe('En pausa')
+  })
+
+  it('limita el contexto a tres turnos del asistente y lo corta en una derivación', () => {
+    const turns = Array.from({ length: 5 }, (_, i) => ({ question: String(i), answer: '🙂'.repeat(605), handoff: false }))
+    const history = trialHistory(turns)
+    expect(history.map(t => t.question)).toEqual(['2', '3', '4'])
+    expect(history[0].answer).toBe('🙂'.repeat(600))
+    turns[3].handoff = true
+    expect(trialHistory(turns).map(t => t.question)).toEqual(['4'])
+    turns[4].handoff = true
+    expect(trialHistory(turns)).toEqual([])
+  })
+
+  it('rechaza respuestas de otra cuenta e incompletas, y adapta el espacio al ancho útil', () => {
+    expect(validSnapshot(initial, 'a')).toBe(true)
+    expect(validSnapshot(initial, 'other')).toBe(false)
+    expect(validSnapshot({} as Snapshot, 'a')).toBe(false)
+    expect(validSnapshot({ ...initial, state: { ...initial.state, bots: [{} as Assistant] } }, 'a')).toBe(false)
+    expect(validSnapshot({ ...initial, state: { ...initial.state, lines: [{} as Line] } }, 'a')).toBe(false)
+    expect(botLayout(320)).toEqual({ compact: true, chat: false, library: false })
+    expect(botLayout(850)).toEqual({ compact: false, chat: true, library: false })
+    expect(botLayout(1100)).toEqual({ compact: false, chat: true, library: true })
+  })
+})

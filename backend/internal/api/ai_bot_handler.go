@@ -1,0 +1,375 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/aibot"
+	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/internal/repository"
+)
+
+type aiBotResponder func(context.Context, string, domain.AIBotProfile, string, []domain.AIBotTurn) (domain.AIBotReply, error)
+
+func (s *Server) registerAIBotRoutes(protected fiber.Router) {
+	s.registerAIBotProvider(protected, aibot.Respond)
+}
+
+func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResponder) {
+	bots := protected.Group("/ai-bots", s.requirePermission(domain.PermBots), s.requirePermission(domain.PermChats), s.requireAIBotAdmin)
+	bots.Get("/", s.aiBotOverview)
+	bots.Put("/openai", s.aiBotKey)
+	bots.Delete("/openai", s.aiBotKey)
+	bots.Post("/", s.saveAIBot)
+	bots.Put("/:id", s.saveAIBot)
+	bots.Delete("/:id", s.deleteAIBot)
+	bots.Post("/:id/test", s.testAIBot(respond))
+	bots.Post("/:id/activate", s.activateAIBot)
+	bots.Post("/:id/pause", s.pauseAIBot)
+	bots.Post("/:id/conversations", s.listAIBotConversations)
+	bots.Post("/:id/conversations/:chat", s.controlAIBotConversation)
+}
+
+func aiActor(c *fiber.Ctx) repository.AIBotActor {
+	account, _ := c.Locals("account_id").(uuid.UUID)
+	user, _ := c.Locals("user_id").(uuid.UUID)
+	return repository.AIBotActor{Account: account, User: user}
+}
+
+func (s *Server) requireAIBotAdmin(c *fiber.Ctx) error {
+	c.Set("Cache-Control", "no-store")
+	actor := aiActor(c)
+	if actor.Account == uuid.Nil || actor.User == uuid.Nil {
+		return aiFailure(c, repository.ErrAIBotDenied)
+	}
+	if c.Get("X-Requested-With") != "Clarin-Bots-"+actor.Account.String()+"-"+actor.User.String() ||
+		(c.Get("Origin") != "" && !s.isAllowedRequestOriginForRequest(c, c.Get("Origin"))) {
+		return aiBad(c, 403, "Origen o cuenta no válidos. Actualiza la página.")
+	}
+	ok, err := s.repos.Bot.CanManageAI(c.Context(), actor)
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	if !ok {
+		return aiFailure(c, repository.ErrAIBotDenied)
+	}
+	return c.Next()
+}
+
+func aiBad(c *fiber.Ctx, status int, message string) error {
+	return c.Status(status).JSON(fiber.Map{"success": false, "error": message})
+}
+
+func aiFailure(c *fiber.Ctx, err error) error {
+	switch err {
+	case repository.ErrAIBotDenied:
+		return aiBad(c, 403, err.Error())
+	case repository.ErrAIBotConflict, repository.ErrAIBotLine, repository.ErrAIBotCount, repository.ErrAIBotTest, repository.ErrAIBotControl:
+		return aiBad(c, 409, err.Error())
+	case repository.ErrAIBotLimit, aibot.ErrQuota:
+		return aiBad(c, 429, err.Error())
+	case aibot.ErrKey, aibot.ErrUnsafe, aibot.ErrUnavailable:
+		return aiBad(c, 502, err.Error())
+	default:
+		log.Printf("[AI bots] operation failed account=%s (%T)", aiActor(c).Account, err)
+		return aiBad(c, 503, "No se pudo completar la operación. Actualiza los datos antes de volver a intentarlo.")
+	}
+}
+
+func aiJSON(c *fiber.Ctx, body any, max int) bool {
+	if len(c.Body()) > max || !c.Is("json") {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(c.Body()))
+	d.DisallowUnknownFields()
+	return d.Decode(body) == nil && d.Decode(&struct{}{}) == io.EOF
+}
+
+func aiKeyAAD(account uuid.UUID) []byte {
+	return []byte("clarin:ai-bots:openai:v1:" + account.String())
+}
+
+func (s *Server) aiBotReady(ctx context.Context, account uuid.UUID, line domain.AIBotLine) bool {
+	if line.Provider == domain.DeviceProviderWhatsAppWeb {
+		if s.pool == nil {
+			return false
+		}
+		live, err := s.pool.DeviceIdentitySession(ctx, account, line.DeviceID)
+		return err == nil && live != "" && live == line.Session
+	}
+	if line.Provider == domain.DeviceProviderWhatsAppCloudAPI {
+		_, err := s.cloudClient()
+		return err == nil
+	}
+	return false
+}
+
+func (s *Server) aiBotState(ctx context.Context, actor repository.AIBotActor) (*repository.AIBotOverview, error) {
+	state, err := s.repos.Bot.AIOverview(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	for i := range state.Lines {
+		line := &state.Lines[i]
+		if line.Ready && !s.aiBotReady(ctx, actor.Account, *line) {
+			line.Ready = false
+			line.Reason = "Verifica la conexión en Dispositivos"
+		}
+		for j := range state.Bots {
+			if p := state.Bots[j].Publication; p != nil && p.DeviceID == line.DeviceID && !line.Ready {
+				p.Ready = false
+			}
+		}
+	}
+	return state, nil
+}
+
+func (s *Server) aiBotOverview(c *fiber.Ctx) error {
+	state, err := s.aiBotState(c.Context(), aiActor(c))
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	_, cipherErr := s.cloudTokenCipher()
+	return c.JSON(fiber.Map{"success": true, "account_id": aiActor(c).Account, "state": state,
+		"model": aibot.Model, "encryption_ready": cipherErr == nil, "account_limit": domain.AIBotAccountDaily,
+		"trial_limit": domain.AIBotTrialsDaily, "max_bots": domain.AIBotMaxBots})
+}
+
+func (s *Server) aiBotKey(c *fiber.Ctx) error {
+	var in struct {
+		Key       string `json:"key"`
+		Revision  *int64 `json:"key_revision"`
+		Confirmed bool   `json:"confirmed"`
+	}
+	if !aiJSON(c, &in, 2048) || in.Revision == nil || *in.Revision < 0 || !in.Confirmed {
+		return aiBad(c, 400, "Confirma el cambio de clave de esta cuenta.")
+	}
+	actor := aiActor(c)
+	var ciphertext []byte
+	if c.Method() == fiber.MethodPut {
+		in.Key = strings.TrimSpace(in.Key)
+		if !domain.ValidAIBotKey(in.Key) {
+			return aiBad(c, 400, "Introduce una clave de API válida de OpenAI.")
+		}
+		cipher, err := s.cloudTokenCipher()
+		if err != nil {
+			return aiBad(c, 503, "El servidor todavía no tiene habilitado el cifrado de credenciales.")
+		}
+		ciphertext, err = cipher.Seal(in.Key, aiKeyAAD(actor.Account))
+		if err != nil {
+			return aiFailure(c, err)
+		}
+	} else if in.Key != "" {
+		return aiBad(c, 400, "No incluyas una clave al desconectar.")
+	}
+	if err := s.repos.Bot.ReplaceAIKey(c.Context(), actor, *in.Revision, ciphertext); err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true})
+}
+
+type aiVersion struct {
+	Revision      int64      `json:"revision"`
+	KeyRevision   int64      `json:"key_revision"`
+	PublicationID *uuid.UUID `json:"publication_id"`
+}
+
+func (v aiVersion) change(c *fiber.Ctx) (repository.AIBotChange, bool) {
+	change := repository.AIBotChange{Revision: v.Revision, KeyRevision: v.KeyRevision, PublicationID: v.PublicationID}
+	var err error
+	change.ID, err = uuid.Parse(c.Params("id"))
+	return change, err == nil && change.ID != uuid.Nil && change.Revision > 0
+}
+
+func (s *Server) saveAIBot(c *fiber.Ctx) error {
+	var in struct {
+		aiVersion
+		Profile domain.AIBotProfile `json:"profile"`
+	}
+	if !aiJSON(c, &in, 64<<10) {
+		return aiBad(c, 400, "Revisa los campos del asistente.")
+	}
+	if err := in.Profile.Validate(false); err != nil {
+		return aiBad(c, 400, err.Error())
+	}
+	change, valid := in.change(c)
+	if c.Method() == fiber.MethodPut && !valid {
+		return aiBad(c, 400, "Identificador o versión no válidos.")
+	}
+	id, err := s.repos.Bot.SaveAIProfile(c.Context(), aiActor(c), change, in.Profile)
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "bot_id": id})
+}
+
+func (s *Server) deleteAIBot(c *fiber.Ctx) error {
+	var in aiVersion
+	if !aiJSON(c, &in, 512) {
+		return aiBad(c, 400, "Falta la versión del asistente.")
+	}
+	change, valid := in.change(c)
+	if !valid {
+		return aiBad(c, 400, "Asistente no válido.")
+	}
+	if err := s.repos.Bot.DeleteAIProfile(c.Context(), aiActor(c), change); err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true})
+}
+
+func (s *Server) pauseAIBot(c *fiber.Ctx) error {
+	var in aiVersion
+	if !aiJSON(c, &in, 512) {
+		return aiBad(c, 400, "Falta la versión de la publicación.")
+	}
+	change, valid := in.change(c)
+	if !valid || change.PublicationID == nil {
+		return aiBad(c, 400, "Publicación no válida.")
+	}
+	if err := s.repos.Bot.PauseAI(c.Context(), aiActor(c), change); err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true})
+}
+
+func (s *Server) activateAIBot(c *fiber.Ctx) error {
+	var in struct {
+		aiVersion
+		Settings domain.AIBotActivation `json:"settings"`
+	}
+	if !aiJSON(c, &in, 2048) || !in.Settings.Valid() {
+		return aiBad(c, 400, "Confirma la línea, los destinatarios y el límite diario.")
+	}
+	change, valid := in.change(c)
+	if !valid {
+		return aiBad(c, 400, "Asistente no válido.")
+	}
+	actor := aiActor(c)
+	if _, err := s.cloudTokenCipher(); err != nil {
+		return aiBad(c, 503, "El cifrado de credenciales no está disponible.")
+	}
+	view, err := s.aiBotState(c.Context(), actor)
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	for _, line := range view.Lines {
+		if line.DeviceID != in.Settings.DeviceID || !line.Ready {
+			continue
+		}
+		if line.Provider == domain.DeviceProviderWhatsAppCloudAPI {
+			if _, err = s.loadCloudAccessToken(c.Context(), actor.Account, line.DeviceID); err != nil {
+				return aiFailure(c, repository.ErrAIBotLine)
+			}
+		}
+		if err = s.repos.Bot.ActivateAI(c.Context(), actor, change, in.Settings, line); err != nil {
+			return aiFailure(c, err)
+		}
+		return c.JSON(fiber.Map{"success": true})
+	}
+	return aiFailure(c, repository.ErrAIBotLine)
+}
+
+func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		var in struct {
+			aiVersion
+			Question string             `json:"question"`
+			History  []domain.AIBotTurn `json:"history"`
+		}
+		if !aiJSON(c, &in, 32<<10) || len(in.History) > aibot.MaxTurns {
+			return aiBad(c, 400, "Conversación de prueba no válida.")
+		}
+		change, valid := in.change(c)
+		in.Question = strings.TrimSpace(in.Question)
+		if !valid || in.Question == "" || !domain.SafeAIBotText(in.Question, domain.AIBotMaxMessage) {
+			return aiBad(c, 400, "Indica una pregunta de hasta 2000 caracteres sin incluir claves.")
+		}
+		for _, turn := range in.History {
+			if !domain.SafeAIBotText(turn.Question, aibot.MaxTurnLength) || !domain.SafeAIBotText(turn.Answer, aibot.MaxTurnLength) {
+				return aiBad(c, 400, "Reinicia la conversación de prueba.")
+			}
+		}
+		if domain.AIBotHandoffNeeded(in.Question) {
+			// A local stop is free and cannot validate a key or unlock publication.
+			return c.JSON(fiber.Map{"success": true, "local": true, "reply": domain.AIBotReply{Handoff: true}})
+		}
+		actor := aiActor(c)
+		cipher, err := s.cloudTokenCipher()
+		if err != nil {
+			return aiBad(c, 503, "El cifrado de credenciales no está disponible.")
+		}
+		trial, err := s.repos.Bot.ReserveAITrial(c.Context(), actor, change)
+		if err != nil {
+			return aiFailure(c, err)
+		}
+		key, err := cipher.Open(trial.Ciphertext, aiKeyAAD(actor.Account))
+		var answer domain.AIBotReply
+		if err == nil {
+			ctx, cancel := context.WithTimeout(c.Context(), 16*time.Second)
+			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
+			cancel()
+			if err == nil && ((!answer.Handoff && strings.TrimSpace(answer.Text) == "") ||
+				!domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) || strings.Contains(answer.Text, key)) {
+				err = aibot.ErrUnsafe
+			}
+			if answer.Handoff {
+				answer.Text = ""
+			}
+		} else {
+			err = errors.New("credential unavailable")
+		}
+		if finalErr := s.repos.Bot.CompleteAITrial(c.Context(), actor, change, trial.Run, err == nil); finalErr != nil {
+			return aiFailure(c, finalErr)
+		}
+		if err != nil {
+			return aiFailure(c, err)
+		}
+		return c.JSON(fiber.Map{"success": true, "local": false, "reply": answer})
+	}
+}
+
+func (s *Server) listAIBotConversations(c *fiber.Ctx) error {
+	var in struct {
+		Publication uuid.UUID `json:"publication_id"`
+		Phone       string    `json:"phone"`
+	}
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil || id == uuid.Nil || !aiJSON(c, &in, 512) || in.Publication == uuid.Nil || (in.Phone != "" && !domain.ValidAIBotPhone(in.Phone)) {
+		return aiBad(c, 400, "Usa el número completo con el código de país.")
+	}
+	actor := aiActor(c)
+	rows, err := s.repos.Bot.AIConversations(c.Context(), actor, id, in.Publication, in.Phone)
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "publication_id": in.Publication, "conversations": rows})
+}
+
+func (s *Server) controlAIBotConversation(c *fiber.Ctx) error {
+	var in struct {
+		Publication uuid.UUID `json:"publication_id"`
+		Version     string    `json:"version"`
+		Action      string    `json:"action"`
+		Confirmed   bool      `json:"confirmed"`
+	}
+	id, err := uuid.Parse(c.Params("id"))
+	chat, e := uuid.Parse(c.Params("chat"))
+	if err != nil || e != nil || id == uuid.Nil || chat == uuid.Nil || !aiJSON(c, &in, 512) || in.Publication == uuid.Nil ||
+		len(in.Version) != 64 || (in.Action != "takeover" && in.Action != "resume") || !in.Confirmed {
+		return aiBad(c, 400, "Confirma la acción para esta conversación.")
+	}
+	actor := aiActor(c)
+	if err = s.repos.Bot.ControlAIConversation(c.Context(), actor, id, in.Publication, chat, in.Version, in.Action == "takeover"); err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "publication_id": in.Publication})
+}

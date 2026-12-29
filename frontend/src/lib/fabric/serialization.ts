@@ -8,6 +8,7 @@ import {
   Shadow, type FabricObject,
 } from './runtime'
 import {preflightDocumentImages} from './imageBudget'
+import { restoreEditorLocks } from './editorModel'
 import { DynamicText } from './objects'
 import { CUSTOM_PROPS, MM_TO_PX, DYNAMIC_COLOR, GOOGLE_FONTS_URL } from './constants'
 
@@ -101,6 +102,7 @@ export async function loadTemplateToCanvas(
     signal?.throwIfAborted()
     if(data.version===3&&data.fabricJson)await canvas.loadFromJSON(data.fabricJson,undefined,{signal})
     else await migrateV2ToFabric(canvas,normalized,pageWidth,pageHeight,signal)
+    if (canvas instanceof Canvas) restoreEditorLocks(canvas.getObjects())
     await applyDocumentBackground(canvas,background,pageWidth,pageHeight,signal,prepared)
     return background
   }catch(error){prepared?.dispose();throw error}
@@ -116,7 +118,11 @@ export async function applyDocumentBackground(canvas:Canvas|StaticCanvas,backgro
   const oldBackground=canvas.backgroundImage;canvas.backgroundImage=undefined;if(oldBackground&&oldBackground!==image)oldBackground.dispose()
   if(editor){
     canvas.__pageWidth=pageW;canvas.__pageHeight=pageH
-    const page=new Rect({left:0,top:0,width:pageW,height:pageH,fill:background.color||'#FFFFFF',strokeWidth:0,selectable:false,evented:false,hasControls:false})
+    const page = new Rect({
+      left: 0, top: 0, width: pageW, height: pageH, fill: background.color || '#FFFFFF', strokeWidth: 0,
+      selectable: false, evented: false, hasControls: false,
+      shadow: new Shadow({ color: 'rgba(15,23,42,0.13)', blur: 9, offsetY: 3, nonScaling: true }),
+    })
     ;(page as any).__isPage=true;canvas.__pageRect=page;canvas.insertAt(0,page)
   }else canvas.backgroundColor=background.color||'#FFFFFF'
   if(image){
@@ -177,7 +183,7 @@ async function legacyElementToFabric(el: LegacyElement,signal?:AbortSignal): Pro
     visible: el.visible !== false,
     lockMovementX: el.locked || false,
     lockMovementY: el.locked || false,
-    selectable: !el.locked,
+    selectable: true,
     hasControls: !el.locked,
     shadow: el.shadow ? new Shadow({
       offsetX: el.shadow.offsetX,
@@ -269,20 +275,16 @@ async function legacyElementToFabric(el: LegacyElement,signal?:AbortSignal): Pro
 
 export function extractFieldsUsed(canvas: Canvas): string[] {
   const fields = new Set<string>()
-  for (const obj of canvas.getObjects()) {
-    const o = obj as any
-    if (o.__isPage) continue
-    if ((obj instanceof DynamicText || o.isDynamic) && o.fieldName) {
-      fields.add(o.fieldName)
-    }
-    // Recurse into groups
-    if (o._objects && Array.isArray(o._objects)) {
-      for (const child of o._objects) {
-        if ((child.isDynamic || child instanceof DynamicText) && child.fieldName) {
-          fields.add(child.fieldName)
-        }
+  function visit(objects: FabricObject[]) {
+    for (const obj of objects) {
+      const item = obj as FabricObject & { fieldName?: string; isDynamic?: boolean; text?: string; getObjects?: () => FabricObject[] }
+      if (item.isDynamic && typeof item.fieldName === 'string' && item.fieldName) fields.add(item.fieldName)
+      else if (typeof item.text === 'string') {
+        for (const match of item.text.matchAll(/\{\{(\w+)\}\}/g)) fields.add(match[1])
       }
+      if (typeof item.getObjects === 'function') visit(item.getObjects())
     }
   }
+  visit(canvas.getObjects())
   return Array.from(fields)
 }

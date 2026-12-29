@@ -352,6 +352,8 @@ def verify(env_file: Path, expected_commit: str | None, before: Path | None, rep
         require(all(value == "false" for key, value in effective.items()
                     if key.startswith("OFFLINE_") and key.endswith("ENABLED")), "Offline feature flag is enabled")
         provider_keys = ("KOMMO_ACCESS_TOKEN", "KOMMO_CLIENT_SECRET", "KOMMO_WEBHOOK_SECRET",
+                         "META_STUDIO_ENCRYPTION_KEY", "META_SOCIAL_APP_SECRET", "META_ADS_APP_ID",
+                         "META_SOCIAL_APP_ID", "META_SOCIAL_CONFIG_ID",
                          "WHATSAPP_CLOUD_APP_SECRET", "WHATSAPP_CLOUD_VERIFY_TOKEN",
                          "WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
                          "GEMINI_API_KEY", "GROQ_API_KEY", "TURNSTILE_SECRET_KEY", "EROS_MCP_ACCESS_TOKEN")

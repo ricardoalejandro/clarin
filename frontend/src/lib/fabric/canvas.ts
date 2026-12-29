@@ -1,4 +1,5 @@
-import {configureDocumentObjectCaching,ensureObjectIds,isDocumentObject} from './editorModel'
+import { fitEditorBounds } from './editorViewport'
+import { configureDocumentObjectCaching, ensureObjectIds, isDocumentObject, isObjectLocked, unionBounds } from './editorModel'
 /**
  * Fabric.js Canvas initialization, zoom, pan, and grid rendering.
  * Uses a pasteboard model: canvas fills viewport, white Rect = "page".
@@ -144,6 +145,10 @@ export function createEditorCanvas(opts: CanvasSetupOptions): Canvas {
     if (!active) {
       opts.onSelectionChange?.([])
     } else if (active instanceof ActiveSelection) {
+      // A temporary Fabric selection has its own transform locks. It must
+      // never move a locked child when dragged alongside editable objects.
+      const locked = active.getObjects().some(isObjectLocked)
+      active.set({ lockMovementX: locked, lockMovementY: locked, lockScalingX: locked, lockScalingY: locked, lockRotation: locked, hasControls: !locked })
       opts.onSelectionChange?.(active.getObjects())
     } else {
       opts.onSelectionChange?.([active])
@@ -354,6 +359,10 @@ export function drawGridDots(
   pageW?: number,
   pageH?: number,
 ): void {
+  if (!(gridSize >= 1) || !Number.isFinite(gridSize) || !(zoom > 0)) return
+  // At low zoom adjacent dots can collapse onto a single pixel. Keep the
+  // visible marks on real grid intersections and bound work by screen area.
+  const spacing = gridSize * Math.max(1, Math.ceil(5 / (gridSize * zoom)))
   const docW = pageW || canvasWidth
   const docH = pageH || canvasHeight
 
@@ -361,15 +370,15 @@ export function drawGridDots(
   ctx.fillStyle = GRID_COLOR
   ctx.globalAlpha = 0.4
 
-  const startX = Math.max(0, Math.floor(-vptX / zoom / gridSize) * gridSize)
-  const startY = Math.max(0, Math.floor(-vptY / zoom / gridSize) * gridSize)
-  const endX = Math.min(docW, startX + canvasWidth / zoom + gridSize)
-  const endY = Math.min(docH, startY + canvasHeight / zoom + gridSize)
+  const startX = Math.max(0, Math.floor(-vptX / zoom / spacing) * spacing)
+  const startY = Math.max(0, Math.floor(-vptY / zoom / spacing) * spacing)
+  const endX = Math.min(docW, startX + canvasWidth / zoom + spacing)
+  const endY = Math.min(docH, startY + canvasHeight / zoom + spacing)
 
-  const dotSize = Math.max(0.5, 1 / zoom)
+  const dotSize = .85
 
-  for (let x = startX; x <= endX; x += gridSize) {
-    for (let y = startY; y <= endY; y += gridSize) {
+  for (let x = startX; x <= endX; x += spacing) {
+    for (let y = startY; y <= endY; y += spacing) {
       const sx = x * zoom + vptX
       const sy = y * zoom + vptY
       ctx.beginPath()
@@ -385,48 +394,38 @@ export function drawGridDots(
 export function zoomIn(canvas: Canvas, step = ZOOM_STEP): number {
   const oldZoom = canvas.getZoom()
   const newZoom = Math.min(ZOOM_MAX, oldZoom + step)
-  _zoomToViewportCenter(canvas, oldZoom, newZoom)
+  zoomToViewportCenter(canvas, newZoom)
   return newZoom
 }
 
 export function zoomOut(canvas: Canvas, step = ZOOM_STEP): number {
   const oldZoom = canvas.getZoom()
   const newZoom = Math.max(ZOOM_MIN, oldZoom - step)
-  _zoomToViewportCenter(canvas, oldZoom, newZoom)
+  zoomToViewportCenter(canvas, newZoom)
   return newZoom
 }
 
-function _zoomToViewportCenter(canvas: Canvas, oldZoom: number, newZoom: number): void {
-  const vpt = canvas.viewportTransform!
-  // Calculate the scene point at the center of the viewport
-  const viewCenterX = (canvas.getWidth() / 2 - vpt[4]) / oldZoom
-  const viewCenterY = (canvas.getHeight() / 2 - vpt[5]) / oldZoom
-  canvas.zoomToPoint(new Point(viewCenterX, viewCenterY), newZoom)
+function zoomToViewportCenter(canvas: Canvas, zoom: number): void {
+  // Fabric expects a viewport point, not a scene point.
+  canvas.zoomToPoint(new Point(canvas.getWidth() / 2, canvas.getHeight() / 2), zoom)
 }
 
-export function zoomToFit(canvas: Canvas, padding = 40): number {
-  const canvasW = canvas.getWidth()
-  const canvasH = canvas.getHeight()
-  const pageW = canvas.__pageWidth || canvasW
-  const pageH = canvas.__pageHeight || canvasH
-
-  const availW = canvasW - padding * 2
-  const availH = canvasH - padding * 2
-  const zoom = Math.max(ZOOM_MIN, Math.min(Math.max(1,availW) / pageW, Math.max(1,availH) / pageH, 2))
-
-  // Reset transform and zoom
-  canvas.setViewportTransform([1, 0, 0, 1, 0, 0])
-  const pageCenterX = pageW / 2
-  const pageCenterY = pageH / 2
-  canvas.zoomToPoint(new Point(pageCenterX, pageCenterY), zoom)
-
-  // Center the page in the viewport
-  const vpt = canvas.viewportTransform!
-  vpt[4] = (canvasW - pageW * zoom) / 2
-  vpt[5] = (canvasH - pageH * zoom) / 2
+function fitBounds(canvas: Canvas, bounds: ReturnType<typeof unionBounds>, padding?: number) {
+  const { zoom, x, y } = fitEditorBounds(canvas.getWidth(), canvas.getHeight(), bounds, padding)
+  canvas.setViewportTransform([zoom, 0, 0, zoom, x, y])
   canvas.requestRenderAll()
-
   return zoom
+}
+
+export function zoomToFit(canvas: Canvas, padding?: number): number {
+  return fitBounds(canvas, {
+    left: 0, top: 0, width: canvas.__pageWidth || canvas.getWidth(), height: canvas.__pageHeight || canvas.getHeight(),
+  }, padding)
+}
+
+export function zoomToSelection(canvas: Canvas): number {
+  const selected = canvas.getActiveObjects().filter(isDocumentObject)
+  return selected.length ? fitBounds(canvas, unionBounds(selected)) : canvas.getZoom()
 }
 
 export function setPasteboardColor(canvas: Canvas, color: string): void {

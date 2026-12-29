@@ -59,6 +59,8 @@ type Config struct {
 	ErosCodexModel       string
 	ErosCodexReasoning   string
 	ErosBridgeTimeout    time.Duration
+	// OAuth for outbound Meta connections. Never sent to the browser.
+	MetaStudioKey, MetaAdsAppID, MetaSocialAppID, MetaSocialAppSecret, MetaSocialConfigID, MetaGraphVersion string
 	// Google Contacts OAuth
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -175,6 +177,12 @@ func Load() *Config {
 		GoogleClientID:                    getEnv("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret:                getEnv("GOOGLE_CLIENT_SECRET", ""),
 		GoogleRedirectURI:                 getEnv("GOOGLE_REDIRECT_URI", ""),
+		MetaStudioKey:                     getEnv("META_STUDIO_ENCRYPTION_KEY", ""),
+		MetaAdsAppID:                      getEnv("META_ADS_APP_ID", ""),
+		MetaSocialAppID:                   getEnv("META_SOCIAL_APP_ID", ""),
+		MetaSocialAppSecret:               getEnv("META_SOCIAL_APP_SECRET", ""),
+		MetaSocialConfigID:                getEnv("META_SOCIAL_CONFIG_ID", ""),
+		MetaGraphVersion:                  getEnv("META_GRAPH_VERSION", "v27.0"),
 		WhatsAppCloudAppID:                getEnv("WHATSAPP_CLOUD_APP_ID", ""),
 		WhatsAppCloudAppSecret:            getEnv("WHATSAPP_CLOUD_APP_SECRET", ""),
 		WhatsAppCloudConfigID:             getEnv("WHATSAPP_CLOUD_CONFIG_ID", ""),

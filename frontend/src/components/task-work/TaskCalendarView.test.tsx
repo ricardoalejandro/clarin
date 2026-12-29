@@ -139,6 +139,51 @@ afterEach(() => {
 })
 
 describe('calendar navigation and month density', () => {
+  it('uses the whole mobile day to read the agenda and create on the selected date', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
+    renderCalendar()
+    const day = await screen.findByRole('button', { name: /^Ver 1 elemento del 10 de/ })
+    expect(day).toHaveAttribute('data-calendar-month-day')
+    expect(day.querySelector('button')).toBeNull()
+    expect(day).toHaveTextContent('+1')
+    day.focus()
+    fireEvent.click(day)
+    const agenda = screen.getByRole('dialog', { name: /Agenda del 10 de/ })
+    expect(agenda).toHaveFocus()
+    fireEvent.keyDown(agenda, { key: 'Tab', shiftKey: true })
+    const create = screen.getByRole('button', { name: 'Crear en este día' })
+    expect(create).toHaveFocus()
+    fireEvent.click(create)
+    expect(screen.getByRole('dialog', { name: 'Crear en este horario' })).toHaveTextContent(/10 de /)
+    expect(agenda).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(day).toHaveFocus())
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('allows opening a compact day without exposing creation to readers', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320)
+    renderCalendar(scheduledTask(), { canCreate: false })
+    fireEvent.click(await screen.findByRole('button', { name: /^Ver 1 elemento del 10 de/ }))
+    expect(screen.getByRole('dialog', { name: /Agenda del 10 de/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Crear en este día' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Crear el/ })).toBeNull()
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('moves focus by date or week using arrow keys and row boundaries without mutations', async () => {
+    renderCalendar()
+    await calendarBlock()
+    const days = document.querySelectorAll<HTMLButtonElement>('button[data-calendar-month-day]')
+    days[2].focus()
+    for (const [key, index] of [['End', 6], ['ArrowRight', 7], ['ArrowDown', 14], ['ArrowLeft', 13], ['Home', 7], ['ArrowUp', 0]] as const) {
+      fireEvent.keyDown(document.activeElement!, { key })
+      expect(days[index]).toHaveFocus()
+    }
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
   it.each([[2027, 1, 4], [2026, 5, 5], [2026, 10, 6]])('fits %i/%i in %i rows without a forced minimum height', async (year, month, weeks) => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(year, month, 1, 12))

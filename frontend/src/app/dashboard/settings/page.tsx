@@ -2689,7 +2689,8 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {activeTab === 'whatsapp-api' && <WhatsAppAPISettingsPanel />}
+          {activeTab === 'whatsapp-api' && <WhatsAppAPISettingsPanel key={account?.id} accountID={account?.id || ''}
+            canChats={Boolean(user?.is_super_admin || user?.is_admin || user?.permissions?.includes('chats') || user?.permissions?.includes('*'))} />}
 
           {/* Quick Replies Tab */}
           {activeTab === 'quick-replies' && (

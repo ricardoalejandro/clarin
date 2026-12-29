@@ -436,7 +436,9 @@ test.describe('Clarin Work Kanban drag stability', () => {
     await page.goto(`${baseURL}/dashboard/tasks`)
     const viewport = page.getByTestId('task-board-viewport')
     await expect(viewport).toBeVisible()
+    await expect(viewport.locator('[data-task-board-card]')).toHaveCount(11)
     await viewport.evaluate(element => { element.scrollLeft = 180 })
+    await expect.poll(() => viewport.evaluate(element => element.scrollLeft)).toBe(180)
     const box = await viewport.boundingBox()
     expect(box).not.toBeNull()
 

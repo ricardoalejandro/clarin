@@ -46,7 +46,8 @@ function usePickerPosition(open: boolean, triggerRef: RefObject<HTMLButtonElemen
   return style
 }
 
-function PickerTrigger({ triggerRef, open, disabled, selected, placeholder, onClick, className = '' }: {
+function PickerTrigger({ triggerRef, open, disabled, selected, placeholder, onClick, compact, className = '' }: {
+  compact?: boolean
   triggerRef: RefObject<HTMLButtonElement | null>
   open: boolean
   disabled?: boolean
@@ -55,18 +56,19 @@ function PickerTrigger({ triggerRef, open, disabled, selected, placeholder, onCl
   onClick: () => void
   className?: string
 }) {
-  return <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={onClick} className={`flex min-h-11 w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm outline-none transition hover:border-slate-300 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100 disabled:opacity-50 ${className}`}>
-    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-50" style={{ color: selected?.color || '#64748b' }}>{selected ? <TaskContainerIcon value={selected.icon || 'list'} className="h-3.5 w-3.5" /> : <Search className="h-3.5 w-3.5" />}</span>
-    <span className="min-w-0 flex-1"><span className={`block truncate font-semibold ${selected ? 'text-slate-700' : 'text-slate-400'}`}>{selected?.name || placeholder}</span>{selected?.description && <span className="block truncate text-[10px] text-slate-400">{selected.description}</span>}</span>
+  return <button ref={triggerRef} type="button" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={onClick} title={selected?.name} className={`flex min-h-11 w-full items-center rounded-xl border border-slate-200 bg-white text-left ${compact ? 'gap-1.5 px-2 py-1 text-xs' : 'gap-2 px-3 py-2 text-sm'} outline-none transition hover:border-slate-300 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100 disabled:opacity-50 ${className}`}>
+    <span className={`flex shrink-0 items-center justify-center rounded-lg bg-slate-50 ${compact ? 'h-5 w-5' : 'h-7 w-7'}`} style={{ color: selected?.color || '#64748b' }}>{selected ? <TaskContainerIcon value={selected.icon || 'list'} className="h-3.5 w-3.5" /> : <Search className="h-3.5 w-3.5" />}</span>
+    <span className="min-w-0 flex-1"><span className={`block truncate font-semibold ${selected ? 'text-slate-700' : 'text-slate-400'}`}>{selected?.name || placeholder}</span>{selected?.description && selected.description !== selected.name && <span className={compact ? 'sr-only' : 'block truncate text-[10px] text-slate-400'}>{selected.description}</span>}</span>
     <ChevronDown className={`h-4 w-4 text-slate-400 transition ${open ? 'rotate-180' : ''}`} />
   </button>
 }
 
-export function TaskRemoteListPicker({ environmentId, value, initialLists, initialFolders = [], selectedLabel, selectedDescription, onChange, onItemsLoaded, disabled, className }: {
+export function TaskRemoteListPicker({ environmentId, value, initialLists, initialFolders = [], selectedLabel, selectedDescription, onChange, onItemsLoaded, disabled, compact, className }: {
   environmentId: string
   value: string
   initialLists: TaskList[]
   initialFolders?: TaskFolder[]
+  compact?: boolean
   selectedLabel?: string
   selectedDescription?: string
   onChange: (value: string, list?: TaskList) => void
@@ -201,7 +203,7 @@ export function TaskRemoteListPicker({ environmentId, value, initialLists, initi
   }
 
   return <>
-    <PickerTrigger triggerRef={triggerRef} open={open} disabled={disabled || !environmentId} selected={selected} placeholder="Selecciona una lista" onClick={() => setOpen(current => !current)} className={className} />
+    <PickerTrigger compact={compact} triggerRef={triggerRef} open={open} disabled={disabled || !environmentId} selected={selected} placeholder="Selecciona una lista" onClick={() => setOpen(current => !current)} className={className} />
     {open && typeof document !== 'undefined' && createPortal(<><button type="button" data-task-picker-backdrop aria-label="Cerrar selector de lista" className="fixed inset-0 cursor-default" style={{ zIndex: TASK_OVERLAY_LAYERS.pickerBackdrop }} onMouseDown={close} /><div ref={panelRef} role="listbox" aria-label="Seleccionar lista" tabIndex={-1} style={{ ...style, zIndex: TASK_OVERLAY_LAYERS.picker }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close() } }} className="fixed flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl shadow-slate-900/15 outline-none">
       <div className="mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-slate-50 px-3"><Search className="h-4 w-4 text-slate-400" /><input autoFocus value={query} onChange={event => { setQuery(event.target.value); if (!event.target.value) setDebouncedQuery('') }} placeholder="Buscar listas…" className="min-w-0 flex-1 bg-transparent py-2.5 text-sm outline-none" />{query.trim() !== debouncedQuery.trim() && <Loader2 aria-label="Esperando para buscar" className="h-3.5 w-3.5 animate-spin text-emerald-500" />}{query && <button type="button" aria-label="Limpiar búsqueda" onClick={() => { setQuery(''); setDebouncedQuery('') }} className="text-slate-400"><X className="h-3.5 w-3.5" /></button>}</div>
       <div ref={scrollRef} className="min-h-[180px] flex-1 overflow-y-auto">

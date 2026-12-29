@@ -115,9 +115,15 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`CREATE TABLE accounts(id UUID PRIMARY KEY DEFAULT gen_random_uuid());
 		INSERT INTO accounts DEFAULT VALUES;
 		INSERT INTO accounts DEFAULT VALUES;
-		CREATE TABLE users(is_admin boolean);
+		-- Minimal pre-Goose media inventory contract. The full migration and
+		-- trigger effects run against real media_assets in provider tests.
+		CREATE TABLE media_assets(id uuid PRIMARY KEY, account_id uuid NOT NULL, UNIQUE(account_id,id));
+		CREATE FUNCTION clarin_storage_inventory_source_change() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RETURN NULL; END; $$;
+		CREATE TABLE users(is_admin boolean,id uuid PRIMARY KEY DEFAULT gen_random_uuid(),is_active boolean DEFAULT true);
+		CREATE TABLE chat_send_operations(account_id uuid,provider_chat_id uuid,updated_at timestamptz,state text);
 		INSERT INTO users VALUES(true);
-		CREATE TABLE user_accounts(user_id uuid, account_id uuid, UNIQUE(user_id, account_id));
+		CREATE TABLE user_accounts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, account_id uuid, role text, UNIQUE(user_id, account_id));
 		CREATE TABLE mcp_clients(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid REFERENCES accounts(id),
         events_enabled boolean NOT NULL DEFAULT false, send_only boolean NOT NULL DEFAULT false,
         events_revision bigint NOT NULL DEFAULT 0, sender_revision bigint NOT NULL DEFAULT 0,
@@ -142,7 +148,8 @@ func TestVersionedPostgres(t *testing.T) {
         INSERT INTO mcp_oauth_codes VALUES(gen_random_uuid());
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
-        CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text);
+        CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text, UNIQUE(account_id,id));
+        CREATE TABLE whatsapp_opt_ins(account_id uuid,phone varchar(30),UNIQUE(account_id,phone));
         CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
         CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));

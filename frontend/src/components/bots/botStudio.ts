@@ -1,0 +1,190 @@
+export type Profile = {
+  name: string
+  tone: 'friendly' | 'professional' | 'concise'
+  personality: string
+  topics: string
+  boundaries: string
+  knowledge: string
+  examples: string
+}
+export type Channel = 'whatsapp_web' | 'whatsapp_cloud_api'
+export type Line = {
+  device_id: string
+  provider: Channel
+  name: string
+  phone: string
+  ready: boolean
+  reason?: string
+  active_bot_id?: string
+}
+export type Publication = Pick<Line, 'device_id' | 'provider' | 'name' | 'phone' | 'ready'> & {
+  id: string
+  revision: number
+  active: boolean
+  audience: 'pilot' | 'all'
+  pilot_phones: string[]
+  daily_limit: number
+  activated_at: string
+}
+
+export function botConversationLink(line: Pick<Line, 'device_id' | 'provider'>, chatID: string) {
+  const params = new URLSearchParams({ open: chatID })
+  if (line.provider === 'whatsapp_cloud_api') {
+    params.set('device', line.device_id)
+    return '/dashboard/chat-api?' + params
+  }
+  return '/dashboard/chats?' + params
+}
+
+export type Assistant = {
+  id: string
+  profile: Profile
+  revision: number
+  tested: boolean
+  publication: Publication | null
+  usage: { requests: number; sent: number; handoffs: number; incidents: number; last_state: string; last_at: string | null }
+}
+export type Snapshot = {
+  account_id: string
+  model: string
+  encryption_ready: boolean
+  account_limit: number
+  trial_limit: number
+  max_bots: number
+  state: {
+    bots: Assistant[]
+    lines: Line[]
+    key_revision: number
+    configured: boolean
+    requests: number
+    trials: number
+  }
+}
+export type TrialTurn = { question: string; answer: string; handoff: boolean }
+export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
+export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft }
+export type Section = 'profile' | 'knowledge' | 'channel' | 'test'
+
+export const blankProfile: Profile = { name: '', tone: 'friendly', personality: '', topics: '', boundaries: '', knowledge: '', examples: '' }
+export const starterProfiles: Array<{ title: string; profile: Partial<Profile> }> = [
+  { title: 'Atención', profile: {
+    tone: 'friendly',
+    personality: 'Recibe a cada persona con calidez. Usa frases cortas, escucha su consulta y ofrece un siguiente paso concreto.',
+    topics: 'Horarios, canales de atención, ubicación y preguntas frecuentes de los servicios disponibles.',
+    boundaries: 'Deriva al equipo las quejas, los reembolsos y los casos que requieran consultar una cuenta.',
+  } },
+  { title: 'Ventas', profile: {
+    tone: 'professional',
+    personality: 'Orienta la compra con preguntas breves y sin presionar. Recomienda solo opciones que respondan a la necesidad del cliente.',
+    topics: 'Características, precios publicados, formas de pago y condiciones de entrega confirmadas.',
+    boundaries: 'No prometas descuentos, stock ni plazos especiales. Deriva las negociaciones y el cierre de pedidos.',
+  } },
+  { title: 'Reservas', profile: {
+    tone: 'concise',
+    personality: 'Explica los requisitos de una visita con claridad. Pregunta por el día de preferencia si hace falta.',
+    topics: 'Horarios de atención, tipos de cita, preparación y cómo solicitar una reserva.',
+    boundaries: 'No confirmes horarios disponibles ni cambies reservas. Deriva la coordinación final a una persona.',
+  } },
+]
+
+export function editorFor(bot?: Assistant): BotEditor {
+  const live = bot?.publication
+  return {
+    id: bot?.id || '', revision: bot?.revision || 0, profile: bot?.profile || blankProfile,
+    channel: {
+      device: live?.device_id || '', audience: live?.audience || 'pilot',
+      recipients: live?.pilot_phones.join(', ') || '', limit: String(live?.daily_limit || 50),
+    },
+  }
+}
+
+export function profileComplete(p: Profile) {
+  return [p.name, p.personality, p.topics, p.boundaries, p.knowledge].every(value => value.trim().length > 0)
+}
+
+export function profileDiffers(a: Profile, b: Profile) {
+  return (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
+}
+
+export function dirtyState(editor: BotEditor, bot?: Assistant) {
+  const previous = editorFor(bot)
+  const profile = profileDiffers(editor.profile, previous.profile)
+  const channel = (Object.keys(previous.channel) as (keyof ChannelDraft)[]).some(key => previous.channel[key] !== editor.channel[key])
+  return { profile, channel, any: profile || channel }
+}
+
+export function botLayout(width: number) {
+  return { library: width >= 1050, chat: width >= 786, compact: width < 580 }
+}
+
+export function providerName(provider: Channel) {
+  return provider === 'whatsapp_web' ? 'WhatsApp QR' : 'Chat API'
+}
+
+export function botStatus(bot?: Assistant) {
+  const live = bot?.publication
+  if (!live) return { label: 'Borrador', style: 'bg-slate-100 text-slate-600' }
+  if (!live.active) return { label: 'En pausa', style: 'bg-amber-50 text-amber-800' }
+  if (!live.ready) return { label: 'Revisar', style: 'bg-rose-50 text-rose-700' }
+  return live.audience === 'pilot' ? { label: 'Piloto', style: 'bg-sky-50 text-sky-700' } : { label: 'Activo', style: 'bg-emerald-50 text-emerald-700' }
+}
+
+export function lineReason(line: Line, id: string) {
+  if (!line.ready) return line.reason || 'Sin conexión'
+  if (line.active_bot_id && line.active_bot_id !== id) return 'Otro asistente activo'
+  return ''
+}
+
+export function parsePilot(value: string, ownPhone: string) {
+  const phones = value.split(/[,;\n]/).map(item => item.trim().replace(/^\+/, '').replace(/[ ()-]/g, '')).filter(Boolean)
+  let error = ''
+  if (!phones.length || phones.length > 10) error = 'Indica de 1 a 10 números de prueba.'
+  else if (phones.some(number => !/^[1-9]\d{6,14}$/.test(number))) error = 'Incluye el código de país. Separa los números con comas.'
+  else if (new Set(phones).size !== phones.length) error = 'Quita los números repetidos.'
+  else if (phones.includes(ownPhone)) error = 'Usa un número de prueba distinto a la línea del asistente.'
+  return { phones, error }
+}
+
+export function prepareActivation(editor: BotEditor, bot: Assistant | undefined, snapshot: Snapshot) {
+  const { device, limit, recipients, audience } = editor.channel
+  const line = snapshot.state.lines.find(item => item.device_id === device)
+  const pilot = parsePilot(recipients, line?.phone || '')
+  let error = ''
+  if (!snapshot.encryption_ready || !snapshot.state.configured) error = 'Configura OpenAI para continuar.'
+  else if (!bot || bot.id !== editor.id || bot.revision !== editor.revision || dirtyState(editor, bot).profile) error = 'Guarda el borrador antes de activar.'
+  else if (!profileComplete(editor.profile)) error = 'Completa el perfil y los conocimientos.'
+  else if (!bot.tested) error = 'Prueba esta versión con OpenAI.'
+  else if (!line || lineReason(line, bot.id) || !/^[1-9]\d{6,14}$/.test(line.phone)) error = 'Elige una línea disponible.'
+  else if (audience !== 'all' && audience !== 'pilot') error = 'Elige los destinatarios.'
+  else if (audience === 'pilot' && pilot.error) error = pilot.error
+  else if (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 500) error = 'Usa un límite diario entre 1 y 500.'
+  return { error, line, settings: !error && line ? {
+    device_id: line.device_id, provider: line.provider, phone: line.phone,
+    audience, pilot_phones: audience === 'pilot' ? pilot.phones : [], daily_limit: Number(limit),
+  } : null }
+}
+
+export function trialHistory(turns: TrialTurn[]) {
+  const trim = (value: string) => Array.from(value).slice(0, 600).join('')
+  return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1).slice(-3)
+    .map(turn => ({ question: trim(turn.question), answer: trim(turn.answer) }))
+}
+
+export function validSnapshot(data: Snapshot | undefined, account: string): data is Snapshot {
+  const count = (value: number) => Number.isSafeInteger(value) && value >= 0
+  const lineShape = (line: Line) => !!line && typeof line.device_id === 'string' && !!line.device_id &&
+    ['whatsapp_web', 'whatsapp_cloud_api'].includes(line.provider) &&
+    typeof line.ready === 'boolean' && typeof line.name === 'string' && typeof line.phone === 'string' &&
+    (line.reason === undefined || typeof line.reason === 'string')
+  return !!data && !!account && data.account_id === account && typeof data.model === 'string' &&
+    typeof data.encryption_ready === 'boolean' && count(data.max_bots) && count(data.account_limit) && count(data.trial_limit) &&
+    count(data.state?.key_revision) && typeof data.state?.configured === 'boolean' && count(data.state.requests) && count(data.state.trials) &&
+    Array.isArray(data.state?.bots) && Array.isArray(data.state?.lines) &&
+    data.state.bots.every(bot => bot && typeof bot.id === 'string' && !!bot.id && count(bot.revision) && typeof bot.tested === 'boolean' &&
+      !!bot.usage && [bot.usage.requests, bot.usage.sent, bot.usage.handoffs, bot.usage.incidents].every(count) &&
+      Object.keys(blankProfile).every(field => typeof bot.profile?.[field as keyof Profile] === 'string') &&
+      (bot.publication === null || (lineShape(bot.publication) && count(bot.publication.revision) &&
+        typeof bot.publication.active === 'boolean' && ['all', 'pilot'].includes(bot.publication.audience) &&
+        Array.isArray(bot.publication.pilot_phones) && bot.publication.pilot_phones.every(phone => typeof phone === 'string')))) &&
+    data.state.lines.every(lineShape)
+}

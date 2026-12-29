@@ -276,9 +276,20 @@ func TestTaskLocationViewMigrationIdempotencyAndForeignKeys(t *testing.T) {
 	duplicateInput := repository.TaskLocationViewDuplicateInput{
 		ViewID: uuid.New(), BoardID: uuid.New(), SourceViewID: createdViewID, SourceBoardID: createdBoardID,
 		AccountID: accountA, ActorID: actorA, Name: "Atomic board copy", ExpectedVersion: created.Version,
-		Scene: canonicalScene, SceneSchemaVersion: "excalidraw", EditorVersion: "0.18.1-clarin.6",
+		ExpectedAccessRevision: created.AccessRevision,
+		Scene:                  canonicalScene, SceneSchemaVersion: "excalidraw", EditorVersion: "0.18.1-clarin.6",
 		OperationID: uuid.New(), RequestPayloadHash: strings.Repeat("e", 64), ResultSceneHash: strings.Repeat("f", 64),
 		SnapshotObjectKey: duplicateSnapshotKey, SnapshotContentHash: strings.Repeat("1", 64), SnapshotSizeBytes: 128,
+	}
+	withoutRevision := duplicateInput
+	withoutRevision.ExpectedAccessRevision = 0
+	if _, _, err := repos.TaskLocationView.Duplicate(ctx, withoutRevision); !errors.Is(err, repository.ErrTaskLocationViewInvalid) {
+		t.Fatalf("duplicate without an access revision should fail validation: %v", err)
+	}
+	staleDuplicate := duplicateInput
+	staleDuplicate.ExpectedAccessRevision++
+	if _, _, err := repos.TaskLocationView.Duplicate(ctx, staleDuplicate); !errors.Is(err, repository.ErrTaskLocationViewConflict) {
+		t.Fatalf("duplicate with a mismatched access revision should conflict: %v", err)
 	}
 	duplicated, idempotent, err := repos.TaskLocationView.Duplicate(ctx, duplicateInput)
 	if err != nil || idempotent || duplicated == nil || duplicated.ID != duplicateInput.ViewID || duplicated.Scope == nil ||

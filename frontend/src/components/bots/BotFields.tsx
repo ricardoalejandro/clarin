@@ -1,0 +1,190 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, CircleHelp, MessageCircleHeart, MessageSquareText, QrCode, ShieldCheck, Smile, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
+import { botStatus, lineReason, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
+
+export const button = 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-[13px] font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
+export const primary = button + ' bg-emerald-700 text-white shadow-sm hover:bg-emerald-800 disabled:hover:bg-emerald-700'
+export const quiet = button + ' text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+export const secondary = button + ' border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50'
+export const input = 'block w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm leading-[1.45] text-slate-900 shadow-sm transition-colors placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-[3px] focus:ring-emerald-600/10 disabled:bg-slate-50 disabled:text-slate-500'
+export const card = 'flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm'
+
+export function Badge({ bot }: { bot?: Assistant }) {
+  const status = botStatus(bot)
+  return <span className={'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-semibold leading-none ' + status.style}>
+    <span className="h-1.5 w-1.5 rounded-full bg-current" />{status.label}
+  </span>
+}
+
+export function Avatar({ name, small = false }: { name: string; small?: boolean }) {
+  const initials = name.match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(item => Array.from(item)[0]).join('') || ''
+  const palette = [
+    'bg-emerald-50 text-emerald-800 ring-emerald-100', 'bg-indigo-50 text-indigo-700 ring-indigo-100',
+    'bg-sky-50 text-sky-800 ring-sky-100', 'bg-orange-50 text-orange-800 ring-orange-100',
+  ]
+  const color = palette[(initials.toUpperCase().codePointAt(0) || 0) % palette.length]
+  return <span aria-hidden className={'inline-flex shrink-0 items-center justify-center rounded-xl font-semibold uppercase tracking-wide ring-1 ring-inset ' + color + (small ? ' h-9 w-9 text-xs' : ' h-11 w-11 text-sm')}>
+    {initials || <Bot size={20} />}
+  </span>
+}
+
+export function Note({ icon: Icon, children, warn = false }: { icon: LucideIcon; children: ReactNode; warn?: boolean }) {
+  return <div className={'flex items-start gap-2.5 rounded-xl px-3 py-3 text-xs leading-[1.55] ' + (warn ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-600')}>
+    <Icon size={16} className="mt-0.5 shrink-0" aria-hidden /> <div className="min-w-0 [overflow-wrap:anywhere]">{children}</div>
+  </div>
+}
+
+function Choice({ active, onSelect, icon: Icon, label, hint }: { active: boolean; onSelect: () => void; icon: LucideIcon; label: string; hint?: string }) {
+  return <button type="button" aria-pressed={active} onClick={onSelect}
+    className={'flex min-h-11 min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-1 rounded-xl border p-2 text-xs font-semibold transition-colors focus-visible:outline-emerald-700 motion-reduce:transition-none ' +
+      (active ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-600/15' : 'border-slate-200 text-slate-600 hover:bg-slate-50')}>
+    <Icon aria-hidden size={15} />{label}
+    {hint && <span className="w-full text-[11px] font-normal">{hint}</span>}
+  </button>
+}
+
+function TextField({ label, hint, value, max, rows, onChange, optional = false }: {
+  label: string; hint: string; value: string; max: number; rows: number; onChange: (value: string) => void; optional?: boolean
+}) {
+  return <label className="block space-y-1.5">
+    <span className="flex items-center justify-between gap-2">
+      <span className="font-semibold text-slate-800">{label}{optional && <span className="ml-1.5 text-xs font-normal text-slate-500">Opcional</span>}</span>
+      <span className="text-[11px] font-normal tabular-nums text-slate-500" aria-hidden>{value.length}/{max}</span>
+    </span>
+    <textarea className={input + ' min-h-20 resize-y'} rows={rows} maxLength={max} value={value} onChange={e => onChange(e.target.value)} placeholder={hint} />
+  </label>
+}
+
+const tones = [
+  { value: 'friendly', icon: Smile, label: 'Cercano' },
+  { value: 'professional', icon: BriefcaseBusiness, label: 'Profesional' },
+  { value: 'concise', icon: Zap, label: 'Directo' },
+] as const
+
+export function ProfileFields({ profile, onChange }: { profile: Profile; onChange: (fields: Partial<Profile>) => void }) {
+  return <>
+    {!profile.personality && !profile.topics && !profile.boundaries && <div className="grid grid-cols-3 items-center gap-1.5 rounded-xl bg-slate-50 p-2.5">
+      <span className="col-span-3 mb-0.5 text-xs font-medium text-slate-600">Empezar con un ejemplo</span>
+      {starterProfiles.map(item => <button key={item.title} type="button" className={button + ' border border-slate-200 bg-white !px-1 text-xs text-slate-700 hover:border-emerald-500 hover:text-emerald-800'} onClick={() => onChange(item.profile)}>{item.title}</button>)}
+    </div>}
+    <label className="block space-y-1.5 font-semibold text-slate-800">Nombre del asistente
+      <input autoComplete="off" className={input + ' min-h-11 font-normal'} maxLength={64} placeholder="Ej. Luna · Atención al cliente" value={profile.name} onChange={e => onChange({ name: e.target.value })} />
+    </label>
+    <fieldset>
+      <legend className="mb-1.5 font-semibold text-slate-800">Tono de voz</legend>
+      <div className="grid grid-cols-3 gap-2 max-[460px]:[&>button]:flex-col max-[460px]:[&>button]:px-0.5">
+        {tones.map(tone => <Choice key={tone.value} active={profile.tone === tone.value} onSelect={() => onChange({ tone: tone.value })} icon={tone.icon} label={tone.label} />)}
+      </div>
+    </fieldset>
+    <TextField label="Personalidad" hint="Cómo se presenta, qué lenguaje usa y cómo guía cada conversación." value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
+    <TextField label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
+    <TextField label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
+    <Note icon={UserRoundCheck}>Si alguien pide atención humana, el chat queda pendiente y el asistente se pausa 24 h para esa conversación.</Note>
+  </>
+}
+
+export function KnowledgeFields({ profile, onChange }: { profile: Profile; onChange: (fields: Partial<Profile>) => void }) {
+  return <>
+    <Note icon={BookOpen}>Agrega información que se pueda compartir con clientes. Se envía a OpenAI con cada consulta. Evita claves y datos privados.</Note>
+    <TextField label="Información verificada" hint={'Incluye respuestas frecuentes, procedimientos y condiciones vigentes.\n\nEj. Atendemos de lunes a viernes, de 9 a 18 h (Lima). Las citas se solicitan con 24 h de anticipación.'} value={profile.knowledge} onChange={knowledge => onChange({ knowledge })} max={8000} rows={10} />
+    <TextField label="Ejemplos de conversación" optional hint={'Cliente — ¿Puedo reservar para hoy?\nAsistente — Las citas se solicitan con 24 h de anticipación. ¿Qué otro día te conviene?'} value={profile.examples} onChange={examples => onChange({ examples })} max={2000} rows={6} />
+    <Note icon={CircleHelp}>El perfil y esta información orientan las respuestas. El asistente no aprende automáticamente de tus clientes ni consulta el resto de Clarín.</Note>
+  </>
+}
+
+const states: Record<string, string> = {
+  queued: 'En espera', processing: 'Revisando', generating: 'Generando respuesta', sending: 'Enviando', sent: 'Enviado',
+  handoff: 'Derivado al equipo', skipped: 'Sin envío', limit: 'Límite alcanzado', provider_error: 'Error del proveedor', uncertain: 'Envío sin confirmar',
+}
+
+export function Activity({ bot }: { bot: Assistant }) {
+  const u = bot.usage
+  return <section className="rounded-xl border border-slate-200 px-3 py-3 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-1">
+      <h3 className="font-semibold text-slate-800">Actividad de hoy · UTC</h3>
+      <span className="text-slate-500">{u.requests} consultas</span>
+    </div>
+    <div className="mt-3 grid grid-cols-3 gap-2">
+      {[[u.sent, 'Respuestas'], [u.handoffs, 'Derivaciones'], [u.incidents, 'Incidencias']].map(([n, label]) =>
+        <div key={label} className="min-w-0"><p className="text-lg font-semibold tabular-nums text-slate-900">{n}</p><p className="break-words text-[11px] text-slate-500">{label}</p></div>)}
+    </div>
+    {u.last_at && <p className="mt-3 flex flex-wrap items-center gap-x-1 border-t border-slate-100 pt-2 text-slate-600">
+      {states[u.last_state] || 'Última actividad'} · {new Date(u.last_at).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}
+    </p>}
+    {u.incidents > 0 && <p className="mt-2 text-amber-800">Revisa los chats y el límite de solicitudes. Los envíos sin confirmar no se repiten.</p>}
+  </section>
+}
+
+export function ChannelFields({ bot, snapshot, draft, onChange }: {
+  bot?: Assistant; snapshot: Snapshot; draft: ChannelDraft; onChange: (draft: Partial<ChannelDraft>) => void
+}) {
+  const { lines } = snapshot.state
+  const line = lines.find(item => item.device_id === draft.device)
+  const pilot = parsePilot(draft.recipients, line?.phone || '')
+  return <>
+    <fieldset className="min-w-0">
+      <legend className="mb-2 font-semibold text-slate-800">Línea de WhatsApp</legend>
+      {lines.length ? <div className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain py-0.5">
+        {lines.map(item => {
+          const selected = draft.device === item.device_id
+          const reason = lineReason(item, bot?.id || '')
+          const Icon = item.provider === 'whatsapp_web' ? QrCode : MessageSquareText
+          return <label key={item.device_id} className={'flex min-w-0 items-center gap-2 rounded-xl border p-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-emerald-600 ' +
+            (reason ? 'border-slate-200 bg-slate-50 text-slate-500' : selected ? 'cursor-pointer border-emerald-600 bg-emerald-50/70 text-emerald-900' : 'cursor-pointer border-slate-200 text-slate-800 hover:bg-slate-50')}>
+            <input className="sr-only" type="radio" name="bot-device" checked={selected} disabled={!!reason} onChange={() => onChange({ device: item.device_id })} />
+            <Icon aria-hidden size={18} className="shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-semibold">{item.name || providerName(item.provider)}</span>
+              <span className="mt-0.5 block text-xs">{providerName(item.provider)} {item.phone && '· +' + item.phone}</span>
+              {reason && <span className="mt-1 block text-xs text-amber-800">{reason}</span>}
+            </span>
+            <span className={'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ' + (selected && !reason ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-slate-300')}>
+              {selected && !reason && <Check size={13} aria-hidden />}
+            </span>
+          </label>
+        })}
+      </div> : <Note icon={QrCode}>Conecta una línea en Dispositivos mediante QR o en WhatsApp API para elegirla aquí.</Note>}
+    </fieldset>
+    <fieldset>
+      <legend className="mb-1.5 font-semibold text-slate-800">A quién responde</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <Choice label="Piloto" hint="Números de prueba" icon={ShieldCheck} active={draft.audience === 'pilot'} onSelect={() => onChange({ audience: 'pilot' })} />
+        <Choice label="Todos" hint="Chats privados" icon={MessageCircleHeart} active={draft.audience === 'all'} onSelect={() => onChange({ audience: 'all' })} />
+      </div>
+    </fieldset>
+    {draft.audience === 'pilot' ? <label className="block space-y-1.5 font-semibold text-slate-800">Números de prueba
+      <textarea value={draft.recipients} rows={2} maxLength={250} onChange={e => onChange({ recipients: e.target.value })} className={input + ' resize-y font-normal'} placeholder="+51 900 000 001, +51 900 000 002" />
+      <span className={'block text-xs font-normal leading-5 ' + (draft.recipients && pilot.error ? 'text-rose-700' : 'text-slate-500')}>{draft.recipients && pilot.error || 'Hasta 10 números con código de país, separados por comas.'}</span>
+    </label> : <Note icon={ShieldCheck} warn>Podrá responder a cualquier contacto que envíe texto por privado a esta línea.</Note>}
+    <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
+      <span className="min-w-36 flex-1 font-semibold">Consultas diarias a OpenAI<span className="mt-1 block text-xs font-normal text-slate-500">Entre 1 y 500 · Reinicio a las 00:00 UTC</span></span>
+      <input type="number" min={1} max={500} step={1} inputMode="numeric" className={input + ' max-w-24 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />
+    </label>
+    <Note icon={UserRoundCheck}>Solo texto privado nuevo. Si responde una persona o hay una derivación, el asistente se pausa 24 h en ese chat. En Chat API se respeta la ventana de atención de Meta.</Note>
+    {bot && <Activity bot={bot} />}
+  </>
+}
+
+export function BotList({ bots, selected, onSelect }: { bots: Assistant[]; selected?: Assistant; onSelect: (bot: Assistant) => void }) {
+  return <div className="space-y-1 p-2">
+    {bots.map(bot => {
+      const active = selected?.id === bot.id
+      const live = bot.publication
+      return <button key={bot.id} type="button" onClick={() => onSelect(bot)} aria-current={active ? 'true' : undefined}
+        className={'flex w-full min-w-0 items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors focus-visible:outline-emerald-700 motion-reduce:transition-none ' +
+          (active ? 'border-emerald-200 bg-emerald-50/70' : 'border-transparent hover:bg-slate-50')}>
+        <Avatar name={bot.profile.name} small />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-semibold text-slate-900" title={bot.profile.name}>{bot.profile.name}</span>
+          <span className="mt-1 flex flex-wrap items-center gap-1.5">
+            <Badge bot={bot} />
+            <span title={live ? providerName(live.provider) : undefined} className="text-[11px] text-slate-500">{live ? live.provider === 'whatsapp_web' ? 'QR' : 'Chat API' : 'v' + bot.revision}</span>
+          </span>
+        </span>
+        {active && <ChevronRight size={14} className="shrink-0 text-emerald-700" aria-hidden />}
+      </button>
+    })}
+  </div>
+}

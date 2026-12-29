@@ -1,0 +1,470 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/naperu/clarin/internal/aibot"
+	"github.com/naperu/clarin/internal/domain"
+	"github.com/naperu/clarin/pkg/database"
+)
+
+func TestAIBotDeliveryPostgres(t *testing.T) {
+	raw := os.Getenv("CLARIN_BOTS_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("requires a local disposable clarin_bots_test")
+	}
+	cfg, err := pgxpool.ParseConfig(raw)
+	if err != nil || cfg.ConnConfig.Database != "clarin_bots_test" || cfg.ConnConfig.Host != "127.0.0.1" || raw == os.Getenv("DATABASE_URL") {
+		t.Fatal("local disposable database required")
+	}
+	ctx := context.Background()
+	root, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal("database unavailable")
+	}
+	defer root.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	databaseName := "clarin_bot_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = root.Exec(ctx, "CREATE DATABASE "+databaseName)
+	check(err)
+	defer func() { _, err := root.Exec(ctx, "DROP DATABASE "+databaseName+" WITH (FORCE)"); check(err) }()
+	cfg = cfg.Copy()
+	cfg.ConnConfig.Database = databaseName
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	check(err)
+	defer pool.Close()
+	check(database.Migrate(pool))
+	exec := func(sql string, params ...any) { t.Helper(); _, err := pool.Exec(ctx, sql, params...); check(err) }
+	account, other, admin := uuid.New(), uuid.New(), uuid.New()
+	actor := AIBotActor{Account: account, User: admin}
+	repos := NewRepositories(pool)
+	bots := repos.Bot
+	web, cloud, foreign := uuid.New(), uuid.New(), uuid.New()
+	linePhone := "51900000000"
+	peer := "51900000001"
+	jid := peer + "@s.whatsapp.net"
+	epoch := "test-session-" + uuid.NewString()
+	exec(`INSERT INTO accounts(id,name) VALUES ($1,'Bot fixture'),($2,'Other fixture')`, account, other)
+	defer exec(`DELETE FROM accounts WHERE id IN ($1,$2)`, account, other)
+	exec(`INSERT INTO users(id,account_id,username,email,password_hash,is_active) VALUES ($1,$2,$3,$4,'fixture',true)`,
+		admin, account, admin.String(), admin.String()+"@example.invalid")
+	exec(`INSERT INTO user_accounts(user_id,account_id,role) VALUES ($1,$2,'admin'),($1,$3,'agent')`, admin, account, other)
+	exec(`INSERT INTO devices(account_id,id,provider,status,receive_messages,phone,jid,api_sending_enabled,phone_number_id)
+          VALUES ($1,$2,'whatsapp_web','connected',true,$4,$5,false,NULL),
+                 ($1,$3,'whatsapp_cloud_api','connected',true,$4,$5,true,$6),
+                 ($7,$8,'whatsapp_web','connected',true,$4,$5,false,NULL)`,
+		account, web, cloud, linePhone, linePhone+"@s.whatsapp.net", "373"+time.Now().Format("150405000"), other, foreign)
+	exec(`UPDATE devices SET waba_id='80000000068',api_webhook_status='subscribed' WHERE account_id=$1 AND id=$2`, account, cloud)
+	exec(`INSERT INTO whatsapp_cloud_credentials(account_id,device_id,access_token_encrypted) VALUES($1,$2,$3)`, account, cloud, []byte("fixture"))
+	_, err = repos.Chat.BindWhatsAppOwner(ctx, account, web, linePhone+"@s.whatsapp.net", "9000000000001@lid", epoch)
+	check(err)
+	_, err = bots.AIOverview(ctx, AIBotActor{Account: other, User: admin})
+	if !errors.Is(err, ErrAIBotDenied) {
+		t.Fatal("role leaked to another account")
+	}
+	overview := func() *AIBotOverview { t.Helper(); o, err := bots.AIOverview(ctx, actor); check(err); return o }
+	view := overview()
+	if len(view.Bots) != 0 || len(view.Lines) != 2 || view.Configured || view.KeyRevision != 0 {
+		t.Fatal("bad default account state")
+	}
+	var qr, api domain.AIBotLine
+	for _, l := range view.Lines {
+		if !l.Ready {
+			t.Fatal(l.Reason)
+		}
+		if l.DeviceID == web {
+			qr = l
+		} else {
+			api = l
+		}
+	}
+	checkCloudReady := func(label string, ready bool) {
+		t.Helper()
+		lines := overview().Lines
+		if len(lines) != 2 {
+			t.Fatal("line selection changed")
+		}
+		for _, line := range lines {
+			if line.Ready != (line.DeviceID == web || ready) {
+				t.Fatalf("%s: provider=%s ready=%t", label, line.Provider, line.Ready)
+			}
+		}
+	}
+	exec(`UPDATE devices SET waba_id=NULL WHERE account_id=$1 AND id=$2`, account, cloud)
+	checkCloudReady("missing WABA", false)
+	exec(`UPDATE devices SET waba_id='80000000068',phone_number_id='1234' WHERE account_id=$1 AND id=$2`, account, cloud)
+	checkCloudReady("malformed phone ID", false)
+	exec(`UPDATE devices SET phone_number_id=$3 WHERE account_id=$1 AND id=$2`, account, cloud, api.Binding)
+	exec(`INSERT INTO cloud_coexistence(account_id,device_id) VALUES($1,$2)`, account, cloud)
+	checkCloudReady("connected coexistence", true)
+	for _, state := range []string{"paused", "offboarded", "reconnect"} {
+		exec(`UPDATE cloud_coexistence SET lifecycle=$3 WHERE account_id=$1 AND device_id=$2`, account, cloud, state)
+		checkCloudReady(state, false)
+	}
+	exec(`DELETE FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	check(bots.ReplaceAIKey(ctx, actor, 0, []byte(strings.Repeat("x", 64))))
+	if !errors.Is(bots.ReplaceAIKey(ctx, actor, 0, nil), ErrAIBotConflict) {
+		t.Fatal("stale key overwrite")
+	}
+	profile := domain.AIBotProfile{Name: "Luna", Tone: "friendly", Personality: "Atenta", Topics: "Horarios", Boundaries: "No cobrar", Knowledge: "De lunes a viernes"}
+	draft := func() AIBotChange {
+		id, err := bots.SaveAIProfile(ctx, actor, AIBotChange{}, profile)
+		check(err)
+		change := AIBotChange{ID: id, Revision: 1, KeyRevision: 1}
+		trial, err := bots.ReserveAITrial(ctx, actor, change)
+		check(err)
+		check(bots.CompleteAITrial(ctx, actor, change, trial.Run, true))
+		return change
+	}
+	first, second := draft(), draft()
+	settings := func(line domain.AIBotLine) domain.AIBotActivation {
+		return domain.AIBotActivation{DeviceID: line.DeviceID, Provider: line.Provider, Phone: line.Phone, Audience: "pilot", PilotPhones: []string{peer}, DailyLimit: 100, Confirmed: true}
+	}
+	check(bots.ActivateAI(ctx, actor, first, settings(qr), qr))
+	if !errors.Is(bots.ActivateAI(ctx, actor, second, settings(api), api), ErrAIBotLine) {
+		t.Fatal("QR+Cloud both active on the same line")
+	}
+	publication := func(change AIBotChange) *domain.AIBotPublication {
+		t.Helper()
+		for _, bot := range overview().Bots {
+			if bot.ID == change.ID && bot.Publication != nil {
+				return bot.Publication
+			}
+		}
+		t.Fatal("missing publication")
+		return nil
+	}
+	live := publication(first)
+	if !live.Ready || !live.Active {
+		t.Fatal("activation lost")
+	}
+	first.PublicationID = &live.ID
+	if !errors.Is(bots.DeleteAIProfile(ctx, actor, first), ErrAIBotConflict) {
+		t.Fatal("deleted active bot")
+	}
+	modified := profile
+	modified.Name = "Otro borrador"
+	_, err = bots.SaveAIProfile(ctx, actor, first, modified)
+	check(err)
+	if _, err = bots.SaveAIProfile(ctx, actor, first, profile); !errors.Is(err, ErrAIBotConflict) {
+		t.Fatal("stale draft overwrite")
+	}
+	enqueue := func(line domain.AIBotLine, body string) *domain.Message {
+		t.Helper()
+		exec(`UPDATE ai_bot_publications SET activated_at=now()-interval '10 seconds' WHERE account_id=$1 AND active`, account)
+		chat, err := repos.Chat.GetOrCreate(ctx, account, line.DeviceID, jid, "Contacto ficticio")
+		check(err)
+		kind, status := "text", "received"
+		msg := &domain.Message{AccountID: account, DeviceID: &line.DeviceID, ChatID: chat.ID, MessageID: uuid.NewString(),
+			FromJID: &jid, Body: &body, Provider: &line.Provider, MessageType: &kind, Timestamp: time.Now(), Status: &status,
+			Forwarding: domain.MessageForwarding{State: domain.ForwardingNotForwarded}}
+		event := ctx
+		if line.DeviceID == web {
+			event = WithCompanionSession(ctx, epoch)
+		}
+		check(repos.Message.Create(event, msg))
+		if line.DeviceID == cloud {
+			check(repos.WhatsAppAPI.UpdateChatServiceWindow(ctx, chat.ID, line.Provider, true, msg.Timestamp))
+		}
+		bots.EnqueueAI(event, msg, line.Provider, line.Session)
+		bots.EnqueueAI(event, msg, line.Provider, line.Session)
+		exec(`UPDATE ai_bot_runs SET created_at=now()-interval '3 seconds' WHERE account_id=$1 AND incoming_id=$2`, account, msg.ID)
+		return msg
+	}
+	claim := func() *AIRun {
+		t.Helper()
+		run, err := bots.ClaimAI(ctx)
+		check(err)
+		if run == nil || run.Account != account {
+			t.Fatal("no work for enrolled private reply")
+		}
+		return run
+	}
+	assertEmpty := func() {
+		t.Helper()
+		run, err := bots.ClaimAI(ctx)
+		check(err)
+		if run != nil {
+			t.Fatal("duplicate or ineligible work")
+		}
+	}
+	reserve := func() *AIDelivery {
+		t.Helper()
+		run := claim()
+		job, err := bots.ReserveAI(ctx, *run)
+		check(err)
+		return job
+	}
+	skip := func(run AIRun) { t.Helper(); check(bots.FinishAI(ctx, run, "skipped", nil)) }
+	assertBlocked := func(run AIRun) {
+		t.Helper()
+		if _, err := bots.ReserveAI(ctx, run); !errors.Is(err, ErrAIBotConflict) && !errors.Is(err, ErrAIBotDenied) {
+			t.Fatalf("expected delivery denial, got %v", err)
+		}
+		skip(run)
+	}
+	enqueue(api, "Cloud no habilitado")
+	assertEmpty()
+	in := enqueue(qr, "Hola")
+	firstJob := reserve()
+	if firstJob.Incoming != in.ID || firstJob.Profile.Name != profile.Name || firstJob.Line.Session != epoch {
+		t.Fatal("new draft or wrong target escaped into publication")
+	}
+	assertEmpty()
+	check(bots.BeginAISend(ctx, firstJob))
+	if !errors.Is(bots.BeginAISend(ctx, firstJob), ErrAIBotConflict) {
+		t.Fatal("duplicate physical handoff")
+	}
+	// Exercise the echo-before-response race on the QR path.
+	sent, body := "sent", "Hola, ¿en qué te ayudo?"
+	reply := &domain.Message{AccountID: account, DeviceID: &web, ChatID: in.ChatID, MessageID: uuid.NewString(), Body: &body, MessageType: in.MessageType,
+		IsFromMe: true, Status: &sent, Timestamp: time.Now(), Sender: &domain.MessageSender{Origin: "whatsapp_external"}}
+	check(repos.Message.Create(ctx, reply))
+	echo := reply.ID
+	reply.ID = uuid.Nil
+	sendCtx := domain.WithMessageSendContext(ctx, domain.MessageSendContext{AccountID: account, ChatID: in.ChatID,
+		Sender: domain.MessageSender{Origin: "ai_bot", Name: profile.Name}, BeforeProviderSend: func(context.Context) error { return nil }})
+	check(repos.Message.Create(sendCtx, reply))
+	if reply.ID != echo {
+		t.Fatal("did not attach attribution to existing echo")
+	}
+	check(bots.FinishAI(ctx, firstJob.Run, "sent", &reply.ID))
+	enqueue(qr, "Horario")
+	secondJob := reserve()
+	if len(secondJob.History) != 1 || secondJob.History[0].Answer != body {
+		t.Fatal("missing current-publication context")
+	}
+	latest := enqueue(qr, "¿El martes?")
+	if !errors.Is(bots.BeginAISend(ctx, secondJob), ErrAIBotConflict) {
+		t.Fatal("sent after a newer message")
+	}
+	skip(secondJob.Run)
+	next := reserve()
+	if next.Incoming != latest.ID {
+		t.Fatal("latest turn was lost")
+	}
+	check(bots.PauseAI(ctx, actor, first))
+	if !errors.Is(bots.BeginAISend(ctx, next), ErrAIBotConflict) {
+		t.Fatal("sent after pause")
+	}
+	skip(next.Run)
+	check(bots.ActivateAI(ctx, actor, second, settings(qr), qr))
+	enqueue(qr, "Mientras se reconecta")
+	reconnect := reserve()
+	_, err = repos.Chat.BindWhatsAppOwner(ctx, account, web, linePhone+"@s.whatsapp.net", "9000000000001@lid", "new-companion-fixture")
+	check(err)
+	if publication(second).Ready || !errors.Is(bots.BeginAISend(ctx, reconnect), ErrAIBotConflict) {
+		t.Fatal("new QR session inherited approval")
+	}
+	skip(reconnect.Run)
+	second.PublicationID = &publication(second).ID
+	check(bots.PauseAI(ctx, actor, second))
+	second.PublicationID = &publication(second).ID
+	check(bots.ActivateAI(ctx, actor, second, settings(api), api))
+	// The same inbound can arrive under a different provider message ID
+	// immediately after the administrator switches from QR to Cloud.
+	enqueue(api, "Hola")
+	assertBlocked(*claim())
+	// A line can lose its subscription before a worker spends a model call.
+	enqueue(api, "Suscripción pendiente")
+	exec(`UPDATE devices SET api_webhook_status='subscription_error' WHERE account_id=$1 AND id=$2`, account, cloud)
+	if publication(second).Ready {
+		t.Fatal("subscription failure still shown as ready")
+	}
+	assertBlocked(*claim())
+	exec(`UPDATE devices SET api_webhook_status='receiving' WHERE account_id=$1 AND id=$2`, account, cloud)
+	enqueue(api, "¿Abren?")
+	cloudJob := reserve()
+	if cloudJob.Line.DeviceID != cloud || len(cloudJob.History) != 0 {
+		t.Fatal("Cloud selected another line's context")
+	}
+	checkStopped := func(reason string) {
+		t.Helper()
+		if publication(second).Ready || !errors.Is(bots.BeginAISend(ctx, cloudJob), ErrAIBotConflict) {
+			t.Fatalf("approval survived %s after generation", reason)
+		}
+	}
+	exec(`UPDATE devices SET api_webhook_status='subscription_error' WHERE account_id=$1 AND id=$2`, account, cloud)
+	checkStopped("loss of subscription")
+	exec(`UPDATE devices SET api_webhook_status='subscribed',waba_id='70000000068' WHERE account_id=$1 AND id=$2`, account, cloud)
+	checkStopped("switch to another WABA")
+	exec(`UPDATE devices SET waba_id='80000000068' WHERE account_id=$1 AND id=$2`, account, cloud)
+	exec(`INSERT INTO cloud_coexistence(account_id,device_id) VALUES($1,$2)`, account, cloud)
+	checkStopped("switch to coexistence")
+	exec(`DELETE FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	if !publication(second).Ready {
+		t.Fatal("ordinary Cloud line remained unavailable")
+	}
+	exec(`UPDATE chats SET customer_service_window_expires_at=now()-interval '1 second' WHERE account_id=$1 AND id=$2`, account, cloudJob.Chat)
+	if !errors.Is(bots.BeginAISend(ctx, cloudJob), ErrAIBotConflict) {
+		t.Fatal("expired window accepted")
+	}
+	skip(cloudJob.Run)
+	enqueue(api, "Nueva consulta")
+	active := reserve()
+	exec(`UPDATE user_accounts SET role='agent' WHERE account_id=$1 AND user_id=$2`, account, admin)
+	if !errors.Is(bots.BeginAISend(ctx, active), ErrAIBotConflict) {
+		t.Fatal("revoked administrator still authorizes")
+	}
+	skip(active.Run)
+	exec(`UPDATE user_accounts SET role='admin' WHERE account_id=$1 AND user_id=$2`, account, admin)
+	if publication(second).Active {
+		t.Fatal("restoring role silently reactivated publication")
+	}
+	enqueue(api, "Sin confirmar")
+	assertEmpty()
+	second.PublicationID = &publication(second).ID
+	check(bots.ActivateAI(ctx, actor, second, settings(api), api))
+	enqueue(api, "Cambio de acceso")
+	deactivated := reserve()
+	exec(`UPDATE users SET is_active=false WHERE id=$1`, admin)
+	if _, err := bots.AIOverview(ctx, actor); !errors.Is(err, ErrAIBotDenied) {
+		t.Fatal("disabled operator accessed reports")
+	}
+	exec(`UPDATE users SET is_active=true WHERE id=$1`, admin)
+	if publication(second).Active || !errors.Is(bots.BeginAISend(ctx, deactivated), ErrAIBotConflict) {
+		t.Fatal("restoring an operator reauthorized an old reply")
+	}
+	skip(deactivated.Run)
+	second.PublicationID = &publication(second).ID
+	check(bots.ActivateAI(ctx, actor, second, settings(api), api))
+	enqueue(api, "Comprobar versión del modelo")
+	modelRun := reserve()
+	exec(`UPDATE ai_bot_publications SET model='previous' WHERE account_id=$1 AND bot_id=$2`, account, second.ID)
+	if publication(second).Ready || !errors.Is(bots.BeginAISend(ctx, modelRun), ErrAIBotConflict) {
+		t.Fatal("changed model inherited publication")
+	}
+	skip(modelRun.Run)
+	exec(`UPDATE ai_bot_publications SET model=$3 WHERE account_id=$1 AND bot_id=$2`, account, second.ID, aibot.Model)
+	exec(`UPDATE ai_bots SET tested_model='previous' WHERE account_id=$1 AND id=$2`, account, second.ID)
+	second.PublicationID = &publication(second).ID
+	if !errors.Is(bots.ActivateAI(ctx, actor, second, settings(api), api), ErrAIBotTest) {
+		t.Fatal("accepted a trial against a different model")
+	}
+	exec(`UPDATE ai_bots SET tested_model=$3 WHERE account_id=$1 AND id=$2`, account, second.ID, aibot.Model)
+	enqueue(api, "Otra")
+	run := claim()
+	exec(`UPDATE contacts SET do_not_contact=true WHERE account_id=$1 AND jid=$2`, account, jid)
+	assertBlocked(*run)
+	exec(`UPDATE contacts SET do_not_contact=false WHERE account_id=$1 AND jid=$2`, account, jid)
+	// A matching companion echo must not silence Cloud for 24 hours.
+	// A mobile message with different content on that same line still does.
+	shadow := *reply
+	shadow.MessageID, shadow.ID, shadow.Timestamp = uuid.NewString(), uuid.Nil, time.Now()
+	shadow.Sender = &domain.MessageSender{Origin: "whatsapp_external"}
+	check(repos.Message.Create(ctx, &shadow))
+	enqueue(api, "Consulta tras el eco")
+	skip(reserve().Run)
+	exec(`UPDATE messages SET body='Interviene una persona desde el teléfono' WHERE account_id=$1 AND id=$2`, account, shadow.ID)
+	enqueue(api, "Mensaje tras la respuesta del móvil")
+	assertBlocked(*claim())
+	exec(`UPDATE messages SET body=$3 WHERE account_id=$1 AND id=$2`, account, shadow.ID, body)
+	enqueue(api, "Enviando por QR")
+	pending := reserve()
+	manual := uuid.New()
+	exec(`INSERT INTO chat_send_operations(account_id,id,user_id,request_hash,provider_chat_id)
+         VALUES($1,$2,$3,'fixture',$4)`, account, manual, admin, shadow.ChatID)
+	if !errors.Is(bots.BeginAISend(ctx, pending), ErrAIBotConflict) {
+		t.Fatal("pending human send did not cancel bot")
+	}
+	skip(pending.Run)
+	exec(`UPDATE chat_send_operations SET state='sent' WHERE account_id=$1 AND id=$2`, account, manual)
+	enqueue(api, "Nueva sesión")
+	oldLine := reserve()
+	exec(`UPDATE whatsapp_cloud_credentials SET updated_at=clock_timestamp() WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	if publication(second).Ready || !errors.Is(bots.BeginAISend(ctx, oldLine), ErrAIBotConflict) {
+		t.Fatal("cloud generation changed during turn")
+	}
+	skip(oldLine.Run)
+	second.PublicationID = &publication(second).ID
+	if !errors.Is(bots.ActivateAI(ctx, actor, second, settings(api), api), ErrAIBotLine) {
+		t.Fatal("reused stale cloud credentials")
+	}
+	for _, line := range overview().Lines {
+		if line.DeviceID == cloud {
+			api = line
+		}
+	}
+	check(bots.ActivateAI(ctx, actor, second, settings(api), api))
+	exec(`UPDATE messages SET sender='{"origin":"manual"}'::jsonb WHERE account_id=$1 AND id=$2`, account, shadow.ID)
+	enqueue(api, "¿También el jueves?")
+	assertBlocked(*claim())
+	exec(`UPDATE messages SET timestamp=now()-interval '25 hours' WHERE account_id=$1 AND id=$2`, account, shadow.ID)
+	enqueue(api, "Quiero hablar con un asesor")
+	assertEmpty()
+	enqueue(api, "¿Mañana?")
+	assertBlocked(*claim())
+	approved := publication(second)
+	controls, err := bots.AIConversations(ctx, actor, second.ID, approved.ID, peer)
+	check(err)
+	if len(controls) != 1 || controls[0].State != "handoff" {
+		t.Fatal("handoff missing")
+	}
+	// A takeover dialog may stay open while the profile changes. Keep the
+	// old thread readable but never resume automation for that generation.
+	exec(`UPDATE chats SET cloud_address_retired_at=now() WHERE account_id=$1 AND id=$2`, account, controls[0].ID)
+	retired, err := repos.Chat.GetByID(ctx, controls[0].ID)
+	check(err)
+	retiredRows, err := bots.AIConversations(ctx, actor, second.ID, approved.ID, peer)
+	check(err)
+	if retired == nil || retired.CloudAddressRetiredAt == nil || len(retiredRows) != 0 ||
+		!errors.Is(bots.ControlAIConversation(ctx, actor, second.ID, approved.ID, controls[0].ID, controls[0].Version, false), ErrAIBotControl) {
+		t.Fatal("retired address must be retained only for history")
+	}
+	exec(`UPDATE chats SET cloud_address_retired_at=NULL WHERE account_id=$1 AND id=$2`, account, controls[0].ID)
+	foreignActor := AIBotActor{Account: other, User: admin}
+	foreignRows, err := bots.AIConversations(ctx, foreignActor, second.ID, approved.ID, peer)
+	check(err)
+	if len(foreignRows) > 0 || !errors.Is(bots.ControlAIConversation(ctx, foreignActor, second.ID, approved.ID, controls[0].ID, controls[0].Version, false), ErrAIBotDenied) {
+		t.Fatal("ownership crossed tenant")
+	}
+	// Admin authority on both accounts must not expose usage or a chat from
+	// the first account to a request made in the context of the second one.
+	exec(`UPDATE user_accounts SET role='admin' WHERE account_id=$1 AND user_id=$2`, other, admin)
+	foreignView, err := bots.AIOverview(ctx, foreignActor)
+	check(err)
+	foreignRows, err = bots.AIConversations(ctx, foreignActor, second.ID, approved.ID, peer)
+	check(err)
+	if len(foreignRows) != 0 || len(foreignView.Bots) != 0 || foreignView.Requests != 0 || foreignView.Trials != 0 ||
+		foreignView.Configured || len(foreignView.Lines) != 1 || foreignView.Lines[0].DeviceID != foreign ||
+		!errors.Is(bots.ControlAIConversation(ctx, foreignActor, second.ID, approved.ID, controls[0].ID, controls[0].Version, false), ErrAIBotControl) {
+		t.Fatal("another account's administrator could see or control this publication")
+	}
+	check(bots.ControlAIConversation(ctx, actor, second.ID, approved.ID, controls[0].ID, controls[0].Version, false))
+	enqueue(api, "Cambio de clave")
+	rotating := reserve()
+	inflight, err := bots.ReserveAITrial(ctx, actor, second)
+	check(err)
+	// Failed or incomplete trials count too. New attempts may not exhaust
+	// the provider's project while a previous request is still running.
+	exec(`INSERT INTO ai_bot_runs(account_id,bot_id,actor_id,requested_at,state)
+	      SELECT $1,$2,$3,clock_timestamp(),'generating' FROM generate_series(1,5)`, account, second.ID, admin)
+	if _, err = bots.ReserveAITrial(ctx, actor, second); !errors.Is(err, ErrAIBotLimit) {
+		t.Fatal("allowed trial burst")
+	}
+	check(bots.ReplaceAIKey(ctx, actor, 1, nil))
+	if !errors.Is(bots.BeginAISend(ctx, rotating), ErrAIBotConflict) || !errors.Is(bots.CompleteAITrial(ctx, actor, second, inflight.Run, true), ErrAIBotConflict) {
+		t.Fatal("revoking the key allowed an in-flight answer or trial")
+	}
+	skip(rotating.Run)
+	if publication(second).Active || overview().Configured || overview().Bots[0].Tested {
+		t.Fatal("revocation left an active bot or stale test")
+	}
+	check(bots.DeleteAIProfile(ctx, actor, second))
+	if len(overview().Bots) != 1 {
+		t.Fatal("delete did not persist")
+	}
+	check(bots.SweepAI(ctx))
+}

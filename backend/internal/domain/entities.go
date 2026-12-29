@@ -166,6 +166,8 @@ const (
 	PermTags         = "tags"
 	PermSettings     = "settings"
 	PermIntegrations = "integrations"
+	PermMeta         = "meta"
+	PermMetaPublish  = "meta.publish"
 	PermAutomations  = "automations"
 	PermBots         = "bots"
 	PermSurveys      = "surveys"
@@ -188,7 +190,7 @@ var AllPermissions = []string{
 	PermChats, PermContacts, PermLeads, PermPrograms,
 	PermAutomations, PermBots, PermDevices, PermEvents,
 	PermBroadcasts, PermSurveys, PermTasks, PermTaskEnvironmentsCreate, PermDynamics,
-	PermDocuments, PermWhiteboards, PermReports, PermTags, PermUtilities, PermSettings, PermIntegrations,
+	PermDocuments, PermWhiteboards, PermReports, PermTags, PermUtilities, PermSettings, PermIntegrations, PermMeta, PermMetaPublish,
 	PermQuickRepliesManage,
 }
 
@@ -557,6 +559,7 @@ type Chat struct {
 	LastInboundAt                  *time.Time  `json:"last_inbound_at,omitempty"`
 	LastOutboundAt                 *time.Time  `json:"last_outbound_at,omitempty"`
 	CustomerServiceWindowExpiresAt *time.Time  `json:"customer_service_window_expires_at,omitempty"`
+	CloudAddressRetiredAt          *time.Time  `json:"cloud_address_retired_at,omitempty"`
 	LastMessageProvider            *string     `json:"last_message_provider,omitempty"`
 	CreatedAt                      time.Time   `json:"created_at"`
 	UpdatedAt                      time.Time   `json:"updated_at"`
@@ -679,6 +682,7 @@ type Message struct {
 	IsRead                  bool                  `json:"is_read"`
 	IsRevoked               bool                  `json:"is_revoked"`
 	IsEdited                bool                  `json:"is_edited"`
+	CloudMutationAt         *time.Time            `json:"cloud_mutation_at,omitempty"`
 	IsViewOnce              bool                  `json:"is_view_once"`
 	Status                  *string               `json:"status,omitempty"` // sent, delivered, read, failed
 	DeliveredAt             *time.Time            `json:"delivered_at,omitempty"`
@@ -809,9 +813,9 @@ type WhatsAppWebhookEvent struct {
 	AccountID     *uuid.UUID      `json:"account_id,omitempty"`
 	DeviceID      *uuid.UUID      `json:"device_id,omitempty"`
 	PhoneNumberID string          `json:"phone_number_id"`
-	EventID       string          `json:"event_id"`
+	EventID       string          `json:"-"`
 	EventType     string          `json:"event_type"`
-	Payload       json.RawMessage `json:"payload"`
+	Payload       json.RawMessage `json:"-"`
 	Processed     bool            `json:"processed"`
 	ErrorMessage  *string         `json:"error_message,omitempty"`
 	ReceivedAt    time.Time       `json:"received_at"`

@@ -49,6 +49,20 @@ func storageInventorySources() []storageInventorySource {
 	return sources
 }
 
+// The Meta table starts empty and its incremental trigger is installed in
+// the same transaction. There is no legacy data to backfill. Keeping the
+// persistent checkpoint set unchanged lets the previous binary resume its
+// bounded worker and determine inventory freshness during a rollback.
+func storageInventoryBackfillKinds(sources []storageInventorySource) []string {
+	kinds := make([]string, 0, len(sources))
+	for _, source := range sources {
+		if source.kind != "meta_studio_assets" {
+			kinds = append(kinds, source.kind)
+		}
+	}
+	return kinds
+}
+
 // StartStorageInventoryWorker reconciles bounded pages outside request paths.
 // Each tenant has its own transaction advisory lock; another replica can resume
 // its durable checkpoints after a crash without blocking another account.
@@ -145,10 +159,7 @@ func (s *Server) storageInventoryCycle(ctx context.Context, accountID uuid.UUID)
 		}
 	}
 	sources := storageInventorySources()
-	kinds := make([]string, 0, len(sources))
-	for _, source := range sources {
-		kinds = append(kinds, source.kind)
-	}
+	kinds := storageInventoryBackfillKinds(sources)
 	if _, err = tx.Exec(ctx, `INSERT INTO storage_inventory_backfill(account_id,source_kind) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING`, accountID, kinds); err != nil {
 		return false, err
 	}

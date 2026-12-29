@@ -20,7 +20,10 @@ func (s *Server) subscriptionAccessMiddleware(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"success": false, "error": "Unauthorized"})
 	}
 	checkAccess := s.services.Subscription.CheckAccess
-	if c.Method() == fiber.MethodGet && strings.TrimSuffix(c.Path(), "/") == "/api/chats" {
+	// Meta reads (including activity updates) do not use the billing
+	// overview. Keep the full subscription check on every mutation.
+	path := strings.TrimSuffix(c.Path(), "/")
+	if c.Method() == fiber.MethodGet && (path == "/api/chats" || path == "/api/meta" || strings.HasPrefix(path, "/api/meta/")) {
 		checkAccess = s.services.Subscription.CheckChatListAccess
 	}
 	decision, err := checkAccess(c.Context(), accountID)

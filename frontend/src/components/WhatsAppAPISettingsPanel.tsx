@@ -1,11 +1,18 @@
 'use client'
 
+import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Activity, AlertCircle, CheckCircle2, Clock, ExternalLink, FileText,
-  Globe, Loader2, RefreshCw, ShieldCheck, Smartphone, XCircle,
+  AlertCircle, ArrowUpRight, Check, CheckCircle2, ChevronDown, CircleDashed,
+  ContactRound, Copy, ExternalLink, FileText, History, Loader2, MessageCircle,
+  Plus, RefreshCw, ShieldCheck, Smartphone, Unplug, XCircle,
 } from 'lucide-react'
-import { apiGet, apiPost } from '@/lib/api'
+import { matchesInboxEvent } from '@/components/chat/chatInboxSession'
+import { apiGet, apiPost, subscribeWebSocket } from '@/lib/api'
+import { isImportable, isImporting, observeSync, quietSync, syncLabel, syncPollDelay, waitForCompanion, type WhatsAppSync } from '@/lib/cloudCoexistence'
+import { CloudTemplateEditor } from '@/components/settings/CloudTemplateEditor'
+import { useCloudSignup } from '@/components/settings/useCloudSignup'
+import { StudioDialog, studioPrimary, studioQuiet, studioSecondary } from '@/components/meta/StudioDialog'
 
 interface Overview {
   cloud_channel_count: number
@@ -69,338 +76,357 @@ interface ConversationWindow {
   can_reply: boolean
 }
 
-interface EmbeddedSignupSession {
-  waba_id: string
-  phone_number_id?: string
-  business_id?: string
+
+type Section = 'Números' | 'Plantillas' | 'Actividad'
+type Notice = { type: 'success' | 'error'; text: string }
+type Action = 'import' | 'pause' | 'templates/sync' | 'refresh'
+type Modal =
+  | { type: 'signup' }
+  | { type: 'template'; channel: CloudChannel }
+  | { type: 'pause'; channel: CloudChannel }
+  | { type: 'import'; channel: CloudChannel; item: WhatsAppSync }
+
+const status: Record<string, string> = {
+  draft: 'Borrador', pending: 'En revisión', approved: 'Aprobada', rejected: 'Rechazada', paused: 'En pausa',
+  submitting: 'Enviando', failed: 'Error al enviar', unknown: 'Sin confirmar', disabled: 'Desactivada',
+}
+const date = (value?: string) => value
+  ? new Date(value).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
+
+const channelName = (channel: CloudChannel) => channel.api_display_phone || channel.phone || channel.name || 'Número de WhatsApp'
+const empty = 'px-4 py-8 text-center text-sm text-slate-500'
+const panel = 'min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white'
+const smallAction = 'inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50'
+const pageTabs: Section[] = ['Números', 'Plantillas', 'Actividad']
+
+function ImportStatus({ item, select, disabled }: { item: WhatsAppSync; select: () => void; disabled: boolean }) {
+  const contacts = item.kind === 'smb_app_state_sync'
+  const Icon = contacts ? ContactRound : History
+  const active = isImporting(item)
+  const accessible = isImportable(item)
+  return <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-3">
+    <Icon className="size-[17px] shrink-0 text-slate-500" />
+    <div className="min-w-[9rem] flex-1">
+      <p className="text-[13px] font-medium text-slate-800">{contacts ? 'Contactos' : 'Historial de mensajes'}</p>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500">
+        {item.state === 'complete' && !item.pending && !item.errors && <Check className="size-3.5 text-emerald-700" />}
+        <span>{syncLabel(item)}</span>
+        {accessible && <span>hasta {date(item.deadline)}</span>}
+        {item.received > 0 && <span>· {item.received.toLocaleString('es-PE')} recibidos</span>}
+        {item.skipped > 0 && <span>· {item.skipped} omitidos</span>}
+        {!!item.errors && <span className="text-amber-800">· {item.errors} lotes con error</span>}
+      </div>
+      {active && !contacts && item.progress > 0 && <progress aria-label="Importando historial" className="mt-2 block h-1 w-full max-w-64 accent-emerald-700" max={100} value={item.progress} />}
+      {quietSync(item) && <p className="mt-1 text-xs leading-5 text-slate-600">Usa «Actualizar» para consultar si llegaron más datos.</p>}
+    </div>
+    {accessible && <button type="button" disabled={disabled} onClick={select} className={smallAction + ' text-emerald-700'} aria-label={contacts ? 'Importar contactos' : 'Importar historial'}>Importar<ArrowUpRight size={14} /></button>}
+  </div>
 }
 
-interface MetaLoginResponse {
-  authResponse?: { code?: string }
-  status?: string
-}
-
-declare global {
-  interface Window {
-    FB?: {
-      init: (options: Record<string, unknown>) => void
-      login: (callback: (response: MetaLoginResponse) => void, options: Record<string, unknown>) => void
-    }
-  }
-}
-
-interface OverviewResponse { overview: Overview }
-interface ConfigurationResponse { configuration: CloudConfiguration }
-interface ConnectionsResponse { channels: CloudChannel[] }
-interface TemplatesResponse { templates: Template[] }
-interface EventsResponse { events: WebhookEvent[] }
-interface WindowsResponse { windows: ConversationWindow[] }
-
-const statusStyle: Record<string, string> = {
-  draft: 'bg-slate-100 text-slate-600',
-  pending: 'bg-amber-50 text-amber-700',
-  approved: 'bg-emerald-50 text-emerald-700',
-  rejected: 'bg-red-50 text-red-600',
-}
-
-function formatDate(value?: string) {
-  if (!value) return '-'
-  return new Date(value).toLocaleString('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
-}
-
-function templateStatus(status: string) {
-  const normalized = status.toLowerCase()
-  return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusStyle[normalized] || statusStyle.draft}`}>{normalized}</span>
-}
-
-let facebookSDKPromise: Promise<void> | null = null
-
-function loadFacebookSDK() {
-  if (typeof window === 'undefined') return Promise.reject(new Error('El navegador no está disponible'))
-  if (window.FB) return Promise.resolve()
-  if (facebookSDKPromise) return facebookSDKPromise
-  facebookSDKPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.getElementById('facebook-jssdk') as HTMLScriptElement | null
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true })
-      existing.addEventListener('error', () => reject(new Error('No se pudo cargar el SDK de Meta')), { once: true })
-      return
-    }
-    const script = document.createElement('script')
-    script.id = 'facebook-jssdk'
-    script.async = true
-    script.defer = true
-    script.crossOrigin = 'anonymous'
-    script.src = 'https://connect.facebook.net/es_LA/sdk.js'
-    script.onload = () => resolve()
-    script.onerror = () => reject(new Error('No se pudo cargar el SDK de Meta'))
-    document.body.appendChild(script)
-  })
-  return facebookSDKPromise
-}
-
-export default function WhatsAppAPISettingsPanel() {
+export default function WhatsAppAPISettingsPanel({ accountID, canChats }: { accountID: string; canChats: boolean }) {
   const [overview, setOverview] = useState<Overview | null>(null)
   const [configuration, setConfiguration] = useState<CloudConfiguration | null>(null)
   const [channels, setChannels] = useState<CloudChannel[]>([])
+  const [sync, setSync] = useState<WhatsAppSync[]>([])
   const [templates, setTemplates] = useState<Template[]>([])
   const [events, setEvents] = useState<WebhookEvent[]>([])
   const [windows, setWindows] = useState<ConversationWindow[]>([])
   const [loading, setLoading] = useState(true)
-  const [connecting, setConnecting] = useState(false)
-  const [workingChannel, setWorkingChannel] = useState<string | null>(null)
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
-  const oauthCodeRef = useRef<string | null>(null)
-  const sessionRef = useRef<EmbeddedSignupSession | null>(null)
-  const completingRef = useRef(false)
-
+  const [working, setWorking] = useState('')
+  const [section, setSection] = useState<Section>('Números')
+  const [message, setMessage] = useState<Notice>()
+  const [modal, setModal] = useState<Modal>()
+  const [contacts, setContacts] = useState(false)
+  const [history, setHistory] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const controller = useRef<AbortController | null>(null)
+  const locked = useRef(false)
   const load = useCallback(async () => {
+    controller.current?.abort()
+    const session = new AbortController()
+    controller.current = session
+    const options = { signal: session.signal }
     setLoading(true)
-    const [configurationRes, overviewRes, channelsRes, templatesRes, eventsRes, windowsRes] = await Promise.all([
-      apiGet<ConfigurationResponse>('/api/whatsapp-api/configuration'),
-      apiGet<OverviewResponse>('/api/whatsapp-api/overview'),
-      apiGet<ConnectionsResponse>('/api/whatsapp-api/connections'),
-      apiGet<TemplatesResponse>('/api/whatsapp-api/templates'),
-      apiGet<EventsResponse>('/api/whatsapp-api/webhook-events?limit=20'),
-      apiGet<WindowsResponse>('/api/whatsapp-api/windows?limit=20'),
-    ])
-    if (configurationRes.success) setConfiguration(configurationRes.data?.configuration || null)
-    if (overviewRes.success) setOverview(overviewRes.data?.overview || null)
-    if (channelsRes.success) setChannels(channelsRes.data?.channels || [])
-    if (templatesRes.success) setTemplates(templatesRes.data?.templates || [])
-    if (eventsRes.success) setEvents(eventsRes.data?.events || [])
-    if (windowsRes.success) setWindows(windowsRes.data?.windows || [])
-    setLoading(false)
-  }, [])
-
-  useEffect(() => { void load() }, [load])
-
-  const completeSignup = useCallback(async () => {
-    const code = oauthCodeRef.current
-    const session = sessionRef.current
-    if (!code || !session || completingRef.current) return
-    completingRef.current = true
-    setConnecting(true)
-    setMessage(null)
-    const response = await apiPost<{ device?: CloudChannel; warning?: string }>('/api/whatsapp-api/embedded-signup/complete', {
-      code,
-      waba_id: session.waba_id,
-      phone_number_id: session.phone_number_id,
-      business_id: session.business_id,
-      coexistence: true,
-    })
-    oauthCodeRef.current = null
-    sessionRef.current = null
-    completingRef.current = false
-    setConnecting(false)
-    if (!response.success) {
-      setMessage({ type: 'error', text: response.error || 'No se pudo completar la conexión con Meta' })
-      return
+    const [config, counts, lines, requests, list, recent, conversations] = await Promise.all([
+      apiGet<{ configuration: CloudConfiguration }>('/api/whatsapp-api/configuration', options),
+      apiGet<{ overview: Overview }>('/api/whatsapp-api/overview', options),
+      apiGet<{ channels: CloudChannel[] }>('/api/whatsapp-api/connections', options),
+      apiGet<{ sync: WhatsAppSync[] }>('/api/whatsapp-api/coexistence', options),
+      apiGet<{ templates: Template[] }>('/api/whatsapp-api/templates', options),
+      ...(section === 'Actividad' ? [
+        apiGet<{ events: WebhookEvent[] }>('/api/whatsapp-api/webhook-events?limit=20', options),
+        canChats ? apiGet<{ windows: ConversationWindow[] }>('/api/whatsapp-api/windows?limit=20', options) : undefined,
+      ] as const : [undefined, undefined] as const),
+    ] as const)
+    if (session.signal.aborted) return
+    if (config.success) setConfiguration(config.data?.configuration || null)
+    if (counts.success) setOverview(counts.data?.overview || null)
+    if (lines.success) setChannels(lines.data?.channels || [])
+    if (requests.success) setSync(current => observeSync(current, requests.data?.sync || []))
+    if (list.success) setTemplates(list.data?.templates || [])
+    if (recent?.success) setEvents(recent.data?.events || [])
+    if (conversations?.success) setWindows(conversations.data?.windows || [])
+    if ([config, counts, lines, requests, list, recent, conversations].some(result => result && !result.success)) {
+      setMessage({ type: 'error', text: 'Faltan datos de la conexión. Actualiza para volver a consultarlos.' })
     }
-    setMessage({ type: 'success', text: response.data?.warning || 'Número conectado directamente con Meta mediante Coexistence.' })
-    await load()
-  }, [load])
+    setLoading(false)
+  }, [section, canChats])
 
   useEffect(() => {
-    const listener = (event: MessageEvent) => {
-      const allowedOrigins = new Set(['https://www.facebook.com', 'https://web.facebook.com', 'https://business.facebook.com'])
-      if (!allowedOrigins.has(event.origin)) return
-      let payload: unknown = event.data
-      if (typeof payload === 'string') {
-        try { payload = JSON.parse(payload) } catch { return }
+    void load()
+    return () => controller.current?.abort()
+  }, [load])
+  useEffect(() => {
+    let refresh: number | undefined
+    const cancel = subscribeWebSocket(event => {
+      if (!matchesInboxEvent(accountID, event)) return
+      const msg = event as { event?: string; data?: { provider?: string } }
+      if (msg.event !== 'device_status' || msg.data?.provider !== 'whatsapp_cloud_api') return
+      window.clearTimeout(refresh)
+      refresh = window.setTimeout(() => { void load() }, 100)
+    })
+    return () => { cancel(); window.clearTimeout(refresh) }
+  }, [load, accountID])
+  useEffect(() => {
+    const delay = syncPollDelay(sync)
+    if (!delay || section !== 'Números' || loading) return
+    const session = new AbortController()
+    let busy = false
+    const timer = window.setInterval(async () => {
+      if (document.hidden || busy) return
+      if (!syncPollDelay(sync)) {
+        setSync(current => [...current])
+        return
       }
-      if (!payload || typeof payload !== 'object') return
-      const data = payload as { type?: string; event?: string; data?: Record<string, string> }
-      if (data.type !== 'WA_EMBEDDED_SIGNUP') return
-      const completed = data.event === 'FINISH' || data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'
-      if (completed && data.data?.waba_id) {
-        sessionRef.current = {
-          waba_id: data.data.waba_id,
-          phone_number_id: data.data.phone_number_id,
-          business_id: data.data.business_id,
-        }
-        void completeSignup()
-      } else if (data.event === 'ERROR') {
-        setConnecting(false)
-        setMessage({ type: 'error', text: 'Meta no pudo completar el alta. Revisa el número y vuelve a intentarlo.' })
-      }
-    }
-    window.addEventListener('message', listener)
-    return () => window.removeEventListener('message', listener)
-  }, [completeSignup])
+      busy = true
+      const response = await apiGet<{ sync: WhatsAppSync[] }>('/api/whatsapp-api/coexistence', { signal: session.signal })
+      busy = false
+      if (!response.success || session.signal.aborted) return
+      const next = response.data?.sync || []
+      if (sync.some(item => next.find(row => row.device_id === item.device_id)?.lifecycle !== item.lifecycle)) {
+        void load()
+      } else setSync(current => observeSync(current, next))
+    }, delay)
+    return () => { window.clearInterval(timer); session.abort() }
+  }, [sync, section, loading, load])
 
-  const startEmbeddedSignup = async () => {
-    if (!configuration?.embedded_signup_ready || !configuration.app_id || !configuration.configuration_id) return
-    setConnecting(true)
-    setMessage(null)
-    oauthCodeRef.current = null
-    sessionRef.current = null
-    try {
-      await loadFacebookSDK()
-      if (!window.FB) throw new Error('El SDK de Meta no quedó disponible')
-      window.FB.init({
-        appId: configuration.app_id,
-        autoLogAppEvents: true,
-        xfbml: true,
-        version: configuration.graph_version,
-      })
-      window.FB.login((response) => {
-        const code = response.authResponse?.code
-        if (!code) {
-          setConnecting(false)
-          setMessage({ type: 'error', text: 'La conexión con Meta fue cancelada o no devolvió un código válido.' })
-          return
-        }
-        oauthCodeRef.current = code
-        void completeSignup()
-      }, {
-        config_id: configuration.configuration_id,
-        response_type: 'code',
-        override_default_response_type: true,
-        extras: {
-          setup: {},
-          feature: 'whatsapp_embedded_signup',
-          featureType: 'whatsapp_business_app_onboarding',
-          sessionInfoVersion: '3',
-        },
-      })
-    } catch (error) {
-      setConnecting(false)
-      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'No se pudo abrir Meta' })
-    }
+  const signup = useCloudSignup(accountID, configuration, notice => {
+    setModal(undefined)
+    setMessage(notice)
+    void load()
+  })
+  const close = () => {
+    if (signup.saving || locked.current) return
+    signup.cancel()
+    setModal(undefined)
   }
-
-  const runChannelAction = async (channelID: string, action: 'refresh' | 'templates/sync') => {
-    setWorkingChannel(channelID)
-    setMessage(null)
-    const response = await apiPost<{ warning?: string; templates_synced?: number }>(`/api/whatsapp-api/connections/${channelID}/${action}`, {})
-    setWorkingChannel(null)
-    if (!response.success) {
-      setMessage({ type: 'error', text: response.error || 'No se pudo actualizar el canal' })
-      return
-    }
-    const text = response.data?.warning || (action === 'templates/sync'
-      ? `${response.data?.templates_synced || 0} plantillas sincronizadas desde Meta.`
-      : 'Canal verificado y suscrito nuevamente en Meta.')
-    setMessage({ type: 'success', text })
-    await load()
+  const run = async (channel: CloudChannel, action: Action, item?: WhatsAppSync) => {
+    if (locked.current) return
+    locked.current = true
+    setWorking(channel.id)
+    setMessage(undefined)
+    const response = await apiPost<{ warning?: string }>(`/api/whatsapp-api/connections/${channel.id}/${action}`, {
+      confirm: action === 'pause' || action === 'import',
+      contacts: item?.kind === 'smb_app_state_sync',
+      history: item?.kind === 'history',
+    })
+    locked.current = false
+    setWorking('')
+    setModal(undefined)
+    if (response.success) {
+      const success = { import: 'Solicitud en cola. Puedes seguir trabajando.', pause: 'Se desconectó la línea de Clarín.', refresh: 'Conexión verificada.', 'templates/sync': 'Plantillas actualizadas.' }
+      setMessage({ type: 'success', text: response.data?.warning || success[action] })
+    } else setMessage({ type: 'error', text: response.error || 'No se pudo completar la acción.' })
+    void load()
   }
-
-  if (loading) {
-    return <div className="flex items-center justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-emerald-600" /></div>
+  const active = channels.filter(line => line.api_sending_enabled)
+  const showSetup = () => {
+    setContacts(false)
+    setHistory(false)
+    signup.prepare()
+    setModal({ type: 'signup' })
   }
-
+  const syncByDevice = (line: CloudChannel) => sync.filter(item => item.device_id === line.id)
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="[container-type:inline-size] space-y-4 text-sm text-slate-700">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">WhatsApp API Oficial · directo con Meta</h3>
-          <p className="mt-0.5 text-xs text-slate-500">Clarin actúa como Tech Provider; no se usa un BSP intermediario.</p>
+          <div className="flex items-center gap-2">
+            <h3 className="text-lg font-semibold tracking-tight text-slate-950">WhatsApp Business</h3>
+            <button type="button" className="inline-flex size-9 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100" title="Actualizar" aria-label="Actualizar" disabled={loading}
+              onClick={() => { setMessage(undefined); void load() }}><RefreshCw className={loading ? 'animate-spin' : ''} size={15} /></button>
+          </div>
+          <p className="text-[13px] leading-5 text-slate-500">Usa el mismo número en tu teléfono y en Chat API.</p>
         </div>
-        <button type="button" onClick={() => void load()} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50">
-          <RefreshCw className="h-3.5 w-3.5" /> Actualizar
-        </button>
+        {canChats && active.length > 0 && <Link href="/dashboard/chat-api" className={studioSecondary}><MessageCircle size={16} />Abrir Chat API</Link>}
+      </header>
+      <div className="flex gap-4 overflow-x-auto border-b border-slate-200 sm:gap-6" aria-label="Secciones de WhatsApp">
+        {pageTabs.map(tab => <button key={tab} type="button" aria-label={tab} onClick={() => setSection(tab)} aria-pressed={section === tab}
+          className={`flex min-h-11 items-center gap-1.5 border-b-2 text-[13px] font-medium transition-colors ${tab === section ? 'border-emerald-700 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
+          {tab}
+          {tab !== 'Actividad' && <span className="hidden rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 sm:inline">{tab === 'Números' ? channels.length : templates.length}</span>}
+        </button>)}
       </div>
-
-      {message && (
-        <div className={`flex items-start gap-2 rounded-xl px-3 py-2 text-xs ${message.type === 'success' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
-          {message.type === 'success' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
-          <span>{message.text}</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        {[
-          [Globe, 'text-sky-600', overview?.cloud_channel_count || 0, 'Canales API'],
-          [FileText, 'text-emerald-600', overview?.template_count || 0, 'Plantillas registradas'],
-          [CheckCircle2, 'text-emerald-600', overview?.approved_templates || 0, 'Aprobadas'],
-          [Activity, 'text-slate-600', overview?.webhook_event_count || 0, 'Webhooks'],
-          [Clock, 'text-amber-600', overview?.open_window_count || 0, 'Ventanas 24h'],
-        ].map(([Icon, color, value, label]) => {
-          const MetricIcon = Icon as typeof Globe
-          return <div key={String(label)} className="rounded-xl border border-slate-200 p-3"><MetricIcon className={`mb-2 h-4 w-4 ${color}`} /><p className="text-xl font-semibold text-slate-900">{String(value)}</p><p className="text-[11px] text-slate-500">{String(label)}</p></div>
-        })}
-      </div>
-
-      <section className="rounded-2xl border border-slate-200 bg-gradient-to-br from-white to-emerald-50/40 p-4 sm:p-5">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-3">
-            <div className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700"><ShieldCheck className="h-5 w-5" /></div>
-            <div>
-              <h4 className="text-sm font-bold text-slate-900">Conectar WhatsApp Business App con Coexistence</h4>
-              <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-600">El número sigue funcionando en el teléfono y se habilita en Cloud API. Meta desconectará los dispositivos vinculados actuales durante el alta; después podrán volver a vincularse los compatibles.</p>
-              {configuration?.webhook_url && <p className="mt-2 break-all text-[11px] text-slate-500">Webhook: {configuration.webhook_url}</p>}
+      {message && <div role={message.type === 'error' ? 'alert' : 'status'}
+        className={`flex items-start gap-2 rounded-xl p-3 text-[13px] ${message.type === 'error' ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-900'}`}>
+        {message.type === 'error' ? <AlertCircle className="mt-0.5 size-4 shrink-0" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" />}
+        <span className="min-w-0 break-words">{message.text}</span>
+      </div>}
+      {section === 'Números' && <>
+        <section className={panel}>
+          <div className="flex flex-wrap items-center gap-3 p-4 sm:p-5">
+            <div className="relative flex size-11 shrink-0 items-center justify-center rounded-[15px] bg-emerald-50 text-emerald-700">
+              <Smartphone size={23} strokeWidth={1.7} />
+              <MessageCircle size={18} strokeWidth={2} className="absolute -right-0.5 bottom-1 rounded-full bg-emerald-50 fill-emerald-700 text-emerald-50" />
             </div>
+            <div className="min-w-[min(12rem,100%)] flex-1">
+              <h4 className="font-semibold text-slate-900">Coexistencia con Meta</h4>
+              <p className="mt-1 text-xs leading-5 text-slate-500">{!configuration && loading ? 'Comprobando requisitos…' : configuration?.ready ? 'Configuración lista · Facturación directa de Meta' : 'Completa la configuración antes de conectar tu línea.'}</p>
+            </div>
+            <button type="button" className={studioPrimary} onClick={showSetup} disabled={!configuration?.ready || !accountID || !!working}>
+              <Plus size={16} />Conectar número
+            </button>
           </div>
-          <button type="button" onClick={() => void startEmbeddedSignup()} disabled={connecting || !configuration?.ready} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
-            {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
-            {connecting ? 'Conectando con Meta…' : 'Conectar con Meta'}
-          </button>
-        </div>
-        {!configuration?.ready && (
-          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-            <p className="font-semibold">Falta configuración segura del servidor.</p>
-            <p className="mt-1 break-words">{configuration?.missing?.join(', ') || 'Configuración no disponible'}</p>
-          </div>
-        )}
-      </section>
-
-      <section className="rounded-xl border border-slate-200">
-        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3"><h4 className="text-sm font-semibold text-slate-900">Números conectados</h4><span className="text-xs text-slate-400">{channels.length}</span></div>
-        {channels.length === 0 ? <div className="p-6 text-center text-sm text-slate-500">Todavía no hay números oficiales conectados.</div> : (
-          <div className="divide-y divide-slate-100">
-            {channels.map(channel => (
-              <div key={channel.id} className="flex flex-col gap-3 px-4 py-4 lg:flex-row lg:items-center lg:justify-between">
-                <div className="flex min-w-0 items-start gap-3">
-                  <div className="rounded-xl bg-sky-50 p-2 text-sky-700"><Smartphone className="h-4 w-4" /></div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900">{channel.name || 'WhatsApp API'}</p>
-                    <p className="text-xs text-slate-500">{channel.api_display_phone || channel.phone || 'Número pendiente'} · {channel.status || 'sin estado'}</p>
-                    <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
-                      <span className={`rounded-full px-2 py-0.5 ${channel.api_sending_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{channel.api_sending_enabled ? 'Envío activo' : 'Envío inactivo'}</span>
-                      <span className={`rounded-full px-2 py-0.5 ${channel.api_templates_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{channel.api_templates_enabled ? 'Plantillas activas' : 'Plantillas pendientes'}</span>
-                      <span className="rounded-full bg-sky-50 px-2 py-0.5 text-sky-700">Pago directo a Meta</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => void runChannelAction(channel.id, 'templates/sync')} disabled={workingChannel === channel.id} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"><FileText className="h-3.5 w-3.5" /> Sincronizar plantillas</button>
-                  <button type="button" onClick={() => void runChannelAction(channel.id, 'refresh')} disabled={workingChannel === channel.id} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">{workingChannel === channel.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Verificar conexión</button>
-                </div>
+          {configuration && <details className="group border-t border-slate-100 bg-slate-50/70 px-4 sm:px-5" open={!configuration.ready}>
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-medium text-slate-600">
+              <ShieldCheck size={16} className={configuration.ready ? 'text-emerald-700' : 'text-amber-700'} />
+              Configuración del servidor <ChevronDown size={15} className="ml-auto group-open:rotate-180" />
+            </summary>
+            <div className="grid gap-2 pb-4 text-xs leading-5">
+              {!configuration.ready && <p className="break-words text-amber-900">Faltan ajustes en el servidor. Pide al administrador que revise {configuration.missing.join(', ')}.</p>}
+              {configuration.webhook_url && <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 break-all">Webhook · {configuration.webhook_url}</span>
+                <button type="button" aria-label="Copiar webhook" className={smallAction} onClick={async () => {
+                  try { await navigator.clipboard.writeText(configuration.webhook_url!); setCopied(true) }
+                  catch { setMessage({ type: 'error', text: 'No se pudo copiar el enlace. Selecciónalo para copiarlo.' }) }
+                }}>{copied ? <Check size={16} /> : <Copy size={16} />}</button>
+              </div>}
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {['Cifrado', 'Firma del webhook', 'Verificación'].map((label, index) => {
+                  const ready = [configuration.token_encryption_configured, configuration.webhook_signature_configured, configuration.webhook_verify_configured][index]
+                  return <span key={label} className="inline-flex items-center gap-1">{ready ? <Check className="text-emerald-700" size={14} /> : <CircleDashed size={14} />} {label}</span>
+                })}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="rounded-xl border border-slate-200">
-          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3"><h4 className="text-sm font-semibold text-slate-900">Plantillas registradas</h4><span className="text-xs text-slate-400">{templates.length}</span></div>
-          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-            {templates.length === 0 ? <div className="p-5 text-sm text-slate-500">Sin plantillas sincronizadas</div> : templates.map(template => (
-              <div key={template.id} className="px-4 py-3"><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-medium text-slate-800">{template.name}</p>{templateStatus(template.status)}</div><p className="text-xs text-slate-500">{template.language} · {template.category} · {formatDate(template.updated_at)}</p></div>
-            ))}
-          </div>
+            </div>
+          </details>}
         </section>
-
-        <section className="rounded-xl border border-slate-200">
-          <div className="border-b border-slate-100 px-4 py-3"><h4 className="text-sm font-semibold text-slate-900">Ventanas de atención</h4></div>
-          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-            {windows.length === 0 ? <div className="p-5 text-sm text-slate-500">Sin conversaciones API</div> : windows.map(window => (
-              <div key={window.chat_id} className="flex items-center justify-between gap-3 px-4 py-3"><div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{window.name || window.jid}</p><p className="truncate text-xs text-slate-500">Expira {formatDate(window.customer_service_window_expires_at)}</p></div><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${window.can_reply ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{window.can_reply ? 'Abierta' : 'Cerrada'}</span></div>
-            ))}
-          </div>
-        </section>
-      </div>
-
-      <section className="rounded-xl border border-slate-200">
-        <div className="border-b border-slate-100 px-4 py-3"><h4 className="text-sm font-semibold text-slate-900">Webhooks recientes</h4></div>
-        <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-          {events.length === 0 ? <div className="p-5 text-sm text-slate-500">Sin eventos recibidos</div> : events.map(event => (
-            <div key={event.id} className="flex items-center justify-between gap-3 px-4 py-3"><div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{event.event_type}</p><p className="truncate text-xs text-slate-500">{event.phone_number_id || '-'} · {formatDate(event.received_at)}</p>{event.error_message && <p className="mt-0.5 truncate text-xs text-red-600">{event.error_message}</p>}</div>{event.processed ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : <XCircle className="h-4 w-4 text-amber-600" />}</div>
-          ))}
+        {channels.map(channel => {
+          const items = syncByDevice(channel)
+          const waiting = items.some(waitForCompanion)
+          const disconnected = items.some(item => item.lifecycle !== 'connected')
+          return <article key={channel.id} className={panel}>
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-5">
+              <div className="min-w-0">
+                <h4 className="truncate font-semibold text-slate-900">{channel.name || 'WhatsApp'}</h4>
+                <p className="mt-1 text-[13px] tabular-nums text-slate-500">{channelName(channel)}</p>
+              </div>
+              <span className={channel.api_sending_enabled && !disconnected ? 'text-xs font-medium text-emerald-700' : 'text-xs font-medium text-amber-800'}>
+                {waiting ? 'Esperando a WhatsApp' : disconnected ? 'Desconectado' : channel.api_sending_enabled ? 'Envío activo' : 'Envío pendiente'}
+              </span>
+            </div>
+            {waiting && <p className="mx-4 mb-3 rounded-xl bg-amber-50 px-3 py-2.5 text-[13px] leading-5 text-amber-950 sm:mx-5" role="status">
+              Si cambiaste de teléfono, termina de configurar WhatsApp Business. El envío está en pausa hasta que WhatsApp confirme la reconexión.
+            </p>}
+            {!disconnected && <div className="mx-4 divide-y divide-slate-100 border-t border-slate-100 sm:mx-5">
+              {items.map(item => <ImportStatus key={item.kind} item={item} disabled={!channel.api_sending_enabled || !!working}
+                select={() => setModal({ type: 'import', item, channel })} />)}
+            </div>}
+            <div className="flex flex-wrap items-center gap-1 border-t border-slate-100 bg-slate-50/60 p-1.5 sm:px-3">
+              {disconnected ? <button type="button" disabled={!configuration?.ready} className={smallAction} onClick={showSetup}><ExternalLink size={15} />Volver a conectar con Meta</button> : <>
+                <button type="button" disabled={!!working} className={smallAction} onClick={() => void run(channel, 'refresh')}>
+                  {working === channel.id ? <Loader2 className="animate-spin" size={14} /> : <RefreshCw size={14} />}Verificar conexión
+                </button>
+                <button type="button" disabled={!!working} className={smallAction} onClick={() => void run(channel, 'templates/sync')}>
+                  <FileText size={14} />Sincronizar plantillas
+                </button>
+              </>}
+              {(!disconnected || waiting) && <button type="button" disabled={!!working} className={smallAction + ' sm:ml-auto'} onClick={() => setModal({ type: 'pause', channel })}>
+                <Unplug size={14} />Desconectar
+              </button>}
+            </div>
+          </article>
+        })}
+      </>}
+      {section === 'Plantillas' && <>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[13px] text-slate-500">{overview?.approved_templates ?? 0} aprobadas · {templates.length} registradas</span>
+          {active.length === 1 && <button type="button" className={studioPrimary} onClick={() => setModal({ type: 'template', channel: active[0] })}>
+            <Plus size={16} />Nueva plantilla
+          </button>}
         </div>
-      </section>
+        {active.length === 0 && <p className="text-[13px] text-slate-600">Conecta un número para enviar plantillas a Meta.</p>}
+        {channels.map(channel => <div key={channel.id} className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{channelName(channel)}</span>
+          {channel.api_sending_enabled && <>
+            <button type="button" disabled={!!working} className={smallAction} onClick={() => void run(channel, 'templates/sync')}><RefreshCw size={14} />Sincronizar</button>
+            {active.length > 1 && <button type="button" className={studioSecondary} onClick={() => setModal({ type: 'template', channel })}><Plus size={16} />Nueva plantilla</button>}
+          </>}
+        </div>)}
+        <div className={panel + ' divide-y divide-slate-100'}>
+          {!templates.length && <p className={empty}>Todavía no hay plantillas.</p>}
+          {templates.map(t => <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <div className="min-w-0">
+              <p className="break-all font-medium text-slate-900">{t.name}</p>
+              <p className="mt-0.5 text-xs text-slate-500">{channels.find(line => line.id === t.device_id)?.name || 'Local'} · {t.language} · {t.category === 'UTILITY' ? 'Utilidad' : t.category} · {date(t.updated_at)}</p>
+            </div>
+            <span className={`rounded-full px-2 py-1 text-xs font-medium ${t.status === 'approved' ? 'bg-emerald-50 text-emerald-800' : t.status === 'rejected' ? 'bg-rose-50 text-rose-800' : 'bg-slate-100 text-slate-700'}`}>{status[t.status] || t.status}</span>
+          </div>)}
+        </div>
+      </>}
+      {section === 'Actividad' && <>
+        {canChats && <section className={panel + ' divide-y divide-slate-100'}>
+          <h4 className="px-4 py-3 font-semibold">Ventanas de atención · {overview?.open_window_count ?? 0} abiertas</h4>
+          {!windows.length && <p className={empty}>Aún no hay conversaciones.</p>}
+          {windows.map(item => <Link key={item.chat_id} href={'/dashboard/chat-api?open=' + item.chat_id} className="flex items-center justify-between gap-2 px-4 py-3 hover:bg-slate-50">
+            <span className="min-w-0">
+              <span className="block truncate font-medium">{item.name || (item.jid.endsWith('@bsuid') ? 'Usuario de WhatsApp' : item.jid.split('@')[0])}</span>
+              <span className="text-xs text-slate-500">{item.can_reply ? 'Hasta ' + date(item.customer_service_window_expires_at) : 'Cerrada'}</span>
+            </span><ArrowUpRight size={16} />
+          </Link>)}
+        </section>}
+        <section className={panel + ' divide-y divide-slate-100'}>
+          <h4 className="px-4 py-3 font-semibold">Webhooks recientes · {overview?.webhook_event_count ?? 0} en total</h4>
+          {!events.length && <p className={empty}>Aún no se han recibido eventos.</p>}
+          {events.map(event => <div key={event.id} className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0"><p className="truncate font-medium">{event.event_type}</p><p className="text-xs text-slate-500">{event.phone_number_id} · {date(event.received_at)}</p>
+            {event.error_message && <p className="mt-1 break-words text-xs text-rose-700">{event.error_message}</p>}</div>
+            {event.processed ? <CheckCircle2 className="size-4 text-emerald-700" aria-label="Procesado" /> : <XCircle className="size-4 text-amber-700" aria-label="Pendiente" />}
+          </div>)}
+        </section>
+      </>}
+      {modal?.type === 'signup' && <StudioDialog title="Conectar con Meta" caption="WhatsApp Business · Coexistencia" onClose={close} busy={signup.saving}
+        footer={<>
+          <button type="button" className={studioQuiet} disabled={signup.saving} onClick={close}>Cancelar</button>
+          <button type="button" className={studioPrimary} disabled={signup.connecting || signup.library === 'loading'}
+            onClick={() => signup.library === 'ready' ? signup.start(contacts, history) : signup.prepare()}>
+            {signup.connecting || signup.library === 'loading' ? <Loader2 className="animate-spin" size={16} /> : <ExternalLink size={16} />}
+            {signup.library === 'error' ? 'Reintentar' : signup.library === 'loading' ? 'Cargando Meta…' :
+              signup.saving ? 'Conectando…' : signup.connecting ? 'Esperando a Meta…' : 'Continuar con Meta'}
+          </button>
+        </>}>
+        <p className="leading-6 text-slate-700">Tu número seguirá activo en el teléfono. Meta desconectará los dispositivos vinculados y deberás volver a enlazar los compatibles.</p>
+        {signup.library === 'error' && <p role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-[13px] leading-5 text-amber-900">No se pudo cargar Meta. Revisa tu conexión y los permisos del navegador. Si persiste, recarga esta página e inténtalo de nuevo.</p>}
+        <fieldset className="mt-4 grid gap-1" disabled={signup.connecting}>
+          <legend className="mb-2 font-semibold">Importar al conectar</legend>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg bg-slate-50 px-3"><input type="checkbox" className="size-4 accent-emerald-700" checked={contacts} onChange={e => setContacts(e.target.checked)} />Contactos de WhatsApp</label>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg bg-slate-50 px-3"><input type="checkbox" className="size-4 accent-emerald-700" checked={history} onChange={e => setHistory(e.target.checked)} />Historial de conversaciones</label>
+          <p className="mt-2 text-xs leading-5 text-slate-500">Puedes solicitar cada importación una vez durante las primeras 24 horas. El historial requiere tu autorización en el teléfono.</p>
+        </fieldset>
+      </StudioDialog>}
+      {(modal?.type === 'pause' || modal?.type === 'import') && <StudioDialog title={modal.type === 'pause' ? 'Desconectar de Clarín' : modal.item.kind === 'history' ? 'Importar historial' : 'Importar contactos'}
+        onClose={close} busy={!!working} caption={channelName(modal.channel)} footer={<>
+          <button type="button" className={studioQuiet} disabled={!!working} onClick={close}>Cancelar</button>
+          <button type="button" className={modal.type === 'pause' ? studioPrimary + ' !bg-red-700' : studioPrimary} disabled={!!working}
+            onClick={() => void run(modal.channel, modal.type, modal.type === 'import' ? modal.item : undefined)}>
+            {working && <Loader2 className="animate-spin" size={16} />}{modal.type === 'pause' ? 'Desconectar' : 'Solicitar a Meta'}
+          </button>
+        </>}>
+        {modal.type === 'pause'
+          ? <p className="leading-6">Se detendrán los envíos y la sincronización en Clarín. Se conservarán los mensajes. Para quitar también el acceso en WhatsApp Business, abre Cuenta → Plataforma empresarial → Desconectar.</p>
+          : <p className="leading-6">Meta permite una solicitud por tipo durante las primeras 24 horas. Las conversaciones importadas quedarán leídas y no activarán bots.</p>}
+      </StudioDialog>}
+      {modal?.type === 'template' && <CloudTemplateEditor id={modal.channel.id} name={channelName(modal.channel)} onClose={close}
+        onSent={() => { setModal(undefined); setMessage({ type: 'success', text: 'Plantilla enviada a Meta. Sincroniza para consultar su aprobación.' }); void load() }} />}
     </div>
   )
 }

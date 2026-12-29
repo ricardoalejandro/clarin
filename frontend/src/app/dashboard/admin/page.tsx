@@ -261,6 +261,8 @@ const ALL_MODULES = [
   { key: 'bots', label: 'Bots', color: 'sky' },
   { key: 'devices', label: 'Dispositivos', color: 'cyan' },
   { key: 'events', label: 'Eventos', color: 'pink' },
+  { key: 'meta', label: 'Estudio Meta', color: 'blue' },
+  { key: 'meta.publish', label: 'Publicar y gestionar anuncios en Meta', color: 'blue' },
   { key: 'broadcasts', label: 'Difusión', color: 'yellow' },
   { key: 'tags', label: 'Etiquetas', color: 'teal' },
   { key: 'settings', label: 'Configuración', color: 'slate' },
@@ -1483,8 +1485,8 @@ export default function AdminPage() {
     setRoleForm(f => ({
       ...f,
       permissions: f.permissions.includes(module)
-        ? f.permissions.filter(p => p !== module)
-        : [...f.permissions, module]
+        ? f.permissions.filter(p => p !== module && !(module === 'meta' && p === 'meta.publish'))
+        : [...f.permissions, ...(module === 'meta.publish' && !f.permissions.includes('meta') ? ['meta'] : []), module]
     }))
   }
 

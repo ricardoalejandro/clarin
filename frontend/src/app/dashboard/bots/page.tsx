@@ -1,7 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Bot, CheckCircle2, ClipboardList, Loader2, Play, Plus, RefreshCw, Save, Send, Trash2, UploadCloud, X } from 'lucide-react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { BotStudio } from '@/components/bots/BotStudio'
+import { ChatInboxSession } from '@/components/chat/chatInboxSession'
+import { AlertCircle, ArrowLeft, Bot, CheckCircle2, ClipboardList, Loader2, Play, Plus, RefreshCw, Save, Send, Trash2, UploadCloud, X } from 'lucide-react'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/lib/api'
 import type { BotFlow, BotGraph, BotSimulationResult } from '@/types/bot'
 
@@ -29,6 +31,16 @@ function statusBadge(bot: BotFlow) {
 }
 
 export default function BotsPage() {
+  const owner = useContext(ChatInboxSession)
+  return owner ? <BotsWorkspace key={owner.account_id + ':' + owner.id} account={owner.account_id} user={owner.id} /> : null
+}
+
+function BotsWorkspace({ account, user }: { account: string; user: string }) {
+  const [legacy, setLegacy] = useState(false)
+  return legacy ? <LegacyBotFlows onBack={() => setLegacy(false)} /> : <BotStudio account={account} user={user} onLegacy={() => setLegacy(true)} />
+}
+
+function LegacyBotFlows({ onBack }: { onBack: () => void }) {
   const [bots, setBots] = useState<BotFlow[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<BotFlow | null>(null)
@@ -152,14 +164,15 @@ export default function BotsPage() {
 
   return (
     <div className="h-full flex flex-col min-h-0 gap-3">
-      <div className="flex items-center justify-between shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5">
+          <button type="button" aria-label="Volver a los asistentes con IA" title="Volver a los asistentes con IA" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50" onClick={onBack}><ArrowLeft size={18} /></button>
           <div className="w-9 h-9 bg-emerald-50 rounded-xl flex items-center justify-center">
             <Bot className="w-5 h-5 text-emerald-600" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">Bots</h1>
-            <p className="text-xs text-slate-500">Flujos de respuesta para leads y conversaciones</p>
+            <h1 className="text-lg font-semibold text-slate-900">Flujos clásicos</h1>
+            <p className="text-xs text-slate-500">Editor y simulador de flujos. Sin envíos automáticos.</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -177,7 +190,7 @@ export default function BotsPage() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-[330px_1fr] gap-4 flex-1 min-h-0">
+      <div className="grid grid-rows-[minmax(6rem,28%)_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-[minmax(200px,27%)_minmax(0,1fr)] gap-3 flex-1 min-h-0">
         <div className="border border-slate-200 rounded-xl bg-white overflow-hidden flex flex-col min-h-0">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
             <h2 className="text-sm font-medium text-slate-900">Flujos</h2>
@@ -209,7 +222,7 @@ export default function BotsPage() {
         </div>
 
         <div className="border border-slate-200 rounded-xl bg-white overflow-hidden flex flex-col min-h-0">
-          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div className="px-3 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-sm font-medium text-slate-900 truncate">{editing ? (selected ? 'Editar bot' : 'Nuevo bot') : (selected?.name || 'Selecciona un bot')}</h2>
               {selected && !editing && <p className="text-xs text-slate-500">Actualizado {formatDate(selected.updated_at)}</p>}

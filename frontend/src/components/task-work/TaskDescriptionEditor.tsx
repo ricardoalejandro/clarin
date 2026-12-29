@@ -196,13 +196,14 @@ export default function TaskDescriptionEditor({
   </>
   return <section className={className}>
     <div className="mb-2 flex items-center justify-between gap-3">
-      <h3 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-400">Descripción</h3>
+      <h3 className="text-sm font-semibold text-slate-700">Descripción</h3>
       <button type="button" onClick={openExpanded} className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-emerald-700" aria-label="Expandir descripción"><Expand className="h-3.5 w-3.5" />Expandir</button>
     </div>
     {!expanded && saveFeedback}
     <div className="relative">
       <textarea
         ref={inlineTextareaRef}
+        aria-label="Descripción de la tarea"
         data-task-description
         value={value}
         readOnly={disabled}
@@ -281,6 +282,7 @@ export default function TaskDescriptionEditor({
         {error}
         <textarea
           ref={expandedTextareaRef}
+          aria-label="Descripción ampliada de la tarea"
           autoFocus
           value={value}
           readOnly={disabled}

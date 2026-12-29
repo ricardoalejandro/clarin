@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
-	"github.com/naperu/clarin/internal/kommo"
+	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/ws"
 )
 
@@ -28,6 +30,7 @@ type cloudWebhookPayload struct {
 }
 
 type cloudWebhookEntry struct {
+	Time    json.Number          `json:"time,omitempty"`
 	ID      string               `json:"id"`
 	Changes []cloudWebhookChange `json:"changes"`
 }
@@ -38,13 +41,20 @@ type cloudWebhookChange struct {
 }
 
 type cloudWebhookValue struct {
-	MessagingProduct string                   `json:"messaging_product"`
-	Metadata         cloudWebhookMetadata     `json:"metadata"`
-	Contacts         []cloudWebhookContact    `json:"contacts"`
-	Messages         []cloudWebhookMessage    `json:"messages"`
-	MessageEchoes    []cloudWebhookMessage    `json:"message_echoes"`
-	Statuses         []cloudWebhookStatus     `json:"statuses"`
-	Errors           []map[string]interface{} `json:"errors"`
+	Event    string `json:"event,omitempty"`
+	WABAInfo *struct {
+		ID string `json:"waba_id"`
+	} `json:"waba_info,omitempty"`
+	UserPreferences  []cloudMarketingPreference `json:"user_preferences,omitempty"`
+	History          []cloudHistory             `json:"history,omitempty"`
+	StateSync        []cloudStateSync           `json:"state_sync,omitempty"`
+	MessagingProduct string                     `json:"messaging_product"`
+	Metadata         cloudWebhookMetadata       `json:"metadata"`
+	Contacts         []cloudWebhookContact      `json:"contacts"`
+	Messages         []cloudWebhookMessage      `json:"messages"`
+	MessageEchoes    []cloudWebhookMessage      `json:"message_echoes"`
+	Statuses         []cloudWebhookStatus       `json:"statuses"`
+	Errors           []map[string]interface{}   `json:"errors"`
 }
 
 type cloudWebhookMetadata struct {
@@ -53,13 +63,75 @@ type cloudWebhookMetadata struct {
 }
 
 type cloudWebhookContact struct {
-	WAID    string `json:"wa_id"`
-	Profile struct {
-		Name string `json:"name"`
+	UserID   string `json:"user_id,omitempty"`
+	Username string `json:"username,omitempty"`
+	WAID     string `json:"wa_id"`
+	Profile  struct {
+		Name     string `json:"name"`
+		Username string `json:"username"`
 	} `json:"profile"`
 }
 
+// Keep only human-readable selections. Payloads, option IDs, third-party
+// cards and vCards must not be copied into an imported transcript.
+type cloudReplyTitle struct {
+	Title string `json:"title"`
+}
+
+type cloudSharedCard struct {
+	Origin string `json:"origin,omitempty"`
+	Phones []struct {
+		Phone string `json:"phone"`
+	} `json:"phones,omitempty"`
+}
+
+func (card *cloudSharedCard) UnmarshalJSON(raw []byte) error {
+	type wire cloudSharedCard
+	var data wire
+	*card = cloudSharedCard{}
+	if json.Unmarshal(raw, &data) == nil && data.Origin == "contact_request" && len(data.Phones) == 1 {
+		phone := strings.NewReplacer(" ", "", "(", "", ")", "", "-", "").Replace(data.Phones[0].Phone)
+		if number := cloudPhone(phone); number != "" {
+			data.Phones[0].Phone = number
+			*card = cloudSharedCard(data)
+		}
+	}
+	return nil
+}
+
 type cloudWebhookMessage struct {
+	Errors []struct {
+		Code int `json:"code"`
+	} `json:"errors,omitempty"`
+	System *struct {
+		Type           string `json:"type"`
+		WAID           string `json:"wa_id"`
+		UserID         string `json:"user_id"`
+		PreviousUserID string `json:"previous_user_id"`
+	} `json:"system,omitempty"`
+	live       bool   // Set only by the signed, current messages webhook, never during Coexistence replay.
+	GroupID    string `json:"group_id,omitempty"`
+	FromUserID string `json:"from_user_id,omitempty"`
+	ToUserID   string `json:"to_user_id,omitempty"`
+	Context    *struct {
+		Forwarded           bool   `json:"forwarded"`
+		FrequentlyForwarded bool   `json:"frequently_forwarded"`
+		ID                  string `json:"id"`
+	} `json:"context,omitempty"`
+	HistoryContext *struct {
+		Status string `json:"status"`
+	} `json:"history_context,omitempty"`
+	Sticker *struct {
+		ID       string `json:"id"`
+		MimeType string `json:"mime_type"`
+	} `json:"sticker,omitempty"`
+	Edit *struct {
+		Original string               `json:"original_message_id"`
+		Message  *cloudWebhookMessage `json:"message"`
+	} `json:"edit,omitempty"`
+	Revoke *struct {
+		Original string `json:"original_message_id"`
+	} `json:"revoke,omitempty"`
 	ID        string `json:"id"`
 	From      string `json:"from"`
 	To        string `json:"to"`
@@ -88,19 +160,27 @@ type cloudWebhookMessage struct {
 		MimeType string `json:"mime_type"`
 		ID       string `json:"id"`
 	} `json:"audio"`
-	Interactive map[string]interface{} `json:"interactive"`
-	Button      map[string]interface{} `json:"button"`
-	Reaction    *struct {
+	Contacts    []cloudSharedCard `json:"contacts,omitempty"`
+	Interactive *struct {
+		Type   string           `json:"type"`
+		Button *cloudReplyTitle `json:"button_reply,omitempty"`
+		List   *cloudReplyTitle `json:"list_reply,omitempty"`
+	} `json:"interactive"`
+	Button *struct {
+		Text string `json:"text"`
+	} `json:"button"`
+	Reaction *struct {
 		MessageID string `json:"message_id"`
 		Emoji     string `json:"emoji"`
 	} `json:"reaction"`
 }
 
 type cloudWebhookStatus struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	Timestamp   string `json:"timestamp"`
-	RecipientID string `json:"recipient_id"`
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	Timestamp       string `json:"timestamp"`
+	RecipientID     string `json:"recipient_id,omitempty"`
+	RecipientUserID string `json:"recipient_user_id,omitempty"`
 }
 
 func (s *Server) handleWhatsAppCloudVerify(c *fiber.Ctx) error {
@@ -145,7 +225,7 @@ func (s *Server) handleWhatsAppCloudWebhook(c *fiber.Ctx) error {
 
 	var payload cloudWebhookPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		log.Printf("[WHATSAPP_API] invalid webhook payload: %v", err)
+		log.Print("[WHATSAPP_API] invalid webhook payload")
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "invalid webhook payload"})
 	}
 	if payload.Object != "whatsapp_business_account" {
@@ -153,7 +233,7 @@ func (s *Server) handleWhatsAppCloudWebhook(c *fiber.Ctx) error {
 	}
 
 	if err := s.processWhatsAppCloudWebhook(c.Context(), payload); err != nil {
-		log.Printf("[WHATSAPP_API] webhook processing error: %v", err)
+		log.Print("[WHATSAPP_API] webhook pendiente de reintento")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "webhook processing failed"})
 	}
 	return c.JSON(fiber.Map{"success": true})
@@ -174,167 +254,220 @@ func validWhatsAppCloudSignature(appSecret, signatureHeader string, payload []by
 }
 
 func (s *Server) processWhatsAppCloudWebhook(ctx context.Context, payload cloudWebhookPayload) error {
+	var retry bool
 	for _, entry := range payload.Entry {
 		for _, change := range entry.Changes {
 			phoneNumberID := change.Value.Metadata.PhoneNumberID
-			changePayload, _ := json.Marshal(change.Value)
+			if change.Field == "account_update" {
+				if err := s.processCloudLifecycle(ctx, entry, change.Value); err != nil {
+					return err
+				}
+				continue
+			}
+			if !validMetaObjectID(phoneNumberID) {
+				continue
+			}
 
 			device, err := s.repos.WhatsAppAPI.GetCloudDeviceByPhoneNumberID(ctx, phoneNumberID)
 			if err != nil {
 				return err
 			}
 
-			var accountID *uuid.UUID
-			var deviceID *uuid.UUID
-			if device != nil {
-				accountID = &device.AccountID
-				deviceID = &device.ID
+			// Never audit another WABA's payload or ingest data after a local disconnect.
+			if device == nil || stringValueOrEmpty(device.WABAID) != entry.ID {
+				continue
 			}
-			webhookStatusUpdated := false
-			markWebhookReceiving := func() {
-				if device == nil || webhookStatusUpdated {
-					return
-				}
-				_ = s.repos.WhatsAppAPI.UpdateDeviceWebhookStatus(ctx, device.ID, "receiving")
-				webhookStatusUpdated = true
-			}
-
-			contactNames := map[string]string{}
-			for _, contact := range change.Value.Contacts {
-				contactNames[contact.WAID] = contact.Profile.Name
-			}
-
-			if len(change.Value.Messages) == 0 && len(change.Value.MessageEchoes) == 0 && len(change.Value.Statuses) == 0 {
-				event := &domain.WhatsAppWebhookEvent{
-					AccountID:     accountID,
-					DeviceID:      deviceID,
-					PhoneNumberID: phoneNumberID,
-					EventID:       cloudChangeEventID(entry.ID, phoneNumberID, change.Field, changePayload),
-					EventType:     defaultString(change.Field, "change"),
-					Payload:       changePayload,
-				}
-				if device == nil {
-					event.ErrorMessage = strPtr("Cloud API channel not configured for phone_number_id")
-				}
-				claimed, err := s.repos.WhatsAppAPI.ClaimWebhookEvent(ctx, event)
-				if err != nil {
+			// A pause does not cancel a customer's request to stop promotions.
+			// An authenticated preference changes no contacts or chat windows.
+			if change.Field == "user_preferences" {
+				if err := s.recordCloudPreferences(ctx, device, change.Value.UserPreferences); err != nil {
 					return err
 				}
-				if claimed {
-					markWebhookReceiving()
-					event.Processed = device != nil
-					if err := s.repos.WhatsAppAPI.CompleteWebhookEvent(ctx, event.ID, event.Processed, event.ErrorMessage); err != nil {
+				continue
+			}
+			enabled, err := s.cloudSync().Enabled(ctx, device.AccountID, device.ID)
+			if err != nil {
+				return err
+			}
+			if !enabled {
+				continue
+			}
+			if change.Field == "history" || change.Field == "smb_app_state_sync" {
+				if device.ReceiveMessages {
+					if err := s.queueCloudSnapshot(ctx, device, change); err != nil {
 						return err
 					}
 				}
+				continue
 			}
-
-			for _, message := range change.Value.Messages {
+			if change.Field != "messages" && change.Field != "smb_message_echoes" {
+				continue
+			}
+			// Distinguish provider retries from unsupported input. Keep the
+			// audit trail small: event metadata only, not a copy of the chat.
+			webhookStatusUpdated := false
+			deliver := func(id, kind string, handle func() error) error {
+				if len(id) > 255 || strings.ContainsRune(id, 0) {
+					id = cloudFallbackEventID("oversize", phoneNumberID, kind, id)
+				}
 				event := &domain.WhatsAppWebhookEvent{
-					AccountID:     accountID,
-					DeviceID:      deviceID,
-					PhoneNumberID: phoneNumberID,
-					EventID:       cloudMessageEventID(phoneNumberID, message),
-					EventType:     "message_received",
-					Payload:       changePayload,
+					AccountID: &device.AccountID, DeviceID: &device.ID, PhoneNumberID: phoneNumberID,
+					EventID: id, EventType: kind,
 				}
 				claimed, err := s.repos.WhatsAppAPI.ClaimWebhookEvent(ctx, event)
-				if err != nil {
+				if errors.Is(err, repository.ErrWebhookInProgress) {
+					retry = true
+					return nil
+				}
+				if err != nil || !claimed {
 					return err
 				}
-				if !claimed {
-					continue
+				if !webhookStatusUpdated {
+					_ = s.repos.WhatsAppAPI.UpdateDeviceWebhookStatus(ctx, device.ID, "receiving")
+					webhookStatusUpdated = true
 				}
-				markWebhookReceiving()
-				if device == nil {
-					event.ErrorMessage = strPtr("Cloud API channel not configured for phone_number_id")
-				} else if !device.ReceiveMessages {
-					event.Processed = true
+				event.Processed = true
+				if !device.ReceiveMessages && (kind == "message_received" || kind == "message_echoed") {
 					event.ErrorMessage = strPtr("receive_messages disabled for channel")
-				} else if err := s.processCloudAPIMessage(ctx, device, contactNames[message.From], message); err != nil {
-					event.ErrorMessage = strPtr(err.Error())
-				} else {
-					event.Processed = true
-				}
-				if err := s.repos.WhatsAppAPI.CompleteWebhookEvent(ctx, event.ID, event.Processed, event.ErrorMessage); err != nil {
-					return err
-				}
-			}
-
-			for _, message := range change.Value.MessageEchoes {
-				event := &domain.WhatsAppWebhookEvent{
-					AccountID:     accountID,
-					DeviceID:      deviceID,
-					PhoneNumberID: phoneNumberID,
-					EventID:       cloudEchoEventID(phoneNumberID, message),
-					EventType:     "message_echoed",
-					Payload:       changePayload,
-				}
-				claimed, err := s.repos.WhatsAppAPI.ClaimWebhookEvent(ctx, event)
-				if err != nil {
-					return err
-				}
-				if !claimed {
-					continue
-				}
-				markWebhookReceiving()
-				if device == nil {
-					event.ErrorMessage = strPtr("Cloud API channel not configured for phone_number_id")
-				} else if !device.ReceiveMessages {
-					event.Processed = true
-					event.ErrorMessage = strPtr("receive_messages disabled for channel")
-				} else if err := s.processCloudAPIMessageEcho(ctx, device, message); err != nil {
-					event.ErrorMessage = strPtr(err.Error())
-				} else {
-					event.Processed = true
-				}
-				if err := s.repos.WhatsAppAPI.CompleteWebhookEvent(ctx, event.ID, event.Processed, event.ErrorMessage); err != nil {
-					return err
-				}
-			}
-
-			for _, status := range change.Value.Statuses {
-				eventType := "message_status"
-				if status.Status != "" {
-					eventType = "message_status_" + status.Status
-				}
-				event := &domain.WhatsAppWebhookEvent{
-					AccountID:     accountID,
-					DeviceID:      deviceID,
-					PhoneNumberID: phoneNumberID,
-					EventID:       cloudStatusEventID(phoneNumberID, status),
-					EventType:     eventType,
-					Payload:       changePayload,
-				}
-				claimed, err := s.repos.WhatsAppAPI.ClaimWebhookEvent(ctx, event)
-				if err != nil {
-					return err
-				}
-				if !claimed {
-					continue
-				}
-				markWebhookReceiving()
-				event.Processed = device != nil
-				if device == nil {
-					event.ErrorMessage = strPtr("Cloud API channel not configured for phone_number_id")
-				} else {
-					statusAt := parseCloudTimestamp(status.Timestamp)
-					if err := s.repos.WhatsAppAPI.UpdateCloudMessageStatus(ctx, device.AccountID, device.ID, status.ID, status.Status, statusAt); err != nil {
+				} else if err = handle(); err != nil {
+					switch {
+					case errors.Is(err, errCloudNoPeer), errors.Is(err, repository.ErrContactIdentityConflict), errors.Is(err, repository.ErrChatContactConflict):
+						event.ErrorMessage = strPtr("unsupported message or identity")
+					default:
+						retry = true
 						event.Processed = false
-						event.ErrorMessage = strPtr(err.Error())
-					} else if s.hub != nil {
-						s.hub.BroadcastToAccountWithPermission(device.AccountID, domain.PermChats, ws.EventMessageStatus, map[string]interface{}{
-							"message_id": status.ID,
-							"status":     status.Status,
-							"timestamp":  statusAt,
-						})
+						event.ErrorMessage = strPtr("retry")
 					}
 				}
-				if err := s.repos.WhatsAppAPI.CompleteWebhookEvent(ctx, event.ID, event.Processed, event.ErrorMessage); err != nil {
+				return s.repos.WhatsAppAPI.CompleteWebhookEvent(ctx, event.ID, event.Processed, event.ErrorMessage)
+			}
+			v := change.Value
+			contactNames := map[string]string{}
+			for _, contact := range v.Contacts {
+				name := strings.TrimSpace(contact.Profile.Name)
+				if username := defaultString(contact.Profile.Username, contact.Username); name == "" && username != "" {
+					name = "@" + strings.TrimPrefix(username, "@")
+				}
+				if phone := cloudPhone(contact.WAID); phone != "" {
+					contactNames[phone] = name
+				}
+				if contact.UserID != "" {
+					contactNames[contact.UserID] = name
+				}
+			}
+			if len(v.Messages) == 0 && len(v.MessageEchoes) == 0 && len(v.Statuses) == 0 {
+				data, _ := json.Marshal(v)
+				if err = deliver(cloudChangeEventID(entry.ID, phoneNumberID, change.Field, data), change.Field, func() error { return nil }); err != nil {
+					return err
+				}
+			}
+			handle := func(m cloudWebhookMessage, out bool) error {
+				if m.GroupID != "" || (!out && change.Field != "messages") || (out && change.Field != "smb_message_echoes") {
+					return nil
+				}
+				id, kind := cloudMessageEventID(phoneNumberID, m), "message_received"
+				if out {
+					id, kind = cloudEchoEventID(phoneNumberID, m), "message_echoed"
+				}
+				if m.Type == "system" || m.System != nil {
+					if out || m.Type != "system" || m.System == nil || !validCloudEvent(m.ID, m.Timestamp) {
+						return nil
+					}
+					return deliver(id, "address_change", func() error { return s.cloudAddressChange(ctx, device, m) })
+				}
+				if m.Type == "edit" || m.Type == "revoke" {
+					if !device.ReceiveMessages {
+						return nil
+					}
+					return s.queueCloudMutation(ctx, device, m, out)
+				}
+				return deliver(id, kind, func() error {
+					if !validCloudEvent(m.ID, m.Timestamp) || m.Type == "" || len(m.Type) > 40 {
+						return errCloudNoPeer
+					}
+					if m.Type == domain.MessageTypeReaction {
+						e := s.applyCloudReaction(ctx, device, m, out)
+						if errors.Is(e, repository.ErrCloudStaleMessage) {
+							return s.queueCloudMutation(ctx, device, m, out)
+						}
+						return e
+					}
+					if out {
+						return s.processCloudAPIMessageEcho(ctx, device, m)
+					}
+					m.live = v.MessagingProduct == "whatsapp" && (m.Context == nil || (!m.Context.Forwarded && !m.Context.FrequentlyForwarded))
+					name := defaultString(contactNames[cloudPhone(m.From)], contactNames[m.FromUserID])
+					return s.processCloudAPIMessage(ctx, device, name, m)
+				})
+			}
+			for _, m := range v.Messages {
+				if err := handle(m, false); err != nil {
+					return err
+				}
+			}
+			for _, m := range v.MessageEchoes {
+				if err := handle(m, true); err != nil {
+					return err
+				}
+			}
+			for _, status := range v.Statuses {
+				switch status.Status {
+				case "sent", "delivered", "read", "failed", "played":
+				default:
+					continue
+				}
+				if err = deliver(cloudStatusEventID(phoneNumberID, status), "message_status_"+status.Status, func() error {
+					if !validCloudEvent(status.ID, status.Timestamp) {
+						return errCloudNoPeer
+					}
+					// When the signed receipt contains both identifiers we may
+					// resolve a future masked opt-out, but only for the original
+					// outbound phone destination and this exact line.
+					status.RecipientID = cloudPhone(status.RecipientID)
+					if status.RecipientID == "" || status.Status == "failed" || !cloudUserID.MatchString(status.RecipientUserID) {
+						status.RecipientID, status.RecipientUserID = "", ""
+					}
+					if status.Status == "played" {
+						status.Status = "read"
+					}
+					e := s.storeCloudReceipt(ctx, device, status)
+					if errors.Is(e, pgx.ErrNoRows) {
+						return s.enqueueCloudBatch(ctx, device, "mutation", cloudBatch{Receipt: &status})
+					}
+					return e
+				}); err != nil {
 					return err
 				}
 			}
 		}
+	}
+	if retry {
+		return errors.New("cloud webhook pending")
+	}
+	return nil
+}
+
+func validCloudEvent(id, timestamp string) bool {
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
+	return strings.TrimSpace(id) != "" && len(id) <= 255 && err == nil && seconds > 0 && seconds <= time.Now().Unix()+300
+}
+
+func (s *Server) storeCloudReceipt(ctx context.Context, d *domain.Device, status cloudWebhookStatus) error {
+	at := parseCloudTimestamp(status.Timestamp)
+	chat, current, err := s.repos.WhatsAppAPI.UpdateCloudMessageStatus(ctx, d.AccountID, d.ID, status.ID, status.Status, at)
+	if err != nil {
+		return err
+	}
+	if status.RecipientID != "" && status.RecipientUserID != "" {
+		if err := s.cloudSync().BindReceipt(ctx, d.AccountID, d.ID, chat, status.RecipientUserID, status.RecipientID); err != nil {
+			return err
+		}
+	}
+	s.invalidateChatCaches(d.AccountID, &chat)
+	if s.hub != nil {
+		s.hub.BroadcastToAccountWithPermission(d.AccountID, domain.PermChats, ws.EventMessageStatus, map[string]any{
+			"message_id": status.ID, "status": current, "chat_id": chat, "device_id": d.ID, "timestamp": at, "provider": domain.DeviceProviderWhatsAppCloudAPI,
+		})
 	}
 	return nil
 }
@@ -377,41 +510,58 @@ func cloudFallbackEventID(kind string, parts ...string) string {
 	return kind + ":" + hex.EncodeToString(hash.Sum(nil))
 }
 
+// System messages arrive on the messages subscription. Never treat an
+// identity change as an inbound conversation, a lead or a new opt-in.
+func (s *Server) cloudAddressChange(ctx context.Context, device *domain.Device, m cloudWebhookMessage) error {
+	change := m.System
+	if change == nil || (change.Type != "user_changed_number" && change.Type != "user_changed_user_id") {
+		return nil
+	}
+	var previous, opaque, oldJID string
+	if cloudUserID.MatchString(change.PreviousUserID) && change.PreviousUserID != change.UserID {
+		previous = change.PreviousUserID
+		opaque = opaqueCloudJID(device.AccountID, stringValueOrEmpty(device.WABAID), previous)
+	}
+	if old := cloudPhone(m.From); change.Type == "user_changed_number" && old != "" && old != cloudPhone(change.WAID) {
+		oldJID = old + "@s.whatsapp.net"
+	}
+	if previous == "" && oldJID == "" {
+		return nil
+	}
+	if err := s.cloudSync().RetireAddress(ctx, device.AccountID, device.ID, previous, opaque, oldJID, parseCloudTimestamp(m.Timestamp)); err != nil {
+		return err
+	}
+	s.invalidateChatsCache(device.AccountID)
+	if s.hub != nil {
+		s.hub.BroadcastToAccountWithPermission(device.AccountID, domain.PermChats, ws.EventChatUpdate, map[string]any{"provider": domain.DeviceProviderWhatsAppCloudAPI, "device_id": device.ID, "cloud_address_retired": true})
+	}
+	return nil
+}
+
 func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Device, contactName string, message cloudWebhookMessage) error {
 	leadPolicy, leadPolicyErr := s.repos.Account.GetLeadPolicy(ctx, device.AccountID)
-	phone := kommo.NormalizePhone(message.From)
-	if phone == "" {
-		phone = message.From
+	jid, phone, err := s.cloudPeer(ctx, device, message.From, message.FromUserID)
+	if err != nil {
+		return err
 	}
-	jid := phone + "@s.whatsapp.net"
 	if contactName == "" {
-		contactName = phone
+		contactName = defaultString(phone, "Contacto de WhatsApp")
 	}
-
-	contact, contactErr := s.repos.Contact.GetOrCreate(ctx, device.AccountID, &device.ID, jid, phone, contactName, contactName, false)
-	if contactErr != nil {
-		return fmt.Errorf("failed to get/create contact: %w", contactErr)
-	}
-	if contact != nil {
-		_ = s.repos.Contact.SyncToLead(ctx, contact)
-	}
-
-	chat, err := s.repos.Chat.GetOrCreate(ctx, device.AccountID, device.ID, jid, contactName)
+	chat, err := s.repos.Chat.GetOrCreateFromMessage(ctx, device.AccountID, device.ID, jid, contactName)
 	if err != nil {
 		return fmt.Errorf("failed to get/create chat: %w", err)
 	}
-	if message.Type == domain.MessageTypeReaction {
-		return s.processCloudAPIReaction(ctx, device, chat, message, jid, contactName, false)
+	if chat.ContactID != nil {
+		_ = s.repos.Contact.SyncToLead(ctx, &domain.Contact{ID: *chat.ContactID, AccountID: device.AccountID})
 	}
 
 	body, msgType, mediaMimetype, mediaFilename := cloudMessageBody(message)
 	timestamp := parseCloudTimestamp(message.Timestamp)
 	contactID := chat.ContactID
-	if contactID == nil && contact != nil {
-		contactID = &contact.ID
-	}
-	if err := s.repos.WhatsAppAPI.RecordInboundOptIn(ctx, device.AccountID, contactID, phone, "Mensaje iniciado por el contacto: "+message.ID, timestamp); err != nil {
-		return fmt.Errorf("failed to record inbound opt-in: %w", err)
+	if phone != "" {
+		if err := s.repos.WhatsAppAPI.RecordInboundOptIn(ctx, device.AccountID, contactID, phone, "Mensaje iniciado por el contacto: "+message.ID, timestamp); err != nil {
+			return fmt.Errorf("failed to record inbound opt-in: %w", err)
+		}
 	}
 	provider := domain.DeviceProviderWhatsAppCloudAPI
 	status := "received"
@@ -431,11 +581,28 @@ func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Devi
 		Provider:      &provider,
 		Timestamp:     timestamp,
 	}
-	if err := s.repos.Message.Create(ctx, dbMessage); err != nil && err != pgx.ErrNoRows {
+	if message.Context != nil && message.Context.ID != "" {
+		dbMessage.QuotedMessageID = &message.Context.ID
+	}
+	insertErr := s.repos.Message.Create(ctx, dbMessage)
+	if err := insertErr; err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("failed to save message: %w", err)
 	}
-	_ = s.repos.Chat.UpdateLastMessage(ctx, device.AccountID, chat.ID, body, timestamp, true)
-	_ = s.repos.WhatsAppAPI.UpdateChatServiceWindow(ctx, chat.ID, provider, true, timestamp)
+	if err := s.cloudSync().LinkMedia(ctx, dbMessage, cloudMediaID(message)); err != nil {
+		return err
+	}
+	if insertErr == nil {
+		_ = s.repos.Chat.UpdateLastMessage(ctx, device.AccountID, chat.ID, body, timestamp, true)
+	}
+	if err = s.repos.WhatsAppAPI.UpdateChatServiceWindow(ctx, chat.ID, provider, true, timestamp); err != nil {
+		return fmt.Errorf("failed to update service window: %w", err)
+	}
+	if insertErr != nil {
+		return nil
+	}
+	if msgType == domain.MessageTypeText && len(message.Contacts) == 0 && message.live && phone != "" && !dbMessage.IsRevoked && !strings.HasSuffix(jid, "@bsuid") {
+		s.enqueueCloudAIBot(ctx, device, chat, dbMessage, message)
+	}
 
 	if leadPolicyErr == nil && leadPolicy.AllowsAutomaticEvent(leadPolicy.Version, timestamp) && contactID != nil {
 		newLead := &domain.Lead{AccountID: device.AccountID, ContactID: contactID, JID: jid, Source: strPtr("whatsapp_api")}
@@ -445,7 +612,7 @@ func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Devi
 		}
 		created, err := s.repos.Lead.EnsureAutomaticLead(ctx, newLead, leadPolicy.Version, timestamp)
 		if err != nil {
-			log.Printf("[WhatsApp Cloud] Automatic opportunity skipped account=%s: %v", device.AccountID, err)
+			log.Print("[WhatsApp Cloud] Automatic opportunity skipped")
 		}
 		if created {
 			s.invalidateLeadsCache(device.AccountID)
@@ -467,31 +634,13 @@ func (s *Server) processCloudAPIMessage(ctx context.Context, device *domain.Devi
 }
 
 func (s *Server) processCloudAPIMessageEcho(ctx context.Context, device *domain.Device, message cloudWebhookMessage) error {
-	if message.Type == "edit" || message.Type == "revoke" {
-		return fmt.Errorf("message echo type %s is audited but not reconciled in this release", message.Type)
-	}
-	phone := normalizeWhatsAppPhone(message.To)
-	if phone == "" {
-		return errors.New("message echo has no customer phone")
-	}
-	jid := phone + "@s.whatsapp.net"
-	contact, err := s.repos.Contact.GetOrCreate(ctx, device.AccountID, &device.ID, jid, phone, phone, phone, false)
+	jid, phone, err := s.cloudPeer(ctx, device, message.To, message.ToUserID)
 	if err != nil {
-		return fmt.Errorf("failed to get/create echo contact: %w", err)
+		return err
 	}
-	if contact != nil {
-		_ = s.repos.Contact.SyncToLead(ctx, contact)
-	}
-	chat, err := s.repos.Chat.GetOrCreate(ctx, device.AccountID, device.ID, jid, phone)
+	chat, err := s.repos.Chat.GetOrCreateFromMessage(ctx, device.AccountID, device.ID, jid, defaultString(phone, "Contacto de WhatsApp"))
 	if err != nil {
 		return fmt.Errorf("failed to get/create echo chat: %w", err)
-	}
-	if message.Type == domain.MessageTypeReaction {
-		senderJID := stringValueOrEmpty(device.JID)
-		if senderJID == "" {
-			senderJID = "cloud-device:" + device.ID.String()
-		}
-		return s.processCloudAPIReaction(ctx, device, chat, message, senderJID, "Tú", true)
 	}
 	body, msgType, mediaMimetype, mediaFilename := cloudMessageBody(message)
 	timestamp := parseCloudTimestamp(message.Timestamp)
@@ -510,12 +659,27 @@ func (s *Server) processCloudAPIMessageEcho(ctx context.Context, device *domain.
 		MediaFilename: mediaFilename,
 		IsFromMe:      true,
 		IsRead:        true,
+		Sender:        &domain.MessageSender{Origin: "whatsapp_external"},
 		Status:        &status,
 		Provider:      &provider,
 		Timestamp:     timestamp,
 	}
-	if err := s.repos.Message.Create(ctx, dbMessage); err != nil && err != pgx.ErrNoRows {
+	if message.Context != nil && message.Context.ID != "" {
+		dbMessage.QuotedMessageID = &message.Context.ID
+	}
+	dbMessage.AttentionThroughAt, dbMessage.AttentionThroughID, err = s.cloudSync().EchoBoundary(ctx, device.AccountID, device.ID, chat.ID, timestamp)
+	if err != nil {
+		return err
+	}
+	insertErr := s.repos.Message.Create(ctx, dbMessage)
+	if err := insertErr; err != nil && err != pgx.ErrNoRows {
 		return fmt.Errorf("failed to save echoed message: %w", err)
+	}
+	if err := s.cloudSync().LinkMedia(ctx, dbMessage, cloudMediaID(message)); err != nil {
+		return err
+	}
+	if errors.Is(insertErr, pgx.ErrNoRows) {
+		return nil
 	}
 	_ = s.repos.Chat.UpdateLastMessage(ctx, device.AccountID, chat.ID, body, timestamp, false)
 	_ = s.repos.WhatsAppAPI.UpdateChatServiceWindow(ctx, chat.ID, provider, false, timestamp)
@@ -531,21 +695,55 @@ func (s *Server) processCloudAPIMessageEcho(ctx context.Context, device *domain.
 	return nil
 }
 
+// Never create a contact or a blank conversation for an orphan reaction.
+func (s *Server) applyCloudReaction(ctx context.Context, d *domain.Device, m cloudWebhookMessage, out bool) error {
+	if m.Reaction == nil || strings.TrimSpace(m.Reaction.MessageID) == "" {
+		return errCloudNoPeer
+	}
+	phone, user := m.From, m.FromUserID
+	if out {
+		phone, user = m.To, m.ToUserID
+	}
+	jid, _, err := s.cloudPeer(ctx, d, phone, user)
+	if err != nil {
+		return err
+	}
+	chat, err := s.repos.Chat.FindByDeviceJID(ctx, d.AccountID, d.ID, jid)
+	if err != nil {
+		return err
+	}
+	if chat == nil {
+		return repository.ErrCloudStaleMessage
+	}
+	if chat.AccountID != d.AccountID || chat.DeviceID == nil || *chat.DeviceID != d.ID || chat.JID != jid {
+		return errCloudNoPeer
+	}
+	sender, name := jid, stringValueOrEmpty(chat.Name)
+	if out {
+		sender = defaultString(stringValueOrEmpty(d.JID), "cloud-device:"+d.ID.String())
+		name = "Tú"
+	}
+	return s.processCloudAPIReaction(ctx, d, chat, m, sender, name, out)
+}
+
 func (s *Server) processCloudAPIReaction(ctx context.Context, device *domain.Device, chat *domain.Chat, message cloudWebhookMessage, senderJID, senderName string, isFromMe bool) error {
 	if message.Reaction == nil || strings.TrimSpace(message.Reaction.MessageID) == "" {
-		return errors.New("cloud reaction has no target message")
+		return errCloudNoPeer
 	}
 	emoji, valid := normalizeReactionEmoji(message.Reaction.Emoji)
 	if !valid {
-		return errors.New("cloud reaction contains an invalid emoji")
+		return errCloudNoPeer
 	}
 	targetMessageID := strings.TrimSpace(message.Reaction.MessageID)
 	target, err := s.services.Chat.GetMessageByID(ctx, chat.ID, targetMessageID)
-	if err != nil || !messageBelongsToChatAccount(target, chat.ID, device.AccountID) {
-		return fmt.Errorf("cloud reaction target does not belong to chat: %s", targetMessageID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && target == nil) {
+		return repository.ErrCloudStaleMessage
 	}
-	if target.DeviceID == nil || *target.DeviceID != device.ID || target.IsRevoked {
-		return fmt.Errorf("cloud reaction target is not available: %s", targetMessageID)
+	if err != nil {
+		return err
+	}
+	if !messageBelongsToChatAccount(target, chat.ID, device.AccountID) || target.DeviceID == nil || *target.DeviceID != device.ID || target.IsRevoked {
+		return errCloudNoPeer
 	}
 	timestamp := parseCloudTimestamp(message.Timestamp)
 	changed := false
@@ -580,7 +778,7 @@ func (s *Server) handleWhatsAppAPIOverview(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	overview, err := s.repos.WhatsAppAPI.GetOverview(c.Context(), accountID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpFail(c, 500, "No se pudo completar la operación de WhatsApp.")
 	}
 	return c.JSON(fiber.Map{"success": true, "overview": overview})
 }
@@ -589,7 +787,7 @@ func (s *Server) handleListWhatsAppTemplates(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	templates, err := s.repos.WhatsAppAPI.ListTemplates(c.Context(), accountID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpFail(c, 500, "No se pudo completar la operación de WhatsApp.")
 	}
 	if templates == nil {
 		templates = []*domain.WhatsAppMessageTemplate{}
@@ -609,6 +807,9 @@ func (s *Server) handleCreateWhatsAppTemplate(c *fiber.Ctx) error {
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
+	}
+	if req.Status != "" && req.Status != domain.WhatsAppTemplateStatusDraft {
+		return mcpFail(c, 400, "Solo Meta puede aprobar una plantilla.")
 	}
 	if strings.TrimSpace(req.Name) == "" {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "name is required"})
@@ -634,7 +835,7 @@ func (s *Server) handleCreateWhatsAppTemplate(c *fiber.Ctx) error {
 		Components: components,
 	}
 	if err := s.repos.WhatsAppAPI.CreateTemplate(c.Context(), template); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpFail(c, 500, "No se pudo completar la operación de WhatsApp.")
 	}
 	return c.Status(201).JSON(fiber.Map{"success": true, "template": template})
 }
@@ -649,7 +850,7 @@ func (s *Server) handleUpdateWhatsAppTemplate(c *fiber.Ctx) error {
 	if err != nil || existing == nil {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Template not found"})
 	}
-	if existing.MetaTemplateID != nil && strings.TrimSpace(*existing.MetaTemplateID) != "" {
+	if existing.MetaTemplateID != nil || existing.Status == "unknown" || existing.Status == "submitting" {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "Las plantillas sincronizadas solo se modifican en Meta"})
 	}
 	var req struct {
@@ -673,17 +874,23 @@ func (s *Server) handleUpdateWhatsAppTemplate(c *fiber.Ctx) error {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Device not found"})
 		}
 	}
+	if req.Status != "" && req.Status != domain.WhatsAppTemplateStatusDraft {
+		return mcpFail(c, 400, "Solo Meta puede aprobar una plantilla.")
+	}
 	existing.DeviceID = deviceID
 	existing.Name = strings.TrimSpace(req.Name)
 	existing.Language = defaultString(req.Language, existing.Language)
 	existing.Category = defaultString(req.Category, existing.Category)
-	existing.Status = defaultString(req.Status, existing.Status)
+	existing.Status = domain.WhatsAppTemplateStatusDraft
 	existing.Components = marshalJSONDefault(req.Components, string(existing.Components))
 	if existing.Name == "" {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "name is required"})
 	}
 	if err := s.repos.WhatsAppAPI.UpdateTemplate(c.Context(), existing); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mcpFail(c, 409, "La plantilla ha cambiado. Actualiza la lista.")
+		}
+		return mcpFail(c, 500, "No se pudo cambiar la plantilla.")
 	}
 	return c.JSON(fiber.Map{"success": true, "template": existing})
 }
@@ -698,11 +905,14 @@ func (s *Server) handleDeleteWhatsAppTemplate(c *fiber.Ctx) error {
 	if err != nil || template == nil {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Template not found"})
 	}
-	if template.MetaTemplateID != nil && strings.TrimSpace(*template.MetaTemplateID) != "" {
+	if template.MetaTemplateID != nil || template.Status == "unknown" || template.Status == "submitting" {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "Las plantillas sincronizadas solo se eliminan en Meta"})
 	}
 	if err := s.repos.WhatsAppAPI.DeleteTemplate(c.Context(), id, accountID); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mcpFail(c, 409, "La plantilla ha cambiado. Actualiza la lista.")
+		}
+		return mcpFail(c, 500, "No se pudo cambiar la plantilla.")
 	}
 	return c.JSON(fiber.Map{"success": true})
 }
@@ -711,7 +921,7 @@ func (s *Server) handleListWhatsAppWebhookEvents(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	events, err := s.repos.WhatsAppAPI.ListWebhookEvents(c.Context(), accountID, c.QueryInt("limit", 50))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpFail(c, 500, "No se pudo completar la operación de WhatsApp.")
 	}
 	if events == nil {
 		events = []*domain.WhatsAppWebhookEvent{}
@@ -723,7 +933,7 @@ func (s *Server) handleListWhatsAppWindows(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	windows, err := s.repos.WhatsAppAPI.ListConversationWindows(c.Context(), accountID, c.QueryInt("limit", 50))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return mcpFail(c, 500, "No se pudo completar la operación de WhatsApp.")
 	}
 	if windows == nil {
 		windows = []*domain.WhatsAppConversationWindow{}
@@ -776,6 +986,42 @@ func cloudMessageBody(message cloudWebhookMessage) (string, string, *string, *st
 	if msgType == "" {
 		msgType = domain.MessageTypeText
 	}
+	for _, detail := range message.Errors {
+		if detail.Code == 131060 {
+			return "Consulta este mensaje en la aplicación de WhatsApp Business.", "unsupported", nil, nil
+		}
+	}
+	switch msgType {
+	case "contacts":
+		if len(message.Contacts) == 1 {
+			card := message.Contacts[0]
+			if card.Origin == "contact_request" && len(card.Phones) == 1 {
+				if phone := cloudPhone(card.Phones[0].Phone); phone != "" {
+					return "Número compartido · +" + phone, msgType, nil, nil
+				}
+			}
+		}
+		return "Contacto compartido. Consúltalo en WhatsApp Business.", msgType, nil, nil
+	case "button", "interactive":
+		var selection string
+		if msgType == "button" && message.Button != nil {
+			selection = message.Button.Text
+		} else if reply := message.Interactive; msgType == "interactive" && reply != nil {
+			switch {
+			case reply.Type == "button_reply" && reply.Button != nil:
+				selection = reply.Button.Title
+			case reply.Type == "list_reply" && reply.List != nil:
+				selection = reply.List.Title
+			}
+		}
+		selection = strings.TrimSpace(selection)
+		if selection != "" && utf8.RuneCountInString(selection) <= 256 && strings.IndexFunc(selection, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+		}) < 0 {
+			return selection, msgType, nil, nil
+		}
+		return "Respuesta interactiva. Consúltala en WhatsApp Business.", msgType, nil, nil
+	}
 	var body string
 	var mimetype *string
 	var filename *string
@@ -797,6 +1043,9 @@ func cloudMessageBody(message cloudWebhookMessage) (string, string, *string, *st
 	}
 	if message.Audio != nil {
 		mimetype = strPtr(message.Audio.MimeType)
+	}
+	if message.Sticker != nil {
+		mimetype = strPtr(message.Sticker.MimeType)
 	}
 	if body == "" && msgType != domain.MessageTypeText {
 		body = fmt.Sprintf("[%s]", msgType)
