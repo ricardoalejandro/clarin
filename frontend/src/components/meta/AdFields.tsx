@@ -6,6 +6,7 @@ import { ChevronDown, CodeXml, ListChecks, Info } from 'lucide-react'
 import { creationArguments, fieldTitle, fieldType, pausedCreation, statusField, toolFields, valueTitle } from './ads'
 import { adGuide } from './adGuidance'
 import { AdGuideFields } from './AdGuideFields'
+import { CatalogFileFields } from './CatalogFileFields'
 import { Picker, field } from './Controls'
 import { parseArguments, type AdDraft, type Fields, type Schema, type Tool } from './model'
 import { studioField, studioQuiet } from './StudioDialog'
@@ -118,6 +119,10 @@ export function AdFields({ tool, draft, edit }: { tool: Tool; draft: AdDraft; ed
       </label>
       {!args && <p role="alert" className="text-xs text-rose-700">Revisa que sea un objeto JSON. Escribe los identificadores largos entre comillas.</p>}
     </> : <>
+      {tool.name === 'ads_create_upload_url' && <CatalogFileFields fields={fields} onSelect={metadata => {
+        edit({ raw: JSON.stringify({ ...args, ...metadata }, null, 2) })
+        if (extra.some(({ key }) => Object.hasOwn(metadata, key))) setShowAll(true)
+      }} />}
       {!!main.length && <div className={grid}>{main.map(fieldInput)}</div>}
       {!fields.length && <p className="rounded-xl bg-slate-50 p-3 text-[13px] text-slate-600">Esta herramienta no exige parámetros.</p>}
       {!!extra.length && <div>

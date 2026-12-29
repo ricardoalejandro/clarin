@@ -190,8 +190,8 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
           <details className="mt-1 text-xs leading-5 text-slate-500"><summary className="cursor-pointer break-all">{active.name}</summary>
             <p className="mt-1 whitespace-pre-line text-[13px] leading-5 [overflow-wrap:anywhere]">{active.description}</p></details>
           {active.name === 'ads_create_upload_url' && <p className="mt-3 rounded-xl bg-slate-50 p-3 text-[13px] leading-5 text-slate-700">
-            Esta herramienta solo solicita un enlace temporal. Indica el nombre, el tipo MIME y el tamaño del archivo en bytes.
-            Completa la carga fuera de Clarín siguiendo las instrucciones de Meta. Los archivos privados del editor no se envían.
+            Al confirmar, Meta genera un enlace temporal. Completa la carga fuera de Clarín con las instrucciones de Meta.
+            Las imágenes admiten hasta 30 MiB y los vídeos hasta 500 MiB.
           </p>}
           {active.name === 'ads_get_ad_preview' && <p className="mt-3 rounded-xl bg-slate-50 p-3 text-[13px] leading-5 text-slate-700">
             Si Meta devuelve un enlace de vista previa verificado, ábrelo con tu sesión de Facebook.

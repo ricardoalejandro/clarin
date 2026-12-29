@@ -35,6 +35,11 @@ export const metaTestTools: Tool[] = [
   { name: 'ads_insights_performance_trend', mode: 'read', description: '', inputSchema: { type: 'object' } },
   { name: 'ads_library_search', mode: 'read', description: '', inputSchema: { type: 'object' } },
   { name: 'ads_catalog_list_products', mode: 'read', description: '', inputSchema: { type: 'object' } },
+  { name: 'ads_create_upload_url', mode: 'create', description: '', inputSchema: {
+    type: 'object', required: ['file_name', 'mime_type', 'file_size'], properties: {
+      file_name: { type: 'string' }, mime_type: { type: 'string' }, file_size: { type: 'integer' },
+    },
+  } },
   { name: 'another_tool', mode: 'spend', description: '', inputSchema: { type: 'object' } },
 ]
 

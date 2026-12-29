@@ -14,6 +14,68 @@ const open: Schema = { type: 'object' }
 const ad: Tool = { name: 'ads_create_ad_set', mode: 'create', description: '', inputSchema: { type: 'object', properties: { targeting: open } } }
 const draft: AdDraft = { id: 'A', name: ad.name, title: 'Conjunto de prueba', raw: '{}', revision: 0, dirty: true, json: false }
 
+describe('Preparación de archivos del catálogo', () => {
+  const media: Tool = {
+    name: 'ads_create_upload_url', mode: 'create', description: '',
+    inputSchema: {
+      type: 'object', required: ['file_name', 'mime_type', 'file_size'], properties: {
+        file_name: { type: 'string', maxLength: 64 }, mime_type: { type: 'string' },
+        file_size: { type: 'integer', minimum: 1 }, other: { type: 'string' },
+      },
+    },
+  }
+  const local = { ...draft, name: media.name, raw: '{"other":"se conserva"}' }
+  const input = (view: ReturnType<typeof render>) => view.getByLabelText('Archivo del catálogo')
+  it('extrae únicamente el nombre, el tipo y los bytes, sin leer el contenido ni sustituir los demás campos', () => {
+    const edit = vi.fn()
+    const view = render(<AdFields tool={media} draft={local} edit={edit} />)
+    const file = new File(['contenido de prueba'], 'Álbum de diciembre.jpg', { type: 'image/jpeg' })
+    const read = vi.fn(() => { throw new Error('No se debe leer el contenido') })
+    Object.assign(file, { arrayBuffer: read, text: read, stream: read, slice: read })
+    fireEvent.change(input(view), { target: { files: [file] } })
+    expect(read).not.toHaveBeenCalled()
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(Object.keys(edit.mock.calls[0][0])).toEqual(['raw'])
+    expect(JSON.parse(edit.mock.calls[0][0].raw)).toEqual({
+      other: 'se conserva', file_name: file.name, mime_type: file.type, file_size: file.size,
+    })
+    expect(input(view)).toHaveValue('')
+  })
+  it('respeta el tamaño, los tipos declarados y el nombre del archivo al cambiar la selección', () => {
+    const edit = vi.fn()
+    const view = render(<AdFields tool={media} draft={local} edit={edit} />)
+    const choose = (name: string, type: string, size: number) =>
+      fireEvent.change(input(view), { target: { files: [{ name, size, type }] } })
+    choose('fotografía.png', 'image/png', 0)
+    expect(view.getByRole('alert')).toHaveTextContent('vacío')
+    choose('texto.txt', 'text/plain', 2)
+    expect(view.getByRole('alert')).toHaveTextContent('formato')
+    choose('informe\u202Egnp.png', 'image/png', 10)
+    expect(view.getByRole('alert')).toHaveTextContent('nombre')
+    choose('foto.jpg', 'image/jpeg', 30 * 1024 * 1024 + 1)
+    expect(view.getByRole('alert')).toHaveTextContent('30 MiB')
+    choose('copia.mp4', 'video/mp4', 500 * 1024 * 1024 + 1)
+    expect(view.getByRole('alert')).toHaveTextContent('500 MiB')
+    expect(edit).not.toHaveBeenCalled()
+    choose('copia.mp4', 'video/mp4', 500 * 1024 * 1024)
+    expect(view.queryByRole('alert')).not.toBeInTheDocument()
+    expect(edit).toHaveBeenCalledTimes(1)
+    const limited = { ...media, inputSchema: { ...media.inputSchema, properties: {
+      ...media.inputSchema.properties, mime_type: { type: 'string', enum: ['image/jpeg'] }, file_size: { type: 'integer', maximum: 10 },
+    } } }
+    view.rerender(<AdFields tool={limited} draft={local} edit={edit} />)
+    expect(input(view)).toHaveAttribute('accept', 'image/jpeg')
+    choose('foto.png', 'image/png', 2)
+    choose('foto.jpg', 'image/jpeg', 11)
+    expect(view.getByRole('alert')).toHaveTextContent('intervalo')
+    expect(edit).toHaveBeenCalledTimes(1)
+    view.rerender(<AdFields tool={{ ...media, name: 'ads_create_creative' }} draft={local} edit={edit} />)
+    expect(view.queryByLabelText('Archivo del catálogo')).toBeNull()
+    view.rerender(<AdFields tool={{ ...media, inputSchema: { type: 'object' } }} draft={local} edit={edit} />)
+    expect(view.queryByLabelText('Archivo del catálogo')).toBeNull()
+  })
+})
+
 describe('Segmentación y listas de Meta Ads', () => {
   it('muestra los campos publicados por el catálogo, sin completar datos implícitos', () => {
     const targeting = { geo_locations: { countries: ['PE'], cities: [{ key: '10' }] }, custom_audiences: [{ id: '16' }] }

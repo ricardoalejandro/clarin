@@ -50,6 +50,7 @@ const titles: Record<string, string> = {
 }
 
 const fields: Record<string, string> = {
+  file_name: 'Nombre del archivo', mime_type: 'Formato MIME', file_size: 'Tamaño en bytes',
   id: 'Identificador', name: 'Nombre', ad_account_id: 'Cuenta publicitaria', account_id: 'Cuenta publicitaria',
   campaign_id: 'ID de campaña', campaign_name: 'Nombre de campaña', adset_id: 'ID del conjunto de anuncios', ad_set_id: 'ID del conjunto de anuncios',
   ad_id: 'ID de anuncio', creative_id: 'ID de contenido', ad_creative_id: 'ID de contenido', page_id: 'Página de Facebook', instagram_actor_id: 'Cuenta de Instagram',
