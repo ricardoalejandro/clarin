@@ -15,7 +15,9 @@ vi.mock('@/lib/taskLocationViewsApi', () => ({ collectTaskLocationViews: vi.fn(a
 vi.mock('./TaskHierarchyTree', () => ({ default: ({ onSelect }: { onSelect: (scope: { type: 'list'; id: string }) => void }) => <button onClick={() => onSelect({ type: 'list', id: 'mauritius' })}>Seleccionar Mauritius</button> }))
 vi.mock('./TaskListView', () => ({ default: ({ tasks, onCanonicalTasks }: any) => <div><button onClick={() => onCanonicalTasks(tasks.map((task: Task) => ({ ...task, status: 'completed', status_id: 'done', status_detail: { category: 'done' }, version: 2 })), 'updated')}>Completar QA</button>{tasks.map((task: Task) => <span key={task.id}>{task.title}</span>)}</div> }))
 vi.mock('./TaskBoard', () => ({ default: () => null }))
-vi.mock('./TaskDetailDrawer', () => ({ default: () => null }))
+vi.mock('./TaskDetailDrawer', () => ({
+  default: ({ taskId }: { taskId: string | null }) => taskId ? <aside aria-label="Detalle QA">{taskId}</aside> : null,
+}))
 vi.mock('./TaskEditorModal', () => ({ default: () => null }))
 vi.mock('./TaskGanttView', () => ({ default: () => null }))
 vi.mock('./TaskCalendarView', () => ({ default: () => null }))
@@ -66,6 +68,79 @@ beforeEach(() => {
   vi.mocked(apiPost).mockImplementation(async () => { index = [general]; harness.page = { tasks: [], total: 0, next_cursor: '' }; return { success: true, data: { result: { type: 'environment', id: 'env', environment_id: 'env', action: 'trashed', mode: 'trash_all' } } } })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+it('opens a direct task link once after the authorized environment resolves and never reopens it on a scope switch', async () => {
+  window.history.replaceState({}, '', '/dashboard/tasks?task=task')
+  let finish!: (value: unknown) => void
+  nextIndexRead = new Promise(resolve => { finish = resolve })
+  render(<TaskWorkspace />)
+  await waitFor(() => expect(oldIndexSignal).toBeDefined())
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+  await act(async () => finish({ success: true, data: { environments: index } }))
+  expect(await screen.findByText('Activo QA Work')).toBeVisible()
+  expect(await screen.findByLabelText('Detalle QA')).toHaveTextContent('task')
+  fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Mauritius' }))
+  expect(screen.getByLabelText('Detalle QA')).toHaveTextContent('task')
+  fireEvent.click(screen.getByRole('button', { name: 'Seleccionar General QA' }))
+  expect(await screen.findByText('Activo General')).toBeVisible()
+  expect(localStorage.getItem('clarin:tasks:account:actor:active-environment:v1')).toBe('general')
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Seleccionar QA Work QA' }))
+  expect(await screen.findByText('Activo QA Work')).toBeVisible()
+  expect(localStorage.getItem('clarin:tasks:account:actor:active-environment:v1')).toBe('env')
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+})
+
+it('does not open the linked task in a fallback environment when the requested environment is inaccessible', async () => {
+  window.history.replaceState({}, '', '/dashboard/tasks?environment=missing&task=task')
+  render(<TaskWorkspace />)
+  expect(await screen.findByText('Activo General')).toBeVisible()
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+})
+
+it('opens the explicitly linked environment ahead of the last visited one', async () => {
+  localStorage.setItem('clarin:tasks:account:actor:active-environment:v1', 'general')
+  window.history.replaceState({}, '', '/dashboard/tasks?environment=env&task=task')
+  render(<TaskWorkspace />)
+  expect(await screen.findByText('Activo QA Work')).toBeVisible()
+  expect(await screen.findByLabelText('Detalle QA')).toHaveTextContent('task')
+})
+
+it('closes a linked task and clears its route after environment access is revoked', async () => {
+  window.history.replaceState({}, '', '/dashboard/tasks?environment=env&task=task')
+  render(<TaskWorkspace />)
+  expect(await screen.findByLabelText('Detalle QA')).toHaveTextContent('task')
+  index = [general]
+  harness.page = { tasks: [], total: 0, next_cursor: '' }
+  await act(async () => harness.listener({ event: 'task_update', data: { action: 'access_revoked', target_type: 'environment', target_id: 'env' } }))
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+  expect(new URLSearchParams(window.location.search).has('task')).toBe(false)
+  expect(await screen.findByText('Activo General')).toBeVisible()
+  expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+})
+
+it('preserves overdue links for a task in the requested environment', async () => {
+  harness.page.tasks = [{ ...task, due_at: '2020-02-01T09:00:00Z', assigned_to: 'actor' }]
+  localStorage.setItem('clarin:tasks:account:actor:active-environment:v1', 'general')
+  window.history.replaceState({}, '', '/dashboard/tasks?environment=env&attention=overdue&task=task')
+  render(<TaskWorkspace />)
+  expect(await screen.findByLabelText('Detalle QA')).toHaveTextContent('task')
+  expect(screen.getByText('Activo QA Work')).toBeVisible()
+})
+
+describe.each(['', '&attention=overdue'])('task link permissions for ?task=task%s', attention => {
+  it.each([
+    { reason: 'another account', entry: { ...environment, account_id: 'other' } },
+    { reason: 'revoked view access', entry: { ...environment, capabilities: { ...permissions, can_view: false } } },
+  ])('ignores the linked task when the requested environment has $reason', async ({ entry }) => {
+    index = [entry]
+    harness.page.tasks = [{ ...task, due_at: '2020-02-01T09:00:00Z', assigned_to: 'actor' }]
+    window.history.replaceState({}, '', `/dashboard/tasks?environment=env&task=task${attention}`)
+    await act(async () => { render(<TaskWorkspace />) })
+    expect(screen.getByText('Activo QA Work')).toBeVisible()
+    expect(screen.queryByLabelText('Detalle QA')).not.toBeInTheDocument()
+  })
+})
 
 it('refreshes the open environment inspector from canonical inventory after task completion without F5', async () => {
   render(<TaskWorkspace />)

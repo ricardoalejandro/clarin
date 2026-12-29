@@ -51,6 +51,19 @@ describe('Dashboard account Lead policy', () => {
   })
 })
 
+it('links overdue tasks to their own environment without changing the global overdue link', async () => {
+  const overdue = { ...dashboard.tasks.items[0], due_at: '2020-02-01T09:00:00Z' }
+  mocks.api.mockResolvedValue({ success: true, data: { success: true, dashboard: {
+    ...dashboard, tasks: { ...dashboard.tasks, overdue: 2, items: [
+      overdue, { ...overdue, id: 'task-2', title: 'Tarea sin entorno', environment_id: null },
+    ] },
+  } } })
+  render(view(false))
+  expect(await screen.findByRole('link', { name: /Tarea vigente/ })).toHaveAttribute('href', '/dashboard/tasks?environment=env-1&attention=overdue&task=task-1')
+  expect(screen.getByRole('link', { name: /Tarea sin entorno/ })).toHaveAttribute('href', '/dashboard/tasks?attention=overdue&task=task-2')
+  expect(screen.getByRole('link', { name: /mis tareas vencidas/i })).toHaveAttribute('href', '/dashboard/tasks?attention=overdue')
+})
+
 it('labels an unfinished device connection without assuming that the QR has been scanned', async () => {
   mocks.api.mockResolvedValue({ success: true, data: { success: true, dashboard: {
     ...dashboard, sections: { ...dashboard.sections, leads: false, chats: false, tasks: false, devices: true },

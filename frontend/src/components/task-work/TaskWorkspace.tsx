@@ -491,6 +491,7 @@ export default function TaskWorkspace() {
   const [activeEnvironmentId, setActiveEnvironmentId] = useState('')
   const [canCreateEnvironment, setCanCreateEnvironment] = useState(false)
   const [environmentIndexReady, setEnvironmentIndexReady] = useState(false)
+  const initialTaskLinkHandled = useRef(false)
   const [folders, setFolders] = useState<TaskFolder[]>([])
   const [rootLists, setRootLists] = useState<TaskList[]>([])
   const [hierarchyPhase, setHierarchyPhase] = useState<TaskHierarchyLoadPhase>('idle')
@@ -2144,14 +2145,23 @@ export default function TaskWorkspace() {
     return () => observer.disconnect()
   }, [sidebarCollapsed])
   useEffect(() => {
+    // The initial environment selection clears the previous detail just like
+    // a real environment switch. Consume a task link only after that reset,
+    // and never replay it on a later navigation or inventory refresh.
+    if (!environmentIndexReady || initialTaskLinkHandled.current) return
+    initialTaskLinkHandled.current = true
     const route = new URLSearchParams(window.location.search)
     const taskFromURL = route.get('task')
-    if (taskFromURL) {
-      const attention = route.get('attention')
-      if (attention === 'overdue') setPendingAttentionTaskId(taskFromURL)
-      else if (attention !== 'my-work') setSelectedTaskId(taskFromURL)
-    }
-  }, [])
+    if (!taskFromURL || route.get('work_view') || selectedTaskIdRef.current) return
+    const attention = route.get('attention')
+    if (attention === 'my-work' || !activeEnvironment || !currentUserId || !currentAccountId ||
+        activeEnvironment.account_id !== currentAccountId ||
+        !(activeEnvironment.capabilities ?? activeEnvironment.permissions)?.can_view) return
+    const requestedEnvironment = route.get('environment')
+    if (requestedEnvironment && requestedEnvironment !== activeEnvironment.id) return
+    if (attention === 'overdue') setPendingAttentionTaskId(taskFromURL)
+    else setSelectedTaskId(taskFromURL)
+  }, [activeEnvironment, currentAccountId, currentUserId, environmentIndexReady])
 	useEffect(() => subscribeWebSocket(async raw => {
     const message = raw as { event?: string; data?: { action?: string; environment_id?: string; origin?: string; attachment_scope?: string; task?: Task; task_id?: string; list_id?: string; folder_id?: string; target_type?: 'task' | 'list' | 'folder' | 'environment'; target_id?: string; description?: string; updated_at?: string; version?: number; operation_id?: string; structure_changed?: boolean; hierarchy_counts?: TaskHierarchyCounts; order?: { list_id?: string; task_ids?: string[] } } }
     if (message.event !== 'task_update' && message.event !== 'task_overdue') return
