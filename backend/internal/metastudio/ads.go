@@ -451,9 +451,20 @@ func validateValues(data any, depth int, tool string) error {
 	return nil
 }
 
-func requestedEntityID(tool string, args json.RawMessage) string {
-	if tool != "ads_activate_entity" && tool != "ads_update_entity" {
-		return ""
+type entityChange struct {
+	id, status string
+}
+
+func requestedEntityChange(tool string, args json.RawMessage) entityChange {
+	var change entityChange
+	if createsPaused(tool) {
+		change.status = "PAUSED"
+		return change
+	}
+	if tool == "ads_activate_entity" {
+		change.status = "ACTIVE"
+	} else if tool != "ads_update_entity" {
+		return change
 	}
 	var values map[string]any
 	d := json.NewDecoder(bytes.NewReader(args))
@@ -461,18 +472,27 @@ func requestedEntityID(tool string, args json.RawMessage) string {
 	if d.Decode(&values) == nil {
 		for _, key := range []string{"entity_id", "id"} {
 			if id := fmt.Sprint(values[key]); organicID.MatchString(id) {
-				return id
+				change.id = id
+				break
+			}
+		}
+		if tool == "ads_update_entity" {
+			for _, key := range []string{"configured_status", "status"} {
+				if value, ok := values[key].(string); ok {
+					change.status = strings.ToUpper(strings.TrimSpace(value))
+					break
+				}
 			}
 		}
 	}
-	return ""
+	return change
 }
 
 // A successful JSON-RPC envelope confirms transport, not the requested
 // change. Look only in acknowledgements, never in diagnostic collections or
 // echoed arguments. A negative acknowledgement overrides a positive one,
 // including across text blocks and structuredContent.
-func writeAcknowledgement(tool, expected string, v any, depth int) (confirmed, failed bool) {
+func writeAcknowledgement(tool string, expected entityChange, v any, depth int) (confirmed, failed bool) {
 	if depth > 4 {
 		return false, false
 	}
@@ -484,9 +504,9 @@ func writeAcknowledgement(tool, expected string, v any, depth int) (confirmed, f
 			return writeAcknowledgement(tool, expected, data[0], depth+1)
 		}
 	case map[string]any:
-		if expected != "" {
+		if expected.id != "" {
 			for _, key := range []string{"id", "entity_id"} {
-				if id, exists := data[key]; exists && fmt.Sprint(id) != expected {
+				if id, exists := data[key]; exists && fmt.Sprint(id) != expected.id {
 					return false, true
 				}
 			}
@@ -500,17 +520,26 @@ func writeAcknowledgement(tool, expected string, v any, depth int) (confirmed, f
 		if data["isError"] == true || hasWriteError(data["error"]) || hasWriteError(data["errors"]) {
 			return false, true
 		}
+		// An ID or success flag cannot override a contradictory configured
+		// state. Effective delivery can still depend on review or a parent.
 		for _, k := range []string{"status", "initial_status", "configured_status"} {
-			status, _ := data[k].(string)
-			switch strings.ToUpper(strings.TrimSpace(status)) {
+			raw, exists := data[k]
+			if !exists {
+				continue
+			}
+			status, _ := raw.(string)
+			status = strings.ToUpper(strings.TrimSpace(status))
+			switch status {
 			case "ERROR", "FAILED", "REJECTED", "FAILURE", "CANCELLED", "CANCELED":
 				return false, true
-			case "ACTIVE", "ENABLED":
-				if createsPaused(tool) {
-					return false, true
-				}
 			case "SUCCESS", "SUCCEEDED", "COMPLETED":
-				confirmed = true
+				if k == "status" {
+					confirmed = true
+					continue
+				}
+			}
+			if expected.status != "" && (k != "initial_status" || createsPaused(tool)) && status != expected.status {
+				return false, true
 			}
 		}
 		confirmed = confirmed || hasWriteReceipt(tool, data)
@@ -616,7 +645,7 @@ func (c Ads) Call(ctx context.Context, token string, tool Tool, args json.RawMes
 	if response.Failure {
 		return out, notice("Meta rechazó la operación. Revisa el activo, los datos y los permisos en Meta.")
 	}
-	expected := requestedEntityID(tool.Name, args)
+	expected := requestedEntityChange(tool.Name, args)
 	confirmed := !writing
 	for _, block := range response.Content {
 		if block.Type != "text" || strings.TrimSpace(block.Text) == "" {

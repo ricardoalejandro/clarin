@@ -304,15 +304,15 @@ func (r MetaStore) Save(ctx context.Context, o MetaOperation) (MetaOperation, er
 	}
 	return o, err
 }
-func (r MetaStore) Confirm(ctx context.Context, a MetaActor, id uuid.UUID, revision int64) (MetaOperation, error) {
+func (r MetaStore) Confirm(ctx context.Context, a MetaActor, id uuid.UUID, revision int64, minimumValidity time.Duration) (MetaOperation, error) {
 	o := MetaOperation{Actor: a}
 	err := r.DB.QueryRow(ctx, `UPDATE meta_studio_operations o SET state=CASE WHEN scheduled_at IS NULL THEN 'queued' ELSE 'scheduled' END,
  revision=revision+1,updated_at=now(),approved_at=now(),due_at=coalesce(scheduled_at,now())
  WHERE account_id=$1 AND user_id=$2 AND id=$3 AND revision=$4 AND review_session=$5
  AND state='review' AND review_until>now() AND (scheduled_at IS NULL OR scheduled_at>now())
  AND EXISTS(SELECT FROM meta_studio_connections c WHERE c.account_id=o.account_id AND c.user_id=o.user_id AND c.provider=o.provider
-   AND c.generation=o.generation AND c.can_write AND (c.expires_at IS NULL OR c.expires_at>coalesce(o.scheduled_at,now())+interval '1 minute'))
- RETURNING `+opColumns, a.Account, a.User, id, revision, a.Session).Scan(o.fields()...)
+   AND c.generation=o.generation AND c.can_write AND (c.expires_at IS NULL OR c.expires_at>coalesce(o.scheduled_at,now())+$6::bigint*interval '1 second'))
+ RETURNING `+opColumns, a.Account, a.User, id, revision, a.Session, int64(max(minimumValidity, time.Minute)/time.Second)).Scan(o.fields()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, ErrMetaConflict
 	}

@@ -4,7 +4,7 @@ import type { AdResult, CatalogResult, Fields, Operation, OperationData, Tool } 
 const steps = {
   ads_create_campaign: { next: 'ads_create_ad_set', identifiers: ['campaign_id'], title: 'Preparar conjunto de anuncios' },
   ads_create_ad_set: { next: 'ads_create_creative', identifiers: ['ad_set_id', 'adset_id'], title: 'Preparar contenido' },
-  ads_create_creative: { next: 'ads_create_ad', identifiers: ['creative_id'], title: 'Preparar anuncio' },
+  ads_create_creative: { next: 'ads_create_ad', identifiers: ['creative_id', 'ad_creative_id'], title: 'Preparar anuncio' },
 }
 export type AdStep = { tool: Tool; title: string; context: Fields; id: string; generation: string }
 export type CreativeOrigin = { draft: string; generation: string; account: string; adSet: string }

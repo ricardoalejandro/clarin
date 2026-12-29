@@ -14,6 +14,43 @@ import (
 	"time"
 )
 
+const (
+	instagramContainerWait = time.Second
+	instagramVideoWait     = time.Minute
+	facebookUploadWait     = time.Second
+	facebookPhaseWait      = 15 * time.Second
+)
+
+// MinimumWait counts the mandatory waits before the final authorized step,
+// even when Meta finishes processing immediately. Private references keep
+// the original extension until the worker resolves them to signed URLs.
+func (p Post) MinimumWait() time.Duration {
+	if p.Platform == "facebook" {
+		if p.Format == "reel" {
+			return facebookUploadWait + 2*facebookPhaseWait
+		}
+		return 0
+	}
+	var wait time.Duration
+	if p.Format == "carousel" {
+		wait = instagramContainerWait // Parent after all children are ready.
+	}
+	for _, media := range p.Media {
+		var kind string
+		if file, private := strings.CutPrefix(media, "asset:"); private {
+			kind = mediaPathKind(file)
+		} else {
+			kind = mediaKind(media)
+		}
+		if kind == "video" {
+			wait += instagramVideoWait
+		} else {
+			wait += instagramContainerWait
+		}
+	}
+	return wait
+}
+
 // Persist only provider IDs and progress. The seal binds every transition to
 // this exact post, API version and authorization, even after a worker restart.
 type organicCursor struct {
@@ -190,7 +227,7 @@ func (g Organic) advanceInstagram(ctx context.Context, token string, page organi
 	fields := url.Values{}
 	children := p.Format == "carousel"
 	step := "ig_container"
-	delay := time.Second
+	delay := instagramContainerWait
 	if children && len(c.Children) == len(p.Media) {
 		fields.Set("media_type", "CAROUSEL")
 		fields.Set("children", strings.Join(c.Children, ","))
@@ -202,7 +239,7 @@ func (g Organic) advanceInstagram(ctx context.Context, token string, page organi
 		video := mediaKind(file) == "video"
 		if video {
 			fields.Set("video_url", file)
-			delay = time.Minute
+			delay = instagramVideoWait
 		} else {
 			fields.Set("image_url", file)
 		}
@@ -257,7 +294,7 @@ func (g Organic) advanceFacebookReel(ctx context.Context, token string, page org
 		if !organicID.MatchString(init.VideoID) {
 			return empty, ErrUnconfirmed
 		}
-		return g.wait(token, p, organicCursor{Step: "fb_upload", Object: init.VideoID}, time.Second)
+		return g.wait(token, p, organicCursor{Step: "fb_upload", Object: init.VideoID}, facebookUploadWait)
 	case "fb_upload":
 		// Deliberately ignore upload_url in the provider response. Only this
 		// versioned, official endpoint may receive the Page authorization header.
@@ -277,7 +314,7 @@ func (g Organic) advanceFacebookReel(ctx context.Context, token string, page org
 		if !uploaded.Success {
 			return empty, ErrUnconfirmed
 		}
-		return g.wait(token, p, organicCursor{Step: "fb_check_upload", Object: c.Object}, 15*time.Second)
+		return g.wait(token, p, organicCursor{Step: "fb_check_upload", Object: c.Object}, facebookPhaseWait)
 	case "fb_check_upload", "fb_check_publish":
 		return g.checkFacebookReel(ctx, token, page, p, c)
 	}
@@ -347,7 +384,7 @@ func (g Organic) checkFacebookReel(ctx context.Context, token string, page organ
 			if !finished.Success {
 				return empty, ErrUnconfirmed
 			}
-			return g.wait(token, p, organicCursor{Step: "fb_check_publish", Object: c.Object}, 15*time.Second)
+			return g.wait(token, p, organicCursor{Step: "fb_check_publish", Object: c.Object}, facebookPhaseWait)
 		}
 	}
 	if c.Checks >= 19 {
@@ -357,5 +394,5 @@ func (g Organic) checkFacebookReel(ctx context.Context, token string, page organ
 		return empty, errOrganicMedia
 	}
 	c.Checks++
-	return g.wait(token, p, c, 15*time.Second)
+	return g.wait(token, p, c, facebookPhaseWait)
 }

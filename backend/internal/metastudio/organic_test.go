@@ -276,6 +276,9 @@ func TestOrganicInstagramPhotoReelStory(t *testing.T) {
 		g, calls := graphFixture(t, pageStep(), graphStep{"POST", "456/media", expected, `{"id":"111"}`},
 			pageStep(), igStatus("111", "ERROR"), pageStep(), igStatus("111", "EXPIRED"))
 		step := advanceStep(t, g, p, nil)
+		if step.Wait != p.MinimumWait() {
+			t.Fatalf("minimum for %s does not match the first status check", format)
+		}
 		for range 2 {
 			if _, err := g.Advance(context.Background(), fixtureUser, p, step.State); !errors.Is(err, errOrganicMedia) {
 				t.Fatal("terminal container should be abandoned")
@@ -298,12 +301,19 @@ func TestOrganicFacebookReel(t *testing.T) {
 		pageStep(), status("not_started"), graphStep{"POST", "123/video_reels", url.Values{"video_id": {"765"}, "video_state": {"PUBLISHED"}, "description": {p.Text}, "upload_phase": {"finish"}}, `{"success":true}`},
 		pageStep(), status("in_progress"), pageStep(), status("complete"))
 	var state json.RawMessage
+	var required time.Duration
 	for _, count := range []int{2, 4, 7, 9, 11} {
 		result := advanceStep(t, g, p, state)
+		if count <= 7 {
+			required += result.Wait
+		}
 		if count != calls() || (count == 11) != (result.PublishedID == "765") || (count == 7 || count == 9) != result.AwaitingConfirmation {
 			t.Fatal("wrong number of writes or premature confirmation")
 		}
 		state = result.State
+	}
+	if required != p.MinimumWait() {
+		t.Fatal("minimum for a reel must include the first check after publication")
 	}
 }
 

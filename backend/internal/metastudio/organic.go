@@ -127,7 +127,11 @@ func mediaKind(raw string) string {
 	if !ok {
 		return ""
 	}
-	switch strings.ToLower(path.Ext(u.Path)) {
+	return mediaPathKind(u.Path)
+}
+
+func mediaPathKind(file string) string {
+	switch strings.ToLower(path.Ext(file)) {
 	case ".jpg", ".jpeg":
 		return "jpeg"
 	case ".png":

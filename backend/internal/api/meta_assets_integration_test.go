@@ -299,7 +299,7 @@ func TestMetaAssetsPrivatePublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	op, err = m.store.Confirm(ctx, owner, op.ID, op.Revision)
+	op, err = m.store.Confirm(ctx, owner, op.ID, op.Revision, metaContent{Post: &post}.minimumValidity())
 	if err != nil {
 		t.Fatal(err)
 	}

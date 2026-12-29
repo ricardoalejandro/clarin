@@ -171,15 +171,22 @@ func (m *metaStudio) verify(ctx context.Context, data *metaContent, o repository
 	return t.Validate(data.Arguments)
 }
 
-func metaTimeValid(at *time.Time, conn repository.MetaConnection) bool {
-	due := time.Now()
-	if at != nil {
-		if at.Before(due.Add(30*time.Second)) || at.After(due.AddDate(1, 0, 0)) {
-			return false
-		}
-		due = *at
+const metaShortGrant = "La conexión con Meta vence antes de que se pueda completar la publicación. Adelanta la hora o renueva la conexión."
+
+// Every worker step requires over a minute of valid access, including the
+// last status check. Use the same minimum at review and atomic confirmation.
+func (data metaContent) minimumValidity() time.Duration {
+	if data.Post == nil {
+		return time.Minute
 	}
-	return conn.Expires == nil || conn.Expires.After(due.Add(time.Minute))
+	return time.Minute + data.Post.MinimumWait()
+}
+
+func metaGrantCovers(now time.Time, scheduled, expires *time.Time, minimum time.Duration) bool {
+	if scheduled != nil {
+		now = *scheduled
+	}
+	return expires == nil || expires.After(now.Add(minimum))
 }
 
 func (m *metaStudio) save(c *fiber.Ctx) error {
@@ -229,11 +236,15 @@ func (m *metaStudio) save(c *fiber.Ctx) error {
 		if err != nil {
 			return metaProviderFailure(c, err)
 		}
-		if !metaTimeValid(o.ScheduledAt, src.conn) {
-			return mcpFail(c, 422, "Elige una fecha futura dentro del próximo año y anterior al vencimiento de tu conexión.")
+		now := time.Now()
+		if at := o.ScheduledAt; at != nil && (at.Before(now.Add(30*time.Second)) || at.After(now.AddDate(1, 0, 0))) {
+			return mcpFail(c, 422, "Elige una fecha dentro del próximo año y deja al menos 30 segundos antes del envío.")
 		}
 		if err = m.verify(c.Context(), &data, o, src); err != nil {
 			return metaProviderFailure(c, err)
+		}
+		if !metaGrantCovers(now, o.ScheduledAt, src.conn.Expires, data.minimumValidity()) {
+			return mcpFail(c, 422, metaShortGrant)
 		}
 		o.State = "review"
 		o.Generation = &src.conn.Version
@@ -278,7 +289,22 @@ func (m *metaStudio) confirm(c *fiber.Ctx) error {
 	if in.Phrase != required[o.Mode] {
 		return mcpFail(c, 422, "Escribe la confirmación que aparece en la revisión.")
 	}
-	o, err = m.store.Confirm(c.Context(), a.MetaActor, id, in.Revision)
+	data, err := m.openContent(o)
+	if err != nil {
+		return metaFailure(c, err)
+	}
+	minimum := data.minimumValidity()
+	confirmed, err := m.store.Confirm(c.Context(), a.MetaActor, id, in.Revision, minimum)
+	// An immediate post may have lost its processing window while the
+	// operator was reading the review. Only diagnose the original grant.
+	if errors.Is(err, repository.ErrMetaConflict) && o.Provider == metastudio.Social {
+		connections, _ := m.store.Connections(c.Context(), a.MetaActor)
+		for _, conn := range connections {
+			if conn.Provider == o.Provider && conn.Version == *o.Generation && !metaGrantCovers(time.Now(), o.ScheduledAt, conn.Expires, minimum) {
+				return mcpFail(c, 422, metaShortGrant)
+			}
+		}
+	}
 	if err != nil {
 		return metaFailure(c, err)
 	}
@@ -286,7 +312,7 @@ func (m *metaStudio) confirm(c *fiber.Ctx) error {
 	case m.wake <- struct{}{}:
 	default:
 	}
-	return c.JSON(fiber.Map{"success": true, "operation": o})
+	return c.JSON(fiber.Map{"success": true, "operation": confirmed})
 }
 
 func (m *metaStudio) cancel(c *fiber.Ctx) error {

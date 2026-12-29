@@ -52,7 +52,7 @@ const titles: Record<string, string> = {
 const fields: Record<string, string> = {
   id: 'Identificador', name: 'Nombre', ad_account_id: 'Cuenta publicitaria', account_id: 'Cuenta publicitaria',
   campaign_id: 'ID de campaña', campaign_name: 'Nombre de campaña', adset_id: 'ID del conjunto de anuncios', ad_set_id: 'ID del conjunto de anuncios',
-  ad_id: 'ID de anuncio', creative_id: 'ID de contenido', page_id: 'Página de Facebook', instagram_actor_id: 'Cuenta de Instagram',
+  ad_id: 'ID de anuncio', creative_id: 'ID de contenido', ad_creative_id: 'ID de contenido', page_id: 'Página de Facebook', instagram_actor_id: 'Cuenta de Instagram',
   business_id: 'ID del negocio', catalog_id: 'Catálogo', ig_media_id: 'Publicación de Instagram', instagram_media_id: 'Publicación de Instagram',
   ig_post_id: 'Publicación de Instagram', instagram_post_id: 'Publicación de Instagram', custom_audience_id: 'ID del público',
   level: 'Nivel del informe', entity_type: 'Tipo de activo', entity_id: 'ID de activo', fields: 'Campos', objective: 'Objetivo',
@@ -117,22 +117,52 @@ export function sortTools(tools: Tool[]) {
   return [...tools].sort((a, b) => rank(a) - rank(b) || toolTitle(a.name, a).localeCompare(toolTitle(b.name, b), 'es'))
 }
 
+function localReference(ref: string, root: Schema) {
+  const path = ref.slice(2).split('/').map(s => s.replaceAll('~1', '/').replaceAll('~0', '~'))
+  let current: unknown = root
+  for (const part of path) {
+    if (!current || typeof current !== 'object' || !Object.hasOwn(current, part)) return
+    current = (current as Fields)[part]
+  }
+  if (current && typeof current === 'object') return current as Schema
+}
+
 export function resolveSchema(spec: Schema, root: Schema, depth = 0): Schema {
   if (!spec || depth > 6) return {}
   if (spec.$ref?.startsWith('#/')) {
-    const path = spec.$ref.slice(2).split('/').map(s => s.replaceAll('~1', '/').replaceAll('~0', '~'))
-    let current: unknown = root
-    for (const part of path) {
-      if (!current || typeof current !== 'object' || !Object.hasOwn(current, part)) return {}
-      current = (current as Fields)[part]
-    }
+    const current = localReference(spec.$ref, root)
+    if (!current) return {}
     const { $ref: _, ...rest } = spec
-    return { ...resolveSchema(current as Schema, root, depth + 1), ...rest }
+    return { ...resolveSchema(current, root, depth + 1), ...rest }
   }
   const choices = (spec.oneOf || spec.anyOf)?.filter(item => item.type !== 'null')
   if (choices?.length === 1) return { ...spec, ...resolveSchema(choices[0], root, depth + 1) }
   if (spec.allOf?.length === 1) return { ...resolveSchema(spec.allOf[0], root, depth + 1), ...spec }
   return spec
+}
+
+// Keep all declared top-level fields of paused creations, including siblings
+// of a reference. Never choose between distinct alternatives for the user.
+function creationSchema(root: Schema): Schema {
+  const properties = new Map<string, Schema>()
+  const required = new Set<string>()
+  const pending = new Set([root])
+  for (const schema of pending) {
+    for (const [name, field] of Object.entries(schema.properties ?? {})) {
+      if (!properties.has(name)) properties.set(name, field)
+    }
+    for (const name of schema.required ?? []) required.add(name)
+    if (schema.$ref?.startsWith('#/')) {
+      const target = localReference(schema.$ref, root)
+      if (target) pending.add(target)
+    }
+    for (const part of schema.allOf ?? []) pending.add(part)
+    for (const alternatives of [schema.oneOf, schema.anyOf]) {
+      const choices = alternatives?.filter(part => part.type !== 'null')
+      if (choices?.length === 1) pending.add(choices[0])
+    }
+  }
+  return { properties: Object.fromEntries(properties), required: [...required] }
 }
 export function fieldType(schema: Schema) {
   const type = Array.isArray(schema.type) ? schema.type.find(v => v !== 'null') : schema.type
@@ -145,7 +175,7 @@ export function thresholdTitle(trigger: unknown) {
   return 'Umbral de presupuesto'
 }
 export function toolFields(tool: Tool, fields: Fields = {}) {
-  const schema = resolveSchema(tool.inputSchema, tool.inputSchema)
+  const schema = pausedCreation(tool.name) ? creationSchema(tool.inputSchema) : resolveSchema(tool.inputSchema, tool.inputSchema)
   const required = schema.required || []
   const rule = tool.name === 'clarin_change_ads_rule'
   const id = ['ad_account_id', 'account_id', 'business_id', 'name', 'campaign_name']
@@ -194,7 +224,7 @@ export function blankArguments(tool: Tool, context: Fields = {}) {
   for (const { key, schema } of toolFields(tool)) {
     if (pausedCreation(tool.name) && statusField(key)) input[key] = 'PAUSED'
     else if (schema.const != null) input[key] = schema.const
-    else if (['ad_account_id', 'account_id', 'campaign_id', 'adset_id', 'ad_set_id', 'creative_id'].includes(key) && typeof context[key] === 'string' && fieldType(schema) === 'string') input[key] = context[key]
+    else if (['ad_account_id', 'account_id', 'campaign_id', 'adset_id', 'ad_set_id', 'creative_id', 'ad_creative_id'].includes(key) && typeof context[key] === 'string' && fieldType(schema) === 'string') input[key] = context[key]
   }
   return input
 }

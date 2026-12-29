@@ -73,6 +73,29 @@ describe('Formularios creados desde el catálogo de la cuenta', () => {
       expect(creationArguments(tool(action, ['status']), original)).toBe(original)
     }
   })
+  it('conserva la pausa y los campos obligatorios de las partes del esquema de creación', () => {
+    const name = { properties: { name: { type: 'string' } }, required: ['name'] }
+    const state = { properties: { initial_status: { type: 'string' } } }
+    const schemas: Schema[] = [
+      { allOf: [name, state] },
+      { ...name, $defs: { state }, $ref: '#/$defs/state' },
+      { ...state, definitions: { name }, $ref: '#/definitions/name' },
+      { allOf: [{ $ref: '#/$defs/base' }, name], $defs: { base: { ...state, $ref: '#/$defs/base' } } },
+    ]
+    for (const schema of schemas) {
+      const spec = tool('ads_create_campaign', [], schema)
+      expect(firstMissing(spec, {})).toBe('name')
+      expect(blankArguments(spec)).toEqual({ initial_status: 'PAUSED' })
+      expect(creationArguments(spec, { name: 'Mayo' })).toEqual({ name: 'Mayo', initial_status: 'PAUSED' })
+      expect(creationArguments(spec, { initial_status: 'ACTIVE' })).toEqual({ initial_status: 'ACTIVE' })
+    }
+  })
+  it('no deduce el estado a partir de un campo anidado o una alternativa ambigua', () => {
+    const state = { properties: { status: { type: 'string' } } }
+    for (const schema of [{ properties: { targeting: state } }, { oneOf: [state, {}] }, { anyOf: [{}, state] }]) {
+      expect(blankArguments(tool('ads_create_ad', [], schema))).toEqual({})
+    }
+  })
   it('adapta los límites y disparadores de reglas a la acción elegida', () => {
     const rule = tool('clarin_change_ads_rule', [], { properties: {
       action: { type: 'string', enum: ['all', 'edit_budget', 'edit_catalog_products'] },
@@ -87,6 +110,17 @@ describe('Formularios creados desde el catálogo de la cuenta', () => {
 })
 
 describe('Flujo de campaña', () => {
+  it('acepta ambos nombres de contenido y descarta identificadores contradictorios', () => {
+    const alternate = tool('ads_create_ad', ['ad_account_id', 'ad_creative_id'])
+    for (const [next, key] of [[ad, 'creative_id'], [alternate, 'ad_creative_id']] as const) {
+      const tools = { ...catalog, catalog: { tools: [next] } }
+      for (const result of [{ ad_creative_id: '29' }, { creative_id: '29' }, { creative_id: 29, ad_creative_id: '29' }]) {
+        const step = nextAdStep(operation(creative, result), tools)!
+        expect(blankArguments(step.tool, step.context)).toMatchObject({ [key]: '29' })
+      }
+      expect(nextAdStep(operation(creative, { creative_id: '29', ad_creative_id: '30' }), tools)).toBeUndefined()
+    }
+  })
   it('usa la fila seleccionada sólo si los identificadores coinciden y no están redondeados', () => {
     expect(accountFromRow({ id: 'act_103', account_id: account })).toEqual({ account_id: account, ad_account_id: account })
     expect(accountFromRow({ id: 'act_104', account_id: account })).toBeUndefined()

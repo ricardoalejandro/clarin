@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -221,25 +222,72 @@ func TestAdsCreationLocalStatus(t *testing.T) {
 
 func TestAdsActivationReceipt(t *testing.T) {
 	for _, name := range []string{"ads_activate_entity", "ads_update_entity"} {
-		id := requestedEntityID(name, json.RawMessage(`{"entity_id":"1234567890123456789"}`))
-		if id != "1234567890123456789" {
+		change := requestedEntityChange(name, json.RawMessage(`{"entity_id":"1234567890123456789"}`))
+		if change.id != "1234567890123456789" {
 			t.Fatal("lost entity id")
 		}
-		ok, failed := writeAcknowledgement(name, id, map[string]any{"result": map[string]any{"id": json.Number(id)}}, 0)
+		ok, failed := writeAcknowledgement(name, change, map[string]any{"result": map[string]any{"id": json.Number(change.id)}}, 0)
 		if !ok || failed {
 			t.Fatal("valid receipt refused")
 		}
 		for _, key := range []string{"id", "entity_id"} {
-			if ok, failed := writeAcknowledgement(name, id, map[string]any{"success": true, "data": map[string]any{key: "1234567890123456790"}}, 0); ok || !failed {
+			if ok, failed := writeAcknowledgement(name, change, map[string]any{"success": true, "data": map[string]any{key: "1234567890123456790"}}, 0); ok || !failed {
 				t.Fatal("wrong entity confirmed")
 			}
 		}
 	}
-	if ok, failed := writeAcknowledgement("ads_create_ad_set", "", map[string]any{"campaign_id": "123"}, 0); ok || failed {
+	if ok, failed := writeAcknowledgement("ads_create_ad_set", entityChange{}, map[string]any{"campaign_id": "123"}, 0); ok || failed {
 		t.Fatal("accepted parent campaign as ad set")
 	}
-	if ok, failed := writeAcknowledgement("ads_create_upload_url", "", map[string]any{"upload_url": "https://example.invalid/upload"}, 0); !ok || failed {
+	if ok, failed := writeAcknowledgement("ads_create_upload_url", entityChange{}, map[string]any{"upload_url": "https://example.invalid/upload"}, 0); !ok || failed {
 		t.Fatal("rejected upload instructions")
+	}
+}
+
+func TestAdsEntityStatusReceipts(t *testing.T) {
+	const pause = `{"entity_id":"123","status":"PAUSED"}`
+	const activate = `{"id":123}`
+	for _, tc := range []struct {
+		name, tool, args, result string
+		want                     error
+	}{
+		{"pause still active", "ads_update_entity", pause, `{"structuredContent":{"entity_id":"123","configured_status":"ACTIVE"}}`, ErrUnconfirmed},
+		{"activation still paused", "ads_activate_entity", activate, `{"structuredContent":{"success":true,"result":{"id":"123","status":"paused"}}}`, ErrUnconfirmed},
+		{"text contradicts structured", "ads_activate_entity", activate, `{"content":[{"type":"text","text":"{\"data\":[{\"configured_status\":\"PAUSED\"}]}"}],"structuredContent":{"id":123,"status":"ACTIVE"}}`, ErrUnconfirmed},
+		{"structured contradicts text", "ads_update_entity", pause, `{"content":[{"type":"text","text":"true"}],"structuredContent":{"result":{"data":{"status":"ENABLED"}}}}`, ErrUnconfirmed},
+		{"activation by update", "ads_update_entity", `{"id":"123","configured_status":"ACTIVE"}`, `{"structuredContent":{"status":"SUCCESS","data":{"configured_status":"PAUSED"}}}`, ErrUnconfirmed},
+		{"activation archived", "ads_activate_entity", activate, `{"structuredContent":{"entity_id":"123","configured_status":"ARCHIVED"}}`, ErrUnconfirmed},
+		{"paused receipt", "ads_update_entity", pause, `{"structuredContent":{"id":123,"status":"SUCCESS","configured_status":"PAUSED"}}`, nil},
+		{"different effective delivery", "ads_activate_entity", activate, `{"structuredContent":{"id":123,"configured_status":"ACTIVE","effective_status":"CAMPAIGN_PAUSED"}}`, nil},
+		{"no status requested", "ads_update_entity", `{"id":"123","name":"Mayo"}`, `{"structuredContent":{"id":123,"configured_status":"PAUSED"}}`, nil},
+		{"no status returned", "ads_update_entity", pause, `{"structuredContent":{"entity_id":"123"}}`, nil},
+		{"success only", "ads_activate_entity", activate, `{"structuredContent":{"success":true}}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := Ads{HTTP: &http.Client{Transport: metaRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				var message struct{ Method string }
+				if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+					t.Fatal(err)
+				}
+				if calls == 1 && message.Method == "initialize" {
+					return adsResponse(200, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601}}`), nil
+				}
+				if calls != 2 || message.Method != "tools/call" {
+					t.Fatal("unexpected call or retry", message.Method)
+				}
+				recorder := httptest.NewRecorder()
+				recorder.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(recorder, `{"jsonrpc":"2.0","id":2,"result":%s}`, tc.result)
+				return recorder.Result(), nil
+			})}}
+			tool := Tool{Name: tc.tool, Schema: json.RawMessage(`{"type":"object"}`)}
+			_, err := client.Call(t.Context(), testAdsToken, tool, json.RawMessage(tc.args))
+			if !errors.Is(err, tc.want) || calls != 2 {
+				t.Fatalf("got %v after %d calls, want %v after one initialization and one write", err, calls, tc.want)
+			}
+		})
 	}
 }
 
