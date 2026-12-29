@@ -171,14 +171,21 @@ test.describe('Contact identity integrity on the isolated real API', () => {
     expect(await history.getAttribute('aria-expanded')).toBe('false')
     expect(cursors).toHaveLength(0)
     await history.click()
-    const region = page.locator('#crm-contact-history-content')
+    const region = page.getByRole('region', { name: 'Observaciones del contacto', exact: true })
+    await expect(history).toHaveAttribute('aria-expanded', 'true')
     await expect(region.locator('article').first()).toBeVisible()
+    const rows = region.locator('article')
+    const more = region.getByRole('button', { name: 'Mostrar más', exact: true })
+    // Opening the history can still be fetching its first page. The button
+    // temporarily reads “Cargando…” while that request is pending.
     for (let i = 0; i < 100; i++) {
-      const more = region.getByRole('button', { name: 'Mostrar más', exact: true })
-      if (!await more.count()) break
+      if (await rows.count() === profile.observation_count) break
+      await expect(more).toBeEnabled()
+      const before = await rows.count()
       await more.click()
-      await expect(region.getByRole('button', { name: 'Cargando…', exact: true })).toHaveCount(0)
+      await expect.poll(() => rows.count()).toBeGreaterThan(before)
     }
+    await expect(more).toHaveCount(0)
     await expect(region.locator('article')).toHaveCount(profile.observation_count)
     expect(cursors.filter(Boolean).length).toBeGreaterThanOrEqual(4)
     expect(new Set(cursors).size).toBe(cursors.length)
@@ -205,7 +212,7 @@ test.describe('Contact identity integrity on the isolated real API', () => {
   test('filtered contact CSV is generated from the applied real search and preserves Unicode', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 900 })
     await page.goto(`${lab!.base_url}/dashboard/contacts`, { waitUntil: 'commit' })
-    const search = page.getByPlaceholder('Buscar por nombre, teléfono, email...')
+    const search = page.getByLabel('Buscar por nombre, teléfono, @usuario, correo, DNI o ID', { exact: true })
     const searched = page.waitForResponse(response => {
       const url = new URL(response.url())
       return url.pathname === '/api/contacts' && url.searchParams.get('search') === lab!.fixture.contact_name && response.ok()

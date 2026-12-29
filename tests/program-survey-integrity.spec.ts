@@ -47,14 +47,30 @@ test.describe('Program and survey integrity on the isolated real API', () => {
       await page.setViewportSize({ width, height: 900 })
       await page.goto(`${lab!.base_url}/dashboard/programs/${lab!.fixture.program_id}`, { waitUntil: 'commit' })
       await expect(page.getByText(lab!.fixture.contact_name, { exact: true }).first()).toBeVisible()
-      const mobileSections = page.getByRole('button', { name: /^Cambiar sección\. Actual:/ })
-      if (await mobileSections.isVisible()) {
-        await mobileSections.focus()
-        await page.keyboard.press('Enter')
-        const choices = page.getByRole('dialog', { name: 'Secciones del programa', exact: true })
-        await expectInViewport(page, choices)
-        await choices.getByRole('button', { name: /^Encuestas Aplicaciones y resultados/ }).click()
-      } else await page.getByRole('button', { name: 'Encuestas', exact: true }).click()
+      const mobileSections = page.getByRole('tablist', { name: 'Secciones del programa' })
+      const surveys = page.getByRole('button', { name: 'Encuestas', exact: true })
+      // Wait for the intended layout instead of sampling the first render
+      // while the workspace is measuring its container.
+      if (width < 700) {
+        // Compact program navigation exposes only participants and sessions.
+        // Read the survey through its own results page at every viewport.
+        await expectInViewport(page, mobileSections)
+        const participants = mobileSections.getByRole('tab', { name: 'Participantes' })
+        const sessions = mobileSections.getByRole('tab', { name: 'Sesiones' })
+        await expect(participants).toHaveAttribute('aria-selected', 'true')
+        await participants.focus()
+        await page.keyboard.press('ArrowRight')
+        await expect(sessions).toBeFocused()
+        await expect(sessions).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByText('Sesiones y Asistencia', { exact: true })).toBeVisible()
+        await page.keyboard.press('ArrowLeft')
+        await expect(participants).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByText(lab!.fixture.contact_name, { exact: true }).first()).toBeVisible()
+      } else {
+        await expect(surveys).toBeVisible()
+        await surveys.click()
+        await expect(page.getByRole('heading', { name: 'Encuestas del programa', exact: true })).toBeVisible()
+      }
       await expectNoHorizontalOverflow(page)
       await page.screenshot({ path: testInfo.outputPath(`program-surveys-${width}.png`) })
       await openResults(page, lab!)
@@ -167,7 +183,7 @@ test.describe('Program and survey integrity on the isolated real API', () => {
     expect(before.responsesTotal).toBeGreaterThan(50)
     await page.goto(`${lab!.base_url}/dashboard/programs/${lab!.fixture.program_id}`, { waitUntil: 'commit' })
     await page.getByTitle('Más opciones', { exact: true }).click()
-    await page.getByRole('button', { name: 'Eliminar Programa', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Eliminar Programa', exact: true }).click()
     await expect(page.getByText(/¿Eliminar este programa vacío\?/)).toBeVisible()
     const deletion = page.waitForResponse(response => new URL(response.url()).pathname === programPath && response.request().method() === 'DELETE')
     await page.getByRole('button', { name: 'Confirmar', exact: true }).click()
@@ -179,7 +195,8 @@ test.describe('Program and survey integrity on the isolated real API', () => {
     try {
       await page.getByTitle('Más opciones', { exact: true }).click()
       const archive = page.waitForRequest(request => new URL(request.url()).pathname === programPath && request.method() === 'PUT')
-      await page.getByRole('button', { name: 'Archivar', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Archivar', exact: true }).click()
+      await page.getByRole('alertdialog', { name: 'Archivar programa' }).getByRole('button', { name: 'Archivar programa', exact: true }).click()
       expect((await archive).postDataJSON().expected_updated_at).toBeTruthy()
       await expect.poll(async () => (await labRequest(page, lab!, programPath)).status).toBe('archived')
       expect(await programHistorySnapshot(page, lab!)).toEqual(before)
@@ -188,7 +205,8 @@ test.describe('Program and survey integrity on the isolated real API', () => {
       await expect(page.getByRole('link', { name: new RegExp(original.name) }).first()).toBeVisible()
       await page.goto(`${lab!.base_url}/dashboard/programs/${lab!.fixture.program_id}`, { waitUntil: 'commit' })
       await page.getByTitle('Más opciones', { exact: true }).click()
-      await page.getByRole('button', { name: 'Desarchivar', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Desarchivar', exact: true }).click()
+      await page.getByRole('alertdialog', { name: 'Desarchivar programa' }).getByRole('button', { name: 'Desarchivar programa', exact: true }).click()
       await expect.poll(async () => (await labRequest(page, lab!, programPath)).status).toBe('active')
       expect(await programHistorySnapshot(page, lab!)).toEqual(before)
     } finally {
