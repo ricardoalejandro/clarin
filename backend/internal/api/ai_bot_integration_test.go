@@ -270,7 +270,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 				control(current, "resume", 409)
 			}
 			if q == "Solicitud cruzada" {
-				s.noteAIBotManualSend(ctx, account, deviceID, chat.ID)
+				check(s.noteAIBotManualSend(ctx, account, deviceID, chat.ID))
 			}
 			if q == "Seguimiento" && (len(h) != 1 || h[0].Question != "Hola" || h[0].Answer != "De 9 a 18.") {
 				t.Error("history must include only the latest bot exchange")
@@ -286,6 +286,30 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		check(pool.QueryRow(ctx, "SELECT state FROM ai_bot_runs WHERE id=$1 AND account_id=$2", run.ID, account).Scan(&got))
 		if got != want {
 			t.Fatalf("worker state=%s, want %s", got, want)
+		}
+	}
+	// No history worker runs here. A live correction acknowledged while
+	// a question is queued must stop it before either provider is called.
+	for _, kind := range []string{"edit", "revoke"} {
+		run := enqueue("¿Abren el lunes?")
+		var original string
+		check(pool.QueryRow(ctx, `SELECT m.message_id FROM ai_bot_runs r JOIN messages m
+			ON m.account_id=r.account_id AND m.id=r.incoming_id WHERE r.account_id=$1 AND r.id=$2`, account, run.ID).Scan(&original))
+		correction := body{"original_message_id": original}
+		if kind == "edit" {
+			correction["message"] = body{"type": "text", "text": body{"body": "¿Y el martes?"}}
+		}
+		raw, err := json.Marshal(body{"id": uuid.NewString(), "from": peer, "timestamp": fmt.Sprint(time.Now().Unix() + 1), "type": kind, kind: correction})
+		check(err)
+		var m cloudWebhookMessage
+		check(json.Unmarshal(raw, &m))
+		change := cloudWebhookChange{Field: "messages", Value: cloudWebhookValue{
+			Metadata: cloudWebhookMetadata{PhoneNumberID: channel}, Messages: []cloudWebhookMessage{m},
+		}}
+		check(s.processWhatsAppCloudWebhook(ctx, cloudWebhookPayload{Entry: []cloudWebhookEntry{{ID: "80000000068", Changes: []cloudWebhookChange{change}}}}))
+		worker.process(ctx, *run)
+		if answered != 0 || sends != 0 {
+			t.Fatalf("bot processed a question after %s", kind)
 		}
 	}
 	process("Hola", "sent")

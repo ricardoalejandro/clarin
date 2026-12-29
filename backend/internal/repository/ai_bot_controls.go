@@ -5,17 +5,51 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var ErrAIBotLoop = errors.New("El bot detectó una conversación repetitiva y la derivó al equipo.")
 var ErrAIBotControl = errors.New("La conversación ha cambiado. Actualiza la lista antes de continuar.")
+var ErrAIBotSending = errors.New("El asistente ya está respondiendo. Revisa la conversación antes de enviar otro mensaje.")
 
 // Match the same verified private phone on QR and Cloud without copying
 // contact data into control rows. Only the active publication may resume it.
 const aiBotPeerSQL = `sha256(convert_to(p.account_id::text||':'||p.line_phone||':'||c.jid,'UTF8'))`
 
 func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `INSERT INTO ai_bot_chat_controls(account_id,peer_digest,manual_at)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// Use the same lock as BeginAISend. A separate statement after the lock
+	// observes the winner's commit, even when both replies started together.
+	var locked uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT account_id FROM ai_bot_credentials WHERE account_id=$1 FOR UPDATE`, account).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // A never-configured account cannot have an automatic send.
+	}
+	if err != nil {
+		return err
+	}
+	var sending bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+	    SELECT FROM chats peer
+	    JOIN devices sibling ON sibling.account_id=peer.account_id AND sibling.id=peer.device_id
+	    JOIN ai_bot_runs r ON r.account_id=peer.account_id AND r.chat_id=peer.id AND r.state='sending'
+	    WHERE peer.account_id=c.account_id AND peer.jid=c.jid
+	      AND sibling.provider IN ('whatsapp_web','whatsapp_cloud_api')
+	      AND (sibling.id=d.id OR regexp_replace(sibling.phone,'[^0-9]','','g')=regexp_replace(d.phone,'[^0-9]','','g'))
+	) FROM devices d JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id
+	WHERE d.account_id=$1 AND d.id=$2 AND d.provider='whatsapp_cloud_api' AND c.id=$3`,
+		account, device, chat).Scan(&sending)
+	if err != nil {
+		return err
+	}
+	if sending {
+		return ErrAIBotSending
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO ai_bot_chat_controls(account_id,peer_digest,manual_at)
         SELECT p.account_id,`+aiBotPeerSQL+`,clock_timestamp()
         FROM ai_bot_publications p JOIN devices d ON d.account_id=p.account_id
           AND d.id=$2 AND d.provider='whatsapp_cloud_api' AND regexp_replace(d.phone,'[^0-9]','','g')=p.line_phone
@@ -24,7 +58,10 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
           AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
         ON CONFLICT(account_id,peer_digest) DO UPDATE SET manual_at=clock_timestamp(),
           updated_at=clock_timestamp(),revision=ai_bot_chat_controls.revision+1`, account, device, chat)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Both the operator view and the two send checks evaluate this same gate.

@@ -380,13 +380,23 @@ func TestCloudCoexistenceIntegration(t *testing.T) {
 	run(1)
 	check(`SELECT count(*)=1 FROM messages WHERE account_id=$1 AND message_id='wamid.image' AND cloud_media_id='2250123' AND message_type='image' AND body='adjunto'`, account)
 	edit := webhook("smb_message_echoes", `"message_echoes":[{"id":"wamid.edit","from":"16505550100","to":"16505550101","timestamp":"`+fmt.Sprint(now-50)+`","type":"edit","edit":{"original_message_id":"wamid.before","message":{"type":"text","text":{"body":"editado"}}}}]`)
+	// A pending history batch must not delay a live correction. Retries
+	// that arrive before the original need just one durable mutation.
+	post("/webhook", strings.Replace(history, "wamid.image", "wamid.later", 1), 200, false)
 	post("/webhook", edit, 200, false)
-	run(1)
+	post("/webhook", edit, 200, false)
 	check(`SELECT count(*)=1 FROM messages WHERE account_id=$1 AND message_id='wamid.before' AND is_edited AND body='editado'`, account)
 	revoke := webhook("messages", `"messages":[{"id":"wamid.rev","from":"16505550101","timestamp":"`+fmt.Sprint(now-20)+`","type":"revoke","revoke":{"original_message_id":"wamid.image"}}]`)
 	post("/webhook", revoke, 200, false)
-	run(1)
+	post("/webhook", revoke, 200, false)
 	check(`SELECT count(*)=1 FROM messages WHERE account_id=$1 AND message_id='wamid.image' AND is_revoked AND cloud_media_id IS NULL AND body IS NULL`, account)
+	earlyRevoke := strings.NewReplacer("wamid.rev", "wamid.early", "wamid.image", "wamid.later").Replace(revoke)
+	post("/webhook", earlyRevoke, 200, false)
+	post("/webhook", earlyRevoke, 200, false)
+	check(`SELECT count(*)=2 AND count(*) FILTER (WHERE kind='mutation')=1 FROM cloud_sync_batches
+		WHERE account_id=$1 AND device_id=$2 AND state='pending'`, account, d.ID)
+	run(2)
+	check(`SELECT count(*)=1 FROM messages WHERE account_id=$1 AND message_id='wamid.later' AND is_revoked`, account)
 	window, err := repos.Message.GetByChatID(ctx, editedChat, 80, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -587,6 +597,20 @@ func TestCloudCoexistenceIntegration(t *testing.T) {
 	post("/webhook", changedPhone, 200, false)
 	check(`SELECT count(*)=1 AND bool_and(cloud_address_retired_at IS NOT NULL AND customer_service_window_expires_at IS NULL) FROM chats WHERE account_id=$1 AND device_id=$2 AND jid='16505550101@s.whatsapp.net'`, account, d.ID)
 	check(`SELECT NOT EXISTS(SELECT FROM messages WHERE account_id=$1 AND message_id IN ('wamid.sys','wamid.sys2','wamid.lateOld')) AND NOT EXISTS(SELECT FROM whatsapp_opt_ins WHERE account_id=$1 AND phone='16505550103')`, account)
+	// An address-change event can arrive before the first delivery for its
+	// former number. Neither a replay nor the replay with a new alias may
+	// create a contact, reopen the service window, or confer permission.
+	earlyChange := strings.NewReplacer("16505550101", "16505550197", "wamid.sys2", "wamid.number-first").Replace(changedPhone)
+	late := strings.NewReplacer("16505550101", "16505550197", "wamid.livephone", "wamid.number-late").Replace(live)
+	post("/webhook", earlyChange, 200, false)
+	post("/webhook", earlyChange, 200, false)
+	post("/webhook", late, 200, false)
+	post("/webhook", strings.Replace(late, "wamid.number-late", `wamid.number-alias","from_user_id":"PE.999914`, 1), 200, false)
+	check(`SELECT NOT EXISTS(SELECT FROM chats WHERE account_id=$1 AND device_id=$2 AND jid='16505550197@s.whatsapp.net')
+	 AND NOT EXISTS(SELECT FROM whatsapp_opt_ins WHERE account_id=$1 AND phone='16505550197')
+	 AND NOT EXISTS(SELECT FROM contacts WHERE account_id=$1 AND phone='16505550197')
+	 AND NOT EXISTS(SELECT FROM messages WHERE account_id=$1 AND message_id IN ('wamid.number-late','wamid.number-alias'))`, account, d.ID)
+
 	post("/pause/"+device, `{"confirm":true}`, 200, false)
 	post("/webhook", event("ACCOUNT_RECONNECTED", 33), 200, false)
 	post("/webhook", strings.Replace(private, "wamid.live", "wamid.after", 1), 200, false)

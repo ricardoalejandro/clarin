@@ -21,6 +21,25 @@ import (
 	"github.com/naperu/clarin/pkg/config"
 )
 
+func TestCloudManualReservationProblem(t *testing.T) {
+	if cloudManualReservationProblem(nil) != nil {
+		t.Fatal("confirmed reservation rejected")
+	}
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("private detail: %w", repository.ErrAIBotSending), "ai_bot_sending"},
+		{fmt.Errorf("private detail: %w", context.DeadlineExceeded), "ai_bot_reservation_unavailable"},
+		{(&Server{}).noteAIBotManualSend(context.Background(), uuid.New(), uuid.New(), uuid.New()), "ai_bot_reservation_unavailable"},
+	} {
+		problem := cloudManualReservationProblem(tc.err)
+		if problem == nil || problem.status != 409 || problem.code != tc.code || strings.Contains(problem.message, "private detail") {
+			t.Fatalf("unsafe pre-send response for %q", tc.code)
+		}
+	}
+}
+
 func TestCloudConsentWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -331,6 +350,25 @@ func TestCloudSendSafetyIntegration(t *testing.T) {
 		t.Fatal("invalid preflight reached Meta")
 	}
 
+	// A manual opt-in cannot restore a retired phone. Other lines in the
+	// same account have separate evidence for this address.
+	const former = "16505550197@s.whatsapp.net"
+	if err := s.cloudSync().RetireAddress(ctx, account, device.ID, "", "", former, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := s.cloudSync().PhoneRetired(ctx, account, second.ID, former); err != nil || retired {
+		t.Fatal("retirement crossed a line", err)
+	}
+	body = start()
+	body["to"] = "16505550197"
+	call("/send", body, 409, "cloud_number_changed")
+	unchanged()
+	check(`SELECT NOT EXISTS(SELECT FROM chats WHERE account_id=$1)
+	  AND NOT EXISTS(SELECT FROM whatsapp_opt_ins WHERE account_id=$1 AND phone='16505550197')`, account)
+	if sends != 0 {
+		t.Fatal("retired phone reached the transport")
+	}
+
 	operation := uuid.NewString()
 	body = start()
 	body["client_operation_id"] = operation
@@ -356,7 +394,35 @@ func TestCloudSendSafetyIntegration(t *testing.T) {
 	body["to"] = "16505550104"
 	call("/send", body, 409, "chat_binding_changed")
 	delete(body, "to")
+	// The first send needed no AI setup. Once the account has a bot,
+	// neither an in-flight reply nor a reservation timeout may reach Meta.
+	check(`SELECT NOT EXISTS(SELECT FROM ai_bot_credentials WHERE account_id=$1)
+		AND NOT EXISTS(SELECT FROM ai_bot_chat_controls WHERE account_id=$1)`, account)
+	body["client_operation_id"] = uuid.NewString()
+	exec(`INSERT INTO ai_bot_credentials(account_id,updated_by) VALUES($1,$2)`, account, user)
+	exec(`INSERT INTO ai_bot_runs(account_id,bot_id,publication_id,chat_id,contact_id,binding_revision,incoming_id,incoming_digest,state)
+		VALUES($1,gen_random_uuid(),gen_random_uuid(),$2,$3,0,gen_random_uuid(),sha256('fixture'::bytea),'sending')`, account, chat, contact)
+	call("/send", body, 409, "ai_bot_sending")
+	exec(`DELETE FROM ai_bot_runs WHERE account_id=$1`, account)
+	func() {
+		hold, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback(ctx)
+		if _, err := hold.Exec(ctx, `SELECT FROM ai_bot_credentials WHERE account_id=$1 FOR UPDATE`, account); err != nil {
+			t.Fatal(err)
+		}
+		call("/send", body, 409, "ai_bot_reservation_unavailable")
+	}()
+	check(`SELECT state='failed' AND provider_message_id IS NULL FROM chat_send_operations WHERE account_id=$1 AND id=$2`, account, body["client_operation_id"])
+	if sends != 1 {
+		t.Fatal("unreserved manual reply reached Meta")
+	}
 	call("/send", body, 200, "")
+	call("/send", body, 200, "")
+	delete(body, "client_operation_id")
+	exec(`DELETE FROM ai_bot_credentials WHERE account_id=$1`, account)
 	if last.To != "16505550101" || last.Type != "template" {
 		t.Fatal("existing consent addressed the wrong number")
 	}

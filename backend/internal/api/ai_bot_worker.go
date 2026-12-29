@@ -272,15 +272,13 @@ func (s *Server) sendAICloud(ctx context.Context, job *repository.AIDelivery, te
 	return message, nil
 }
 
-// Reserve human attention before a Cloud send reaches the provider. An
-// interrupted or rejected send can be reviewed in Bots and resumed explicitly.
-func (s *Server) noteAIBotManualSend(ctx context.Context, account, device, chat uuid.UUID) {
+// The Cloud transport cannot record a WAMID until Meta returns. Secure
+// the human turn before handing the message to Meta, including on timeout.
+func (s *Server) noteAIBotManualSend(ctx context.Context, account, device, chat uuid.UUID) error {
 	if s.repos == nil || s.repos.Bot == nil || s.repos.DB() == nil || account == uuid.Nil || device == uuid.Nil || chat == uuid.Nil {
-		return
+		return repository.ErrAIBotControl
 	}
 	ctx, stop := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer stop()
-	if err := s.repos.Bot.NoteAIManual(ctx, account, device, chat); err != nil {
-		log.Printf("[AI bots] manual reservation unavailable (%T)", err)
-	}
+	return s.repos.Bot.NoteAIManual(ctx, account, device, chat)
 }

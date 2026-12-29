@@ -27,6 +27,16 @@ func (r CloudSync) EchoBoundary(ctx context.Context, account, device, chat uuid.
 	return &at, &id, nil
 }
 
+// PhoneRetired is scoped to the business on the exact line. Account-level
+// contacts and other devices can still use their independent associations.
+func (r CloudSync) PhoneRetired(ctx context.Context, account, device uuid.UUID, jid string) (bool, error) {
+	var retired bool
+	err := r.DB.QueryRow(ctx, `SELECT EXISTS (
+ SELECT FROM cloud_retired_phones p JOIN devices d ON d.account_id=p.account_id AND d.id=p.device_id AND d.waba_id=p.waba_id
+ WHERE p.account_id=$1 AND p.device_id=$2 AND p.peer_jid=$3)`, account, device, jid).Scan(&retired)
+	return retired, err
+}
+
 // A BSUID can appear on several lines of the same business. Phone visibility
 // is line-specific. Only a previous binding on this exact line is reusable.
 func (r CloudSync) BindAddress(ctx context.Context, account, device uuid.UUID, bsuid, jid string) (string, error) {
@@ -52,6 +62,8 @@ func (r CloudSync) BindReceipt(ctx context.Context, account, device, chat uuid.U
  WHERE d.account_id=$1 AND d.id=$2 AND c.id=$3 AND c.jid=$5::text||'@s.whatsapp.net'
  AND d.provider='whatsapp_cloud_api' AND d.waba_id IS NOT NULL
  AND c.channel_key='whatsapp_cloud_api:'||d.id::text AND c.cloud_address_retired_at IS NULL
+ AND NOT EXISTS(SELECT 1 FROM cloud_retired_phones p WHERE p.account_id=d.account_id AND p.device_id=d.id
+ AND p.waba_id=d.waba_id AND p.peer_jid=c.jid)
  ON CONFLICT(account_id,device_id,waba_id,bsuid) DO NOTHING`, account, device, chat, bsuid, phone)
 	return err
 }
@@ -73,6 +85,24 @@ func (r CloudSync) RetireAddress(ctx context.Context, account, device uuid.UUID,
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if phoneJID != "" {
+		// Use the same lock as cloud_guard_phone_insert. An in-flight first
+		// message either creates a row before UPDATE or sees the tombstone.
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text, 71309))`, device.String()+"|"+phoneJID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO cloud_retired_phones(account_id,device_id,waba_id,peer_jid,retired_at)
+ SELECT account_id,id,waba_id,$3,$4 FROM devices WHERE account_id=$1 AND id=$2 AND provider='whatsapp_cloud_api' AND waba_id IS NOT NULL
+ ON CONFLICT DO NOTHING`, account, device, phoneJID, at); err != nil {
+			return err
+		}
+		// Retire earlier phone aliases even if this webhook omits previous_user_id.
+		if _, err = tx.Exec(ctx, `UPDATE cloud_peer_addresses p SET retired_at=$4 FROM devices d
+ WHERE p.account_id=$1 AND p.device_id=$2 AND p.peer_jid=$3 AND p.retired_at IS NULL
+ AND d.account_id=p.account_id AND d.id=p.device_id AND d.waba_id=p.waba_id`, account, device, phoneJID, at); err != nil {
+			return err
+		}
+	}
 	var bound string
 	if previous != "" {
 		err = tx.QueryRow(ctx, `INSERT INTO cloud_peer_addresses AS p(account_id,device_id,waba_id,bsuid,peer_jid,retired_at)

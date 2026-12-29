@@ -40,6 +40,7 @@
     "Validar la convivencia con las líneas QR existentes y los permisos por número.",
     "En una línea piloto autorizada, comprobar alta de Coexistencia, solicitud opcional de historial, recepción, eco y respuesta única.",
     "Comprobar ventana de servicio, evidencias de consentimiento, baja comercial, adjuntos y pausa humana del asistente.",
+    "Verificar cloud_guard_phone_insert y el rechazo de mensajes atrasados al número retirado sin afectar a otras líneas.",
     "Verificar acceso a los flujos clásicos, chat por QR, buscador de contactos, asistencias sin teléfono, vistas de Tareas, borradores, movimiento de tarjetas, permisos y exportación de diseños anteriores.",
     "No efectuar gasto publicitario ni mensajes a contactos reales durante las comprobaciones sintéticas."
   ],

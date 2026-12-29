@@ -9,8 +9,12 @@ const cloudCoexistenceCheck = `SELECT
         AND NOT attisdropped AND NOT attnotnull AND atttypid='timestamptz'::regtype) AND
     EXISTS(SELECT FROM pg_attribute WHERE attrelid='chats'::regclass AND attname='cloud_address_retired_at'
         AND NOT attisdropped AND NOT attnotnull AND atttypid='timestamptz'::regtype) AND
-    (SELECT count(*)=4 FROM pg_constraint WHERE contype='f' AND convalidated AND confdeltype='c'
-        AND conrelid IN ('cloud_coexistence'::regclass,'cloud_sync_requests'::regclass,'cloud_sync_batches'::regclass,'cloud_peer_addresses'::regclass)
+    EXISTS(SELECT FROM pg_constraint WHERE conrelid='cloud_retired_phones'::regclass AND contype='p'
+        AND pg_get_constraintdef(oid)='PRIMARY KEY (account_id, device_id, waba_id, peer_jid)') AND
+    EXISTS(SELECT FROM pg_trigger WHERE tgrelid='chats'::regclass AND tgname='cloud_guard_phone_insert'
+        AND tgenabled IN ('O','A') AND NOT tgisinternal AND tgfoid='clarin_guard_cloud_phone()'::regprocedure) AND
+    (SELECT count(*)=5 FROM pg_constraint WHERE contype='f' AND convalidated AND confdeltype='c'
+        AND conrelid IN ('cloud_coexistence'::regclass,'cloud_sync_requests'::regclass,'cloud_sync_batches'::regclass,'cloud_peer_addresses'::regclass,'cloud_retired_phones'::regclass)
         AND array_length(conkey,1)=2)
     AND (SELECT count(*)=2 FROM pg_attribute WHERE attrelid='messages'::regclass AND NOT attisdropped
         AND ((attname='cloud_media_id' AND atttypid='text'::regtype) OR

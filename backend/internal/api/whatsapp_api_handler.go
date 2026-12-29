@@ -331,7 +331,7 @@ func (s *Server) processWhatsAppCloudWebhook(ctx context.Context, payload cloudW
 					event.ErrorMessage = strPtr("receive_messages disabled for channel")
 				} else if err = handle(); err != nil {
 					switch {
-					case errors.Is(err, errCloudNoPeer), errors.Is(err, repository.ErrContactIdentityConflict), errors.Is(err, repository.ErrChatContactConflict):
+					case unsupportedCloudItem(err):
 						event.ErrorMessage = strPtr("unsupported message or identity")
 					default:
 						retry = true
@@ -376,21 +376,21 @@ func (s *Server) processWhatsAppCloudWebhook(ctx context.Context, payload cloudW
 					return deliver(id, "address_change", func() error { return s.cloudAddressChange(ctx, device, m) })
 				}
 				if m.Type == "edit" || m.Type == "revoke" {
-					if !device.ReceiveMessages {
+					if !device.ReceiveMessages || stringValueOrEmpty(device.Status) != "connected" || !validCloudEvent(m.ID, m.Timestamp) {
 						return nil
 					}
-					return s.queueCloudMutation(ctx, device, m, out)
+					err := s.applyOrQueueCloudMutation(ctx, device, m, out)
+					if unsupportedCloudItem(err) {
+						return nil
+					}
+					return err
 				}
 				return deliver(id, kind, func() error {
 					if !validCloudEvent(m.ID, m.Timestamp) || m.Type == "" || len(m.Type) > 40 {
 						return errCloudNoPeer
 					}
 					if m.Type == domain.MessageTypeReaction {
-						e := s.applyCloudReaction(ctx, device, m, out)
-						if errors.Is(e, repository.ErrCloudStaleMessage) {
-							return s.queueCloudMutation(ctx, device, m, out)
-						}
-						return e
+						return s.applyOrQueueCloudMutation(ctx, device, m, out)
 					}
 					if out {
 						return s.processCloudAPIMessageEcho(ctx, device, m)

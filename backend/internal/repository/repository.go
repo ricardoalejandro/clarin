@@ -1210,7 +1210,12 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 // GetOrCreateFromMessage accepts a WhatsApp Web sender's push name. It may
 // initialize an empty private chat or Contact name, never rename either one.
 func (r *ChatRepository) GetOrCreateFromMessage(ctx context.Context, accountID, deviceID uuid.UUID, jid, pushName string) (*domain.Chat, error) {
-	return r.getOrCreate(ctx, accountID, deviceID, jid, pushName, true)
+	chat, err := r.getOrCreate(ctx, accountID, deviceID, jid, pushName, true)
+	var retired *pgconn.PgError
+	if errors.As(err, &retired) && retired.Code == "23514" && retired.ConstraintName == "cloud_phone_retired" {
+		return nil, ErrContactIdentityConflict
+	}
+	return chat, err
 }
 
 func (r *ChatRepository) getOrCreate(ctx context.Context, accountID, deviceID uuid.UUID, jid, name string, preserveNames bool) (*domain.Chat, error) {

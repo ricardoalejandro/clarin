@@ -90,6 +90,13 @@ func (s *Server) cloudPeer(ctx context.Context, d *domain.Device, phone, user st
 	jid := ""
 	if phone != "" {
 		jid = phone + "@s.whatsapp.net"
+		retired, err := s.cloudSync().PhoneRetired(ctx, d.AccountID, d.ID, jid)
+		if err != nil {
+			return "", "", err
+		}
+		if retired {
+			return "", "", errCloudNoPeer
+		}
 	}
 	if cloudUserID.MatchString(user) && validMetaObjectID(stringValueOrEmpty(d.WABAID)) {
 		if jid == "" {
@@ -202,12 +209,23 @@ func (s *Server) processCloudLifecycle(ctx context.Context, entry cloudWebhookEn
 	return err
 }
 
-func (s *Server) queueCloudMutation(ctx context.Context, d *domain.Device, m cloudWebhookMessage, out bool) error {
+// Commit a live correction before acknowledging the webhook. The bot checks
+// the stored flags before both generation and delivery. Only a missing
+// target needs to wait behind history imports in the durable queue.
+func (s *Server) applyOrQueueCloudMutation(ctx context.Context, d *domain.Device, m cloudWebhookMessage, out bool) error {
 	p, u := m.From, m.FromUserID
 	if out {
 		p, u = m.To, m.ToUserID
 	}
-	return s.enqueueCloudBatch(ctx, d, "mutation", cloudBatch{Messages: []cloudImportMessage{{Phone: p, User: u, Outgoing: out, Message: m}}})
+	item := cloudImportMessage{Phone: p, User: u, Outgoing: out, Message: m}
+	if err := s.importCloudItem(ctx, d, item, true); !errors.Is(err, repository.ErrCloudStaleMessage) {
+		return err
+	}
+	return s.enqueueCloudBatch(ctx, d, "mutation", cloudBatch{Messages: []cloudImportMessage{item}})
+}
+
+func unsupportedCloudItem(err error) bool {
+	return errors.Is(err, errCloudNoPeer) || errors.Is(err, repository.ErrContactIdentityConflict) || errors.Is(err, repository.ErrChatContactConflict)
 }
 
 // A signed snapshot is not a live conversation. Reduce the payload before
@@ -329,7 +347,7 @@ func (s *Server) importCloudBatch(ctx context.Context, j repository.CloudSyncJob
 		return stats, nil
 	}
 	accept := func(e error) error {
-		if errors.Is(e, errCloudNoPeer) || errors.Is(e, repository.ErrContactIdentityConflict) || errors.Is(e, repository.ErrChatContactConflict) {
+		if unsupportedCloudItem(e) {
 			stats.Skipped++
 			return nil
 		}

@@ -46,6 +46,10 @@ Una baja general vigente impide enviar plantillas incluso si se intenta abrir de
 
 Para recibir las preferencias, suscribe la aplicación al campo [`user_preferences`](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/user_preferences) de la cuenta de WhatsApp Business. Clarín aplica los eventos `stop` y `resume` de `marketing_messages` al destinatario de esa línea. En caso de empate de fecha prevalece la baja. El identificador del negocio matriz (`parent_user_id`) queda excluido.
 
+Cuando WhatsApp avisa de un cambio de número, Clarín guarda la dirección anterior como retirada en esa línea. La conversación previa se puede consultar. El aviso puede llegar incluso antes de que exista el chat. Los mensajes atrasados y un nuevo registro manual de consentimiento no reactivan ese número. Comprueba la nueva identidad sin copiar la autorización de la anterior.
+
+Si un asistente de OpenAI ya está enviando una respuesta, Chat API detiene el envío manual y te pide revisar la conversación. Si no logra reservar la intervención, conserva el borrador y muestra el motivo. Revisa lo que recibió la persona antes de decidir si aún hace falta responder.
+
 ## Límites de Clarín
 
 - El texto admite de 1 a 4096 caracteres. Los componentes de una plantilla admiten hasta 32 KiB de JSON.

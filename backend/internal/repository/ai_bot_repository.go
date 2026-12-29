@@ -55,12 +55,14 @@ func (r *BotRepository) CanManageAI(ctx context.Context, actor AIBotActor) (bool
 // QR session, owner, Cloud channel or disconnected device after a reconnect.
 // Cloud must meet the same requirements as manual sends (activeCloudLine).
 // Bind approval to the WABA and enrollment as well as the token generation.
+// seedExistingCloudLine represents an existing line without a new grant.
+// Retain its original empty generation component before and after that seed.
 const aiBotLinesSQL = `SELECT d.account_id,d.id,coalesce(d.name,'') AS name,d.provider,
     regexp_replace(coalesce(d.phone,''),'[^0-9]','','g') AS phone,
     CASE WHEN d.provider='whatsapp_web' THEN coalesce(e.id::text,'') ELSE coalesce(d.phone_number_id,'') END AS binding,
     coalesce(e.session_fingerprint,'') AS session,
     CASE WHEN d.provider='whatsapp_web' THEN coalesce(e.session_fingerprint,'')
-         ELSE concat(d.waba_id,':',enrollment.generation,':',extract(epoch FROM cloud.updated_at)) END AS generation,
+         ELSE concat(d.waba_id,':',nullif(enrollment.generation,d.id),':',extract(epoch FROM cloud.updated_at)) END AS generation,
     CASE
       WHEN d.delete_operation_id IS NOT NULL OR d.status IS DISTINCT FROM 'connected' THEN 'Sin conexión'
       WHEN d.receive_messages IS NOT TRUE THEN 'Recepción desactivada'

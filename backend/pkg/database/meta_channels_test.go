@@ -47,8 +47,8 @@ func TestVersionedMetaChannelsUpgrade(t *testing.T) {
 	schema := "qa_channels_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	exec("CREATE SCHEMA " + schema + "; SET LOCAL search_path=" + schema)
 	exec(`CREATE TABLE accounts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),name text);
- CREATE TABLE devices(account_id uuid,id uuid,UNIQUE(account_id,id));
- CREATE TABLE chats(id uuid PRIMARY KEY);
+ CREATE TABLE devices(account_id uuid,id uuid,waba_id text DEFAULT '123',UNIQUE(account_id,id));
+ CREATE TABLE chats(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid,device_id uuid,channel_key text,jid text);
  CREATE TABLE messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),body text);
  CREATE TABLE user_accounts(user_id uuid,account_id uuid,UNIQUE(user_id,account_id));
  INSERT INTO accounts(name) VALUES('A'),('B');
@@ -70,6 +70,17 @@ func TestVersionedMetaChannelsUpgrade(t *testing.T) {
  INSERT INTO cloud_sync_requests(account_id,device_id,generation,kind) SELECT account_id,device_id,generation,'history' FROM cloud_coexistence;
  INSERT INTO cloud_sync_batches(account_id,device_id,generation,kind,fingerprint,payload) SELECT account_id,device_id,generation,'history','hash','encrypted' FROM cloud_coexistence;
  INSERT INTO cloud_peer_addresses(account_id,device_id,waba_id,bsuid,peer_jid) SELECT account_id,id,'123','PE.abc','cloud.opaque@bsuid' FROM devices;
+ INSERT INTO cloud_retired_phones(account_id,device_id,waba_id,peer_jid,retired_at)
+ SELECT account_id,id,'123','16505550197@s.whatsapp.net',now() FROM devices;
+ DO $$ BEGIN
+   INSERT INTO chats(account_id,device_id,channel_key,jid)
+     SELECT account_id,id,'whatsapp_cloud_api:'||id::text,'16505550197@s.whatsapp.net' FROM devices;
+   RAISE EXCEPTION 'retired cloud address was admitted';
+ EXCEPTION WHEN check_violation THEN NULL; END $$;
+ INSERT INTO chats(account_id,device_id,channel_key,jid)
+   SELECT account_id,id,'whatsapp_web_owner:'||id::text,'16505550197@s.whatsapp.net' FROM devices;
+ INSERT INTO chats(account_id,device_id,channel_key,jid)
+   SELECT account_id,id,'whatsapp_cloud_api:'||id::text,'16505550198@s.whatsapp.net' FROM devices;
  INSERT INTO meta_studio_connections(user_id,account_id,provider,generation,connection_type,secret,catalog)
  SELECT user_id,account_id,'ads',gen_random_uuid(),'oauth','secret','catalog' FROM user_accounts;
  INSERT INTO meta_studio_operations(id,user_id,account_id,provider,action,mode,title,content)
@@ -108,9 +119,14 @@ func TestVersionedMetaChannelsUpgrade(t *testing.T) {
  END $$;
  DELETE FROM devices WHERE account_id=(SELECT id FROM accounts WHERE name='A');
  DELETE FROM user_accounts WHERE account_id=(SELECT id FROM accounts WHERE name='A')`)
-	for _, name := range []string{"cloud_coexistence", "cloud_sync_batches", "cloud_sync_requests", "cloud_peer_addresses", "meta_studio_connections", "meta_studio_logins", "meta_studio_operations", "meta_studio_plans"} {
+	for _, name := range []string{"cloud_coexistence", "cloud_sync_batches", "cloud_sync_requests", "cloud_peer_addresses", "cloud_retired_phones", "meta_studio_connections", "meta_studio_logins", "meta_studio_operations", "meta_studio_plans"} {
 		check("SELECT count(*)=1 AND bool_and(account_id=(SELECT id FROM accounts WHERE name='B')) FROM "+name, true)
 	}
+	check(`SELECT count(*)=4 FROM chats`, true)
+	exec(`ALTER TABLE chats DISABLE TRIGGER cloud_guard_phone_insert`)
+	check(cloudCoexistenceCheck, false)
+	exec(`ALTER TABLE chats ENABLE TRIGGER cloud_guard_phone_insert`)
+	check(cloudCoexistenceCheck, true)
 	exec(`ALTER TABLE meta_studio_operations DROP CONSTRAINT meta_studio_operation_plan`)
 	check(metaPlansCheck, false)
 	exec(`ALTER TABLE meta_studio_operations ALTER COLUMN awaiting_confirmation DROP DEFAULT`)

@@ -74,3 +74,37 @@ CREATE UNIQUE INDEX cloud_private_address ON cloud_peer_addresses(account_id,dev
 -- Preserve the transcript but never reuse the authority or the 24 h window
 -- of a former recipient when WhatsApp reports an address change.
 ALTER TABLE chats ADD COLUMN cloud_address_retired_at timestamptz;
+
+-- A number-change notice may precede the first message and need not carry
+-- a BSUID. Keep its evidence independent of chat and contact retention.
+CREATE TABLE cloud_retired_phones (
+    account_id uuid NOT NULL,
+    device_id uuid NOT NULL,
+    waba_id text NOT NULL,
+    peer_jid text NOT NULL,
+    retired_at timestamptz NOT NULL,
+    PRIMARY KEY(account_id,device_id,waba_id,peer_jid),
+    FOREIGN KEY (account_id,device_id) REFERENCES devices(account_id,id) ON DELETE CASCADE
+);
+
+-- Fence a concurrent upsert that resolved its phone just before retirement.
+-- The lock key and seed match RetireAddress. QR chats never enter this path.
+-- +goose StatementBegin
+CREATE FUNCTION clarin_guard_cloud_phone() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.device_id::text || '|' || NEW.jid, 71309));
+    IF EXISTS (
+        SELECT FROM cloud_retired_phones p
+        JOIN devices d ON d.account_id=p.account_id AND d.id=p.device_id AND d.waba_id=p.waba_id
+        WHERE p.account_id=NEW.account_id AND p.device_id=NEW.device_id AND p.peer_jid=NEW.jid
+    ) THEN
+        RAISE EXCEPTION 'Cloud address retired' USING ERRCODE='23514', CONSTRAINT='cloud_phone_retired';
+    END IF;
+    RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER cloud_guard_phone_insert BEFORE INSERT ON chats
+    FOR EACH ROW WHEN (NEW.channel_key='whatsapp_cloud_api:' || NEW.device_id::text AND NEW.jid LIKE '%@s.whatsapp.net')
+    EXECUTE FUNCTION clarin_guard_cloud_phone();

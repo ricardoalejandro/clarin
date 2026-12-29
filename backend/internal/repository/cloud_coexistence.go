@@ -38,6 +38,17 @@ type CloudImportStats struct {
 	Declined          bool
 }
 
+// Existing Cloud lines can predate the sync ledger. Use the device UUID for
+// their original generation so the first receipt or import only materializes
+// the existing binding. A fresh enrolment or a new grant after offboarding
+// still uses a random generation. Never replace a concurrent real enrolment.
+// A receipt is not a lifecycle event. Use the last actual authorization as
+// the ordering boundary without reopening the original import window.
+const seedExistingCloudLine = `INSERT INTO cloud_coexistence(account_id,device_id,generation,enrolled_at,lifecycle_at)
+ SELECT d.account_id,d.id,d.id,d.created_at,greatest(d.created_at,x.updated_at)
+ FROM devices d LEFT JOIN whatsapp_cloud_credentials x ON x.account_id=d.account_id AND x.device_id=d.id
+ WHERE d.account_id=$1 AND d.id=$2 AND d.provider='whatsapp_cloud_api' AND d.status='connected'`
+
 func (r CloudSync) Enrol(ctx context.Context, account, device uuid.UUID) error {
 	_, err := r.DB.Exec(ctx, `INSERT INTO cloud_coexistence AS c(account_id,device_id)
  SELECT account_id,id FROM devices WHERE account_id=$1 AND id=$2 AND provider='whatsapp_cloud_api' AND capabilities ? 'coexistence'
@@ -82,8 +93,7 @@ func (r CloudSync) Request(ctx context.Context, account, device uuid.UUID, conta
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `INSERT INTO cloud_coexistence(account_id,device_id,enrolled_at)
- SELECT account_id,id,created_at FROM devices WHERE account_id=$1 AND id=$2 AND provider='whatsapp_cloud_api' AND status='connected' AND capabilities ? 'coexistence'
+	_, err = tx.Exec(ctx, seedExistingCloudLine+` AND d.capabilities ? 'coexistence'
  ON CONFLICT DO NOTHING`, account, device)
 	if err != nil {
 		return 0, err
@@ -288,9 +298,7 @@ func (r CloudSync) stop(ctx context.Context, account, device uuid.UUID, state st
 func (r CloudSync) QueueBatch(ctx context.Context, account, device uuid.UUID, kind, hash string, ciphertext []byte) error {
 	// Older connected lines may receive new echoes without a local enrolment row.
 	if kind == "mutation" {
-		_, err := r.DB.Exec(ctx, `INSERT INTO cloud_coexistence(account_id,device_id,enrolled_at)
-   SELECT account_id,id,created_at FROM devices WHERE account_id=$1 AND id=$2 AND provider='whatsapp_cloud_api' AND status='connected'
-   ON CONFLICT DO NOTHING`, account, device)
+		_, err := r.DB.Exec(ctx, seedExistingCloudLine+` ON CONFLICT DO NOTHING`, account, device)
 		if err != nil {
 			return err
 		}

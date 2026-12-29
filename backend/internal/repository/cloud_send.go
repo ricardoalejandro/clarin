@@ -16,6 +16,7 @@ var (
 	ErrCloudUtilityOptInRequired   = errors.New("imported conversation requires explicit WhatsApp consent")
 	ErrCloudOptInRequired          = errors.New("no active WhatsApp consent for this recipient")
 	ErrCloudContactSuppressed      = errors.New("WhatsApp contact suppressed")
+	ErrCloudPhoneRetired           = errors.New("WhatsApp number has changed on this line")
 )
 
 type CloudWindowClosed struct{ ExpiresAt *time.Time }
@@ -182,16 +183,23 @@ func (r CloudSync) PrepareCloudTemplate(ctx context.Context, d *domain.Device, t
 		return nil, err
 	}
 	var id uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT t.id FROM devices d JOIN whatsapp_message_templates t
+	var retired bool
+	err = tx.QueryRow(ctx, `SELECT t.id, EXISTS(SELECT FROM cloud_retired_phones p WHERE p.account_id=d.account_id
+ AND p.device_id=d.id AND p.waba_id=d.waba_id AND p.peer_jid=$10)
+ FROM devices d JOIN whatsapp_message_templates t
  ON t.account_id=d.account_id AND t.device_id=d.id
  WHERE `+activeCloudLine+` AND d.api_templates_enabled AND t.id=$5 AND lower(t.status)='approved'
- AND t.meta_template_id=$6 AND t.category=$7 AND t.name=$8 AND t.language=$9 FOR SHARE OF d,t`,
-		d.AccountID, d.ID, d.WABAID, d.PhoneNumberID, template.ID, template.MetaTemplateID, template.Category, template.Name, template.Language).Scan(&id)
+ AND t.meta_template_id=$6 AND t.category=$7 AND t.name=$8 AND t.language=$9
+ FOR SHARE OF d,t`,
+		d.AccountID, d.ID, d.WABAID, d.PhoneNumberID, template.ID, template.MetaTemplateID, template.Category, template.Name, template.Language, jid).Scan(&id, &retired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrChatBindingChanged
 	}
 	if err != nil {
 		return nil, err
+	}
+	if retired {
+		return nil, ErrCloudPhoneRetired
 	}
 	var owner *uuid.UUID
 	// A utility challenge was issued only for a previously absent grant.

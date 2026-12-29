@@ -215,7 +215,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		}
 		skip(run)
 	}
-	enqueue(api, "Cloud no habilitado")
+	cloudSibling := enqueue(api, "Cloud no habilitado")
 	assertEmpty()
 	in := enqueue(qr, "Hola")
 	firstJob := reserve()
@@ -224,6 +224,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	assertEmpty()
 	check(bots.BeginAISend(ctx, firstJob))
+	if err := bots.NoteAIManual(ctx, account, cloud, cloudSibling.ChatID); !errors.Is(err, ErrAIBotSending) {
+		t.Fatalf("manual Cloud send bypassed a QR bot already sending to the same peer: %v", err)
+	}
 	if !errors.Is(bots.BeginAISend(ctx, firstJob), ErrAIBotConflict) {
 		t.Fatal("duplicate physical handoff")
 	}
@@ -285,6 +288,23 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	assertBlocked(*claim())
 	exec(`UPDATE devices SET api_webhook_status='receiving' WHERE account_id=$1 AND id=$2`, account, cloud)
+	// A receipt can arrive before an outgoing message has been persisted.
+	// Creating its queue on a pre-upgrade line must not revoke the bot or
+	// give a regular Cloud line permission to request a historical import.
+	sync := CloudSync{DB: pool}
+	check(sync.QueueBatch(ctx, account, cloud, "mutation", "early-receipt", []byte("fixture")))
+	var queued bool
+	check(pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM cloud_sync_batches b JOIN cloud_coexistence c
+		USING(account_id,device_id,generation) WHERE b.account_id=$1 AND b.device_id=$2
+		AND b.kind='mutation' AND b.fingerprint='early-receipt' AND b.state='pending')`, account, cloud).Scan(&queued))
+	if !queued || !publication(second).Ready {
+		t.Fatal("queuing an early receipt changed the original bot binding")
+	}
+	count, err := sync.Request(ctx, account, cloud, false, true)
+	check(err)
+	if count != 0 {
+		t.Fatal("queuing a receipt authorized an import on an ordinary Cloud line")
+	}
 	enqueue(api, "¿Abren?")
 	cloudJob := reserve()
 	if cloudJob.Line.DeviceID != cloud || len(cloudJob.History) != 0 {
@@ -301,9 +321,20 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	exec(`UPDATE devices SET api_webhook_status='subscribed',waba_id='70000000068' WHERE account_id=$1 AND id=$2`, account, cloud)
 	checkStopped("switch to another WABA")
 	exec(`UPDATE devices SET waba_id='80000000068' WHERE account_id=$1 AND id=$2`, account, cloud)
-	exec(`INSERT INTO cloud_coexistence(account_id,device_id) VALUES($1,$2)`, account, cloud)
+	// Exercise the other lazy path on a legacy coexistence line, then a
+	// real new enrolment under the same WABA and token.
+	exec(`DELETE FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	exec(`UPDATE devices SET capabilities='["coexistence"]'::jsonb WHERE account_id=$1 AND id=$2`, account, cloud)
+	count, err = sync.Request(ctx, account, cloud, false, true)
+	check(err)
+	if count != 1 || !publication(second).Ready {
+		t.Fatal("materializing the original import window changed the bot binding")
+	}
+	exec(`DELETE FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	check(sync.Enrol(ctx, account, cloud))
 	checkStopped("switch to coexistence")
 	exec(`DELETE FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2`, account, cloud)
+	exec(`UPDATE devices SET capabilities=DEFAULT WHERE account_id=$1 AND id=$2`, account, cloud)
 	if !publication(second).Ready {
 		t.Fatal("ordinary Cloud line remained unavailable")
 	}
@@ -467,4 +498,27 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("delete did not persist")
 	}
 	check(bots.SweepAI(ctx))
+	// A delayed offboarding can arrive after a receipt. Only a genuinely
+	// newer authorization can supersede it, never the receipt itself.
+	legacy := uuid.New()
+	exec(`INSERT INTO devices(account_id,id,provider,status,created_at,capabilities,receive_messages,api_sending_enabled,api_webhook_status)
+		VALUES($1,$2,'whatsapp_cloud_api','connected',now()-interval '3 days','["coexistence"]',true,true,'receiving')`, account, legacy)
+	exec(`INSERT INTO whatsapp_cloud_credentials(account_id,device_id,access_token_encrypted,created_at,updated_at)
+		VALUES($1,$2,'fixture',now()-interval '3 days',now()-interval '2 hours')`, account, legacy)
+	check(sync.QueueBatch(ctx, account, legacy, "mutation", "legacy-receipt", []byte("fixture")))
+	count, err = sync.Request(ctx, account, legacy, false, true)
+	check(err)
+	if count != 0 {
+		t.Fatal("a recent credential or receipt reopened a three-day-old import window")
+	}
+	changed, err := sync.stop(ctx, account, legacy, "offboarded", time.Now().Add(-4*time.Hour), "")
+	check(err)
+	if changed {
+		t.Fatal("offboarding predating the last grant superseded that grant")
+	}
+	changed, err = sync.stop(ctx, account, legacy, "offboarded", time.Now().Add(-time.Hour), "")
+	check(err)
+	if !changed {
+		t.Fatal("a receipt suppressed a delayed offboarding after the last grant")
+	}
 }

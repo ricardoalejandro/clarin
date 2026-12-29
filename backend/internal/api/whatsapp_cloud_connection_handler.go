@@ -636,6 +636,19 @@ func (p *cloudSendProblem) respond(c *fiber.Ctx) error {
 	return c.Status(p.status).JSON(fiber.Map{"success": false, "error": p.message, "code": p.code})
 }
 
+// A failed reservation precedes the provider call. The same operation ID
+// can be retried after the operator has reviewed the conversation.
+func cloudManualReservationProblem(err error) *cloudSendProblem {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, repository.ErrAIBotSending) {
+		return &cloudSendProblem{409, "ai_bot_sending", repository.ErrAIBotSending.Error()}
+	}
+	log.Printf("[AI bots] manual reservation unavailable (%T)", err)
+	return &cloudSendProblem{409, "ai_bot_reservation_unavailable", "No se pudo confirmar la pausa del asistente. Tu mensaje no se envió. Revisa la conversación antes de volver a intentarlo."}
+}
+
 // Composer headers assert the original session. Only the authenticated user
 // and a current account membership can authorize a provider action.
 func (s *Server) cloudSenderProblem(c *fiber.Ctx) *cloudSendProblem {
@@ -683,6 +696,8 @@ func cloudConversationError(c *fiber.Ctx, err error) error {
 		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Confirma el permiso para enviar mensajes de servicio e indica cómo se obtuvo.", "code": "whatsapp_utility_opt_in_required"})
 	case errors.Is(err, repository.ErrCloudOptInRequired):
 		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Se necesita consentimiento vigente para enviar esta plantilla.", "code": "whatsapp_opt_in_required"})
+	case errors.Is(err, repository.ErrCloudPhoneRetired):
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "WhatsApp informó que este contacto cambió de número. Verifica su nuevo número antes de iniciar una conversación.", "code": "cloud_number_changed"})
 	case errors.Is(err, repository.ErrCloudContactSuppressed):
 		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Este contacto está marcado como No contactar.", "code": "do_not_contact"})
 	case errors.As(err, &closed):
@@ -933,7 +948,12 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		body = "[Plantilla: " + template.Name + "]"
 		templateName = &template.Name
 	}
-	s.noteAIBotManualSend(c.Context(), accountID, device.ID, chat.ID)
+	// Bots cannot target a masked address.
+	if !private {
+		if problem := cloudManualReservationProblem(s.noteAIBotManualSend(c.Context(), accountID, device.ID, chat.ID)); problem != nil {
+			return problem.respond(c)
+		}
+	}
 	result, err := client.Send(c.Context(), token, *device.PhoneNumberID, cloudRequest)
 	if err != nil {
 		return cloudProviderFailure(c, err, operation)
