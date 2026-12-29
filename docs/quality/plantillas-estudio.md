@@ -26,6 +26,10 @@ Se contrastaron el propósito declarado y las licencias públicas. La licencia d
 | [OpenVideo](https://github.com/openvideodev/react-video-editor) | [Licencia propia](https://github.com/openvideodev/react-video-editor/blob/main/LICENSE). | La modalidad gratuita contempla particulares, organizaciones sin ánimo de lucro, evaluación y empresas de hasta tres empleados. Limita la comercialización de derivados. Otras entidades requieren licencia empresarial. Se excluyó. |
 | [Konva](https://github.com/konvajs/konva) | [MIT](https://github.com/konvajs/konva/blob/master/LICENSE). | Alternativa válida para gráficos 2D. Mantener Fabric evita un segundo motor y la conversión de modelos, grupos, marcadores y exportaciones existentes. |
 
+## Compatibilidad con imágenes de documentos anteriores
+
+Al abrir una plantilla V2, el tamaño del marco se aplica una sola vez a la imagen original. Se comprobó la reducción y ampliación con imágenes de prueba bicolores, incluidos los píxeles de los dos extremos y el área exterior al exportar PNG y al volver a abrir la copia en V3. Una imagen de V3 con recorte y escala propios conserva sus valores. Las copias V2 que ya se sobrescribieron en V3 con un recorte incorrecto requieren el original para distinguir el defecto de un recorte intencional.
+
 ## Cómo comprobarlo
 
 - En **Plantillas**, elegir certificado A4 horizontal, ficha A4 vertical, invitación A5 o credencial de 85 × 55 mm. Probar las paletas Marino y oro, Jade, Terracota y Violeta. Hasta pulsar **Crear y diseñar** se trabaja localmente.

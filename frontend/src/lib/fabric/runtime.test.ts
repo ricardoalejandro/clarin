@@ -24,6 +24,7 @@ import {createDocumentThumbnail} from './editorThumbnail'
 // Keep Fabric's real browser classes, serializers and rendering code. JSDOM
 // supplies the DOM; the installed native canvas supplies actual raster pixels.
 const canvases: StaticCanvas[] = []
+const decodedImages = new WeakMap<HTMLImageElement, Awaited<ReturnType<typeof loadImage>>>()
 
 beforeEach(() => {
   const surfaces = new WeakMap<HTMLCanvasElement, NativeCanvas>()
@@ -52,7 +53,8 @@ beforeEach(() => {
       get(target, property) {
         if (property === 'drawImage') {
           return (image: unknown, ...args: number[]) => {
-            const source = image instanceof HTMLCanvasElement ? surfaceFor(image) : image
+            const source = image instanceof HTMLCanvasElement ? surfaceFor(image)
+              : image instanceof HTMLImageElement ? decodedImages.get(image) ?? image : image
             return Reflect.apply(target.drawImage, target, [source, ...args])
           }
         }
@@ -97,6 +99,34 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
     reader.onerror = () => reject(reader.error)
     reader.readAsArrayBuffer(blob)
   })
+}
+
+// JSDOM doesn't decode images. Supply a real two-color PNG to Fabric's image loader.
+async function twoColorImage() {
+  const raster = createCanvas(64, 32)
+  const context = raster.getContext('2d')
+  context.fillStyle = '#ff0000'
+  context.fillRect(0, 0, 32, 32)
+  context.fillStyle = '#0000ff'
+  context.fillRect(32, 0, 32, 32)
+  const src = raster.toDataURL('image/png')
+  const bitmap = await loadImage(raster.toBuffer('image/png'))
+  vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, value: string) {
+    this.setAttribute('src', value)
+    if (value !== src) {
+      this.dispatchEvent(new Event('error'))
+      return
+    }
+    this.width = bitmap.width
+    this.height = bitmap.height
+    Object.defineProperties(this, {
+      naturalWidth: { value: bitmap.width },
+      naturalHeight: { value: bitmap.height },
+    })
+    decodedImages.set(this, bitmap)
+    this.dispatchEvent(new Event('load'))
+  })
+  return src
 }
 
 describe('Fabric 6 compatibility on the patched Fabric runtime', () => {
@@ -235,6 +265,40 @@ describe('Fabric 6 compatibility on the patched Fabric runtime', () => {
     expect(text).toMatchObject({ left: 12, top: 40, originX: 'left', originY: 'top', fieldName: 'name', isDynamic: true })
     await canvas.loadFromJSON(canvas.toObject(['fieldName', 'isDynamic']))
     expect(canvas.getObjects()[1]).toMatchObject({ left: 12, top: 40, fieldName: 'name', isDynamic: true })
+  })
+
+  it.each([[32, 16], [80, 60]])('fits the entire V2 image in its %i × %i frame before and after saving as V3', async (width, height) => {
+    const src = await twoColorImage()
+    const legacy = { version: 2, elements: [{ type: 'image', src, x: 10, y: 8, width, height, locked: true }] }
+    const canvas = new Canvas(document.createElement('canvas'), { width: 100, height: 80, renderOnAddRemove: false })
+    canvases.push(canvas)
+    canvas.__pageWidth = 100
+    canvas.__pageHeight = 80
+    const background = await loadTemplateToCanvas(canvas, legacy, 50, 40)
+    const image = canvas.getObjects().find(isDocumentObject)!
+    expect(image).toBeInstanceOf(FabricImage)
+    expect(image.getBoundingRect()).toMatchObject({ left: 10, top: 8, width, height })
+    expect(isObjectLocked(image)).toBe(true)
+    const saved = canvasToTemplateJson(canvas, background)
+    expect(saved.version).toBe(3)
+    for (const canvasJson of [legacy, saved]) {
+      const png = await renderDocumentSnapshot({ canvasJson, width: 100, height: 80 }, { format: 'png', multiplier: 1 })
+      const pixels = createCanvas(100, 80).getContext('2d')
+      pixels.drawImage(await loadImage(Buffer.from(await blobBytes(png))), 0, 0)
+      expect(Array.from(pixels.getImageData(12, 10, 1, 1).data)).toEqual([255, 0, 0, 255])
+      expect(Array.from(pixels.getImageData(10 + width - 3, 8 + height - 3, 1, 1).data)).toEqual([0, 0, 255, 255])
+      expect(Array.from(pixels.getImageData(10 + width + 2, 11, 1, 1).data)).toEqual([255, 255, 255, 255])
+    }
+  })
+
+  it('retains an intentional V3 image crop and independent scales', async () => {
+    const src = await twoColorImage()
+    const canvas = makeCanvas()
+    const image = { type: 'Image', src, left: 10, top: 8, width: 32, height: 32, cropX: 32, scaleX: 1.5, scaleY: 0.5 }
+    await loadTemplateToCanvas(canvas, { version: 3, fabricJson: { objects: [image] } }, 50, 40)
+    canvas.renderAll()
+    expect(canvas.getObjects()[0].getBoundingRect()).toMatchObject({ left: 10, top: 8, width: 48, height: 16 })
+    expect(Array.from(canvas.getContext().getImageData(12, 10, 1, 1).data)).toEqual([0, 0, 255, 255])
   })
 
   it('preserves canvas history and excludes the editor page from saved templates', async () => {

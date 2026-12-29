@@ -255,10 +255,12 @@ async function legacyElementToFabric(el: LegacyElement,signal?:AbortSignal): Pro
       if (!el.src) return null
       try {
         const img = await FabricImage.fromURL(el.src, { crossOrigin: 'anonymous',signal })
+        // V2 stores the displayed frame. Fabric uses width and height for the source crop.
+        const { width, height, ...placement } = commonOpts
         img.set({
-          ...commonOpts,
-          scaleX: el.width / (img.width || el.width),
-          scaleY: el.height / (img.height || el.height),
+          ...placement,
+          scaleX: width / (img.width || width),
+          scaleY: height / (img.height || height),
         })
         return img
       } catch {
