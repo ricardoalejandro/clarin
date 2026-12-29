@@ -14,6 +14,8 @@ var ErrMCPClientSettings = errors.New("Revisa el modo de descarga y la línea co
 // Pointers distinguish unmodified settings on PATCH. With Origins, a pointer
 // to a nil slice also permits restoring the installation defaults.
 type MCPClientSettings struct {
+	ContactTools           *[]string
+	ContactRevision        *int64
 	SendOnly               *bool
 	Mode                   *string
 	Origins                *[]string
@@ -61,6 +63,9 @@ func setMCPClientSettings(ctx context.Context, tx pgx.Tx, account, client, user 
 		return ErrMCPClientSettings
 	}
 	if err != nil {
+		return err
+	}
+	if err = setMCPContactToolsTx(ctx, tx, account, client, user, s); err != nil {
 		return err
 	}
 	if sendOnly && !wasSendOnly {

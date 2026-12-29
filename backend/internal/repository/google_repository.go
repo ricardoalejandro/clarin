@@ -26,10 +26,14 @@ func (r *AccountRepository) SaveGoogleTokens(ctx context.Context, accountID uuid
 }
 
 // UpdateGoogleAccessToken updates only the access token (after refresh)
-func (r *AccountRepository) UpdateGoogleAccessToken(ctx context.Context, accountID uuid.UUID, accessToken string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE accounts SET google_access_token = $2, updated_at = NOW() WHERE id = $1
-	`, accountID, accessToken)
+func (r *AccountRepository) UpdateGoogleAccessToken(ctx context.Context, accountID uuid.UUID, refreshToken, accessToken string) error {
+	cmd, err := r.db.Exec(ctx, `
+		UPDATE accounts SET google_access_token = $2, updated_at = NOW()
+        WHERE id = $1 AND google_refresh_token = $3
+	`, accountID, accessToken, refreshToken)
+	if err == nil && cmd.RowsAffected() != 1 {
+		return pgx.ErrNoRows
+	}
 	return err
 }
 
@@ -97,22 +101,43 @@ func (r *ContactRepository) SetGoogleSyncPending(ctx context.Context, contactID 
 	return err
 }
 
-// SetGoogleSync marks a contact as synced to Google
-func (r *ContactRepository) SetGoogleSync(ctx context.Context, contactID uuid.UUID, resourceName string) error {
-	now := time.Now()
-	_, err := r.db.Exec(ctx, `
-		UPDATE contacts SET
-			google_sync = TRUE, google_resource_name = $2, google_synced_at = $3, google_sync_error = NULL, updated_at = NOW()
-		WHERE id = $1
-	`, contactID, resourceName, now)
-	return err
+// GoogleContactAccess obtains credentials only for an active account link.
+// While an MCP create is being processed, an automatic mirror of a profile
+// edit must not send a second create for the same unlinked contact.
+func (r *ContactRepository) GoogleContactAccess(ctx context.Context, contact *domain.Contact, fromMCP bool) (access, refresh, group string, err error) {
+	err = r.db.QueryRow(ctx, `
+        SELECT a.google_access_token, coalesce(a.google_refresh_token,''), coalesce(a.google_contact_group_id,'')
+        FROM accounts a JOIN contacts c ON c.account_id=a.id
+        WHERE a.id=$1 AND c.id=$2 AND c.google_sync AND c.google_resource_name IS NOT DISTINCT FROM $3::text
+            AND coalesce(a.google_email,'')<>'' AND coalesce(a.google_access_token,'')<>''
+            AND CASE WHEN $4::boolean THEN EXISTS(
+                SELECT FROM mcp_contact_operations o WHERE o.account_id=a.id AND o.tool='sync_contact_google'
+                  AND o.result->>'contact_id'=c.id::text AND o.result->>'status'='processing'
+                  AND (o.result->>'action'='refresh')=(coalesce(c.google_resource_name,'')<>'')
+                  AND (a.google_connected_at IS NULL OR o.created_at>=a.google_connected_at))
+              ELSE coalesce(c.google_resource_name,'')<>'' OR NOT EXISTS(
+                SELECT FROM mcp_contact_operations o WHERE o.account_id=a.id AND o.tool='sync_contact_google'
+                  AND o.result->>'contact_id'=c.id::text AND o.result->>'status' IN ('processing','uncertain')
+                  AND o.result->>'action'='enable')
+              END`, contact.AccountID, contact.ID, contact.GoogleResourceName, fromMCP).Scan(&access, &refresh, &group)
+	return
 }
 
-// SetGoogleSyncError marks an error on a contact's sync
-func (r *ContactRepository) SetGoogleSyncError(ctx context.Context, contactID uuid.UUID, syncError string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE contacts SET google_sync_error = $2, updated_at = NOW() WHERE id = $1
-	`, contactID, syncError)
+// A response for a superseded or disconnected Google account must never
+// reinstate that link or overwrite a resource selected by a contact merge.
+func (r *ContactRepository) SaveGoogleContactResult(ctx context.Context, contact *domain.Contact, refreshToken, resourceName, syncError string) error {
+	cmd, err := r.db.Exec(ctx, `
+        UPDATE contacts c SET
+            google_resource_name=coalesce(nullif($5::text,''),c.google_resource_name),
+            google_synced_at=CASE WHEN $5::text<>'' THEN now() ELSE c.google_synced_at END,
+            google_sync_error=nullif($6::text,''),updated_at=now()
+        FROM accounts a WHERE c.account_id=$1 AND c.id=$2 AND c.google_sync AND a.id=c.account_id
+            AND c.google_resource_name IS NOT DISTINCT FROM $3::text AND coalesce(a.google_refresh_token,'')=$4
+            AND coalesce(a.google_email,'')<>''`,
+		contact.AccountID, contact.ID, contact.GoogleResourceName, refreshToken, resourceName, syncError)
+	if err == nil && cmd.RowsAffected() != 1 {
+		return pgx.ErrNoRows
+	}
 	return err
 }
 

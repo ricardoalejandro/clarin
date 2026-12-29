@@ -4,6 +4,8 @@ import {
   connectionAccess, connectionEventSettings, connectionFilePolicy, editedClientPayload, eventAccess, noticesEnabled, usesSharedDot,
   type Connection, type Sender,
 } from './accountMCP'
+import { canConfigureContacts, contactPermissions, contactPermissionsChanged } from './mcpContactTools'
+import { ContactToolSummary, MCPContactFields } from './MCPContactFields'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
 import { primary, secondary } from './MCPSetup'
 
@@ -21,6 +23,7 @@ type Props = {
 export function MCPConnectionEditor({ connection, activateDot, senders, senderListAvailable, defaultOrigins, locked, onCancel, onSave }: Props) {
   const [initial] = useState(connection)
   const [access, setAccess] = useState(() => connectionAccess(initial))
+  const [contacts, setContacts] = useState(() => contactPermissions(initial.contact_tools ?? []))
   const [policy, setPolicy] = useState(() => connectionFilePolicy(initial))
   const [events, setEvents] = useState(() => {
     const saved = connectionEventSettings(initial)
@@ -34,12 +37,15 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
   const restricted = eventAccess(access, events)
   const changesMode = wasShared !== shared
   const changesLine = initial.events_enabled && events.enabled && connectionAccess(initial).epoch !== restricted.epoch
-  const needsConfirmation = changesLine || changesMode
-  const payload = editedClientPayload(initial, restricted, senders, policy, events)
-  const stale = initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
+  const supportsContacts = canConfigureContacts(restricted.profile, events.enabled)
+  const tools = supportsContacts ? contacts : []
+  const changesContacts = contactPermissionsChanged(initial.contact_tools ?? [], tools)
+  const needsConfirmation = changesLine || changesMode || changesContacts
+  const payload = editedClientPayload(initial, restricted, senders, policy, events, tools)
+  const stale = initial.contact_revision !== connection.contact_revision || initial.events_revision !== connection.events_revision || initial.status !== connection.status ||
     initial.notice_revision !== connection.notice_revision || initial.notice_members_revision !== connection.notice_members_revision
   const canSave = !locked && !stale && payload && (!needsConfirmation || confirmed)
-  const dirty = JSON.stringify([access, policy, events]) !== JSON.stringify([connectionAccess(initial), connectionFilePolicy(initial), connectionEventSettings(initial)])
+  const dirty = changesContacts || JSON.stringify([access, policy, events]) !== JSON.stringify([connectionAccess(initial), connectionFilePolicy(initial), connectionEventSettings(initial)])
   const cancel = () => {
     if (locked) return
     if (dirty && !stale) setDiscard(true)
@@ -71,6 +77,11 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
           if (value.profile === 'read' || value.profile === 'none') setEvents(prev => ({ ...prev, enabled: false }))
           setConfirmed(false)
         }} />
+      {supportsContacts && initial.contact_revision != null && <MCPContactFields tools={contacts} onChange={value => {
+        setContacts(value)
+        setConfirmed(false)
+      }}/>}
+      {!supportsContacts && !events.enabled && <p className="text-[13px] text-slate-600">Contactos está disponible en conexiones con «Consultar chats» y sin Dot.</p>}
       <EventSettingsFields settings={events} access={restricted} senders={senders} locked={locked}
         onChange={value => {
           setEvents(value)
@@ -80,7 +91,11 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
       {initial.events_enabled && !events.enabled && <p className="text-[13px] font-medium text-amber-900">Al guardar se cancelarán la suscripción de Dot y las entregas pendientes.</p>}
       <FilePolicyFields policy={policy} onChange={setPolicy} defaultOrigins={defaultOrigins} redirect={initial.oauth_redirect_uri}/>
       {needsConfirmation && access.profile !== 'none' && <div className="space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-950">
-        <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />{changesMode ? 'Cambian los permisos de esta conexión' : 'Vas a cambiar la línea de Dot'}</p>
+        <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={16} aria-hidden className="shrink-0" />{changesMode || changesContacts ? 'Cambian los permisos de esta conexión' : 'Vas a cambiar la línea de Dot'}</p>
+        {changesContacts && <>
+          {tools.length ? <ContactToolSummary tools={tools}/> : <p>La conexión perderá el acceso a Contactos al guardar.</p>}
+          {tools.length > 0 && <p>Vuelve a autorizar la conexión en ChatGPT para usar estos permisos. Las sesiones anteriores perderán el acceso a Contactos.</p>}
+        </>}
         {changesLine && <>
           <p>Se cancelarán la suscripción anterior y sus entregas pendientes. Si hay un envío en curso, comprueba el resultado antes de repetirlo.</p>
           {(noticesEnabled(initial) || noticesEnabled(events)) && <p>Revisa los avisos privados pendientes. La nueva línea necesita su propia autorización.</p>}
@@ -98,7 +113,7 @@ export function MCPConnectionEditor({ connection, activateDot, senders, senderLi
         </>}
         <label className="flex min-h-11 cursor-pointer items-center gap-2 font-semibold">
           <input type="checkbox" className="h-4 w-4 shrink-0 accent-amber-800" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-          {changesMode ? 'Confirmo el cambio de permisos' : 'Confirmo el cambio de línea'}
+          {changesMode || changesContacts ? 'Confirmo el cambio de permisos' : 'Confirmo el cambio de línea'}
         </label>
       </div>}
     </fieldset>

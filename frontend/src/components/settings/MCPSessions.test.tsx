@@ -30,7 +30,10 @@ function expand(label: string) {
 
 describe('ChatGPT session groups', () => {
   it('counts active sessions and unique connections separately from another client in history', () => {
-    const sessions = [initial, dot, closed, ...Array.from({ length: 4 }, (_, i) => ({ ...initial, id: 'row-' + i }))]
+    const sessions = [
+      { ...initial, contact_tools: ['search_contacts', 'sync_contact_google'] }, dot, closed,
+      ...Array.from({ length: 4 }, (_, i) => ({ ...initial, id: 'row-' + i, contact_tools: [] })),
+    ]
     render(<MCPSessions clients={clients} sessions={sessions} locked={false} onClose={vi.fn()} />)
     expect(screen.getByText('6 activas en 2 conexiones')).toBeVisible()
     expand('Sesiones de ChatGPT')
@@ -38,7 +41,10 @@ describe('ChatGPT session groups', () => {
     expect(screen.getByText('5 activas')).toBeVisible()
     expect(screen.getByText('1 activa')).toBeVisible()
     expect(screen.queryByText('Nombre anterior')).toBeNull()
-    expect(expand('Consultas').getAllByRole('button', { name: 'Cerrar sesión' })).toHaveLength(5)
+    const current = expand('Consultas')
+    expect(current.getAllByRole('button', { name: 'Cerrar sesión' })).toHaveLength(5)
+    expect(current.getByText('Contactos · 1 consulta · 1 permiso de cambio')).toBeVisible()
+    expect(current.getAllByText('Contactos · Sin acceso')).toHaveLength(4)
     const history = expand('Historial (1)')
     expect(history.getByText('Conexión retirada')).toBeVisible()
     expect(history.queryByRole('button')).toBeNull()
@@ -136,7 +142,9 @@ describe('ChatGPT session groups', () => {
     await screen.findByText('1 activa en 1 conexión')
     expand('Sesiones de ChatGPT')
     fireEvent.click(screen.getByText('1 activa'))
-    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }))
+    const close = screen.getByRole('button', { name: 'Cerrar sesión' })
+    await waitFor(() => expect(close).toBeEnabled())
+    fireEvent.click(close)
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar cierre' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Este recurso no está disponible para tu sesión y cuenta.')
     expect(screen.getByText('1 activa en 1 conexión')).toBeVisible()
@@ -166,7 +174,9 @@ describe('ChatGPT session groups', () => {
     expand('Sesiones de ChatGPT')
     fireEvent.click(screen.getByText('2 activas'))
     const selected = within(screen.getByText('Usada por Dot').closest('li')!)
-    fireEvent.click(selected.getByRole('button', { name: 'Cerrar sesión' }))
+    const close = selected.getByRole('button', { name: 'Cerrar sesión' })
+    await waitFor(() => expect(close).toBeEnabled())
+    fireEvent.click(close)
     expect(writes).toHaveLength(0)
     fireEvent.click(selected.getByRole('button', { name: 'Confirmar cierre' }))
     await waitFor(() => expect(screen.getByText('1 activa en 1 conexión')).toBeVisible())

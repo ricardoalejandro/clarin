@@ -70,7 +70,7 @@ func verifiedPrivatePeerTx(ctx context.Context, tx pgx.Tx, accountID, deviceID u
 	addresses := privatePeerAddresses(&peer)
 	sort.Strings(addresses)
 	for _, address := range addresses {
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,71142))`, accountID.String()+"|"+address); err != nil {
+		if err = lockPrivatePeerAddress(ctx, tx, accountID, address); err != nil {
 			return nil, err
 		}
 	}
@@ -78,6 +78,13 @@ func verifiedPrivatePeerTx(ctx context.Context, tx pgx.Tx, accountID, deviceID u
 		return nil, err
 	}
 	return &peer, nil
+}
+
+// Lock before reading contact ownership. Every writer must use the same
+// canonical address and take this lock before locking individual contacts.
+func lockPrivatePeerAddress(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, address string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::text,71142))`, accountID.String()+"|"+address)
+	return err
 }
 
 func privatePeerAddresses(peer *verifiedPrivatePeer) []string {

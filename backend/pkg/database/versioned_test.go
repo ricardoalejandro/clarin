@@ -134,6 +134,8 @@ func TestVersionedPostgres(t *testing.T) {
           ADD COLUMN sender_owner_id uuid, ADD COLUMN status text DEFAULT 'active';
         CREATE TABLE mcp_oauth_codes(id uuid);
         CREATE TABLE mcp_sessions(id uuid PRIMARY KEY);
+        INSERT INTO mcp_sessions VALUES(gen_random_uuid());
+        INSERT INTO mcp_oauth_codes VALUES(gen_random_uuid());
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
         CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text);
@@ -272,6 +274,14 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612270001 AND is_applied`)
 	checkContactHistoryUpgrade(check, exec)
+	check(`SELECT bool_and(contact_tools='{}'::text[] AND contact_revision=1) FROM mcp_clients`)
+	check(`SELECT bool_and(contact_revision IS NULL) FROM mcp_sessions`)
+	check(`SELECT bool_and(contact_revision IS NULL) FROM mcp_oauth_codes`)
+	exec(`ALTER TABLE mcp_sessions ALTER COLUMN contact_revision SET DEFAULT 1`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("old sessions could inherit contact permissions")
+	}
+	exec(`ALTER TABLE mcp_sessions ALTER COLUMN contact_revision DROP DEFAULT`)
 	exec(`INSERT INTO contacts(account_id,name,whatsapp_username) SELECT id,'Control','ejemplo.1' FROM accounts LIMIT 2`)
 	check(`SELECT count(distinct account_id)=2 FROM contacts WHERE lower(whatsapp_username)='ejemplo.1'`)
 	exec(`INSERT INTO contact_review_names(account_id,contact_id,label) SELECT account_id,id,'Perfil anterior' FROM contacts WHERE whatsapp_username='ejemplo.1'`)

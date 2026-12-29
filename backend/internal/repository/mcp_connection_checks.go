@@ -35,7 +35,7 @@ WITH permissions AS (
 	WHERE s.account_id=$1 AND s.event_name=$2
 	ORDER BY s.client_id, s.events_revision DESC, (s.status='active') DESC, s.updated_at DESC, s.id
 )
-SELECT c.*, base.client_id IS NOT NULL, NOW(),
+SELECT c.*, base.client_id IS NOT NULL, COALESCE(base.has_contacts,false), NOW(),
        CASE WHEN NOT c.events_enabled THEN ''
             WHEN c.sender_device_id IS NULL OR c.sender_epoch_id IS NULL OR c.sender_phone=''
               OR COALESCE(cardinality(c.events_authorized_phones),0)=0 THEN 'incomplete'
@@ -72,7 +72,11 @@ SELECT c.*, base.client_id IS NOT NULL, NOW(),
          AND o.status='delivered' AND o.delivered_at=sub.last_delivered_at
        ) THEN sub.last_delivered_at END, COALESCE(sub.delivery_error,'')
 FROM (SELECT ` + mcpClientColumns + ` FROM mcp_clients c WHERE account_id=$1 AND status<>'revoked') c
-LEFT JOIN (SELECT DISTINCT account_id,client_id FROM mcp_active_chat_grants_v2 WHERE account_id=$1) base
+LEFT JOIN (SELECT g.account_id,g.client_id,bool_or(cardinality(` + mcpContactToolsSQL + `)>0) AS has_contacts
+    FROM mcp_active_chat_grants_v2 g
+    JOIN mcp_sessions s ON s.id=g.session_id AND s.client_id=g.client_id
+    JOIN mcp_clients c ON c.id=g.client_id AND c.account_id=g.account_id
+    WHERE g.account_id=$1 GROUP BY g.account_id,g.client_id) base
   ON base.account_id=c.account_id AND base.client_id=c.id
 LEFT JOIN (SELECT DISTINCT account_id,client_id FROM permissions) consent
   ON consent.account_id=c.account_id AND consent.client_id=c.id
@@ -158,7 +162,8 @@ WITH live AS (
 SELECT s.id, s.client_id, c.name, s.transport,
        CASE WHEN s.status<>'active' THEN s.status WHEN s.expires_at<=NOW() THEN 'expired'
             WHEN NOT selected.operational THEN 'inactive' ELSE 'active' END,
-       s.first_seen_at, s.last_seen_at, s.disconnected_at, s.expires_at, selected.subscribed
+       s.first_seen_at, s.last_seen_at, s.disconnected_at, s.expires_at, selected.subscribed,
+       CASE WHEN selected.operational THEN ` + mcpContactToolsSQL + ` ELSE '{}'::text[] END
 FROM selected JOIN mcp_sessions s ON s.id=selected.id
 JOIN mcp_clients c ON c.id=s.client_id AND c.account_id=$1
 ORDER BY selected.subscribed DESC,selected.operational DESC,s.last_seen_at DESC,s.id`

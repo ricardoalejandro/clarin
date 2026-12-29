@@ -4,6 +4,8 @@ import {
   connectionEventSettings, connectionFilePolicy, eventAccess, eventDraftPhones, eventSettingsProblem, filePolicyPayload,
   eventDraftMembers, newClientPayload, noticesEnabled, noticeSummary, profileLabels, senderPayload, usesSharedDot, validMCPRedirect, type Access, type ConnectionGoal, type Sender,
 } from './accountMCP'
+import { canConfigureContacts, type ContactTool } from './mcpContactTools'
+import { ContactToolSummary, MCPContactFields } from './MCPContactFields'
 import { AccessFields, EventSettingsFields, FilePolicyFields } from './MCPAccessFields'
 import { GoalPicker, Progress, RegisterFields, primary, secondary } from './MCPSetup'
 
@@ -14,6 +16,7 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [goal, setGoal] = useState<ConnectionGoal>('chatgpt')
   const [draft, setDraft] = useState<Access>({ profile: 'read', epoch: '' })
+  const [contacts, setContacts] = useState<ContactTool[]>([])
   const [events, setEvents] = useState(() => connectionEventSettings())
   const [name, setName] = useState('')
   const [redirect, setRedirect] = useState('')
@@ -28,7 +31,8 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   const sending = access.profile === 'send_only' || access.profile === 'read_send'
   const policy = sending ? files : connectionFilePolicy()
   const canProceed = !!senderPayload(access, senders) && !eventSettingsProblem(events, access, senders) && !!filePolicyPayload(policy)
-  const payload = newClientPayload(name, redirect, access, senders, policy, events)
+  const supportsContacts = canConfigureContacts(access.profile, dot)
+  const payload = newClientPayload(name, redirect, access, senders, policy, events, contacts)
   function move(next: 1 | 2 | 3) {
     setStep(next)
     form.current?.focus({ preventScroll: true })
@@ -37,12 +41,13 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
   function choose(next: ConnectionGoal) {
     if (goal === next) return
     setGoal(next)
+    setContacts([])
     setDraft({ profile: next === 'dot' ? 'send_only' : 'read', epoch: '' })
     setEvents({ enabled: next === 'dot', phones: [] })
     setFiles(connectionFilePolicy())
   }
   function cancel() {
-    if ((access.epoch || phones.length || name || redirect || access.profile !== 'read' || files.source !== 'inherit' || files.mode !== 'restricted') &&
+    if ((access.epoch || contacts.length || phones.length || name || redirect || access.profile !== 'read' || files.source !== 'inherit' || files.mode !== 'restricted') &&
         !window.confirm('¿Descartar los datos de la nueva conexión?')) return
     onCancel?.()
   }
@@ -70,6 +75,10 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
       {step === 2 && <>
         <h3 className="text-lg font-semibold text-slate-900">{dot ? 'Configura el WhatsApp de Dot' : '¿Qué podrá hacer ChatGPT?'}</h3>
         <AccessFields access={access} senders={senders} senderListAvailable={senderListAvailable} dot={dot} multi={multi} onChange={setDraft}/>
+        {supportsContacts && <MCPContactFields tools={contacts} onChange={setContacts}/>}
+        {!dot && !supportsContacts && <p className="text-[13px] text-slate-600">
+          Contactos está disponible en conexiones con «Consultar chats». {contacts.length > 0 && 'Los permisos de Contactos seleccionados quedarán fuera de esta conexión.'}
+        </p>}
         {dot && senders.length > 0 && <EventSettingsFields required settings={events} access={access} senders={senders} locked={locked} onChange={value => {
           setEvents(value)
           if (usesSharedDot(value)) setDraft(current => ({ ...current, profile: 'send_only' }))
@@ -87,7 +96,8 @@ export function MCPWizard({ senders, senderListAvailable, defaultOrigins, locked
       {step === 3 && <>
         <RegisterFields name={name} redirect={redirect} onName={setName} onRedirect={setRedirect} invalid={!!redirect.trim() && !validMCPRedirect(redirect)}/>
         <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-[13px] text-slate-700">
-          <p className="font-semibold text-slate-900">{notices ? 'Dot · Respuestas y avisos privados' : multi ? 'Dot · Solo respuestas en el chat de origen' : profileLabels[access.profile]}</p>
+          <p className="font-semibold text-slate-900">{notices ? 'Dot · Respuestas y avisos privados' : multi ? 'Dot · Solo respuestas en el chat de origen' : (supportsContacts && contacts.length ? 'WhatsApp · ' : '') + profileLabels[access.profile]}</p>
+          {supportsContacts && <ContactToolSummary tools={contacts}/>}
           {line && <p>{line.name} · {line.phone}</p>}
           {dot && <p>Dot recibirá mensajes nuevos de {phones.length > 1 ? `estos ${phones.length} números` : 'este número'}.</p>}
           {dot && <ul className="tabular-nums [overflow-wrap:anywhere]">

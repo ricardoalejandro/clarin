@@ -5,6 +5,7 @@ import {
   dotLabel, dotLineIssue, MAX_DOT_PHONES, noticesEnabled, profileLabels, stateLabels, usesSharedDot, type Connection, type Sender,
 } from './accountMCP'
 import { ConnectionSetup, Progress, secondary } from './MCPSetup'
+import { contactPermissionCount } from './mcpContactTools'
 import { DotActivationGuide } from './DotActivationGuide'
 import { MCPConnectionEditor } from './MCPConnectionEditor'
 
@@ -33,13 +34,16 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   const labelId = useId(), contentId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const contextual = useRef<HTMLButtonElement>(null)
+  const authorize = useRef<HTMLButtonElement>(null)
   const edit = useRef<HTMLButtonElement>(null)
   const details = useRef<HTMLDivElement>(null)
   const previous = useRef<ConnectionAction | undefined>(undefined)
   const sender = connectionSender(c, senders)
   const phone = sender?.phone || c.line_phone || c.sender_phone
+  const contacts = c.contact_tools?.length ? c.contact_tools : undefined
   const status = checkResult === 'failed' && c.events_enabled ? 'pending' : connectionEventStatus(c)
   const active = c.status === 'active'
+  const authorizeContacts = !!contacts && active && !c.contacts_connected
   const blocked = c.status === 'blocked'
   const canEdit = active || blocked
   const count = eventPhones(c).length
@@ -57,6 +61,7 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
   useEffect(() => {
     if (previous.current && !action && !locked) {
       const target = previous.current === 'edit' ? edit
+        : previous.current === 'setup' && authorize.current ? authorize
         : ['activate', 'guide', 'setup'].includes(previous.current) && contextual.current ? contextual : trigger
       if (document.activeElement === document.body || details.current?.contains(document.activeElement)) {
         target.current?.focus({ preventScroll: true })
@@ -98,9 +103,15 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
             </span>}
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck size={15} aria-hidden className="shrink-0"/>
-              {shared && noticesEnabled(c) ? 'Respuestas y avisos privados' : shared ? 'Solo respuestas en el chat de origen' : profileLabels[connectionAccess(c).profile]}
+              {shared && noticesEnabled(c) ? 'Respuestas y avisos privados' : shared ? 'Solo respuestas en el chat de origen' : (contacts ? 'WhatsApp · ' : '') + profileLabels[connectionAccess(c).profile]}
             </span>
           </div>
+          {contacts && canEdit && <p className="text-[13px] text-slate-600">
+            <span className="font-medium text-slate-800">Contactos</span> · {contactPermissionCount(contacts)}
+            {active && (authorizeContacts
+              ? <span className="font-medium text-amber-900"> · Por autorizar</span>
+              : <span className="text-emerald-800"> · Autorizado</span>)}
+          </p>}
           {active && (c.events_enabled || c.allow_send) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
             <span>Dot · <strong className={status === 'error' || status === 'pending' || (warnLine && status === 'active') ? 'text-amber-800' : status === 'active' ? 'text-emerald-800' : 'font-medium text-slate-500'}>{checkResult === 'failed' && c.events_enabled ? 'Sin verificar' : dotLabel(c, lineConnected)}</strong></span>
             {c.events_enabled && <span className="inline-flex items-center gap-1.5 text-slate-600"><Users size={15} aria-hidden className="shrink-0"/>{count} de {MAX_DOT_PHONES} números autorizados</span>}
@@ -118,7 +129,8 @@ export function MCPConnectionRow({ connection: c, session, senders, senderListAv
           <ChevronDown size={15} aria-hidden className={guide ? 'rotate-180' : ''}/>
         </button>}
         {active && !c.events_enabled && c.allow_send && <button type="button" disabled={locked} ref={contextual} className={textAction} onClick={() => onOpen('activate')}><MessageCircle size={15} aria-hidden />Activar Dot</button>}
-        {active && !c.allow_send && !session && action !== 'created' && <button type="button" className={textAction} ref={contextual} disabled={locked} aria-expanded={setup} aria-controls={contentId} onClick={() => toggle('setup')}>Vincular con ChatGPT</button>}
+        {authorizeContacts && action !== 'created' && <button type="button" className={textAction} ref={authorize} disabled={locked} aria-expanded={setup} aria-controls={contentId} onClick={() => toggle('setup')}>Autorizar Contactos</button>}
+        {!authorizeContacts && active && !c.allow_send && !session && action !== 'created' && <button type="button" className={textAction} ref={contextual} disabled={locked} aria-expanded={setup} aria-controls={contentId} onClick={() => toggle('setup')}>Vincular con ChatGPT</button>}
         {blocked && <button type="button" className={textAction} disabled={locked} onClick={() => onUpdate({ status: 'active' })}><Power size={15} aria-hidden />Reactivar</button>}
         <button type="button" className={secondary} disabled={locked} ref={edit} onClick={() => onOpen('edit')}><Pencil size={14} aria-hidden/>Editar</button>
         <button type="button" disabled={locked} ref={trigger} aria-label="Más opciones" title="Más opciones" aria-expanded={options} aria-controls={contentId}

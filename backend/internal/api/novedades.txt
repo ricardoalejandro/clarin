@@ -1,3 +1,10 @@
+## 2026-12-28 · v1.0.80
+
+### Contactos desde tu asistente
+- En Configuración → Conexiones MCP puedes elegir si tu asistente puede buscar contactos, consultar su ficha, crearlos o actualizar sus datos. Cada permiso se activa por separado al volver a autorizar la conexión.
+- Puedes asignar etiquetas al crear un contacto y aplicar así las reglas de tus eventos activos. También puedes guardar conversaciones externas como observaciones y sincronizar una ficha con Google Contacts.
+- Si una búsqueda devuelve varias fichas posibles, el asistente puede mostrarte cuáles debes revisar. Clarín conserva las fichas separadas hasta que decidas qué hacer.
+
 ## 2026-12-28 · v1.0.79
 
 ### Menos duplicados al vincular WhatsApp

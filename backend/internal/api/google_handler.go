@@ -514,47 +514,47 @@ func (s *Server) handleGoogleBatchDesyncFromLeads(c *fiber.Ctx) error {
 
 // --- Core Sync Logic ---
 
-// syncContactToGoogle creates or updates a contact in Google Contacts
+// SyncMCPGoogleContact runs only after a durable, account-scoped reservation.
+func (s *Server) SyncMCPGoogleContact(ctx context.Context, accountID, contactID uuid.UUID) error {
+	_, err := s.syncGoogleProfile(ctx, accountID, contactID, true)
+	return err
+}
+
 func (s *Server) syncContactToGoogle(ctx context.Context, accountID, contactID uuid.UUID) (*domain.Contact, error) {
-	contact, err := s.repos.Contact.GetByID(ctx, contactID)
-	if err != nil || contact == nil {
-		return nil, fmt.Errorf("contact not found")
-	}
-	if contact.AccountID != accountID {
-		return nil, fmt.Errorf("forbidden")
-	}
+	return s.syncGoogleProfile(ctx, accountID, contactID, false)
+}
 
-	email, accessToken, refreshToken, groupID, err := s.repos.Account.GetGoogleTokens(ctx, accountID)
-	if err != nil || email == "" {
-		return nil, fmt.Errorf("Google not connected")
+func (s *Server) syncGoogleProfile(ctx context.Context, accountID, contactID uuid.UUID, fromMCP bool) (*domain.Contact, error) {
+	contact, err := s.repos.Contact.GetByIDForAccount(ctx, accountID, contactID)
+	if err != nil || contact == nil || s.googleClient == nil {
+		return nil, fmt.Errorf("contact or Google client unavailable")
 	}
-
-	// Build Google Person
+	accessToken, refreshToken, groupID, err := s.repos.Contact.GoogleContactAccess(ctx, contact, fromMCP)
+	if err != nil {
+		return nil, fmt.Errorf("Google connection or contact changed")
+	}
 	person := s.buildGooglePerson(contact, groupID)
-
-	// Try the operation, refresh token on 401 and retry once
+	saveFailure := func(message string) (*domain.Contact, error) {
+		_ = s.repos.Contact.SaveGoogleContactResult(ctx, contact, refreshToken, "", message)
+		return nil, fmt.Errorf("%s", message)
+	}
 	result, err := doGoogleSync(ctx, s.googleClient, accessToken, contact, person)
 	if err != nil && strings.Contains(err.Error(), "status 401") && refreshToken != "" {
-		log.Printf("[GOOGLE] Got 401 for contact %s, attempting token refresh...", contactID)
-		newToken, refreshErr := s.googleClient.RefreshAccessToken(ctx, refreshToken)
-		if refreshErr != nil {
-			log.Printf("[GOOGLE] Token refresh FAILED for account %s: %v (token may be revoked or expired — user needs to reconnect Google)", accountID, refreshErr)
-			_ = s.repos.Contact.SetGoogleSyncError(ctx, contactID, "Token de Google expirado o revocado. Reconecta Google en Configuración → Integraciones.")
-			return nil, fmt.Errorf("Google token refresh failed: %w", refreshErr)
+		accessToken, err = s.ensureValidToken(ctx, accountID, accessToken, refreshToken)
+		if err != nil {
+			return saveFailure("No se pudo renovar la sesión de Google. Revisa la conexión en Integraciones.")
 		}
-		log.Printf("[GOOGLE] Token refreshed successfully for account %s", accountID)
-		_ = s.repos.Account.UpdateGoogleAccessToken(ctx, accountID, newToken.AccessToken)
-		result, err = doGoogleSync(ctx, s.googleClient, newToken.AccessToken, contact, person)
+		result, err = doGoogleSync(ctx, s.googleClient, accessToken, contact, person)
 	}
-
-	if err != nil {
-		syncErr := err.Error()
-		_ = s.repos.Contact.SetGoogleSyncError(ctx, contactID, syncErr)
-		return nil, fmt.Errorf("Google API error: %w", err)
+	// Never persist or log raw Google errors (they can contain profile data).
+	if err != nil || result == nil || result.ResourceName == "" {
+		return saveFailure("No se pudo confirmar la sincronización. Revisa el contacto en Google.")
 	}
-
-	// Add to group if needed
-	if groupID != "" && result.ResourceName != "" {
+	// Save the identity before any optional group work.
+	if err := s.repos.Contact.SaveGoogleContactResult(ctx, contact, refreshToken, result.ResourceName, ""); err != nil {
+		return nil, fmt.Errorf("Google contact link unavailable")
+	}
+	if groupID != "" {
 		hasMembership := false
 		for _, m := range result.Memberships {
 			if m.ContactGroupMembership != nil && m.ContactGroupMembership.ContactGroupResourceName == groupID {
@@ -566,15 +566,7 @@ func (s *Server) syncContactToGoogle(ctx context.Context, accountID, contactID u
 			_ = s.googleClient.ModifyContactGroupMembers(ctx, accessToken, groupID, []string{result.ResourceName})
 		}
 	}
-
-	// Save sync status
-	if err := s.repos.Contact.SetGoogleSync(ctx, contactID, result.ResourceName); err != nil {
-		return nil, err
-	}
-
-	// Reload contact
-	contact, _ = s.repos.Contact.GetByID(ctx, contactID)
-	return contact, nil
+	return s.repos.Contact.GetByIDForAccount(ctx, accountID, contactID)
 }
 
 // buildGooglePerson converts a Clarin contact to a Google Person
@@ -681,11 +673,13 @@ func (s *Server) ensureValidToken(ctx context.Context, accountID uuid.UUID, acce
 	// Always refresh for manual user-triggered operations (infrequent)
 	newToken, err := s.googleClient.RefreshAccessToken(ctx, refreshToken)
 	if err != nil {
-		log.Printf("[GOOGLE] Token refresh FAILED for account %s: %v", accountID, err)
+		log.Printf("[GOOGLE] Token refresh failed for account %s", accountID)
 		return accessToken, fmt.Errorf("token refresh failed: %w", err)
 	}
 
-	_ = s.repos.Account.UpdateGoogleAccessToken(ctx, accountID, newToken.AccessToken)
+	if err = s.repos.Account.UpdateGoogleAccessToken(ctx, accountID, refreshToken, newToken.AccessToken); err != nil {
+		return accessToken, fmt.Errorf("Google connection changed")
+	}
 	return newToken.AccessToken, nil
 }
 

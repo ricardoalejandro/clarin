@@ -1,0 +1,17 @@
+{
+  "summary": "Permisos opcionales para consultar y actualizar contactos, etiquetas, observaciones y Google Contacts desde MCP.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202612300001_mcp_contact_permissions", "202612300002_mcp_contacts"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Respaldar PostgreSQL, aplicar las dos migraciones con un único backend y verificar catálogo, columnas, índices y permisos vacíos de clientes previos.",
+    "Actualizar los servicios juntos. Comprobar que una sesión anterior, una de Dot y una de solo envío no reciben herramientas de Contactos. Autorizar solo los permisos seleccionados en una cuenta de prueba y verificar la revocación.",
+    "Simular y luego crear un contacto de prueba con etiqueta de evento. Verificar primera etapa, repetición sin cambios, aislamiento y observaciones sin duplicados. Revisar el estado de Google sin activar envíos en cuentas reales.",
+    "Probar con datos sintéticos el alta y la edición al vincular una línea. Verificar que un vínculo privado vigente permite frenar el duplicado sin divulgar la ficha y que las sesiones antiguas u otras cuentas no interfieren.",
+    "Comprobar que una unificación manual preserva las referencias de origen y que las operaciones de Google sin confirmar requieren revisión."
+  ],
+  "compatible": false,
+  "recovery": "Conservar el esquema aditivo y los recibos. Deshabilitar los permisos de Contactos y detener escrituras antes de recuperar el servicio. Una versión anterior puede perder las referencias externas al unificar fichas y no reconoce las reservas de Google. Revisar operaciones pendientes y corregir hacia adelante. Restaurar una copia o modificar datos en Google requiere autorización independiente."
+}

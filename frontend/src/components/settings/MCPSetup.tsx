@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { RefreshCw, Check, Copy, ExternalLink, MessageCircle, MessagesSquare, ShieldCheck } from 'lucide-react'
+import { ContactToolSummary } from './MCPContactFields'
 import { connectionAccess, connectionScopes, type Connection, type ConnectionGoal } from './accountMCP'
 
 export const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50'
@@ -7,7 +8,7 @@ export const secondary = 'inline-flex min-h-11 items-center justify-center gap-2
 export const field = 'mt-1.5 min-h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100'
 const goals = [
   { id: 'chatgpt', icon: MessagesSquare, title: 'Gestionar WhatsApp desde ChatGPT',
-    text: 'Pide a ChatGPT que consulte tus chats o envíe mensajes. Tú eliges los permisos.', example: 'Resume los mensajes de hoy.' },
+    text: 'Elige si ChatGPT puede consultar chats, enviar mensajes o gestionar contactos de Clarín.', example: 'Resume los mensajes de hoy.' },
   { id: 'dot', icon: MessageCircle, title: 'Hablar con Dot por WhatsApp',
     text: 'Hasta 20 integrantes pueden hablar con Dot. También puedes habilitar avisos privados para ese equipo.', example: 'Dot, ayúdame a redactar una propuesta.' },
 ] as const
@@ -136,6 +137,12 @@ export function ConnectionSetup({ connection, session, onRefresh, locked }: {
     <p>En el mismo complemento, pega el ID de cliente y deja vacío el secreto. Revisa los permisos y autoriza el acceso a esta cuenta en Clarín.</p>}
     <CopyValue label="ID de cliente" value={connection.oauth_client_id || connection.id} />
     <CopyValue label="Permisos de ChatGPT" value={connectionScopes(connection)}/>
+    {!!connection.contact_tools?.length && <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3">
+      <ContactToolSummary tools={connection.contact_tools}/>
+      {!connection.contacts_connected && <p className="text-[13px] text-amber-900">
+        {session ? 'La sesión actual aún no tiene estos permisos. Reconecta el complemento en ChatGPT y autoriza Contactos.' : 'Al vincular el complemento, revisa y autoriza Contactos.'}
+      </p>}
+    </div>}
     {!isMCPPreview() && <details>
       <summary className="cursor-pointer py-2 text-[13px] font-medium text-slate-700">Servidor y opciones de OAuth</summary>
       <div className="space-y-2 py-1">
@@ -146,7 +153,9 @@ export function ConnectionSetup({ connection, session, onRefresh, locked }: {
     {!connection.events_enabled && <div className="space-y-2 rounded-xl bg-emerald-50 p-3 text-emerald-950">
       <p className="flex items-center gap-2 font-semibold"><ShieldCheck size={17}/> Prueba sin enviar mensajes</p>
       <p>Una vez conectado, selecciona el complemento en ChatGPT y prueba esta pregunta.</p>
-      <p className="font-medium">{profile === 'send_only'
+      <p className="font-medium">{connection.contact_tools?.includes('search_contacts')
+        ? '«Busca contactos con el nombre Ana en Clarín. Solo consulta sus datos.»'
+        : profile === 'send_only'
         ? '«¿Qué línea de WhatsApp está conectada? No envíes nada.»'
         : '«Muéstrame los tres chats más recientes de Clarín, sin enviar mensajes.»'}</p>
     </div>}

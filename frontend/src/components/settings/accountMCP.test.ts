@@ -254,3 +254,34 @@ it('requests only the scopes that match the saved profile and optional reception
   expect(connectionScopes({...c,allow_send:true,send_only:true,events_enabled:true})).toBe('mcp:send mcp:events')
   expect(connectionScopes({...c,allow_send:true,events_enabled:true})).toBe('mcp:read mcp:send mcp:events')
 })
+
+describe('contact permissions for a connection', () => {
+  const connection: Connection = {
+    id: 'id', name: 'QA', status: 'active', allow_send: false, oauth_redirect_uri: 'https://chatgpt.com/connector/oauth/qa',
+    contact_revision: 6, contact_tools: ['update_contact', 'search_contacts'],
+  }
+  const draft = connectionAccess(connection)
+  const policy = connectionFilePolicy()
+  it('adds mcp:contacts only for compatible profiles with an explicit selection', () => {
+    expect(connectionScopes(connection)).toBe('mcp:read mcp:contacts')
+    expect(connectionScopes({ ...connection, allow_send: true })).toBe('mcp:read mcp:send mcp:contacts')
+    expect(connectionScopes({ ...connection, allow_send: true, send_only: true })).toBe('mcp:send')
+    expect(connectionScopes({ ...connection, allow_send: true, events_enabled: true })).toBe('mcp:read mcp:send mcp:events')
+    expect(connectionScopes({ ...connection, contact_tools: [] })).toBe('mcp:read')
+  })
+  it('preserves grants on unrelated edits and only sends an explicit, revision-checked diff', () => {
+    expect(editedClientPayload(connection, draft, [], policy, undefined, ['search_contacts', 'update_contact'])).toBeNull()
+    expect(editedClientPayload(connection, draft, [], { ...policy, mode: 'trusted' })).toEqual({ file_download_mode: 'trusted' })
+    expect(editedClientPayload(connection, draft, [], policy, undefined, [])).toEqual({ contact_revision: 6, contact_tools: [] })
+    expect(editedClientPayload({ ...connection, contact_revision: undefined }, draft, [], policy, undefined, [])).toBeNull()
+    expect(editedClientPayload({ ...connection, contact_tools: ['future_contact_action'] }, draft, [], policy, undefined, [])).toBeNull()
+  })
+  it('withdraws old grants before changing to send only, independent of the draft', () => {
+    const sender = { id: 'd', epoch_id: 'e', name: 'QA', phone: '+12025550101' }
+    const next = { profile: 'send_only', epoch: sender.epoch_id } as const
+    expect(editedClientPayload(connection, next, [sender], policy, undefined, ['get_contact'])).toMatchObject({
+      contact_tools: [], contact_revision: 6, send_only: true,
+    })
+    expect(newClientPayload('Test', connection.oauth_redirect_uri, next, [sender], policy, undefined, ['get_contact'])).not.toHaveProperty('contact_tools')
+  })
+})

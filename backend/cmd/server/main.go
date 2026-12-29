@@ -291,7 +291,11 @@ func main() {
 	mcpServer := clarinMCP.New(repos, services, cfg.JWTSecret, Version)
 	mcpServer.GroupsEnabledForAccount = devicePool.GroupsEnabledForAccount
 	mcpServer.ResolveSendPhone = server.ResolveMCPSendPhone
+	mcpServer.ContactChanged = server.MCPContactChanged
 	mcpServer.SendChat = server.SendMCPChat
+	if googleClient != nil {
+		mcpServer.SyncGoogleContact = server.SyncMCPGoogleContact
+	}
 	mcpServer.SendDotSignal = devicePool.SendDotSignal
 	mcpServer.DotReadCommitted = server.DotReadCommitted
 	mcpServer.ReadEventFile = store.GetFileLimited

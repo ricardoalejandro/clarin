@@ -1,6 +1,6 @@
 # Mensajería de WhatsApp desde ChatGPT
 
-Clarín expone por MCP las conversaciones de WhatsApp Web que ya existen en la cuenta activa. El administrador registra cada conexión en **Configuración → Conexiones MCP** y autoriza su uso desde el navegador. Los módulos CRM, las exportaciones y las herramientas de Eros quedan fuera de este catálogo.
+Clarín expone por MCP las conversaciones de WhatsApp Web que ya existen en la cuenta activa. El administrador registra cada conexión en **Configuración → Conexiones MCP** y autoriza su uso desde el navegador. La extensión opcional de [Contactos](mcp-contactos.md) requiere permisos y consentimiento específicos. Las exportaciones, las herramientas de Eros y la gestión de leads quedan fuera de este catálogo.
 
 ## Conectar una cuenta
 
@@ -264,7 +264,7 @@ Prueba dos autores autorizados y verifica que cada respuesta cita el mensaje cor
 ## Verificación antes de publicar
 
 - Con dos cuentas y usuarios de prueba, comprueba consentimiento, denegación, PKCE, permisos, cambio de cuenta o rol, caducidad, cierre de sesión, revocación y rechazo de credenciales anteriores. Comprueba que la migración se puede repetir sin retirar conexiones nuevas.
-- Comprueba que `/mcp` exige OAuth, que las rutas retiradas no ofrecen herramientas y que el catálogo y las llamadas impiden operaciones fuera de mensajería. Verifica historial, búsqueda, paginación, chats directos y grupos, archivos protegidos y aislamiento entre cuentas.
+- Comprueba que `/mcp` exige OAuth, que las rutas retiradas no ofrecen herramientas y que el catálogo y las llamadas impiden operaciones fuera de los permisos de mensajería y Contactos autorizados. Verifica historial, búsqueda, paginación, chats directos y grupos, archivos protegidos y aislamiento entre cuentas.
 - En un entorno aislado, ejecuta los tests Go con PostgreSQL de pruebas, las pruebas unitarias y la compilación de frontend, el recorrido Playwright `mcp-messaging.spec.ts` y las pruebas del puente de Eros. El recorrido de navegador usa datos sintéticos.
 - Comprueba alta, cambio y retirada de la línea, rechazo del remitente desconectado o revinculado, cita y permiso grupal. Con varias conexiones simultáneas, verifica el límite compartido y la espera al alcanzar 200 envíos. Verifica que un reintento concurrente o un corte de red no duplique el mensaje.
 - Para verificar entrega real, usa exclusivamente el chat directo y los números autorizados por su propietario. Los grupos y la carga de 200 envíos se prueban con datos sintéticos. En el VPS, sigue la [política general de recursos](../deploy/portainer/OPERATIONS.md#5-medición-del-vps-y-cierre) con medición pasiva de CPU cada segundo. Solo aplica restricciones de CPU por solicitud expresa para la tarea actual.

@@ -144,7 +144,7 @@ function AccountConnections({ scope, accountName, accountId, reviewId }: { scope
       <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-3">
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700"><Link2 size={21}/></span>
         <div className="min-w-0"><h2 tabIndex={-1} ref={title} className="text-lg font-semibold text-slate-900 outline-none">{wizard ? 'Conectar con ChatGPT' : 'Conexiones con ChatGPT'}</h2>
-          <p className="text-[13px] text-slate-600">{accountName || 'Esta cuenta'} · WhatsApp Web</p></div>
+          <p className="text-[13px] text-slate-600">{accountName || 'Esta cuenta'} · WhatsApp Web y Contactos</p></div>
       </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={secondary} disabled={busy || loading} onClick={() => reload()}>
@@ -179,6 +179,8 @@ function AccountConnections({ scope, accountName, accountId, reviewId }: { scope
           checkResult={stale && !loading ? 'failed' : checkId !== c.id ? undefined : loading ? 'checking' : checkedAt}
           onUpdate={(body, guide) => void save('/clients/' + c.id, 'PATCH', body, guide
             ? 'Cambios guardados. Copia las instrucciones actualizadas en Dot y revisa la suscripción.'
+            : c.status === 'active' && 'contact_tools' in body && Array.isArray(body.contact_tools) && body.contact_tools.length
+            ? 'Permisos guardados. Pulsa «Autorizar Contactos» para revisar cómo vincularlos en ChatGPT.'
             : 'Configuración de la conexión actualizada.', guide ? c.id : undefined)}
           onRevoke={() => void save('/clients/' + c.id, 'DELETE', undefined, 'Conexión revocada.')}
         />)}
