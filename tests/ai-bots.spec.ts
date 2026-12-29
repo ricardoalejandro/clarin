@@ -25,7 +25,7 @@ function fixture(empty: boolean): Snapshot {
     usage: { requests: 27, sent: 24, handoffs: 3, incidents: 0, last_state: 'sent', last_at: '2026-10-18T14:00:00Z' },
   }
   return {
-    account_id: account, model: 'gpt-4.1-mini', encryption_ready: true, max_bots: 20, trial_limit: 50, account_limit: 1000,
+    account_id: account, model: 'gpt-6-luna', encryption_ready: true, max_bots: 20, trial_limit: 50, account_limit: 1000,
     state: {
       configured: !empty, key_revision: empty ? 0 : 1, requests: empty ? 0 : 31, trials: empty ? 0 : 4,
       lines: [{ ...line, active_bot_id: empty ? '' : 'luna' }, qr],

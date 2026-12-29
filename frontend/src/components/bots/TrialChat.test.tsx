@@ -13,7 +13,7 @@ function trial(local: boolean, tested = false) {
     usage: { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null },
   }
   const snapshot: Snapshot = {
-    account_id: 'account', model: 'gpt-4.1-mini', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
+    account_id: 'account', model: 'gpt-6-luna', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
     state: { key_revision: 1, configured: true, requests: 0, trials: 0, lines: [], bots: [bot] },
   }
   const ask = vi.fn<() => Promise<Result>>()

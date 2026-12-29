@@ -11,7 +11,7 @@ const bot: Assistant = {
   usage: { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null },
 }
 const initial: Snapshot = {
-  account_id: 'a', model: 'gpt-4.1-mini', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
+  account_id: 'a', model: 'gpt-6-luna', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
   state: { key_revision: 1, configured: true, requests: 1, trials: 1, lines: [line], bots: [bot] },
 }
 const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	Model         = "gpt-4.1-mini"
+	Model         = "gpt-6-luna"
 	endpoint      = "https://api.openai.com/v1/responses"
 	MaxTurns      = 3
 	MaxTurnLength = 600
@@ -60,7 +60,8 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 	input = append(input, turn{"user", question})
 	return json.Marshal(map[string]any{
 		"model": Model, "store": false, "max_output_tokens": 400,
-		"tools": []any{}, "tool_choice": "none", "instructions": rules + string(config), "input": input,
+		"reasoning": map[string]string{"effort": "none"},
+		"tools":     []any{}, "tool_choice": "none", "instructions": rules + string(config), "input": input,
 		"text": map[string]any{"format": map[string]any{
 			"type": "json_schema", "name": "whatsapp_reply", "strict": true,
 			"schema": map[string]any{"type": "object", "additionalProperties": false,
@@ -127,6 +128,7 @@ func parseReply(data []byte) (domain.AIBotReply, error) {
 		Output []struct {
 			Type    string `json:"type"`
 			Role    string `json:"role"`
+			Phase   string `json:"phase"`
 			Status  string `json:"status"`
 			Content []struct {
 				Type string `json:"type"`
@@ -134,12 +136,20 @@ func parseReply(data []byte) (domain.AIBotReply, error) {
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if json.Unmarshal(data, &result) != nil || (result.Model != Model && result.Model != Model+"-2025-04-14") ||
-		result.Status != "completed" || result.Error != nil || len(result.Output) != 1 {
+	if json.Unmarshal(data, &result) != nil || result.Model != Model ||
+		result.Status != "completed" || result.Error != nil || len(result.Output) == 0 {
 		return empty, ErrUnsafe
 	}
-	message := result.Output[0]
+	// Responses may prefix a final message with model metadata. Never
+	// forward those items, intermediary messages, tool requests or refusals.
+	for _, item := range result.Output[:len(result.Output)-1] {
+		if item.Type != "reasoning" || (item.Status != "" && item.Status != "completed") {
+			return empty, ErrUnsafe
+		}
+	}
+	message := result.Output[len(result.Output)-1]
 	if message.Type != "message" || message.Role != "assistant" || message.Status != "completed" ||
+		(message.Phase != "" && message.Phase != "final_answer") ||
 		len(message.Content) != 1 || message.Content[0].Type != "output_text" {
 		return empty, ErrUnsafe
 	}

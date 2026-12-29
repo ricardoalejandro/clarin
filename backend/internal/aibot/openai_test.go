@@ -22,7 +22,7 @@ func profile() domain.AIBotProfile {
 
 func sample(text string) string {
 	raw, _ := json.Marshal(text)
-	return `{"model":"gpt-4.1-mini-2025-04-14","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + string(raw) + `}]}]}`
+	return `{"model":"gpt-6-luna","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + string(raw) + `}]}]}`
 }
 
 func TestAIBotOpenAIContract(t *testing.T) {
@@ -43,14 +43,17 @@ func TestAIBotOpenAIContract(t *testing.T) {
 			Limit        int    `json:"max_output_tokens"`
 			Tools        []any  `json:"tools"`
 			Choice       string `json:"tool_choice"`
-			Text         struct {
+			Reasoning    struct {
+				Effort string `json:"effort"`
+			} `json:"reasoning"`
+			Text struct {
 				Format struct {
 					Type   string `json:"type"`
 					Strict bool   `json:"strict"`
 				} `json:"format"`
 			} `json:"text"`
 		}
-		if json.Unmarshal(body, &payload) != nil || payload.Model != Model || payload.Store == nil || *payload.Store ||
+		if json.Unmarshal(body, &payload) != nil || payload.Model != "gpt-6-luna" || payload.Reasoning.Effort != "none" || payload.Store == nil || *payload.Store ||
 			payload.Limit != 400 || payload.Tools == nil || len(payload.Tools) > 0 || payload.Choice != "none" ||
 			payload.Text.Format.Type != "json_schema" || !payload.Text.Format.Strict ||
 			len(payload.Input) != 3 || payload.Input[1].Role != "assistant" || payload.Input[2].Role != "user" ||
@@ -76,7 +79,7 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 		{200, sample(`{"text":"ok"}`), ErrUnsafe},
 		{200, sample(`{"text":"ok","handoff":false,"tool":"do"}`), ErrUnsafe},
 		{200, sample(`{"text":"","handoff":false}`), ErrUnsafe},
-		{200, strings.Replace(sample(`{"text":"ok","handoff":false}`), "gpt-4.1-mini", "other-model", 1), ErrUnsafe},
+		{200, strings.Replace(sample(`{"text":"ok","handoff":false}`), "gpt-6-luna", "other-model", 1), ErrUnsafe},
 		{200, strings.Replace(sample("{}"), "completed", "incomplete", 1), ErrUnsafe},
 		{200, strings.Replace(sample("{}"), "output_text", "refusal", 1), ErrUnsafe},
 		{200, strings.Repeat("x", 66000), ErrUnavailable},
@@ -105,5 +108,28 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 	}), key, profile(), "Quiero hablar con una persona", nil)
 	if err != nil || !reply.Handoff {
 		t.Fatal("missing local stop")
+	}
+}
+
+func TestAIBotOpenAIOnlyDeliversOneFinalMessage(t *testing.T) {
+	final := strings.Replace(sample(`{"text":"Te esperamos.","handoff":false}`), `"type":"message"`, `"type":"message","phase":"final_answer"`, 1)
+	prefix := func(item string) []byte {
+		return []byte(strings.Replace(final, `"output":[`, `"output":[`+item+",", 1))
+	}
+	reply, err := parseReply(prefix(`{"type":"reasoning","summary":[]}`))
+	if err != nil || reply.Text != "Te esperamos." || reply.Handoff {
+		t.Fatal("final response with metadata discarded")
+	}
+	for _, body := range [][]byte{
+		prefix(`{"type":"function_call","name":"unexpected"}`),
+		prefix(`{"type":"message","role":"assistant","status":"completed"}`),
+		prefix(`{"type":"reasoning","status":"incomplete"}`),
+		[]byte(strings.Replace(final, "final_answer", "commentary", 1)),
+		[]byte(strings.Replace(final, Model, "gpt-4.1-mini", 1)),
+		[]byte(`{"status":"completed","model":"gpt-6-luna","output":[]}`),
+	} {
+		if reply, err := parseReply(body); !errors.Is(err, ErrUnsafe) || reply.Text != "" {
+			t.Fatal("a non-final or incompatible response must be withheld")
+		}
 	}
 }
