@@ -1310,6 +1310,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     const requestedTaskId = taskIdRef.current
     if (!requestedTaskId) return true
     if (descriptionComposingRef.current) return false
+    // Keep Listo available during autosave. flush awaits any write already in flight.
     return descriptionAutosaveRef.current?.flush(requestedTaskId) ?? true
   }
   const changeDescription = (value: string) => {
@@ -1909,7 +1910,6 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       onCompositionChange={changeDescriptionComposition}
       storageScope={storageScope}
       panelRef={panelRef}
-      pending={isPending('description')}
       disabled={!canEdit}
       onCommit={saveDescription}
       onExpandedChange={expanded => { editingDescriptionRef.current = expanded; setDescriptionExpanded(expanded) }}

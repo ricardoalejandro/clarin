@@ -74,7 +74,7 @@ for (const mode of ['strict', 'audit_only'] as const) {
     const state = page.getByText(automatic ? 'Inscripción automática activa' : 'Modo auditoría', { exact: true })
     await expect(state).toBeInViewport({ ratio: 1 })
     await testInfo.attach('reglas-' + mode, { body: await page.screenshot(), contentType: 'image/png' })
-    await page.getByRole('button', { name: 'Todas', exact: true }).click()
+    await page.getByRole('button', { name: 'Todas (AND)', exact: true }).click()
     await page.getByRole('button', { name: 'Revisar impacto' }).click()
     const dialog = page.getByRole('alertdialog', { name: 'Impacto de las reglas' })
     await expect(dialog.getByText('1', { exact: true })).toBeVisible()
@@ -82,7 +82,7 @@ for (const mode of ['strict', 'audit_only'] as const) {
     expect(writes).toHaveLength(0)
     await dialog.getByRole('button', { name: automatic ? 'Aplicar reglas' : 'Guardar reglas' }).click()
     await expect(page.getByText(automatic ? /Altas 1 · Reactivaciones 0 · Bajas 0/ : /En modo auditoría no se realizaron altas/)).toBeVisible()
-    expect(writes).toEqual([expect.objectContaining({ expected_rule_revision: 1, preview_fingerprint: 'preview-a', include_tag_ids: ['tag-a'] })])
+    expect(writes).toEqual([expect.objectContaining({ expected_rule_revision: 1, preview_fingerprint: 'preview-a', formula_mode: 'AND', include_tag_ids: ['tag-a'] })])
     await page.getByText('Cerrar', { exact: true }).click()
     await expect(count).toHaveText(automatic ? '1' : '0')
 

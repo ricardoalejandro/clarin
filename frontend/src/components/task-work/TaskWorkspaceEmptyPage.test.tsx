@@ -27,6 +27,7 @@ vi.mock('./TaskListView', async () => {
         <span>{task.title}</span>
         {task.permissions?.can_edit && onDates && <>
           <button onClick={() => onPriority?.(task, 'high')}>Cambiar prioridad</button>
+          <button onClick={() => onPriority?.(task, 'urgent')}>Marcar urgente</button>
           <TaskInlineDates task={task} compact onSave={onDates} />
         </>}
       </div>) : <div>Lista vacía</div>}
@@ -173,6 +174,58 @@ describe('Work canonical empty pages', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Agregar tarea' }))
     expect(screen.getByRole('textbox', { name: 'Nombre de la tarea' })).toHaveValue('')
     expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure', 'network', 'conflict', 'queued'])('keeps a late priority edit out of the newly selected list (%s)', async outcome => {
+    const editable = { ...task, permissions, priority: 'medium' } as Task
+    const saved = { ...editable, version: 2, priority: 'high' } as Task
+    harness.page = { tasks: [editable], total: 1, next_cursor: '' }
+    let settle!: () => void
+    vi.mocked(apiPut).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => {
+        if (outcome === 'network') reject(new Error('Sin conexión'))
+        else if (outcome === 'failure' || outcome === 'conflict') resolve({ success: false, status: outcome === 'failure' ? 500 : 409 })
+        else resolve({ success: true, data: { task: saved } })
+      }
+    })).mockResolvedValueOnce({ success: true, data: { task: { ...saved, priority: 'urgent', version: 3 } } })
+    const read = vi.mocked(apiGet).getMockImplementation()!
+    vi.mocked(apiGet).mockImplementation(async (url, options) => url === '/api/tasks/task'
+      ? { success: true, data: { task: saved } } : read(url, options))
+    render(<TaskWorkspace />)
+    await screen.findByText(task.title)
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Zambia' }))
+    const priority = await screen.findByRole('button', { name: 'Cambiar prioridad' })
+    fireEvent.click(priority)
+    if (outcome === 'queued') fireEvent.click(screen.getByRole('button', { name: 'Marcar urgente' }))
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    harness.page = { tasks: [], total: 0, next_cursor: '' }
+    fireEvent.click(screen.getByRole('button', { name: 'Seleccionar Mauritius' }))
+    await screen.findByText('Lista vacía')
+    const readsBefore = vi.mocked(apiGet).mock.calls.filter(([url]) => url.startsWith('/api/tasks?')).length
+    await act(async () => settle())
+    expect(apiPut).toHaveBeenCalledTimes(outcome === 'queued' ? 2 : 1)
+    if (outcome === 'queued') expect(apiPut).toHaveBeenLastCalledWith('/api/tasks/task', expect.objectContaining({ priority: 'urgent', version: 2 }))
+    if (outcome === 'conflict') expect(apiGet).toHaveBeenCalledWith('/api/tasks/task')
+    expect(vi.mocked(apiGet).mock.calls.filter(([url]) => url.startsWith('/api/tasks?'))).toHaveLength(readsBefore)
+    expect(screen.getByText('Lista vacía')).toBeVisible()
+  })
+
+  it('never sends a queued edit or applies a late response after the browser session changes', async () => {
+    const editable = { ...task, permissions, priority: 'medium' } as Task
+    harness.page = { tasks: [editable], total: 1, next_cursor: '' }
+    let settle!: () => void
+    vi.mocked(apiPut).mockImplementationOnce(() => new Promise(resolve => {
+      settle = () => resolve({ success: true, data: { task: { ...editable, version: 2, title: 'Respuesta de la sesión anterior' } } })
+    })).mockResolvedValueOnce({ success: false, status: 404 })
+    render(<TaskWorkspace />)
+    const priority = await screen.findByRole('button', { name: 'Cambiar prioridad' })
+    fireEvent.click(priority)
+    fireEvent.click(screen.getByRole('button', { name: 'Marcar urgente' }))
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    act(() => { completeAuthIdentityChange() })
+    await act(async () => settle())
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Respuesta de la sesión anterior')).toBeNull()
   })
 
   it.each([true, false])('rechecks a queued date range after a priority conflict (remote start changed: %s)', async changed => {

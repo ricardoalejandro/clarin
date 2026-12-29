@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Task, TaskAttachment, TaskComment } from '@/types/task'
 import TaskDetailDrawer from './TaskDetailDrawer'
+import { TASK_DESCRIPTION_AUTOSAVE_DELAY_MS } from './taskDescriptionAutosave'
 
 const apiMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -938,6 +939,53 @@ describe('TaskDetailDrawer simplified full-editor access', () => {
     expect(description).toHaveFocus()
     await screen.findByText(/Guardado automáticamente/)
     expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ id: task.id, description: 'Primera línea\nSegunda línea', version: 2 }), 'description-operation')
+  })
+
+  it.each([true, false])('honors Listo when autosave starts during the click (success=%s)', async success => {
+    mockTaskDetailAPI([task])
+    const write = deferred<unknown>()
+    apiMocks.patch.mockReturnValueOnce(write.promise)
+    render(<TaskDetailDrawer taskId={task.id} allTasks={[task]} users={[]} lists={[]} folders={[]} workflows={[]} onClose={vi.fn()} onEdit={vi.fn()} onOpenTask={vi.fn()} onCreateSubtask={vi.fn()} onChanged={vi.fn()} onDeleted={vi.fn(() => true)} />)
+
+    const inline = await screen.findByDisplayValue(task.description)
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir descripción' }))
+    const editor = screen.getByRole('dialog', { name: 'Editor ampliado de descripción' })
+    const input = within(editor).getByRole('textbox')
+    const done = within(editor).getByRole('button', { name: 'Listo' })
+    const description = 'Descripción en proceso de guardado'
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(input, { target: { value: description } })
+      fireEvent.pointerDown(done)
+      await act(async () => { await vi.advanceTimersByTimeAsync(TASK_DESCRIPTION_AUTOSAVE_DELAY_MS) })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(apiMocks.patch).toHaveBeenCalledTimes(1)
+    fireEvent.pointerUp(done)
+    fireEvent.click(done)
+    expect(editor).toBeInTheDocument()
+    await act(async () => {
+      write.resolve(success
+        ? { success, data: { current: { description, version: 2 }, operation_id: 'description-autosave' } }
+        : { success, error: 'No pudimos guardar la descripción.' })
+      await write.promise
+    })
+    expect(apiMocks.patch).toHaveBeenCalledTimes(1)
+    expect(inline).toHaveValue(description)
+    if (success) {
+      expect(editor).not.toBeInTheDocument()
+    } else {
+      expect(within(editor).getByRole('alert')).toHaveTextContent('No pudimos guardar la descripción.')
+      expect(input).toHaveValue(description)
+      expect(done).toBeEnabled()
+      apiMocks.patch.mockResolvedValueOnce({ success: true, data: { current: { description, version: 2 }, operation_id: 'description-retry' } })
+      fireEvent.click(within(editor).getByRole('button', { name: /^Reintentar$/ }))
+      await waitFor(() => expect(within(editor).queryByRole('alert')).not.toBeInTheDocument())
+      fireEvent.click(done)
+      await waitFor(() => expect(editor).not.toBeInTheDocument())
+      expect(apiMocks.patch).toHaveBeenCalledTimes(2)
+    }
   })
 
   it('flushes A against its own endpoint when navigation switches immediately to B', async () => {

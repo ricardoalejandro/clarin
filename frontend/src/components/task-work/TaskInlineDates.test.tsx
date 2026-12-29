@@ -34,6 +34,28 @@ describe('inline dates in a task row', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('removes the start only on Apply and preserves the exact due time', async () => {
+    const { save, apply } = setup()
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar inicio' }))
+    expect(screen.queryByRole('textbox', { name: 'Inicio opcional' })).not.toBeInTheDocument()
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(apply)
+    expect(save).toHaveBeenCalledExactlyOnceWith(task, { start_at: '', due_at: task.due_at, is_all_day: false })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('allows an earlier due date after removing the start that blocked it', async () => {
+    const { save, end, apply } = setup()
+    fireEvent.change(end, { target: { value: '19/08/2026' } })
+    fireEvent.blur(end)
+    expect(apply).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar inicio' }))
+    expect(apply).toBeEnabled()
+    fireEvent.click(apply)
+    expect(save).toHaveBeenCalledExactlyOnceWith(task, { start_at: '', due_at: new Date(2026, 7, 19, 15, 30).toISOString(), is_all_day: false })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
   it('does not save reversed intervals, cancelled edits or unchanged times', () => {
     const { save, end, apply } = setup()
     fireEvent.change(end, { target: { value: '19/08/2026' } })

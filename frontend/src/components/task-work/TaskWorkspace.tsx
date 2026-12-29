@@ -2465,7 +2465,21 @@ export default function TaskWorkspace() {
     }
   }, [activeEnvironmentId, debouncedSearch, filters, folders, scope, selectedTaskId, view])
 
+  // Keep the original write and its version, but project each result and
+  // rollback against the list and filters being displayed when it settles.
+  const quickEditTarget = useRef({ projectTaskLocally, reconcileCanonicalTask })
+  quickEditTarget.current = { projectTaskLocally, reconcileCanonicalTask }
+  useEffect(() => () => {
+    visualMutationLedgerRef.current = {}
+    taskVisualWriteQueuesRef.current.clear()
+    taskVisualWriteIntentsRef.current.clear()
+    taskWriteSnapshotsRef.current.clear()
+  }, [draftAuthScope])
+
   const updateTask = (task: Task, body: Record<string, unknown>): Promise<Task | undefined> => {
+    const canContinueWrite = () => workspaceMounted.current && getAuthScope() === draftAuthScope &&
+      !isAuthIdentityChanging(draftAuthScope) && taskAccessRef.current.canAccept(task)
+    if (!canContinueWrite()) return Promise.resolve(undefined)
     if (!canEditTask(task)) {
       reportTaskMutationFailure(task, 'No tienes permiso para modificar esta tarea.')
       return Promise.resolve(undefined)
@@ -2484,13 +2498,13 @@ export default function TaskWorkspace() {
         const staged = extendTaskVisualMutation(visualMutationLedgerRef.current, task.id, [visualUpdate], allStatuses)
         if (staged) {
           visualMutationLedgerRef.current = staged.ledger
-          projectTaskLocally(staged.task)
+          quickEditTarget.current.projectTaskLocally(staged.task)
         }
       }
     }
 
     return enqueueTaskScopedWrite(taskVisualWriteQueuesRef.current, task.id, async () => {
-      if (!taskAccessRef.current.canAccept(task)) return undefined
+      if (!canContinueWrite()) return undefined
       clearTaskMutationFailure(task.id)
       const visibleTask = tasksRef.current.find(item => item.id === task.id)
       const rememberedTask = taskWriteSnapshotsRef.current.get(task.id)
@@ -2517,21 +2531,21 @@ export default function TaskWorkspace() {
         const extended = extendTaskVisualMutation(started.ledger, task.id, futureUpdates, allStatuses)
         if (extended) {
           visualMutationLedgerRef.current = extended.ledger
-          projectTaskLocally(extended.task)
-        } else projectTaskLocally(started.task)
+          quickEditTarget.current.projectTaskLocally(extended.task)
+        } else quickEditTarget.current.projectTaskLocally(started.task)
       }
 
       handleBoardOperation(operationID, true)
       try {
         const result = await apiPut<{ task: Task; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts }>(`/api/tasks/${task.id}`, { ...body, version: baseTask.version, operation_id: operationID })
-        if (!taskAccessRef.current.canAccept(task)) return undefined
+        if (!canContinueWrite()) return undefined
         if (result.success && result.data?.task) {
           const canonical = result.data.task
           if (!taskAccessRef.current.canAccept(canonical)) return undefined
           const canonicalOperationID = result.data.operation_id || operationID
           taskWriteSnapshotsRef.current.set(task.id, canonical)
           clearTaskMutationFailure(task.id)
-          if (reconcileCanonicalTask(canonical, 'updated', canonicalOperationID)) {
+          if (quickEditTarget.current.reconcileCanonicalTask(canonical, 'updated', canonicalOperationID)) {
             reconcileTaskHierarchyMutation(baseTask, canonical, result.data.hierarchy_counts, canonicalOperationID)
             const remainingUpdates = (taskVisualWriteIntentsRef.current.get(task.id) || [])
               .filter(intent => intent.operationId !== operationID)
@@ -2548,7 +2562,7 @@ export default function TaskWorkspace() {
             || baseTask
           const rollback = rollbackTaskVisualMutation(visualMutationLedgerRef.current, current, task.id, operationID)
           visualMutationLedgerRef.current = rollback.ledger
-          if (rollback.rolledBack) projectTaskLocally(rollback.task)
+          if (rollback.rolledBack) quickEditTarget.current.projectTaskLocally(rollback.task)
         }
 
         if (result.status === 409) {
@@ -2556,17 +2570,17 @@ export default function TaskWorkspace() {
           reportTaskMutationFailure(task, conflictMessage)
           const accessReadEpoch = taskAccessRef.current.epoch
           const refreshed = await apiGet<{ task: Task }>(`/api/tasks/${task.id}`)
-          if (accessReadEpoch !== taskAccessRef.current.epoch) return undefined
+          if (!canContinueWrite() || accessReadEpoch !== taskAccessRef.current.epoch) return undefined
           if (refreshed.success && refreshed.data?.task && taskAccessRef.current.confirmRead(refreshed.data.task, accessReadEpoch)) {
             taskWriteSnapshotsRef.current.set(task.id, refreshed.data.task)
-            reconcileCanonicalTask(refreshed.data.task, 'updated')
+            quickEditTarget.current.reconcileCanonicalTask(refreshed.data.task, 'updated')
           } else {
             reportTaskMutationFailure(task, `${conflictMessage} ${refreshed.error || 'No pudimos recuperar la versión canónica.'}`)
           }
         } else reportTaskMutationFailure(task, result.error || 'No se pudo actualizar la tarea')
         return undefined
       } catch {
-        if (!taskAccessRef.current.canAccept(task)) return undefined
+        if (!canContinueWrite()) return undefined
         if (hasVisualUpdate) {
           const current = tasksRef.current.find(item => item.id === task.id)
             || visualMutationLedgerRef.current[task.id]?.optimistic
@@ -2574,7 +2588,7 @@ export default function TaskWorkspace() {
             || baseTask
           const rollback = rollbackTaskVisualMutation(visualMutationLedgerRef.current, current, task.id, operationID)
           visualMutationLedgerRef.current = rollback.ledger
-          if (rollback.rolledBack) projectTaskLocally(rollback.task)
+          if (rollback.rolledBack) quickEditTarget.current.projectTaskLocally(rollback.task)
         }
         reportTaskMutationFailure(task, 'No se pudo actualizar la tarea. Revisa tu conexión e inténtalo nuevamente.')
         return undefined

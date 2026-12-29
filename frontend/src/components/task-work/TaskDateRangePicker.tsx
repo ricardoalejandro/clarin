@@ -102,6 +102,9 @@ export default function TaskDateRangePicker(props: TaskDateRangePickerProps) {
     setStart(startValue); setEnd(endValue); setDraftAllDay(dayOnly); setShowStart(Boolean(startValue)); setRangeError('')
     lastApplied.current = JSON.stringify({ startAt: startValue, endAt: endValue, isAllDay: Boolean(startValue || endValue) && allDay })
   }, [startValue, endValue, allDay])
+  // The optional input unregisters its draft on unmount. Republish the
+  // cleared start and revalidate the delivery without the old lower bound.
+  useEffect(() => { if (!showStart) publish.current() }, [showStart])
   useLayoutEffect(() => { publish.current() }, [draftAllDay])
   useLayoutEffect(() => {
     reports.current = {}
