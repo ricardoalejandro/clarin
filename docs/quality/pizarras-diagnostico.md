@@ -1,8 +1,46 @@
-# Pizarras · diagnóstico del guardado bajo carga
+# Pizarras · guardado bajo carga
 
-**Hay dos fallos reproducibles de guardado.** Un cambio voluminoso puede quedar atascado al reintentar. Además, una pizarra grande que el servidor acaba de guardar puede rechazar el siguiente cambio por el tamaño del JSON que devuelve PostgreSQL. Ambos casos producen HTTP 400 con `invalid_whiteboard_payload`. La frecuencia de guardado de invitados también puede activar un límite previsto de HTTP 429.
+## Cambios verificados en la versión candidata
 
-Esta revisión usó exclusivamente pizarras sintéticas. El mensaje de error, el tamaño y el tipo de sesión del incidente original se desconocen. Los resultados explican escenarios posibles y permiten distinguirlos. No hubo cambios de código, configuración, datos de usuarios ni despliegues de Pizarras.
+Las mediciones iniciales de la revisión `367ee36` se conservan más abajo para reproducir los fallos. El origen exacto del incidente descrito por el usuario sigue sin conocerse. Las pruebas usan pizarras sintéticas y servicios aislados.
+
+| Situación | Qué hace Clarín | Prueba |
+| --- | --- | --- |
+| Cambio de texto, trazo o conjunto de elementos voluminoso | Mide el JSON en UTF-8, incluidos los escapes del servidor y la envoltura del invitado. Si el cambio supera 1 MiB o 2.000 elementos, elige la escena completa con la secuencia esperada cuando cabe. | [Límites y transporte](../../frontend/src/lib/whiteboardsSave.test.ts), [dos ediciones y recarga](../../tests/whiteboards-save-races.spec.ts) |
+| Rechazo confirmado | Tras la corrección prepara una operación nueva con la edición actual. Si faltan recursos, usa los identificadores del rechazo para volver a subir solo los necesarios. | [Intercalaciones de invitado](../../frontend/src/components/whiteboards/GuestWhiteboardSave.test.tsx) |
+| Resultado incierto, ACK que necesita sincronización o nueva base | Conserva la operación original, su secuencia y su contenido. Una respuesta abreviada que requiere la escena se resuelve mediante la petición HTTP idempotente antes de dar por confirmado el guardado. Las ediciones posteriores quedan pendientes. | [Confirmaciones](../../frontend/src/lib/whiteboardsSave.test.ts), [colaboración y reconexión](../../tests/whiteboards-isolation.spec.ts) |
+| Frecuencia limitada | La respuesta 429 incluye una espera. La edición sigue disponible y al vencer el plazo se agrupan los cambios pendientes. Después de tres denegaciones se necesita un reintento explícito. Una importación conserva la intención de sustituir la página, incluidos los datos de extensión. | [Espera y reanudación](../../frontend/src/hooks/useWhiteboardSaveCooldown.ts), [importación](../../tests/whiteboards-isolation.spec.ts) |
+| Exceso del tamaño total | Se mantienen los límites de 16 MiB y 50.000 elementos. El cliente avisa cuando puede anticipar el exceso. El servidor rechaza con 413 los excesos de tamaño comprobados en escritura. El editor conserva el trabajo y ofrece una copia editable si se permite. | [Representación guardada](../../backend/internal/whiteboard/scene.go) |
+| PostgreSQL amplía el JSONB | Antes de confirmar, se comprueba el resultado de la propia escritura. Si los espacios adicionales sobrepasan el límite se comprueba el contenido compacto. Si la expansión numérica sigue superando el máximo, se revierte la transacción. Se preservan números grandes sin convertirlos en valores de coma flotante. La duplicación compara representaciones equivalentes en Pizarras y Work. | [Pruebas con PostgreSQL y MinIO](../../backend/internal/api/whiteboard_scene_limits_integration_test.go) |
+| Aviso durante un gesto | La franja se superpone sin desplazar el lienzo y permite seguir dibujando. En Chromium se mantuvo la altura prevista del gesto de 80 px a 390 y 1.440 px de ancho. | [Geometría durante el trazo](../../tests/whiteboards-save-races.spec.ts) |
+| Segunda modificación de la misma figura | La referencia del último guardado se conserva separada de los objetos mutables del editor. Se comparan los valores persistidos al volver a abrir y al exportar. | [Prueba en navegador con servidor real](../../tests/whiteboards-local-live.spec.ts) |
+
+El diagnóstico bajo `clarin.whiteboard.save` se consulta desde las medidas de rendimiento de la propia página. El registro está acotado. Incluye el transporte, el resultado, duraciones y contadores. Omite escenas, texto, enlaces, personas, credenciales e identificadores de operaciones.
+
+### Cómo repetir la verificación de la versión candidata
+
+1. Iniciar una instancia desechable con PostgreSQL, Redis, MinIO, API Go y la aplicación web. Reservar la cuenta sintética del arnés de almacenamiento. El acceso normal usa el formulario de Clarín y una sesión sin materiales de autenticación en el informe.
+2. Ejecutar `TestWhiteboardSceneRouterPersistsAndReloadsRepresentativeElements` con las pruebas de Pizarras y de almacenamiento habilitadas. Incluye tamaño exacto, un byte adicional, edición posterior, duplicación y reversión atómica ante expansión numérica. Para el recorrido de la API desplegada, `TestWhiteboardDeployedRuntimePersistsControlledScene` exige bucle local y usuario sintético de la cuenta indicada.
+3. Para el recorrido de navegador real, exponer el laboratorio en `http://127.0.0.1:13001`, establecer `PLAYWRIGHT_BASE_URL`, `CLARIN_STORAGE_UI_QA_MANIFEST` y `CLARIN_WHITEBOARDS_LOCAL_QA=1`, y ejecutar `tests/whiteboards-local-live.spec.ts`. Se crea una pizarra de prueba y se retira al finalizar.
+4. En el servidor web local con API simulada, ejecutar las pruebas de aislamiento, historial, guardados y Work. Para las cargas usar `CLARIN_WHITEBOARD_PERF=1` y [el perfil de prueba](../../tests/whiteboards-editor-performance.spec.ts).
+
+En una muestra de Chromium 156 a 1.440 × 900 con el editor de invitado y transporte simulado, las escenas de 1.000, 10.000 y 34.000 rectángulos produjeron una escritura por gesto y una exportación completa. En la muestra de 50.000 la escena ocupaba 21.078.345 bytes. Se mostró el aviso de tamaño, se evitó el envío y la copia local conservó los 50.000 elementos. La cantidad que cabe depende de los datos de cada objeto. No hay garantía de guardado de cualquier escena de 50.000 elementos. Bajo carga se observan pausas perceptibles.
+
+### Origen y dependencias
+
+El motor y el archivo de dependencias de la aplicación permanecen iguales a los de la revisión de partida. Se verificó la distribución `0.18.1-clarin.9` contra [su referencia de suministro](../../frontend/third_party/excalidraw/supply-chain-2026-11-17.json). El inventario del motor tiene 248 componentes. Se conservan el formato y los avisos legales. Las comprobaciones incluyen la distribución local, un recorrido de red con WebSocket y la ventana de enlace explícito simulada en el dominio reservado `whiteboard-link.invalid`.
+
+### Primera vista compartida durante una presentación
+
+Una repetición con tres sesiones de Chromium mostró un seguidor en el contador del presentador y ningún envío de encuadre. El editor puede diferir la actualización de la lista de seguidores y el primer fotograma todavía podía encontrarla vacía. En un lienzo inmóvil no había un segundo desplazamiento para disparar el envío.
+
+La sesión ahora registra cada seguimiento al recibirlo y envía el encuadre actual por el canal que ya limita la frecuencia. El cambio de cámara sigue fuera del historial de dibujo. La salida de la sala, la desconexión y el fin de la presentación retiran los seguimientos correspondientes. El protocolo permite distinguir a quienes ya seguían por avatar antes de la presentación. Durante la presentación tanto el avatar como la invitación generan el mismo evento de seguimiento.
+
+La [prueba de varias sesiones](../../tests/whiteboards-isolation.spec.ts) exige un envío nuevo al seguir por avatar, otro al aceptar la invitación y otro al aceptar como invitada que llegó más tarde. La [prueba del controlador](../../frontend/src/components/whiteboards/useWhiteboardPresentation.test.tsx) simula un editor que devuelve un estado atrasado al registrar dos seguidores consecutivos.
+
+## Diagnóstico original · antes de la corrección
+
+**Se reprodujeron dos fallos de guardado.** Un cambio voluminoso quedaba atascado al reintentar y una pizarra grande recién guardada podía rechazar el cambio siguiente por la expansión del JSON en PostgreSQL. Ambos casos producían HTTP 400 con `invalid_whiteboard_payload`. La frecuencia de guardado de invitados podía activar un límite previsto de HTTP 429.
 
 **Si el editor avisa de un fallo**, mantener abierta la pestaña y guardar una copia editable antes de recargar. En el editor de miembros se encuentra en «Exportar editable». La vista compartida ofrece «Exportar copia editable» cuando el enlace lo permite. La exportación de prueba conservó una edición posterior al rechazo. La copia local no confirma que el servidor haya recibido los cambios ni garantiza que una escena demasiado grande se pueda volver a importar.
 
@@ -78,7 +116,7 @@ Para reproducirlo, usar las utilidades de [aislamiento de Pizarras](../../tests/
 
 Una ejecución concurrente de la [prueba unitaria de invitado](../../frontend/src/components/whiteboards/GuestWhiteboardSave.test.tsx#L221) observó una lista vacía en el componente simulado tras un aviso. La misma suite pasó cinco veces por separado. El navegador reprodujo el cambio de geometría, sin evidencia de borrado de la escena por ese aviso.
 
-## Verificación y límites
+## Verificación inicial y límites
 
 Se trabajó sobre el código de Pizarras de `367ee36` con [Excalidraw `0.18.1-clarin.9`](../../frontend/vendor/excalidraw-clarin/UPSTREAM.md), basado en [v0.18.1, a2ec288](https://github.com/excalidraw/excalidraw/commit/a2ec2889babf7d2295469c6d90ebe77fae57df84), [MIT](../../frontend/vendor/excalidraw-clarin/LICENSE). El paquete instalado es un enlace local al árbol Git `75eadba4e8626e318c97a189d74e24730bae878e` del proveedor, con [adaptaciones de Clarín](../../frontend/vendor/excalidraw-clarin/PATCHES.md) de tipografía, presión, trazos y exportación. Se mantuvo el formato `excalidraw` versión 2 y no se modificaron el motor, sus dependencias ni sus licencias.
 
@@ -117,11 +155,3 @@ Los recorridos de navegador usaron sesiones, HTTP y WebSocket simulados. El arn�
 La comprobación opcional de «Software Architecture» por HTTPS directo devolvió un rechazo de conexión TCP en este entorno, incluso al repetirla con permisos de red. El cliente de Clarín exige el origen oficial, comprueba las direcciones y establece una conexión directa. Se mantuvieron sus controles intactos.
 
 La misma [biblioteca pública de Excalidraw](https://libraries.excalidraw.com/libraries/youritjang/software-architecture.excalidrawlib) devolvió HTTP 200 en el canal de salida del entorno. En una ejecución aislada pasé esos 44.591 bytes por la función de validación de Clarín con el transporte HTTP simulado. Reconoció la versión 1 y convirtió los siete elementos a la versión 2. Esta comprobación distingue la validación del contenido del acceso de red. No acredita el acceso directo en producción. Los dos fallos de guardado se reprodujeron sin consultar bibliotecas externas.
-
-## Prioridades sugeridas para una corrección posterior
-
-1. Medir el cambio serializado en UTF-8 antes de elegir transporte y operación. Cuando la escena sea válida y el cambio exceda el presupuesto, preparar un guardado completo que respete la secuencia confirmada. Separar los rechazos definitivos de los resultados inciertos. Ante pérdida de confirmación conservar el identificador y el contenido hasta conocer el resultado.
-2. Aplicar el límite de la escena a la misma representación compacta en lectura y escritura, manteniendo límites previos de entrada, recursos y cantidad de objetos. Añadir pruebas que guarden, relean desde PostgreSQL y muevan un solo objeto justo a cada lado del límite.
-3. Mostrar avisos distintos para cambio grande, escena grande y exceso de frecuencia. Mantener la copia editable accesible cuando se autorice. En 429 comunicar cuándo reintentar y agrupar los cambios pendientes respetando el límite.
-4. Mantener fijo el origen del lienzo de invitados. Superponer el aviso sin bloquear las herramientas ni capturar el trazo en curso y comprobar también la desaparición de la franja.
-5. Registrar solo métricas de diagnóstico, como código, transporte, tamaño del cambio y de la escena compacta, cantidad de elementos modificados, tiempo hasta confirmación y motivo de reintento. Evitar contenido del lienzo, imágenes, enlaces de acceso y credenciales.

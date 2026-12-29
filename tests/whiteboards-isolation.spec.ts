@@ -4018,6 +4018,7 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
   await harness.install(contexts[2], 'Marta Invitada')
   const guestShareLinkID = await installGuestWhiteboardHTTP(contexts[2], harness, requests, blocked)
   const [presenter, viewer, lateViewer] = await Promise.all(contexts.map(context => context.newPage()))
+  const anaViewports = () => harness.viewportDeliveries.filter(item => item.sender === 'Ana QA').length
 
   try {
     await Promise.all([openEditor(presenter), openEditor(viewer)])
@@ -4038,6 +4039,7 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
 	  await expect.poll(() => harness.followChanges.filter(change => change.sender === 'Luis QA')).toEqual([
 		{ sender: 'Luis QA', target: actorIDFor('Ana QA'), action: 'FOLLOW' },
 	  ])
+	  await expect.poll(anaViewports).toBeGreaterThan(0)
 	  await selfAvatar.dispatchEvent('click')
 	  await expect.poll(() => harness.followChanges.filter(change => change.sender === 'Luis QA')).toEqual([
 		{ sender: 'Luis QA', target: actorIDFor('Ana QA'), action: 'FOLLOW' },
@@ -4056,16 +4058,23 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
     await presenter.getByRole('button', { name: /Finalizar presentación/ }).click()
     await presenter.getByRole('button', { name: 'Invitar a seguirme' }).click()
 
+    const beforeAcceptance = anaViewports()
     await viewer.getByRole('button', { name: 'Seguir' }).click()
     await expect(viewer.getByText(/Siguiendo a/)).toBeVisible()
-    await expect.poll(() => harness.viewportDeliveries.filter(item => item.sender === 'Ana QA').length).toBeGreaterThan(0)
+    await expect.poll(anaViewports).toBeGreaterThan(beforeAcceptance)
     await expectEditorSaved(viewer)
 
     await openGuestEditor(lateViewer, guestShareLinkID)
     await expect(lateViewer.getByText('Ana QA te invita a seguir su presentación')).toBeVisible()
+    const beforeGuest = anaViewports()
+    await lateViewer.getByRole('button', { name: 'Seguir', exact: true }).click()
+    await expect(lateViewer.getByText(/Siguiendo a/)).toBeVisible()
+    await expect.poll(anaViewports).toBeGreaterThan(beforeGuest)
+    await expect(presenter.getByRole('button', { name: /Finalizar presentación · 2 siguiendo/ })).toBeVisible()
 
     await contexts[0].close()
     await expect(viewer.getByText(/Siguiendo a/)).toBeHidden()
+    await expect(lateViewer.getByText(/Siguiendo a/)).toBeHidden()
     await expect(lateViewer.getByText('Ana QA te invita a seguir su presentación')).toBeHidden()
     expect(blocked).toEqual([])
   } finally {
