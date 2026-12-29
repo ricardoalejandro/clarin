@@ -73,3 +73,18 @@ CLARIN_TEMPLATES_STUDIO_QA=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3011 \
 La variable opcional `CLARIN_TEMPLATES_QA_EVIDENCE_DIR` permite guardar capturas locales. La prueba limita el servidor a la interfaz de bucle local, simula la sesión, las API y la conexión WebSocket de la cuenta. Se ejercitan los componentes reales del panel, Fabric y el renderizado de imágenes. La integración con base de datos, almacenamiento y permisos reales corresponde a [las pruebas de aceptación nativas](../../tests/templates-quality-live.spec.ts).
 
 Pasaron las 167 pruebas de 22 archivos y la comprobación de TypeScript. Las pruebas de lienzo comprueban medidas, márgenes, esquinas y proporciones en los tres formatos de Instagram. Los seis recorridos para Chromium cubren la comparación byte por byte del JPEG visible y el recibido en la API simulada, la selección con teclado y el guardado de una historia a 320 px. Incluyen las vistas de 320, 375, 768, 1024, 1280 y 1440 px, el estado vacío, la recuperación tras un error, la edición de capas y el cambio de ancho al abrir Eros.
+
+### Pruebas con el servidor y almacenamiento real de laboratorio
+
+En una instancia desechable y local con Go, PostgreSQL, Redis y MinIO, configura el servidor de Estudio Meta con una clave única de pruebas, URL pública HTTPS de ejemplo y valores sintéticos de aplicación. No conectes ninguna cuenta externa. Usa el manifiesto privado de pruebas de Almacenamiento con el actor `admin_a`. El escenario crea una plantilla y tres objetos de prueba. Elimina el laboratorio completo al terminar.
+
+```sh
+CLARIN_TEMPLATES_BROWSER_QA=1 CLARIN_TEMPLATES_META_QA=1 \
+  CLARIN_STORAGE_UI_QA_MANIFEST=/ruta/privada/fixture.private.json \
+  PLAYWRIGHT_BASE_URL=http://127.0.0.1:18182 \
+  npx playwright test tests/templates-interactions-live.spec.ts \
+    tests/templates-quality-live.spec.ts tests/templates-studio-live.spec.ts \
+    --project=chromium --workers=1
+```
+
+Las ocho pruebas de interacción y calidad usan la pantalla de acceso y verifican las modificaciones persistidas. La novena crea un certificado y guarda tres copias en la biblioteca, de 1080 × 1080, 1080 × 1350 y 1080 × 1920 píxeles. Comprueba listados, dimensiones, longitud y coincidencia del resumen SHA-256 del JPEG aprobado con la descarga posterior. Un segundo navegador sin sesión debe recibir un rechazo. La comprobación no publica las imágenes.

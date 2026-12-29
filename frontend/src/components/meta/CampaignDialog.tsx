@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { Check, FileText, FolderPlus, Search, X } from 'lucide-react'
+import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { field, InlineError, NetworkIcon, Spinner, subtle } from './Controls'
 import { dateLabel, statusLabels, type Operation, type Owner } from './model'
 import {
@@ -26,7 +27,8 @@ function ChooseActivity({ owner, studio, selected, change }: {
 }) {
   const { data, loading, error, retry, more, hasMore } = useCampaignPage(owner, studio.checkAccess, '/operations')
   const [search, setSearch] = useState('')
-  const items = useMemo(() => planOptions(data?.operations, search), [data, search])
+  const [term, setTerm] = useDebouncedValue(search)
+  const items = useMemo(() => planOptions(data?.operations, term), [data, term])
   const ids = new Set(selected.map(s => s.id))
   return <div className="min-w-0 space-y-2.5">
     <div className="flex flex-wrap items-center justify-between gap-1">
@@ -36,7 +38,10 @@ function ChooseActivity({ owner, studio, selected, change }: {
     <label className="relative block">
       <Search size={16} className="absolute left-3 top-3.5 text-slate-400" aria-hidden />
       <input type="search" aria-label="Filtrar actividad por título" placeholder="Filtrar por título" autoComplete="off"
-        className={studioField + ' pl-9'} value={search} onChange={e => setSearch(e.target.value)} />
+        className={studioField + ' pl-9'} value={search} onChange={e => {
+          setSearch(e.target.value)
+          if (!e.target.value) setTerm('')
+        }} />
     </label>
     {selected.length > 0 && <div className="flex max-h-24 flex-wrap gap-1 overflow-auto">
       {selected.map(row => <button key={row.id} type="button" onClick={() => change(selected.filter(i => i.id !== row.id))}
@@ -45,7 +50,7 @@ function ChooseActivity({ owner, studio, selected, change }: {
         <span className="max-w-40 truncate">{row.title}</span><X size={14} aria-hidden />
       </button>)}
     </div>}
-    <div className="max-h-72 divide-y divide-slate-100 overflow-auto rounded-xl border border-slate-200">
+    <div aria-busy={search !== term || loading} className="max-h-72 divide-y divide-slate-100 overflow-auto rounded-xl border border-slate-200">
       {items.map(row => <label key={row.id} className="flex min-h-16 cursor-pointer items-center gap-3 px-3 py-2 hover:bg-slate-50 has-checked:bg-emerald-50/60">
         <input type="checkbox" checked={ids.has(row.id)} aria-label={row.title} className="size-4 shrink-0 accent-emerald-700"
           disabled={selected.length >= maxSelection && !ids.has(row.id)} onChange={() => change(withSelection(selected, row))} />
@@ -55,7 +60,7 @@ function ChooseActivity({ owner, studio, selected, change }: {
           <span className="block text-xs leading-5 text-slate-500">{row.provider === 'social' ? 'Publicación' : 'Publicidad'} · {statusLabels[row.state]} · {dateLabel(row.updated_at)}</span>
         </span>
       </label>)}
-      {!loading && !error && !items.length && <p className={subtle + ' p-4'}>{search || hasMore ? 'No hay coincidencias entre las filas cargadas.' :
+      {!loading && !error && !items.length && <p className={subtle + ' p-4'}>{term || hasMore ? 'No hay coincidencias entre las filas cargadas.' :
         'Guarda un borrador en Publicaciones o Publicidad para poder añadirlo. Cada elemento pertenece a una sola campaña.'}</p>}
       {(loading || hasMore || error) && <div className="flex flex-wrap items-center justify-center gap-2 p-2">
         <InlineError message={error} />

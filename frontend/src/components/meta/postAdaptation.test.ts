@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adaptPost, captionWarning, copyGeneration, localCopy } from './postAdaptation'
+import { adaptPost, captionWarning, closedReview, copyGeneration, localCopy, recoverReview } from './postAdaptation'
 import { cleanPost, emptyPost, postError, type CatalogResult, type Connection, type OperationData, type Overview, type Post } from './model'
 
 const jpeg = 'asset:20000000-1000-4444-9999-000000000020.jpg'
@@ -16,6 +16,33 @@ const page = { id: '101', instagram_id: '301', instagram_username: 'estudionube'
 const catalog: CatalogResult = { connection: conn, catalog: { pages: [page] } }
 const info: Overview = { account_id: 'a', user_id: 'u', can_publish: true, ready: true, social_ready: true, oauth: { ads: true, social: true },
   connections: [conn], operations: [source.operation], has_more: false }
+
+describe('Recuperación de revisiones cerradas', () => {
+  const draft = { id: 'src', title: 'Taller', revision: 2, reviewGeneration: 'g', dirty: true, scheduled: true, schedule: '2030-05-01T09:45',
+    files: { [jpeg]: 'espacio.jpg' }, post: { ...photo, platform: 'instagram' as const, instagram_id: '301' } }
+  const recent: Overview = { ...info, operations: [{ ...source.operation, state: 'review', revision: 2 }] }
+  it('exige una autorización retirada o una cancelación verificada', () => {
+    expect(closedReview(draft, recent)).toBe(false)
+    expect(closedReview(draft, { ...recent, connections: [{ ...conn, expires_at: '2021-01-01' }] })).toBe(false)
+    expect(closedReview(draft, { ...recent, connections: [{ ...conn, can_write: false }] })).toBe(false)
+    expect(closedReview(draft, { ...recent, operations: [] })).toBe(false)
+    expect(closedReview(draft, { ...recent, connections: [], operations: [] })).toBe(true)
+    expect(closedReview(draft, { ...recent, connections: [{ ...conn, generation: 'g2' }] })).toBe(true)
+    expect(closedReview(draft, { ...recent, operations: [{ ...source.operation, state: 'cancelled' }] })).toBe(true)
+    expect(closedReview({ ...draft, reviewGeneration: undefined }, { ...recent, connections: [] })).toBe(false)
+    for (const state of ['unknown', 'queued', 'completed', 'review', 'draft'] as const) {
+      expect(closedReview(draft, { ...recent, connections: [], operations: [{ ...source.operation, state }] })).toBe(false)
+    }
+  })
+  it('mantiene archivos, texto, título y descripción sin reutilizar destino, horario ni revisión', () => {
+    const next = recoverReview(draft)
+    expect(next.id).not.toBe(draft.id)
+    expect(next).toEqual({ ...draft, id: next.id, revision: 0, reviewGeneration: undefined, scheduled: false, schedule: '',
+      post: { ...draft.post, page_id: '', instagram_id: '' } })
+    expect(draft.post.instagram_id).toBe('301')
+    expect(closedReview(next, { ...recent, connections: [] })).toBe(false)
+  })
+})
 
 describe('Origen de la copia en Actividad', () => {
   it('exige una conexión vigente y un destino autorizado en la red solicitada', () => {

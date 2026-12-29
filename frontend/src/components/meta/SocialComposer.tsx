@@ -11,7 +11,7 @@ import {
   postError, textLimit, video, type Format, type Owner, type Page, type Platform, type Post, type Report, type SaveRequest, type SocialDraft,
 } from './model'
 import { AssetPicker } from './AssetPicker'
-import { captionWarning, type SocialEditorDraft } from './postAdaptation'
+import { captionWarning, closedReview, recoverReview, type SocialEditorDraft } from './postAdaptation'
 import { PostPreview } from './PostPreview'
 import { instagramPromotion, type Promotion } from './instagramPromotion'
 import { PostInsights } from './PostInsights'
@@ -191,13 +191,14 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
   const conn = info.connections.find(item => item.provider === 'social')
   const catalog = studio.catalogs.social
   const copy = draft.adaptation
+  const closed = closedReview(draft, info)
   const staleDestination = copy && copy.generation !== conn?.generation
   const pages = !copy ? catalog?.catalog.pages || [] :
     catalog && catalog.connection.generation === conn?.generation && catalog.connection.can_write && !expired(catalog.connection) ?
       catalog.catalog.pages?.filter(approvedPage) || [] : []
   const connected = conn && !expired(conn)
   const canPost = connected && conn.can_write && info.can_publish
-  const p = staleDestination ? { ...draft.post, page_id: '', instagram_id: '' } : draft.post
+  const p = closed || staleDestination ? { ...draft.post, page_id: '', instagram_id: '' } : draft.post
   const copied = !!copy && draft.revision === 0
   const warning = copy ? captionWarning(p) : ''
   const alternatives = copied && copy?.to === p.platform && ['photo', 'reel'].includes(p.format) ? copy.alternatives : []
@@ -231,6 +232,7 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
       adaptation: copy && { ...copy, generation: conn.generation } })
   }
   const save = async (review: boolean) => {
+    if (closed) return
     setError('')
     if (draft.scheduled && !draft.schedule) { setError('Completa la fecha y la hora o desactiva la programación.'); return }
     if (review) {
@@ -258,7 +260,7 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
       <div className="flex min-h-[69px] flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 sm:px-5">
         <div>
           <h2 className="font-semibold tracking-tight text-slate-900">{draft.revision ? 'Editar publicación' : 'Crear publicación'}</h2>
-          {draft.revision > 0 && <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">{draft.dirty ? 'Cambios sin guardar' : <><Check size={13} className="text-emerald-700" />Guardado en Clarín</>}</p>}
+          {draft.revision > 0 && <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">{draft.dirty ? 'Cambios sin guardar' : closed ? 'Revisión cerrada' : <><Check size={13} className="text-emerald-700" />Guardado en Clarín</>}</p>}
         </div>
         <div className="flex items-center gap-1">
           <button type="button" aria-label="Ver vista previa" className={iconButton + ' [@container(min-width:810px)]:hidden'} onClick={() => {
@@ -268,7 +270,7 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
           {(draft.revision > 0 || draft.dirty) && <button type="button" className={studioQuiet + ' !px-2 !text-[13px]'} disabled={locked} onClick={create}><Plus size={16} />Nueva</button>}
         </div>
       </div>
-      <fieldset disabled={locked} className="min-w-0 space-y-4 p-4 sm:p-5">
+      <fieldset disabled={locked || closed} className="min-w-0 space-y-4 p-4 sm:p-5">
         <div className="grid grid-cols-2 gap-2" role="group" aria-label="Red social">
           {(['facebook','instagram'] as const).map(network => <button type="button" key={network} aria-pressed={p.platform === network}
             onClick={() => setPlatform(network)} className={'flex min-h-11 items-center justify-center gap-2 rounded-xl border px-1 text-[13px] font-medium transition-colors motion-reduce:transition-none ' +
@@ -276,7 +278,7 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
             <NetworkIcon platform={network} small />{platformLabels[network]}
           </button>)}
         </div>
-        {copy && (copied || staleDestination) && <div className="space-y-1 rounded-xl bg-slate-50 px-3 py-2.5 text-[13px] leading-5 text-slate-600">
+        {!closed && copy && (copied || staleDestination) && <div className="space-y-1 rounded-xl bg-slate-50 px-3 py-2.5 text-[13px] leading-5 text-slate-600">
           <div role="status" className="space-y-1">
             <p className="flex items-center gap-2 font-medium text-slate-800"><NetworkIcon platform={copy.from} small />
               {copy.from === p.platform ? 'Copia de ' : 'Adaptada desde '}{platformLabels[copy.from]}
@@ -350,16 +352,21 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
             {more ? 'Ocultar título interno' : draft.title || 'Añadir título interno'}</button>
           {more && <label className={field}>Título en Clarín<input value={draft.title} className={studioField + ' mt-1'} maxLength={120} onChange={e => set({ title: e.target.value })} placeholder="Para identificar la publicación" /></label>}
         </div>
-        <InlineError message={error} />
+        {!closed && <InlineError message={error} />}
       </fieldset>
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 p-3 sm:px-5">
+      {closed ? <div className="flex flex-wrap items-center justify-end gap-3 border-t border-amber-100 bg-amber-50 p-4 sm:px-5">
+        <p role="status" className="min-w-0 flex-1 basis-60 text-[13px] leading-5 text-amber-900">
+          Se cerró la revisión anterior. Puedes conservar el contenido y tus cambios en una copia sin destino ni programación.
+        </p>
+        <button type="button" className={studioPrimary} disabled={locked} onClick={() => edit(recoverReview(draft))}>Continuar en una copia</button>
+      </div> : <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 p-3 sm:px-5">
         <button type="button" className={studioQuiet + ' !text-[13px]'} disabled={!info.ready || locked} onClick={() => void save(false)}>
           <Save size={15} aria-hidden />Guardar borrador</button>
         {canPost ? <button type="button" className={studioPrimary} disabled={locked || blockedStory}
           aria-describedby={blockedStory ? 'meta-story-access' : undefined} onClick={() => void save(true)}>
           {saving ? <Spinner /> : <Eye size={16} aria-hidden />}Revisar</button> :
           <button type="button" className={studioSecondary + ' !text-[13px]'} disabled={locked} onClick={connect}>{connected ? 'Revisar permisos' : 'Conectar'}<ArrowUpRight size={15} /></button>}
-      </div>
+      </div>}
     </section>
     <aside ref={preview} className={panel + ' scroll-mt-4 overflow-hidden ' + (showPreview ? '' : 'hidden [@container(min-width:810px)]:block')}>
       <div className="flex min-h-[69px] items-center justify-between gap-2 border-b border-slate-100 px-4 sm:px-5">

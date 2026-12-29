@@ -2,7 +2,7 @@
 
 import { useId, useState } from 'react'
 import { ChevronDown, CodeXml, ListChecks, Info } from 'lucide-react'
-import { fieldTitle, fieldType, toolFields, valueTitle } from './ads'
+import { creationArguments, fieldTitle, fieldType, pausedCreation, statusField, toolFields, valueTitle } from './ads'
 import { adGuide } from './adGuidance'
 import { AdGuideFields } from './AdGuideFields'
 import { Picker, field } from './Controls'
@@ -60,7 +60,8 @@ function AdField({ name, schema, required, value, incomplete, set, paused, tool,
         aria-label={'Ayuda de ' + label} aria-controls={id + 'Info'} aria-expanded={help} onClick={() => setHelp(v => !v)}><Info size={14} aria-hidden /></button>}
     </div>
     {help && <p className="mb-1.5 max-h-36 overflow-y-auto break-words rounded-lg bg-slate-50 p-2 text-xs font-normal leading-5 text-slate-600" id={id + 'Info'}>{description}</p>}
-    {paused || schema.const !== undefined ? <input id={id} className={studioField} readOnly value={paused ? 'En pausa' : String(schema.const)} /> :
+    {paused || schema.const !== undefined ? <input id={id} className={studioField} readOnly
+      value={paused ? value === 'PAUSED' ? 'En pausa' : String(value) : String(schema.const)} /> :
       choices ? <Picker value={value == null ? '' : JSON.stringify(value)} title={label} clearable={!required} placeholder="Seleccionar"
         options={choices.filter(v => v != null).map(v => ({ value: JSON.stringify(v), label: typeof v === 'boolean' ? v ? 'Sí' : 'No' : valueTitle(String(v)), hint: typeof v === 'string' && valueTitle(v) !== v ? v : '' }))}
         onChange={raw => set(raw ? JSON.parse(raw) : undefined)} /> :
@@ -82,7 +83,8 @@ function AdField({ name, schema, required, value, incomplete, set, paused, tool,
 
 export function AdFields({ tool, draft, edit }: { tool: Tool; draft: AdDraft; edit: (next: Partial<AdDraft>) => void }) {
   const [showAll, setShowAll] = useState(false)
-  const args = parseArguments(draft.raw)
+  const parsed = parseArguments(draft.raw)
+  const args = parsed && creationArguments(tool, parsed)
   const fields = toolFields(tool, args)
   const required = fields.filter(f => f.required)
   const wantsJSON = draft.json || !args || (!fields.length && tool.inputSchema.additionalProperties !== false && draft.raw !== '{}')
@@ -90,7 +92,7 @@ export function AdFields({ tool, draft, edit }: { tool: Tool; draft: AdDraft; ed
   const extra = fields.filter(f => !main.includes(f))
   const fieldInput = ({ key, schema, required }: typeof fields[number]) => <AdField key={key} name={key} tool={tool} trigger={args?.trigger_type}
     schema={schema} required={required} value={args?.[key]} incomplete={draft.incomplete?.[key]}
-    paused={['status', 'initial_status', 'configured_status'].includes(key) && ['ads_create_campaign', 'ads_create_ad_set', 'ads_create_ad'].includes(tool.name)}
+    paused={statusField(key) && pausedCreation(tool.name)}
     set={(next, issue) => {
       const incomplete = { ...draft.incomplete }
       if (issue) incomplete[key] = issue
@@ -127,7 +129,8 @@ export function AdFields({ tool, draft, edit }: { tool: Tool; draft: AdDraft; ed
     <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500">
       <span>{required.length > 0 ? '* Campos obligatorios' : ''}</span>
       <button type="button" className={studioQuiet + ' !min-h-10 !px-1 !text-xs'} disabled={!args || !!draft.incomplete}
-        onClick={() => edit({ json: !wantsJSON })}>{wantsJSON ? <><ListChecks size={15} />Ver formulario</> : <><CodeXml size={15} />Editar JSON</>}</button>
+        onClick={() => edit(args !== parsed ? { raw: JSON.stringify(args, null, 2), json: !wantsJSON } : { json: !wantsJSON })}>
+        {wantsJSON ? <><ListChecks size={15} />Ver formulario</> : <><CodeXml size={15} />Editar JSON</>}</button>
     </div>
     {wantsJSON && <details className="text-xs text-slate-600">
       <summary className="cursor-pointer py-2">Esquema de parámetros</summary>

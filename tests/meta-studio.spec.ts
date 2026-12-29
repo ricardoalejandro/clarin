@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { mockMeta } from './helpers/metaStudioFixture'
+import { metaTestTools, mockMeta } from './helpers/metaStudioFixture'
 import { cloudTestAccount, cloudTestUser } from './helpers/officialMetaFixture'
 
 const base = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
@@ -64,6 +64,48 @@ test('Estudio Meta · publicar, conservar borrador y cancelar programación', as
   expect(requests.filter(r => r.path.endsWith('/cancel'))).toHaveLength(1)
   expect(fixture.broken).toEqual([])
 })
+
+for (const review of [true, false]) {
+  test('Estudio Meta · al desconectar conserva ' + (review ? 'los cambios de una revisión en una copia' : 'la identidad de un borrador'), async ({ page }) => {
+    const fixture = await mockMeta(page, base)
+    await open(page)
+    await page.getByRole('button', { name: /Elegir destino/ }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /Estudio Nube/ }).click()
+    const caption = page.getByLabel('Texto de la publicación')
+    await caption.fill('Muestra de verano')
+    await page.getByRole('switch').locator('..').click()
+    await btn(page, review ? 'Revisar' : 'Guardar borrador').click()
+    if (review) await btn(page, 'Editar').click()
+    else await expect(page.getByText('Borrador guardado en Actividad.')).toBeVisible()
+    const saved = () => fixture.requests.filter(req => req.path === '/operations' && req.body)
+    const original = saved()[0].body
+    await caption.fill('Muestra de verano ampliada')
+    await btn(page, 'Conexiones').click()
+    await btn(page, 'Desconectar Facebook e Instagram').click()
+    await page.getByRole('dialog').getByRole('checkbox').check()
+    await btn(page, 'Desconectar').click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await btn(page, 'Publicaciones').click()
+    const copy = btn(page, 'Continuar en una copia')
+    if (review) {
+      await expect(copy).toBeVisible()
+      await expect(btn(page, 'Guardar borrador')).toHaveCount(0)
+      await copy.click()
+    } else await expect(copy).toHaveCount(0)
+    await expect(caption).toHaveValue('Muestra de verano ampliada')
+    await expect(page.getByRole('switch')).toBeChecked({ checked: !review })
+    expect(saved()).toHaveLength(1)
+    await btn(page, 'Guardar borrador').click()
+    await expect(page.getByText('Borrador guardado en Actividad.')).toBeVisible()
+    const updated = saved()[1].body
+    expect(updated).toMatchObject({ revision: review ? 0 : 1, review: false,
+      post: { text: 'Muestra de verano ampliada', page_id: review ? '' : original.post.page_id, instagram_id: '' } })
+    expect(updated.id === original.id).toBe(!review)
+    expect(updated.scheduled_at).toBe(review ? undefined : original.scheduled_at)
+    expect(fixture.requests.some(req => req.path.endsWith('/confirm'))).toBe(false)
+    expect(fixture.broken).toEqual([])
+  })
+}
 
 test('Estudio Meta · cuentas, informe, esquema, borrador y confirmación explícita de gasto', async ({ page }) => {
   const fixture = await mockMeta(page, base)
@@ -368,6 +410,68 @@ test('Estudio Meta · edición incompleta y continuidad sin activar un anuncio',
   expect(fixture.broken).toEqual([])
 })
 
+
+test('Meta Ads · del conjunto al anuncio se conserva el ID y la creación se revisa en pausa', async ({ page }) => {
+  const fixture = await mockMeta(page, base)
+  const tools = metaTestTools.map(tool => {
+    const required = tool.name === 'ads_create_creative' ? ['ad_account_id'] :
+      tool.name === 'ads_create_ad' ? ['ad_account_id', 'adset_id', 'creative_id'] : undefined
+    if (!required) return tool
+    // This catalog creates ads paused natively, without a status parameter.
+    return { ...tool, inputSchema: { type: 'object', required,
+      properties: Object.fromEntries(required.map(name => [name, { type: 'string' }])) } }
+  })
+  await page.route('**/api/meta/catalog?**', route => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('provider') !== 'ads') return route.fallback()
+    const now = new Date().toISOString()
+    return route.fulfill({ json: { success: true, catalog: { tools }, connection: {
+      provider: 'ads', generation: params.get('generation'), can_write: true, connection_type: 'oauth', connected_at: now, updated_at: now,
+    } } })
+  })
+  await open(page)
+  await btn(page, 'Publicidad').click()
+  await btn(page, '3 Conjunto').click()
+  await btn(page, 'Editar JSON').click()
+  const args = { account_id: '103', campaign_id: '10000000000000004' }
+  const json = page.getByLabel('Parámetros JSON')
+  await json.fill(JSON.stringify({ ...args, status: 'ACTIVE' }))
+  await expect(btn(page, 'Revisar')).toBeDisabled()
+  await expect(page.getByText(/Corrige el estado/)).toBeVisible()
+  await json.fill(JSON.stringify(args))
+  await btn(page, 'Revisar').click()
+  await expect(page.getByRole('dialog').getByText('PAUSED', { exact: true })).toBeVisible()
+  await btn(page, 'Confirmar cambio').click()
+  const adSetRow = page.getByRole('button', { name: /Crear conjunto de anuncios/ })
+  await expect(adSetRow).toBeVisible()
+  const set = [...fixture.docs.values()][0]
+  expect(set.content.arguments).toEqual({ ...args, status: 'PAUSED' })
+  set.operation = { ...set.operation, state: 'completed', revision: set.operation.revision + 1 }
+  set.result = { data: { ad_set_id: '90000000000000001', account_id: '103' } }
+  await adSetRow.click()
+  await btn(page, 'Preparar contenido').click()
+  await expect(page.getByLabel('Cuenta publicitaria*')).toHaveValue('103')
+  await btn(page, 'Revisar').click()
+  await btn(page, 'Confirmar cambio').click()
+  const creativeRow = page.getByRole('button', { name: /Crear contenido del anuncio/ })
+  await expect(creativeRow).toBeVisible()
+  const creative = [...fixture.docs.values()][1]
+  expect(creative.content.arguments).toEqual({ ad_account_id: '103' })
+  creative.operation = { ...creative.operation, state: 'completed', revision: creative.operation.revision + 1 }
+  creative.result = { data: { creative_id: '90000000000000002', account_id: '103' } }
+  await creativeRow.click()
+  await btn(page, 'Preparar anuncio').click()
+  await expect(page.getByLabel('ID del conjunto de anuncios*')).toHaveValue('90000000000000001')
+  await expect(page.getByLabel('ID de contenido*')).toHaveValue('90000000000000002')
+  await btn(page, 'Revisar').click()
+  await expect(page.getByRole('dialog')).toContainText('Meta crea en pausa de forma predeterminada')
+  expect([...fixture.docs.values()][2].content.arguments).toEqual({
+    ad_account_id: '103', adset_id: '90000000000000001', creative_id: '90000000000000002',
+  })
+  expect(fixture.requests.filter(r => r.path.endsWith('/confirm'))).toHaveLength(2)
+  expect(fixture.requests.some(r => r.body?.action === 'ads_activate_entity')).toBe(false)
+  expect(fixture.broken).toEqual([])
+})
 
 test('Estudio Meta · corregir la hora conserva la intención de programar', async ({ page }) => {
   const fixture = await mockMeta(page,base)

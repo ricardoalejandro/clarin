@@ -167,10 +167,32 @@ export function toolFields(tool: Tool, fields: Fields = {}) {
     }).sort((a, b) => Number(b.required) - Number(a.required) || (priority(a.key) < 0 ? 999 : priority(a.key)) - (priority(b.key) < 0 ? 999 : priority(b.key)))
 }
 
+export const pausedCreation = (action: string) => ['ads_create_campaign', 'ads_create_ad', 'ads_create_ad_set'].includes(action)
+export const statusField = (key: string) => ['status', 'initial_status', 'configured_status'].includes(key.toLowerCase())
+
+// Raw JSON and resumed drafts may omit an optional status. Add only fields
+// advertised by this catalog, and never conceal an explicit conflicting value.
+export function creationArguments(tool: Tool, fields: Fields) {
+  if (!pausedCreation(tool.name)) return fields
+  const missing = toolFields(tool).filter(({ key }) => statusField(key) && !Object.hasOwn(fields, key))
+  if (!missing.length) return fields
+  return { ...fields, ...Object.fromEntries(missing.map(({ key }) => [key, 'PAUSED'])) }
+}
+
+export function creationNotice(fields: Fields) {
+  const keys = Object.keys(fields).filter(statusField)
+  if (keys.some(key => fields[key] !== 'PAUSED')) {
+    return { problem: true, text: 'Corrige el estado en el JSON. La creación solo admite PAUSED.' }
+  }
+  return { problem: false, text: keys.length
+    ? 'Se solicitará la creación en pausa. La activación se revisa por separado.'
+    : 'Meta crea en pausa de forma predeterminada. Comprueba el estado en Meta antes de activar la entrega.' }
+}
+
 export function blankArguments(tool: Tool, context: Fields = {}) {
   const input: Fields = {}
   for (const { key, schema } of toolFields(tool)) {
-    if (['ads_create_campaign', 'ads_create_ad', 'ads_create_ad_set'].includes(tool.name) && ['status', 'initial_status', 'configured_status'].includes(key)) input[key] = 'PAUSED'
+    if (pausedCreation(tool.name) && statusField(key)) input[key] = 'PAUSED'
     else if (schema.const != null) input[key] = schema.const
     else if (['ad_account_id', 'account_id', 'campaign_id', 'adset_id', 'ad_set_id', 'creative_id'].includes(key) && typeof context[key] === 'string' && fieldType(schema) === 'string') input[key] = context[key]
   }

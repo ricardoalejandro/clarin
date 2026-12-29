@@ -52,21 +52,20 @@ export function Campaigns({ owner, studio, refresh, item }: {
   const [modal, setModal] = useState<PlanDialogState>()
   const [revision, setRevision] = useState(0)
   const { data, loading, hasMore, more, reset, error } = useCampaignPage(owner, studio.checkAccess,
-    planID ? '/plans/' + planID : '/plans', refresh + revision)
+    planID ? '/plans/' + planID : '/plans', refresh, revision)
   const plan = data?.plan
   const summaries = plan ? [plan] : data?.plans ?? []
   const active = summaries.some(row => row.pending) || data?.operations?.some(processing)
   const due = Math.min(...summaries.map(row => row.next ? Date.parse(row.next) : Infinity))
-  const paged = (data?.operations?.length ?? data?.plans?.length ?? 0) > 30
   useEffect(() => {
-    if (modal || loading || paged || error || (!active && !Number.isFinite(due))) return
+    if (modal || loading || error || (!active && !Number.isFinite(due))) return
     const sync = () => {
       if (document.visibilityState === 'visible') setRevision(n => n + 1)
     }
     const timer = window.setTimeout(sync, active ? 5000 : scheduleDelay(due, 5000))
     document.addEventListener('visibilitychange', sync)
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', sync) }
-  }, [active, due, paged, modal, loading, error, revision])
+  }, [active, due, modal, loading, error, revision])
   const switchPlan = (id: string) => { reset(); setPlan(id) }
   const saved = (id: string) => {
     setModal(undefined)

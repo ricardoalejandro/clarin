@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, CircleHelp, Clock3, FilePenLine, Infinity as Meta, Megaphone, Plug, RefreshCw, X } from 'lucide-react'
 import { Activity, OperationDialog } from './Activity'
 import type { Promotion } from './instagramPromotion'
-import { nextAdStep } from './adSteps'
+import { confirmedCreativeOrigin, nextAdStep, type CreativeOrigin } from './adSteps'
 import { AdsWorkspace, emptyAd } from './AdsWorkspace'
 import { Connections } from './Connections'
 import { InlineError, Spinner, iconButton, panel, subtle } from './Controls'
@@ -35,7 +35,9 @@ export function MetaStudio(owner: Owner) {
   const [social, setSocial] = useState<SocialEditorDraft>()
   const [ad, setAd] = useState<AdDraft>()
   const [context, setContext] = useState<Fields>({})
+  const [creativeOrigin, setCreativeOrigin] = useState<CreativeOrigin>()
   const [modal, setModal] = useState<Modal>()
+  const [decisions, setDecisions] = useState(0)
   const [replacing, setReplacing] = useState<Replace>()
   const [help, setHelp] = useState(false)
   const [visited, setVisited] = useState<Set<Section>>(new Set(['social']))
@@ -70,11 +72,12 @@ export function MetaStudio(owner: Owner) {
   const adsConnection = data?.connections.find(conn => conn.provider === 'ads')
   const adsGeneration = adsConnection?.generation
   const step = modal?.data.operation.state === 'completed' && data?.can_publish && modal.data.generation === adsGeneration &&
-    adsConnection && !expired(adsConnection) ? nextAdStep(modal.data, studio.catalogs.ads, context) : undefined
+    adsConnection && !expired(adsConnection) ? nextAdStep(modal.data, studio.catalogs.ads, creativeOrigin) : undefined
   useEffect(() => {
     if (previousAds.current && previousAds.current !== adsGeneration) {
       setAd(current => current?.dirty || current?.incomplete ? { ...localCopy(current), needsReview: true } : undefined)
       setContext({})
+      setCreativeOrigin(undefined)
       setModal(undefined)
       setReplacing(undefined)
     }
@@ -95,7 +98,8 @@ export function MetaStudio(owner: Owner) {
       throw new Error('Verifica el estado del borrador en Actividad.')
     }
     studio.update(row)
-    if (body.provider === 'social') setSocial(current => current?.id === row.id ? { ...current, revision: row.revision, dirty: false } : current)
+    if (body.provider === 'social') setSocial(current => current?.id === row.id ?
+      { ...current, revision: row.revision, dirty: false, reviewGeneration: body.review ? body.generation : undefined } : current)
     else setAd(current => current?.id === row.id ? { ...current, revision: row.revision, dirty: false } : current)
     if (body.review) setModal({ data: result, confirming: true, opener })
     else studio.setNotice({ type: 'ok', text: 'Borrador guardado en Actividad.' })
@@ -137,12 +141,13 @@ export function MetaStudio(owner: Owner) {
       change('social')
     })
   }
-  function resume({ data: { operation: op, content }, confirming }: Modal) {
+  function resume({ data: { operation: op, content, generation }, confirming }: Modal) {
     setModal(undefined)
     if (confirming) return
     replace(op.provider, () => {
       const revision = { id: op.id, revision: op.revision, title: op.title, dirty: false }
-      if (op.provider === 'social' && content.post) setSocial({ ...revision, post: { ...content.post, media: content.post.media || [] }, scheduled: !!op.scheduled_at, schedule: localDate(op.scheduled_at), files: {} })
+      if (op.provider === 'social' && content.post) setSocial({ ...revision, reviewGeneration: op.state === 'review' ? generation : undefined,
+        post: { ...content.post, media: content.post.media || [] }, scheduled: !!op.scheduled_at, schedule: localDate(op.scheduled_at), files: {} })
       if (op.provider === 'ads') setAd({ ...revision, name: op.action, raw: JSON.stringify(content.arguments || {}, null, 2), json: false })
       scroll.current[op.provider] = 0
       change(op.provider)
@@ -155,6 +160,7 @@ export function MetaStudio(owner: Owner) {
       const draft = emptyAd(next.tool)
       setAd({ ...draft, raw: JSON.stringify(next.input, null, 2), dirty: true })
       setContext({})
+      setCreativeOrigin(undefined)
       scroll.current.ads = 0
       change('ads')
     })
@@ -164,6 +170,7 @@ export function MetaStudio(owner: Owner) {
     setModal(undefined)
     replace('ads', () => {
       const next = emptyAd(step.tool, step.context)
+      setCreativeOrigin(undefined)
       setContext({ ...step.context, generation: step.generation, draft: next.id })
       setAd(next)
       scroll.current.ads = 0
@@ -174,9 +181,11 @@ export function MetaStudio(owner: Owner) {
     const key = modal?.data.operation.id
     const keep = cancelled && preserveChanges
     setModal(undefined)
-    if (social && key === social.id) setSocial(keep ? localCopy(social) : emptySocial(social.post.platform))
+    setDecisions(n => n + 1)
+    if (social && key === social.id) setSocial(keep ? { ...localCopy(social), reviewGeneration: undefined } : emptySocial(social.post.platform))
     if (ad && key === ad.id) {
       setAd(keep ? localCopy(ad) : undefined)
+      setCreativeOrigin(!cancelled && op?.id === key ? confirmedCreativeOrigin(op, adsGeneration, context) : undefined)
       setContext({})
     }
     if (op) studio.update(op)
@@ -232,8 +241,9 @@ export function MetaStudio(owner: Owner) {
           <div hidden={section !== 'social'}><SocialComposer prepare={requestsPending ? undefined : preparePromotion} owner={owner} studio={studio} draft={social} edit={setSocial} connect={connect} submit={submit}
             create={() => replace('social', () => setSocial(emptySocial(social.post.platform)))} /></div>
           {visited.has('ads') && <div hidden={section !== 'ads'}><AdsWorkspace key={adsGeneration} studio={studio} draft={ad} edit={setAd} discard={() => setAd(undefined)}
-            choose={next => replace('ads', () => setAd(next))} context={context} setContext={setContext} submit={submit} connect={connect} /></div>}
-          {visited.has('activity') && <div hidden={section !== 'activity'}><Activity owner={owner} studio={studio} open={detail} active={section === 'activity'}
+            choose={next => replace('ads', () => setAd(next))} context={context}
+            setContext={value => { setCreativeOrigin(undefined); setContext(value) }} submit={submit} connect={connect} /></div>}
+          {visited.has('activity') && <div hidden={section !== 'activity'}><Activity owner={owner} studio={studio} open={detail} active={section === 'activity'} decisions={decisions}
             create={schedule => replace('social', () => {
               setSocial({ ...emptySocial(social.post.platform), scheduled: true, schedule })
               scroll.current.social = 0

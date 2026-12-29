@@ -1,5 +1,5 @@
 import { resultData, toolFields } from './ads'
-import type { AdResult, CatalogResult, Fields, OperationData, Tool } from './model'
+import type { AdResult, CatalogResult, Fields, Operation, OperationData, Tool } from './model'
 
 const steps = {
   ads_create_campaign: { next: 'ads_create_ad_set', identifiers: ['campaign_id'], title: 'Preparar conjunto de anuncios' },
@@ -7,6 +7,7 @@ const steps = {
   ads_create_creative: { next: 'ads_create_ad', identifiers: ['creative_id'], title: 'Preparar anuncio' },
 }
 export type AdStep = { tool: Tool; title: string; context: Fields; id: string; generation: string }
+export type CreativeOrigin = { draft: string; generation: string; account: string; adSet: string }
 
 function sameId(values: unknown[], account = false) {
   const all = new Set<string>()
@@ -25,9 +26,19 @@ export function accountFromRow(row: Fields) {
   if (id) return { account_id: id, ad_account_id: String(row.ad_account_id ?? row.account_id ?? row.id) }
 }
 
+// Keep the association separate from defaults for new forms. Only the
+// result of this exact creative may recover its originating ad set.
+export function confirmedCreativeOrigin(op: Operation | undefined, generation: string | undefined, context: Fields): CreativeOrigin | undefined {
+  if (!op || op.provider !== 'ads' || op.action !== 'ads_create_creative' || op.state !== 'queued' ||
+    op.id !== context.draft || !generation || generation !== context.generation) return
+  const account = sameId([context.account_id, context.ad_account_id], true)
+  const adSet = sameId([context.adset_id, context.ad_set_id])
+  if (account && adSet) return { draft: op.id, generation, account, adSet }
+}
+
 // Only carry explicit identifiers between adjacent steps. No parsing of
 // prose, no initiating a request and, intentionally, no activation step.
-export function nextAdStep(data: OperationData, catalog: CatalogResult | undefined, previous: Fields): AdStep | undefined {
+export function nextAdStep(data: OperationData, catalog: CatalogResult | undefined, previous?: CreativeOrigin): AdStep | undefined {
   const { operation, content, generation } = data
   if (!catalog || !generation || catalog.connection.generation !== generation || !catalog.connection.can_write ||
     operation.provider !== 'ads' || operation.state !== 'completed' || !Object.hasOwn(steps, operation.action)) return
@@ -57,10 +68,10 @@ export function nextAdStep(data: OperationData, catalog: CatalogResult | undefin
     if (!id) return
     const context: Fields = { account_id: account, ad_account_id: input.ad_account_id ?? account }
     for (const name of step.identifiers) context[name] = id
-    if (operation.action === 'ads_create_creative' && previous.draft === operation.id && previous.account_id === account &&
-        previous.generation === generation && sameId([previous.adset_id])) {
-      context.adset_id = previous.adset_id
-      context.ad_set_id = previous.adset_id
+    if (operation.action === 'ads_create_creative' && previous?.draft === operation.id && previous.account === account &&
+        previous.generation === generation) {
+      context.adset_id = previous.adSet
+      context.ad_set_id = previous.adSet
     }
     const fields = toolFields(tool)
     // A creative belongs to the account, independent from the ad set.

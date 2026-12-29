@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AdFields } from './AdFields'
 import { AdRecovery } from './AdRecovery'
+import { AdsWorkspace } from './AdsWorkspace'
 import { adGuide, firstGuidedProblem, getLeaf, guideProblem, listProblem, setLeaf, splitValues } from './adGuidance'
 import { toolFields, thresholdTitle } from './ads'
 import type { AdDraft, Schema, Tool } from './model'
+import type { Studio } from './useStudio'
 
 afterEach(cleanup)
 const open: Schema = { type: 'object' }
@@ -90,6 +92,41 @@ describe('Segmentación y listas de Meta Ads', () => {
     const entry = toolFields(rule, { action: 'edit_budget', trigger_type: 'percentage_change' })[0]
     expect(entry.schema.title).toContain('%')
     expect(entry.required).toBe(true)
+  })
+})
+
+describe('Revisión de la creación en pausa', () => {
+  it('muestra un estado incompatible y restaura la pausa al enviar el JSON sin estado', () => {
+    const submit = vi.fn().mockResolvedValue(undefined)
+    const connection = { provider: 'ads', generation: 'current', can_write: true }
+    const tool = { ...ad, inputSchema: { properties: { status: { type: 'string' } } } }
+    const studio = {
+      overview: { connections: [connection], ready: true, can_publish: true },
+      catalogs: { ads: { connection, catalog: { tools: [tool] } } }, busy: new Set<string>(),
+    } as unknown as Studio
+    function Editor() {
+      const [data, setData] = useState({ ...draft, raw: '{"status":"ACTIVE"}' })
+      return <AdsWorkspace studio={studio} draft={data} edit={setData} choose={setData}
+        context={{}} setContext={vi.fn()} submit={submit} discard={vi.fn()} connect={vi.fn()} />
+    }
+    const ui = render(<Editor />)
+    const review = ui.getByRole('button', { name: 'Revisar' })
+    expect(ui.getByLabelText('Estado')).toHaveValue('ACTIVE')
+    expect(ui.getByRole('alert')).toHaveTextContent('PAUSED')
+    expect(review).toBeDisabled()
+    fireEvent.click(review)
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.click(ui.getByRole('button', { name: 'Editar JSON' }))
+    const editor = ui.getByLabelText('Parámetros JSON')
+    fireEvent.change(editor, { target: { value: '{"account_id":"103"}' } })
+    expect(review).toBeEnabled()
+    fireEvent.click(review)
+    const expected = { account_id: '103', status: 'PAUSED' }
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ review: true, arguments: expected }))
+    expect(JSON.parse((editor as HTMLTextAreaElement).value)).toEqual(expected)
+    fireEvent.click(ui.getByRole('button', { name: 'Ver formulario' }))
+    expect(ui.getByLabelText('Estado')).toHaveValue('En pausa')
   })
 })
 

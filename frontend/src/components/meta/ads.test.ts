@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { blankArguments, category, dataURLCSV, fieldType, firstMissing, metaPreviewURL, resolveSchema, resultBlocks, resultData, resultRows, sortTools, toolFields } from './ads'
+import { blankArguments, category, creationArguments, creationNotice, dataURLCSV, fieldType, firstMissing, metaPreviewURL, resolveSchema, resultBlocks, resultData, resultRows, sortTools, toolFields } from './ads'
 import { AdResultView } from './AdResultView'
-import { accountFromRow, nextAdStep } from './adSteps'
+import { accountFromRow, confirmedCreativeOrigin, nextAdStep } from './adSteps'
 import type { CatalogResult, Connection, Fields, Operation, OperationData, Schema, Tool } from './model'
 
 const tool = (name: string, ids: string[], schema: Schema = {}): Tool => ({
@@ -49,6 +49,30 @@ describe('Formularios creados desde el catálogo de la cuenta', () => {
     expect(blankArguments(set, context)).toMatchObject({ initial_status: 'PAUSED' })
     expect(blankArguments(ad, context)).toMatchObject({ configured_status: 'PAUSED' })
   })
+  it('restaura el estado opcional omitido del JSON sin ocultar estados incompatibles', () => {
+    const input = { account_id: account, name: 'Taller' }
+    for (const [action, key] of [['ads_create_campaign', 'status'], ['ads_create_ad_set', 'initial_status'], ['ads_create_ad', 'configured_status']]) {
+      const spec = tool(action, ['account_id', 'name', key], { required: ['account_id', 'name'] })
+      const restored = creationArguments(spec, input)
+      expect(restored).toEqual({ ...input, [key]: 'PAUSED' })
+      expect(creationNotice(restored).problem).toBe(false)
+      expect(creationArguments(spec, restored)).toBe(restored)
+      for (const value of ['ACTIVE', '', null, true]) {
+        const conflict = { ...input, [key]: value }
+        expect(creationArguments(spec, conflict)).toBe(conflict)
+        expect(creationNotice(conflict).problem).toBe(true)
+      }
+    }
+    expect(input).toEqual({ account_id: account, name: 'Taller' })
+  })
+  it('respeta la pausa nativa y no modifica las herramientas de activación o reglas', () => {
+    const original = { account_id: account }
+    expect(creationArguments(tool('ads_create_campaign', ['account_id']), original)).toBe(original)
+    expect(creationNotice(original).text).toContain('predeterminada')
+    for (const action of ['ads_activate_entity', 'ads_create_creative', 'clarin_change_ads_rule']) {
+      expect(creationArguments(tool(action, ['status']), original)).toBe(original)
+    }
+  })
   it('adapta los límites y disparadores de reglas a la acción elegida', () => {
     const rule = tool('clarin_change_ads_rule', [], { properties: {
       action: { type: 'string', enum: ['all', 'edit_budget', 'edit_catalog_products'] },
@@ -69,27 +93,41 @@ describe('Flujo de campaña', () => {
     expect(accountFromRow({ id: 1e24 })).toBeUndefined()
   })
   it('conserva cuenta y conjunto en la misma sesión sin proponer la activación', () => {
-    const first = nextAdStep(operation(create, { data: [{ id: '10000000000000003' }] }), catalog, {})!
+    const first = nextAdStep(operation(create, { data: [{ id: '10000000000000003' }] }), catalog)!
     expect(first.tool).toBe(set)
     expect(blankArguments(first.tool, first.context)).toEqual({ account_id: account, campaign_id: '10000000000000003', initial_status: 'PAUSED' })
-    const second = nextAdStep(operation(set, { ad_set_id: '27' }), catalog, first.context)!
+    const second = nextAdStep(operation(set, { ad_set_id: '27' }), catalog)!
     expect(second.tool).toBe(creative)
-    const third = nextAdStep(operation(creative, { creative_id: '29' }), catalog, { ...second.context, generation: active, draft: 'current' })!
+    const result = operation(creative, { creative_id: '29' })
+    const queued: Operation = { ...result.operation, state: 'queued' }
+    const context = { ...second.context, generation: active, draft: 'current' }
+    const origin = confirmedCreativeOrigin(queued, active, context)!
+    expect(origin).toEqual({ draft: 'current', generation: active, account, adSet: '27' })
+    const third = nextAdStep(result, catalog, origin)!
     expect(third.tool).toBe(ad)
     expect(blankArguments(third.tool, third.context)).toEqual({ ad_account_id: account, creative_id: '29', adset_id: '27', configured_status: 'PAUSED' })
-    expect(nextAdStep(operation(ad, { id: '30' }), catalog, third.context)).toBeUndefined()
-    expect(nextAdStep(operation(creative, { creative_id: '29' }), catalog, { ...second.context, generation: active, draft: 'other' })?.context.adset_id).toBeUndefined()
+    expect(nextAdStep(operation(ad, { id: '30' }), catalog, origin)).toBeUndefined()
+    expect(nextAdStep(result, catalog)?.context.adset_id).toBeUndefined()
+    for (const change of [{ draft: 'other' }, { generation: 'other' }, { account: '123' }]) {
+      expect(nextAdStep(result, catalog, { ...origin, ...change })?.context.adset_id).toBeUndefined()
+    }
+    expect(confirmedCreativeOrigin(undefined, active, context)).toBeUndefined()
+    expect(confirmedCreativeOrigin({ ...queued, state: 'cancelled' }, active, context)).toBeUndefined()
+    expect(confirmedCreativeOrigin({ ...queued, id: 'other' }, active, context)).toBeUndefined()
+    expect(confirmedCreativeOrigin(queued, 'other', context)).toBeUndefined()
+    expect(confirmedCreativeOrigin(queued, active, { ...context, ad_set_id: '54' })).toBeUndefined()
+    expect(confirmedCreativeOrigin(queued, active, { ...context, ad_account_id: '54' })).toBeUndefined()
   })
   it('sólo interpreta un resultado inequívoco con la misma autorización', () => {
     const op = operation(create, { id: '1' })
-    expect(nextAdStep({ ...op, generation: 'other' }, catalog, {})).toBeUndefined()
-    expect(nextAdStep({ ...op, operation: { ...op.operation, state: 'unknown' } }, catalog, {})).toBeUndefined()
-    expect(nextAdStep(op, undefined, {})).toBeUndefined()
-    expect(nextAdStep({ ...op, result: { text: ['{"id":"12"}', '{"id":"13"}'] } }, catalog, {})).toBeUndefined()
-    expect(nextAdStep({ ...op, result: { text: ['{"id":"12"}', 'Aviso'] } }, catalog, {})).toBeUndefined()
+    expect(nextAdStep({ ...op, generation: 'other' }, catalog)).toBeUndefined()
+    expect(nextAdStep({ ...op, operation: { ...op.operation, state: 'unknown' } }, catalog)).toBeUndefined()
+    expect(nextAdStep(op, undefined)).toBeUndefined()
+    expect(nextAdStep({ ...op, result: { text: ['{"id":"12"}', '{"id":"13"}'] } }, catalog)).toBeUndefined()
+    expect(nextAdStep({ ...op, result: { text: ['{"id":"12"}', 'Aviso'] } }, catalog)).toBeUndefined()
     for (const data of [{ id: '1', account_id: '59' }, { id: '1', campaign_id: '2' }, [{id: 1}, {id: 2}], 'Campaign ID 12',
       { id: true }, { id: 1e22 }, { result: { id: '1', isError: true } }, { data: { id: 1 }, success: false }, { data: { id: 1 }, id: 2 }, null, {}]) {
-      expect(nextAdStep(operation(create, data), catalog, {})).toBeUndefined()
+      expect(nextAdStep(operation(create, data), catalog)).toBeUndefined()
     }
   })
 })
@@ -143,7 +181,7 @@ describe('Resultados', () => {
     expect(accountFromRow(rows[0])).toEqual({ account_id: id, ad_account_id: id })
     expect(dataURLCSV(rows)).toContain('"' + "'" + id + '"')
     expect(JSON.stringify(rows)).toContain('"' + id + '"')
-    expect(nextAdStep(operation(create, { result: { id } }), catalog, {})?.context.campaign_id).toBe(id)
+    expect(nextAdStep(operation(create, { result: { id } }), catalog)?.context.campaign_id).toBe(id)
   })
   it('prioriza el resultado estructurado sobre su copia textual y mantiene la entidad principal', () => {
     const entity = { id: '42', insights: [{ id: '499', spend: 1 }] }

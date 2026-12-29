@@ -242,7 +242,7 @@ func TestMetaStudioHTTPAndQueue(t *testing.T) {
 	review := func(action string) repository.MetaOperation {
 		t.Helper()
 		id := uuid.New()
-		in := fiber.Map{"id": id, "provider": "ads", "action": action, "title": exampleTitle, "arguments": fiber.Map{"name": "Mi texto privado", "id": "777"}, "generation": conn.Version}
+		in := fiber.Map{"id": id, "provider": "ads", "action": action, "title": exampleTitle, "arguments": fiber.Map{"name": "Mi texto privado", "id": "789"}, "generation": conn.Version}
 		call(a, "/operations", in, 200)
 		call(a, "/operations", in, 409)
 		in["review"] = true

@@ -340,6 +340,14 @@ func (t Tool) Validate(args json.RawMessage) error {
 	if json.Unmarshal(t.Schema, &spec) != nil {
 		return ErrCatalog
 	}
+	// Meta's three creation tools default to a paused entity. If the
+	// catalog exposes a switch, even an optional one, require the operator's
+	// reviewed payload to pin it. Never add parameters after confirmation.
+	if createsPaused(t.Name) {
+		if err := validateCreateStatus(&spec, input); err != nil {
+			return err
+		}
+	}
 	resolved, err := spec.Resolve(nil) // No remote loader.
 	if err != nil {
 		return ErrCatalog
@@ -353,6 +361,54 @@ func (t Tool) Validate(args json.RawMessage) error {
 // Drafts may omit required fields. Never store a second credential or a
 // value that the browser cannot present without rounding.
 func SafeAdDraft(values map[string]any) bool { return validateValues(values, 0, "") == nil }
+
+func createsPaused(tool string) bool {
+	return tool == "ads_create_campaign" || tool == "ads_create_ad" || tool == "ads_create_ad_set"
+}
+
+func adStatusKey(key string) bool {
+	return strings.EqualFold(key, "status") || strings.EqualFold(key, "initial_status") || strings.EqualFold(key, "configured_status")
+}
+
+func validateCreateStatus(root *jsonschema.Schema, input map[string]any) error {
+	// Follow object-level local references and compositions only. A status
+	// property on a nested targeting object does not pin the entity itself.
+	seen := map[*jsonschema.Schema]bool{}
+	queue := []*jsonschema.Schema{root}
+	for len(queue) != 0 {
+		spec := queue[0]
+		queue = queue[1:]
+		if spec == nil || seen[spec] {
+			continue
+		}
+		seen[spec] = true
+		for key := range spec.Properties {
+			if adStatusKey(key) && input[key] != "PAUSED" {
+				return notice("Selecciona En pausa antes de confirmar. La activación se realiza por separado.")
+			}
+		}
+		queue = append(queue, spec.AllOf...)
+		queue = append(queue, spec.OneOf...)
+		queue = append(queue, spec.AnyOf...)
+		if spec.Ref == "" {
+			continue
+		}
+		parts := strings.Split(spec.Ref, "/")
+		if len(parts) != 3 || parts[0] != "#" {
+			return ErrCatalog
+		}
+		name := strings.ReplaceAll(strings.ReplaceAll(parts[2], "~1", "/"), "~0", "~")
+		switch parts[1] {
+		case "$defs":
+			queue = append(queue, root.Defs[name])
+		case "definitions":
+			queue = append(queue, root.Definitions[name])
+		default:
+			return ErrCatalog
+		}
+	}
+	return nil
+}
 
 func validateValues(data any, depth int, tool string) error {
 	if depth > 22 {
@@ -371,9 +427,7 @@ func validateValues(data any, depth int, tool string) error {
 				return ErrArguments
 			}
 			// Even if a new schema adds an opt-in active state, creation stays paused.
-			if (tool == "ads_create_campaign" || tool == "ads_create_ad" || tool == "ads_create_ad_set") &&
-				(strings.EqualFold(key, "status") || strings.EqualFold(key, "initial_status") || strings.EqualFold(key, "configured_status")) &&
-				!strings.EqualFold(fmt.Sprint(item), "PAUSED") {
+			if createsPaused(tool) && adStatusKey(key) && !strings.EqualFold(fmt.Sprint(item), "PAUSED") {
 				return notice("Crea la campaña, el conjunto y el anuncio en pausa. Actívalos por separado.")
 			}
 			if err := validateValues(item, depth+1, tool); err != nil {
@@ -397,46 +451,129 @@ func validateValues(data any, depth int, tool string) error {
 	return nil
 }
 
-func rejectedOutput(v any) bool {
-	return rejectedEnvelope(v, 0)
+func requestedEntityID(tool string, args json.RawMessage) string {
+	if tool != "ads_activate_entity" && tool != "ads_update_entity" {
+		return ""
+	}
+	var values map[string]any
+	d := json.NewDecoder(bytes.NewReader(args))
+	d.UseNumber()
+	if d.Decode(&values) == nil {
+		for _, key := range []string{"entity_id", "id"} {
+			if id := fmt.Sprint(values[key]); organicID.MatchString(id) {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
-// Only inspect the single acknowledgment and known MCP response envelopes.
-// An error field in e.g. diagnostics or a collection of entities is unrelated.
-func rejectedEnvelope(v any, depth int) bool {
+// A successful JSON-RPC envelope confirms transport, not the requested
+// change. Look only in acknowledgements, never in diagnostic collections or
+// echoed arguments. A negative acknowledgement overrides a positive one,
+// including across text blocks and structuredContent.
+func writeAcknowledgement(tool, expected string, v any, depth int) (confirmed, failed bool) {
 	if depth > 4 {
-		return false
+		return false, false
 	}
-	if items, ok := v.([]any); ok {
-		return len(items) == 1 && rejectedEnvelope(items[0], depth+1)
-	}
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	if success, ok := obj["success"].(bool); ok && !success {
-		return true
-	}
-	if failure, ok := obj["isError"].(bool); ok && failure {
-		return true
-	}
-	switch err := obj["error"].(type) {
-	case nil:
+	switch data := v.(type) {
 	case bool:
-		if err {
-			return true
+		return data, !data
+	case []any:
+		if len(data) == 1 {
+			return writeAcknowledgement(tool, expected, data[0], depth+1)
 		}
+	case map[string]any:
+		if expected != "" {
+			for _, key := range []string{"id", "entity_id"} {
+				if id, exists := data[key]; exists && fmt.Sprint(id) != expected {
+					return false, true
+				}
+			}
+		}
+		if success, exists := data["success"]; exists {
+			if success != true {
+				return false, true
+			}
+			confirmed = true
+		}
+		if data["isError"] == true || hasWriteError(data["error"]) || hasWriteError(data["errors"]) {
+			return false, true
+		}
+		for _, k := range []string{"status", "initial_status", "configured_status"} {
+			status, _ := data[k].(string)
+			switch strings.ToUpper(strings.TrimSpace(status)) {
+			case "ERROR", "FAILED", "REJECTED", "FAILURE", "CANCELLED", "CANCELED":
+				return false, true
+			case "ACTIVE", "ENABLED":
+				if createsPaused(tool) {
+					return false, true
+				}
+			case "SUCCESS", "SUCCEEDED", "COMPLETED":
+				confirmed = true
+			}
+		}
+		confirmed = confirmed || hasWriteReceipt(tool, data)
+		for _, key := range []string{"data", "result"} {
+			ok, rejected := writeAcknowledgement(tool, expected, data[key], depth+1)
+			if rejected {
+				return false, true
+			}
+			confirmed = confirmed || ok
+		}
+	}
+	return confirmed, false
+}
+
+func hasWriteError(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return val
+	case []any:
+		return len(val) != 0
 	case string:
-		if strings.TrimSpace(err) != "" {
-			return true
-		}
+		return strings.TrimSpace(val) != ""
 	default:
 		return true
 	}
-	if _, entity := obj["id"]; entity {
+}
+
+func hasWriteReceipt(tool string, data map[string]any) bool {
+	// Ignore account, parent, trace and request IDs. They are not the
+	// object affected by the operation.
+	hasID := func(key string) bool {
+		switch val := data[key].(type) {
+		case json.Number:
+			return organicID.MatchString(val.String())
+		case string:
+			return organicID.MatchString(val)
+		}
 		return false
 	}
-	return rejectedEnvelope(obj["data"], depth+1) || rejectedEnvelope(obj["result"], depth+1)
+	if hasID("id") {
+		return true
+	}
+	if (tool == "ads_activate_entity" || tool == "ads_update_entity") && hasID("entity_id") {
+		return true
+	}
+	switch tool {
+	case "ads_create_campaign":
+		return hasID("campaign_id")
+	case "ads_create_ad_set":
+		return hasID("ad_set_id") || hasID("adset_id")
+	case "ads_create_ad":
+		return hasID("ad_id")
+	case "ads_create_creative":
+		return hasID("creative_id") || hasID("ad_creative_id")
+	case "ads_create_custom_audience":
+		return hasID("custom_audience_id") || hasID("audience_id")
+	case "ads_create_upload_url":
+		u, _ := data["upload_url"].(string)
+		return strings.HasPrefix(u, "https://") && len(u) > len("https://")
+	}
+	return false
 }
 
 func (c Ads) Call(ctx context.Context, token string, tool Tool, args json.RawMessage) (Output, error) {
@@ -479,6 +616,8 @@ func (c Ads) Call(ctx context.Context, token string, tool Tool, args json.RawMes
 	if response.Failure {
 		return out, notice("Meta rechazó la operación. Revisa el activo, los datos y los permisos en Meta.")
 	}
+	expected := requestedEntityID(tool.Name, args)
+	confirmed := !writing
 	for _, block := range response.Content {
 		if block.Type != "text" || strings.TrimSpace(block.Text) == "" {
 			continue
@@ -489,8 +628,12 @@ func (c Ads) Call(ctx context.Context, token string, tool Tool, args json.RawMes
 		decoder := json.NewDecoder(strings.NewReader(block.Text))
 		decoder.UseNumber()
 		if json.Valid([]byte(block.Text)) && decoder.Decode(&value) == nil {
-			if writing && rejectedOutput(value) {
-				return Output{}, ErrUnconfirmed
+			if writing {
+				ok, failed := writeAcknowledgement(tool.Name, expected, value, 0)
+				if failed {
+					return Output{}, ErrUnconfirmed
+				}
+				confirmed = confirmed || ok
 			}
 			if b, e := json.Marshal(redactOutput(value, token)); e == nil {
 				block.Text = string(b)
@@ -504,13 +647,17 @@ func (c Ads) Call(ctx context.Context, token string, tool Tool, args json.RawMes
 		decoder := json.NewDecoder(bytes.NewReader(response.Structured))
 		decoder.UseNumber()
 		if decoder.Decode(&v) == nil && v != nil {
-			if writing && rejectedOutput(v) {
-				return Output{}, ErrUnconfirmed
+			if writing {
+				ok, failed := writeAcknowledgement(tool.Name, expected, v, 0)
+				if failed {
+					return Output{}, ErrUnconfirmed
+				}
+				confirmed = confirmed || ok
 			}
 			out.Data, _ = json.Marshal(redactOutput(v, token))
 		}
 	}
-	if len(out.Text) == 0 && len(out.Data) == 0 {
+	if !confirmed || (len(out.Text) == 0 && len(out.Data) == 0) {
 		if writing {
 			return out, ErrUnconfirmed
 		}

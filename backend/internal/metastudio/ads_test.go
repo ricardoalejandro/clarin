@@ -187,6 +187,62 @@ func TestAdsToolSchema(t *testing.T) {
 	}
 }
 
+func TestAdsCreationOnlyUsesThePausedContract(t *testing.T) {
+	for _, name := range []string{"ads_create_campaign", "ads_create_ad_set", "ads_create_ad"} {
+		t.Run(name, func(t *testing.T) {
+			// The documented tools may enforce pause internally and expose no switch.
+			tool := Tool{Name: name, Schema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}`)}
+			if err := tool.Validate(json.RawMessage(`{"name":"Prueba"}`)); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"status", "configured_status", "initial_status"} {
+				tool.Schema = json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"%s":{"type":"string","default":"ACTIVE"}}}`, key))
+				for _, bad := range []string{`{}`, `{"nested":{"status":"PAUSED"}}`, fmt.Sprintf(`{"%s":"ACTIVE"}`, key)} {
+					if tool.Validate(json.RawMessage(bad)) == nil {
+						t.Errorf("accepted %s for %s", bad, key)
+					}
+				}
+				if err := tool.Validate(json.RawMessage(fmt.Sprintf(`{"%s":"PAUSED"}`, key))); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+func TestAdsCreationLocalStatus(t *testing.T) {
+	tool := Tool{Name: "ads_create_ad", Schema: json.RawMessage(`{"type":"object","$defs":{"create":{"properties":{"initial_status":{"type":"string"}}}},"allOf":[{"$ref":"#/$defs/create"}]}`)}
+	if err := tool.Validate(json.RawMessage(`{}`)); err == nil {
+		t.Fatal("omitted pause through local definition")
+	}
+	if err := tool.Validate(json.RawMessage(`{"initial_status":"PAUSED"}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAdsActivationReceipt(t *testing.T) {
+	for _, name := range []string{"ads_activate_entity", "ads_update_entity"} {
+		id := requestedEntityID(name, json.RawMessage(`{"entity_id":"1234567890123456789"}`))
+		if id != "1234567890123456789" {
+			t.Fatal("lost entity id")
+		}
+		ok, failed := writeAcknowledgement(name, id, map[string]any{"result": map[string]any{"id": json.Number(id)}}, 0)
+		if !ok || failed {
+			t.Fatal("valid receipt refused")
+		}
+		for _, key := range []string{"id", "entity_id"} {
+			if ok, failed := writeAcknowledgement(name, id, map[string]any{"success": true, "data": map[string]any{key: "1234567890123456790"}}, 0); ok || !failed {
+				t.Fatal("wrong entity confirmed")
+			}
+		}
+	}
+	if ok, failed := writeAcknowledgement("ads_create_ad_set", "", map[string]any{"campaign_id": "123"}, 0); ok || failed {
+		t.Fatal("accepted parent campaign as ad set")
+	}
+	if ok, failed := writeAcknowledgement("ads_create_upload_url", "", map[string]any{"upload_url": "https://example.invalid/upload"}, 0); !ok || failed {
+		t.Fatal("rejected upload instructions")
+	}
+}
+
 func TestAdsStatelessUncertainAndNoRedirection(t *testing.T) {
 	for _, tc := range []struct {
 		code int
@@ -195,6 +251,17 @@ func TestAdsStatelessUncertainAndNoRedirection(t *testing.T) {
 	}{
 		{301, "", ErrUnconfirmed}, {502, "", ErrUnconfirmed}, {200, `{"id":3,"jsonrpc":"2.0","result":{}}`, ErrUnconfirmed},
 		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":null}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"id":""}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"account_id":"998"}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"result":{"id":"14","status":"ACTIVE"}}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"result":false,"success":true}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"id":"765","status":"failed"}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"false"}]}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"Not accepted"}]}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"false"}],"structuredContent":{"id":"31"}}}`, ErrUnconfirmed},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"data":{"campaign_id":"765","status":"PAUSED"}}}}`, nil},
+		{200, `{"id":2,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"{\"campaign_id\":\"9999999999999999999\"}"}]}}`, nil},
 		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"success":false}}}`, ErrUnconfirmed},
 		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"result":{"success":false}}}}`, ErrUnconfirmed},
 		{200, `{"id":2,"jsonrpc":"2.0","result":{"structuredContent":{"data":{"result":[{"isError":true}]}}}}`, ErrUnconfirmed},

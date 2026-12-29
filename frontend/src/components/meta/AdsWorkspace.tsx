@@ -11,7 +11,7 @@ import { firstGuidedProblem } from './adGuidance'
 import { AdRecovery } from './AdRecovery'
 import { AdFields } from './AdFields'
 import { AdResultView } from './AdResultView'
-import { blankArguments, category, fieldTitle, firstMissing, sortTools, toolTitle, workflow } from './ads'
+import { blankArguments, category, creationArguments, creationNotice, fieldTitle, firstMissing, pausedCreation, sortTools, toolTitle, workflow } from './ads'
 import { InlineError, NetworkIcon, Spinner, field, panel, subtle } from './Controls'
 import { expired, modeLabels, parseArguments, type AdDraft, type AdResult, type Fields, type SaveRequest, type Tool } from './model'
 import { StudioDialog, studioField, studioPrimary, studioQuiet, studioSecondary } from './StudioDialog'
@@ -99,6 +99,10 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
   const tools = useMemo(() => sortTools(current?.catalog.tools || []), [current])
   const busy = studio.busy.has('query') || studio.busy.has('save')
   const active = tools.find(row => row.name === draft?.name)
+  const raw = draft?.raw
+  const parsed = useMemo(() => raw ? parseArguments(raw) : undefined, [raw])
+  const args = useMemo(() => active && parsed ? creationArguments(active, parsed) : undefined, [active, parsed])
+  const pause = active && args && pausedCreation(active.name) ? creationNotice(args) : undefined
   const valid = grant && !expired(grant) && current?.connection.generation === grant.generation
   const write = !!(valid && grant.can_write && data.can_publish)
   useEffect(() => {
@@ -125,8 +129,8 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
       setError('Completa el JSON de «' + fieldTitle(Object.keys(draft.incomplete)[0]) + '» o deja el campo en blanco.')
       return
     }
-    const args = parseArguments(draft.raw)
     if (!args) { setError('Revisa los parámetros JSON.'); return }
+    if (review && pause?.problem) return
     const missing = firstMissing(active, args)
     if (missing && (review || active.mode === 'read')) { setError('Completa el campo «' + fieldTitle(missing) + '».'); return }
     if (review || active.mode === 'read') {
@@ -134,6 +138,7 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
       if (problem) { setError(problem); return }
     }
     const request = { action: active.name, generation: grant.generation, arguments: args }
+    if (args !== parsed) edit({ ...draft, raw: JSON.stringify(args, null, 2), dirty: true })
     try {
       if (active.mode === 'read') {
         const response = await studio.request<{output: AdResult}>('query', '/query', request)
@@ -200,8 +205,8 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
             setError('')
             edit({ ...draft, ...d, dirty: draft.dirty || (d.raw !== undefined && active.mode !== 'read') })
           }} />
-          {active.mode === 'create' && ['ads_create_campaign','ads_create_ad_set','ads_create_ad'].includes(active.name) &&
-            <p className="flex gap-2 rounded-xl bg-emerald-50 p-3 text-[13px] leading-5 text-emerald-900"><ShieldCheck size={17} className="mt-0.5 shrink-0" aria-hidden />Se creará en pausa. La activación se revisa por separado.</p>}
+          {pause && (pause.problem ? <InlineError message={pause.text} /> :
+            <p className="flex gap-2 rounded-xl bg-emerald-50 p-3 text-[13px] leading-5 text-emerald-900"><ShieldCheck size={17} className="mt-0.5 shrink-0" aria-hidden />{pause.text}</p>)}
           {active.mode === 'spend' && <p className="flex gap-2 rounded-xl bg-amber-50 p-3 text-[13px] leading-5 text-amber-900">
             <CircleDollarSign size={17} className="mt-0.5 shrink-0" aria-hidden />Esta acción puede iniciar un gasto o cambiar tus límites. Revisa la cuenta, el presupuesto y la vigencia.</p>}
           {active.mode === 'audience' && <p className={subtle}>Usa datos autorizados y preparados en el formato que exige Meta. No pegues teléfonos ni correos en texto plano.</p>}
@@ -212,7 +217,7 @@ export function AdsWorkspace({ studio, draft, edit, choose, context, setContext,
           {active.mode === 'read' ? <button type="button" className={studioPrimary} onClick={() => void run()} disabled={busy}>{busy ? <Spinner /> : <Search size={16} aria-hidden />}Consultar</button> :
             <>
               <button type="button" className={studioQuiet} disabled={busy || !data.ready} onClick={() => void run()}><Save size={16} aria-hidden />Guardar borrador</button>
-              <button type="button" className={studioPrimary} disabled={busy || !write} onClick={() => void run(true)}>{busy ? <Spinner /> : <Eye size={16} aria-hidden />}Revisar</button>
+              <button type="button" className={studioPrimary} disabled={busy || !write || pause?.problem} onClick={() => void run(true)}>{busy ? <Spinner /> : <Eye size={16} aria-hidden />}Revisar</button>
             </>}
         </div>
       </section> : <div className={panel + ' p-5 text-sm'}>Elige una herramienta disponible en tu conexión.</div>)}

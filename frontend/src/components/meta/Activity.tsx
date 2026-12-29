@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle, ArrowRight, CalendarClock, Check, ChevronRight, ClipboardList, CopyPlus, FileText, Info, PencilLine, RefreshCw, ShieldAlert,
 } from 'lucide-react'
-import { fieldTitle, thresholdTitle, translatedValue, toolTitle } from './ads'
+import { creationNotice, fieldTitle, pausedCreation, thresholdTitle, translatedValue, toolTitle } from './ads'
 import type { AdStep } from './adSteps'
 import { Campaigns } from './Campaigns'
 import { Agenda } from './Agenda'
@@ -37,7 +37,9 @@ const filters: { id: Filter; label: string; filter: (op: Operation) => boolean }
   { id: 'problems', label: 'Revisar', filter: op => op.state === 'failed' || op.state === 'unknown' },
 ]
 
-export function Activity({ studio, open, owner, create, active }: { studio: Studio; owner: Owner; open: (op: Operation) => void; create: (time: string) => void; active: boolean }) {
+export function Activity({ studio, open, owner, create, active, decisions }: {
+  studio: Studio; owner: Owner; open: (op: Operation) => void; create: (time: string) => void; active: boolean; decisions: number
+}) {
   const [refresh, setRefresh] = useState(0)
   const [mode, setMode] = useState<Filter>('all')
   const [error, setError] = useState('')
@@ -81,7 +83,7 @@ export function Activity({ studio, open, owner, create, active }: { studio: Stud
       <button type="button" className={iconButton + ' justify-self-center'} aria-label="Actualizar actividad" title="Actualizar actividad" disabled={busy} onClick={() => void read()}>{busy ? <Spinner /> : <RefreshCw size={16} />}</button>
     </div>
     <InlineError message={error} />
-    {mode === 'plans' ? active && <Campaigns studio={studio} owner={owner} refresh={refresh} item={item} /> :
+    {mode === 'plans' ? active && <Campaigns studio={studio} owner={owner} refresh={refresh + decisions} item={item} /> :
     mode === 'calendar' ? (active && <Agenda checkAccess={studio.checkAccess} owner={owner} operations={ops} open={open} busy={studio.busy.has('detail')}
       create={studio.overview?.can_publish ? create : undefined} refresh={refresh} />) : filtered.length ? <div className="divide-y divide-slate-100">
       {filtered.map(op => <div key={op.id}>{item(op)}</div>)}
@@ -102,7 +104,6 @@ const reviewMessage = (op: Operation) => {
   if (op.mode === 'spend') return op.action === 'clarin_change_ads_rule' ? 'Esta regla modifica las restricciones del negocio. Pausarla puede permitir nuevos gastos. En un catálogo se retirará la regla.' :
     'Este cambio puede activar la entrega o afectar tu gasto. Verifica el presupuesto, la moneda de la cuenta, las fechas y los identificadores.'
   if (op.mode === 'audience') return 'Confirma que tienes autorización para procesar los datos de este público y compartirlos con Meta.'
-  if (['ads_create_campaign','ads_create_ad_set','ads_create_ad'].includes(op.action)) return 'Se creará en pausa. Para activar la entrega tendrás que confirmar otra operación.'
   return 'Al confirmar, Clarín solicitará este cambio en Meta con tu autorización.'
 }
 
@@ -152,7 +153,8 @@ export function OperationDialog({ data, owner, studio, close, edit, success, all
   const changed = studio.overview!.operations.some(row => row.id === op.id && row.revision !== op.revision)
   const needed = confirmationPhrase[op.mode]
   const social = op.provider === 'social'
-  const phraseOK = !needed || needed === phrase
+  const pause = !social && pausedCreation(op.action) ? creationNotice(content.arguments || {}) : undefined
+  const phraseOK = (!needed || needed === phrase) && !pause?.problem
   const actionLabel = social ? op.scheduled_at ? 'Programar' : 'Publicar ahora' : 'Confirmar cambio'
   const catalog = studio.catalogs.social
   const page = !data.generation || data.generation === catalog?.connection.generation ?
@@ -235,7 +237,7 @@ export function OperationDialog({ data, owner, studio, close, edit, success, all
           </>}
           {confirm && <>
             <div className="flex items-start gap-2.5 rounded-xl bg-amber-50 p-3 text-[13px] leading-5 text-amber-900">
-              {needed ? <ShieldAlert size={18} className="shrink-0" /> : <Info size={18} className="shrink-0" />}{reviewMessage(op)}
+              {needed ? <ShieldAlert size={18} className="shrink-0" /> : <Info size={18} className="shrink-0" />}{pause?.text || reviewMessage(op)}
             </div>
             {needed && <label className={field}>Escribe <strong>{needed}</strong> para confirmar
               <input type="text" autoComplete="off" className={studioField + ' mt-1.5'} value={phrase} onChange={e => setPhrase(e.target.value)} disabled={busy} />

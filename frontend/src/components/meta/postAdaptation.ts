@@ -7,10 +7,26 @@ export type Adaptation = {
   from: Platform; to: Platform; generation: string
   notes: string[]; alternatives: { position: number; url: string }[]
 }
-export type SocialEditorDraft = SocialDraft & { adaptation?: Adaptation }
+export type SocialEditorDraft = SocialDraft & { adaptation?: Adaptation; reviewGeneration?: string }
 
 export function localCopy<T extends Revision>(draft: T): T {
   return { ...draft, id: crypto.randomUUID(), revision: 0, dirty: true }
+}
+
+// A grant replacement closes pending reviews, even when the affected row
+// is older than the activity window. Expiry or a missing catalog alone do not.
+export function closedReview(draft: SocialEditorDraft, info: Overview) {
+  if (!draft.reviewGeneration || draft.revision < 1) return false
+  const row = info.operations.find(item => item.id === draft.id)
+  if (row && (row.provider !== 'social' || row.awaiting_confirmation)) return false
+  if (row && row.revision > draft.revision) return row.state === 'cancelled'
+  const connection = info.connections.find(item => item.provider === 'social')
+  return !connection || (!!connection.generation && connection.generation !== draft.reviewGeneration)
+}
+
+export function recoverReview(draft: SocialEditorDraft): SocialEditorDraft {
+  return { ...localCopy(draft), reviewGeneration: undefined, scheduled: false, schedule: '',
+    post: { ...draft.post, page_id: '', instagram_id: '' } }
 }
 
 // An unreviewed draft has no generation on the server. Once reviewed,

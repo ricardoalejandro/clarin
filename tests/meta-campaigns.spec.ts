@@ -123,3 +123,48 @@ async function campaigns(page: Page, width: number) {
 for (const width of [320, 375, 768, 1024, 1280, 1440]) {
   test('Estudio Meta · agrupa y separa actividad sin publicar ni gastar a ' + width + ' px', async ({ page }) => campaigns(page, width))
 }
+
+test('Estudio Meta · cancelar desde la segunda página renueva filas y totales sin recargar la campaña', async ({ page }) => {
+  const { requests, docs, broken } = await mockMeta(page, base)
+  const now = new Date().toISOString()
+  const plan: Campaign = { id: 'verano', name: 'Taller de fotografía', revision: 1, total: 31, social: 31, completed: 0,
+    attention: 0, scheduled: 0, pending: 0, drafts: 31, cancelled: 0, created_at: now, updated_at: now }
+  const rows: Operation[] = Array.from({ length: 31 }, (_, i) => ({
+    id: 'post-' + i, title: 'Fotografía ' + i, plan_id: plan.id, revision: 1, state: 'draft', provider: 'social', action: 'publish',
+    mode: 'publish', created_at: now, updated_at: new Date(Date.parse(now) - (i + 1) * 1000).toISOString(),
+  }))
+  rows.forEach(operation => docs.set(operation.id, { operation, content: { post: { platform: 'facebook', format: 'text',
+    page_id: '', instagram_id: '', link: '', text: operation.title, media: [], alt_text: '' } } }))
+  await page.route('**/api/meta/plans**', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/api/meta/plans') return route.fulfill({ json: { success: true, plans: [plan], has_more: false } })
+    const cursor = url.searchParams.get('id')
+    const offset = cursor ? rows.findIndex(op => op.id === cursor) + 1 : 0
+    return route.fulfill({ json: { success: true, plan, operations: rows.slice(offset, offset + 30), has_more: offset + 30 < rows.length } })
+  })
+  let cancellations = 0
+  await page.route('**/api/meta/operations/post-30/cancel', route => {
+    cancellations++
+    expect(route.request().postDataJSON()).toEqual({ revision: 1 })
+    const row = rows.pop()!
+    Object.assign(row, { state: 'cancelled', revision: 2, updated_at: now })
+    rows.unshift(row)
+    plan.drafts--
+    plan.cancelled++
+    return route.fulfill({ json: { success: true } })
+  })
+  await page.goto(base + '/dashboard/meta')
+  await button(page, 'Actividad').click()
+  await button(page, 'Campañas').click()
+  await page.getByRole('button', { name: /^Taller de fotografía/ }).click()
+  await button(page, 'Cargar actividad anterior').click()
+  await page.getByRole('button', { name: /^Fotografía 30 .*Borrador/ }).click()
+  await button(page, 'Cancelar operación').click()
+  await button(page, 'Cancelar operación').click()
+  await expect(page.getByRole('button', { name: /^Fotografía 30 .*Cancelada/ })).toBeVisible()
+  await expect(page.getByText(/^Canceladas\s*1$/)).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Quitar de la campaña Fotografía/ })).toHaveCount(31)
+  expect(cancellations).toBe(1)
+  expect(requests.filter(req => req.body)).toEqual([])
+  expect(broken).toEqual([])
+})
