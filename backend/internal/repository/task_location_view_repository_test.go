@@ -182,7 +182,8 @@ func TestTaskLocationViewMutationContractKeepsCanonicalACLAndLockOrder(t *testin
 		"inserted.RowsAffected() != 1",
 		"storageTag.RowsAffected() != 1",
 		"current.Version != input.ExpectedVersion",
-		"string(current.Scene) != string(input.Scene)",
+		"!whiteboardDuplicateSceneMatches(initial.Scene, input.Scene)",
+		"!whiteboardDuplicateSceneMatches(current.Scene, input.Scene)",
 	} {
 		if !strings.Contains(duplicateSource, invariant) {
 			t.Fatalf("duplicate lost atomic validation %q", invariant)

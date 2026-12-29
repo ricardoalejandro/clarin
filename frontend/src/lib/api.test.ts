@@ -460,6 +460,33 @@ describe('verified access for sensitive JSON operations', () => {
   })
 })
 
+describe('rate-limited API calls', () => {
+  const path = '/api/whiteboards/example/scene'
+  const headers = { 'Retry-After': '12' }
+
+  it.each(['{"error":"Espera"}', '', '<html>Busy</html>'])('keeps the wait time with a %j response', async body => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status: 429, headers }))
+    await expect(api(path, { method: 'PUT', body: '{}' })).resolves.toMatchObject({ success: false, status: 429, retryAfter: '12' })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the wait time on a request retried after refreshing the session', async () => {
+    localStorage.setItem('token', 'cookie-session')
+    localStorage.setItem(AUTH_REFRESHED_KEY, String(Date.now() - 1000))
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"success":true}'))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers }))
+    await expect(api(path)).resolves.toMatchObject({ success: false, status: 429, retryAfter: '12' })
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([path, '/api/auth/refresh', path])
+  })
+
+  it('does not change the contract of other errors', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 413, headers }))
+    await expect(api(path)).resolves.toEqual({ success: false, status: 413, error: 'Error 413' })
+  })
+})
+
 describe('account session policy', () => {
   it('returns the exact content version with downloaded utility bytes', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('saved', { headers: { 'X-Content-Version': '17', 'Content-Type': 'text/plain' } }))

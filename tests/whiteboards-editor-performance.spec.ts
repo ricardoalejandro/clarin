@@ -19,7 +19,7 @@ function elementsFor(count: number) {
   }))
 }
 
-for (const count of [1_000, 10_000, 50_000]) test(`perfil opt-in del editor completo · ${count} elementos`, async ({ browser, browserName }, testInfo) => {
+for (const count of [1_000, 10_000, 34_000, 50_000]) test(`perfil opt-in del editor completo · ${count} elementos`, async ({ browser, browserName }, testInfo) => {
   test.skip(process.env.CLARIN_WHITEBOARD_PERF !== '1' || browserName !== 'chromium')
   test.setTimeout(180_000)
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
@@ -103,9 +103,20 @@ for (const count of [1_000, 10_000, 50_000]) test(`perfil opt-in del editor comp
     await page.mouse.click(canvas.x + 412, canvas.y + 336)
     await page.keyboard.press('ArrowRight')
     record.pointerAndKeyboardGestureMs = +(performance.now() - editStartedAt).toFixed(2)
-    await expect.poll(() => elements.find(element => element.id === 'perf-0')?.x, { timeout: 60_000 }).toBe(401)
-    await expect(page.getByLabel('Guardado en Clarin')).toBeVisible({ timeout: 60_000 })
-    record.editThroughConfirmedSaveMs = +(performance.now() - editStartedAt).toFixed(2)
+    if (count === 50_000) {
+      // This synthetic document fits the object count but exceeds 16 MiB.
+      // A mocked ACK here would falsely claim the API can store 21 MB.
+      expect(record.sceneJSONBytes).toBeGreaterThan(16 * 1024 * 1024)
+      await expect(page.locator('[data-whiteboard-guest-notice="error"][role="alert"]')).toContainText('16 MiB', { timeout: 60_000 })
+      await expect(page.getByLabel('Guardado en Clarin')).not.toBeVisible()
+      expect(patches).toBe(patchCountBeforeEdit)
+      expect(elements[0].x).toBe(400)
+      record.editThroughSizeWarningMs = +(performance.now() - editStartedAt).toFixed(2)
+    } else {
+      await expect.poll(() => elements.find(element => element.id === 'perf-0')?.x, { timeout: 60_000 }).toBe(401)
+      await expect(page.getByLabel('Guardado en Clarin')).toBeVisible({ timeout: 60_000 })
+      record.editThroughConfirmedSaveMs = +(performance.now() - editStartedAt).toFixed(2)
+    }
     record.firstPatchAfterEditMs = firstPatchAfterEditMs
     record.patchesForGesture = patches - patchCountBeforeEdit
     const downloadPromise = page.waitForEvent('download', { timeout: 30_000 })

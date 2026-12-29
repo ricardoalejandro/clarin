@@ -667,10 +667,14 @@ function accessPage(response: Response) {
   return response.ok && (response.redirected || type.includes('text/html'))
 }
 
+function rateLimitHeaders(response: Response) {
+  return response.status === 429 ? { retryAfter: response.headers?.get?.('Retry-After') ?? null } : {}
+}
+
 export async function api<T>(
   endpoint: string,
   options: FetchOptions = {}
-): Promise<{ success: boolean; data?: T; error?: string; status?: number; accessInterrupted?: boolean }> {
+): Promise<{ success: boolean; data?: T; error?: string; status?: number; accessInterrupted?: boolean; retryAfter?: string | null }> {
   const { skipAuth = false, authMode = 'active', verifyAccess = false, ...fetchOptions } = options
   const activeAuth = !skipAuth && authMode !== 'passive'
   const recordActivity = !skipAuth && authMode === 'active'
@@ -734,7 +738,7 @@ export async function api<T>(
       // Response body is not JSON (empty or non-JSON)
       if (verifyAccess && (res.status === 401 || res.status === 403)) return unverifiedAccess()
       if (res.ok) return { success: true, data: undefined as unknown as T, status: res.status }
-      return { success: false, error: `Error ${res.status}`, status: res.status }
+      return { success: false, error: `Error ${res.status}`, status: res.status, ...rateLimitHeaders(res) }
     }
 
     if (!res.ok) {
@@ -771,6 +775,7 @@ export async function api<T>(
             data: retryData as T,
             error: retryData?.error || `Error ${retryRes.status}`,
             status: retryRes.status,
+            ...rateLimitHeaders(retryRes),
           }
         } else if (refreshOutcome === 'unavailable') {
           if (verifyAccess) return unverifiedAccess()
@@ -780,7 +785,7 @@ export async function api<T>(
         await logoutFromBrowser('expired')
         return { success: false, error: 'Sesión expirada', status: res.status }
       }
-      return { success: false, data: data as T, error: data?.error || `Error ${res.status}`, status: res.status }
+      return { success: false, data: data as T, error: data?.error || `Error ${res.status}`, status: res.status, ...rateLimitHeaders(res) }
     }
 
     if (recordActivity && !_offlineRuntimeActive) markAuthActivity()

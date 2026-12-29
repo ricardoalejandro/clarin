@@ -238,7 +238,7 @@ function initialState(): WorkWhiteboardState {
 }
 
 function deferred() {
-  let release = () => undefined
+  let release: () => void = () => undefined
   const promise = new Promise<void>(resolve => { release = resolve })
   return { promise, release }
 }
@@ -525,17 +525,29 @@ async function installWorkWhiteboardMock(context: BrowserContext, state: WorkWhi
   })
 }
 
+function addWorkWhiteboardButton(page: Page) {
+  // The toolbar trigger and the confirmation inside the dialog share a label.
+  return page.locator('[data-task-view-tabs]').getByRole('button', { name: 'Añadir pizarra', exact: true })
+}
+
 async function openWorkView(page: Page, viewID: string) {
   await page.goto(`${baseURL}/dashboard/tasks?work_view=${viewID}`, { waitUntil: 'domcontentloaded' })
   await expect(page.locator('.whiteboard-editor-shell')).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('canvas.interactive')).toBeVisible({ timeout: 30_000 })
+  await expectWorkBoardControls(page)
+}
+
+async function expectWorkBoardControls(page: Page) {
   const title = page.getByLabel('Nombre de la pizarra')
   if (await title.count()) await expect(title).toHaveAttribute('readonly', '')
-  else {
-    await page.getByTestId('main-menu-trigger').click()
-    await expect(page.getByText('Compartir desde Clarin', { exact: true })).toHaveCount(0)
-    await page.keyboard.press('Escape')
-  }
+  await expect(page.getByRole('button', { name: 'Compartir desde Clarin', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Más acciones de Pizarras', exact: true }).click()
+  const menu = page.getByRole('menu', { name: 'Más acciones de Pizarras', exact: true })
+  await expect(menu).toBeVisible()
+  await expect(page.getByText('Compartir desde Clarin', { exact: true })).toHaveCount(0)
+  await expect(menu.getByRole('menuitem', { name: /^Compartir(?: desde Clarin)?$/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
 }
 
 async function drawRectangle(page: Page) {
@@ -554,14 +566,14 @@ async function drawRectangle(page: Page) {
   await page.mouse.up()
 }
 
-async function returnToTasks(page: Page) {
-  const integratedReturn = page.getByLabel('Volver a las tareas')
+async function returnFromWhiteboard(page: Page, name: 'Volver a las tareas' | 'Volver a Pizarras') {
+  const integratedReturn = page.getByRole('button', { name, exact: true })
   if (await integratedReturn.isVisible()) {
     await integratedReturn.click()
     return
   }
-  await page.getByTestId('main-menu-trigger').click()
-  await page.getByText('Volver a las tareas', { exact: true }).click()
+  await page.getByRole('button', { name: 'Más acciones de Pizarras', exact: true }).click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
 }
 
 async function selectWhiteboardHubScope(page: Page, scope: 'work' | 'trash') {
@@ -600,7 +612,7 @@ test('Lista y Carpeta · añade varias vistas, conserva deep link, guardado y re
   try {
     await page.goto(`${baseURL}/dashboard/tasks`, { waitUntil: 'domcontentloaded' })
     await page.locator(`[data-task-hierarchy-list="${listID}"]`).getByText('Lista Operativa').click()
-    await expect(page.getByRole('button', { name: 'Vista', exact: true })).toBeEnabled()
+    await expect(addWorkWhiteboardButton(page)).toBeEnabled()
     const moreViews = page.getByRole('button', { name: /Más \(/ })
     await expect(moreViews).toBeVisible()
     await moreViews.tap()
@@ -615,8 +627,8 @@ test('Lista y Carpeta · añade varias vistas, conserva deep link, guardado y re
     await expect(overflowItems.nth(1)).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(moreViews).toBeFocused()
-    await page.getByRole('button', { name: 'Vista', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: 'Añadir vista' })
+    await addWorkWhiteboardButton(page).click()
+    const dialog = page.getByRole('dialog', { name: 'Añadir pizarra', exact: true })
     await expect(dialog.getByText('Pizarra', { exact: true })).toBeVisible()
     await dialog.getByPlaceholder('Ej. Mapa del proyecto').fill('Lienzo de lanzamiento')
     await dialog.getByRole('button', { name: 'Añadir pizarra' }).click()
@@ -635,12 +647,12 @@ test('Lista y Carpeta · añade varias vistas, conserva deep link, guardado y re
     await expect(viewActions).toBeFocused()
 
     await drawRectangle(page)
-    await returnToTasks(page)
+    await returnFromWhiteboard(page, 'Volver a las tareas')
     await expect(page).toHaveURL(`${baseURL}/dashboard/tasks`)
     expect(state.sceneWrites).toBeGreaterThan(0)
 
     await page.locator(`[data-task-drop-folder="${folderID}"]`).getByText('Carpeta Estratégica').click()
-    await page.getByRole('button', { name: 'Vista', exact: true }).click()
+    await addWorkWhiteboardButton(page).click()
     await dialog.getByPlaceholder('Ej. Mapa del proyecto').fill('Mapa de estrategia')
     await dialog.getByRole('button', { name: 'Añadir pizarra' }).click()
     expect(state.createdScopes.at(-1)).toEqual({ scopeType: 'folder', scopeID: folderID })
@@ -829,8 +841,8 @@ test('carreras de mutación · create, duplicate y trash tardíos no cambian la 
     await expect(page.getByRole('heading', { level: 1, name: 'Lista Operativa' })).toBeVisible()
 
     state.createGate = deferred()
-    await page.getByRole('button', { name: 'Vista', exact: true }).click()
-    const createDialog = page.getByRole('dialog', { name: 'Añadir vista' })
+    await addWorkWhiteboardButton(page).click()
+    const createDialog = page.getByRole('dialog', { name: 'Añadir pizarra', exact: true })
     await createDialog.getByPlaceholder('Ej. Mapa del proyecto').fill('Creación tardía de Lista')
     await createDialog.getByRole('button', { name: 'Añadir pizarra' }).click()
     await expect.poll(() => state.createRequests).toBe(1)
@@ -890,13 +902,15 @@ test('creación desde una Lista · cierra TaskDetail antes de montar la pizarra'
     await page.goto(`${baseURL}/dashboard/tasks?task=${taskID}`, { waitUntil: 'domcontentloaded' })
     const taskDetail = page.locator('[data-task-detail-window][aria-label="Detalle de tarea"]')
     await expect(taskDetail).toBeVisible({ timeout: 30_000 })
-    await expect(taskDetail.getByText('Tarea con detalle abierto', { exact: true }).first()).toBeVisible()
+    const title = taskDetail.getByRole('textbox', { name: 'Título de la tarea', exact: true })
+    await expect(title).toBeVisible()
+    await expect(title).toHaveValue('Tarea con detalle abierto')
 
     await page.locator(`[data-task-hierarchy-list="${listID}"]`).getByText('Lista Operativa', { exact: true }).evaluate(element => (element as HTMLElement).click())
     await expect(page.getByRole('heading', { level: 1, name: 'Lista Operativa' })).toBeVisible()
     await expect(taskDetail).toBeVisible()
-    await page.getByRole('button', { name: 'Vista', exact: true }).click()
-    const createDialog = page.getByRole('dialog', { name: 'Añadir vista' })
+    await addWorkWhiteboardButton(page).click()
+    const createDialog = page.getByRole('dialog', { name: 'Añadir pizarra', exact: true })
     await createDialog.getByPlaceholder('Ej. Mapa del proyecto').fill('Pizarra desde detalle')
     await createDialog.getByRole('button', { name: 'Añadir pizarra' }).click()
 
@@ -923,8 +937,8 @@ test('salida fallida · conserva la pizarra y expone una decisión accionable', 
     await drawRectangle(page)
 
     const createdBeforeBlockedAdd = state.createdScopes.length
-    await page.getByRole('button', { name: 'Vista', exact: true }).click()
-    const addDialog = page.getByRole('dialog', { name: 'Añadir vista' })
+    await addWorkWhiteboardButton(page).click()
+    const addDialog = page.getByRole('dialog', { name: 'Añadir pizarra', exact: true })
     await addDialog.getByPlaceholder('Ej. Mapa del proyecto').fill('No debe crearse')
     const addPrompt = page.waitForEvent('dialog')
     await addDialog.getByRole('button', { name: 'Añadir pizarra' }).click()
@@ -1166,11 +1180,8 @@ test('Hub y Papelera · la misma pizarra abre Work y nunca ofrece moverla a carp
     await expect(workCard.getByRole('button', { name: /Cambiar carpeta/ })).toHaveCount(0)
     await workCard.getByRole('button', { name: 'Abrir Mapa operativo 1' }).click()
     await expect(page.locator('.whiteboard-editor-shell')).toBeVisible({ timeout: 30_000 })
-    const title = page.getByLabel('Nombre de la pizarra')
-    if (await title.count()) await expect(title).toHaveAttribute('readonly', '')
-    await page.getByTestId('main-menu-trigger').click()
-    await expect(page.getByText('Compartir desde Clarin', { exact: true })).toHaveCount(0)
-    await page.getByText('Volver a Pizarras', { exact: true }).click()
+    await expectWorkBoardControls(page)
+    await returnFromWhiteboard(page, 'Volver a Pizarras')
     await expect(page).toHaveURL(`${baseURL}/dashboard/whiteboards`)
     await selectWhiteboardHubScope(page, 'work')
     const reopenedWorkCard = page.locator(`[data-whiteboard-id="${state.views[0].resource.whiteboard.id}"]`)
@@ -1261,7 +1272,7 @@ test('access_changed · refresca capacidades de ubicación y retira controles ad
 
     await expect.poll(() => state.locationListReads).toBeGreaterThan(readsBefore)
     await expect(page.getByRole('button', { name: `Acciones de ${state.views[0].resource.whiteboard.name}` })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Vista', exact: true })).toBeDisabled()
+    await expect(addWorkWhiteboardButton(page)).toBeDisabled()
     await expect(page.locator('.whiteboard-editor-shell')).toBeVisible()
   } finally {
     await context.close()
@@ -1287,7 +1298,7 @@ test('kill switch · apaga endpoints Work, cierra la pizarra activa y la oculta 
     await expect.poll(() => state.locationListReads).toBeGreaterThan(listReadsBeforeDisable)
     await expect(page.locator('.whiteboard-editor-shell')).toBeHidden({ timeout: 20_000 })
     await expect(page).not.toHaveURL(/work_view=/)
-    await expect(page.getByRole('button', { name: 'Vista', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Añadir pizarra', exact: true })).toHaveCount(0)
 
     await page.goto(`${baseURL}/dashboard/tasks?work_view=${state.views[0].id}`, { waitUntil: 'domcontentloaded' })
     await expect.poll(() => state.locationDetailReads).toBeGreaterThan(0)

@@ -194,7 +194,7 @@ export function loadWhiteboardScene(id: string, signal?: AbortSignal) {
 
 export function saveWhiteboard(id: string, payload: WhiteboardSavePayload) {
   const method = whiteboardSceneSaveMethod(payload)
-  return api<{ success?: boolean; rebased?: boolean; code?: string; missing_file_ids?: string[]; result: { scene: WhiteboardSceneRecord; idempotent: boolean } }>(
+  return api<{ success?: boolean; rebased?: boolean; code?: string; retry_after_ms?: number; missing_file_ids?: string[]; result: { scene: WhiteboardSceneRecord; idempotent: boolean } }>(
     `${WHITEBOARDS_API_ROOT}/${encodeURIComponent(id)}/scene`,
     { method, body: JSON.stringify(payload) },
   )
@@ -689,15 +689,18 @@ export async function requestWhiteboardGuestCollabTicket(shareLinkID: string) {
 }
 
 const WHITEBOARD_REALTIME_MAX_PATCH_BYTES = 900_000
+const WHITEBOARD_REALTIME_MAX_APP_STATE_BYTES = 64 * 1024
 const WHITEBOARD_REALTIME_ACK_TIMEOUT_MS = 4_000
 
 export class WhiteboardRealtimeOperationError extends Error {
   readonly code?: string
+  readonly retryAfterMs?: number
 
-  constructor(message: string, code?: string) {
+  constructor(message: string, code?: string, retryAfterMs?: number) {
     super(message)
     this.name = 'WhiteboardRealtimeOperationError'
     this.code = code
+    this.retryAfterMs = retryAfterMs
   }
 }
 
@@ -965,9 +968,12 @@ export function connectWhiteboardRoom(input: {
         if (operation) {
           pending.delete(event.operation_id)
           clearTimeout(operation.timeout)
+          // Durable writes may have a longer budget than cursor feedback.
+          const retryMs = objectRecord(event.data).retry_after_ms
           operation.reject(new WhiteboardRealtimeOperationError(
             event.error || 'Clarin rechazó el guardado en tiempo real.',
             event.code,
+            typeof retryMs === 'number' && retryMs > 0 ? Math.ceil(retryMs) : issue?.rateLimit?.retry_after_ms,
           ))
         }
       }
@@ -1043,7 +1049,9 @@ export function connectWhiteboardRoom(input: {
 		sendPatch: patch => {
       if (!socket || socket.readyState !== WebSocket.OPEN || patch.elements.length === 0 || patch.elements.length > 2_000) return null
       const serialized = JSON.stringify(patch)
-      if (new TextEncoder().encode(serialized).byteLength > WHITEBOARD_REALTIME_MAX_PATCH_BYTES) return null
+      const encoder = new TextEncoder()
+      if (encoder.encode(serialized).byteLength > WHITEBOARD_REALTIME_MAX_PATCH_BYTES ||
+          encoder.encode(JSON.stringify(patch.app_state)).byteLength > WHITEBOARD_REALTIME_MAX_APP_STATE_BYTES) return null
 			return sendCorrelated(patch, 'Clarin no confirmó el guardado en tiempo real.')
     },
     close: () => {

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
+	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
 )
 
 // WhiteboardDuplicateInput contains the immutable material prepared by the API
@@ -30,6 +32,14 @@ type WhiteboardDuplicateInput struct {
 	SnapshotObjectKey   string
 	SnapshotContentHash string
 	SnapshotSizeBytes   int64
+}
+
+// Both standalone and Work duplicates prepare their snapshot from GetScene.
+// Apply the same bounded JSONB normalization to each locked source read, then
+// compare exactly so a change to a number or to text remains a conflict.
+func whiteboardDuplicateSceneMatches(stored, prepared json.RawMessage) bool {
+	scene, err := whiteboardcore.CompactStoredScene(stored)
+	return err == nil && bytes.Equal(scene, prepared)
 }
 
 // DuplicateBoard creates a private, independent collaboration boundary while
@@ -78,7 +88,7 @@ func (r *WhiteboardRepository) DuplicateBoard(ctx context.Context, input Whitebo
 	if err := requireStandaloneWhiteboardMutationLock(workLock); err != nil {
 		return nil, err
 	}
-	if sourceArchived || string(sourceScene) != string(input.Scene) {
+	if sourceArchived || !whiteboardDuplicateSceneMatches(sourceScene, input.Scene) {
 		// The snapshot uploaded by the API must represent the exact source row
 		// locked by this transaction; never create a mixed-time duplicate.
 		return nil, ErrWhiteboardConflict

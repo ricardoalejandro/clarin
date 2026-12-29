@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { buildWhiteboardSceneWritePlan, closeWhiteboardElementPatch } from './whiteboards'
+import { buildWhiteboardSceneWritePlan, closeWhiteboardElementPatch, reconcileWhiteboardCanonicalAck } from './whiteboards'
 
 describe('whiteboard patch closure at scale', () => {
+  it('keeps an imported replacement complete during a cooldown and a concurrent sync', () => {
+    const old = { id: 'old', version: 1 }
+    const remote = { id: 'concurrent', version: 1 }
+    const imported = { id: 'replacement', version: 1 }
+    const result = reconcileWhiteboardCanonicalAck({
+      canonicalElements: [old, remote], capturedElements: [old], currentElements: [imported],
+      canonicalAppState: { viewBackgroundColor: '#111111' }, currentAppState: { viewBackgroundColor: '#123456' },
+      replacingScene: true,
+    })
+    expect(result.elements).toEqual([remote, imported])
+    expect(result.appState.viewBackgroundColor).toBe('#123456')
+    expect(buildWhiteboardSceneWritePlan(result.elements, [old, remote], true)).toEqual({ kind: 'snapshot', elements: [] })
+    expect(buildWhiteboardSceneWritePlan(result.elements, [old, remote])).toEqual({ kind: 'patch', elements: [imported] })
+  })
+
   it('does bounded linear membership work before falling back to a snapshot', () => {
     let idReads = 0
     const count = 3_000

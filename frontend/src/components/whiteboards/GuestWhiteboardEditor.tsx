@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, Download, Loader2, LockKeyhole, RefreshCw, Save, ShieldAlert } from 'lucide-react'
+import { AlertCircle, Check, Clock3, Download, Loader2, LockKeyhole, RefreshCw, Save, ShieldAlert } from 'lucide-react'
 import {
   CaptureUpdateAction,
   Excalidraw,
@@ -13,7 +13,6 @@ import {
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import type { AppState, BinaryFileData, BinaryFiles, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import {
-  buildWhiteboardRealtimePatch,
   buildWhiteboardSceneWritePlan,
   buildWhiteboardGuestBootstrap,
   createWhiteboardOperationID,
@@ -23,7 +22,6 @@ import {
   planWhiteboardAssetPersistence,
   reconcileWhiteboardCollaborators,
   reconcileWhiteboardCanonicalAck,
-  retainWhiteboardPendingSave,
   sanitizeWhiteboardAppState,
   sanitizeWhiteboardExternalLink,
   sanitizeWhiteboardFilesForPersistence,
@@ -34,7 +32,6 @@ import {
   WHITEBOARD_AUTOSAVE_DELAY_MS,
   WHITEBOARD_SHOW_DEPRECATED_OFFICIAL_FONTS,
   whiteboardEditorCanvasActions,
-  whiteboardSaveFailureAction,
   whiteboardSaveRetryStateAfterReconnect,
   whiteboardSaveRetryDelay,
   whiteboardGuestScenePath,
@@ -42,12 +39,11 @@ import {
   whiteboardSceneSaveMethod,
   type WhiteboardCollaboratorState,
   type WhiteboardRealtimeEvent,
-  type WhiteboardSavePayload,
-  type WhiteboardSaveRetryBlockReason,
   type WhiteboardSceneRecord,
-  type WhiteboardScenePatch,
 } from '@/lib/whiteboards'
-import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, whiteboardMissingAssetIDs } from '@/lib/whiteboardSaveState'
+import { dispatchWhiteboardSave, prepareWhiteboardSave, type PendingWhiteboardSave, type WhiteboardWriteBody } from '@/lib/whiteboardsSave'
+import { useWhiteboardSaveCooldown } from '@/hooks/useWhiteboardSaveCooldown'
+import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, snapshotWhiteboardBaseline } from '@/lib/whiteboardSaveState'
 import {
   buildExcalidrawWhiteboardSavePayload,
   restoreClarinWhiteboardScene,
@@ -111,17 +107,6 @@ interface GuestLatestScene {
   files: BinaryFiles
 }
 
-interface PendingGuestWhiteboardSave {
-  operationID: string
-  payload: WhiteboardSavePayload
-  realtimePatch: WhiteboardScenePatch | null
-  capturedVersion: number
-  acknowledgedElements: readonly unknown[]
-  automaticFailures: number
-  rejectedMissingAssets?: boolean
-  automaticRetryBlockReason: WhiteboardSaveRetryBlockReason
-}
-
 async function guestRequest<T>(path: string, options: RequestInit = {}) {
   const response = await fetch(path, {
     ...options,
@@ -129,7 +114,7 @@ async function guestRequest<T>(path: string, options: RequestInit = {}) {
     credentials: 'include',
   })
   const data = await response.json().catch(() => ({ error: `Error ${response.status}` })) as T & { error?: string }
-  return { ok: response.ok, status: response.status, data }
+  return { ok: response.ok, status: response.status, data, retryAfter: response.status === 429 ? response.headers?.get?.('Retry-After') : undefined }
 }
 
 function downloadEditable(source: string) {
@@ -176,7 +161,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const savingRef = useRef(false)
   const queuedSaveRef = useRef(false)
-  const pendingSaveRef = useRef<PendingGuestWhiteboardSave | null>(null)
+  const pendingSaveRef = useRef<PendingWhiteboardSave | null>(null)
   const dirtyRef = useRef(false)
   const changeVersionRef = useRef(0)
   const mountedRef = useRef(true)
@@ -298,7 +283,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     if (signal?.aborted || !mountedRef.current) return
     const files = {} as BinaryFiles
     sequenceRef.current = payload.scene.sequence
-    acknowledgedElementsRef.current = [...scene.elements]
+    acknowledgedElementsRef.current = snapshotWhiteboardBaseline(scene.elements)
     acknowledgedAppStateRef.current = sanitizeWhiteboardAppState(scene.appState)
     latestRef.current = {
       elements: scene.elements as readonly ExcalidrawElement[],
@@ -437,6 +422,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     capturedAppState: Record<string, unknown>,
   ) => {
     const canonical = restoreClarinWhiteboardScene(document)
+    const baseline = snapshotWhiteboardBaseline(canonical.elements)
     const latest = latestRef.current
     const api = editorAPIRef.current
     if (latest) {
@@ -469,7 +455,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
       mergeWhiteboardFileRecords(sceneFileMetadataRef.current, canonical.files),
     )
     return {
-      elements: [...canonical.elements] as readonly unknown[],
+      elements: baseline,
       appState: sanitizeWhiteboardAppState(canonical.appState),
     }
   }, [hydrateReferencedAssets])
@@ -492,10 +478,13 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     return true
   }, [applyCanonicalWriteConfirmation, shareLinkID])
 
+  const { blocked: saveBlocked, pause: pauseSave, resume: resumeSave, saveCoolingDown, saveCooldownMessage } =
+    useWhiteboardSaveCooldown(phase === 'ready' && session?.access_level === 'edit')
+
   const save = useCallback(async (reason: 'autosave' | 'manual' = 'autosave') => {
+    if (!mountedRef.current || saveBlocked.current) return
     if (reason === 'autosave' && pendingSaveRef.current?.automaticRetryBlockReason) return
-    if (!savingRef.current && reason !== 'autosave' && pendingSaveRef.current?.rejectedMissingAssets) pendingSaveRef.current = null
-    if (reason !== 'autosave' && pendingSaveRef.current) {
+    if (!savingRef.current && reason !== 'autosave' && pendingSaveRef.current) {
       pendingSaveRef.current.automaticFailures = 0
       pendingSaveRef.current.automaticRetryBlockReason = null
     }
@@ -506,6 +495,8 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     if (!dirtyRef.current || session?.access_level !== 'edit' || !latestRef.current) return
     savingRef.current = true
     queuedSaveRef.current = false
+    const automaticFailures = pendingSaveRef.current?.automaticFailures ?? 0
+    if (pendingSaveRef.current?.rebuild) pendingSaveRef.current = null
     let capturedVersion = pendingSaveRef.current?.capturedVersion ?? changeVersionRef.current
     let current = latestRef.current
     if (pendingSaveRef.current) setSaveState('saving')
@@ -517,17 +508,20 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         const capturedSequence = sequenceRef.current
         const capturedRootExtensions = structuredClone(sceneRootExtensionsRef.current)
         const capturedFileMetadata = structuredClone(sceneFileMetadataRef.current)
-        const writePlan = buildWhiteboardSceneWritePlan(current.elements, acknowledgedElementsRef.current)
+        const writePlan = buildWhiteboardSceneWritePlan(current.elements, acknowledgedElementsRef.current, reason !== 'autosave')
         const files = await uploadPendingFiles(current.files, current.elements)
+        if (!mountedRef.current || saveBlocked.current) return
         current = { ...current, files }
         // Later gestures stay in latestRef; this write contains only the
         // immutable scene whose binary assets were just prepared.
         setSaveState('saving')
         const operationID = createWhiteboardOperationID()
-        const canPatch = reason === 'autosave' && writePlan.kind === 'patch'
-        pending = retainWhiteboardPendingSave(pending, () => ({
-          operationID,
+        const canPatch = writePlan.kind === 'patch'
+        pending = prepareWhiteboardSave({
           capturedVersion,
+          automaticFailures,
+          guest: true,
+          allowExport,
           payload: buildExcalidrawWhiteboardSavePayload({
             sceneSequence: capturedSequence,
             operationID,
@@ -539,85 +533,47 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
             includePatch: canPatch,
             patchElements: writePlan.elements,
           }),
-          realtimePatch: null as WhiteboardScenePatch | null,
-          acknowledgedElements: [...current.elements],
-          automaticFailures: 0,
-          automaticRetryBlockReason: null,
-        }))
-        // HTTP fallback and realtime must hash exactly the same immutable delta.
-        pending.realtimePatch = pending.payload.patch ? buildWhiteboardRealtimePatch({
-          sceneSequence: pending.payload.expected_sequence,
-          operationID: pending.operationID,
-          elements: pending.payload.patch.elements,
-          appState: pending.payload.patch.app_state,
-        }) : null
+        })
         pendingSaveRef.current = pending
       }
       capturedVersion = pending.capturedVersion
       lastOperationIDRef.current = pending.operationID
-      const realtimeSave = pending.realtimePatch
-        ? roomRef.current?.sendPatch(pending.realtimePatch)
-        : null
-      let acknowledgement: WhiteboardRealtimeEvent | null = null
-      if (realtimeSave) {
-        try {
-          acknowledgement = await realtimeSave
-        } catch {
-          // Preserve the operation and immediately retry it through Clarin REST.
-        }
-      }
-      let nextSequence: number
-      let nextAcknowledgedElements: readonly unknown[] = pending.acknowledgedElements
-      let nextAcknowledgedAppState = sanitizeWhiteboardAppState(pending.payload.scene.appState)
-      if (acknowledgement) {
-        if (typeof acknowledgement.sequence !== 'number') throw new Error('Clarin no confirmó la secuencia guardada.')
-        nextSequence = acknowledgement.sequence
-        if (acknowledgement.scene && nextSequence >= sequenceRef.current) {
-          const confirmed = applyCanonicalWriteConfirmation(
-            acknowledgement.scene,
-            pending.acknowledgedElements,
-            pending.payload.scene.appState,
-          )
-          nextAcknowledgedElements = confirmed.elements
-          nextAcknowledgedAppState = confirmed.appState
-        }
-      } else {
-        const response = await guestRequest<{ success?: boolean; error?: string; code?: string; missing_file_ids?: string[]; result?: { scene: WhiteboardSceneRecord } }>(whiteboardGuestScenePath(shareLinkID), {
-          method: whiteboardSceneSaveMethod(pending.payload),
-          body: JSON.stringify(pending.payload),
+      const result = await dispatchWhiteboardSave(pending, roomRef.current, allowExport, async payload => {
+        if (!mountedRef.current || saveBlocked.current) return null
+        const response = await guestRequest<WhiteboardWriteBody>(whiteboardGuestScenePath(shareLinkID), {
+          method: whiteboardSceneSaveMethod(payload),
+          body: JSON.stringify(payload),
         })
-        if (!response.ok || !response.data.result?.scene) {
-          const missingAssets = whiteboardMissingAssetIDs(response.data.code, response.data.missing_file_ids)
-          if (missingAssets.length) {
-            for (const fileID of missingAssets) persistedFileIDsRef.current.delete(fileID)
-            pending.rejectedMissingAssets = true
-          }
-          pending.automaticFailures += 1
-          const action = whiteboardSaveFailureAction(response.status, pending.automaticFailures)
-          pending.automaticRetryBlockReason = action === 'retry' ? null : action
-          if (action === 'conflict') {
-            if (await reconcileWhiteboardWriteConflict()) {
-              pendingSaveRef.current = null
-              queuedSaveRef.current = true
-              setSaveState('pending')
-              setError('Otra sesión guardó antes. Clarin concilió la versión canónica con tus cambios y volverá a guardarlos.')
-              return
-            }
-            throw new Error('La pizarra cambió en otra sesión. Tus cambios siguen en pantalla; recarga para reconciliarlos.')
-          }
-          if (response.status === 410) throw new Error('El enlace compartido dejó de estar disponible. Tus cambios siguen en pantalla y no se marcarán como guardados.')
-          throw new Error(response.data.error || 'No se pudieron guardar los cambios en Clarin.')
+        return { success: response.ok, status: response.status, data: response.data, retryAfter: response.retryAfter }
+      })
+      if (!mountedRef.current || result.kind === 'offline') return
+      if (result.kind === 'failed') {
+        for (const fileID of result.missingAssets) persistedFileIDsRef.current.delete(fileID)
+        if (result.retryAfterMs) {
+          pauseSave(result.retryAfterMs, !pending.automaticRetryBlockReason)
+          setSaveState('pending')
+          return
         }
-        nextSequence = response.data.result.scene.sequence
-        if (nextSequence >= sequenceRef.current) {
-          const confirmed = applyCanonicalWriteConfirmation(
-            response.data.result.scene.scene,
-            pending.acknowledgedElements,
-            pending.payload.scene.appState,
-          )
-          nextAcknowledgedElements = confirmed.elements
-          nextAcknowledgedAppState = confirmed.appState
+        if (result.status === 409) {
+          if (await reconcileWhiteboardWriteConflict()) {
+            pendingSaveRef.current = null
+            queuedSaveRef.current = true
+            setSaveState('pending')
+            setError('Otra sesión guardó antes. Clarin concilió la versión canónica con tus cambios y volverá a guardarlos.')
+            return
+          }
+          throw new Error('La pizarra cambió en otra sesión. Tus cambios siguen en pantalla. Recarga para reconciliarlos.')
         }
+        if (result.status === 410) throw new Error('El enlace compartido dejó de estar disponible. Tus cambios siguen en pantalla y no se marcarán como guardados.')
+        throw new Error(result.error || 'No se pudieron guardar los cambios en Clarin.')
+      }
+      let nextSequence = result.sequence
+      let nextAcknowledgedElements = pending.capturedElements
+      let nextAcknowledgedAppState = pending.capturedAppState
+      if (result.scene && nextSequence >= sequenceRef.current) {
+        const confirmed = applyCanonicalWriteConfirmation(result.scene, pending.capturedElements, pending.capturedAppState)
+        nextAcknowledgedElements = confirmed.elements
+        nextAcknowledgedAppState = confirmed.appState
       }
       if (nextSequence < sequenceRef.current) {
         nextAcknowledgedElements = acknowledgedElementsRef.current
@@ -646,7 +602,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         && dirtyRef.current
         && navigator.onLine,
       )
-      if (queuedSaveRef.current || capturedVersion !== changeVersionRef.current || retryUnacknowledged) {
+      if (mountedRef.current && !saveBlocked.current && (queuedSaveRef.current || capturedVersion !== changeVersionRef.current || retryUnacknowledged)) {
         queuedSaveRef.current = false
         if (timerRef.current) clearTimeout(timerRef.current)
         const delay = retryUnacknowledged && pendingSaveRef.current
@@ -655,7 +611,19 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         timerRef.current = setTimeout(() => { void save('autosave') }, delay)
       }
     }
-  }, [applyCanonicalWriteConfirmation, reconcileWhiteboardWriteConflict, session?.access_level, shareLinkID, uploadPendingFiles])
+  }, [allowExport, applyCanonicalWriteConfirmation, pauseSave, saveBlocked, reconcileWhiteboardWriteConflict, session?.access_level, shareLinkID, uploadPendingFiles])
+
+  useEffect(() => {
+    resumeSave.current = automatic => {
+      if (!mountedRef.current || !dirtyRef.current || phase !== 'ready' || session?.access_level !== 'edit') return
+      if (automatic) {
+        void save('autosave')
+      } else {
+        setSaveState('error')
+        setError('El guardado sigue pendiente. Ya puedes reintentar sin perder tus cambios.')
+      }
+    }
+  }, [phase, resumeSave, save, session?.access_level])
 
   const onChange = useCallback((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
     const changed = observeWhiteboardScene(latestRef, { elements, appState, files })
@@ -665,8 +633,8 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     const retryBlocked = Boolean(pendingSaveRef.current?.automaticRetryBlockReason)
     setSaveState(retryBlocked ? 'error' : 'pending')
     if (timerRef.current) clearTimeout(timerRef.current)
-    if (!retryBlocked) timerRef.current = setTimeout(() => { void save('autosave') }, WHITEBOARD_AUTOSAVE_DELAY_MS)
-  }, [save, session?.access_level])
+    if (!saveBlocked.current && !retryBlocked) timerRef.current = setTimeout(() => { void save('autosave') }, WHITEBOARD_AUTOSAVE_DELAY_MS)
+  }, [save, saveBlocked, session?.access_level])
 
   const reloadCanonicalForRealtime = useCallback(async (event: WhiteboardRealtimeEvent, force = false) => {
     const requestedSequence = isWhiteboardSceneSequence(event.sequence) ? event.sequence : sequenceRef.current
@@ -689,6 +657,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         throw new Error('La escena compartida todavía no alcanzó la secuencia solicitada. Clarin volverá a sincronizarla.')
       }
       const canonical = restoreClarinWhiteboardScene(record.scene)
+      const baseline = snapshotWhiteboardBaseline(canonical.elements)
       const api = editorAPIRef.current
       const preserveLocalChanges = dirtyRef.current || Boolean(pendingSaveRef.current)
       const currentAppState = api?.getAppState() || latestRef.current?.appState
@@ -713,7 +682,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         : canonical.appState as unknown as AppState
       sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(canonical)
       sceneFileMetadataRef.current = sanitizeWhiteboardFilesForPersistence(canonical.files)
-      acknowledgedElementsRef.current = [...canonical.elements]
+      acknowledgedElementsRef.current = baseline
       persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(canonical.elements))
       acknowledgedAppStateRef.current = sanitizeWhiteboardAppState(canonical.appState)
       sequenceRef.current = record.sequence
@@ -733,12 +702,15 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
       setAllowExport(response.data.allow_export)
       if (!preserveLocalChanges) dirtyRef.current = false
       setPermissionNotice(feedback.notice)
-      setSaveState(feedback.saveState || (preserveLocalChanges ? 'pending' : 'saved'))
-      setError(null)
+      const retryBlocked = preserveLocalChanges && pendingSaveRef.current?.automaticRetryBlockReason
+      if (!retryBlocked || response.data.session.access_level !== 'edit') {
+        setSaveState(feedback.saveState || (preserveLocalChanges ? 'pending' : 'saved'))
+        setError(null)
+      }
       void hydrateReferencedAssets(elements)
       canonicalSyncAppliedSequenceRef.current = Math.max(requestedSequence, record.sequence)
       roomRef.current?.confirmSync?.()
-      if (preserveLocalChanges && response.data.session.access_level === 'edit') {
+      if (preserveLocalChanges && !retryBlocked && response.data.session.access_level === 'edit') {
         // A reconnect sync must not replace an unacknowledged operation with a
         // new one. The existing payload remains safe to retry idempotently and
         // will be rebased through the normal conflict path when required.
@@ -852,6 +824,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         if (!api) return
         if (realtime.scene) {
           const scene = restoreClarinWhiteboardScene(realtime.scene)
+          const baseline = snapshotWhiteboardBaseline(scene.elements)
           sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(scene)
           sceneFileMetadataRef.current = sanitizeWhiteboardFilesForPersistence(scene.files)
           const currentAppState = api.getAppState()
@@ -862,7 +835,7 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
             currentAppState as unknown as Record<string, unknown>,
             scene.appState,
           ) as unknown as AppState
-          acknowledgedElementsRef.current = [...scene.elements]
+          acknowledgedElementsRef.current = baseline
           persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(scene.elements))
           acknowledgedAppStateRef.current = sanitizeWhiteboardAppState(scene.appState)
           sequenceRef.current = realtime.sequence
@@ -881,8 +854,9 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
         }
         if (realtime.event === 'scene.patch' && realtime.elements) {
           const appState = api.getAppState()
+          const delta = snapshotWhiteboardBaseline(realtime.elements)
           const elements = reconcileElements(api.getSceneElementsIncludingDeleted(), realtime.elements as never, appState)
-          acknowledgedElementsRef.current = mergeWhiteboardAcknowledgedElements(acknowledgedElementsRef.current, realtime.elements)
+          acknowledgedElementsRef.current = mergeWhiteboardAcknowledgedElements(acknowledgedElementsRef.current, delta)
           persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(acknowledgedElementsRef.current))
           acknowledgedAppStateRef.current = {
             ...acknowledgedAppStateRef.current,
@@ -959,49 +933,68 @@ export default function GuestWhiteboardEditor({ shareLinkID }: { shareLinkID: st
     hasOpened: realtimeHasOpened,
     issue: realtimeIssue,
   })
-  const guestNoticeSource = error
-    ? 'error'
-    : permissionNotice
-      ? 'permission'
-      : realtimeNotice
-        ? 'realtime'
-      : fontPreloadMessage
-        ? 'fonts'
-        : assetHydrationMessage
-          ? 'assets'
-          : null
-  const guestNoticeMessage = guestNoticeSource === 'realtime'
-    ? realtimeNotice?.message || null
-    : guestNoticeSource === 'permission'
-      ? permissionNotice
-    : guestNoticeSource === 'fonts'
-      ? fontPreloadMessage
-      : guestNoticeSource === 'assets'
-        ? assetHydrationMessage
-        : error
+  const guestNoticeSource = error ? 'error'
+    : permissionNotice ? 'permission'
+    : saveCooldownMessage ? 'cooldown'
+    : realtimeNotice ? 'realtime'
+    : fontPreloadMessage ? 'fonts'
+    : assetHydrationMessage ? 'assets'
+    : null
+  const guestNoticeMessage = error || permissionNotice || saveCooldownMessage || realtimeNotice?.message ||
+    fontPreloadMessage || assetHydrationMessage
   const guestNoticeIsError = guestNoticeSource === 'error'
     || (guestNoticeSource === 'fonts' && fontPreloadProgress.phase === 'error')
     || (guestNoticeSource === 'assets' && assetHydrationProgress.phase === 'error')
-  const guestNoticeIsWarning = guestNoticeSource === 'permission'
+  const guestNoticeIsWarning = guestNoticeSource === 'permission' || guestNoticeSource === 'cooldown'
     || (guestNoticeSource === 'realtime' && Boolean(realtimeNotice?.warning))
   const guestNoticeIsLoading = (guestNoticeSource === 'realtime' && Boolean(realtimeNotice?.busy))
     || (guestNoticeSource === 'fonts' && (fontPreloadProgress.phase === 'idle' || fontPreloadProgress.phase === 'loading' || fontPreloadProgress.phase === 'offline'))
     || (guestNoticeSource === 'assets' && assetHydrationProgress.phase === 'loading')
+  const canEdit = session.access_level === 'edit'
+  const saveBusy = guestWhiteboardSaveIsBusy(saveState)
+  const noticeAction = 'min-h-11 rounded-xl border border-current/10 bg-white px-3 font-semibold shadow-sm hover:border-current/30 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50'
 
   return <main className="whiteboard-editor-shell flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-white">
-    <header className="flex h-[58px] shrink-0 items-center gap-3 border-b border-slate-200 bg-white px-3"><div className="min-w-0 flex-1"><p className="text-[9px] font-black uppercase tracking-[.15em] text-emerald-600">Pizarras Clarin</p><h1 className="truncate text-sm font-black text-slate-900">Pizarra compartida</h1></div><span className="hidden text-xs font-semibold text-slate-500 sm:block">{session.display_name} · {session.access_level === 'edit' ? 'Puede editar' : 'Solo lectura'}</span>{guestWhiteboardSaveIsBusy(saveState) ? <Loader2 className="h-4 w-4 animate-spin text-sky-600" aria-label={saveState === 'preparing-assets' ? 'Preparando imágenes' : saveState === 'uploading-assets' ? 'Subiendo imágenes' : 'Guardando en Clarin'} /> : saveState === 'saved' ? <Check className="h-4 w-4 text-emerald-600" aria-label="Guardado en Clarin" /> : null}<WhiteboardPresentationButton controlState={presentation.controlState} state={presentation.state} canPresent={session.access_level === 'edit'} onStart={() => { void presentation.start() }} onStop={() => { void presentation.stop() }} />{session.access_level === 'edit' && <button type="button" onClick={() => void save('manual')} disabled={saveState === 'saved' || guestWhiteboardSaveIsBusy(saveState)} className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white disabled:opacity-35" aria-label="Guardar ahora"><Save className="h-4 w-4" /></button>}{allowExport && <button type="button" onClick={exportJSON} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-600" aria-label="Exportar copia editable"><Download className="h-4 w-4" /></button>}</header>
-    {guestNoticeMessage && (
-      <div data-whiteboard-realtime-status={guestNoticeSource === 'realtime' ? realtimeConnection : undefined} className={`flex shrink-0 items-center gap-2 border-b px-3 py-2 text-xs font-semibold ${guestNoticeIsError ? 'border-rose-200 bg-rose-50 text-rose-800' : guestNoticeIsWarning ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-sky-200 bg-sky-50 text-sky-800'}`} role={guestNoticeIsError ? 'alert' : 'status'} aria-live="polite">
-        <span className="min-w-0 flex-1">{guestNoticeMessage}</span>
-        {guestNoticeIsLoading && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
-        {guestNoticeSource === 'error' && session.access_level === 'edit' && <button type="button" onClick={() => void save('manual')} className="min-h-9 rounded-lg bg-white px-3 font-black">Reintentar guardado</button>}
-        {guestNoticeSource === 'fonts' && fontPreloadProgress.phase === 'error' && <button type="button" onClick={retryFontPreload} className="min-h-9 rounded-lg bg-white px-3 font-black">Reintentar fuentes</button>}
-        {guestNoticeSource === 'assets' && assetHydrationProgress.phase === 'error' && <button type="button" onClick={retryAssetHydration} className="min-h-9 rounded-lg bg-white px-3 font-black">Reintentar imágenes</button>}
-        {guestNoticeSource === 'realtime' && <button type="button" onClick={() => roomRef.current?.retryNow()} className="min-h-9 rounded-lg bg-white px-3 font-black">Reintentar ahora</button>}
-        {guestNoticeSource === 'error' && <button type="button" onClick={() => window.location.reload()} className="min-h-9 rounded-lg bg-white px-3 font-black">Recargar</button>}
+    <header className="flex h-[58px] shrink-0 items-center gap-1.5 border-b border-slate-200 bg-white px-2 sm:gap-3 sm:px-3">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[10px] font-semibold uppercase tracking-[.1em] text-emerald-700">Pizarras Clarin</p>
+        <h1 className="truncate text-sm font-semibold text-slate-900">Pizarra compartida</h1>
       </div>
-    )}
-    <div className="relative min-h-0 flex-1">
+      <span className="hidden max-w-[30%] truncate text-xs font-medium text-slate-600 sm:block">{session.display_name} · {canEdit ? 'Puede editar' : 'Solo lectura'}</span>
+      <span className="grid w-5 shrink-0 place-items-center">
+        {saveCoolingDown ? <Clock3 className="h-4 w-4 text-amber-700" aria-label="Guardado en espera" /> :
+          saveBusy ? <Loader2 className="h-4 w-4 text-sky-600 motion-safe:animate-spin" aria-label={saveState === 'preparing-assets' ? 'Preparando imágenes' : saveState === 'uploading-assets' ? 'Subiendo imágenes' : 'Guardando en Clarin'} /> :
+          saveState === 'saved' ? <Check className="h-4 w-4 text-emerald-600" aria-label="Guardado en Clarin" /> :
+          saveState === 'error' ? <AlertCircle className="h-4 w-4 text-rose-700" aria-label="Guardado pendiente" /> : null}
+      </span>
+      <WhiteboardPresentationButton controlState={presentation.controlState} state={presentation.state} canPresent={canEdit} onStart={() => { void presentation.start() }} onStop={() => { void presentation.stop() }} />
+      {canEdit && <button type="button" onClick={() => void save('manual')} disabled={saveState === 'saved' || saveBusy || saveCoolingDown}
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-40" aria-label="Guardar ahora" title="Guardar ahora">
+        <Save className="h-4 w-4" />
+      </button>}
+      {allowExport && <button type="button" onClick={exportJSON} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50" aria-label="Exportar copia editable" title="Exportar copia editable">
+        <Download className="h-4 w-4" />
+      </button>}
+    </header>
+    <div className="whiteboard-guest-stage relative min-h-0 flex-1">
+      {/* Notices must never resize the canvas, including during font loading,
+          drawing, reconnection or a save backoff. Only buttons accept clicks. */}
+      {guestNoticeMessage && <div data-whiteboard-guest-notice={guestNoticeSource}
+        data-whiteboard-realtime-status={guestNoticeSource === 'realtime' ? realtimeConnection : undefined}
+        className={`pointer-events-none absolute bottom-[max(5rem,calc(env(safe-area-inset-bottom)+4.5rem))] left-1/2 z-40 flex w-max max-w-[min(calc(100%-1.5rem),40rem)] -translate-x-1/2 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-2xl border px-3 py-2 text-[13px] font-medium leading-5 shadow-lg shadow-slate-900/10 ${guestNoticeIsError ? 'border-rose-200 bg-rose-50 text-rose-900' : guestNoticeIsWarning ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-sky-200 bg-sky-50 text-sky-900'}`}
+        role={guestNoticeIsError ? 'alert' : 'status'} aria-live="polite">
+        <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
+          {guestNoticeIsLoading ? <Loader2 className="h-4 w-4 shrink-0 motion-safe:animate-spin" aria-hidden /> :
+            guestNoticeSource === 'cooldown' ? <Clock3 className="h-4 w-4 shrink-0" aria-hidden /> :
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden />}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{guestNoticeMessage}</span>
+        </div>
+        {guestNoticeSource === 'error' && canEdit && !saveCoolingDown && <button type="button" onClick={() => void save('manual')} disabled={saveBusy} className={noticeAction}>Reintentar guardado</button>}
+        {guestNoticeSource === 'fonts' && fontPreloadProgress.phase === 'error' && <button type="button" onClick={retryFontPreload} className={noticeAction}>Reintentar fuentes</button>}
+        {guestNoticeSource === 'assets' && assetHydrationProgress.phase === 'error' && <button type="button" onClick={retryAssetHydration} className={noticeAction}>Reintentar imágenes</button>}
+        {guestNoticeSource === 'realtime' && realtimeIssue?.kind !== 'rate_limited' && <button type="button" onClick={() => roomRef.current?.retryNow()} className={noticeAction}>Reintentar ahora</button>}
+        {guestNoticeSource === 'error' && <button type="button" onClick={() => window.location.reload()} className={noticeAction}>Recargar</button>}
+      </div>}
       <Excalidraw
         excalidrawAPI={api => {
           editorAPIRef.current = api

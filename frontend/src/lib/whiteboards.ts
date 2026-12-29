@@ -35,7 +35,7 @@ export type WhiteboardEditorLayout = 'mobile' | 'compact' | 'wide'
 
 export function whiteboardSaveFailureAction(status: number | undefined, automaticFailures: number): WhiteboardSaveFailureAction {
   if (status === 409) return 'conflict'
-  if (status !== undefined && [400, 401, 403, 404, 410, 422].includes(status)) return 'terminal'
+  if (status !== undefined && [400, 401, 403, 404, 410, 413, 422].includes(status)) return 'terminal'
   return automaticFailures < WHITEBOARD_SAVE_MAX_AUTOMATIC_FAILURES ? 'retry' : 'transient_exhausted'
 }
 
@@ -915,10 +915,18 @@ export function whiteboardNavigationWritesCovered(input: {
 export function buildWhiteboardSceneWritePlan(
   currentElements: readonly unknown[],
   acknowledgedElements: readonly unknown[],
+  requireSnapshot = false,
 ): WhiteboardSceneWritePlan {
+  // Replacements also delete absent IDs and can change root extensions.
+  // A delta cannot represent either, even when only one element is new.
+  if (requireSnapshot) return { kind: 'snapshot', elements: [] }
+  const changed = diffWhiteboardElements(currentElements, acknowledgedElements)
+  if (!changed.length || changed.length > WHITEBOARD_REALTIME_MAX_ELEMENTS) {
+    return { kind: 'snapshot', elements: [] }
+  }
   const elements = closeWhiteboardElementPatch(
     currentElements,
-    diffWhiteboardElements(currentElements, acknowledgedElements),
+    changed,
   )
   return elements.length > 0 && elements.length <= WHITEBOARD_REALTIME_MAX_ELEMENTS
     ? { kind: 'patch', elements }
@@ -956,8 +964,16 @@ export function reconcileWhiteboardCanonicalAck(input: {
   canonicalAppState?: Record<string, unknown>
   capturedAppState?: Record<string, unknown>
   currentAppState?: Record<string, unknown>
+  replacingScene?: boolean
 }) {
-  const laterLocalChanges = diffWhiteboardElements(input.currentElements, input.capturedElements)
+  // During a pending import keep concurrent edits, not every untouched
+  // element of the scene the user deliberately replaced.
+  const base = input.replacingScene
+    ? diffWhiteboardElements(input.canonicalElements, input.capturedElements)
+    : input.canonicalElements
+  const laterLocalChanges = input.replacingScene
+    ? [...input.currentElements]
+    : diffWhiteboardElements(input.currentElements, input.capturedElements)
   const canonicalAppState = sanitizeWhiteboardAppState(input.canonicalAppState || {})
   const capturedAppState = sanitizeWhiteboardAppState(input.capturedAppState || {})
   const currentAppState = sanitizeWhiteboardAppState(input.currentAppState || {})
@@ -965,8 +981,8 @@ export function reconcileWhiteboardCanonicalAck(input: {
     !Object.is(value, capturedAppState[key])
   )))
   return {
-    elements: mergeWhiteboardAcknowledgedElements(input.canonicalElements, laterLocalChanges),
-    appState: { ...canonicalAppState, ...laterLocalAppState },
+    elements: mergeWhiteboardAcknowledgedElements(base, laterLocalChanges),
+    appState: input.replacingScene ? currentAppState : { ...canonicalAppState, ...laterLocalAppState },
     laterLocalChanges,
   }
 }

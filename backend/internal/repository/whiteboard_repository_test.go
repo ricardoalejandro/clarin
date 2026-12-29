@@ -13,7 +13,28 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
+	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
 )
+
+func TestWhiteboardDuplicateSceneMatchesExpandedJSONBOnlyWhenUnchanged(t *testing.T) {
+	stored := bytes.Repeat([]byte("x"), whiteboardcore.MaxCanonicalSceneBytes+1)
+	copy(stored, `{"id": 9007199254740993,"note":"a  b","padding":"`)
+	copy(stored[len(stored)-2:], `"}`)
+	prepared := bytes.Replace(stored, []byte(": "), []byte(":"), 1)
+	if !whiteboardDuplicateSceneMatches(stored, prepared) {
+		t.Fatal("the source's extra JSONB whitespace caused a false conflict")
+	}
+	// These adjacent integers cannot be distinguished by a float64 decode.
+	prepared[len(`{"id":900719925474099`)] = '2'
+	if whiteboardDuplicateSceneMatches(stored, prepared) {
+		t.Fatal("a changed integer was accepted as the same source")
+	}
+	prepared[len(`{"id":900719925474099`)] = '3'
+	prepared[bytes.Index(prepared, []byte("a  b"))+1] = 'x'
+	if whiteboardDuplicateSceneMatches(stored, prepared) {
+		t.Fatal("a change inside user text was ignored")
+	}
+}
 
 func TestWhiteboardAccessLevelsAreCumulative(t *testing.T) {
 	t.Parallel()

@@ -439,6 +439,12 @@
   pointer-events: auto;
 }
 
+/* A notice can appear while the canvas owns a pointer, including a pen. It
+   must not take over that gesture or block tools behind the message. */
+.whiteboard-guest-stage:not(:has(canvas.interactive:active)) [data-whiteboard-guest-notice] button {
+  pointer-events: auto;
+}
+
 .whiteboard-more-menu {
   max-height: min(32rem, calc(100vh - 1.5rem));
   overflow-y: auto;

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 const (
 	// The public exchange contains only a display name, an optional password and
-	// a 32-byte share secret. Keep this far below the application's global 52 MiB
+	// a 32-byte share secret. Keep this far below the application's global 64 MiB
 	// upload allowance. Traefik enforces the same value before Fiber allocates the
 	// request body; this application guard remains mandatory for direct/internal
 	// traffic and configuration drift.
@@ -51,6 +52,17 @@ func whiteboardRequestTooLarge(c *fiber.Ctx, code string, maxBytes int) error {
 		"error":     "La solicitud supera el tamaño permitido",
 		"code":      code,
 		"max_bytes": maxBytes,
+	})
+}
+
+func whiteboardGuestSaveRateLimited(c *fiber.Ctx, retryAfter time.Duration) error {
+	seconds := max(1, int((retryAfter+time.Second-1)/time.Second))
+	c.Set(fiber.HeaderRetryAfter, strconv.Itoa(seconds))
+	return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+		"success":        false,
+		"error":          "Demasiados guardados seguidos. Espera antes de volver a intentarlo.",
+		"code":           "whiteboard_guest_save_rate_limited",
+		"retry_after_ms": seconds * 1000,
 	})
 }
 
@@ -106,13 +118,13 @@ func (s *Server) guardWhiteboardGuestSnapshotWrite(c *fiber.Ctx) error {
 		prefix = "whiteboard-guest-patch"
 		eventType = "whiteboard_guest_patch_rate_limited"
 	}
-	if err := s.checkAbuseLimits(c, eventType, linkID.String(), []abuseLimit{
+	if retryAfter := s.consumeAbuseLimits(c, eventType, linkID.String(), []abuseLimit{
 		{Key: "abuse:" + prefix + ":ip:minute:" + hashForLog(clientIP(c)), Max: budget.IPPerMinute, Window: time.Minute},
 		{Key: "abuse:" + prefix + ":link:minute:" + hashForLog(linkID.String()), Max: budget.LinkPerMinute, Window: time.Minute},
 		{Key: "abuse:" + prefix + ":session:minute:" + sessionKey, Max: budget.SessionPerMinute, Window: time.Minute},
 		{Key: "abuse:" + prefix + ":link-ip:hour:" + hashForLog(linkID.String()+":"+clientIP(c)), Max: budget.LinkIPPerHour, Window: time.Hour},
-	}); err != nil {
-		return err
+	}); retryAfter > 0 {
+		return whiteboardGuestSaveRateLimited(c, retryAfter)
 	}
 	return c.Next()
 }
@@ -142,12 +154,12 @@ func whiteboardGuestSceneWriteRateBudget(method string, bodyBytes int) whiteboar
 	}
 }
 
-func (s *Server) checkWhiteboardGuestSnapshotPersistenceBudget(c *fiber.Ctx, accountID, boardID uuid.UUID) error {
+func (s *Server) checkWhiteboardGuestSnapshotPersistenceBudget(c *fiber.Ctx, accountID, boardID uuid.UUID) (time.Duration, error) {
 	if accountID == uuid.Nil || boardID == uuid.Nil {
-		return repository.ErrWhiteboardSessionUnavailable
+		return 0, repository.ErrWhiteboardSessionUnavailable
 	}
-	return s.checkAbuseLimits(c, "whiteboard_guest_snapshot_persistence_rate_limited", boardID.String(), []abuseLimit{
+	return s.consumeAbuseLimits(c, "whiteboard_guest_snapshot_persistence_rate_limited", boardID.String(), []abuseLimit{
 		{Key: "abuse:whiteboard-guest-snapshot:board:minute:" + accountID.String() + ":" + boardID.String(), Max: 30, Window: time.Minute},
 		{Key: "abuse:whiteboard-guest-snapshot:account:minute:" + accountID.String(), Max: 120, Window: time.Minute},
-	})
+	}), nil
 }

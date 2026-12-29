@@ -314,17 +314,14 @@ func (r *WhiteboardRepository) CreateBoard(ctx context.Context, input Whiteboard
 		}
 	}
 	boardID := input.ID
-	inserted, err := tx.Exec(ctx, `INSERT INTO whiteboards(
+	_, err = scanWhiteboardScene(tx.QueryRow(ctx, `INSERT INTO whiteboards(
 		id,account_id,folder_id,name,description,scene_json,scene_schema_version,editor_version,
 		scene_sequence,version,access_mode,access_revision,created_by,updated_by
 	) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,0,1,$9,1,$10,$10)
-	ON CONFLICT(id) DO NOTHING`,
+	ON CONFLICT(id) DO NOTHING RETURNING `+whiteboardSceneColumns,
 		boardID, input.AccountID, input.FolderID, input.Name, input.Description, input.Scene,
-		input.SceneSchemaVersion, input.EditorVersion, input.AccessMode, input.ActorID)
-	if err != nil {
-		return nil, normalizeWhiteboardConstraintError(err)
-	}
-	if inserted.RowsAffected() == 0 {
+		input.SceneSchemaVersion, input.EditorVersion, input.AccessMode, input.ActorID), boardID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		_ = tx.Rollback(ctx)
 		item, found, findErr := r.FindCreatedBoardByOperation(ctx, input.AccountID, input.ActorID, boardID, input.OperationID, input.RequestPayloadHash)
 		if findErr != nil {
@@ -334,6 +331,9 @@ func (r *WhiteboardRepository) CreateBoard(ctx context.Context, input Whiteboard
 			return nil, ErrWhiteboardConflict
 		}
 		return item, nil
+	}
+	if err != nil {
+		return nil, normalizeWhiteboardConstraintError(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO whiteboard_grants(
 		account_id,board_id,user_id,access_level,can_manage_access,created_by

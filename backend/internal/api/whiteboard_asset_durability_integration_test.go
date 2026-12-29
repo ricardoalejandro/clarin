@@ -63,7 +63,7 @@ func runWhiteboardAssetDurabilityIntegration(t *testing.T, db *pgxpool.Pool, acc
 	}
 	server := &Server{cfg: &config.Config{Env: "production"}, repos: repository.NewRepositories(db), storage: store}
 	defer server.stopWhiteboardCheckpoints()
-	app := fiber.New()
+	app := fiber.New(fiber.Config{BodyLimit: 64 << 20})
 	app.Use(func(c *fiber.Ctx) error {
 		requestAccount, requestActor := accountID, actorID
 		if c.Get("X-Test-Foreign-Account") == "1" {
@@ -73,7 +73,11 @@ func runWhiteboardAssetDurabilityIntegration(t *testing.T, db *pgxpool.Pool, acc
 		c.Locals("user_id", requestActor)
 		return c.Next()
 	})
+	app.Post("/api/whiteboards", server.handleCreateWhiteboard)
+	app.Post("/api/whiteboards/:id/duplicate", server.handleDuplicateWhiteboard)
 	app.Patch("/api/whiteboards/:id/scene", server.handlePatchWhiteboardScene)
+	app.Put("/api/whiteboards/:id/scene", server.handlePutWhiteboardScene)
+	app.Post("/api/whiteboards/:id/revisions", server.handleCreateWhiteboardRevision)
 	app.Get("/api/whiteboards/:id/scene", server.handleGetWhiteboardScene)
 	app.Post("/api/whiteboards/:id/assets", server.handleUploadWhiteboardAsset)
 	app.Get("/api/whiteboards/:id/assets/:assetId", server.handleDownloadWhiteboardAsset)
@@ -238,4 +242,7 @@ func runWhiteboardAssetDurabilityIntegration(t *testing.T, db *pgxpool.Pool, acc
 		t.Fatalf("physical objects count=%d err=%v", len(objects), err)
 	}
 	t.Log("real PostgreSQL + MinIO: 422 rollback, upload, idempotent save, delete, undo/relink, reopen, authorized bytes and account isolation passed")
+	t.Run("expanded JSONB at scene limit", func(t *testing.T) {
+		runWhiteboardExpandedSceneIntegration(t, db, server, app, accountID, actorID, foreignAccountID, foreignActorID)
+	})
 }

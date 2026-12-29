@@ -50,11 +50,10 @@ func (r *WhiteboardRepository) GetSceneAsGuest(ctx context.Context, tokenHash, r
 	if err != nil {
 		return nil, nil, err
 	}
-	scene := &domain.WhiteboardScene{BoardID: guest.Session.BoardID}
-	if err := r.db.QueryRow(ctx, `SELECT scene_json,scene_schema_version,editor_version,scene_sequence,updated_at
+	scene, err := scanWhiteboardScene(r.db.QueryRow(ctx, `SELECT `+whiteboardSceneColumns+`
 		FROM whiteboards WHERE account_id=$1 AND id=$2 AND archived_at IS NULL`,
-		guest.Session.AccountID, guest.Session.BoardID).Scan(&scene.Scene, &scene.SceneSchemaVersion,
-		&scene.EditorVersion, &scene.Sequence, &scene.UpdatedAt); err != nil {
+		guest.Session.AccountID, guest.Session.BoardID), guest.Session.BoardID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil, ErrWhiteboardSessionUnavailable
 		}
@@ -211,10 +210,8 @@ func (r *WhiteboardRepository) writeSceneAsGuest(ctx context.Context, tokenHash 
 	if patch {
 		operationKind = "patch"
 	}
-	if _, err := tx.Exec(ctx, `UPDATE whiteboards SET scene_json=$3::jsonb,scene_schema_version=$4,
-		editor_version=$5,scene_sequence=$6,version=version+1,updated_by=NULL,updated_at=NOW()
-		WHERE account_id=$1 AND id=$2`, guest.Session.AccountID, guest.Session.BoardID, input.Scene,
-		input.SceneSchemaVersion, input.EditorVersion, newSequence); err != nil {
+	scene, err := updateWhiteboardSceneTx(ctx, tx, guest.Session.AccountID, guest.Session.BoardID, nil, newSequence, input)
+	if err != nil {
 		return nil, err
 	}
 	var patchJSON any
@@ -276,10 +273,6 @@ func (r *WhiteboardRepository) writeSceneAsGuest(ctx context.Context, tokenHash 
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	scene, _, err := r.GetSceneAsGuest(ctx, tokenHash, domain.WhiteboardAccessView, now)
-	if err != nil {
 		return nil, err
 	}
 	if !patch {

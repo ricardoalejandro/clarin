@@ -40,8 +40,16 @@ export async function confirmFixtureAccount(page: Page, response: Response) {
     throw new Error('Only isolated loopback browser QA')
   }
   expect(response.status()).toBe(200)
-  if (!(await response.json()).requires_account_selection) return
+  // Chromium can release the login response body as soon as navigation
+  // commits. Observe the two real UI outcomes without reading a ticket.
+  const confirm = page.getByRole('button', { name: 'Entrar', exact: true })
+  const dashboard = () => {
+    const current = new URL(page.url())
+    return current.origin === url.origin && /^\/dashboard(?:\/|$)/.test(current.pathname)
+  }
+  await expect.poll(async () => dashboard() || await confirm.isVisible(), { timeout: 30_000 }).toBe(true)
+  if (dashboard()) return
   const selected = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/auth/login/select' && reply.request().method() === 'POST')
-  await page.getByRole('button', {name: 'Entrar', exact: true}).click()
+  await confirm.click()
   expect((await selected).status()).toBe(200)
 }

@@ -6,6 +6,16 @@ interface ObservedScene {
   files: object
 }
 
+/**
+ * Excalidraw may retain remote element objects on a tie, fix their indices,
+ * and mutate them in place on the next keypress. Keep the server revision
+ * separate from the canvas before reconciling, including bindings and points.
+ * For incremental updates pass only the incoming delta.
+ */
+export function snapshotWhiteboardBaseline<T extends readonly unknown[]>(elements: T): T {
+  return structuredClone(elements)
+}
+
 /** Freeze the document before asynchronous asset preparation, not afterwards. */
 export function captureWhiteboardScene<T extends ObservedScene>(scene: T): T {
   return {
@@ -22,13 +32,21 @@ export function captureWhiteboardScene<T extends ObservedScene>(scene: T): T {
  * Publish the exact programmatic baseline before Excalidraw can emit onChange.
  * No frame-wide suppression: the next real gesture is observable immediately.
  */
-export function applyWhiteboardProgrammaticScene<T>(
+export function applyWhiteboardProgrammaticScene<T extends ObservedScene>(
   latest: { current: T | null },
   scene: T,
   update: () => void,
 ) {
-  latest.current = scene
+  latest.current = observedCopy(scene)
   update()
+}
+
+function observedCopy<T extends ObservedScene>(scene: T) {
+  return {
+    ...scene,
+    elements: scene.elements.map(element => ({ ...(element as object) })),
+    files: snapshotWhiteboardFiles(scene.files as Record<string, unknown>),
+  } as T
 }
 
 export function observeWhiteboardScene<T extends ObservedScene>(
@@ -36,11 +54,7 @@ export function observeWhiteboardScene<T extends ObservedScene>(
   scene: T,
 ) {
   const previous = latest.current
-  latest.current = {
-    ...scene,
-    elements: scene.elements.map(element => ({ ...(element as object) })),
-    files: snapshotWhiteboardFiles(scene.files as Record<string, unknown>),
-  } as T
+  latest.current = observedCopy(scene)
   return !previous || hasWhiteboardDocumentMutation({
     currentElements: scene.elements,
     previousElements: previous.elements,

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/storage"
+	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
 )
 
 type WhiteboardSceneWriteInput struct {
@@ -105,22 +106,46 @@ func (r *WhiteboardRepository) MarkRevisionSnapshotFailed(ctx context.Context, a
 	return tx.Commit(ctx)
 }
 
+const whiteboardSceneColumns = `scene_json,scene_schema_version,editor_version,scene_sequence,updated_at`
+
+// Normalize the database representation before returning a scene for edits,
+// autosave retries, duplication or snapshot creation. Access is always resolved
+// by the caller before reaching this scanner.
+func scanWhiteboardScene(row whiteboardRowScanner, boardID uuid.UUID) (*domain.WhiteboardScene, error) {
+	scene := &domain.WhiteboardScene{BoardID: boardID}
+	if err := row.Scan(&scene.Scene, &scene.SceneSchemaVersion, &scene.EditorVersion, &scene.Sequence, &scene.UpdatedAt); err != nil {
+		return nil, err
+	}
+	compact, err := whiteboardcore.CompactStoredScene(scene.Scene)
+	if err != nil {
+		return nil, err
+	}
+	scene.Scene = compact
+	return scene, nil
+}
+
+// PostgreSQL can expand exponents as well as whitespace when it writes JSONB.
+// Check the actual row while the write can still roll back. RETURNING also
+// keeps the ACK tied to this sequence without a second read after commit.
+func updateWhiteboardSceneTx(ctx context.Context, tx pgx.Tx, accountID, boardID uuid.UUID, actorID *uuid.UUID, sequence int64, input WhiteboardSceneWriteInput) (*domain.WhiteboardScene, error) {
+	return scanWhiteboardScene(tx.QueryRow(ctx, `UPDATE whiteboards SET scene_json=$3::jsonb,scene_schema_version=$4,
+		editor_version=$5,scene_sequence=$6,version=version+1,updated_by=$7::uuid,updated_at=NOW()
+		WHERE account_id=$1 AND id=$2 RETURNING `+whiteboardSceneColumns, accountID, boardID, input.Scene,
+		input.SceneSchemaVersion, input.EditorVersion, sequence, actorID), boardID)
+}
+
 // GetScene authorizes through the repository/query layer and is ready to be
 // called by REST or a future authenticated board-room WebSocket endpoint.
 func (r *WhiteboardRepository) GetScene(ctx context.Context, accountID, userID, boardID uuid.UUID, requiredLevel string) (*domain.WhiteboardScene, error) {
 	if _, err := r.RequireAccess(ctx, accountID, userID, boardID, requiredLevel); err != nil {
 		return nil, err
 	}
-	item := &domain.WhiteboardScene{BoardID: boardID}
-	if err := r.db.QueryRow(ctx, `SELECT scene_json,scene_schema_version,editor_version,scene_sequence,updated_at
-		FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID).Scan(
-		&item.Scene, &item.SceneSchemaVersion, &item.EditorVersion, &item.Sequence, &item.UpdatedAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrWhiteboardNotFound
-		}
-		return nil, err
+	item, err := scanWhiteboardScene(r.db.QueryRow(ctx, `SELECT `+whiteboardSceneColumns+`
+		FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID), boardID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrWhiteboardNotFound
 	}
-	return item, nil
+	return item, err
 }
 
 // UpdateScene atomically advances scene_sequence, records an idempotent
@@ -197,10 +222,9 @@ func (r *WhiteboardRepository) ApplyScenePatchTx(ctx context.Context, tx pgx.Tx,
 		if existingPayloadHash == nil || !strings.EqualFold(*existingPayloadHash, input.RequestPayloadHash) {
 			return nil, ErrWhiteboardConflict
 		}
-		scene := &domain.WhiteboardScene{BoardID: boardID}
-		if err := tx.QueryRow(ctx, `SELECT scene_json,scene_schema_version,editor_version,scene_sequence,updated_at
-			FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID).Scan(&scene.Scene, &scene.SceneSchemaVersion,
-			&scene.EditorVersion, &scene.Sequence, &scene.UpdatedAt); err != nil {
+		scene, err := scanWhiteboardScene(tx.QueryRow(ctx, `SELECT `+whiteboardSceneColumns+`
+			FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID), boardID)
+		if err != nil {
 			return nil, err
 		}
 		return &domain.WhiteboardSceneWriteResult{Scene: scene, OperationSequence: existingSequence, Idempotent: true}, nil
@@ -215,10 +239,8 @@ func (r *WhiteboardRepository) ApplyScenePatchTx(ctx context.Context, tx pgx.Tx,
 		return nil, err
 	}
 	newSequence := currentSequence + 1
-	if _, err := tx.Exec(ctx, `UPDATE whiteboards SET scene_json=$3::jsonb,scene_schema_version=$4,
-		editor_version=$5,scene_sequence=$6,version=version+1,updated_by=$7,updated_at=NOW()
-		WHERE account_id=$1 AND id=$2`, accountID, boardID, input.Scene, input.SceneSchemaVersion,
-		input.EditorVersion, newSequence, userID); err != nil {
+	scene, err := updateWhiteboardSceneTx(ctx, tx, accountID, boardID, &userID, newSequence, input)
+	if err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO whiteboard_operations(
@@ -231,12 +253,6 @@ func (r *WhiteboardRepository) ApplyScenePatchTx(ctx context.Context, tx pgx.Tx,
 	details, _ := json.Marshal(map[string]any{"sequence": newSequence, "write_kind": "patch", "origin": "offline_v5"})
 	if err := insertWhiteboardActivityTx(ctx, tx, WhiteboardActivityInput{AccountID: accountID, BoardID: boardID,
 		ActorID: &userID, Action: WhiteboardActivityScenePatched, Details: details, OperationID: &input.OperationID}); err != nil {
-		return nil, err
-	}
-	scene := &domain.WhiteboardScene{BoardID: boardID}
-	if err := tx.QueryRow(ctx, `SELECT scene_json,scene_schema_version,editor_version,scene_sequence,updated_at
-		FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID).Scan(&scene.Scene, &scene.SceneSchemaVersion,
-		&scene.EditorVersion, &scene.Sequence, &scene.UpdatedAt); err != nil {
 		return nil, err
 	}
 	return &domain.WhiteboardSceneWriteResult{Scene: scene, OperationSequence: newSequence}, nil
@@ -356,10 +372,8 @@ func (r *WhiteboardRepository) writeScene(ctx context.Context, accountID, userID
 	if patch {
 		operationKind = "patch"
 	}
-	if _, err := tx.Exec(ctx, `UPDATE whiteboards SET scene_json=$3::jsonb,scene_schema_version=$4,
-		editor_version=$5,scene_sequence=$6,version=version+1,updated_by=$7,updated_at=NOW()
-		WHERE account_id=$1 AND id=$2`, accountID, boardID, input.Scene, input.SceneSchemaVersion,
-		input.EditorVersion, newSequence, userID); err != nil {
+	scene, err := updateWhiteboardSceneTx(ctx, tx, accountID, boardID, &userID, newSequence, input)
+	if err != nil {
 		return nil, err
 	}
 	var patchJSON any
@@ -420,10 +434,6 @@ func (r *WhiteboardRepository) writeScene(ctx context.Context, accountID, userID
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	scene, err := r.GetScene(ctx, accountID, userID, boardID, domain.WhiteboardAccessView)
-	if err != nil {
 		return nil, err
 	}
 	var revision *domain.WhiteboardRevision

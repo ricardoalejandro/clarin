@@ -434,13 +434,31 @@ describe('connectWhiteboardRoom', () => {
     const socket = FakeWhiteboardWebSocket.instances[0]; socket.open()
     const patch = { event: 'scene.patch' as const, operation_id: 'same-operation', base_sequence: 1, elements: [{ id: 'shape', version: 2 }], app_state: {} }
     const first = room.sendPatch(patch)
-    const rejected = expect(first).rejects.toMatchObject({ code: 'rate_limited' })
-    socket.emit({ event: 'error', operation_id: patch.operation_id, code: 'rate_limited', data: { event: 'scene.patch', scope: 'room', retry_after_ms: 1_000 } })
+    const rejected = expect(first).rejects.toMatchObject({ code: 'rate_limited', retryAfterMs: 4_300 })
+    socket.emit({ event: 'error', operation_id: patch.operation_id, code: 'rate_limited', data: { event: 'scene.patch', scope: 'room', retry_after_ms: 4_300 } })
     await rejected
     const second = room.sendPatch(patch)
     socket.emit({ event: 'ack', operation_id: patch.operation_id, sequence: 2 })
     await expect(second).resolves.toMatchObject({ operation_id: patch.operation_id, sequence: 2 })
     expect(socket.sent.map(value => JSON.parse(value)).filter(value => value.event === 'scene.patch')).toEqual([patch, patch])
+    room.close()
+  })
+
+  it('falls back to REST before emitting an oversized app state or websocket envelope', async () => {
+    const room = connectWhiteboardRoom({ whiteboardID: 'board-1', audience: 'guest', getSequence: () => 1, getTicket: async () => 'ticket', onEvent: vi.fn() })
+    await settlePromises()
+    const socket = FakeWhiteboardWebSocket.instances[0]
+    socket.open()
+    const patch = { event: 'scene.patch' as const, operation_id: 'op', base_sequence: 1, elements: [{ id: 'a', text: '' }], app_state: {} }
+    expect(room.sendPatch({ ...patch, app_state: { viewBackgroundColor: 'ñ'.repeat(32_768) } })).toBeNull()
+    const remaining = 900_000 - new TextEncoder().encode(JSON.stringify(patch)).byteLength
+    patch.elements[0].text = 'a'.repeat(remaining + 1)
+    expect(room.sendPatch(patch)).toBeNull()
+    expect(socket.sent.some(value => JSON.parse(value).event === 'scene.patch')).toBe(false)
+    patch.elements[0].text = 'a'.repeat(remaining)
+    const exact = room.sendPatch(patch)
+    socket.emit({ event: 'ack', operation_id: patch.operation_id, sequence: 2 })
+    await expect(exact).resolves.toMatchObject({ sequence: 2 })
     room.close()
   })
 
