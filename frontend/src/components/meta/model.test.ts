@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  approvedPage, canCancel, canEdit, cleanPost, emptyPost, expired, incorporate, localDate, mediaId, parseArguments, postError,
+  approvedPage, canCancel, canEdit, cleanPost, editPost, emptyPost, expired, incorporate, localDate, mediaId, parseArguments, postError,
   processing, publicURL, safeOAuthUrl, scheduleDelay, type Connection, type Operation, type Page, type Post,
 } from './model'
 
@@ -39,6 +39,22 @@ describe('Publicación orgánica', () => {
     expect(error({ alt_text: 'a'.repeat(1001) })).toMatch(/descripción/)
     expect(postError(example, [{ ...page, tasks: ['ANALYZE'] }], '')).toMatch(/permisos/)
     expect(approvedPage({ ...page, tasks: ['PROFILE_PLUS_FULL_CONTROL'] })).toBe(true)
+  })
+  it('detecta un archivo repetido al revisar el carrusel sin alterar el borrador ni bloquear una foto', () => {
+    const media = [asset, jpeg, ' ' + asset + ' ']
+    expect(error({ format: 'carousel', media })).toMatch(/repetido/)
+    expect(error({ format: 'photo', media })).toBe('')
+    expect(media).toEqual([asset, jpeg, ' ' + asset + ' '])
+    expect(error({ format: 'carousel', media: [jpeg, jpeg] })).toMatch(/repetido/)
+    expect(error({ format: 'carousel', media: [jpeg, jpeg + '?version=2'] })).toBe('')
+  })
+  it('propone la primera foto al iniciar un carrusel y respeta la eliminación de todos sus archivos', () => {
+    const photo = cleanPost(example)
+    const carousel = editPost(photo, { format: 'carousel' })
+    expect(carousel.post.media).toEqual([jpeg])
+    const single = editPost({ ...carousel.post, media: [] }, { format: 'photo' }, carousel.alternateMedia)
+    expect(single.post.media).toEqual([jpeg])
+    expect(editPost(single.post, { format: 'carousel' }, single.alternateMedia).post.media).toEqual([])
   })
   it('bloquea historias de creadores y conserva otros formatos y catálogos anteriores', () => {
     const story: Post = { ...example, format: 'story' }

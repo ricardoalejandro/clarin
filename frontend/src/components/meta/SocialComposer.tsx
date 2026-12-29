@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { InlineError, NetworkIcon, Picker, Spinner, field, iconButton, panel, subtle } from './Controls'
 import {
-  approvedPage, cleanPost, count, dateLabel, emptyPost, expired, formats, formatLabels, hasFiles, localDate, mediaId, platformLabels,
+  approvedPage, cleanPost, count, dateLabel, editPost, emptyPost, expired, formats, formatLabels, hasFiles, localDate, mediaId, platformLabels,
   postError, textLimit, video, type Format, type Owner, type Page, type Platform, type Post, type Report, type SaveRequest, type SocialDraft,
 } from './model'
 import { AssetPicker } from './AssetPicker'
@@ -68,7 +68,7 @@ function MediaEditor({ owner, draft, studio, set, report }: {
         data.set('file', files[i])
         const { asset } = await studio.request<{asset: { name: string; url: string }}>('upload', '/assets', data)
         if (!mediaId(asset.url)) throw new Error('No se pudo identificar el archivo subido.')
-        media = multi ? [...media, asset.url] : [asset.url, ...p.media.slice(1)]
+        media = multi ? [...media, asset.url] : [asset.url]
         names[asset.url] = asset.name
         set({ post: { ...p, media }, files: { ...names } })
       }
@@ -86,7 +86,7 @@ function MediaEditor({ owner, draft, studio, set, report }: {
             const names = { ...draft.files }
             for (const item of items) names[item.url] = item.name
             const refs = items.map(item => item.url)
-            const media = multi ? [...p.media.filter(Boolean), ...refs] : [...refs, ...p.media.slice(1)]
+            const media = multi ? [...p.media.filter(Boolean), ...refs] : refs
             set({ post: { ...p, media }, files: names })
             setLibrary(false)
           }} />}
@@ -216,7 +216,7 @@ export function SocialComposer({ owner, studio, draft, edit, submit, connect, cr
     setError('')
     edit({ ...draft, ...patch, dirty: true })
   }
-  const post = (patch: Partial<Post>) => set({ post: { ...p, ...patch } })
+  const post = (patch: Partial<Post>) => set(editPost(p, patch, draft.alternateMedia))
   const setPlatform = (network: Platform) => {
     if (network === p.platform) return
     const same = copy ? undefined : pages.find(item => item.id === p.page_id && (network === 'facebook' || !!item.instagram_id))

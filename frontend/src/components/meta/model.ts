@@ -121,7 +121,11 @@ export interface OperationData {
 }
 
 export type Revision = { id: string; revision: number; dirty: boolean; title: string }
-export type SocialDraft = Revision & { post: Post; schedule: string; scheduled: boolean; files: Record<string, string> }
+export type SocialDraft = Revision & {
+  post: Post; schedule: string; scheduled: boolean; files: Record<string, string>
+  // Local selection for the inactive format (carousel or single file).
+  alternateMedia?: string[]
+}
 export type AdDraft = Revision & { name: string; raw: string; json: boolean; incomplete?: Record<string, string>; needsReview?: boolean }
 export type SaveRequest = {
   id: string; revision: number; title: string; action: string; provider: Provider; review: boolean; generation?: string
@@ -181,6 +185,15 @@ export function emptyPost(platform: Platform = 'facebook'): Post {
   return { page_id: '', instagram_id: '', platform, format: formats[platform][0], text: '', alt_text: '', media: [], link: '' }
 }
 
+export function editPost(current: Post, patch: Partial<Post>, alternateMedia?: string[]): Pick<SocialDraft, 'post' | 'alternateMedia'> {
+  const post = { ...current, ...patch }
+  if ((current.format === 'carousel') === (post.format === 'carousel')) return { post }
+  // Seed a new format with the first file, then restore each selection in its
+  // own order. The inactive files stay outside the post sent for review.
+  post.media = patch.media ?? alternateMedia ?? current.media.slice(0, 1)
+  return { post, alternateMedia: current.format === 'carousel' || current.media.length ? current.media : undefined }
+}
+
 // One source of truth for review and save. Switching formats preserves
 // dormant fields locally, but never submits a hidden caption, URL or photo.
 export function cleanPost(post: Post): Post {
@@ -222,6 +235,7 @@ export function postError(post: Post, pages: Page[], schedule: string, now = Dat
   if (count(p.alt_text) > 1000) return 'La descripción de la imagen admite hasta 1000 caracteres.'
   if (p.format === 'link' && !publicURL(p.link)) return 'Añade un enlace público con HTTPS.'
   if (hasFiles(p.format) && p.media.length < (p.format === 'carousel' ? 2 : 1)) return p.format === 'carousel' ? 'Añade de 2 a 20 archivos al carrusel.' : 'Añade el archivo de la publicación.'
+  if (p.format === 'carousel' && new Set(p.media).size !== p.media.length) return 'Hay un archivo repetido en el carrusel. Quita o cambia una de las copias.'
   for (const url of p.media) {
     if (!mediaId(url) && !publicURL(url)) return 'Usa un archivo del estudio o un enlace público con HTTPS.'
     if (p.format === 'reel' && !video(url)) return 'Los reels requieren un archivo MP4 o MOV.'
