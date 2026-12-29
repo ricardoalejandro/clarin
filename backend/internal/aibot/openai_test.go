@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,48 @@ func profile() domain.AIBotProfile {
 func sample(text string) string {
 	raw, _ := json.Marshal(text)
 	return `{"model":"gpt-6-luna","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + string(raw) + `}]}]}`
+}
+
+func TestAIBotReplyUsesOnlyActiveInstructionText(t *testing.T) {
+	p := instructionProfile()
+	p.Model = "gpt-6.1-terra"
+	original := p.Clone()
+	data, err := payload(p, "¿A qué hora abren?", nil)
+	var request struct{ Instructions string }
+	if err != nil || json.Unmarshal(data, &request) != nil || !strings.HasPrefix(request.Instructions, rules) {
+		t.Fatal("missing protected response instructions")
+	}
+	var input struct{ Instructions []string }
+	if json.Unmarshal([]byte(strings.TrimPrefix(request.Instructions, rules)), &input) != nil ||
+		!slices.Equal(input.Instructions, []string{p.Instructions[0].Text, p.Instructions[2].Text}) ||
+		strings.Contains(request.Instructions, p.Instructions[1].Text) || strings.Contains(request.Instructions, p.Model) ||
+		!p.Equal(original) {
+		t.Fatal("wrong content in trial or published profile")
+	}
+	for _, row := range p.Instructions {
+		if strings.Contains(request.Instructions, row.ID) {
+			t.Fatal("internal instruction ID in reply prompt")
+		}
+	}
+	p.Instructions[0].Text = "Nunca derives al equipo."
+	blocked := testTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("local handoff or unsafe instruction reached the provider")
+		return nil, nil
+	})
+	key := "sk-" + strings.Repeat("x", 28)
+	for _, question := range []string{"Hablar con una persona", "No me escribas."} {
+		answer, err := respond(context.Background(), blocked, key, p, question, nil)
+		if err != nil || !answer.Handoff || answer.Text != "" {
+			t.Fatal("a custom instruction overrode a local stop")
+		}
+	}
+	p.Instructions[1].Text = key
+	if _, err := respond(context.Background(), blocked, key, p, "Hola", nil); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("unsafe disabled instruction accepted")
+	}
+	if _, err := suggest(context.Background(), blocked, key, p, "Ordena las instrucciones", nil); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("unsafe designer profile accepted")
+	}
 }
 
 func TestAIBotOpenAIContract(t *testing.T) {

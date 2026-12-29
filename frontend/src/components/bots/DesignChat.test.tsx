@@ -29,6 +29,95 @@ function setup(profile = blankProfile, account = snapshot) {
 }
 
 describe('Asistente de configuración', () => {
+  const first = { id: 'b31eda6d-35ad-48e5-b0d6-c4e525014c65', text: 'Usa un emoji al saludar.' }
+  const paused = { id: '3b7734f0-5f28-4952-93cf-a4e351c73e3c', text: 'Recomienda los talleres.', disabled: true }
+  const added = { id: '987c6f3e-0dfa-49be-b5eb-68ee1f5c157c', text: 'Pide una fecha antes de sugerir un turno.' }
+  const updated = { ...first, text: 'Responde sin emojis.' }
+  const original = { ...proposed, instructions: [first, paused] }
+  const suggestion = { ...original, instructions: [updated, paused, added] }
+
+  it('revisa todas las filas, aplica solo las elegidas y puede deshacerlas', async () => {
+    const { submit, onAsk, onApply, update } = setup(original)
+    onAsk.mockResolvedValueOnce(response(suggestion))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    expect(onAsk).toHaveBeenCalledWith(original, question, [])
+    expect(screen.getByText('Antes').parentElement).toHaveTextContent(first.text)
+    expect(screen.getByText('Editada')).toBeVisible()
+    expect(screen.getByText('Nueva')).toBeVisible()
+    expect(screen.queryByText('Instrucción 2')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Incluir instrucción 3'))
+    fireEvent.click(screen.getByText('Aplicar al borrador'))
+    const selected = { ...original, instructions: [updated, paused] }
+    expect(onApply).toHaveBeenCalledWith(selected)
+    update(selected)
+    fireEvent.click(screen.getByText('Deshacer'))
+    expect(onApply).toHaveBeenLastCalledWith(original)
+  })
+  it('usa la propuesta seleccionada al refinar y descarta el contexto si el operador cambió una fila', async () => {
+    const { input, submit, onAsk, update } = setup(original)
+    onAsk.mockResolvedValueOnce(response(suggestion)).mockResolvedValueOnce(response(suggestion)).mockResolvedValueOnce(response(original))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    fireEvent.click(screen.getByLabelText('Incluir instrucción 3'))
+    fireEvent.change(input, { target: { value: 'Y ahora pide una fecha' } })
+    fireEvent.click(submit)
+    expect(onAsk).toHaveBeenLastCalledWith({ ...original, instructions: [updated, paused] }, 'Y ahora pide una fecha', [])
+    await screen.findByText('Y ahora pide una fecha')
+    const local = { ...original, instructions: [{ ...first, text: 'Pregunta siempre el nombre.' }, paused] }
+    update(local)
+    expect(screen.getByText('Aplicar al borrador')).toBeDisabled()
+    fireEvent.change(input, { target: { value: 'Revisa el último borrador' } })
+    fireEvent.click(submit)
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa el último borrador', [])
+    await screen.findByText('Revisa el último borrador')
+  })
+  it('no arrastra instrucciones antiguas tras una aclaración y una edición manual', async () => {
+    const { input, submit, onAsk, update } = setup(original)
+    const local = { ...original, instructions: [updated, paused] }
+    onAsk.mockResolvedValueOnce(response(original)).mockResolvedValueOnce(response(local))
+    fireEvent.click(submit)
+    await screen.findByText('¿Quieres ajustar algo?')
+    expect(screen.queryByText('Aplicar al borrador')).toBeNull()
+    update(local)
+    fireEvent.change(input, { target: { value: 'Revisa los cambios' } })
+    fireEvent.click(submit)
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [])
+    await screen.findByText('Revisa los cambios')
+  })
+  it.each([
+    ['borrar', [first]], ['reordenar', [paused, first]],
+    ['reanudar', [first, { ...paused, disabled: false }]], ['duplicar ID', [first, paused, { ...added, id: first.id }]],
+    ['duplicar texto', [first, paused, { ...added, text: '  USA  UN EMOJI AL SALUDAR. ' }]],
+    ['trasladar el texto a otra fila', [updated, paused, { ...added, text: first.text }]],
+    ['reemplazar la identidad', [added, paused]], ['crear en pausa', [first, paused, { ...added, disabled: true }]],
+    ['incluir un canal', [{ ...first, device: 'otro' }, paused]], ['omitir las filas', undefined],
+  ] as const)('rechaza propuestas que intentan %s', async (_label, instructions) => {
+    const { submit, input, onAsk, onApply } = setup(original)
+    onAsk.mockResolvedValueOnce(response({ ...original, instructions: instructions ? [...instructions] : undefined }))
+    fireEvent.click(submit)
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(input).toHaveValue(question)
+    expect(onApply).not.toHaveBeenCalled()
+  })
+  it('bloquea una selección parcial que excede el límite total del borrador', async () => {
+    const full = Array.from({ length: 8 }, (_, i) => ({
+      id: first.id.slice(0, -1) + i, text: i + 'a'.repeat(999),
+    }))
+    const { input, submit, onAsk } = setup({ ...original, instructions: full })
+    const shorter = { ...full[0], text: 'Pide una sede.' }
+    onAsk.mockResolvedValueOnce(response({ ...original, instructions: [shorter, ...full.slice(1), added] }))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    fireEvent.click(screen.getByLabelText('Incluir instrucción 1'))
+    expect(screen.getByRole('alert')).toHaveTextContent('8000 caracteres')
+    expect(screen.getByText('Aplicar al borrador')).toBeDisabled()
+    fireEvent.change(input, { target: { value: 'Continúa' } })
+    expect(submit).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Incluir instrucción 1'))
+    expect(screen.getByText('Aplicar al borrador')).toBeEnabled()
+    expect(submit).toBeEnabled()
+  })
   it('permite empezar sin nombre, revisar, aplicar y deshacer sin publicar', async () => {
     const { input, onApply, onAsk, onPending, update } = setup()
     onAsk.mockResolvedValueOnce(response(proposed))

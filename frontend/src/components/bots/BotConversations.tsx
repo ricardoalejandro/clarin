@@ -8,7 +8,7 @@ import {
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { api } from '@/lib/api'
 import { Avatar, input, primary, quiet, secondary } from './BotFields'
-import { botHeaders } from './useBotWorkspace'
+import { botOptions, type AccessInterruption } from './useBotWorkspace'
 import { botConversationLink, type Publication } from './botStudio'
 
 const states = {
@@ -22,7 +22,10 @@ const states = {
 type Conversation = { id: string; name: string; phone: string; state: keyof typeof states; version: string; last_at?: string }
 type Operation = { row: Conversation; action: 'takeover' | 'resume' }
 type Data = { account_id: string; publication_id: string; conversations?: Conversation[] }
-type Props = { account: string; user: string; bot: string; live: Publication; onClose: () => void; onDenied: () => void }
+type Props = {
+  account: string; user: string; bot: string; live: Publication; onClose: () => void
+  onAccessFailure: (response: { status?: number; accessInterrupted?: boolean; error?: string }, attempt: AccessInterruption) => boolean
+}
 
 function usable(data: Data | undefined, account: string, publication: string): data is Data & { conversations: Conversation[] } {
   return data?.account_id === account && data.publication_id === publication &&
@@ -49,7 +52,7 @@ function Person({ row }: { row: Conversation }) {
   </div>
 }
 
-export function BotConversations({ account, user, bot, live, onClose, onDenied }: Props) {
+export function BotConversations({ account, user, bot, live, onClose, onAccessFailure }: Props) {
   const [value, setValue] = useState('')
   const [filter, setFilter] = useState('')
   const [rows, setRows] = useState<Conversation[]>([])
@@ -66,7 +69,7 @@ export function BotConversations({ account, user, bot, live, onClose, onDenied }
     const timer = window.setTimeout(() => controller.abort(), 15000)
     const endpoint = '/api/ai-bots/' + bot + '/conversations'
     const request = (path: string, data: object) => api<Data>(endpoint + path, {
-      method: 'POST', headers: botHeaders(account, user), signal, cache: 'no-store',
+      method: 'POST', signal, ...botOptions(account, user),
       body: JSON.stringify({ publication_id: live.id, ...data }),
     })
     setBusy(operation ? 'write' : 'read')
@@ -79,7 +82,7 @@ export function BotConversations({ account, user, bot, live, onClose, onDenied }
       if (operation) {
         const response = await request('/' + operation.row.id, { version: operation.row.version, action: operation.action, confirmed: true })
         if (task.current !== controller || signal.aborted) return
-        if (response.status === 401 || response.status === 403) { onDenied(); return }
+        if (onAccessFailure(response, { action: 'conversations' })) return
         if (!response.success || response.data?.account_id !== account || response.data?.publication_id !== live.id) {
           setError(response.error || 'No se pudo confirmar el cambio. Actualiza la lista para comprobarlo.')
           return
@@ -88,7 +91,7 @@ export function BotConversations({ account, user, bot, live, onClose, onDenied }
       }
       const response = await request('', { phone })
       if (task.current !== controller || signal.aborted) return
-      if (response.status === 401 || response.status === 403) { onDenied(); return }
+      if (onAccessFailure(response, { action: 'conversations' })) return
       if (!response.success || !usable(response.data, account, live.id)) {
         setError(response.error || 'No se pudo comprobar la atención de esta línea.')
         return
@@ -104,7 +107,7 @@ export function BotConversations({ account, user, bot, live, onClose, onDenied }
         setBusy(undefined)
       }
     }
-  }, [account, user, bot, live.id, onDenied])
+  }, [account, user, bot, live.id, onAccessFailure])
   useEffect(() => {
     void refresh('')
     return () => { task.current?.abort(); task.current = null }

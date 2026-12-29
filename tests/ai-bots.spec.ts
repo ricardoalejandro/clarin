@@ -84,7 +84,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
     else if (path === '/api/notifications') result = { success: true, notifications: [], unread_count: 0 }
     else if (path.startsWith('/api/ai-bots')) {
       const req = route.request()
-      if (status !== 200) return route.fulfill({ status, json: { success: false, error: 'No se pudo comprobar el acceso.' } })
+      if (status !== 200) return route.fulfill({ status, headers: { 'X-Clarin-Response': '1' }, json: { success: false, error: 'No se pudo comprobar el acceso.' } })
       expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
       if (req.method() === 'GET') result = payload
       else {
@@ -473,6 +473,218 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   app.verify()
 })
 
+test.describe('Recuperación', () => {
+  const portal = { status: 401, contentType: 'text/html', body: '<html>Portal de acceso privado</html>' }
+  const recipients = '+51 900 000 004, +51 900 000 005'
+  const recovery = (page: Page) => page.getByRole('region', { name: 'Recupera el acceso a Clarín' })
+  const restricted = (page: Page) => page.getByRole('heading', { name: 'Acceso restringido' })
+
+  async function expectPrivate(page: Page, ...values: string[]) {
+    const persisted = await page.evaluate(items => {
+      const storage = JSON.stringify([sessionStorage, localStorage])
+      return items.some(item => storage.includes(item))
+    }, values)
+    expect(persisted).toBe(false)
+  }
+
+  async function interruptActivation(page: Page, stage: 'activate' | 'reload') {
+    const app = await openStudio(page, 1440)
+    const dialog = page.getByRole('dialog')
+    await button(page, 'Pausar').click()
+    await dialog.getByRole('button', { name: 'Pausar', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await nav(page, /WhatsApp/).click()
+    const line = page.getByRole('radio', { name: /Recepción/ })
+    const contacts = page.getByLabel(/^Números de prueba/)
+    const limit = page.getByRole('spinbutton', { name: /Consultas diarias/ })
+    await line.locator('..').click()
+    await contacts.fill(recipients)
+    await limit.fill('65')
+    await button(page, 'Activar para pruebas').click()
+    await expect(dialog).toContainText('WhatsApp QR')
+    await expect(dialog).toContainText('Solo responderá a +51900000004, +51900000005')
+
+    const calls: string[] = []
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/ai-bots')) calls.push(request.method())
+    })
+    const path = stage === 'activate' ? '/luna/activate' : ''
+    await page.route('**/api/ai-bots' + path, route => route.fulfill(portal), { times: 1 })
+    await dialog.getByRole('button', { name: 'Activar para pruebas' }).click()
+    await expect(recovery(page)).toContainText('La operación no se repetirá')
+    await expect(restricted(page)).toHaveCount(0)
+    await expect(dialog).toHaveCount(0)
+    await expect(contacts).toBeHidden()
+    return { app, calls, line, contacts, limit }
+  }
+
+  test('volver del portal conserva la línea QR y los destinatarios hasta una nueva confirmación', async ({ page }) => {
+    const { app, calls, line, contacts, limit } = await interruptActivation(page, 'activate')
+    const link = recovery(page).getByRole('link', { name: 'Abrir Clarín' })
+    await expect(link).toHaveAttribute('href', '/dashboard/bots')
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link).toHaveAttribute('rel', /noopener/)
+    await expect(link).toBeFocused()
+    await expectPrivate(page, recipients, '51900000004', '51900000005')
+    await capture(page, 'recuperacion-qr')
+    expect(calls).toEqual(['POST'])
+    // Simula el regreso de la otra pestaña sin cargar el portal real.
+    await link.evaluate(el => el.addEventListener('click', event => event.preventDefault(), { once: true }))
+    await link.click()
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(recovery(page)).toHaveCount(0)
+    await expect(line).toBeChecked()
+    await expect(contacts).toHaveValue(recipients)
+    await expect(limit).toHaveValue('65')
+    await expect(button(page, 'Activar para pruebas')).toBeEnabled()
+    expect(calls).toEqual(['POST', 'GET'])
+    expect(app.actions).toEqual(['pause'])
+
+    await button(page, 'Activar para pruebas').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Activar para pruebas' }).click()
+    await expect(page.getByText('Publicación al día')).toBeVisible()
+    expect(app.actions).toEqual(['pause', 'activate'])
+    expect(app.data.bots[0].publication).toMatchObject({
+      provider: 'whatsapp_web', audience: 'pilot', pilot_phones: ['51900000004', '51900000005'], daily_limit: 65,
+    })
+    app.verify()
+  })
+
+  test('si la publicación se completó y falló la recarga, comprueba el estado sin duplicarla', async ({ page }) => {
+    const { app, calls, line, contacts } = await interruptActivation(page, 'reload')
+    expect(app.actions).toEqual(['pause', 'activate'])
+    await button(page, 'Comprobar acceso').click()
+    await expect(page.getByText('Publicación al día')).toBeVisible()
+    await expect(button(page, 'Pausar')).toBeEnabled()
+    await expect(button(page, 'Actualizar')).toBeDisabled()
+    await expect(line).toBeChecked()
+    await expect(contacts).toHaveValue('51900000004, 51900000005')
+    expect(calls).toEqual(['POST', 'GET', 'GET'])
+    expect(app.actions).toEqual(['pause', 'activate'])
+    app.verify()
+  })
+
+  test('el borrador y las instrucciones solo reaparecen al confirmar la cuenta original', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const name = page.getByLabel('Nombre del asistente')
+    const composer = page.getByLabel('Instrucciones para configurar el asistente')
+    const draft = 'Borrador local de recepción'
+    const text = 'Conserva mi nombre y responde con frases breves'
+    await name.fill(draft)
+    await button(page, 'Configurar con IA').click()
+    await composer.fill(text)
+    await page.route('**/api/ai-bots/design', route => route.fulfill(portal), { times: 1 })
+    await composer.press('Enter')
+    await expect(recovery(page)).toBeVisible()
+    const other = fixture(false)
+    other.account_id = 'otra-cuenta'
+    other.state.bots[0].profile = { ...profile, name: 'Perfil de otra cuenta' }
+    await page.route('**/api/ai-bots', route => route.fulfill({ json: other }), { times: 1 })
+    await button(page, 'Comprobar acceso').click()
+    await expect(recovery(page)).toContainText('Aún no se pudo verificar el acceso')
+    await expect(page.getByText('Perfil de otra cuenta')).toHaveCount(0)
+    await expect(name).toBeHidden()
+    await expect(composer).toBeHidden()
+    await expectPrivate(page, draft, text)
+    await button(page, 'Comprobar acceso').click()
+    await expect(name).toBeVisible()
+    await expect(name).toHaveValue(draft)
+    await expect(composer).toHaveValue(text)
+    await expect(button(page, 'Enviar instrucciones a OpenAI')).toBeEnabled()
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('un guardado confirmado por lectura adopta la nueva revisión sin repetir el PUT', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const bot = app.data.bots[0]
+    const name = 'Luna renovada'
+    await page.getByLabel('Nombre del asistente').fill(name)
+    let writes = 0
+    await page.route('**/api/ai-bots/luna', async route => {
+      writes++
+      expect(route.request().method()).toBe('PUT')
+      const { profile, revision } = route.request().postDataJSON()
+      Object.assign(bot, { profile, revision: revision + 1, tested: false })
+      await route.fulfill(portal)
+    })
+    await button(page, 'Guardar borrador').click()
+    await expect(recovery(page)).toBeVisible()
+    await button(page, 'Comprobar acceso').click()
+    await expect(page.getByLabel('Nombre del asistente')).toHaveValue(name)
+    await expect(page.getByText('Borrador v4', { exact: true })).toBeVisible()
+    await page.getByLabel('Pregunta de prueba').fill('Hola')
+    await expect(button(page, 'Enviar prueba a OpenAI')).toBeEnabled()
+    expect(writes).toBe(1)
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('una pausa interrumpida conserva el canal editado aunque haya otra publicación', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    await nav(page, /WhatsApp/).click()
+    const qr = page.getByRole('radio', { name: /Recepción/ })
+    const contacts = page.getByLabel(/^Números de prueba/)
+    await qr.locator('..').click()
+    await contacts.fill(recipients)
+    await page.route('**/api/ai-bots/luna/pause', route => route.fulfill(portal), { times: 1 })
+    await button(page, 'Pausar').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Pausar', exact: true }).click()
+    await expect(recovery(page)).toBeVisible()
+    const bot = app.data.bots[0]
+    bot.publication = { ...bot.publication!, id: 'nueva-publicacion', daily_limit: 75 }
+    await button(page, 'Comprobar acceso').click()
+    await expect(qr).toBeChecked()
+    await expect(contacts).toHaveValue(recipients)
+    await expect(button(page, 'Pausar')).toBeEnabled()
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('un canal sin cambios locales refleja la audiencia actual al recuperar el acceso', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    await page.route('**/api/ai-bots', route => route.fulfill(portal), { times: 1 })
+    await button(page, 'Actualizar asistentes').click()
+    await expect(recovery(page)).toBeVisible()
+    const bot = app.data.bots[0]
+    bot.publication = { ...bot.publication!, id: 'nueva-publicacion', pilot_phones: ['51900000003'], daily_limit: 70 }
+    await button(page, 'Comprobar acceso').click()
+    await nav(page, /WhatsApp/).click()
+    await expect(page.getByLabel(/^Números de prueba/)).toHaveValue('51900000003')
+    await expect(page.getByRole('spinbutton', { name: /Consultas diarias/ })).toHaveValue('70')
+    await expect(page.getByText('Publicación al día')).toBeVisible()
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('un 403 confirmado por Clarín después del portal retira la prueba privada', async ({ page }) => {
+    const app = await openStudio(page, 375)
+    await nav(page, /Prueba/).click()
+    const question = page.getByLabel('Pregunta de prueba')
+    await question.fill('¿Dónde queda la sede?')
+    await page.route('**/api/ai-bots/luna/test', route => route.fulfill(portal), { times: 1 })
+    await question.press('Enter')
+    await expect(recovery(page)).toBeVisible()
+    await expect(restricted(page)).toHaveCount(0)
+    await capture(page, 'recuperacion-movil')
+    app.status(403)
+    await button(page, 'Comprobar acceso').click()
+    await expect(restricted(page)).toBeVisible()
+    await expect(recovery(page)).toHaveCount(0)
+    await expect(question).toHaveCount(0)
+    await expect(button(page, 'Gestionar clave de OpenAI')).toHaveCount(0)
+    app.status(200)
+    await button(page, 'Volver a intentar').click()
+    await nav(page, /Prueba/).click()
+    await expect(question).toHaveValue('')
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+})
+
 test('Control de acceso, reintento y conflicto sin sobrescribir', async ({ page }) => {
   const app = await openStudio(page, 1280, 'error')
   await capture(page, 'error')
@@ -537,5 +749,136 @@ for (const [width, kind] of [
   await expect(alert).toHaveCount(0)
   await expect(input).toHaveValue('')
   expect(app.actions).toEqual(['failed-test', 'test'])
+  app.verify()
+})
+
+test('al empezar por una regla se puede completar el nombre sin perderla', async ({ page }) => {
+  const app = await openStudio(page, 375, 'empty')
+  await nav(page, /Instrucciones/).click()
+  await page.getByRole('button', { name: /^Usa como máximo un emoji/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Guardar', exact: true }).click()
+  await expect(button(page, 'Guardar')).toBeDisabled()
+  await button(page, 'Añade un nombre en Perfil para guardar').click()
+  await page.getByLabel('Nombre del asistente').fill('Recepción')
+  await button(page, 'Guardar').click()
+  await expect(page.getByText('Borrador guardado.')).toBeVisible()
+  expect(app.data.bots[0].profile.instructions).toEqual([expect.objectContaining({ text: 'Usa como máximo un emoji por respuesta.' })])
+  expect(app.actions).toEqual(['save'])
+  app.verify()
+})
+
+test('deshacer la primera instrucción guardada de un perfil antiguo la elimina expresamente', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const bot = app.data.bots[0]
+  expect(bot.profile.instructions).toBeUndefined()
+  await button(page, 'Configurar con IA').click()
+  await page.route('**/api/ai-bots/design', async route => {
+    const { profile } = route.request().postDataJSON()
+    const next = { ...profile, instructions: [{ id: 'a01ee9fc-0bc2-4b24-9dcb-ade5a2134637', text: 'Saluda solo al inicio.' }] }
+    await route.fulfill({ json: { proposal: { message: 'Propongo una regla para el saludo.', profile: next } } })
+  })
+  const composer = page.getByLabel('Instrucciones para configurar el asistente')
+  await composer.fill('Saluda solo al inicio')
+  await composer.press('Enter')
+  await button(page, 'Aplicar al borrador').click()
+  await button(page, /^Guardar/).click()
+  await expect(button(page, 'Probar bot')).toHaveAttribute('aria-pressed', 'true')
+  expect(bot.profile.instructions).toHaveLength(1)
+  await button(page, 'Configurar con IA').click()
+  await button(page, 'Deshacer').click()
+  await expect(page.getByText('Empieza con un ejemplo')).toBeVisible()
+  await button(page, /^Guardar/).click()
+  await expect(button(page, 'Probar bot')).toHaveAttribute('aria-pressed', 'true')
+  expect(bot.profile.instructions).toEqual([])
+  expect(app.actions).toEqual(['save', 'save'])
+  app.verify()
+})
+
+for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y revisión de IA a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const dialog = page.getByRole('dialog')
+  const rows = page.getByRole('list', { name: 'Instrucciones del borrador' })
+  const instructions = nav(page, /Instrucciones/)
+  const composer = page.getByLabel('Instrucciones para configurar el asistente')
+  const rules = ['Saluda con un emoji.', 'Pregunta qué sede prefiere.', 'Envía solo información verificada.']
+  const corrected = 'Saluda sin emojis y usa el nombre si lo conoces.'
+  const added = 'Termina con una sola pregunta breve.'
+  await instructions.click()
+  await expect(button(page, 'Añadir instrucción')).toBeVisible()
+  await capture(page, 'reglas-inicio-' + width)
+  const input = dialog.getByRole('textbox', { name: 'Instrucción', exact: true })
+  const save = dialog.getByRole('button', { name: 'Guardar', exact: true })
+  for (const [index, text] of rules.entries()) {
+    await button(page, 'Añadir instrucción').click()
+    await expect(input).toBeFocused()
+    if (!index) {
+      await dialog.getByRole('button', { name: 'Emojis', exact: true }).click()
+      await expect(input).not.toHaveValue('')
+      await capture(page, 'reglas-editor-' + width)
+    } else {
+      await input.fill(rules[0].toUpperCase())
+      await expect(save).toBeDisabled()
+    }
+    await input.fill(text)
+    await save.click()
+    await expect(rows.getByRole('listitem')).toHaveCount(index + 1)
+  }
+  await button(page, 'Editar instrucción 2').click()
+  await input.fill('Pregunta qué sede de atención le queda más cerca.')
+  await save.click()
+  await button(page, 'Pausar instrucción 2').click()
+  await expect(button(page, 'Reanudar instrucción 2')).toBeEnabled()
+  await button(page, 'Eliminar instrucción 3').click()
+  await dialog.getByRole('button', { name: 'Cancelar' }).click()
+  await expect(rows.getByRole('listitem')).toHaveCount(3)
+  await capture(page, 'reglas-lista-' + width)
+  const oldPublication = app.data.bots[0].publication
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  const current = app.data.bots[0].profile
+  expect(current.instructions?.map(row => row.text)).toEqual([rules[0], 'Pregunta qué sede de atención le queda más cerca.', rules[2]])
+  expect(current.instructions?.[1].disabled).toBe(true)
+  expect(app.data.bots[0].tested).toBe(false)
+  await instructions.click()
+  await button(page, 'Configurar por chat').click()
+  await expect(button(page, 'Organizar mis instrucciones')).toBeVisible()
+  await button(page, 'Organizar mis instrucciones').click()
+  await expect(composer).toHaveValue(/Revisa todas las instrucciones/)
+  expect(app.actions).toEqual(['save'])
+  const received: Assistant['profile'][] = []
+  await page.route('**/api/ai-bots/design', async route => {
+    const { profile: draft } = route.request().postDataJSON()
+    received.push(draft)
+    const next = { ...draft, instructions: [
+      { ...draft.instructions[0], text: corrected }, ...draft.instructions.slice(1),
+      { id: 'a01ee9fc-0bc2-4b24-9dcb-ade5a2134637', text: added },
+    ] }
+    return route.fulfill({ json: { success: true, proposal: { message: 'Ajusté el saludo y propongo una regla para cerrar la conversación.', profile: next } } })
+  })
+  await composer.fill('Ya no uses emojis al saludar y cierra cada mensaje con una pregunta breve.')
+  await composer.press('Enter')
+  const chat = page.getByRole('region', { name: 'Configuración por chat' })
+  await chat.getByText('Revisar 2 cambios').click()
+  expect(received).toEqual([current])
+  await expect(chat.getByText('Editada', { exact: true })).toBeVisible()
+  await expect(chat.getByText('Nueva', { exact: true })).toBeVisible()
+  await expect(chat.locator('dd').first()).toContainText(rules[0])
+  await expect(chat.locator('dd').first()).toContainText(corrected)
+  await capture(page, 'reglas-propuesta-' + width)
+  await chat.getByLabel('Incluir instrucción 4').uncheck()
+  await button(page, 'Aplicar al borrador').click()
+  await expect(rows).toContainText(corrected)
+  await expect(rows).not.toContainText(added)
+  await expect(rows.getByRole('listitem')).toHaveCount(3)
+  expect(app.data.bots[0].profile).toEqual(current)
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  expect(app.data.bots[0].profile.instructions).toEqual([{ ...current.instructions![0], text: corrected }, ...current.instructions!.slice(1)])
+  expect(app.data.bots[0].publication).toEqual(oldPublication)
+  await instructions.click()
+  await button(page, 'Eliminar instrucción 3').click()
+  await dialog.getByRole('button', { name: 'Eliminar', exact: true }).click()
+  await expect(rows.getByRole('listitem')).toHaveCount(2)
+  expect(app.actions).toEqual(['save', 'save'])
   app.verify()
 })

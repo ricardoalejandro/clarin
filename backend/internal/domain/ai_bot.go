@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
@@ -13,18 +15,61 @@ import (
 )
 
 const (
-	AIBotMaxMessage   = 2000
-	AIBotMaxReply     = 1200
-	AIBotMaxDaily     = 500
-	AIBotAccountDaily = 1000
-	AIBotTrialsDaily  = 50
-	AIBotMaxBots      = 20
-	DefaultAIBotModel = "gpt-6-luna"
+	AIBotMaxMessage         = 2000
+	AIBotMaxReply           = 1200
+	AIBotMaxDaily           = 500
+	AIBotAccountDaily       = 1000
+	AIBotTrialsDaily        = 50
+	AIBotMaxBots            = 20
+	AIBotMaxInstructions    = 20
+	AIBotMaxInstructionText = 1000
+	AIBotMaxInstructionSum  = 8000
+	DefaultAIBotModel       = "gpt-6-luna"
 )
 
 // Only models with a tested Responses contract and a bounded inference budget.
 func AIBotModels() []string {
 	return []string{DefaultAIBotModel, "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"}
+}
+
+type AIBotInstruction struct {
+	ID       string `json:"id"`
+	Text     string `json:"text"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
+func (i AIBotInstruction) NormalizedText() string {
+	return strings.ToLower(strings.Join(strings.Fields(i.Text), " "))
+}
+
+type AIBotInstructions []AIBotInstruction
+
+// A missing list is a legacy update. Reject null lists and null flags:
+// encoding/json otherwise silently turns a null disabled flag into false.
+func (list *AIBotInstructions) UnmarshalJSON(data []byte) error {
+	var rows []struct {
+		ID       string          `json:"id"`
+		Text     string          `json:"text"`
+		Disabled json.RawMessage `json:"disabled"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if !utf8.Valid(data) || decoder.Decode(&rows) != nil || rows == nil {
+		return errors.New("Revisa la lista de instrucciones.")
+	}
+	next := make(AIBotInstructions, len(rows))
+	for i, row := range rows {
+		next[i] = AIBotInstruction{ID: row.ID, Text: row.Text}
+		switch string(row.Disabled) {
+		case "", "false":
+		case "true":
+			next[i].Disabled = true
+		default:
+			return errors.New("Revisa el estado de las instrucciones.")
+		}
+	}
+	*list = next
+	return nil
 }
 
 type AIBotProfile struct {
@@ -36,6 +81,20 @@ type AIBotProfile struct {
 	Boundaries  string `json:"boundaries"`
 	Knowledge   string `json:"knowledge"`
 	Examples    string `json:"examples"`
+	// Omission preserves existing rows on a legacy update. An explicit [] clears them.
+	Instructions AIBotInstructions `json:"instructions,omitzero"`
+}
+
+func (p AIBotProfile) Clone() AIBotProfile {
+	p.Instructions = slices.Clone(p.Instructions)
+	return p
+}
+
+func (p AIBotProfile) Equal(other AIBotProfile) bool {
+	return p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
+		p.Personality == other.Personality && p.Topics == other.Topics &&
+		p.Boundaries == other.Boundaries && p.Knowledge == other.Knowledge &&
+		p.Examples == other.Examples && slices.Equal(p.Instructions, other.Instructions)
 }
 
 // Profiles written before model selection always run with their original model.
@@ -180,6 +239,39 @@ func (p *AIBotProfile) ValidateDraft() error {
 	default:
 		return errors.New("Elige un tono disponible.")
 	}
+	return p.validateInstructions()
+}
+
+func (p *AIBotProfile) validateInstructions() error {
+	if len(p.Instructions) > AIBotMaxInstructions {
+		return errors.New("Puedes añadir hasta 20 instrucciones por asistente.")
+	}
+	// Trimming a copy must never change another draft sharing its backing array.
+	rows := slices.Clone(p.Instructions)
+	ids, texts := map[string]bool{}, map[string]bool{}
+	total := 0
+	for index := range rows {
+		row := &rows[index]
+		id, err := uuid.Parse(row.ID)
+		if err != nil || id == uuid.Nil || id.String() != row.ID || ids[row.ID] {
+			return errors.New("Cada instrucción debe tener un identificador válido y único.")
+		}
+		ids[row.ID] = true
+		row.Text = strings.TrimSpace(row.Text)
+		if row.Text == "" || !SafeAIBotText(row.Text, AIBotMaxInstructionText) {
+			return errors.New("Escribe entre 1 y 1000 caracteres por instrucción y evita incluir claves.")
+		}
+		total += utf8.RuneCountInString(row.Text)
+		if total > AIBotMaxInstructionSum {
+			return errors.New("Las instrucciones pueden sumar hasta 8000 caracteres.")
+		}
+		text := row.NormalizedText()
+		if texts[text] {
+			return errors.New("Quita las instrucciones repetidas, incluidas las desactivadas.")
+		}
+		texts[text] = true
+	}
+	p.Instructions = rows
 	return nil
 }
 

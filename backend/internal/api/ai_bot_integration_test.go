@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,9 +88,13 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	trials := 0
 	designs := 0
 	profile := domain.AIBotProfile{Name: "Luna", Model: "gpt-6.2-sol", Tone: "friendly", Personality: "Directa", Topics: "Horarios", Boundaries: "No confirmar citas", Knowledge: "9 a 18"}
+	profile.Instructions = []domain.AIBotInstruction{
+		{ID: uuid.NewString(), Text: "Escribe la hora en formato de 24 horas."},
+		{ID: uuid.NewString(), Text: "Incluye un saludo.", Disabled: true},
+	}
 	s.registerAIBotProvider(protected, func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 		trials++
-		if secret != key || p != profile {
+		if secret != key || !p.Equal(profile) {
 			t.Error("trial input changed")
 		}
 		if q == "Sí, por favor" {
@@ -107,11 +112,15 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		return domain.AIBotReply{Text: "De 9 a 18."}, nil
 	}, func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (aibot.Design, error) {
 		designs++
-		if secret != key || p.Model != "gpt-6.1-terra" || q != "Atiende consultas de horarios." || len(h) != 1 {
+		if secret != key || p.Model != "gpt-6.1-terra" || q != "Atiende consultas de horarios." || len(h) != 1 ||
+			!slices.Equal(p.Instructions, profile.Instructions) {
 			t.Error("unexpected configuration input")
+			return aibot.Design{}, aibot.ErrUnsafe
 		}
 		p.Name = "Luz"
 		p.Topics = "Horarios de atención"
+		p.Instructions[1].Text = "Incluye un saludo inicial."
+		p.Instructions = append(p.Instructions, domain.AIBotInstruction{ID: uuid.NewString(), Text: "Escribe frases cortas."})
 		return aibot.Design{Message: "¿Qué horario quieres comunicar?", Profile: p}, nil
 	})
 	type body = map[string]any
@@ -160,6 +169,10 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	bad := profile
 	bad.Knowledge = key
 	request("POST", "", body{"profile": bad}, 400, true)
+	bad = profile.Clone()
+	bad.Instructions[1].Text = key
+	request("POST", "", body{"profile": bad}, 400, true)
+	request("POST", "/design", body{"profile": bad, "key_revision": 1, "question": "Organiza las instrucciones."}, 400, true)
 	var created struct {
 		ID uuid.UUID `json:"bot_id"`
 	}
@@ -176,7 +189,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatal("local handoff called provider")
 	}
 	request("POST", path+"/activate", activate, 409, true)
-	setup := body{"key_revision": 1, "profile": body{"tone": "friendly", "model": "gpt-6.1-terra"},
+	setup := body{"key_revision": 1, "profile": body{"tone": "friendly", "model": "gpt-6.1-terra", "instructions": profile.Instructions},
 		"question": "Atiende consultas de horarios.", "history": []domain.AIBotTurn{{Question: "Ayúdame", Answer: "¿A qué se dedica?"}}}
 	request("POST", "/design", setup, 403, false)
 	setup["key_revision"] = 2
@@ -192,7 +205,10 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		Proposal aibot.Design `json:"proposal"`
 	}
 	check(json.Unmarshal(request("POST", "/design", setup, 200, true), &proposed))
-	if designs != 1 || proposed.Proposal.Profile.Name != "Luz" || proposed.Proposal.Profile.Model != "gpt-6.1-terra" {
+	rows := proposed.Proposal.Profile.Instructions
+	if designs != 1 || proposed.Proposal.Profile.Name != "Luz" || proposed.Proposal.Profile.Model != "gpt-6.1-terra" ||
+		len(rows) != 3 || rows[0] != profile.Instructions[0] || rows[1].ID != profile.Instructions[1].ID || !rows[1].Disabled ||
+		rows[1].Text != "Incluye un saludo inicial." || rows[2].Disabled || rows[2].Text != "Escribe frases cortas." {
 		t.Fatal("designer suggested or spent outside its scope")
 	}
 	request("POST", path+"/activate", activate, 409, true)
@@ -232,7 +248,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		State repository.AIBotOverview `json:"state"`
 	}
 	check(json.Unmarshal(request("GET", "", nil, 200, true), &overview))
-	if len(overview.State.Bots) != 1 || overview.State.Bots[0].Profile != profile || !overview.State.Bots[0].Tested || overview.State.Trials != 4 ||
+	if len(overview.State.Bots) != 1 || !overview.State.Bots[0].Profile.Equal(profile) || !overview.State.Bots[0].Tested || overview.State.Trials != 4 ||
 		overview.State.Bots[0].Publication == nil || !overview.State.Bots[0].Publication.Ready {
 		t.Fatal("unexpected state after activation")
 	}
@@ -311,7 +327,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		allowed: func(context.Context, uuid.UUID) (bool, error) { return permitted, nil },
 		respond: func(_ context.Context, secret string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 			answered++
-			if secret != key || p != profile {
+			if secret != key || !p.Equal(profile) {
 				t.Error("worker disclosed the wrong account or profile")
 			}
 			if q == "Suspender" {

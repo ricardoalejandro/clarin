@@ -1,11 +1,108 @@
 package domain
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 )
+
+func TestAIBotInstructionJSONAndIsolation(t *testing.T) {
+	const row = `{"id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","text":"Saluda."`
+	for _, invalid := range []string{
+		`null`, `{}`, `[` + row + `,"disabled":null}]`, `[` + row + `,"disabled":"false"}]`,
+		`[` + row + `,"enabled":true}]`, `[` + row + `,"disabled":0}]`,
+	} {
+		var p AIBotProfile
+		if json.Unmarshal([]byte(`{"tone":"friendly","instructions":`+invalid+`}`), &p) == nil {
+			t.Fatal("malformed list or activation state accepted")
+		}
+	}
+	for _, tc := range []struct {
+		fragment string
+		empty    bool
+	}{
+		{"", false},
+		{`,"instructions":[]`, true},
+	} {
+		var p AIBotProfile
+		if err := json.Unmarshal([]byte(`{"tone":"friendly"`+tc.fragment+`}`), &p); err != nil || p.ValidateDraft() != nil {
+			t.Fatal("expected a valid empty draft")
+		}
+		body, err := json.Marshal(p)
+		if err != nil || (p.Instructions != nil) != tc.empty || strings.Contains(string(body), `"instructions":[]`) != tc.empty ||
+			strings.Contains(string(body), `"instructions":null`) {
+			t.Fatal("lost distinction between a legacy profile and an explicit clear")
+		}
+	}
+	p := AIBotProfile{Tone: "friendly", Instructions: []AIBotInstruction{
+		{ID: uuid.NewString(), Text: "  Saluda\ncon calidez.  "},
+		{ID: uuid.NewString(), Text: "Usa viñetas.", Disabled: true},
+	}}
+	copy := p
+	if copy.ValidateDraft() != nil || copy.Instructions[0].Text != "Saluda\ncon calidez." || p.Instructions[0].Text != "  Saluda\ncon calidez.  " {
+		t.Fatal("validation did not trim a private copy")
+	}
+	data, err := json.Marshal(copy)
+	var roundTrip AIBotProfile
+	if err != nil || strings.Contains(string(data), `"disabled":false`) || json.Unmarshal(data, &roundTrip) != nil || !copy.Equal(roundTrip) {
+		t.Fatal("lost instructions, order or disabled state")
+	}
+	for _, change := range []func([]AIBotInstruction){
+		func(rows []AIBotInstruction) { rows[0].ID = uuid.NewString() },
+		func(rows []AIBotInstruction) { rows[0].Text = "Saluda." },
+		func(rows []AIBotInstruction) { rows[0].Disabled = true },
+		func(rows []AIBotInstruction) { rows[0], rows[1] = rows[1], rows[0] },
+	} {
+		updated := copy.Clone()
+		change(updated.Instructions)
+		if updated.Equal(copy) || !copy.Equal(roundTrip) {
+			t.Fatal("instruction edits must remain isolated and invalidate equality")
+		}
+	}
+}
+
+func TestAIBotInstructionValidation(t *testing.T) {
+	const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	first := AIBotInstruction{ID: id, Text: "Saluda con calidez."}
+	for name, row := range map[string]AIBotInstruction{
+		"missing":       {Text: "Otra"},
+		"nil":           {ID: uuid.Nil.String(), Text: "Otra"},
+		"uppercase":     {ID: strings.ToUpper(id), Text: "Otra"},
+		"short":         {ID: strings.ReplaceAll(id, "-", ""), Text: "Otra"},
+		"same id":       {ID: id, Text: "Otra"},
+		"same text":     {ID: uuid.NewString(), Text: "  SALUDA\tcon\n calidez. ", Disabled: true},
+		"blank":         {ID: uuid.NewString(), Text: "\t\n  "},
+		"secret":        {ID: uuid.NewString(), Text: "sk-" + strings.Repeat("x", 30), Disabled: true},
+		"control":       {ID: uuid.NewString(), Text: "a\x00b"},
+		"invalid UTF-8": {ID: uuid.NewString(), Text: "\xff"},
+		"too long":      {ID: uuid.NewString(), Text: strings.Repeat("🟢", 1001)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := AIBotProfile{Tone: "friendly", Instructions: []AIBotInstruction{first, row}}
+			if p.ValidateDraft() == nil {
+				t.Fatal("invalid instruction accepted")
+			}
+		})
+	}
+	for _, size := range []int{1, 1000} {
+		p := AIBotProfile{Tone: "friendly"}
+		count := min(AIBotMaxInstructions, AIBotMaxInstructionSum/size)
+		for i := range count {
+			p.Instructions = append(p.Instructions, AIBotInstruction{
+				ID: uuid.NewString(), Text: string(rune('a'+i)) + strings.Repeat("🟢", size-1), Disabled: i%2 == 0,
+			})
+		}
+		if p.ValidateDraft() != nil {
+			t.Fatal("valid Unicode or row limit rejected")
+		}
+		p.Instructions = append(p.Instructions, first)
+		if p.ValidateDraft() == nil {
+			t.Fatal("row or total character limit bypassed")
+		}
+	}
+}
 
 func TestAIBotLimitsAndEscalation(t *testing.T) {
 	for _, question := range []string{"¿Un asesor, por favor?", "asesora", "Quiero hablar con una persona", "No me escriban", "No quiero más mensajes", "Quiero hablar con alguien", "Quiero una persona", "STOP", "operadora", "Un agente", "sk-" + strings.Repeat("a", 20), strings.Repeat("ñ", AIBotMaxMessage+1)} {

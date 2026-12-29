@@ -3,16 +3,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, ChevronDown, KeyRound, Loader2, RotateCcw, Sparkles, Undo2 } from 'lucide-react'
 import { button, card, primary, quiet } from './BotFields'
-import { botModelName, defaultBotModel, profileDiffers, trialFailure, trialHistory, type Profile, type Snapshot, type TrialTurn } from './botStudio'
-import type { Proposal, Result } from './useBotWorkspace'
-
-const labels = {
-  name: 'Nombre', tone: 'Tono de voz', personality: 'Personalidad', topics: 'Qué puede responder',
-  boundaries: 'Cuándo derivar al equipo', knowledge: 'Información verificada', examples: 'Ejemplos',
-}
-const tones = { friendly: 'Cercano', professional: 'Profesional', concise: 'Directo' }
-const fields = Object.keys(labels) as Array<keyof typeof labels>
-type Suggestion = { base: Profile; next: Profile; applied: boolean }
+import { botModelName, profileDiffers, trialFailure, trialHistory, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import { draftChanges, selectedProfile, validProposal } from './designProposal'
+import { instructionError } from './instructions'
+import type { Result } from './useBotWorkspace'
+type Suggestion = { base: Profile; next: Profile; applied: boolean; partial?: boolean }
 type Props = {
   profile: Profile
   snapshot: Snapshot
@@ -26,34 +21,37 @@ type Props = {
   onPending: (value: boolean) => void
 }
 
-function validProposal(proposal: Proposal | undefined, base: Profile): proposal is Proposal {
-  const next = proposal?.profile
-  return !!next && typeof proposal?.message === 'string' && !!proposal.message.trim() &&
-    (base.model || defaultBotModel) === (next.model || defaultBotModel) &&
-    Object.hasOwn(tones, next.tone) && Object.keys(next).every(field => field === 'model' || Object.hasOwn(labels, field)) &&
-    fields.every(field => typeof next[field] === 'string' && (!base[field].trim() || !!next[field].trim()))
-}
-
 export function DesignChat({ profile, snapshot, visible, busy, stale, sending, onKey, onAsk, onApply, onPending }: Props) {
   const [question, setQuestion] = useState('')
   const [turns, setTurns] = useState<TrialTurn[]>([])
+  const [lastDraft, setLastDraft] = useState<Profile>()
   const [suggestion, setSuggestion] = useState<Suggestion>()
+  const [excluded, setExcluded] = useState<Set<string>>(() => new Set())
   const [failure, setFailure] = useState('')
   const composer = useRef<HTMLTextAreaElement>(null)
+  const refocus = useRef(false)
   const log = useRef<HTMLDivElement>(null)
   const { state } = snapshot
-  const outdated = suggestion && profileDiffers(suggestion.applied ? suggestion.next : suggestion.base, profile)
+  const outdated = lastDraft && profileDiffers(lastDraft, profile)
   const pending = suggestion && !suggestion.applied
-  const changed = suggestion ? fields.filter(field => suggestion.base[field] !== suggestion.next[field]) : []
+  const changes = suggestion ? draftChanges(suggestion.base, suggestion.next) : []
+  const ruleCount = changes.filter(change => change.rule).length
+  const selected = suggestion ? selectedProfile(suggestion.base, suggestion.next, excluded) : profile
+  const invalid = pending && !outdated && excluded.size ? instructionError(selected.instructions || []) : ''
   const reason = !snapshot.encryption_ready ? 'El servidor necesita cifrado para usar OpenAI.' :
     !state.configured ? 'Conecta la clave de la cuenta para configurar por chat.' :
     state.trials >= snapshot.trial_limit || state.requests >= snapshot.account_limit ? 'Se agotó el cupo diario de consultas privadas.' : ''
-  const canSend = !busy && !stale && !reason && !!question.trim()
+  const canSend = !busy && !stale && !reason && !invalid && !!question.trim()
   const unsaved = !!pending || !!question.trim()
   useEffect(() => { onPending(unsaved) }, [onPending, unsaved])
   useEffect(() => {
     if (visible && log.current) log.current.scrollTop = sending || turns.length ? log.current.scrollHeight : 0
   }, [turns, visible, sending, suggestion])
+  useEffect(() => {
+    if (!refocus.current || busy) return
+    refocus.current = false
+    if (visible) composer.current?.focus({ preventScroll: true })
+  }, [turns, busy, visible])
 
   function edit(value: string) {
     setFailure('')
@@ -62,7 +60,9 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
 
   function clear() {
     setTurns([])
+    setLastDraft(undefined)
     setSuggestion(undefined)
+    setExcluded(new Set())
     edit('')
     composer.current?.focus()
   }
@@ -72,24 +72,31 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
     setFailure('')
     // A refinement includes the full pending proposal. If the operator edited
     // the draft, that draft takes precedence over all unaccepted changes.
-    const input = pending && !outdated ? suggestion.next : profile
-    const recent = outdated ? [] : turns
+    const input = pending && !outdated ? selected : profile
+    // A rejected proposal may still be described in the old conversation.
+    // Refine only the selected draft, without reintroducing rejected changes.
+    const recent = outdated || excluded.size || suggestion?.partial ? [] : turns
     const result = await onAsk(input, question.trim(), trialHistory(recent))
     if (!result) return
     const proposal = result.result.proposal
-    if (!validProposal(proposal, profile)) {
+    if (!validProposal(proposal, input)) {
       setFailure(result.trialError || trialFailure())
       return
     }
+    // Keep the context even when the designer only asks a question. Any
+    // manual edit must invalidate that conversation before the next request.
+    setLastDraft(profile)
+    setExcluded(new Set())
     setSuggestion(profileDiffers(proposal.profile, profile) ? { base: profile, next: proposal.profile, applied: false } : undefined)
+    refocus.current = true
     setTurns([...recent.slice(-19), { question: question.trim(), answer: proposal.message, handoff: false }])
     setQuestion('')
-    requestAnimationFrame(() => { if (composer.current?.offsetWidth) composer.current.focus() })
   }
 
   const sample = profile.topics
     ? 'Quiero que explique paso a paso las respuestas complejas y use un tono cálido. Conserva los datos y los límites actuales.'
     : 'Quiero un asistente para mi negocio. Su nombre será '
+  const organize = 'Revisa todas las instrucciones y el perfil. Organiza las pautas de respuesta en reglas individuales, corrige las que se repiten y conserva los datos y los límites de atención.'
   return <section className={visible ? card : 'hidden'} aria-label="Configuración por chat">
     <header className="flex shrink-0 items-center gap-2.5 border-b border-slate-100 px-4 py-3">
       <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700"><Sparkles size={18} /></span>
@@ -104,10 +111,18 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
       {!turns.length && !sending && <div className="mx-auto flex min-h-full max-w-sm flex-col justify-center px-1 py-3">
         <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-emerald-100 bg-white text-emerald-700 shadow-sm"><Sparkles size={23} /></div>
         <h3 className="text-base font-semibold tracking-tight text-slate-900">{profile.topics ? '¿Qué quieres mejorar?' : '¿Cómo quieres que atienda?'}</h3>
-        <p className="mt-1.5 text-[13px] leading-5 text-slate-600">Cuéntame qué haces, cómo debe hablar y cuándo prefieres atender tú. Te propondré cambios para que los revises.</p>
-        <button type="button" className={button + ' mt-5 !shrink !justify-start border border-slate-200 bg-white !py-3 text-left text-xs text-emerald-800 shadow-sm hover:border-emerald-400'} onClick={() => { edit(sample); composer.current?.focus() }}>
-          {profile.topics ? 'Mejorar el tono y dar más detalle' : 'Ayúdame a empezar'}<ArrowUp size={15} className="ml-auto shrink-0 rotate-45" />
-        </button>
+        <p className="mt-1.5 text-[13px] leading-5 text-slate-600">{profile.topics || profile.instructions?.length
+          ? 'Revisaré el perfil y todas las instrucciones. Podrás elegir qué cambios aplicar al borrador.'
+          : 'Cuéntame qué haces, cómo debe hablar y cuándo prefieres atender tú. Te propondré cambios para que los revises.'}</p>
+        <div className="mt-5 grid gap-2">
+          {[
+            ...(profile.personality || profile.topics || profile.instructions?.length ? [{ title: 'Organizar mis instrucciones', text: organize }] : []),
+            { title: profile.topics ? 'Mejorar el tono y dar más detalle' : 'Ayúdame a empezar', text: sample },
+          ].map(item => <button key={item.title} type="button" className={button + ' !shrink !justify-start border border-slate-200 bg-white !py-3 text-left text-xs text-emerald-800 shadow-sm hover:border-emerald-400'}
+            onClick={() => { edit(item.text); composer.current?.focus() }}>
+            {item.title}<ArrowUp aria-hidden size={15} className="ml-auto shrink-0 rotate-45" />
+          </button>)}
+        </div>
       </div>}
       <div role="log" aria-label="Mensajes de configuración" className="space-y-4 text-[13px] leading-5 text-slate-800 [overflow-wrap:anywhere]">
         {turns.map((turn, index) => <div key={index} className="space-y-3">
@@ -121,22 +136,46 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
       </div>
       {suggestion && !sending && <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
         {pending && <>
-          <details key={turns.length} className="group peer text-xs">
+          <details key={turns.length} className="group peer text-xs" onToggle={event => {
+            if (event.currentTarget.open) event.currentTarget.querySelector('summary')?.scrollIntoView?.({ block: 'start' })
+          }}>
             <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-semibold text-slate-800">
-              Revisar {changed.length} {changed.length === 1 ? 'cambio' : 'cambios'}<ChevronDown className="shrink-0 group-open:rotate-180" size={15} aria-hidden />
+              Revisar {changes.length} {changes.length === 1 ? 'cambio' : 'cambios'}<ChevronDown className="shrink-0 group-open:rotate-180" size={15} aria-hidden />
             </summary>
-            <dl className="space-y-3 border-t border-slate-100 py-3">
-              {changed.map(key => <div key={key}>
-                <dt className="mb-1 font-semibold text-emerald-800">{labels[key]}</dt>
-                <dd className="whitespace-pre-wrap leading-5 text-slate-700 [overflow-wrap:anywhere]">{key === 'tone' ? tones[suggestion.next.tone] : suggestion.next[key]}</dd>
+            <dl className="mb-3 divide-y divide-slate-100 border-y border-slate-100">
+              {changes.map(({ id, label, rule, before, after, paused }) => <div key={id} className="pb-3">
+                <dt><label className="flex min-h-11 cursor-pointer flex-wrap items-center gap-2 font-semibold text-slate-800">
+                  <input type="checkbox" aria-label={'Incluir ' + label.toLowerCase()} checked={!excluded.has(id)} disabled={busy || stale || !!outdated}
+                    className="h-4 w-4 shrink-0 accent-emerald-700" onChange={() => setExcluded(previous => {
+                      const updated = new Set(previous)
+                      if (!updated.delete(id)) updated.add(id)
+                      return updated
+                    })} />
+                  {label}{rule && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">{rule}</span>}
+                  {paused && <span className="text-[11px] font-normal text-slate-500">En pausa</span>}
+                </label></dt>
+                <dd className="space-y-1.5 whitespace-pre-wrap leading-5 [overflow-wrap:anywhere]">
+                  {before && <p className="text-slate-500"><span className="mr-1.5 font-semibold">Antes</span>{before}</p>}
+                  <p className={excluded.has(id) ? 'text-slate-500' : 'text-slate-800'}><span className="mr-1.5 font-semibold text-emerald-800">Propuesta</span>{after}</p>
+                </dd>
               </div>)}
             </dl>
           </details>
           {outdated ? <p className="mb-3 text-xs leading-5 text-amber-800">El borrador cambió. Escribe de nuevo para usar la última versión.</p> :
-            <p className="mb-3 text-xs leading-5 text-slate-600 peer-open:hidden max-[460px]:hidden">{changed.map(key => labels[key]).join(' · ')}</p>}
+            <p className="mb-3 text-xs leading-5 text-slate-600 peer-open:hidden">{[
+              ...(ruleCount ? [ruleCount === 1 ? '1 instrucción' : ruleCount + ' instrucciones'] : []),
+              ...changes.filter(change => !change.rule).map(change => change.label),
+            ].join(' · ')}</p>}
+          {!!excluded.size && <p className="mb-2 text-xs text-slate-600">{changes.length - excluded.size} de {changes.length} seleccionados</p>}
+          {invalid && <p role="alert" className="mb-2 text-xs leading-5 text-amber-800">{invalid}</p>}
           <div className="flex flex-wrap items-center gap-1">
-            <button type="button" className={primary + ' flex-1 !shrink !px-2 !text-xs'} disabled={busy || stale || !!outdated}
-              onClick={() => { onApply(suggestion.next); setSuggestion({ ...suggestion, applied: true }) }}>Aplicar al borrador</button>
+            <button type="button" className={primary + ' flex-1 !shrink !px-2 !text-xs'} disabled={busy || stale || !!outdated || !!invalid || excluded.size === changes.length}
+              onClick={() => {
+                onApply(selected)
+                setLastDraft(selected)
+                setExcluded(new Set())
+                setSuggestion({ ...suggestion, next: selected, applied: true, partial: !!excluded.size })
+              }}>Aplicar al borrador</button>
             <button type="button" disabled={busy} onClick={clear} className={quiet + ' !px-2 !text-xs'}>Descartar</button>
           </div>
         </>}

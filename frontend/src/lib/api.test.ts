@@ -372,6 +372,94 @@ describe('auth session evidence', () => {
   })
 })
 
+describe('verified access for sensitive JSON operations', () => {
+  const endpoint = '/api/ai-bots'
+  const json = { 'Content-Type': 'application/json; charset=utf-8' }
+  const verified = { ...json, 'X-Clarin-Response': '1' }
+  const html = { 'Content-Type': 'text/html; charset=utf-8' }
+  const portal = '<html>Private access portal</html>'
+  const denial = '{"success":false,"error":"Sin permiso para gestionar asistentes."}'
+  const interrupted = { success: false, status: 503, accessInterrupted: true, error: 'No se pudo verificar el acceso a Clarín.' }
+
+  beforeEach(() => {
+    localStorage.setItem('token', 'cookie-session')
+    localStorage.setItem(AUTH_REFRESHED_KEY, String(Date.now() - 1000))
+  })
+
+  it.each([
+    ['HTML 401', 401, portal, html],
+    ['HTML 403', 403, portal, html],
+    ['HTML 200', 200, portal, html],
+    ['empty 401', 401, null, { 'Content-Length': '0' }],
+    ['empty marked 401', 401, null, { ...verified, 'Content-Length': '0' }],
+    ['unmarked JSON 401', 401, denial, json],
+    ['unmarked JSON 403', 403, denial, json],
+    ['malformed marked 403', 403, '{"error":"Private access portal"}', verified],
+  ] as const)('treats %s as an interruption without relaying the body, refreshing or logging out', async (_, status, body, headers) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status, headers }))
+    await expect(api(endpoint, { verifyAccess: true })).resolves.toEqual(interrupted)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(localStorage.getItem('token')).toBe('cookie-session')
+    expect(localStorage.getItem(AUTH_REFRESHED_KEY)).toBe(String(Date.now() - 1000))
+  })
+
+  it('honors a verified Clarín permission denial', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(denial, { status: 403, headers: verified }))
+    await expect(api(endpoint, { verifyAccess: true })).resolves.toEqual({
+      success: false, status: 403, data: JSON.parse(denial), error: 'Sin permiso para gestionar asistentes.',
+    })
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it.each(['POST', 'PUT', 'DELETE'])('refreshes a rejected credential without replaying a %s', async method => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(denial, { status: 401, headers: verified }))
+      .mockResolvedValue(new Response('{"success":true}', { headers: verified }))
+    await expect(api(endpoint, { verifyAccess: true, method, body: '{}' })).resolves.toEqual(interrupted)
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.credentials])).toEqual([
+      [endpoint, method, 'include'], ['/api/auth/refresh', 'POST', 'include'],
+    ])
+    expect(localStorage.getItem(AUTH_REFRESHED_KEY)).toBe(String(Date.now()))
+  })
+
+  it.each([
+    ['valid account data', 200, '{"account_id":"a"}', json, { success: true, status: 200, data: { account_id: 'a' } }],
+    ['a sign-in page', 200, portal, html, interrupted],
+    ['an empty rejection', 401, null, { ...verified, 'Content-Length': '0' }, interrupted],
+    ['another verified 401', 401, denial, verified, interrupted],
+    ['a verified 403', 403, denial, verified, { success: false, status: 403, error: 'Sin permiso para gestionar asistentes.' }],
+  ] as const)('rechecks the response when a GET after cookie renewal returns %s', async (_, status, body, headers, expected) => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(denial, { status: 401, headers: verified }))
+      .mockResolvedValueOnce(new Response('{"success":true}', { headers: verified }))
+      .mockResolvedValue(new Response(body, { status, headers }))
+    await expect(api(endpoint, { verifyAccess: true })).resolves.toMatchObject(expected)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([endpoint, '/api/auth/refresh', endpoint])
+    expect(localStorage.getItem('token')).toBe('cookie-session')
+  })
+
+  it.each(['proactive', 'after a 401'])('stops a mutation if the portal intercepts credential renewal (%s)', async when => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(portal, { status: 401, headers: html }))
+    if (when === 'proactive') localStorage.setItem(AUTH_REFRESHED_KEY, String(Date.now() - 30 * 60_000))
+    else fetchMock.mockResolvedValueOnce(new Response(denial, { status: 401, headers: verified }))
+    await expect(api(endpoint, { verifyAccess: true, method: 'POST', body: '{}' })).resolves.toEqual(interrupted)
+    const expected = when === 'proactive' ? ['/api/auth/refresh'] : [endpoint, '/api/auth/refresh']
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expected)
+    expect(localStorage.getItem('token')).toBe('cookie-session')
+  })
+
+  it('cancels the original read when the browser changes accounts during renewal', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(denial, { status: 401, headers: verified }))
+      .mockImplementation(async () => {
+        completeAuthIdentityChange()
+        return new Response('{"success":true}', { headers: verified })
+      })
+    await expect(api(endpoint, { verifyAccess: true })).resolves.toEqual({ success: false, error: 'Solicitud cancelada' })
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([endpoint, '/api/auth/refresh'])
+  })
+})
+
 describe('account session policy', () => {
   it('returns the exact content version with downloaded utility bytes', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('saved', { headers: { 'X-Content-Version': '17', 'Content-Type': 'text/plain' } }))

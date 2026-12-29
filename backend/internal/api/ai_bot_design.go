@@ -20,7 +20,7 @@ func (s *Server) designAIBot(design aiBotDesigner) fiber.Handler {
 			Question    string              `json:"question"`
 			History     []domain.AIBotTurn  `json:"history"`
 		}
-		if !aiJSON(c, &in, 96<<10) || in.KeyRevision <= 0 || len(in.History) > aibot.MaxTurns {
+		if !aiJSON(c, &in, aiBotProfileBodyLimit+(32<<10)) || in.KeyRevision <= 0 || len(in.History) > aibot.MaxTurns {
 			return aiBad(c, 400, "Revisa el borrador y el estado de la clave de esta cuenta.")
 		}
 		in.Question = strings.TrimSpace(in.Question)
@@ -48,10 +48,9 @@ func (s *Server) designAIBot(design aiBotDesigner) fiber.Handler {
 		var proposal aibot.Design
 		if err == nil {
 			ctx, cancel := context.WithTimeout(c.Context(), 31*time.Second)
-			proposal, err = design(ctx, key, in.Profile, in.Question, in.History)
+			proposal, err = design(ctx, key, in.Profile.Clone(), in.Question, in.History)
 			cancel()
-			if err == nil && (proposal.Profile.ValidateDraft() != nil || proposal.Profile.Model != in.Profile.Model ||
-				strings.TrimSpace(proposal.Message) == "" || !domain.SafeAIBotText(proposal.Message, aibot.MaxTurnLength)) {
+			if err == nil && !proposal.ValidFor(in.Profile) {
 				err = aibot.ErrUnsafe
 			}
 		}

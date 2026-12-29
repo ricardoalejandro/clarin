@@ -14,7 +14,22 @@ En **Bots** se gestionan asistentes por cuenta. Los **Flujos clásicos** siguen 
 4. También puedes escribir directamente el perfil y los conocimientos o partir de un ejemplo. Si editas los campos mientras hay una propuesta pendiente, el chat respeta los cambios manuales y permite generar otra. **Guardar borrador** conserva el trabajo aunque todavía falte información.
 5. En **Probar bot** o **Prueba**, escribe como cliente. La prueba privada usa OpenAI sin enviar nada a WhatsApp. Para publicar, el asistente debe haber respondido una pregunta con la versión, clave y modelo vigentes. Cambiar el modelo de un borrador exige volver a guardarlo y probarlo. La publicación anterior sigue atendiendo hasta que confirmes la actualización.
 
-Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus instrucciones y hasta tres intercambios recientes de ese chat. El configurador solo propone cambios de nombre, tono, personalidad, temas, límites, datos verificados y ejemplos. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. Aplicar una propuesta no guarda ni publica el bot. El modelo no se entrena con el historial de la cuenta.
+Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus indicaciones y hasta tres intercambios recientes de ese chat. El configurador puede proponer cambios de nombre, tono, personalidad, temas, límites, datos verificados, ejemplos e instrucciones. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. El modelo no se entrena con el historial de la cuenta.
+
+### Revisar instrucciones
+
+En **Instrucciones** (**Reglas** en pantallas pequeñas), usa una fila por pauta. Por ejemplo, «Haz una sola pregunta por turno». Los horarios, precios y otros datos confirmados van en **Conocimiento**. Los perfiles anteriores conservan sus textos y puedes empezar a ordenarlos con **Configurar por chat → Organizar mis instrucciones**.
+
+1. Selecciona **Añadir instrucción** para escribir una pauta o partir de un ejemplo. Pulsa la fila para editarla. Puedes pausar, reanudar o eliminar una regla individual. El límite es de 20 filas, con un máximo de 1000 caracteres por fila y 8000 entre todas.
+2. Pide un ajuste en el chat, por ejemplo, «Cambia el saludo para que no use emojis y añade una regla para que haga una sola pregunta por turno». El configurador recibe todas las filas, incluso las pausadas, para revisar el conjunto. Solo puede proponer ediciones de texto y filas nuevas. Únicamente las reglas activas se usan para responder en las pruebas y en WhatsApp.
+3. Despliega **Revisar cambios**, compara **Antes** y **Propuesta** y desmarca lo que quieras excluir. Puedes seguir conversando sobre la selección, aplicar los cambios al borrador o descartarlos. Si haces un cambio manual, la siguiente solicitud parte del borrador actualizado.
+4. **Aplicar al borrador** permite revisar el resultado y **Deshacer** la última propuesta. Guarda el borrador para conservarlo y repite la prueba privada. La versión que atiende WhatsApp solo cambia cuando confirmas su actualización.
+
+### Si el acceso se interrumpe
+
+Conserva abierta la pestaña del borrador. Pulsa **Abrir Clarín** y, si se solicita, accede con la misma cuenta. Regresa a la pestaña original o pulsa **Comprobar acceso**. Clarín consulta el estado antes de continuar y evita repetir operaciones. Si estabas activando el asistente, comprueba la línea, los destinatarios y la versión que figura como activa. Si estabas creando un asistente y la creación quedó sin confirmar, revisa la lista antes de volver a guardar.
+
+El borrador sin guardar solo existe en memoria. Cerrar o recargar la pestaña, perder los permisos o cambiar de cuenta puede hacer que se descarte.
 
 ### Usar WhatsApp por QR
 

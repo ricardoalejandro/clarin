@@ -22,6 +22,65 @@ async function workspace() {
 
 afterEach(() => { cleanup(); request.mockReset() })
 
+describe('Recuperación del acceso a Bots', () => {
+  const portal = { success: false, status: 503, accessInterrupted: true }
+
+  it('espera datos de la cuenta original sin reenviar la pregunta ni sustituir la acción pendiente', async () => {
+    const state = await workspace()
+    request.mockResolvedValueOnce(portal)
+      .mockResolvedValueOnce(portal)
+      .mockResolvedValueOnce({ success: true, status: 200, data: { ...snapshot(30), account_id: 'b' } })
+      .mockResolvedValueOnce({ success: true, status: 200, data: snapshot(2) })
+
+    await act(async () => { expect(await state.current.mutate(trial)).toBeUndefined() })
+    expect(request).toHaveBeenCalledTimes(2)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => { expect(await state.current.load()).toBeUndefined() })
+      expect(state.current.interrupted).toStrictEqual({ action: 'test' })
+      expect(state.current.denied).toBe(false)
+      expect(state.current.stale).toBe(true)
+      expect(state.current.snapshot).toEqual(snapshot(1))
+      await act(async () => { expect(await state.current.mutate(trial)).toBeUndefined() })
+    }
+
+    await act(async () => { expect(await state.current.load()).toEqual(snapshot(2)) })
+    expect(state.current.interrupted).toBeUndefined()
+    expect(state.current.stale).toBe(false)
+    expect(state.current.error).toBe('')
+    expect(request.mock.calls.map(([, options]) => options?.method || 'GET')).toEqual(['GET', 'POST', 'GET', 'GET', 'GET'])
+    for (const [, options] of request.mock.calls) expect(options).toMatchObject({
+      verifyAccess: true, cache: 'no-store', headers: { 'X-Requested-With': 'Clarin-Bots-a-u' },
+    })
+  })
+
+  it('conserva solo el identificador del borrador guardado si falla la lectura posterior', async () => {
+    const state = await workspace()
+    const save = { action: 'save', path: '', method: 'POST', data: { profile: { name: 'Mi borrador' } } } as const
+    request.mockResolvedValueOnce({ success: true, status: 200, data: { bot_id: 'nuevo' } })
+      .mockResolvedValueOnce(portal)
+      .mockResolvedValueOnce(portal)
+    await act(async () => { await state.current.mutate(save) })
+    await act(async () => { await state.current.load() })
+    expect(state.current.interrupted).toStrictEqual({ action: 'save', savedId: 'nuevo' })
+    expect(request.mock.calls.map(([, options]) => options?.method || 'GET')).toEqual(['GET', 'POST', 'GET', 'GET'])
+  })
+
+  it('elimina los datos y bloquea la edición si Clarín deniega la comprobación posterior', async () => {
+    const state = await workspace()
+    request.mockResolvedValueOnce(portal).mockResolvedValueOnce({ success: false, status: 403, error: 'Sin permiso' })
+    const key = { action: 'key', method: 'PUT', path: '/openai', data: { key: 'clave de prueba' } } as const
+    await act(async () => { await state.current.mutate(key) })
+    expect(state.current.interrupted).toStrictEqual({ action: 'key' })
+    await act(async () => { await state.current.load() })
+    expect(state.current.interrupted).toBeUndefined()
+    expect(state.current.denied).toBe(true)
+    expect(state.current.snapshot).toBeUndefined()
+    expect(state.current.error).toBe('Sin permiso')
+    await act(async () => { expect(await state.current.mutate(key)).toBeUndefined() })
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('Fallos de la consulta privada', () => {
   const reason = 'No se pudo conectar con OpenAI.'
   it.each([

@@ -261,9 +261,10 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 			}
 			return err
 		}
-		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=CASE
-            WHEN NOT ($4::jsonb ? 'model') AND profile ? 'model' THEN $4::jsonb || jsonb_build_object('model',profile->'model')
-            ELSE $4::jsonb END,revision=revision+1,updated_by=$5,updated_at=now(),
+		// Legacy clients omit model or instructions. Merge supplied keys in
+		// the revision-checked write so an explicit [] can still clear rows.
+		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=profile || $4::jsonb,
+            revision=revision+1,updated_by=$5,updated_at=now(),
             tested_revision=NULL,tested_key_revision=NULL,tested_model=NULL WHERE account_id=$1 AND id=$2 AND revision=$3`,
 			actor.Account, id, change.Revision, profile, actor.User))
 	})

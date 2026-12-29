@@ -151,7 +151,10 @@ function OnlineSessionBlock({ checking }: { checking: boolean }) {
   return <dialog ref={dialog} onCancel={event => event.preventDefault()} aria-labelledby="online-session-check-title" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-sm backdrop:bg-slate-50">
     <h1 id="online-session-check-title" className="text-base font-semibold">{checking ? 'Verificando tu sesión' : 'Sesión en pausa'}</h1>
     <p role="status" className="mt-3 text-sm text-slate-600">{checking ? 'Un momento mientras Clarin confirma el estado de tu sesión.' : 'Clarin no pudo comprobar tu sesión. Revisa tu conexión y vuelve a intentarlo.'}</p>
-    {!checking && <button ref={retry} type="button" onClick={() => void retryOnlineSession()} className="mt-3 min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Reintentar</button>}
+    {!checking && <div className="mt-3 flex flex-wrap items-center gap-2">
+      <button ref={retry} type="button" onClick={() => void retryOnlineSession()} className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Reintentar</button>
+      <a href="/dashboard" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center px-2 text-sm font-semibold text-emerald-800 hover:underline">Abrir en otra pestaña</a>
+    </div>}
   </dialog>
 }
 

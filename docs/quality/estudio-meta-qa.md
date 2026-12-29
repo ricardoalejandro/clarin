@@ -19,6 +19,13 @@ La primera comprobación de conectividad obtuvo texto de OpenAI, pero aceptó un
 - Las pruebas de navegador simulan el retorno de Dispositivos y exigen selección y confirmación explícitas. Cubren las propuestas pendientes, la corrección manual, los fallos de red, la configuración de un perfil sin nombre inicial y el reinicio de la prueba tras cambiar de modelo.
 - PostgreSQL comprueba la separación de cuentas, los permisos, el cupo compartido y las revisiones de la clave. Ni diseñar un perfil ni cambiar el modelo del borrador puede publicar cambios. Una línea QR publicada debe seguir usando el perfil y el modelo que se probaron y confirmaron.
 
+### Instrucciones y recuperación de Bots
+
+- Con `CLARIN_BOTS_QA_SUITE=instructions`, el ensayo local con OpenAI hace dos consultas facturables con datos ficticios. Se autoriza igual que las demás pruebas privadas. Esta variante permite una línea vinculada en la cuenta de QA sin publicaciones. El navegador solo permite escrituras de autenticación y las dos solicitudes de diseño. Comprueba que una corrección conserva la identidad de la fila, una adición admite otra edición, una regla pausada sigue en pausa y una selección parcial se puede deshacer. El borrador de prueba se descarta sin guardarlo.
+- En el navegador con respuestas simuladas, comprobar el filtro por fila, la revisión de cambios y el regreso al editor de 320 a 1440 px. Deshacer la primera regla guardada sobre un perfil antiguo y volver a guardar debe enviar una lista vacía. Un cliente antiguo que omite la lista debe preservar las instrucciones existentes.
+- Interrumpir la activación y la lectura posterior por separado. Al volver del portal debe producirse una lectura y ninguna escritura automática. Verificar la conservación de la línea y los destinatarios editados, la revisión de un guardado confirmado por lectura y el rechazo de datos de otra cuenta. Un 403 de Clarín debe retirar el contenido privado.
+- Con PostgreSQL desechable, verificar que editar el borrador no cambia la publicación, que se debe probar cada nueva revisión y que al responder solo se envía el texto de las reglas activas.
+
 ## Qué revisar
 
 | Sección | Caso probado | Resultado que debe mantenerse |

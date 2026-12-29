@@ -25,6 +25,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   const [failure, setFailure] = useState('')
   const [turns, setTurns] = useState<(TrialTurn & { local: boolean })[]>([])
   const composer = useRef<HTMLTextAreaElement>(null)
+  const refocus = useRef(false)
   const transcript = useRef<HTMLDivElement>(null)
   const { state } = snapshot
   const samples = trialQuestions(profile.topics)
@@ -38,6 +39,12 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   useEffect(() => {
     if (visible && transcript.current) transcript.current.scrollTop = turns.length || sending ? transcript.current.scrollHeight : 0
   }, [turns, sending, visible])
+
+  useEffect(() => {
+    if (!refocus.current || busy) return
+    refocus.current = false
+    if (visible) composer.current?.focus({ preventScroll: true })
+  }, [turns, busy, visible])
 
   function editQuestion(value: string) {
     setFailure('')
@@ -59,9 +66,9 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       setFailure(result.trialError || trialFailure())
       return
     }
+    refocus.current = true
     setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, local: result.result.local === true }])
     setQuestion('')
-    requestAnimationFrame(() => composer.current?.focus())
   }
 
   return <section aria-label="Prueba privada" className={visible ? card : 'hidden'}>

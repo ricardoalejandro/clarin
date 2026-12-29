@@ -156,6 +156,11 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	// New drafts select a model while pre-selector profiles retain Luna.
 	profile.Model = "gpt-6.1-terra"
+	profile.Instructions = []domain.AIBotInstruction{
+		{ID: uuid.NewString(), Text: "Usa frases cortas."},
+		{ID: uuid.NewString(), Text: "Ofrece un ejemplo.", Disabled: true},
+	}
+	published := profile.Clone()
 	first := draft()
 	answer := domain.AIBotReply{Text: "De lunes a viernes."}
 	handoff := domain.AIBotReply{Handoff: true}
@@ -177,6 +182,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("a subsequent private handoff invalidated a successful trial or lost usage")
 	}
 	profile.Model = ""
+	profile.Instructions = nil
 	second := draft()
 	try(second, answer)
 	check(bots.ActivateAI(ctx, actor, first, settings(qr), qr))
@@ -212,12 +218,29 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("model change did not require a new private test")
 	}
 	for _, b := range overview().Bots {
-		if b.ID == first.ID && (b.Tested || b.Profile.Model != modified.Model || b.Publication.Model != live.Model || !b.Publication.Ready) {
-			t.Fatal("editing the draft changed the published model")
+		if b.ID == first.ID {
+			expected := modified
+			expected.Instructions = published.Instructions
+			if b.Tested || !b.Profile.Equal(expected) || b.Publication.Model != live.Model || !b.Publication.Ready {
+				t.Fatal("a legacy update lost instructions or modified the publication")
+			}
+		} else if b.ID == second.ID && b.Profile.Instructions != nil {
+			t.Fatal("instructions leaked across assistants")
 		}
 	}
 	if _, err = bots.SaveAIProfile(ctx, actor, first, profile); !errors.Is(err, ErrAIBotConflict) {
 		t.Fatal("stale draft overwrite")
+	}
+	cleared := modified
+	cleared.Model = ""
+	cleared.Instructions = []domain.AIBotInstruction{}
+	_, err = bots.SaveAIProfile(ctx, actor, revisedDraft, cleared)
+	check(err)
+	for _, b := range overview().Bots {
+		if b.ID == first.ID && (b.Revision != revisedDraft.Revision+1 || b.Profile.Model != modified.Model ||
+			b.Profile.Instructions == nil || len(b.Profile.Instructions) != 0 || b.Tested || !b.Publication.Ready) {
+			t.Fatal("explicit clear failed or reset the selected model")
+		}
 	}
 	enqueue := func(line domain.AIBotLine, body string) *domain.Message {
 		t.Helper()
@@ -277,10 +300,16 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	assertEmpty()
 	in := enqueue(qr, "Hola")
 	firstJob := reserve()
-	if firstJob.Incoming != in.ID || firstJob.Profile.Name != profile.Name || firstJob.Profile.Model != live.Model || firstJob.Line.Session != epoch {
+	if firstJob.Incoming != in.ID || !firstJob.Profile.Equal(published) || firstJob.Line.Session != epoch {
 		t.Fatal("new draft or wrong target escaped into publication")
 	}
 	assertEmpty()
+	staleJob := *firstJob
+	staleJob.Profile = firstJob.Profile.Clone()
+	staleJob.Profile.Instructions[1].Disabled = false
+	if !errors.Is(bots.BeginAISend(ctx, &staleJob), ErrAIBotConflict) {
+		t.Fatal("an instruction changed between reservation and physical send")
+	}
 	check(bots.BeginAISend(ctx, firstJob))
 	if err := bots.NoteAIManual(ctx, account, web, in.ChatID); !errors.Is(err, ErrAIBotSending) {
 		t.Fatalf("QR operator bypassed the bot on the same line: %v", err)

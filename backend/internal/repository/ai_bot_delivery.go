@@ -217,7 +217,7 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 	if expected != nil {
 		if expected.JID != j.JID || expected.Question != j.Question || expected.Incoming != j.Incoming ||
 			expected.Chat != j.Chat || expected.BindingRevision != j.BindingRevision || expected.Line != j.Line ||
-			expected.Profile != j.Profile {
+			!expected.Profile.Equal(j.Profile) {
 			return nil, ErrAIBotConflict
 		}
 		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending' WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID))

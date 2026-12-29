@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { chromium, expect } from '@playwright/test'
 
 const env = process.env
 const suite = env.CLARIN_BOTS_QA_SUITE || 'replies'
-assert.ok(['design', 'models', 'detail', 'replies'].includes(suite))
+assert.ok(['design', 'models', 'detail', 'replies', 'instructions'].includes(suite))
 assert.ok(env.CLARIN_BOTS_LIVE_QA === '1' && env.CLARIN_QA_USER && env.CLARIN_QA_PASSWORD,
   'Requires explicit live QA consent and local test account credentials.')
 const base = new URL(env.PLAYWRIGHT_BASE_URL || 'http://localhost:3001')
@@ -17,6 +18,28 @@ try {
   const page = await browser.newPage({ locale: 'es-PE', viewport: { width: 1440, height: 930 }, serviceWorkers: 'block' })
   const button = name => page.getByRole('button', { name, exact: true })
   const endpoint = base.origin + '/api/ai-bots'
+  const name = 'QA · ' + randomUUID().slice(0, 12)
+  const hours = 'Atendemos de lunes a viernes de 9:00 a 18:00 y los sábados de 10:00 a 13:00. Los domingos cerramos.'
+  let calls = 0
+  if (suite === 'instructions') {
+    // This suite can also check a workspace with a linked QR. Restrict writes
+    // to authentication and two synthetic design requests. Never save a bot.
+    await page.routeWebSocket('**/*', ws => ws.close())
+    await page.route('**/*', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== base.origin) return route.abort()
+      if (['HEAD', 'GET', 'OPTIONS'].includes(request.method()) || url.pathname.startsWith('/api/auth/')) return route.continue()
+      if (request.method() === 'POST' && request.url() === endpoint + '/design' && calls < 2) {
+        const payload = request.postDataJSON()
+        if (payload.profile?.name === name && payload.profile?.knowledge === hours && payload.history?.length === calls) {
+          calls++
+          return route.continue()
+        }
+      }
+      return route.abort()
+    })
+  }
   const response = (method, path = '') => page.waitForResponse(r => r.request().method() === method && r.url() === endpoint + path, { timeout: 45000 })
   const snapshot = async () => {
     const result = await response('GET')
@@ -35,9 +58,8 @@ try {
   const initial = snapshot()
   await page.goto(base.origin + '/dashboard/bots', { waitUntil: 'domcontentloaded' })
   let state = await initial
-  assert.ok(state.configured && !state.lines.length && !state.bots.some(b => b.publication), 'Requires an isolated QA account without WhatsApp lines or publications')
+  assert.ok(state.configured && (suite === 'instructions' || !state.lines.length) && !state.bots.some(b => b.publication), 'Requires an isolated QA account without publications. Only instructions allows a connected line.')
 
-  const name = 'QA · ' + randomUUID().slice(0, 12)
   const question = '¿En qué horario atienden?'
   const input = page.getByLabel('Pregunta de prueba')
   const region = page.getByRole('region', { name: 'Prueba privada' })
@@ -46,8 +68,59 @@ try {
   const settings = page.getByRole('navigation', { name: 'Configurar asistente' })
   const previous = new Set(state.bots.map(b => b.id))
   if (previous.size) await button('Nuevo asistente').click()
-  const hours = 'Atendemos de lunes a viernes de 9:00 a 18:00 y los sábados de 10:00 a 13:00. Los domingos cerramos.'
-  if (suite === 'design') {
+  if (suite === 'instructions') {
+    const chat = page.getByRole('region', { name: 'Configuración por chat' })
+    const composer = chat.getByLabel('Instrucciones para configurar el asistente')
+    const rows = page.getByRole('list', { name: 'Instrucciones del borrador' })
+    await button('Atención').click()
+    await page.getByLabel('Nombre del asistente').fill(name)
+    await settings.getByRole('button', { name: /Conocimiento/ }).click()
+    await knowledge.fill(hours)
+    await settings.getByRole('button', { name: /Instrucciones/ }).click()
+    for (const text of ['Saluda con un emoji.', 'Pregunta qué sede prefiere.']) {
+      await button('Añadir instrucción').click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('textbox', { name: 'Instrucción', exact: true }).fill(text)
+      await dialog.getByRole('button', { name: 'Guardar', exact: true }).click()
+    }
+    await button('Pausar instrucción 2').click()
+    await button('Configurar por chat').click()
+    const ask = async prompt => {
+      await composer.fill(prompt)
+      const [res, next] = await Promise.all([response('POST', '/design'), snapshot(), composer.press('Enter')])
+      assert.ok(res.ok(), 'Design status ' + res.status())
+      assert.ok(isDeepStrictEqual(next.bots, state.bots), 'Existing bots changed during the test')
+      assert.equal(next.trials, state.trials + 1)
+      state = next
+      const prior = res.request().postDataJSON().profile
+      const { proposal } = await res.json()
+      await expect(button('Aplicar al borrador')).toBeEnabled()
+      const { instructions, ...fields } = proposal.profile
+      assert.ok(isDeepStrictEqual({ ...fields, instructions: prior.instructions }, prior), 'Unrelated profile change')
+      assert.equal(instructions.length, 3)
+      assert.ok(isDeepStrictEqual(instructions[1], prior.instructions[1]) && instructions[1].disabled)
+      assert.equal(instructions[0].id, prior.instructions[0].id)
+      return instructions
+    }
+    const first = await ask('Cambia la primera instrucción para saludar sin emojis y añade una nueva para hacer solo una pregunta por turno. Mantén la segunda en pausa y conserva todos los demás campos.')
+    assert.ok(/emoji/i.test(first[0].text) && /sin|evita|no /i.test(first[0].text) && /pregunta/i.test(first[2].text))
+    const revised = await ask('Modifica únicamente la tercera instrucción para que la pregunta sea opcional y tenga un máximo de diez palabras. No cambies ninguna otra fila ni campo.')
+    assert.ok(isDeepStrictEqual(first.slice(0, 2), revised.slice(0, 2)))
+    assert.equal(revised[2].id, first[2].id)
+    assert.match(revised[2].text, /10|diez/i)
+    await chat.locator('summary').click()
+    await expect(chat.getByLabel('Incluir instrucción 1')).toBeChecked()
+    await expect(chat.getByLabel('Incluir instrucción 3')).toBeChecked()
+    await chat.getByLabel('Incluir instrucción 3').uncheck()
+    await button('Aplicar al borrador').click()
+    await expect(rows.getByRole('listitem')).toHaveCount(2)
+    await expect(rows).toContainText(revised[0].text)
+    await expect(button('Reanudar instrucción 2')).toBeVisible()
+    await button('Deshacer').click()
+    await expect(rows).toContainText('Saluda con un emoji.')
+    assert.equal(calls, 2)
+    console.log('OK', 'instructions', 'two live design turns, stable row IDs, pause, partial apply and undo, no bot writes')
+  } else if (suite === 'design') {
     const chat = page.getByRole('region', { name: 'Configuración por chat' })
     const composer = chat.getByLabel('Instrucciones para configurar el asistente')
     await expect(composer).toBeVisible()

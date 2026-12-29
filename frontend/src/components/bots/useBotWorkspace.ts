@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { trialFailure, validSnapshot, type Snapshot, type Profile } from './botStudio'
 
 export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test' | 'design'
+export type AccessInterruption = { action: BotRequest | 'load' | 'conversations'; savedId?: string }
 type Mutation = {
   action: BotRequest
   path: string
@@ -17,8 +18,11 @@ export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: stri
 
 // No profile, conversation or key is persisted in browser storage. A mounted
 // workspace belongs to one account/user and owns its requests and timers.
-export function botHeaders(account: string, user: string) {
-  return { 'X-Requested-With': 'Clarin-Bots-' + account + '-' + user }
+export function botOptions(account: string, user: string) {
+  return {
+    cache: 'no-store', verifyAccess: true, redirect: 'manual',
+    headers: { 'X-Requested-With': 'Clarin-Bots-' + account + '-' + user },
+  } as const
 }
 
 export function useBotWorkspace(account: string, user: string) {
@@ -26,6 +30,7 @@ export function useBotWorkspace(account: string, user: string) {
   const [busy, setBusy] = useState<BotRequest | 'load' | null>('load')
   const [error, setError] = useState('')
   const [denied, setDenied] = useState(false)
+  const [interrupted, setInterrupted] = useState<AccessInterruption>()
   const [stale, setStale] = useState(false)
   const current = useRef<AbortController | null>(null)
   const mounted = useRef(false)
@@ -50,28 +55,42 @@ export function useBotWorkspace(account: string, user: string) {
       },
     }
   }, [])
-  const read = useCallback(async (signal: AbortSignal, afterWrite: boolean) => {
-    const response = await api<Snapshot>('/api/ai-bots', { signal, cache: 'no-store', headers: botHeaders(account, user) })
+  const accessFailure = useCallback((response: { status?: number; accessInterrupted?: boolean; error?: string }, attempt: AccessInterruption) => {
+    if (response.accessInterrupted) {
+      // Keep only the action, never the mutation payload, key or recipients.
+      // A failed GET during recovery must not replace an uncertain activation.
+      setInterrupted(previous => previous ?? attempt)
+      setStale(true)
+      return true
+    }
+    if (response.status !== 403 && response.status !== 401) return false
+    setInterrupted(undefined)
+    setDenied(true)
+    setSnapshot(undefined)
+    setStale(true)
+    setError(response.error || 'Actualiza la sesión para comprobar el acceso a Bots.')
+    return true
+  }, [])
+  const read = useCallback(async (signal: AbortSignal, afterWrite?: AccessInterruption) => {
+    const response = await api<Snapshot>('/api/ai-bots', { signal, ...botOptions(account, user) })
     if (signal.aborted || !mounted.current) return
+    if (accessFailure(response, afterWrite ?? { action: 'load' })) return
     if (!response.success || !validSnapshot(response.data, account)) {
-      if (response.status === 403 || response.status === 401) {
-        setDenied(true)
-        setSnapshot(undefined)
-      }
       setStale(true)
       setError(afterWrite ? 'La operación terminó, pero no se pudo actualizar la vista. Vuelve a cargar los datos.' :
         response.error || 'No se recibieron los datos de esta cuenta. Vuelve a intentarlo.')
       return
     }
+    setInterrupted(undefined)
     setDenied(false)
     setStale(false)
     setSnapshot(response.data)
     return response.data
-  }, [account, user])
+  }, [account, user, accessFailure])
   const load = useCallback(async () => {
     const task = begin('load')
     if (!task) return
-    try { return await read(task.signal, false) }
+    try { return await read(task.signal) }
     finally { task.end() }
   }, [begin, read])
   useEffect(() => {
@@ -85,25 +104,22 @@ export function useBotWorkspace(account: string, user: string) {
   }, [load])
 
   const mutate = useCallback(async ({ action, path, method, data }: Mutation): Promise<Result | undefined> => {
+    if (denied || interrupted || stale) return
     const task = begin(action)
     if (!task) return
     try {
       const response = await api<BotResult>('/api/ai-bots' + path, {
-        method, cache: 'no-store', signal: task.signal, body: JSON.stringify(data),
-        headers: botHeaders(account, user),
+        method, signal: task.signal, body: JSON.stringify(data), ...botOptions(account, user),
       })
       if (!task.live()) return
+      if (accessFailure(response, { action })) return
       if (!response.success || !response.data) {
-        if (response.status === 403 || response.status === 401) {
-          setDenied(true)
-          setSnapshot(undefined)
-        }
         if (response.status === 409 || !response.status) setStale(true)
         if ((action === 'test' || action === 'design') && response.status && ![401, 403, 409].includes(response.status)) {
           // The attempt may count against today's budget. Refresh counters
           // without resending the question or hiding a session/refresh error.
           if (response.status >= 500 || response.status === 424 || response.status === 429 || response.success) {
-            const next = await read(task.signal, false)
+            const next = await read(task.signal, { action })
             if (!task.live()) return
             if (!next) {
               setError('No se pudo comprobar el resultado de la prueba. Actualiza los datos antes de volver a intentarlo.')
@@ -115,16 +131,9 @@ export function useBotWorkspace(account: string, user: string) {
         setError(response.error || 'No se pudo confirmar la operación. Actualiza los datos.')
         return
       }
-      const next = await read(task.signal, true)
+      const next = await read(task.signal, { action, savedId: action === 'save' ? response.data.bot_id : undefined })
       if (task.live()) return { result: response.data, snapshot: next }
     } finally { task.end() }
-  }, [account, user, begin, read])
-
-  const deny = useCallback(() => {
-    setDenied(true)
-    setSnapshot(undefined)
-    setStale(true)
-    setError('Actualiza la sesión para comprobar el acceso a Bots.')
-  }, [])
-  return { snapshot, load, mutate, busy, error, setError, denied, stale, deny }
+  }, [account, user, begin, read, accessFailure, denied, interrupted, stale])
+  return { snapshot, load, mutate, busy, error, setError, denied, stale, interrupted, accessFailure }
 }

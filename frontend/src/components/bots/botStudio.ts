@@ -1,3 +1,5 @@
+import { instructionError, instructionsDiffer, type Instruction } from './instructions'
+
 export type Profile = {
   model?: string
   name: string
@@ -7,6 +9,7 @@ export type Profile = {
   boundaries: string
   knowledge: string
   examples: string
+  instructions?: Instruction[]
 }
 export type Channel = 'whatsapp_web' | 'whatsapp_cloud_api'
 export type Line = {
@@ -66,7 +69,7 @@ export type Snapshot = {
 export type TrialTurn = { question: string; answer: string; handoff: boolean }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
 export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft }
-export type Section = 'profile' | 'knowledge' | 'channel' | 'test' | 'design'
+export type Section = 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
 const modelInfo: Record<string, { name: string; detail: string }> = {
@@ -130,6 +133,7 @@ export function profileComplete(p: Profile) {
 
 export function profileDiffers(a: Profile, b: Profile) {
   return (a.model || defaultBotModel) !== (b.model || defaultBotModel) ||
+    instructionsDiffer(a.instructions, b.instructions) ||
     (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
 }
 
@@ -229,6 +233,7 @@ export function validSnapshot(data: Snapshot | undefined, account: string): data
     data.state.bots.every(bot => bot && typeof bot.id === 'string' && !!bot.id && count(bot.revision) && typeof bot.tested === 'boolean' &&
       !!bot.usage && [bot.usage.requests, bot.usage.sent, bot.usage.handoffs, bot.usage.incidents].every(count) &&
       Object.keys(blankProfile).every(field => typeof bot.profile?.[field as keyof Profile] === 'string') &&
+      (bot.profile.instructions === undefined || !instructionError(bot.profile.instructions)) &&
       (bot.profile.model === undefined || model(bot.profile.model)) &&
       (bot.publication === null || (lineShape(bot.publication) && count(bot.publication.revision) &&
         (bot.publication.model === undefined || model(bot.publication.model)) && typeof bot.publication.active === 'boolean' && ['all', 'pilot'].includes(bot.publication.audience) &&

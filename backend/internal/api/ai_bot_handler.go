@@ -19,6 +19,10 @@ import (
 
 type aiBotResponder func(context.Context, string, domain.AIBotProfile, string, []domain.AIBotTurn) (domain.AIBotReply, error)
 
+// Allow the full profile (including 8000 instruction characters) even with
+// six-byte JSON escapes, row IDs and the surrounding request envelope.
+const aiBotProfileBodyLimit = 160 << 10
+
 func (s *Server) registerAIBotRoutes(protected fiber.Router) {
 	s.registerAIBotProvider(protected, aibot.Respond, aibot.Suggest)
 }
@@ -199,7 +203,7 @@ func (s *Server) saveAIBot(c *fiber.Ctx) error {
 		aiVersion
 		Profile domain.AIBotProfile `json:"profile"`
 	}
-	if !aiJSON(c, &in, 64<<10) {
+	if !aiJSON(c, &in, aiBotProfileBodyLimit) {
 		return aiBad(c, 400, "Revisa los campos del asistente.")
 	}
 	if err := in.Profile.Validate(false); err != nil {
