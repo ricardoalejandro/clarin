@@ -14,19 +14,22 @@ import (
 )
 
 var (
-	ErrAIBotDenied    = errors.New("Solo los administradores activos de esta cuenta pueden gestionar asistentes.")
-	ErrAIBotConflict  = errors.New("Cambió el asistente, la línea o la clave. Actualiza los datos antes de continuar.")
-	ErrAIBotLine      = errors.New("La línea no está disponible o ya tiene otro asistente activo.")
-	ErrAIBotTest      = errors.New("Guarda un perfil completo y prueba esta versión con la clave actual.")
-	ErrAIBotLimit     = errors.New("Se alcanzó el límite de consultas de Clarín.")
-	ErrAIPrivateDaily = fmt.Errorf("%w El cupo diario se renueva a las 00:00 UTC. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
-	ErrAIPrivateRate  = fmt.Errorf("%w Espera un minuto y vuelve a probar. Se admiten hasta 5 consultas privadas por minuto. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
-	ErrAIBotCount     = errors.New("Puedes guardar hasta 20 asistentes por cuenta.")
+	ErrAIBotDenied      = errors.New("Solo los administradores activos de esta cuenta pueden gestionar asistentes.")
+	ErrAIBotConflict    = errors.New("Cambió el asistente, la línea o la clave. Actualiza los datos antes de continuar.")
+	ErrAIBotLine        = errors.New("La línea no está disponible o ya tiene otro asistente activo.")
+	ErrAIBotTest        = errors.New("Guarda un perfil completo y prueba esta versión con la clave actual.")
+	ErrAIBotLimit       = errors.New("Se alcanzó el límite de consultas de Clarín.")
+	ErrAIPrivateDaily   = fmt.Errorf("%w El cupo diario se renueva a las 00:00 UTC. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
+	ErrAIPrivateRate    = fmt.Errorf("%w Espera un minuto y vuelve a probar. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
+	ErrAILimitsConflict = errors.New("Los límites o la publicación cambiaron. Actualiza los datos antes de guardar.")
+	ErrAILimitsInvalid  = errors.New("Revisa los límites. El cupo del agente y los límites privados deben respetar los de la cuenta.")
+	ErrAIBotCount       = errors.New("Puedes guardar hasta 20 asistentes por cuenta.")
 )
 
 type AIBotActor struct{ Account, User uuid.UUID }
 
 type AIBotOverview struct {
+	Limits      domain.AIBotLimits `json:"-"`
 	Bots        []domain.AIBot     `json:"bots"`
 	Lines       []domain.AIBotLine `json:"lines"`
 	KeyRevision int64              `json:"key_revision"`
@@ -36,6 +39,7 @@ type AIBotOverview struct {
 }
 
 type AIBotChange struct {
+	LimitsRevision    int64
 	KeepMemoryEnabled bool
 	ID                uuid.UUID
 	Revision          int64
@@ -103,12 +107,14 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
 	}
 	defer tx.Rollback(ctx)
 	view := &AIBotOverview{Bots: []domain.AIBot{}, Lines: []domain.AIBotLine{}}
-	err = tx.QueryRow(ctx, `SELECT coalesce(k.revision,0),k.ciphertext IS NOT NULL,
+	l := &view.Limits
+	err = tx.QueryRow(ctx, `SELECT coalesce(k.revision,0),k.ciphertext IS NOT NULL,`+aiLimitsColumns+`,
         (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+`),
         (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+` AND publication_id IS NULL)
         FROM (`+aiBotAdminSQL+`) a LEFT JOIN ai_bot_credentials k ON k.account_id=a.account_id
         WHERE a.account_id=$1 AND a.user_id=$2`, actor.Account, actor.User).
-		Scan(&view.KeyRevision, &view.Configured, &view.Requests, &view.Trials)
+		Scan(&view.KeyRevision, &view.Configured, &l.Revision, &l.AccountDaily, &l.PrivateDaily,
+			&l.AccountMinute, &l.PrivateMinute, &l.ChatTenMinutes, &view.Requests, &view.Trials)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAIBotDenied
 	}
@@ -146,11 +152,16 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
            'audience',p.audience,'pilot_phones',p.pilot_phones,'daily_limit',p.daily_limit,
            'activated_at',p.activated_at,'ready',p.key_revision=$2::bigint AND `+aiPublishedModelSQL+` AND p.model=ANY($4::text[]) AND EXISTS (
             SELECT FROM (`+aiBotAdminSQL+`) admin WHERE admin.membership=p.activated_membership AND admin.account_id=p.account_id AND admin.user_id=p.activated_by))
-        END,p.line_binding,p.line_generation,stats.requests,stats.sent,stats.handoffs,stats.incidents,coalesce(latest.state,''),latest.created_at
+        END,p.line_binding,p.line_generation,coalesce(spend.requests,0),stats.sent,stats.handoffs,stats.incidents,coalesce(latest.state,''),latest.created_at
         FROM ai_bots b LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
+        -- A message queued yesterday can consume today's allowance.
+        LEFT JOIN (
+          SELECT bot_id,count(*) AS requests FROM ai_bot_runs
+          WHERE account_id=$1 AND requested_at>=`+aiBotToday+` AND publication_id IS NOT NULL
+          GROUP BY bot_id
+        ) spend ON spend.bot_id=b.id
         CROSS JOIN LATERAL (
-          SELECT count(*) FILTER (WHERE requested_at>=`+aiBotToday+`) AS requests,
-            count(*) FILTER (WHERE state='sent') AS sent,
+          SELECT count(*) FILTER (WHERE state='sent') AS sent,
             count(*) FILTER (WHERE state='handoff') AS handoffs,
             count(*) FILTER (WHERE state IN ('provider_error','uncertain','limit') OR reply_fallback<>'') AS incidents
           FROM ai_bot_runs r WHERE r.account_id=b.account_id AND r.bot_id=b.id
@@ -309,11 +320,13 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		var current *uuid.UUID
 		var tested bool
 		var draft domain.AIBotProfile
-		err := tx.QueryRow(ctx, `SELECT b.profile,p.id,coalesce(b.revision=b.tested_revision AND k.revision=b.tested_key_revision
+		var limitsRevision int64
+		var capDaily int
+		err := tx.QueryRow(ctx, `SELECT b.profile,p.id,k.limits_revision,k.account_daily_limit,coalesce(b.revision=b.tested_revision AND k.revision=b.tested_key_revision
            AND k.revision=$4 AND b.tested_model=`+aiDraftModelSQL+` AND b.tested_model=ANY($5::text[]) AND k.ciphertext IS NOT NULL,false)
            FROM ai_bots b JOIN ai_bot_credentials k ON k.account_id=b.account_id
            LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
-           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()).Scan(&draft, &current, &tested)
+           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()).Scan(&draft, &current, &limitsRevision, &capDaily, &tested)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAIBotConflict
 		}
@@ -322,6 +335,12 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		}
 		if (current == nil) != (change.PublicationID == nil) || (current != nil && *current != *change.PublicationID) {
 			return ErrAIBotConflict
+		}
+		if limitsRevision != change.LimitsRevision {
+			return ErrAILimitsConflict
+		}
+		if settings.DailyLimit > capDaily {
+			return ErrAILimitsInvalid
 		}
 		if !tested {
 			return ErrAIBotTest
@@ -360,32 +379,39 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 // Count attempts rather than successful completions, including ambiguous
 // outcomes. The key-row lock serializes reservations across replicas.
 func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid.UUID, daily int) error {
-	var dailyOK, rateOK bool
-	err := tx.QueryRow(ctx, `SELECT
-        count(*) FILTER(WHERE requested_at>=`+aiBotToday+`)<$3
-        AND CASE WHEN $4::uuid IS NULL THEN
-            count(*) FILTER(WHERE publication_id IS NULL AND requested_at>=`+aiBotToday+`)<$5
-        ELSE
-            count(*) FILTER(WHERE bot_id=$2 AND publication_id IS NOT NULL AND requested_at>=`+aiBotToday+`)<$6
-        END,
-        count(*) FILTER(WHERE requested_at>=now()-interval '1 minute')<20
-        AND CASE WHEN $4::uuid IS NULL THEN
-            count(*) FILTER(WHERE publication_id IS NULL AND requested_at>=now()-interval '1 minute')<5
-        ELSE
-            count(*) FILTER(WHERE chat_id=$4::uuid AND requested_at>=now()-interval '10 minutes')<8
-        END
-        FROM ai_bot_runs WHERE account_id=$1 AND requested_at>=least(`+aiBotToday+`,now()-interval '10 minutes')`,
-		account, bot, domain.AIBotAccountDaily, chat, domain.AIBotTrialsDaily, daily).Scan(&dailyOK, &rateOK)
+	// Evaluate rolling windows after acquiring the account lock, even if a
+	// competing reservation held it across midnight. Read limits and usage
+	// together so the hot path has no extra round trip.
+	var l domain.AIBotLimits
+	var total, private, published, minute, privateMinute, conversation int
+	err := tx.QueryRow(ctx, `WITH bounds AS (
+	    SELECT statement_timestamp()-interval '1 minute' AS short,
+		statement_timestamp()-interval '10 minutes' AS long,
+		date_trunc('day',statement_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today
+	), usage AS (
+	    SELECT count(*) FILTER (WHERE requested_at>=today) AS total,
+		count(*) FILTER (WHERE requested_at>=today AND publication_id IS NULL) AS private,
+		count(*) FILTER (WHERE requested_at>=today AND publication_id IS NOT NULL AND bot_id=$2) AS published,
+		count(*) FILTER (WHERE requested_at>=short) AS minute_count,
+		count(*) FILTER (WHERE requested_at>=short AND publication_id IS NULL) AS private_minute,
+		count(*) FILTER (WHERE requested_at>=long AND chat_id=$3::uuid) AS conversation
+	    FROM ai_bot_runs CROSS JOIN bounds WHERE account_id=$1 AND requested_at>=least(today,long)
+	)
+	SELECT `+aiLimitsColumns+`,total,private,published,minute_count,private_minute,conversation
+	FROM usage LEFT JOIN ai_bot_credentials k ON k.account_id=$1`, account, bot, chat).
+		Scan(&l.Revision, &l.AccountDaily, &l.PrivateDaily, &l.AccountMinute, &l.PrivateMinute, &l.ChatTenMinutes,
+			&total, &private, &published, &minute, &privateMinute, &conversation)
 	if err != nil {
 		return err
 	}
-	if chat == nil && !dailyOK {
-		return ErrAIPrivateDaily
-	}
-	if chat == nil && !rateOK {
-		return ErrAIPrivateRate
-	}
-	if !dailyOK || !rateOK {
+	if chat == nil {
+		if total >= l.AccountDaily || private >= l.PrivateDaily {
+			return ErrAIPrivateDaily
+		}
+		if minute >= l.AccountMinute || privateMinute >= l.PrivateMinute {
+			return ErrAIPrivateRate
+		}
+	} else if total >= l.AccountDaily || published >= daily || minute >= l.AccountMinute || conversation >= l.ChatTenMinutes {
 		return ErrAIBotLimit
 	}
 	return nil

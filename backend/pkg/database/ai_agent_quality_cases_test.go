@@ -23,6 +23,7 @@ func checkAIQualityUpgrade(t *testing.T, tx pgx.Tx, exec func(string), valid fun
 	exec(`INSERT INTO ai_agent_quality_cases(account_id,bot_id,question,expected)
 	    SELECT account_id,id,'Pregunta de prueba','answer' FROM ai_bots`)
 	valid("SELECT count(*)=3 FROM ai_agent_quality_cases", true)
+	checkAIAgentLimitsUpgrade(t, tx, exec, valid)
 	exec("SAVEPOINT quality")
 	for _, drift := range []string{
 		"ALTER TABLE ai_agent_quality_cases ALTER id DROP DEFAULT",

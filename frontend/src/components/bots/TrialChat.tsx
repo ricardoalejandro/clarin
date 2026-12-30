@@ -208,7 +208,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
         </button>
       </div>
       <div className="text-center text-[11px] leading-4 text-slate-500">
-        {state.configured && remaining > 0 && <p className="font-medium tabular-nums text-slate-700" title="Pruebas, configuración por chat y lectura de imágenes. Máximo 5 por minuto.">
+        {state.configured && remaining > 0 && <p className="font-medium tabular-nums text-slate-700" title={'Pruebas, configuración por chat y lectura de imágenes. Máximo ' + (snapshot.limits?.private_minute ?? 5) + ' por minuto.'}>
           {remaining === 1 ? 'Queda 1 consulta privada hoy' : `Quedan ${remaining} consultas privadas hoy`} · Cupo compartido
         </p>}
         <p>Las consultas consumen saldo de OpenAI. Usa datos ficticios.</p>

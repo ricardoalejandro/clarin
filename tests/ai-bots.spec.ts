@@ -20,6 +20,10 @@ const emptyUsage: Assistant['usage'] = { requests: 0, sent: 0, handoffs: 0, inci
 const defaultPrompt = 'Claro. Podemos pasar tu consulta al equipo. La respuesta puede tardar unos minutos. ¿Quieres que te comuniquemos con una persona?'
 const missingHours = 'No tengo el horario confirmado. ' + defaultPrompt
 const defaultNotice = 'Tu consulta quedó pendiente para el equipo. Una persona te responderá por aquí. Puede tardar unos minutos.'
+const defaultLimits = {
+  revision: 7, account_daily: 1000, private_daily: 1000,
+  account_minute: 20, private_minute: 5, chat_ten_minutes: 8,
+}
 
 function fixture(empty: boolean): Snapshot {
   const line = { name: 'Sede Miraflores', phone: '51900000001', provider: 'whatsapp_cloud_api' as const, ready: true, device_id: 'api' }
@@ -31,7 +35,7 @@ function fixture(empty: boolean): Snapshot {
   }
   return {
     account_id: account, model: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
-    encryption_ready: true, max_bots: 20, trial_limit: 1000, account_limit: 1000,
+    encryption_ready: true, max_bots: 20, trial_limit: 1000, account_limit: 1000, limits: { ...defaultLimits },
     state: {
       configured: !empty, key_revision: empty ? 0 : 1, requests: empty ? 0 : 31, trials: empty ? 0 : 4,
       lines: [{ ...line, active_bot_id: empty ? '' : 'luna' }, qr],
@@ -69,6 +73,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   ]
   if (data.bots[0]?.publication) data.bots[0].publication.pilot_phones = controls.map(item => item.phone)
   const actions: string[] = []
+  const limitWrites: unknown[] = []
   const external: string[] = []
   const errors: string[] = []
   let status = mode === 'denied' ? 403 : mode === 'error' ? 503 : 200
@@ -99,7 +104,26 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
         const body = req.postDataJSON()
         const [, , , id, action] = path.split('/')
         const bot = data.bots.find(b => b.id === id)
-        if (action === 'exclusions') {
+        if (path === '/api/ai-bots/limits') {
+          expect(req.method()).toBe('PUT')
+          expect(body.confirmed).toBe(true)
+          expect(body.revision).toBe(payload.limits!.revision)
+          limitWrites.push(body)
+          actions.push('limits')
+          if (body.agent) {
+            const published = data.bots.find(item => item.id === body.agent.bot_id)?.publication
+            expect(published?.id).toBe(body.agent.publication_id)
+            expect(published?.daily_limit).toBe(body.agent.previous_daily_limit)
+            published!.daily_limit = body.agent.daily_limit
+          }
+          payload.limits = {
+            revision: body.revision + 1, account_daily: body.account_daily, private_daily: body.private_daily,
+            account_minute: body.account_minute, private_minute: body.private_minute, chat_ten_minutes: body.chat_ten_minutes,
+          }
+          payload.account_limit = body.account_daily
+          payload.trial_limit = body.private_daily
+          result = { success: true, account_id: account }
+        } else if (action === 'exclusions') {
           expect(body).toEqual({ action: 'view' })
           result = { account_id: account, bot_id: id, phones: ['51900000013'], limit: 500, version: 'a'.repeat(64) }
         } else if (action === 'conversations') {
@@ -164,6 +188,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
             reply: { text, handoff: accepted || local, awaiting_confirmation: prompt || undefined, handoff_reason } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
+          expect(body.limits_revision).toBe(payload.limits?.revision)
           expect(body.settings.confirmed).toBe(true)
           bot.publication = { ...body.settings, model: bot.profile.model || payload.model, id: 'new-live', active: true, ready: true, revision: bot.revision, name: 'Recepción', activated_at: '2026-10-18T14:00:00Z' }
         } else if (action === 'pause' && bot?.publication) {
@@ -189,7 +214,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   await page.goto(baseURL + '/dashboard/bots', { waitUntil: 'domcontentloaded', timeout: 90_000 })
   await expect(page.getByRole('heading', { name: 'Clarín Agents' })).toBeVisible({ timeout: 25000 })
   await expect(status !== 200 ? button(page, 'Volver a intentar') : page.getByLabel('Nombre del agente')).toBeVisible({ timeout: 10000 })
-  return { actions, data, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
+  return { actions, data, payload, limitWrites, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
 async function openStudioFromTemplates(page: Page) {
@@ -649,6 +674,27 @@ test.describe('Recuperación', () => {
     return { app, calls, line, contacts, limit }
   }
 
+  test('un 401 del portal al releer los límites nunca repite el cambio de presupuesto', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const daily = page.getByRole('spinbutton', { name: 'Cuenta por día', exact: true })
+    await button(page, 'Límites').click()
+    await daily.fill('5000')
+    await page.route('**/api/ai-bots', route => route.fulfill(portal), { times: 1 })
+    await button(page, 'Guardar límites').click()
+    await expect(recovery(page)).toBeVisible()
+    await expect(restricted(page)).toHaveCount(0)
+    await expect(daily).toBeHidden()
+    expect(app.actions).toEqual(['limits'])
+    await button(page, 'Comprobar acceso').click()
+    await expect(recovery(page)).toHaveCount(0)
+    await expect(page.getByRole('progressbar', { name: 'Cupo diario de la cuenta' })).toHaveAttribute('max', '5000')
+    await button(page, 'Límites').click()
+    await expect(daily).toHaveValue('5000')
+    await expect(button(page, 'Guardar límites')).toBeDisabled()
+    expect(app.actions).toEqual(['limits'])
+    app.verify()
+  })
+
   test('volver del portal conserva la línea QR y los destinatarios hasta una nueva confirmación', async ({ page }) => {
     const { app, calls, line, contacts, limit } = await interruptActivation(page, 'activate')
     const link = recovery(page).getByRole('link', { name: 'Abrir Clarín' })
@@ -956,6 +1002,222 @@ for (const [width, kind] of [
   await expect(input).toHaveValue('')
   expect(app.actions).toEqual(['failed-test', 'test'])
   app.verify()
+})
+
+test.describe('Agentes · Límites de consultas', () => {
+  function limitsPanel(page: Page) {
+    const dialog = page.getByRole('dialog', { name: 'Límites de consultas' })
+    const field = (name: string) => dialog.getByRole('spinbutton', { name, exact: true })
+    return {
+      dialog, field,
+      agent: field('Agente por día'),
+      daily: field('Cuenta por día'),
+      trials: field('Privadas por día'),
+      frequency: dialog.getByRole('button', { name: /Frecuencia de consultas/ }),
+      save: dialog.getByRole('button', { name: 'Guardar límites', exact: true }),
+    }
+  }
+
+  for (const width of [320, 1440]) test('sube a 5000 desde WhatsApp sin republicar a ' + width + ' px', async ({ page }) => {
+    const app = await openStudio(page, width)
+    const before = structuredClone(app.data)
+    const { dialog, field, agent, daily, trials, frequency, save } = limitsPanel(page)
+    await nav(page, /WhatsApp|Canal/).click()
+    const channel = page.getByRole('spinbutton', { name: /Consultas diarias/ })
+    await channel.fill('5000')
+    await button(page, width === 320 ? 'Configurar límites' : 'Revisar límites').click()
+    await expect(agent).toHaveValue('5000')
+    await expect(daily).toHaveValue('1000')
+    await expect(save).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Igualar al agente' }).click()
+    await expect(daily).toHaveValue('5000')
+    await expect(trials).toHaveValue('1000')
+    await trials.fill('2000')
+    await frequency.click()
+    await field('Cuenta por minuto').fill('90')
+    await field('Privadas por minuto').fill('30')
+    await field('Por chat en 10 minutos').fill('60')
+    await expect(save).toBeEnabled()
+    await expect(save).toBeInViewport({ ratio: 1 })
+    await expect(dialog).toContainText('OpenAI')
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    expect(await save.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    })).toBe(true)
+    await capture(page, 'limites-' + width)
+    expect(app.actions).toEqual([])
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(channel).toHaveValue('5000')
+    await expect(page.getByText('Publicación al día')).toBeVisible()
+    expect(app.limitWrites).toEqual([{
+      revision: 7, confirmed: true, account_daily: 5000, private_daily: 2000,
+      account_minute: 90, private_minute: 30, chat_ten_minutes: 60,
+      agent: { bot_id: 'luna', publication_id: 'live', daily_limit: 5000, previous_daily_limit: 100 },
+    }])
+    before.bots[0].publication!.daily_limit = 5000
+    expect(app.data).toEqual(before)
+    if (width === 1440) {
+      const usage = page.getByRole('progressbar', { name: 'Cupo diario de la cuenta' })
+      await expect(usage).toHaveAttribute('max', '5000')
+      await expect(usage).toHaveAttribute('value', '31')
+      await expect(page.getByText('Privadas 4/2000')).toBeVisible()
+    }
+    const tab = nav(page, /Prueba/)
+    if (await tab.isVisible()) await tab.click()
+    await expect(page.getByRole('region', { name: 'Prueba privada' })).toContainText(/Quedan 1[.,\s]?996 consultas privadas hoy/)
+    await button(page, 'Límites').click()
+    await expect(save).toBeDisabled()
+    await expect(agent).toHaveValue('5000')
+    await frequency.click()
+    await expect(field('Privadas por minuto')).toHaveValue('30')
+    await expect(field('Por chat en 10 minutos')).toHaveValue('60')
+    expect(app.actions).toEqual(['limits'])
+    app.verify()
+  })
+
+  test('valida los dos cupos y permite descartar solo la edición de límites en móvil', async ({ page }) => {
+    const app = await openStudio(page, 375)
+    const { dialog, field, agent, daily, trials, frequency, save } = limitsPanel(page)
+    const name = page.getByLabel('Nombre del agente')
+    await name.fill('Cambios pendientes del perfil')
+    const open = button(page, 'Límites')
+    await open.click()
+    await expect(save).toBeDisabled()
+    await daily.fill('100001')
+    await expect(save).toBeDisabled()
+    await daily.fill('5000')
+    await expect(save).toBeEnabled()
+    await agent.fill('0')
+    await expect(save).toBeDisabled()
+    await agent.fill('750')
+    await trials.fill('5001')
+    await expect(save).toBeDisabled()
+    await trials.fill('5000')
+    await frequency.click()
+    await field('Privadas por minuto').fill('21')
+    await expect(save).toBeDisabled()
+    await field('Cuenta por minuto').fill('21')
+    await expect(save).toBeEnabled()
+    await field('Por chat en 10 minutos').fill('1001')
+    await expect(save).toBeDisabled()
+    await field('Por chat en 10 minutos').fill('15')
+    await page.keyboard.press('Escape')
+    await button(page, 'Seguir editando').click()
+    await expect(agent).toHaveValue('750')
+    await dialog.getByRole('button', { name: 'Cancelar' }).click()
+    await button(page, 'Descartar cambios').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(open).toBeFocused()
+    await expect(name).toHaveValue('Cambios pendientes del perfil')
+    await open.click()
+    await expect(daily).toHaveValue('1000')
+    await expect(agent).toHaveValue('100')
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('guarda solo la cuenta y usa su revisión al confirmar 5000 para todos', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const before = structuredClone(app.data.bots[0].publication)
+    const { dialog, daily, save } = limitsPanel(page)
+    await button(page, 'Límites').click()
+    await daily.fill('5000')
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(app.limitWrites).toEqual([{ ...defaultLimits, confirmed: true, account_daily: 5000 }])
+    expect(app.data.bots[0].publication).toEqual(before)
+    await nav(page, /WhatsApp/).click()
+    await button(page, /^Todos/).click()
+    await page.getByRole('spinbutton', { name: /Consultas diarias/ }).fill('5000')
+    await button(page, 'Actualizar').click()
+    await expect(page.getByRole('dialog')).toContainText(/5[.,\s]?000 consultas diarias/)
+    expect(app.actions).toEqual(['limits'])
+    await button(page, 'Activar en todos los chats privados').click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(app.data.bots[0].publication).toMatchObject({ active: true, audience: 'all', pilot_phones: [], daily_limit: 5000 })
+    expect(app.actions).toEqual(['limits', 'activate'])
+    app.verify()
+  })
+
+  test('cambia el tope de un agente pausado sin reanudarlo ni modificar el activo', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const before = structuredClone(app.data)
+    const { dialog, agent, save } = limitsPanel(page)
+    await button(page, /Nora · Reservas/).click()
+    await button(page, 'Límites').click()
+    await agent.fill('850')
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(app.limitWrites).toEqual([{
+      ...defaultLimits, confirmed: true,
+      agent: { bot_id: 'nora', publication_id: 'paused', previous_daily_limit: 100, daily_limit: 850 },
+    }])
+    before.bots[1].publication!.daily_limit = 850
+    expect(app.data).toEqual(before)
+    await nav(page, /WhatsApp/).click()
+    await expect(page.getByRole('spinbutton', { name: /Consultas diarias/ })).toHaveValue('850')
+    expect(app.actions).toEqual(['limits'])
+    app.verify()
+  })
+
+  test('retira el formulario si se pierde el permiso al guardar', async ({ page }) => {
+    const app = await openStudio(page, 375)
+    const { dialog, daily, save } = limitsPanel(page)
+    await button(page, 'Límites').click()
+    await daily.fill('5000')
+    app.status(403)
+    await save.click()
+    await expect(page.getByRole('heading', { name: 'Acceso restringido' })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await expect(button(page, 'Límites')).toHaveCount(0)
+    app.status(200)
+    await button(page, 'Volver a intentar').click()
+    await button(page, 'Límites').click()
+    await expect(daily).toHaveValue('1000')
+    expect(app.actions).toEqual([])
+    app.verify()
+  })
+
+  test('ante un 409 relee la cuenta sin repetir la escritura ni perder borradores', async ({ page }) => {
+    const app = await openStudio(page, 1440)
+    const { dialog, agent, daily, save } = limitsPanel(page)
+    const name = page.getByLabel('Nombre del agente')
+    const draft = 'Propuesta de atención de la nueva sede'
+    await name.fill(draft)
+    await nav(page, /WhatsApp/).click()
+    const contacts = page.getByLabel(/^Números de prueba/)
+    await contacts.fill('+51 900 000 044')
+    let attempts = 0
+    await page.route('**/api/ai-bots/limits', route => {
+      attempts++
+      expect(route.request().method()).toBe('PUT')
+      expect(route.request().postDataJSON()).toEqual({ ...defaultLimits, confirmed: true, account_daily: 5000 })
+      app.payload.account_limit = 3000
+      app.payload.limits = { ...defaultLimits, revision: 8, account_daily: 3000 }
+      app.data.bots[0].publication!.daily_limit = 350
+      return route.fulfill({ status: 409, json: { success: false, error: 'Otra persona modificó los límites de la cuenta.' } })
+    }, { times: 1 })
+    await button(page, 'Límites').click()
+    await daily.fill('5000')
+    await save.click()
+    await dialog.getByRole('button', { name: 'Actualizar límites' }).click()
+    await expect(daily).toHaveValue('3000')
+    await expect(agent).toHaveValue('350')
+    await expect(save).toBeDisabled()
+    expect(attempts).toBe(1)
+    expect(app.actions).toEqual([])
+    await daily.fill('5000')
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(app.limitWrites).toEqual([{ ...defaultLimits, revision: 8, confirmed: true, account_daily: 5000 }])
+    await expect(contacts).toHaveValue('+51 900 000 044')
+    await nav(page, /Perfil/).click()
+    await expect(name).toHaveValue(draft)
+    expect(app.actions).toEqual(['limits'])
+    app.verify()
+  })
 })
 
 test('Agentes · el uso de la cuenta también limita las consultas privadas', async ({ page }) => {

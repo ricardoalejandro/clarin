@@ -299,6 +299,9 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612210001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612220001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612220001_event_membership_defaults'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202701050001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202701050001_ai_agent_limits'`)
+	check(aiAgentLimitsMigrationCheck)
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
@@ -476,6 +479,7 @@ func TestVersionedPostgres(t *testing.T) {
 	}
 	t.Run("previous release startup", func(t *testing.T) { checkPreviousStartup(t, 202612170004) })
 	t.Run("previous contacts release startup", func(t *testing.T) { checkPreviousStartup(t, 202612310001) })
+	t.Run("previous agents release startup", func(t *testing.T) { checkPreviousStartup(t, 202701050001) })
 	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_owner_delivery`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("disabled owner delivery guard accepted")

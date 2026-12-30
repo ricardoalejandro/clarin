@@ -1,6 +1,7 @@
 'use client'
 
 import { Portrait, characters, CharacterPicker } from './AgentIdentity'
+import { channelLimitError, dailyMax, legacyAgentMax } from './agentLimits'
 import type { ReactNode } from 'react'
 import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
 import { botStatus, lineReason, modelChoices, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
@@ -139,14 +140,17 @@ export function Activity({ bot }: { bot: Assistant }) {
   </section>
 }
 
-export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRefresh, exclusions }: {
+export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRefresh, exclusions, onLimits }: {
   exclusions: ReactNode
+  onLimits?: () => void
   bot?: Assistant; snapshot: Snapshot; draft: ChannelDraft; onChange: (draft: Partial<ChannelDraft>) => void
   onDevices: () => void; onRefresh: () => void
 }) {
   const { lines } = snapshot.state
   const line = lines.find(item => item.device_id === draft.device)
   const pilot = parsePilot(draft.recipients, line?.phone || '')
+  const limitError = channelLimitError(draft.limit, snapshot)
+  const max = snapshot.limits ? dailyMax : legacyAgentMax
   return <>
     <fieldset className="min-w-0">
       <legend className="mb-2 font-semibold text-slate-800">1. Número desde el que responde</legend>
@@ -195,10 +199,17 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       <span className={'block text-xs font-normal leading-5 ' + (draft.recipients && pilot.error ? 'text-rose-700' : 'text-slate-500')}>{draft.recipients && pilot.error || 'Hasta 10 números con código de país, separados por comas.'}</span>
     </label> : <Note icon={ShieldCheck} warn>Atenderá los mensajes privados de texto, salvo las excepciones, en {line?.phone ? <strong>+{line.phone}</strong> : 'esta línea'}. No inicia conversaciones ni envía mensajes masivos.</Note>}
     {exclusions}
-    <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
-      <span className="min-w-36 flex-1 font-semibold">Consultas diarias a OpenAI<span className="mt-1 block text-xs font-normal text-slate-500">Entre 1 y 500 · Reinicio a las 00:00 UTC</span></span>
-      <input type="number" min={1} max={500} step={1} inputMode="numeric" className={input + ' max-w-24 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />
-    </label>
+    <div>
+      <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
+        <span className="min-w-32 flex-1 font-semibold">Consultas diarias a OpenAI
+          <span className="mt-1 block text-xs font-normal text-slate-600">{snapshot.limits ? 'Cuenta compartida · ' + snapshot.account_limit + ' al día' : 'Entre 1 y ' + max} · Reinicio a las 00:00 UTC</span>
+        </span>
+        <input type="number" min={1} max={max} step={1} inputMode="numeric" aria-label="Consultas diarias a OpenAI" aria-invalid={!!limitError}
+          className={input + ' max-w-28 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />
+      </label>
+      {limitError && <p role="alert" className="mt-1 text-xs text-rose-700">{limitError}</p>}
+      {onLimits && <button type="button" className={quiet + ' -mb-2 -ml-2 !px-2 !text-emerald-700'} onClick={onLimits}>Configurar límites<ChevronRight size={14} aria-hidden /></button>}
+    </div>
     <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el agente se pausa 24 h en ese chat.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
     {bot && <Activity bot={bot} />}
   </>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { appliedLimits, limitsDraft, prepareLimits, type AgentLimits } from './agentLimits'
 import {
   blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, matchesActivation, modelChoices, parsePilot, prepareActivation,
   profileComplete, privateRemaining, recoverAsNewDraft, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
@@ -15,6 +16,66 @@ const initial: Snapshot = {
   state: { key_revision: 1, configured: true, requests: 1, trials: 1, lines: [line], bots: [bot] },
 }
 const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }
+
+describe('Límites compartidos de las consultas', () => {
+  const limits: AgentLimits = { revision: 0, account_daily: 1000, private_daily: 50, account_minute: 20, private_minute: 5, chat_ten_minutes: 8 }
+  const live = { ...line, id: 'live', revision: 4, active: true, audience: 'all' as const, daily_limit: 100, pilot_phones: [], activated_at: '' }
+  const published = { ...bot, publication: live }
+  const draft = limitsDraft(limits, '100')
+
+  it('acepta el límite de 5000 solo con el nuevo servidor y suficiente cupo de cuenta', () => {
+    for (const audience of ['pilot', 'all'] as const) {
+      const editor = { ...editorFor(bot), channel: { ...pilot, audience, limit: '5000' } }
+      expect(prepareActivation(editor, bot, initial).settings).toBeNull()
+      expect(prepareActivation(editor, bot, { ...initial, limits }).error).toContain('Límites')
+      const large = { ...initial, account_limit: 100000, limits: { ...limits, account_daily: 100000 } }
+      for (const limit of ['1', '5000', '100000']) {
+        editor.channel.limit = limit
+        expect(prepareActivation(editor, bot, large).settings?.daily_limit).toEqual(Number(limit))
+      }
+      for (const limit of ['', '0', '100001', '20.5', '-7', '1e2', '+100']) {
+        editor.channel.limit = limit
+        expect(prepareActivation(editor, bot, large).settings).toBeNull()
+      }
+    }
+  })
+
+  it('rechaza datos parciales, incoherentes o sin revisión antes de permitir editar', () => {
+    expect(validSnapshot(initial, 'a')).toBe(true)
+    expect(validSnapshot({ ...initial, limits }, 'a')).toBe(true)
+    for (const bad of [{ revision: -1 }, { revision: 1.5 }, { account_daily: 1 }, { private_daily: 51 },
+      { private_minute: 21 }, { private_minute: 0 }, { account_minute: 1001 }, { chat_ten_minutes: 1.5 }]) {
+      expect(validSnapshot({ ...initial, limits: { ...limits, ...bad } }, 'a')).toBe(false)
+    }
+    expect(validSnapshot({ ...initial, limits, state: { ...initial.state, bots: [{ ...bot, publication: { ...live, id: '' } }] } }, 'a')).toBe(false)
+  })
+
+  it('separa el borrador del límite de una publicación y evita escrituras sin cambios', () => {
+    expect(prepareLimits(draft, limits, published).change).toBeUndefined()
+    expect(prepareLimits({ ...draft, agent_daily: '5000' }, limits, published).change).toBeUndefined()
+    expect(prepareLimits({ ...draft, agent_daily: '5000' }, limits, bot).change).toBeUndefined()
+    expect(prepareLimits({ ...draft, agent_daily: '5000', account_daily: '5000' }, limits, bot).change)
+      .toEqual({ ...limits, account_daily: 5000, confirmed: true })
+    expect(prepareLimits({ ...draft, account_daily: '80' }, limits, published).change)
+      .toEqual({ ...limits, account_daily: 80, confirmed: true })
+    for (const changes of [{ private_daily: '1001' }, { private_minute: '21' }, { account_minute: '1001' },
+      { account_daily: '' }, { account_daily: '1.5' }, { chat_ten_minutes: '0' }, { agent_daily: 'NaN' }]) {
+      expect(prepareLimits({ ...draft, ...changes }, limits, published).change).toBeUndefined()
+    }
+  })
+
+  it('confirma el resultado con los datos leídos sin aceptar una versión anterior u otra publicación', () => {
+    const change = prepareLimits({ ...draft, agent_daily: '800' }, limits, published).change!
+    expect(change.agent).toEqual({ bot_id: 'bot', publication_id: 'live', daily_limit: 800, previous_daily_limit: 100 })
+    const snapshot = { ...initial, limits: { ...limits, revision: 1 }, state: { ...initial.state,
+      bots: [{ ...bot, publication: { ...live, daily_limit: 800 } }] } }
+    expect(appliedLimits(snapshot, change)).toBe(true)
+    expect(appliedLimits({ ...snapshot, limits }, change)).toBe(false)
+    expect(appliedLimits({ ...snapshot, limits: { ...snapshot.limits, private_minute: 4 } }, change)).toBe(false)
+    snapshot.state.bots[0].publication.id = 'otro'
+    expect(appliedLimits(snapshot, change)).toBe(false)
+  })
+})
 
 describe('Configuración de asistentes de WhatsApp', () => {
   it('cuenta las consultas privadas dentro del cupo común y respeta el límite de la cuenta', () => {

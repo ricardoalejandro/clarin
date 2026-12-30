@@ -24,6 +24,32 @@ afterEach(() => { cleanup(); request.mockReset() })
 
 describe('Recuperación del acceso a Bots', () => {
   const portal = { success: false, status: 503, accessInterrupted: true }
+  const limits = { action: 'limits', path: '/limits', method: 'PUT', data: { confirmed: true, revision: 0 } } as const
+
+  it.each([
+    { success: true, status: 200, data: { success: true, account_id: 'b' } },
+    { success: true, status: 200, data: { success: false, account_id: 'a' } },
+    { success: false, status: 409 },
+    { success: false, status: 502 },
+  ])('bloquea escrituras de límites al recibir una respuesta inesperada o en conflicto (%j)', async response => {
+    const state = await workspace()
+    request.mockResolvedValueOnce(response)
+    await act(async () => { expect(await state.current.mutate(limits)).toBeUndefined() })
+    expect(state.current.stale).toBe(true)
+    await act(async () => { expect(await state.current.mutate(limits)).toBeUndefined() })
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(state.current.snapshot).toEqual(snapshot(1))
+  })
+
+  it('respeta el rechazo de autorización y no repite cambios de límites', async () => {
+    const state = await workspace()
+    request.mockResolvedValueOnce({ success: false, status: 401 })
+    await act(async () => { expect(await state.current.mutate(limits)).toBeUndefined() })
+    expect(state.current.denied).toBe(true)
+    expect(state.current.snapshot).toBeUndefined()
+    await act(async () => { expect(await state.current.mutate(limits)).toBeUndefined() })
+    expect(request).toHaveBeenCalledTimes(2)
+  })
 
   it('espera datos de la cuenta original sin reenviar la pregunta ni sustituir la acción pendiente', async () => {
     const state = await workspace()

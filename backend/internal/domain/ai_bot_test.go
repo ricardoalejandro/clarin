@@ -133,13 +133,19 @@ func TestAIBotScopeIsExplicit(t *testing.T) {
 	if !activation.Valid() {
 		t.Fatal("pilot rejected")
 	}
+	for _, n := range []int{1, 501, 5000, AIBotMaxDaily} {
+		activation.DailyLimit = n
+		if !activation.Valid() {
+			t.Fatalf("pilot rejected allowance %d", n)
+		}
+	}
 	for _, invalid := range []func(*AIBotActivation){
 		func(a *AIBotActivation) { a.Confirmed = false }, func(a *AIBotActivation) { a.PilotPhones = nil },
 		func(a *AIBotActivation) { a.Provider = "other" }, func(a *AIBotActivation) { a.Audience = "all" },
 		func(a *AIBotActivation) { a.PilotPhones = []string{a.Phone} },
 		func(a *AIBotActivation) { a.PilotPhones = []string{"51900000001", "51900000001"} },
 		func(a *AIBotActivation) { a.PilotPhones = []string{"51900000001@lid"} }, func(a *AIBotActivation) { a.DailyLimit = 0 },
-		func(a *AIBotActivation) { a.DailyLimit = 501 }, func(a *AIBotActivation) { a.Audience = "" }} {
+		func(a *AIBotActivation) { a.DailyLimit = AIBotMaxDaily + 1 }, func(a *AIBotActivation) { a.Audience = "" }} {
 		copy := activation
 		invalid(&copy)
 		if copy.Valid() {
@@ -150,6 +156,39 @@ func TestAIBotScopeIsExplicit(t *testing.T) {
 	activation.PilotPhones = nil
 	if !activation.Valid() {
 		t.Fatal("confirmed private audience rejected")
+	}
+}
+
+func TestAIBotLimitBounds(t *testing.T) {
+	l := DefaultAIBotLimits()
+	agent := AIPublicationLimit{BotID: uuid.New(), PublicationID: uuid.New(), Previous: 500, Daily: 5000}
+	if !l.Valid(nil) || l.Valid(&agent) {
+		t.Fatal("agent exceeded default total")
+	}
+	l.AccountDaily = 5000
+	if !l.Valid(&agent) {
+		t.Fatal("5000 should be allowed")
+	}
+	for i, change := range []func(*AIBotLimits, *AIPublicationLimit){
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.Revision = -1 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.AccountDaily = AIBotMaxDaily + 1 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.PrivateDaily = 5001 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.PrivateDaily = 0 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.AccountMinute = AIBotMaxRate + 1 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.PrivateMinute = 0 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.PrivateMinute = l.AccountMinute + 1 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.ChatTenMinutes = 0 },
+		func(l *AIBotLimits, _ *AIPublicationLimit) { l.ChatTenMinutes = AIBotMaxRate + 1 },
+		func(_ *AIBotLimits, a *AIPublicationLimit) { a.Daily = 0 },
+		func(_ *AIBotLimits, a *AIPublicationLimit) { a.Previous = 0 },
+		func(_ *AIBotLimits, a *AIPublicationLimit) { a.BotID = uuid.Nil },
+		func(_ *AIBotLimits, a *AIPublicationLimit) { a.PublicationID = uuid.Nil },
+	} {
+		x, y := l, agent
+		change(&x, &y)
+		if x.Valid(&y) {
+			t.Errorf("invalid limit accepted at %d", i)
+		}
 	}
 }
 

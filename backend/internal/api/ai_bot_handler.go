@@ -35,6 +35,7 @@ func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResp
 	s.registerAIImageRoutes(bots)
 	s.registerAIQualityRoutes(bots)
 	bots.Put("/openai", s.aiBotKey)
+	bots.Put("/limits", s.setAIBotLimits)
 	bots.Delete("/openai", s.aiBotKey)
 	bots.Post("/design", s.designAIBot(design))
 	bots.Post("/", s.saveAIBot)
@@ -82,6 +83,10 @@ func aiFailure(c *fiber.Ctx, err error) error {
 	switch err {
 	case repository.ErrAIBotDenied:
 		return aiBad(c, 403, err.Error())
+	case repository.ErrAILimitsConflict:
+		return aiBad(c, 409, err.Error())
+	case repository.ErrAILimitsInvalid:
+		return aiBad(c, 400, err.Error())
 	case repository.ErrAIImage, repository.ErrAIImageUsed, repository.ErrAIImageFull, repository.ErrAIImagePending, repository.ErrAIBotConflict, repository.ErrAIBotLine, repository.ErrAIBotCount, repository.ErrAIBotTest, repository.ErrAIBotControl:
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAIPrivateRate:
@@ -156,8 +161,28 @@ func (s *Server) aiBotOverview(c *fiber.Ctx) error {
 	}
 	_, cipherErr := s.cloudTokenCipher()
 	return c.JSON(fiber.Map{"success": true, "account_id": aiActor(c).Account, "state": state,
-		"model": aibot.Model, "models": domain.AIBotModels(), "encryption_ready": cipherErr == nil, "account_limit": domain.AIBotAccountDaily,
-		"trial_limit": domain.AIBotTrialsDaily, "max_bots": domain.AIBotMaxBots})
+		"model": aibot.Model, "models": domain.AIBotModels(), "encryption_ready": cipherErr == nil,
+		"account_limit": state.Limits.AccountDaily, "trial_limit": state.Limits.PrivateDaily,
+		"limits": state.Limits, "max_bots": domain.AIBotMaxBots})
+}
+
+func (s *Server) setAIBotLimits(c *fiber.Ctx) error {
+	var in struct {
+		domain.AIBotLimits
+		Agent     *domain.AIPublicationLimit `json:"agent"`
+		Confirmed bool                       `json:"confirmed"`
+	}
+	// Revision zero is a real first configuration. Missing or null must
+	// not be interpreted as approval of the first write.
+	in.Revision = -1
+	if !aiJSON(c, &in, 2048) || !in.Confirmed || !in.Valid(in.Agent) {
+		return aiBad(c, 400, "Confirma límites enteros de 1 a 100000 por día y de 1 a 1000 por intervalo. Respeta los máximos de la cuenta.")
+	}
+	actor := aiActor(c)
+	if err := s.repos.Bot.SetAILimits(c.Context(), actor, in.AIBotLimits, in.Agent); err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account})
 }
 
 func (s *Server) aiBotKey(c *fiber.Ctx) error {
@@ -271,12 +296,14 @@ func (s *Server) pauseAIBot(c *fiber.Ctx) error {
 func (s *Server) activateAIBot(c *fiber.Ctx) error {
 	var in struct {
 		aiVersion
-		Settings domain.AIBotActivation `json:"settings"`
+		LimitsRevision int64                  `json:"limits_revision"`
+		Settings       domain.AIBotActivation `json:"settings"`
 	}
-	if !aiJSON(c, &in, 2048) || !in.Settings.Valid() {
+	if !aiJSON(c, &in, 2048) || !in.Settings.Valid() || in.LimitsRevision < 0 {
 		return aiBad(c, 400, "Confirma la línea, los destinatarios y el límite diario.")
 	}
 	change, valid := in.change(c)
+	change.LimitsRevision = in.LimitsRevision
 	if !valid {
 		return aiBad(c, 400, "Asistente no válido.")
 	}

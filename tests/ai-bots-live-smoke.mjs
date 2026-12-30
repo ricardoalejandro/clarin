@@ -47,10 +47,11 @@ try {
   const snapshot = async () => {
     const result = await response('GET')
     assert.ok(result.ok(), 'Could not refresh the Bots workspace')
-    const { state, account_limit, trial_limit } = await result.json()
-    assert.equal(account_limit, 1000)
-    assert.equal(trial_limit, account_limit)
-    return state
+    const { state, account_limit, trial_limit, limits } = await result.json()
+    assert.equal(account_limit, limits.account_daily)
+    assert.equal(trial_limit, limits.private_daily)
+    assert.ok(trial_limit <= account_limit && limits.private_minute > 0 && limits.private_minute <= limits.account_minute)
+    return { ...state, limits }
   }
   await page.goto(base.origin + '/login', { waitUntil: 'domcontentloaded' })
   assert.ok(new URL(page.url()).origin === base.origin)
@@ -66,20 +67,22 @@ try {
   let state = await initial
   await expect(page.getByRole('heading', { name: 'Clarín Agents', exact: true })).toBeVisible()
   assert.ok(state.configured && (suite === 'instructions' || !state.lines.length) && !state.bots.some(b => b.publication), 'Requires an isolated QA account without publications. Only instructions allows a connected line.')
-  assert.ok(state.requests + budget <= 1000 && state.trials + budget <= 1000, 'Insufficient daily budget for the complete QA suite')
+  assert.ok(state.requests + budget <= state.limits.account_daily && state.trials + budget <= state.limits.private_daily, 'Insufficient daily budget for the complete QA suite')
 
   // Treat any earlier private requests as recent, since the snapshot does not
   // include their times. Wait before installing Playwright response listeners.
-  const recent = Array(Math.min(5, state.trials)).fill(performance.now())
+  const rate = Math.min(5, state.limits.private_minute)
+  const recent = Array(Math.min(rate, state.requests)).fill(performance.now())
   let spent = 0
   const submit = async (path, field) => {
     assert.ok(spent < budget, 'QA request budget exhausted')
-    if (recent.length === 5) {
+    if (recent.length === rate) {
       const delay = Math.ceil(recent.shift() + 61_000 - performance.now())
       if (delay > 0) await wait(delay)
     }
     spent++
     const [res, next] = await Promise.all([response('POST', path), snapshot(), field.press('Enter')])
+    assert.deepEqual(next.limits, state.limits, 'Limits changed during the QA suite')
     recent.push(performance.now())
     assert.equal(next.trials, state.trials + 1)
     assert.equal(next.requests, state.requests + 1)

@@ -17,7 +17,8 @@ import (
 const (
 	AIBotMaxMessage         = 2000
 	AIBotMaxReply           = 1200
-	AIBotMaxDaily           = 500
+	AIBotMaxDaily           = 100000
+	AIBotMaxRate            = 1000
 	AIBotAccountDaily       = 1000
 	AIBotTrialsDaily        = 1000
 	AIBotMaxBots            = 20

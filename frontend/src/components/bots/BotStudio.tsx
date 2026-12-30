@@ -13,6 +13,8 @@ import {
   recoverAsNewDraft, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
+import { AgentLimitsDialog } from './AgentLimitsDialog'
+import { appliedLimits, type LimitsChange } from './agentLimits'
 import { HandoffPanel, ExamplesPanel } from './AgentTraining'
 import { AgentAgenda, AgentArticles } from './AgentAgenda'
 import { MemorySettings } from './AgentMemory'
@@ -25,7 +27,7 @@ import { DesignChat } from './DesignChat'
 import { useBotWorkspace } from './useBotWorkspace'
 
 type Props = { account: string; user: string; onLegacy: () => void }
-type Dialog = 'openai' | 'library' | 'discard' | 'activate' | 'delete' | 'pause' | 'conversations'
+type Dialog = 'openai' | 'library' | 'discard' | 'activate' | 'delete' | 'pause' | 'conversations' | 'limits'
 const pages = [
   { id: 'profile', label: 'Perfil', short: 'Perfil', icon: Bot },
   { id: 'instructions', label: 'Instrucciones', short: 'Reglas', icon: ListChecks },
@@ -49,7 +51,7 @@ function Consumption({ data }: { data: Snapshot }) {
       </summary>
       <div className="space-y-1 py-2 text-xs leading-4 text-slate-600">
         <p>WhatsApp comparte el cupo diario con las pruebas, la configuración por chat y la lectura de imágenes.</p>
-        <p>Hasta 5 consultas privadas por minuto. El cupo se renueva a las 00:00 UTC.</p>
+        <p>Hasta {data.limits?.private_minute ?? 5} consultas privadas por minuto. El cupo se renueva a las 00:00 UTC.</p>
       </div>
     </details>
     <progress aria-label="Cupo diario de la cuenta" className="block h-1.5 w-full overflow-hidden rounded-full accent-emerald-600 [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-emerald-600" max={data.account_limit} value={data.state.requests} />
@@ -85,6 +87,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const [designPending, setDesignPending] = useState(false)
   const [instructionPending, setInstructionPending] = useState(false)
   const [casePending, setCasePending] = useState(false)
+  const [limitsPending, setLimitsPending] = useState(false)
   const [designSession, setDesignSession] = useState(0)
   const returningFromDevices = useRef(false)
   const [dialog, setDialog] = useState<Dialog>()
@@ -113,6 +116,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
   const compact = layout.compact
+  const tight = !!snapshot?.limits && width < 420
+  const actionSize = tight ? ' !flex-col !gap-0.5 !px-1.5 !text-[11px]' : compact ? ' !gap-1.5 !px-2' : ''
 
   useLayoutEffect(() => {
     const element = host.current
@@ -140,13 +145,14 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     if (!editing && data?.bots[0]) setEditing(editorFor(data.bots[0]))
   }, [denied, interrupted, data, editing])
 
-  const exit = useDraftNavigation((unsaved || instructionPending || casePending) && !denied, editing, designPending || instructionPending || casePending)
+  const pending = designPending || instructionPending || casePending || limitsPending
+  const exit = useDraftNavigation((dirty.any || pending) && !denied, editing, pending)
 
   // Refresh device availability after linking in another tab without resetting
   // the editor, the selected audience, or either of the private conversations.
   useEffect(() => {
     const refreshLines = () => {
-      if (!returningFromDevices.current || document.hidden || busy || denied || stale) return
+      if (!returningFromDevices.current || document.hidden || busy || denied || stale || dialog === 'limits') return
       returningFromDevices.current = false
       void load()
     }
@@ -156,7 +162,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       window.removeEventListener('focus', refreshLines)
       document.removeEventListener('visibilitychange', refreshLines)
     }
-  }, [load, busy, denied, stale])
+  }, [load, busy, denied, stale, dialog])
 
   useEffect(() => {
     if (!notice) return
@@ -286,11 +292,34 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     if (response.snapshot) setNotice(key ? 'Clave cifrada y guardada. Envía una prueba para verificarla.' : 'Clave eliminada. Los agentes quedaron en pausa.')
   }
 
+  async function reloadLimits() {
+    const next = await load()
+    const current = next?.state.bots.find(item => item.id === editor.id)?.publication
+    if (current && editor.channel.limit === String(live?.daily_limit)) {
+      setEditing({ ...editor, channel: { ...editor.channel, limit: String(current.daily_limit) } })
+    }
+    return next
+  }
+
+  async function saveLimits(change: LimitsChange) {
+    const response = await mutate({ action: 'limits', path: '/limits', method: 'PUT', data: change })
+    if (!response?.snapshot) return
+    setDialog(undefined)
+    if (!appliedLimits(response.snapshot, change)) {
+      setError('Los límites cambiaron. Revisa los valores actuales antes de continuar.')
+      return
+    }
+    if (change.agent) {
+      setEditing({ ...editor, channel: { ...editor.channel, limit: String(change.agent.daily_limit) } })
+    }
+    setNotice('Límites actualizados.')
+  }
+
   async function publish(action: 'activate' | 'pause' | 'delete') {
     if (!bot || (action === 'activate' && !prepared?.settings)) return
     const response = await mutate({
       action, path: '/' + bot.id + (action === 'delete' ? '' : '/' + action), method: action === 'delete' ? 'DELETE' : 'POST',
-      data: action === 'activate' ? { ...version, settings: { ...prepared?.settings, confirmed: true } } : version,
+      data: action === 'activate' ? { ...version, limits_revision: snapshot?.limits?.revision, settings: { ...prepared?.settings, confirmed: true } } : version,
     })
     if (!response) return
     setDialog(undefined)
@@ -315,20 +344,25 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   </>
 
   const canActivate = !!prepared?.settings && !channelUnchanged && !designPending
+  const reviewLimit = !!snapshot?.limits && !!live && editor.channel.limit !== String(live.daily_limit) &&
+    !dirtyState({ ...editor, channel: { ...editor.channel, limit: String(live.daily_limit) } }, bot).channel
   return <div ref={host} className={'flex h-full min-h-0 min-w-0 flex-col text-[13px] text-slate-700 ' + (compact ? 'gap-2' : 'gap-4')} data-bot-studio="">
-    <header className="flex shrink-0 flex-wrap items-center gap-1.5">
+    <header className={'flex shrink-0 flex-wrap items-center ' + (tight ? 'gap-1' : 'gap-1.5')}>
       <div className="mr-auto flex min-w-0 items-center gap-2.5">
         {!compact && <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-emerald-700 text-white shadow-sm"><BotMessageSquare size={23} aria-hidden /></span>}
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900">Clarín Agents</h1>
+          <h1 className={'font-semibold tracking-tight text-slate-900 ' + (tight && width < 355 ? 'max-w-[72px] text-base leading-[18px]' : 'text-xl')}>Clarín Agents</h1>
           {!compact && <p className="mt-0.5 text-xs text-slate-500">Agentes para WhatsApp</p>}
         </div>
       </div>
       {!interrupted && <button type="button" className={quiet + (compact ? ' !px-2' : '')} title="Flujos clásicos" aria-label="Flujos clásicos" disabled={saving} onClick={() => protect(onLegacy)}><Workflow size={16} />{width >= 700 && 'Flujos clásicos'}</button>}
       {!interrupted && <button type="button" className={quiet + ' !px-2'} aria-label="Actualizar agentes" title="Actualizar agentes" onClick={refresh} disabled={saving}><RefreshCw size={16} className={busy === 'load' ? 'motion-safe:animate-spin' : ''} /></button>}
-      {!!data && !denied && !interrupted && <button type="button" title={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} aria-label={data.configured ? 'OpenAI · Clave compartida de la cuenta' : 'Conectar OpenAI'} className={(data.configured ? secondary : primary) + (compact ? ' !gap-1.5 !px-2' : '')} disabled={blocked} onClick={() => show('openai')}>
-        {width >= 318 && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI{data.configured && layout.chat && ' · Clave compartida'}
-        {data.configured && width >= 318 && <span className={'h-2 w-2 rounded-full ' + (keyAvailable ? 'bg-emerald-500' : 'bg-amber-500')} />}
+      {snapshot?.limits && !denied && !interrupted && <button type="button" className={secondary + actionSize} disabled={saving} onClick={() => show('limits')}>
+        <Gauge size={16} aria-hidden />Límites
+      </button>}
+      {!!data && !denied && !interrupted && <button type="button" title={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} aria-label={data.configured ? 'OpenAI · Clave compartida de la cuenta' : 'Conectar OpenAI'} className={(data.configured ? secondary : primary) + actionSize} disabled={blocked} onClick={() => show('openai')}>
+        {(width >= 318 || tight) && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI{data.configured && layout.chat && ' · Clave compartida'}
+        {data.configured && !tight && width >= 318 && <span className={'h-2 w-2 rounded-full ' + (keyAvailable ? 'bg-emerald-500' : 'bg-amber-500')} />}
       </button>}
     </header>
     {interrupted && <BotAccessRecovery attempt={interrupted} checking={saving} onCheck={recoverAccess} />}
@@ -413,6 +447,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               {activePage === 'memory' && <MemorySettings profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})}
                 onManage={live?.active && live.ready ? ()=>show('conversations') : undefined}/>}
               {activePage === 'channel' && !interrupted && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel}
+                onLimits={snapshot.limits ? () => show('limits') : undefined}
                 exclusions={<AgentExclusionSection key={[account, user, editor.id].join(':')} account={account} user={user} bot={bot?.id || ''} name={bot?.profile.name}
                   pilot={editor.channel.audience === 'pilot' ? editor.channel.recipients : ''} onAccessFailure={accessFailure} />}
                 onDevices={() => { returningFromDevices.current = true }} onRefresh={() => { returningFromDevices.current = false; void load() }}
@@ -420,7 +455,12 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             </fieldset>
           </div>
           {!testing && <footer className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-100 bg-slate-50/70 p-3">
-            {activePage === 'channel' && !dirty.profile ? <>
+            {activePage === 'channel' && reviewLimit ? <>
+              <span className="min-w-[90px] flex-1 text-xs leading-4 text-slate-600">Ajusta el cupo sin publicar el borrador.</span>
+              <button type="button" disabled={saving} className={primary} onClick={() => show('limits')}>
+                <Gauge size={15} aria-hidden />Revisar límites
+              </button>
+            </> : activePage === 'channel' && !dirty.profile ? <>
               <span className="min-w-[90px] flex-1 text-xs leading-4 text-slate-600">{designPending ? 'Revisa el chat de configuración.' : channelUnchanged ? 'Publicación al día' : prepared?.error || 'Listo para confirmar'}</span>
               <button type="button" disabled={blocked || !canActivate} className={primary} onClick={() => show('activate')}>
                 <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar'}
@@ -473,6 +513,9 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       {dialog === 'library' && <AdminFormDialog open title="Mis agentes" description="Selecciona un borrador o una publicación." icon={Bot} size="password" onClose={close}
         footer={<button type="button" className={secondary} onClick={close}>Cerrar</button>} bodyClassName="!p-0">{library}</AdminFormDialog>}
       {dialog === 'openai' && <OpenAIKeyDialog snapshot={snapshot} busy={saving} error={error} onClose={close} onSave={key => void saveKey(key)} />}
+      {dialog === 'limits' && snapshot.limits && <AgentLimitsDialog limits={snapshot.limits} snapshot={snapshot} bot={bot}
+        agentLimit={editor.channel.limit} busy={saving} stale={stale} error={error} suspended={exit.confirming}
+        onPending={setLimitsPending} onClose={close} onReload={reloadLimits} onSave={saveLimits} />}
       {dialog === 'conversations' && live?.active && live.ready &&
         <BotConversations account={account} user={user} live={live} bot={editor.id} onClose={close} onAccessFailure={accessFailure} />}
     {exit.confirming && <AdminFormDialog open size="role" icon={CircleAlert}

@@ -7,7 +7,7 @@
 
 ### Clarín Agents
 - El agente interpreta en contexto si quieres hablar con una persona, seguir conversando o aclarar una duda. Si no puede procesar tu confirmación, te avisa y el chat sigue abierto.
-- Puedes usar hasta 1000 consultas privadas al día dentro del cupo de la cuenta. En Prueba privada ves cuántas quedan y en Consultas de hoy puedes revisar cómo se comparten.
+- En Límites puedes ajustar las consultas diarias de cada agente, el total compartido de la cuenta, las pruebas privadas y la frecuencia de respuesta. Conservas la línea, los destinatarios y el consumo del día. En Prueba privada ves cuántas consultas quedan.
 - En Prueba privada puedes ver cómo interpretó el agente tu pregunta. Guarda un caso, indica qué esperabas y vuelve a probarlo al cambiar las instrucciones.
 - Preguntar si hace falta un asesor para inscribirse ya no activa un pase por mencionar al asesor. Si alguien contesta «ok» a una oferta de atención humana, el agente vuelve a preguntar.
 - El agente pide confirmación con el texto que configuraste antes de pasar la conversación al equipo. Las preguntas ajenas al negocio reciben una orientación y el chat sigue disponible.

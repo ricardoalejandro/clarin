@@ -303,6 +303,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("activation lost")
 	}
 	first.PublicationID = &live.ID
+	t.Run("custom_limits", func(t *testing.T) {
+		testAIBotCustomLimits(t, pool, bots, admin, other, first, *live)
+	})
 	if !errors.Is(bots.DeleteAIProfile(ctx, actor, first), ErrAIBotConflict) {
 		t.Fatal("deleted active bot")
 	}

@@ -199,17 +199,32 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		return raw
 	}
 	request("GET", "", nil, 403, true)
+	newLimits := body{"account_daily": 5000, "private_daily": 1000, "account_minute": 20, "private_minute": 5, "chat_ten_minutes": 8, "confirmed": true}
+	request("PUT", "/limits", newLimits, 403, true)
 	exec("UPDATE user_accounts SET role='admin' WHERE user_id=$1 AND account_id=$2", admin, account)
 	claims.IsSuperAdmin = false
 	request("GET", "", nil, 403, false)
 	var limits struct {
-		Account int `json:"account_limit"`
-		Private int `json:"trial_limit"`
+		Account int                `json:"account_limit"`
+		Private int                `json:"trial_limit"`
+		Limits  domain.AIBotLimits `json:"limits"`
 	}
 	check(json.Unmarshal(request("GET", "", nil, 200, true), &limits))
-	if limits.Account != 1000 || limits.Private != 1000 {
+	if limits.Account != 1000 || limits.Private != 1000 || limits.Limits != domain.DefaultAIBotLimits() {
 		t.Fatal("the editor shows an inconsistent account or private allowance")
 	}
+	request("PUT", "/limits", newLimits, 400, true) // missing revision
+	newLimits["revision"] = 0
+	request("PUT", "/limits", newLimits, 403, false)
+	for k, bad := range (body{"confirmed": false, "account_daily": 999, "private_daily": 0, "private_minute": 21, "chat_ten_minutes": 1.25, "account_minute": 1001, "revision": nil}) {
+		orig := newLimits[k]
+		newLimits[k] = bad
+		request("PUT", "/limits", newLimits, 400, true)
+		newLimits[k] = orig
+	}
+	newLimits["account_id"] = uuid.New()
+	request("PUT", "/limits", newLimits, 400, true)
+	delete(newLimits, "account_id")
 	setKey := body{"key_revision": 0, "key": key, "confirmed": true}
 	request("PUT", "/openai", setKey, 403, false)
 	request("PUT", "/openai", body{"key_revision": 0, "key": key, "confirmed": false}, 400, true)
@@ -350,6 +365,13 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	exec("UPDATE devices SET api_webhook_status='subscription_error' WHERE id=$1", deviceID)
 	request("POST", path+"/activate", activate, 409, true)
 	exec("UPDATE devices SET api_webhook_status='receiving' WHERE id=$1", deviceID)
+	settings.DailyLimit = 5000
+	activate["settings"] = settings
+	request("POST", path+"/activate", activate, 400, true) // exceeds account
+	request("PUT", "/limits", newLimits, 200, true)
+	request("PUT", "/limits", newLimits, 409, true)
+	request("POST", path+"/activate", activate, 409, true) // stale activation
+	activate["limits_revision"] = 1
 	request("POST", path+"/activate", activate, 200, true)
 	exec("UPDATE devices SET name=$2 WHERE id=$1", deviceID, key)
 	// Restore the trial timestamps for the daily totals even if the previous
@@ -362,6 +384,9 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	if len(overview.State.Bots) != 1 || !overview.State.Bots[0].Profile.Equal(profile) || !overview.State.Bots[0].Tested || trials != 6 || overview.State.Trials != trials+designs ||
 		overview.State.Bots[0].Publication == nil || !overview.State.Bots[0].Publication.Ready {
 		t.Fatal("unexpected state after activation")
+	}
+	if overview.State.Bots[0].Publication.DailyLimit != 5000 || overview.State.KeyRevision != 1 {
+		t.Fatal("5000 allowance not applied, or key changed")
 	}
 	exec("UPDATE ai_bot_publications SET activated_at=now()-interval '20 seconds' WHERE account_id=$1", account)
 	device := &domain.Device{ID: deviceID, AccountID: account, ReceiveMessages: true}
@@ -1010,7 +1035,19 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatal("the next question did not recover automatically")
 	}
 	calls, previousSends = answered, sends
-	exec("UPDATE ai_bot_publications SET daily_limit=1 WHERE account_id=$1", account)
+	changeQuota := func(rev, previous, next int) {
+		t.Helper()
+		newLimits["revision"] = rev
+		newLimits["agent"] = body{"bot_id": created.ID, "publication_id": publication, "previous_daily_limit": previous, "daily_limit": next}
+		request("PUT", "/limits", newLimits, 200, true)
+		request("PUT", "/limits", newLimits, 409, true)
+		check(json.Unmarshal(request("GET", "", nil, 200, true), &overview))
+		p := overview.State.Bots[0].Publication
+		if p == nil || !p.Active || p.ID != publication || p.DailyLimit != next || p.Audience != settings.Audience || overview.State.KeyRevision != 1 {
+			t.Fatal("editing quota changed publication, audience or key")
+		}
+	}
+	changeQuota(1, settings.DailyLimit, 1)
 	worker.respond = func(_ context.Context, _ string, _ domain.AIBotProfile, _ string, _ []domain.AIBotTurn) (domain.AIBotReply, error) {
 		t.Error("contacted provider outside budget")
 		return domain.AIBotReply{}, aibot.ErrTimeout
@@ -1026,7 +1063,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	if row := list("automatic"); row.ConfirmationExpiresAt != nil || sends != previousSends+1 || answered != calls {
 		t.Fatal("a transfer or retry bypassed the exhausted budget")
 	}
-	exec("UPDATE ai_bot_publications SET daily_limit=$2 WHERE account_id=$1", account, settings.DailyLimit)
+	changeQuota(2, 1, 5000)
 	worker.respond = healthy
 	expectedCloudText = profile.HandoffPrompt
 	process("Quiero hablar con un asesor", "sent")
@@ -1043,6 +1080,10 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatalf("unexpected budget use, trial %d/%d, live %d/%d", privateCharges, trials+designs, liveCharges, answered)
 	}
 	request("DELETE", "/openai", body{"key_revision": 1, "confirmed": true}, 200, true)
+	check(json.Unmarshal(request("GET", "", nil, 200, true), &limits))
+	if limits.Limits.Revision != 3 || limits.Limits.AccountDaily != 5000 || limits.Account != 5000 || limits.Private != 1000 {
+		t.Fatal("limits reset by key revocation")
+	}
 	exec("UPDATE users SET is_active=false WHERE id=$1", admin)
 	request("GET", "", nil, 403, true)
 }

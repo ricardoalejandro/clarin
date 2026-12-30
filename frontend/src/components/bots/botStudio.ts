@@ -1,4 +1,5 @@
 import { instructionError, instructionsDiffer, type Instruction } from './instructions'
+import { channelLimitError, dailyMax, validLimits, type AgentLimits } from './agentLimits'
 
 export type AgentArticle = { id: string; title: string; text: string; image_id?: string; send_when?: string; from?: string; until?: string; disabled?: boolean }
 export type Dialogue = { id: string; question: string; answer: string; disabled?: boolean }
@@ -66,6 +67,7 @@ export type Snapshot = {
   encryption_ready: boolean
   account_limit: number
   trial_limit: number
+  limits?: AgentLimits
   max_bots: number
   state: {
     bots: Assistant[]
@@ -252,7 +254,7 @@ export function prepareActivation(editor: BotEditor, bot: Assistant | undefined,
   else if (!line || lineReason(line, bot.id)) error = 'Elige una línea disponible.'
   else if (audience !== 'all' && audience !== 'pilot') error = 'Elige los destinatarios.'
   else if (audience === 'pilot' && pilot.error) error = pilot.error
-  else if (!/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 500) error = 'Usa un límite diario entre 1 y 500.'
+  else error = channelLimitError(limit, snapshot)
   return { error, line, settings: !error && line ? {
     device_id: line.device_id, provider: line.provider, phone: line.phone,
     audience, pilot_phones: audience === 'pilot' ? pilot.phones : [], daily_limit: Number(limit),
@@ -301,7 +303,7 @@ export function validSnapshot(data: Snapshot | undefined, account: string): data
     (line.reason === undefined || typeof line.reason === 'string')
   return !!data && !!account && data.account_id === account && model(data.model) &&
     (data.models === undefined || (Array.isArray(data.models) && data.models.includes(data.model) && data.models.every(model) && new Set(data.models).size === data.models.length)) &&
-    typeof data.encryption_ready === 'boolean' && count(data.max_bots) && count(data.account_limit) && count(data.trial_limit) &&
+    typeof data.encryption_ready === 'boolean' && count(data.max_bots) && count(data.account_limit) && count(data.trial_limit) && validLimits(data) &&
     count(data.state?.key_revision) && typeof data.state?.configured === 'boolean' && count(data.state.requests) && count(data.state.trials) &&
     Array.isArray(data.state?.bots) && Array.isArray(data.state?.lines) &&
     data.state.bots.every(bot => bot && typeof bot.id === 'string' && !!bot.id && count(bot.revision) && typeof bot.tested === 'boolean' &&
@@ -310,6 +312,8 @@ export function validSnapshot(data: Snapshot | undefined, account: string): data
       (bot.profile.instructions === undefined || !instructionError(bot.profile.instructions)) &&
       (bot.profile.model === undefined || model(bot.profile.model)) &&
       (bot.publication === null || (lineShape(bot.publication) && count(bot.publication.revision) &&
+        (!data.limits || (typeof bot.publication.id === 'string' && !!bot.publication.id &&
+          count(bot.publication.daily_limit) && bot.publication.daily_limit > 0 && bot.publication.daily_limit <= dailyMax)) &&
         (bot.publication.model === undefined || model(bot.publication.model)) && typeof bot.publication.active === 'boolean' && ['all', 'pilot'].includes(bot.publication.audience) &&
         Array.isArray(bot.publication.pilot_phones) && bot.publication.pilot_phones.every(phone => typeof phone === 'string')))) &&
     data.state.lines.every(lineShape)

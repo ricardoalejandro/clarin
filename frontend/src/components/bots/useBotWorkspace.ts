@@ -5,7 +5,7 @@ import { api } from '@/lib/api'
 import type { Outcome } from './trialQuality'
 import { trialFailure, validSnapshot, type Snapshot, type Profile } from './botStudio'
 
-export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test' | 'design'
+export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test' | 'design' | 'limits'
 export type AccessInterruption = { action: BotRequest | 'load' | 'conversations' | 'cases'; savedId?: string }
 type Mutation = {
   action: BotRequest
@@ -14,7 +14,7 @@ type Mutation = {
   data: unknown
 }
 export type Proposal = { message: string; profile: Profile }
-export type BotResult = { outcome?: Outcome; bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
+export type BotResult = { success?: boolean; account_id?: string; outcome?: Outcome; bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
 export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted
@@ -114,6 +114,13 @@ export function useBotWorkspace(account: string, user: string) {
       })
       if (!task.live()) return
       if (accessFailure(response, { action })) return
+      if (action === 'limits' && (response.success
+        ? response.data?.account_id !== account || response.data?.success !== true
+        : !response.status || response.status >= 500)) {
+        setStale(true)
+        setError('No se pudo confirmar el cambio. Actualiza los límites antes de volver a intentarlo.')
+        return
+      }
       if (!response.success || !response.data) {
         if (response.status === 409 || !response.status) setStale(true)
         if ((action === 'test' || action === 'design') && response.status && ![401, 403, 409].includes(response.status)) {
