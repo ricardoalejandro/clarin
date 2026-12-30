@@ -149,7 +149,7 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       <legend className="mb-2 font-semibold text-slate-800">1. Número desde el que responde</legend>
       {!lines.some(item => item.provider === 'whatsapp_web' && item.ready) && <div className="mb-2 rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-600">
         <h3 className="flex items-center gap-2 font-semibold text-slate-800"><QrCode size={16} aria-hidden />Vincula tu WhatsApp por QR</h3>
-        <p className="mt-1.5">Desde una computadora, abre Dispositivos y elige <strong>Agregar → QR WhatsApp Web</strong>. Ponle un nombre y pulsa <strong>Crear y Conectar</strong>. Si la línea ya existe, abre su QR.</p>
+        <p className="mt-1.5">En una computadora, pulsa <strong>Agregar</strong> en Dispositivos. <strong>QR WhatsApp Web</strong> ya está seleccionado. Escribe un nombre y pulsa <strong>Crear y Conectar</strong>. Si la línea ya existe, abre su QR.</p>
         <p className="mt-1.5">En tu teléfono abre WhatsApp → Dispositivos vinculados → Vincular un dispositivo. Escanea el código y vuelve aquí. Puedes usar QR sin WABA.</p>
       </div>}
       {!!lines.length && <div className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain py-0.5">

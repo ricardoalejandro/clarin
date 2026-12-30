@@ -120,7 +120,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       </div>}
     </div>
     <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white p-3">
-      {failure && !stale && !reason && <div role="alert" className="flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2.5 text-xs leading-5 text-rose-800">
+      {failure && !stale && <div role="alert" className="flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2.5 text-xs leading-5 text-rose-800">
         <AlertCircle size={15} className="mt-0.5 shrink-0" aria-hidden />
         <span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span>
       </div>}

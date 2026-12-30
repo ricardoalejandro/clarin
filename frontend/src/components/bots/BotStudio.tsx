@@ -69,6 +69,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const [section, setSection] = useState<Section>('profile')
   const [side, setSide] = useState<'design' | 'test'>()
   const [designPending, setDesignPending] = useState(false)
+  const [instructionPending, setInstructionPending] = useState(false)
   const [designSession, setDesignSession] = useState(0)
   const returningFromDevices = useRef(false)
   const [dialog, setDialog] = useState<Dialog>()
@@ -123,7 +124,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     if (!editing && data?.bots[0]) setEditing(editorFor(data.bots[0]))
   }, [denied, interrupted, data, editing])
 
-  const exit = useDraftNavigation(unsaved && !denied, editing, designPending)
+  const exit = useDraftNavigation((unsaved || instructionPending) && !denied, editing, designPending || instructionPending)
 
   // Refresh device availability after linking in another tab without resetting
   // the editor, the selected audience, or either of the private conversations.
@@ -377,6 +378,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               {activePage === 'profile' && <ProfileFields profile={draft} snapshot={snapshot} wide={width >= 1300 || (!layout.chat && width >= 620)}
                 onDesign={layout.chat ? undefined : () => openChat('design')} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
               {activePage === 'instructions' && !interrupted && <InstructionFields key={editor.id} instructions={draft.instructions || []}
+                onPending={setInstructionPending} suspendDialog={exit.confirming}
                 disabled={blocked} onDesign={() => openChat('design')}
                 onChange={instructions => setEditing({ ...editor, profile: { ...draft, instructions } })} />}
               {activePage === 'knowledge' && <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}

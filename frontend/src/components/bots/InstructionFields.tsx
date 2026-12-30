@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { BadgeDollarSign, MessageSquareText, Pause, PencilLine, Play, Plus, Smile, Sparkles, Trash2, Undo2 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { button, input, primary, quiet, secondary } from './BotFields'
@@ -11,6 +11,8 @@ type Props = {
   onChange: (rows: Instruction[]) => void
   onDesign: () => void
   disabled: boolean
+  onPending?: (pending: boolean) => void
+  suspendDialog?: boolean
 }
 type Action = { mode: 'add' | 'edit' | 'delete'; row: Instruction }
 
@@ -24,7 +26,7 @@ function lengthOf(text: string) {
   return Array.from(text.trim()).length
 }
 
-function InstructionDialog({ action, instructions, disabled, onChange, onClose }: Omit<Props, 'onDesign'> & {
+function InstructionDialog({ action, instructions, disabled, onChange, onClose, onPending, suspendDialog }: Omit<Props, 'onDesign'> & {
   action: Action; onClose: () => void
 }) {
   const { mode, row } = action
@@ -41,13 +43,20 @@ function InstructionDialog({ action, instructions, disabled, onChange, onClose }
   const error = conflict ? 'La instrucción cambió. Cierra y vuelve a abrirla para revisarla.' : instructionError(next)
   const invalid = !!error && (mode !== 'add' || !!text)
   const allowed = !disabled && !error && (mode !== 'edit' || updated.text !== row.text)
+  const pending = mode !== 'delete' && (text !== row.text || (previous !== undefined && previous !== row.text))
+
+  useLayoutEffect(() => {
+    if (!pending || !onPending) return
+    onPending(true)
+    return () => onPending(false)
+  }, [pending, onPending])
 
   function apply() {
     if (allowed) onChange(next)
   }
 
   const cancelButton = <button ref={cancel} type="button" className={quiet} onClick={onClose}>Cancelar</button>
-  if (mode === 'delete') return <AdminFormDialog open size="password" title="¿Eliminar la instrucción?" icon={Trash2}
+  if (mode === 'delete') return <AdminFormDialog open={!suspendDialog} size="password" title="¿Eliminar la instrucción?" icon={Trash2}
     description="Se quitará del borrador. La versión activa no cambiará." initialFocusRef={cancel} onClose={onClose}
     footer={<>
       {cancelButton}
@@ -59,7 +68,8 @@ function InstructionDialog({ action, instructions, disabled, onChange, onClose }
 
   const count = lengthOf(text)
   const total = next.reduce((sum, item) => sum + lengthOf(item.text), 0)
-  return <AdminFormDialog open size="role" title={mode === 'add' ? 'Añadir instrucción' : 'Editar instrucción'} icon={PencilLine}
+  // La confirmación de salida usa su propio foco y Escape. La fila se conserva en memoria.
+  return <AdminFormDialog open={!suspendDialog} size="role" title={mode === 'add' ? 'Añadir instrucción' : 'Editar instrucción'} icon={PencilLine}
     description={row.disabled ? 'La instrucción seguirá en pausa en el borrador.' : 'Solo se modifica el borrador. El asistente no se activa.'}
     initialFocusRef={field} onClose={onClose} bodyClassName="space-y-4"
     onSubmit={event => { event.preventDefault(); apply() }}
@@ -111,7 +121,7 @@ function InstructionDialog({ action, instructions, disabled, onChange, onClose }
   </AdminFormDialog>
 }
 
-export function InstructionFields({ instructions, onChange, onDesign, disabled }: Props) {
+export function InstructionFields({ instructions, onChange, onDesign, disabled, onPending, suspendDialog }: Props) {
   const [action, setAction] = useState<Action>()
   const add = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLUListElement>(null)
@@ -195,6 +205,7 @@ export function InstructionFields({ instructions, onChange, onDesign, disabled }
     </ul>}
     {paused > 0 && <p className="text-xs leading-5 text-slate-600">Puedes revisar las instrucciones pausadas con IA. El asistente no las usa al responder.</p>}
     {action && <InstructionDialog action={action} instructions={instructions} disabled={disabled} onClose={() => setAction(undefined)}
+      onPending={onPending} suspendDialog={suspendDialog}
       onChange={next => {
         if (action.mode === 'delete') focusIndex.current = Math.min(instructions.findIndex(row => row.id === action.row.id), next.length - 1)
         if (action.mode === 'add') focusIndex.current = next.length - 1

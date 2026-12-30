@@ -23,12 +23,15 @@ function trial(local: boolean, tested = false, firstResult?: Result, lines: Line
     .mockResolvedValueOnce(firstResult ?? { result: { local, reply: { handoff: true, text: '' } } })
     .mockResolvedValueOnce({ result: { local: false, reply: { handoff: false, text: 'De 9 a 18.' } } })
   const onChannel = vi.fn()
-  render(<TrialChat bot={bot} profile={bot.profile} snapshot={snapshot} dirty={false} busy={false}
-    sending={false} visible stale={false} onKey={vi.fn()} onAsk={ask} onChannel={onChannel} />)
+  const ui = (data: Snapshot) => <TrialChat bot={bot} profile={bot.profile} snapshot={data} dirty={false} busy={false}
+    sending={false} visible stale={false} onKey={vi.fn()} onAsk={ask} onChannel={onChannel} />
+  const view = render(ui(snapshot))
   fireEvent.click(screen.getByRole('button', { name: local ? 'Quiero hablar con un asesor' : hours }))
   const submit = screen.getByRole('button', { name: 'Enviar prueba a OpenAI' })
   fireEvent.click(submit)
-  return { ask, submit, onChannel }
+  return { ask, submit, onChannel, exhaustTrials: () => view.rerender(ui({
+    ...snapshot, state: { ...snapshot.state, trials: snapshot.trial_limit },
+  })) }
 }
 
 describe('Derivación en la prueba privada', () => {
@@ -81,6 +84,20 @@ describe('Derivación en la prueba privada', () => {
 })
 
 describe('Recuperación de una prueba privada', () => {
+  it('muestra el error de clave aunque el intento agote el cupo y bloquea otra consulta', async () => {
+    const message = 'OpenAI rechazó la clave. Revisa sus permisos para usar el modelo.'
+    const { ask, submit, exhaustTrials } = trial(false, false, { result: {}, trialError: message })
+    exhaustTrials()
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByText('Se agotó el cupo diario de pruebas.')).toBeVisible()
+    expect(screen.queryByText(/Derivación simulada/)).toBeNull()
+    const question = screen.getByRole('textbox', { name: 'Pregunta de prueba' })
+    expect(question).toHaveValue(hours)
+    expect(submit).toBeDisabled()
+    fireEvent.keyDown(question, { key: 'Enter' })
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
   it('conserva la pregunta, explica el fallo una vez y solo reintenta al confirmar', async () => {
     const message = 'No se pudo conectar con OpenAI.'
     const { ask, submit } = trial(false, false, { result: {}, trialError: message })

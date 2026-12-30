@@ -33,7 +33,7 @@ El borrador sin guardar solo existe en memoria. Cerrar o recargar la pestaña, p
 
 ### Usar WhatsApp por QR
 
-1. En **WhatsApp → Abrir Dispositivos**, desde una computadora selecciona **Agregar → QR WhatsApp Web**, escribe un nombre y pulsa **Crear y Conectar**. Si tu dispositivo ya existe, usa su opción de conexión o de visualización del QR.
+1. Desde una computadora, abre **WhatsApp → Abrir Dispositivos** y pulsa **Agregar**. **QR WhatsApp Web** ya está seleccionado. Escribe un nombre y pulsa **Crear y Conectar**. Si tu dispositivo ya existe, usa su opción de conexión o de visualización del QR.
 2. En el teléfono que usará el asistente, abre **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el código. Puedes hacerlo sin una cuenta de WhatsApp Business Platform (WABA).
 3. Vuelve a Bots. Las líneas se actualizan al volver de Dispositivos. También puedes pulsar **Actualizar líneas**. Selecciona el número que recibirá los mensajes y desde el que responderá el bot. Una línea de esta cuenta solo admite un asistente activo, incluso si está conectada por dos vías.
 4. Mantén **Solo pruebas**, indica de 1 a 10 números de otros teléfonos con código de país y ajusta el límite diario. Por ejemplo, si seleccionas la línea A y registras B para pruebas, escribe **desde B a A**. Confirma la activación antes de enviar el mensaje de prueba por WhatsApp. Comprueba el resultado en Chats.

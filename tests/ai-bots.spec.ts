@@ -159,13 +159,19 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   return { actions, data, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
-test('Bots · protege la edición al usar Atrás y respeta la salida confirmada', async ({ page }) => {
+async function openStudioFromTemplates(page: Page) {
   const fixture = await openStudio(page, 1440)
   await page.route('**/api/document-templates?*', route => route.fulfill({ json: { success: true, templates: [], total: 0, has_more: false, next_cursor: '' } }))
   await page.getByRole('link', { name: 'Plantillas', exact: true }).click()
   await expect(page).toHaveURL(baseURL + '/dashboard/documents')
   await expect(page.getByRole('heading', { name: 'Plantillas', exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Bots', exact: true }).click()
+  await expect(page.getByLabel('Nombre del asistente')).toBeVisible()
+  return fixture
+}
+
+test('Bots · protege la edición al usar Atrás y respeta la salida confirmada', async ({ page }) => {
+  const fixture = await openStudioFromTemplates(page)
   const name = page.getByLabel('Nombre del asistente')
   await name.fill('Atención de prueba')
   await page.goBack()
@@ -175,6 +181,29 @@ test('Bots · protege la edición al usar Atrás y respeta la salida confirmada'
   await page.keyboard.press('Escape')
   await expect(prompt).toBeHidden()
   await expect(name).toHaveValue('Atención de prueba')
+  await page.goBack()
+  await prompt.getByRole('button', { name: 'Salir sin guardar', exact: true }).click()
+  await expect(page).toHaveURL(baseURL + '/dashboard/documents')
+  expect(fixture.actions).toEqual([])
+  fixture.verify()
+})
+
+test('Bots · Atrás protege la fila de instrucciones antes de guardarla en el borrador', async ({ page }) => {
+  const fixture = await openStudioFromTemplates(page)
+  await nav(page, /Instrucciones/).click()
+  await button(page, 'Añadir instrucción').click()
+  const row = page.getByRole('textbox', { name: 'Instrucción', exact: true })
+  const text = 'Pregunta por el horario antes de reservar.'
+  await row.fill(text)
+  await page.goBack()
+  const prompt = page.getByRole('dialog', { name: '¿Salir sin guardar?' })
+  await expect(prompt).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(prompt).toBeHidden()
+  await expect(row).toBeFocused()
+  await expect(row).toHaveValue(text)
+  await expect(page).toHaveURL(baseURL + '/dashboard/bots')
   await page.goBack()
   await prompt.getByRole('button', { name: 'Salir sin guardar', exact: true }).click()
   await expect(page).toHaveURL(baseURL + '/dashboard/documents')
@@ -241,6 +270,7 @@ for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat
   expect(bot.publication).toBeNull()
   await button(page, 'Cómo vincular WhatsApp por QR').click()
   await expect(page.getByRole('link', { name: 'Abrir Dispositivos' })).toHaveAttribute('href', '/dashboard/settings?tab=devices')
+  await expect(page.getByText(/QR WhatsApp Web ya está seleccionado/)).toBeVisible()
   await expect(button(page, 'Activar para pruebas')).toBeDisabled()
   await capture(page, 'sin-linea-' + width)
   await nav(page, /Perfil/).click()
@@ -840,6 +870,34 @@ for (const [width, kind] of [
   await expect(alert).toHaveCount(0)
   await expect(input).toHaveValue('')
   expect(app.actions).toEqual(['failed-test', 'test'])
+  app.verify()
+})
+
+test('Bots · mantiene el error de clave al consumir la última prueba privada', async ({ page }) => {
+  const app = await openStudio(page, 1440, 'private')
+  app.data.trials = 49
+  app.data.requests = 49
+  await button(page, 'Actualizar asistentes').click()
+  await expect(page.getByText('Privadas 49/50')).toBeVisible()
+  const reason = 'OpenAI rechazó la clave. Revisa sus permisos para usar el modelo.'
+  await page.route('**/api/ai-bots/luna/test', route => {
+    app.actions.push('failed-test')
+    app.data.trials++
+    app.data.requests++
+    return route.fulfill({ status: 424, json: { success: false, error: reason } })
+  }, { times: 1 })
+  const trial = page.getByRole('region', { name: 'Prueba privada' })
+  const input = trial.getByRole('textbox', { name: 'Pregunta de prueba' })
+  const question = '¿En qué horario atienden?'
+  await input.fill(question)
+  await input.press('Enter')
+  await expect(page.getByText('Privadas 50/50')).toBeVisible()
+  await expect(trial.getByRole('alert')).toHaveText(reason)
+  await expect(trial.getByText('Se agotó el cupo diario de pruebas.')).toBeVisible()
+  await expect(trial.getByText(/Derivación simulada/)).toHaveCount(0)
+  await expect(input).toHaveValue(question)
+  await expect(button(page, 'Enviar prueba a OpenAI')).toBeDisabled()
+  expect(app.actions).toEqual(['failed-test'])
   app.verify()
 })
 

@@ -12,11 +12,13 @@ function row(index: number, text = 'Regla ' + index): Instruction {
 function setup(initial: Instruction[] = [], disabled = false) {
   const onChange = vi.fn<(rows: Instruction[]) => void>()
   const onDesign = vi.fn()
-  const ui = (rows: Instruction[], blocked: boolean) =>
-    <InstructionFields instructions={rows} onChange={onChange} onDesign={onDesign} disabled={blocked} />
+  const onPending = vi.fn()
+  const ui = (rows: Instruction[], blocked: boolean, suspended = false) =>
+    <InstructionFields instructions={rows} onChange={onChange} onDesign={onDesign} disabled={blocked} onPending={onPending} suspendDialog={suspended} />
   const view = render(ui(initial, disabled))
   return {
-    onChange, onDesign,
+    onChange, onDesign, onPending,
+    suspend: (suspended: boolean) => view.rerender(ui(initial, disabled, suspended)),
     update: (rows = onChange.mock.lastCall?.[0] ?? initial, blocked = false) => view.rerender(ui(rows, blocked)),
   }
 }
@@ -27,6 +29,29 @@ const field = () => screen.getByRole('textbox', { name: 'Instrucción' })
 const write = (value: string) => fireEvent.change(field(), { target: { value } })
 
 describe('Instrucciones del borrador', () => {
+  it.each(['Añadir instrucción', 'Editar instrucción 1'])('protege el texto local y recupera el foco tras cancelar la salida de %s', async action => {
+    const { onPending, onChange, suspend } = setup([row(1)])
+    click(action)
+    const original = action === 'Añadir instrucción' ? '' : 'Regla 1'
+    expect(onPending).not.toHaveBeenCalled()
+    write('Pregunta por el horario.')
+    expect(onPending).toHaveBeenLastCalledWith(true)
+    suspend(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onPending).toHaveBeenCalledTimes(1)
+    suspend(false)
+    await waitFor(() => expect(field()).toHaveFocus())
+    expect(field()).toHaveValue('Pregunta por el horario.')
+    expect(onChange).not.toHaveBeenCalled()
+    write(original)
+    expect(onPending).toHaveBeenLastCalledWith(false)
+    write('Confirma el nombre.')
+    expect(onPending).toHaveBeenLastCalledWith(true)
+    click('Cancelar')
+    expect(onPending).toHaveBeenLastCalledWith(false)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('permite configurar por chat o revisar ejemplos sin aplicar nada al seleccionarlos', async () => {
     const { onChange, onDesign, update } = setup()
     expect(screen.getByText(/Solo editas el borrador/)).toBeVisible()
