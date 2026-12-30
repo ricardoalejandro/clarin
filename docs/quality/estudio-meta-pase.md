@@ -1,6 +1,6 @@
-# Plan manual de publicación de Estudio Meta, Coexistencia y Bots
+# Plan manual de publicación de Estudio Meta, Coexistencia y Clarín Agents
 
-La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye el [manifiesto](../../deploy/portainer/changes/20270101-estudio-meta.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
+La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json) y [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
 
 ## Por qué se requiere una revisión aparte
 
@@ -27,7 +27,7 @@ La comprobación cruzada del inventario público de dependencias de Pizarras en 
 
 1. **Identificar la versión instalada.** Confirmar el SHA en el servidor autorizado, verificar su ascendencia y revisar el delta completo. Si el despliegue es anterior a la revisión base, incluir sus manifiestos y dependencias. Guardar las comprobaciones e identificadores de las imágenes previas. No conservar secretos en el informe.
 2. **Preparar una recuperación verificable.** Respaldar PostgreSQL, MinIO y las claves estables mediante los mecanismos seguros del entorno. Verificar una restauración aislada. Detener la preparación ante un fallo de integridad, diferencias inexplicadas en las migraciones o imposibilidad de preservar escrituras.
-3. **Revisar la configuración.** Seguir [Estudio Meta](../estudio-meta.md), [WhatsApp](../whatsapp-cloud-tech-provider.md) y [Bots](../bots-ia.md). `META_STUDIO_ENCRYPTION_KEY` debe ser exclusiva. Conservar `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY` para las credenciales de las líneas y asistentes. Los permisos publicitarios, sociales y de mensajería son independientes. Evitar registros de cuerpos, cabeceras de autorización, códigos de retorno OAuth y enlaces firmados. Las aplicaciones sin configurar deben quedar inactivas sin afectar al QR existente.
+3. **Revisar la configuración.** Seguir [Estudio Meta](../estudio-meta.md), [WhatsApp](../whatsapp-cloud-tech-provider.md) y [Clarín Agents](../bots-ia.md). `META_STUDIO_ENCRYPTION_KEY` debe ser exclusiva. Conservar `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY` para las credenciales de las líneas y asistentes. Los permisos publicitarios, sociales y de mensajería son independientes. Evitar registros de cuerpos, cabeceras de autorización, códigos de retorno OAuth y enlaces firmados. Las aplicaciones sin configurar deben quedar inactivas sin afectar al QR existente.
 4. **Preparar y verificar la versión exacta.** Construir desde el commit revisado, confirmar etiquetas, versión, artefactos, servicios y catálogo de migraciones. Comparar el catálogo con el registro instalado. Comprobar `ffprobe` y `ffmpeg`, la conectividad de PostgreSQL, Redis y MinIO y las rutas HTTPS de retorno y webhook.
 5. **Aplicar las migraciones pendientes según el procedimiento manual.** Reservar una ventana adecuada para los bloqueos de DDL. Si aparece un error, detener el pase y consultar el estado. Cada migración tiene una transacción independiente. No editar el historial ni asumir que se deshicieron las anteriores.
 6. **Publicar los tres servicios juntos.** Comprobar que no quedan trabajadores antiguos procesando envíos. Validar salud, versión pública e interna, protección de `/mcp`, recursos sin conexión y logs de arranque e inventario. Verificar acceso por roles de dos usuarios y por cuentas con permisos distintos, sin publicar ni gastar.
@@ -43,6 +43,8 @@ La comprobación cruzada del inventario público de dependencias de Pizarras en 
 | `202701010004_meta_assets` | Objetos de la biblioteca y seguimiento en el inventario. Los archivos se crean bajo demanda con su propietario y cuota. |
 | `202701010005_cloud_marketing` | Evidencias y preferencias comerciales sin inferir nuevos permisos de contactos anteriores. |
 | `202701010006_meta_plans` | Agrupaciones privadas de actividad y referencia opcional. Las operaciones anteriores conservan su estado y quedan sin agrupar. |
+| `202701020001_ai_handoff` | Añade metadatos a los intentos para agrupar mensajes y verificar el aviso al transferir. Comprueba el bloqueo sobre la tabla de intentos antes del pase. El modo de las publicaciones previas se mantiene hasta su actualización explícita. |
+| `202701020002_ai_agent_memory` | Añade la versión del conocimiento y el almacenamiento acotado de preferencias por conversación. Verifica caducidad, permisos, aislamiento y borrado sin alterar el chat ni la pausa. La memoria de preferencias requiere activación. |
 
 No se requiere ejecutar una carga manual de datos de clientes ni un proceso independiente de inicialización. Comprobar el registro Goose y cada postcondición. Los permisos de uso y de publicación deben revisarse en los roles de cada cuenta.
 

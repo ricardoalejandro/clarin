@@ -25,7 +25,7 @@
   "storage": true,
   "checks": [
     "Revisar el plan manual desde la versión instalada y comprobar que incluye la entrega anterior de conexiones MCP.",
-    "Respaldar PostgreSQL, MinIO y las claves de cifrado antes de aplicar los seis cambios de esquema.",
+    "Respaldar PostgreSQL, MinIO y las claves de cifrado antes de aplicar los cambios de esquema de la entrega.",
     "Verificar el registro y las postcondiciones de cada migración en cuentas previas y nuevas.",
     "Configurar los valores opcionales del entorno según docs/estudio-meta.md.",
     "Conservar WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY, validar PUBLIC_URL, HTTPS, callbacks, webhook y permisos externos antes de conectar números o autorizar cuentas.",
