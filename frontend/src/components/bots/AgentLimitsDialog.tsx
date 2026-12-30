@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, Gauge, Loader2, Timer } from 'lucide-react'
 import { AdminFormDialog } from '@/components/admin/AdminFormDialog'
 import { Avatar, button, input, primary, quiet, secondary } from './BotFields'
@@ -26,6 +26,7 @@ export function AgentLimitsDialog({ limits, snapshot, bot, agentLimit, busy, sta
   const id = useId()
   const [draft, setDraft] = useState(() => limitsDraft(limits, agentLimit))
   const [expanded, setExpanded] = useState(false)
+  const frequency = useRef<HTMLDivElement>(null)
   const [discard, setDiscard] = useState(false)
   const { errors, next, changed, change, daily, exceeds } = prepareLimits(draft, limits, bot)
   const { requests, trials, bots } = snapshot.state
@@ -33,6 +34,9 @@ export function AgentLimitsDialog({ limits, snapshot, bot, agentLimit, busy, sta
   const affected = bots.filter(other => other.id !== bot?.id && other.publication && other.publication.daily_limit > next.account_daily)
   const live = bot?.publication
   const pending = changed && !stale
+  useEffect(() => {
+    if (expanded) frequency.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [expanded])
   useEffect(() => {
     onPending(pending)
     return () => onPending(false)
@@ -113,7 +117,7 @@ export function AgentLimitsDialog({ limits, snapshot, bot, agentLimit, busy, sta
       {field('private_daily', 'Privadas por día', trials + ' de ' + limits.private_daily + ' usadas hoy en pruebas, configuración por chat y lectura de imágenes')}
       {!errors.private_daily && next.private_daily <= trials && <p className="mb-1 text-xs text-amber-900">Ya se agotaron las consultas privadas de hoy.</p>}
 
-      <div className="mt-2 border-t border-slate-200 pt-1">
+      <div ref={frequency} className="mt-2 border-t border-slate-200 pt-1">
         <button type="button" aria-controls={id + '-rates'} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
           className={quiet + ' w-full !justify-start !px-1 text-slate-800'}>
           <Timer size={16} aria-hidden />Frecuencia de consultas

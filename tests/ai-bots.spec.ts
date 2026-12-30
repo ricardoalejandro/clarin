@@ -1034,6 +1034,7 @@ test.describe('Agentes · Límites de consultas', () => {
     await expect(trials).toHaveValue('1000')
     await trials.fill('2000')
     await frequency.click()
+    await expect(field('Por chat en 10 minutos')).toBeInViewport({ ratio: 0.99 })
     await field('Cuenta por minuto').fill('90')
     await field('Privadas por minuto').fill('30')
     await field('Por chat en 10 minutos').fill('60')
