@@ -158,17 +158,31 @@ export function sameAgenda(a: Profile, b: Profile) {
     })
 }
 
+function handoffDiffers(a: Profile, b: Profile) {
+  return (a.handoff_mode || '') !== (b.handoff_mode || '') || (a.handoff_prompt || '') !== (b.handoff_prompt || '') ||
+    (a.handoff_notice || '') !== (b.handoff_notice || '')
+}
+
+function dialoguesDiffer(a: Profile, b: Profile) {
+  return (a.dialogues?.length ?? 0) !== (b.dialogues?.length ?? 0) ||
+    !!a.dialogues?.some((row, i) => {
+      const next = b.dialogues?.[i]
+      return !next || row.id !== next.id || row.question !== next.question || row.answer !== next.answer || !!row.disabled !== !!next.disabled
+    })
+}
+
+export function proposalSection(a: Profile, b: Profile): Section {
+  if (instructionsDiffer(a.instructions, b.instructions)) return 'instructions'
+  if (dialoguesDiffer(a, b)) return 'examples'
+  if (handoffDiffers(a, b)) return 'handoff'
+  return a.knowledge !== b.knowledge ? 'knowledge' : 'profile'
+}
+
 export function profileDiffers(a: Profile, b: Profile) {
   return (a.model || defaultBotModel) !== (b.model || defaultBotModel) ||
     instructionsDiffer(a.instructions, b.instructions) ||
     (a.avatar || 'initials') !== (b.avatar || 'initials') || !!a.memory_enabled !== !!b.memory_enabled ||
-    (a.handoff_mode || '') !== (b.handoff_mode || '') || (a.handoff_prompt || '') !== (b.handoff_prompt || '') ||
-    (a.handoff_notice || '') !== (b.handoff_notice || '') ||
-    !sameAgenda(a, b) || (a.dialogues?.length ?? 0) !== (b.dialogues?.length ?? 0) ||
-    !!a.dialogues?.some((row, i) => {
-      const next = b.dialogues?.[i]
-      return !next || row.id !== next.id || row.question !== next.question || row.answer !== next.answer || !!row.disabled !== !!next.disabled
-    }) ||
+    handoffDiffers(a, b) || !sameAgenda(a, b) || dialoguesDiffer(a, b) ||
     (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
 }
 

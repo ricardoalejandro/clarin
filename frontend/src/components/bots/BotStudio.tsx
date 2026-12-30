@@ -9,7 +9,7 @@ import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { useDraftNavigation } from '@/hooks/useDraftNavigation'
 import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import {
-  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, matchesActivation, prepareActivation, profileComplete, profileDiffers, providerName,
+  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, matchesActivation, prepareActivation, profileComplete, profileDiffers, proposalSection, providerName,
   recoverAsNewDraft, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
@@ -19,7 +19,6 @@ import { MemorySettings } from './AgentMemory'
 import { BotConversations } from './BotConversations'
 import { BotAccessRecovery } from './BotAccessRecovery'
 import { InstructionFields } from './InstructionFields'
-import { instructionsDiffer } from './instructions'
 import { TrialChat } from './TrialChat'
 import { DesignChat } from './DesignChat'
 import { useBotWorkspace } from './useBotWorkspace'
@@ -450,10 +449,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             onAsk={(profile, question, history) => mutate({ action: 'design', method: 'POST', path: '/design', data: { key_revision: data.key_revision, profile, question, history } })}
             onApply={profile => {
               setEditing({ ...editor, profile })
-              setSection(instructionsDiffer(profile.instructions, draft.instructions) ? 'instructions'
-                : JSON.stringify(profile.dialogues || []) !== JSON.stringify(draft.dialogues || []) ? 'examples'
-                : profile.handoff_mode !== draft.handoff_mode || profile.handoff_notice !== draft.handoff_notice || profile.handoff_prompt !== draft.handoff_prompt ? 'handoff'
-                : profile.knowledge !== draft.knowledge ? 'knowledge' : 'profile')
+              setSection(proposalSection(profile, draft))
               if (fields.current) fields.current.scrollTop = 0
             }} />
           <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision + ':' + (draft.model || snapshot.model)} visible={chat === 'test'} bot={bot} profile={draft}

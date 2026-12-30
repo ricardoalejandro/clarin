@@ -6,7 +6,7 @@ import { AgentAgenda, articleStatus } from './AgentAgenda'
 import { CharacterPicker } from './AgentIdentity'
 import { ExamplesPanel, HandoffPanel } from './AgentTraining'
 import { ChatMemory } from './AgentMemory'
-import { blankProfile, editorFor, profileDiffers, type Profile } from './botStudio'
+import { blankProfile, editorFor, profileDiffers, proposalSection, type Profile } from './botStudio'
 import { draftChanges, selectedProfile, validProposal } from './designProposal'
 
 vi.mock('@/lib/api', () => ({ api: vi.fn() }))
@@ -33,6 +33,20 @@ const click = (name: string) => fireEvent.click(screen.getByRole('button', { nam
 describe('Agentes IA', () => {
   it('propone pedir confirmación desde la creación de un agente', () => {
     expect(editorFor().profile.handoff_mode).toBe('confirm')
+  })
+  it('abre solo el apartado modificado aunque el servidor complete campos opcionales', () => {
+    const original = editorFor().profile
+    const next = { ...original, handoff_notice: '', handoff_prompt: '', knowledge: 'De lunes a viernes' }
+    expect(proposalSection(next, original)).toBe('knowledge')
+    expect(proposalSection({ ...next, handoff_notice: 'Unos minutos' }, original)).toBe('handoff')
+    const dialogue = { id: '1', question: 'Hola', answer: '¡Buenas!' }
+    expect(proposalSection({ ...next, dialogues: [dialogue] }, original)).toBe('examples')
+    expect(
+      proposalSection(
+        { ...next, dialogues: [dialogue] },
+        { ...original, dialogues: [{ ...dialogue, disabled: false }] }
+      )
+    ).toBe('knowledge')
   })
   it('añade, pausa, edita y elimina ejemplos sin alterar el resto del borrador', () => {
     render(<Form />)
