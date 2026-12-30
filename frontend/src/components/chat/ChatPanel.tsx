@@ -668,6 +668,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   useLayoutEffect(() => { searchWindowRef.current = searchWindowMessages }, [searchWindowMessages])
   const inputRef = useRef<WhatsAppTextInputHandle>(null)
   const captionInputRef = useRef<WhatsAppTextInputHandle>(null)
+  const captionAnchorRef = useRef<HTMLDivElement>(null)
   const quickReplyAnchorRef = useRef<HTMLDivElement>(null)
   const attachmentTriggerRef = useRef<HTMLButtonElement>(null)
   const quickReplyRequestRef = useRef<AbortController | null>(null)
@@ -2974,6 +2975,11 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   }
 
   const updateDraft = (draft: AttachmentDraft | null) => {
+    const current = attachmentDraftRef.current
+    if (current?.items[current.index]?.id !== draft?.items[draft.index]?.id) {
+      setShowQuickReply(false)
+      setQuickReplyFilter('')
+    }
     attachmentDraftRef.current = draft
     setAttachmentDraft(draft)
   }
@@ -3094,8 +3100,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     }
   }
 
-  const handleMessageChange = (text: string) => {
-     setMessageText(text)
+  const updateQuickReplyCommand = (text: string) => {
      const command = extractQuickReplyCommand(text)
      if (command) {
        if (activePopup) closeMobileAccessory({ consumeHistory: false })
@@ -3106,6 +3111,11 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
        setShowQuickReply(false)
        setQuickReplyFilter('')
      }
+  }
+
+  const handleMessageChange = (text: string) => {
+     setMessageText(text)
+     updateQuickReplyCommand(text)
 
      // Send typing indicator (debounced - max once every 3 seconds)
      if (chat && deviceId && text.length > 0) {
@@ -3140,6 +3150,48 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
      setQuickReplyFilter('')
      setQuickReplyError('')
      requestAnimationFrame(() => { if (!suspendedRef.current) inputRef.current?.focus() })
+  }
+
+  const insertCaptionReply = (reply: QuickReply) => {
+    const draft = attachmentDraftRef.current
+    const item = draft?.items[draft.index]
+    if (!item || item.id !== selectedAttachment?.id || !reply.body || preparingDraft.current ||
+      suspendedRef.current || activeChatIdRef.current !== chatId ||
+      extractQuickReplyCommand(item.caption)?.query !== quickReplyFilter) return
+    const caption = replaceQuickReplyCommand(item.caption, reply.body)
+    updateSelected({ caption })
+    setShowQuickReply(false)
+    setQuickReplyFilter('')
+    requestAnimationFrame(() => {
+      const current = attachmentDraftRef.current
+      const selected = current?.items[current.index]
+      if (!suspendedRef.current && activeChatIdRef.current === chatId && selected?.id === item.id && selected.caption === caption) {
+        captionInputRef.current?.setSelection?.({ start: caption.length, end: caption.length })
+      }
+    })
+  }
+
+  // Both editors share one catalogue, request generation and keyboard listener.
+  const renderQuickReplies = (caption: boolean) => {
+    if (!showQuickReply || suspended || caption !== !!attachmentDraft) return null
+    const pending = quickReplyLoading || quickReplyFilter !== quickReplySettledQueryRef.current
+    return <QuickReplyPicker
+      replies={quickReplyPage.replies} isOpen captionOnly={caption}
+      filter={quickReplyFilter} loading={pending} error={quickReplyError}
+      hasMore={quickReplyPage.hasMore} loadingMore={quickReplyLoadingMore}
+      anchorRef={caption ? captionAnchorRef : quickReplyAnchorRef}
+      portalTarget={caption ? attachmentOverlay.current : operationalPortal}
+      onSelect={caption ? insertCaptionReply : handleQuickReplySelect}
+      onClose={() => {
+        setShowQuickReply(false)
+        setQuickReplyFilter('')
+        requestAnimationFrame(() => {
+          if (!suspendedRef.current && activeChatIdRef.current === chatId) (caption ? captionInputRef : inputRef).current?.focus()
+        })
+      }}
+      onLoadMore={() => void loadQuickReplies({ query: quickReplySettledQueryRef.current, cursor: quickReplyPage.nextCursor, append: true })}
+      onRetry={() => void loadQuickReplies({ query: quickReplySettledQueryRef.current })}
+    />
   }
 
   const removeQuickReplyDraftAttachment = (index: number) => {
@@ -3834,7 +3886,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                  onEmojiSelect={emoji => captionInputRef.current?.insertAtCaret(emoji)}
                  buttonClassName="p-2 text-slate-500 hover:text-emerald-600 transition"
                />
-               <div className="min-w-0 flex-1">
+               <div className="min-w-0 flex-1" ref={captionAnchorRef}>
+                 {renderQuickReplies(true)}
                  <ComposerInput
                    key={selectedAttachment.id}
                    chatId={chat.id}
@@ -3842,10 +3895,15 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                    onMentionsChange={mentions => updateSelected({ mentions })}
                    ref={captionInputRef}
                    value={selectedAttachment.caption}
-                   onChange={caption => updateSelected({ caption })}
+                   onChange={caption => { updateSelected({ caption }); updateQuickReplyCommand(caption) }}
                    onPasteFiles={files => beginAttachmentDraft(files)}
                    placeholder={selectedAttachment.type === 'document' ? 'Agregar descripción...' : 'Agregar pie de foto...'}
-                   onKeyDown={e => { if (sendOnEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode }, touchKeyboard)) { e.preventDefault(); handleSendPendingMedia() } }}
+                   onKeyDown={e => {
+                     if (sendOnEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode }, touchKeyboard)) {
+                       e.preventDefault()
+                       if (!showQuickReply && !e.repeat) handleSendPendingMedia()
+                     }
+                   }}
                    formatToolbarPlacement="outside"
                    singleLine
                  />
@@ -4022,21 +4080,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
               )}
 
               <div ref={compactActions ? quickReplyAnchorRef : undefined} className={styles.editor}>
-                    <QuickReplyPicker
-                      replies={quickReplyPage.replies}
-                      isOpen={showQuickReply}
-                      filter={quickReplyFilter}
-                      loading={quickReplyLoading}
-                      error={quickReplyError}
-                      hasMore={quickReplyPage.hasMore}
-                      loadingMore={quickReplyLoadingMore}
-                      anchorRef={quickReplyAnchorRef}
-                      portalTarget={operationalPortal || undefined}
-                      onSelect={handleQuickReplySelect}
-                      onClose={() => { setShowQuickReply(false); setQuickReplyFilter(''); requestAnimationFrame(() => { if (!suspendedRef.current) inputRef.current?.focus() }) }}
-                      onLoadMore={() => void loadQuickReplies({ query: quickReplySettledQueryRef.current, cursor: quickReplyPage.nextCursor, append: true })}
-                      onRetry={() => void loadQuickReplies({ query: quickReplySettledQueryRef.current })}
-                    />
+                    {renderQuickReplies(false)}
                     <ComposerInput
                       chatId={chat.id}
                       mentions={messageMentions}

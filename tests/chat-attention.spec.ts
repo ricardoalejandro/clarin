@@ -6,7 +6,7 @@ const now = '2026-09-21T12:00:00.000Z'
 const device = { id: 'device-qa', name: 'Canal QA', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: { can_start_chat: true, can_check_whatsapp: true, can_send_reaction: true, can_send_sticker: true } }
 const sampleReply = { id: '10000000-0000-4000-8000-000000000001', shortcut: 'bienvenida', title: 'Bienvenida personal', body: 'Hola\n\nGracias', updated_at: now, attachments: [{ id: '20000000-0000-4000-8000-000000000001', media_asset_id: '30000000-0000-4000-8000-000000000001', media_url: '/whatsapp-chat-background.png', media_type: 'image', media_filename: 'bienvenida.png', caption: '*Tu reserva está lista* 😊\nTe esperamos.', position: 0 }], items: [{ id: '40000000-0000-4000-8000-000000000001', type: 'text', text: 'Hola' }, { id: '40000000-0000-4000-8000-000000000002', type: 'media', attachment_id: '20000000-0000-4000-8000-000000000001' }, { id: '40000000-0000-4000-8000-000000000003', type: 'text', text: 'Gracias' }] }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, { failFirstImage = true } = {}) {
   page.on('pageerror', error => console.log('QA page error:', error.message))
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
@@ -15,7 +15,7 @@ async function fixture(page: Page) {
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
-  let failImage = true
+  let failImage = failFirstImage
   const operationChecks: string[] = []
   await page.routeWebSocket('**/ws**', ws => { socket = ws; ws.onMessage(() => undefined) })
   await page.route('**/api/**', async route => {
@@ -1010,5 +1010,175 @@ voiceTest.describe('Voice notes · Chromium', () => {
     expect(qa.sends[0]).toMatchObject({ chat_id: 'chat-1', to: qa.chats[0].jid, device_id: device.id, audio_ptt: true })
     await expect(page.locator('[data-chat-messages-viewport] audio')).toHaveCount(0)
     await expect.poll(qa.liveTracks).toBe(0)
+  })
+})
+
+test.describe('Respuestas rápidas en adjuntos', () => {
+  test.skip(!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname), 'Solo con frontend local')
+  test.use({ serviceWorkers: 'block' })
+  const text = 'La charla comienza a las seis.'
+  const invitation = {
+    id: '10000000-0000-4000-8000-000000000002', shortcut: 'invitacion', title: 'Horario',
+    body: text, updated_at: now, attachments: [], items: [{ id: '40000000-0000-4000-8000-000000000004', type: 'text', text }],
+  }
+  const onlyMedia = {
+    ...sampleReply, id: '10000000-0000-4000-8000-000000000003', shortcut: 'soloimagen', title: 'Solo imagen',
+    body: '', attachments: [{ ...sampleReply.attachments[0], caption: '' }], items: [sampleReply.items[1]],
+  }
+  async function prepare(page: Page, fromEvent: boolean, count = 1) {
+    const qa = await fixture(page, { failFirstImage: false })
+    const contact = { id: 'contact-a', account_id: accountID, name: qa.chats[0].name, phone: '', whatsapp_username: 'invitada_qa' }
+    const chat = Object.assign(qa.chats[0], { kind: 'direct', binding_state: 'verified_continuity', contact_id: contact.id })
+    const event = { id: 'event-a', name: 'Evento QA', color: '#0891B2', status: 'active', updated_at: now, total_participants: 1 }
+    const participant = { id: 'participant-a', event_id: event.id, contact_id: contact.id, name: contact.name,
+      stage_id: 'stage-a', stage_name: 'Invitados', membership_state: 'active', status: 'invited', created_at: now }
+    const uploads: string[] = []
+    await page.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== new URL(baseURL).origin) return route.abort()
+      const ok = (data: object) => route.fulfill({ json: { success: true, ...data } })
+      const path = url.pathname
+      if (path === '/api/me') return ok({ accounts: [], user: {
+        id: 'advisor-qa', username: 'qa', account_id: accountID, account_name: 'Cuenta QA', is_admin: true, role: 'admin', permissions: ['*'],
+      } })
+      if (path === '/api/events/event-a') return ok({ event })
+      if (path === '/api/events/event-a/participants/paginated') return ok({
+        stages: [{ id: 'stage-a', name: participant.stage_name, color: event.color, position: 1, total_count: 1, participants: [participant], has_more: false }],
+        unassigned: { total_count: 0, participants: [], has_more: false }, all_tags: [],
+      })
+      if (path === '/api/events/event-a/participants') return ok({ participants: [participant], total: 1 })
+      if (path === '/api/events/event-a/participants/participant-a') return ok({ participant })
+      if (path === '/api/contact-profiles/contact-a') return ok({ contact, capabilities: { can_view: true }, observation_count: 0 })
+      if (path === '/api/contact-profiles/contact-a/observations') return ok({ observations: [], total: 0 })
+      if (path === '/api/chats/resolve-whatsapp') {
+        expect(url.searchParams.get('contact_id')).toBe(contact.id)
+        return ok({ mode: 'open_direct', devices: [{ ...device, existing_chat: chat }] })
+      }
+      if (path === '/api/quick-replies') {
+        const replies = [invitation, sampleReply, onlyMedia].filter(reply => reply.shortcut.startsWith(url.searchParams.get('query') || ''))
+        return ok({ quick_replies: replies, total: replies.length, has_more: false, next_cursor: '' })
+      }
+      if (path === '/api/media/upload') {
+        expect(request.headers()['x-chat-account-id']).toBe(accountID)
+        const form = await new Response(new Uint8Array(request.postDataBuffer()!), {
+          headers: { 'content-type': request.headers()['content-type'] },
+        }).formData()
+        const photo = form.get('file') as File
+        expect(photo.type).toMatch(/^image\//)
+        uploads.push(photo.name)
+        return ok({ proxy_url: '/api/media/file/' + accountID + '/uploads/' + photo.name, filename: photo.name })
+      }
+      return route.fallback()
+    })
+    if (fromEvent) {
+      await page.goto(baseURL + '/dashboard/events/event-a')
+      await page.getByText(participant.name, { exact: true }).first().click()
+      await page.getByRole('button', { name: 'Enviar mensaje a ' + participant.name }).click()
+    } else {
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.getByRole('button', { name: 'Conversación con ' + chat.name, exact: true }).click()
+    }
+    await page.getByRole('button', { name: 'Adjuntar archivo', exact: true }).click()
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem', { name: 'Fotos, videos y audio' }).click(),
+    ])
+    const bytes = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.getContext('2d')!.fillRect(0, 0, 300, 150)
+      return canvas.toDataURL().split(',')[1]
+    })
+    await chooser.setFiles(Array.from({ length: count }, (_, i) => ({
+      name: 'afiche-' + i + '.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
+    })))
+    const draft = page.getByRole('dialog', { name: 'Preparar adjuntos' })
+    const caption = draft.getByRole('textbox', { name: /Agregar pie de foto/ })
+    const preview = draft.getByRole('img', { name: 'Vista previa del adjunto' })
+    await expect(preview).toBeVisible()
+    return { draft, caption, preview, chat, sends: qa.sends, uploads }
+  }
+
+  for (const width of [1440, 375]) test.describe('Evento a ' + width + ' px', () => {
+    test.use({ hasTouch: width === 375 })
+    test('seleccionar y editar antes de enviar', async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 })
+      const { draft, caption, preview, chat, sends, uploads } = await prepare(page, true)
+      const photo = await preview.getAttribute('src')
+      await caption.fill('/')
+      const option = page.getByRole('option', { name: /invitacion/ })
+      await expect(option).toBeInViewport({ ratio: 0.99 })
+      if (width === 375) await option.tap()
+      else {
+        await caption.press('ArrowDown')
+        await expect(option).toHaveAttribute('aria-selected', 'true')
+        await caption.press('Enter')
+      }
+      await expect(option).toBeHidden()
+      await expect(caption).toHaveText(text)
+      await expect(preview).toHaveAttribute('src', photo!)
+      await expect(caption).toBeFocused()
+      await page.keyboard.insertText(' ¡Te esperamos!')
+      const final = text + ' ¡Te esperamos!'
+      await expect(caption).toHaveText(final)
+      expect(sends).toEqual([])
+      expect(uploads).toEqual([])
+      await draft.getByRole('button', { name: 'Enviar adjunto' }).click()
+      await expect.poll(() => sends.length).toBe(1)
+      expect(uploads).toHaveLength(1)
+      expect(sends[0]).toMatchObject({
+        chat_id: chat.id, device_id: device.id, to: chat.jid, body: final, media_type: 'image', media_filename: uploads[0],
+      })
+      await expect(draft).toBeHidden()
+    })
+  })
+
+  test('Evento, Enter nunca envía al buscar un atajo sin resultados o sin texto', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const { draft, caption, preview, uploads, sends } = await prepare(page, true)
+    const picker = page.getByRole('dialog', { name: 'Respuestas rápidas' })
+    for (const shortcut of ['inexistente', 'soloimagen']) {
+      const prefix = 'Tu invitación /' + shortcut
+      await caption.fill(prefix)
+      await expect(picker.getByText('No hay respuestas con texto')).toBeVisible()
+      await expect(picker.getByRole('option')).toHaveCount(0)
+      await caption.press('Enter')
+      await expect(caption).toHaveText(prefix)
+      await expect(preview).toBeVisible()
+      await caption.press('Escape')
+      await expect(picker).toBeHidden()
+      await expect(caption).toBeFocused()
+    }
+    await caption.fill('Tu invitación /inv')
+    await page.getByRole('option', { name: /invitacion/ }).click()
+    await expect(caption).toHaveText('Tu invitación ' + text)
+    await draft.getByRole('button', { name: 'Cancelar adjunto' }).click()
+    await expect(draft).toBeHidden()
+    expect(sends).toEqual([])
+    expect(uploads).toEqual([])
+  })
+
+  test('Chats, cancelar el selector y editar únicamente la foto activa', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const { draft, caption, uploads, sends } = await prepare(page, false, 2)
+    await caption.fill('Texto de la primera foto')
+    await draft.getByRole('button', { name: 'Foto siguiente' }).click()
+    await caption.fill('Invitación /bien')
+    const option = page.getByRole('option', { name: /bienvenida/ })
+    await expect(option).toBeVisible()
+    await caption.press('Escape')
+    await expect(option).toBeHidden()
+    await expect(caption).toHaveText('Invitación /bien')
+    await caption.fill('Invitación /')
+    await option.click()
+    await expect(caption).toHaveText(/Invitación Hola[\s\S]*Tu reserva está lista[\s\S]*Gracias/)
+    await expect(draft.getByRole('button', { name: 'Enviar 2 fotos' })).toBeVisible()
+    await draft.getByRole('button', { name: 'Foto anterior' }).click()
+    await expect(caption).toHaveText('Texto de la primera foto')
+    await draft.getByRole('button', { name: 'Cancelar adjunto' }).click()
+    await expect(draft).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Enviar respuesta rápida preparada' })).toBeHidden()
+    expect(sends).toEqual([])
+    expect(uploads).toEqual([])
   })
 })

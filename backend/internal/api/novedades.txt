@@ -18,6 +18,7 @@
 - En Chats puedes ver el motivo de la pausa y reanudar la atención automática cuando corresponda. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
 
 ### WhatsApp Business y asistentes
+- Al adjuntar una foto, un vídeo o un documento, escribe / en el pie para insertar el texto de una respuesta rápida. Puedes editarlo antes de enviar. Cada foto conserva su propio texto.
 - En Configuración → WhatsApp API puedes conectar un número compatible de WhatsApp Business y seguir usándolo en el móvil. Tú decides si quieres traer los contactos y el historial disponibles.
 - En Chat API puedes adjuntar fotos, vídeos, PDF y MP3 al responder. También puedes consultar cuándo termina la ventana de atención y qué permiso necesitas para una plantilla.
 - En Agentes IA puedes configurar tu agente por chat o a mano y revisar los cambios antes de guardarlos. La cuenta comparte una clave de OpenAI y cada asistente puede usar su propio modelo.

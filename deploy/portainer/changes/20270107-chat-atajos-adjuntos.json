@@ -1,0 +1,15 @@
+{
+  "summary": "El chat compartido admite respuestas rápidas en el pie del adjunto seleccionado. Inserta únicamente el texto y conserva las fotos, el borrador y el destino. El menú de adjuntos vuelve a recibir clics en las ventanas de detalle.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Abrir Mensaje desde Eventos en móvil y escritorio, elegir una foto y buscar una respuesta con /. Comprobar que el texto queda editable y que solo se envía al confirmar.",
+    "Verificar la navegación por teclado, el cierre con Escape y el comportamiento de Enter sin resultados en el selector.",
+    "En Chats, probar una respuesta mixta en un álbum. Conservar archivos, orden y pie de cada foto. Verificar que el compositor normal permite preparar la secuencia completa."
+  ],
+  "compatible": true,
+  "recovery": "Si se requiere retirar el cambio, usar la compilación anterior compatible con los límites de agentes y comprobar los borradores antes de recargar. No repetir envíos."
+}
