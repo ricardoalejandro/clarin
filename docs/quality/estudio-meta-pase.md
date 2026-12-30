@@ -1,12 +1,12 @@
 # Plan manual de publicación de Estudio Meta, Coexistencia y Clarín Agents
 
-La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json) y [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
+La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json), [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json) y [atención e imágenes de agentes](../../deploy/portainer/changes/20270103-agentes-atencion.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
 
 ## Por qué se requiere una revisión aparte
 
 | Aviso de `validar` | Motivo comprobado en la rama | Decisión antes de publicar |
 | --- | --- | --- |
-| `review_configuration_storage_or_incompatibility` | Hay seis parámetros nuevos, una biblioteca privada en MinIO y estados que la versión anterior no interpreta. | Comprobar la persistencia de las claves, el inventario de objetos, las cuotas y la recuperación. Mantener `compatible: false`. |
+| `review_configuration_storage_or_incompatibility` | Hay seis parámetros nuevos, bibliotecas privadas de Meta y agentes en MinIO y estados que la versión anterior no interpreta. | Comprobar la persistencia de las claves, el inventario de objetos, las cuotas y la recuperación. Mantener `compatible: false`. |
 | `review_non_additive_sql` | El detector encuentra escrituras y eventos `UPDATE` en los disparadores de asistentes e inventario. Al desactivar o retirar al operador que publicó un asistente, se desactiva su publicación y se renueva su identificador. | Verificar revocación y deduplicación. Revisar la instalación de los disparadores y los bloqueos sobre tablas activas. Verificar también la protección de chat `cloud_guard_phone_insert`, limitada al teléfono de esa línea Cloud. No deshabilitar estos controles para un pase rápido. |
 | `review_stack_changes` | Cambian la configuración de Compose, la migración de entornos y los contratos de validación. | Comparar la configuración resuelta del servicio con los archivos revisados. Verificar que las variables llegan solo al servidor y que las imágenes de frontend, backend y mcp-file-egress corresponden al mismo commit. |
 

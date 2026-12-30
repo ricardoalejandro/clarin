@@ -90,6 +90,8 @@ Si falla la consulta, la pregunta se conserva. Revisa el aviso antes de enviarla
 2. Elige **Tomar control** y confirma. La pausa se conserva hasta que un administrador la retire, incluso si la misma línea cambia entre QR y Chat API. Para prolongar una derivación temporal usa **Mantener pausa**. La orden no puede retirar mensajes que WhatsApp ya haya empezado a enviar.
 3. Comprueba el chat y elige **Reanudar** solo cuando corresponda. El asistente atenderá el siguiente mensaje nuevo. No recuperará preguntas pendientes ni usará intercambios anteriores a esa decisión. Si otra persona ha intervenido, actualiza la lista antes de confirmar.
 
+Al actualizar Clarín, las pausas anteriores se conservan. Si ves una derivación antigua por límites de atención sin aviso, revisa primero el chat. Si aún corresponde atenderlo con el agente, usa **Conversaciones → Reanudar → Reanudar agente**. Los mensajes antiguos quedan en Chats y no se reenvían.
+
 Una respuesta humana o una derivación pausa la automatización durante 24 horas, salvo reanudación explícita. Un envío manual reciente o pendiente se muestra en revisión. En los chats privados con número verificado, tanto Chats por QR como Chat API reservan el turno antes de enviar. La reanudación se bloquea durante al menos 30 segundos. Si el bot ya empezó a enviar, Clarín avisa al operador y detiene su intento antes de entregarlo a WhatsApp. En la cola de Chats el operador decide si lo reintenta o lo descarta. Si el envío manual fue rechazado, verifica el chat antes de reanudar.
 
 Las bajas detectadas, por ejemplo «BAJA» o «No me escribas», y las entregas automáticas inciertas impiden reanudar durante 24 horas. Las exclusiones de contacto siguen vigentes con independencia de esta pausa. Si Meta confirma un rechazo definitivo del envío automático, Clarín registra la incidencia sin reintentar. El asistente puede atender la siguiente consulta nueva si sigue cumpliendo las condiciones del canal.
@@ -118,6 +120,8 @@ El servidor permite los modelos de la tabla. Guarda la selección en el perfil v
 | [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | `none` | 600 | 2600 |
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | `low` | 1600 | 3600 |
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | `low` | 1600 | 3600 |
+
+Las migraciones `202701030001_ai_agent_exclusions.sql`, `202701030002_ai_agent_images.sql` y `202701030003_ai_agent_reply_fallback.sql` incorporan las excepciones, la biblioteca de imágenes y el motivo de las respuestas alternativas. Respalda PostgreSQL, los objetos y las claves. Actualiza todos los trabajadores antes de habilitar la atención. Los procesos anteriores desconocen las excepciones y pueden derivar sin consentimiento. Consulta el [plan de publicación y recuperación](quality/estudio-meta-pase.md).
 
 Las migraciones aditivas `202701020001_ai_handoff.sql` y `202701020002_ai_agent_memory.sql` incluyen el estado de la derivación y la memoria. Respalda la base antes de actualizar. Conserva estas tablas y columnas si se retira la versión y verifica las publicaciones antes de reactivarlas.
 
