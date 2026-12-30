@@ -1025,7 +1025,7 @@ test.describe('Respuestas rápidas en adjuntos', () => {
     ...sampleReply, id: '10000000-0000-4000-8000-000000000003', shortcut: 'soloimagen', title: 'Solo imagen',
     body: '', attachments: [{ ...sampleReply.attachments[0], caption: '' }], items: [sampleReply.items[1]],
   }
-  async function prepare(page: Page, fromEvent: boolean, count = 1) {
+  async function openAttachmentChat(page: Page, fromEvent: boolean) {
     const qa = await fixture(page, { failFirstImage: false })
     const contact = { id: 'contact-a', account_id: accountID, name: qa.chats[0].name, phone: '', whatsapp_username: 'invitada_qa' }
     const chat = Object.assign(qa.chats[0], { kind: 'direct', binding_state: 'verified_continuity', contact_id: contact.id })
@@ -1079,6 +1079,56 @@ test.describe('Respuestas rápidas en adjuntos', () => {
       await page.goto(baseURL + '/dashboard/chats')
       await page.getByRole('button', { name: 'Conversación con ' + chat.name, exact: true }).click()
     }
+    return { chat, sends: qa.sends, uploads }
+  }
+
+  for (const fromEvent of [true, false]) test('el ratón resalta y selecciona adjuntos con borrador en ' + (fromEvent ? 'Eventos' : 'Chats'), async ({ page }) => {
+    await page.setViewportSize({ width: 1893, height: 972 })
+    const { sends, uploads } = await openAttachmentChat(page, fromEvent)
+    const composer = page.getByRole('textbox', { name: 'Escribe un mensaje…', exact: true })
+    await composer.fill('Hola, ya está listo.\n\nTe comparto el horario de la próxima charla.\n\nSaludos.')
+    const trigger = page.getByRole('button', { name: 'Adjuntar archivo', exact: true })
+    const menu = page.getByRole('menu', { name: 'Opciones de adjuntos' })
+    const labels = ['Fotos, videos y audio', 'Documento', 'Contacto']
+    const option = (index: number) => menu.getByRole('menuitem', { name: labels[index], exact: true })
+    for (let index = 0; index < labels.length; index++) {
+      await trigger.click()
+      const item = option(index)
+      await item.hover()
+      await expect.poll(() => item.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) &&
+          el.matches(':hover') && getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      })).toBe(true)
+      if (index === 2) {
+        await item.click()
+        const picker = page.getByRole('dialog', { name: 'Enviar Contacto', exact: true })
+        await expect(picker).toBeVisible()
+        await picker.getByRole('button', { name: 'Cerrar selector de contactos' }).click()
+        await expect(picker).toHaveCount(0)
+        await expect(composer).toContainText('Te comparto el horario')
+      } else {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'), item.click()])
+        const accept = await chooser.element().getAttribute('accept')
+        expect(accept).toContain(index === 0 ? 'video/*' : '.pdf')
+        await chooser.setFiles([])
+        await expect(composer).toContainText('Te comparto el horario')
+      }
+      await expect(menu).toHaveCount(0)
+    }
+    await trigger.click()
+    await option(0).press('ArrowDown')
+    await expect(option(1)).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(option(0)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+    expect(sends).toHaveLength(0)
+    expect(uploads).toHaveLength(0)
+  })
+
+  async function prepare(page: Page, fromEvent: boolean, count = 1) {
+    const { chat, sends, uploads } = await openAttachmentChat(page, fromEvent)
     await page.getByRole('button', { name: 'Adjuntar archivo', exact: true }).click()
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
@@ -1096,7 +1146,7 @@ test.describe('Respuestas rápidas en adjuntos', () => {
     const caption = draft.getByRole('textbox', { name: /Agregar pie de foto/ })
     const preview = draft.getByRole('img', { name: 'Vista previa del adjunto' })
     await expect(preview).toBeVisible()
-    return { draft, caption, preview, chat, sends: qa.sends, uploads }
+    return { draft, caption, preview, chat, sends, uploads }
   }
 
   for (const width of [1440, 375]) test.describe('Evento a ' + width + ' px', () => {
