@@ -282,6 +282,79 @@ async function openCloudDesk(page: Page, query = '') {
   await page.addStyleTag({ content: 'nextjs-portal{display:none!important}' })
 }
 
+test.describe('Chat API · modo de atención', () => {
+  test.use({ serviceWorkers: 'block', hasTouch: true, viewport: { width: 1440, height: 900 } })
+  test.skip(!['localhost', '127.0.0.1', '[::1]'].includes(new URL(base).hostname), 'Solo con frontend local')
+
+  test('alterna en una ventana abierta con número público sin perder ni enviar el borrador', async ({ page }) => {
+    const { chats, messages, actions } = await cloudDesk(page)
+    const chat = chats[0]
+    chat.id = '20000000-0000-4000-8000-000000000021'
+    for (const message of messages[0]) message.chat_id = chat.id
+    const agent = {
+      id: chat.id, bot_id: '20000000-0000-4000-8000-000000000022', publication_id: '20000000-0000-4000-8000-000000000023',
+      phone: chat.jid.split('@')[0], agent_name: 'Asistente de estudio', version: 'a'.repeat(64), state: 'automatic', processing: false,
+    }
+    const switches: string[] = []
+    const reads: string[] = []
+    await page.route('**/api/ai-bots/**', route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + cloudTestAccount + '-' + cloudTestUser)
+      const ok = (data: object) => route.fulfill({ json: { success: true, account_id: cloudTestAccount, ...data } })
+      if (req.method() === 'GET') {
+        expect(url.pathname).toBe('/api/ai-bots/conversation')
+        expect(url.searchParams.get('chat_id')).toBe(chat.id)
+        reads.push(agent.state)
+        return ok({ conversation: agent })
+      }
+      expect(req.method()).toBe('POST')
+      expect(url.pathname).toBe('/api/ai-bots/' + agent.bot_id + '/conversations/' + chat.id)
+      const payload = req.postDataJSON()
+      expect(payload).toEqual({
+        publication_id: agent.publication_id, version: agent.version, confirmed: true,
+        action: agent.state === 'automatic' ? 'takeover' : 'resume',
+      })
+      switches.push(payload.action)
+      agent.state = payload.action === 'takeover' ? 'paused' : 'automatic'
+      agent.version = (switches.length === 1 ? 'b' : 'c').repeat(64)
+      return ok({ publication_id: agent.publication_id })
+    })
+    await page.route(url => url.origin !== new URL(base).origin, route => route.abort())
+    await openCloudDesk(page)
+    await cloudRow(page, chat.name).click()
+    const draft = 'Te guardamos un lugar en el taller.'
+    const composer = messageBox(page)
+    await composer.fill(draft)
+    const automatic = button(page, 'Modo de respuesta: Agente IA')
+    const manual = button(page, 'Modo de respuesta: Mi respuesta')
+    const menu = page.getByRole('menu', { name: 'Modo de respuesta' })
+    const choice = (name: string) => menu.getByRole('menuitemradio', { name, exact: true })
+    await automatic.click()
+    await expect(choice('Agente IA')).toHaveAttribute('aria-checked', 'true')
+    await choice('Mi respuesta').click()
+    await expect(manual).toBeInViewport()
+    await expect.poll(() => reads.at(-1)).toBe('paused')
+    await expect(composer).toHaveValue(draft)
+    expect(actions).toEqual([])
+
+    await page.setViewportSize({ width: 375, height: 812 })
+    await expect(button(page, 'Volver a conversaciones')).toBeVisible()
+    await expect(manual).toBeInViewport({ ratio: 0.99 })
+    await manual.tap()
+    await expect(choice('Mi respuesta')).toHaveAttribute('aria-checked', 'true')
+    await expect(choice('Agente IA')).toBeInViewport({ ratio: 0.99 })
+    await choice('Agente IA').tap()
+    await expect(menu).toBeHidden()
+    await expect.poll(() => reads.at(-1)).toBe('automatic')
+    await expect(automatic).toBeInViewport()
+    await expect(composer).toHaveValue(draft)
+    await expect(button(page, 'Enviar mensaje')).toBeInViewport()
+    expect(switches).toEqual(['takeover', 'resume'])
+    expect(actions).toEqual([])
+  })
+})
+
 test('Chat API · el enlace de Bots llega al chat 101 y solo marca ese historial como leído', async ({ page }) => {
   const { chats, messages, actions } = await cloudDesk(page)
   for (let i = chats.length; i <= 100; i++) {

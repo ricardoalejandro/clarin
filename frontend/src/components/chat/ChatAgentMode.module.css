@@ -1,0 +1,39 @@
+.trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 22px;
+  color: #252727;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.trigger[data-compact] { width: 44px; gap: 1px; padding: 0; }
+.trigger:hover, .trigger[aria-expanded='true'] { background: #f2f3f2; }
+.trigger[data-automatic] { color: #00725b; background: #ecf9f3; }
+.trigger[data-automatic]:hover, .trigger[data-automatic][aria-expanded='true'] { background: #dbf5e9; }
+.trigger:focus-visible, .option:focus-visible { outline: 2px solid #008069; outline-offset: -2px; }
+.trigger[aria-busy] { cursor: progress; }
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  color: #1e293b;
+  text-align: left;
+  font-size: 14px;
+  line-height: 20px;
+}
+.option > svg { flex: none; margin-top: 1px; }
+.option:hover { background: #f3f5f5; }
+.option[aria-disabled] { color: #64748b; cursor: default; }
+.option[aria-checked='true'] { color: #00694e; background: #ecf9f3; }

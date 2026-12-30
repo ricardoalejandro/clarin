@@ -553,6 +553,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
 
   // Quick Reply
   const [showQuickReply, setShowQuickReply] = useState(false)
+  const [agentModeTarget, setAgentModeTarget] = useState<HTMLSpanElement | null>(null)
   const [quickReplyFilter, setQuickReplyFilter] = useState('')
   const [quickReplyPage, setQuickReplyPage] = useState<QuickReplyPickerPage>({ replies: [], total: 0, hasMore: false, nextCursor: '' })
   const [quickReplyLoading, setQuickReplyLoading] = useState(true)
@@ -3639,7 +3640,14 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
          </div>
 
          {isActive && liveTarget && actor && !participantChatActive && !isGroupChat(chat) &&
-           <AgentChatNotice actor={actor} chat={chat} last={messages.at(-1)} />}
+           <AgentChatNotice actor={actor} chat={chat} last={messages.at(-1)}
+             modeTarget={agentModeTarget} compact={compactActions}
+             onOpenMode={() => {
+               if (compactActions && activePopup) closeMobileAccessory({ consumeHistory: false })
+               else setActivePopup(null)
+               setShowAttachments(false)
+               setShowQuickReply(false)
+             }} />}
          {!suspended && showSelectionMenu && selectedMessage && touchKeyboard && typeof document !== 'undefined' && createPortal(
            <>
              <button type="button" data-chat-overlay="selection-backdrop" className="app-viewport pointer-events-auto fixed inset-0 bg-slate-950/20" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.sheet }} onClick={() => clearMessageSelection()} aria-label="Cerrar acciones del mensaje" />
@@ -4146,6 +4154,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                     </button>
                   )}
                 </>}
+                {!participantChatActive && !isGroupChat(chat) && !editingMsg && !forwardingMsg && !quickReplyDraft &&
+                  <span ref={setAgentModeTarget} className="contents" />}
               </div>
 
               {compactActions && panelWidth >= 390 && !messageText.trim() && !forwardingMsg && !editingMsg && !quickReplyDraft && (

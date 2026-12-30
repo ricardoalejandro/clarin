@@ -12,6 +12,19 @@ var ErrAIBotLoop = errors.New("El agente detectó una repetición y omitió la r
 var ErrAIBotControl = errors.New("La conversación ha cambiado. Actualiza la lista antes de continuar.")
 var ErrAIBotSending = errors.New("El asistente ya está respondiendo. Revisa la conversación antes de enviar otro mensaje.")
 
+// A conversation can only be offered for automatic replies if the worker
+// accepts the same private recipient, account, contact and audience. Keep
+// per-turn checks (message freshness, consent and delivery) on the worker.
+const aiBotEligibleChatSQL = `NOT ct.is_group AND NOT ct.do_not_contact AND NOT c.is_archived AND c.canonical_chat_id IS NULL
+      AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
+      AND (ct.jid=c.jid OR EXISTS(SELECT FROM contact_aliases a WHERE a.account_id=c.account_id AND a.contact_id=ct.id
+         AND a.alias_type='jid' AND a.normalized_value=c.jid))
+      AND NOT EXISTS (SELECT FROM contact_review_decisions x WHERE x.account_id=c.account_id AND x.decision='conflict'
+         AND (x.first_id IN (c.id,ct.id) OR x.second_id IN (c.id,ct.id)))
+      AND NOT EXISTS (SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked AND (l.contact_id=ct.id OR l.jid=c.jid))
+      AND split_part(c.jid,'@',1)<>p.line_phone
+      AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))`
+
 // Match the same verified private phone on QR and Cloud without copying
 // contact data into control rows. Only the active publication may resume it.
 const aiBotPeerSQL = `sha256(convert_to(p.account_id::text||':'||p.line_phone||':'||c.jid,'UTF8'))`

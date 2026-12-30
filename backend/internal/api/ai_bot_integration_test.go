@@ -457,6 +457,17 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	}
 	control := func(row repository.AIBotConversation, action string, status int) {
 		t.Helper()
+		if status == 200 {
+			var detail struct {
+				Conversation *repository.AIBotConversation `json:"conversation"`
+			}
+			check(json.Unmarshal(request("GET", "/conversation?chat_id="+row.ID.String(), nil, 200, true), &detail))
+			current := detail.Conversation
+			if current == nil || current.ID != row.ID || current.BotID != row.BotID || current.PublicationID != publication || current.Version != row.Version || current.State != row.State {
+				t.Fatal("Cloud chat and Conversations disagree")
+			}
+			row = *current
+		}
 		request("POST", conversations+"/"+row.ID.String(), body{"publication_id": publication,
 			"version": row.Version, "action": action, "confirmed": true}, status, true)
 	}

@@ -87,7 +87,7 @@ func aiFailure(c *fiber.Ctx, err error) error {
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAILimitsInvalid:
 		return aiBad(c, 400, err.Error())
-	case repository.ErrAIImage, repository.ErrAIImageUsed, repository.ErrAIImageFull, repository.ErrAIImagePending, repository.ErrAIBotConflict, repository.ErrAIBotLine, repository.ErrAIBotCount, repository.ErrAIBotTest, repository.ErrAIBotControl:
+	case repository.ErrAIBotSending, repository.ErrAIImage, repository.ErrAIImageUsed, repository.ErrAIImageFull, repository.ErrAIImagePending, repository.ErrAIBotConflict, repository.ErrAIBotLine, repository.ErrAIBotCount, repository.ErrAIBotTest, repository.ErrAIBotControl:
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAIPrivateRate:
 		c.Set("Retry-After", "60")
@@ -429,7 +429,9 @@ func (s *Server) getAIBotConversation(c *fiber.Ctx) error {
 		return aiBad(c, 400, "Selecciona un chat válido.")
 	}
 	actor := aiActor(c)
-	row, err := s.repos.Bot.AIConversation(c.Context(), actor, id)
+	ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
+	defer cancel()
+	row, err := s.repos.Bot.AIConversation(ctx, actor, id)
 	if err != nil {
 		return aiFailure(c, err)
 	}
@@ -466,11 +468,13 @@ func (s *Server) controlAIBotConversation(c *fiber.Ctx) error {
 	id, err := uuid.Parse(c.Params("id"))
 	chat, e := uuid.Parse(c.Params("chat"))
 	if err != nil || e != nil || id == uuid.Nil || chat == uuid.Nil || !aiJSON(c, &in, 512) || in.Publication == uuid.Nil ||
-		len(in.Version) != 64 || (in.Action != "takeover" && in.Action != "resume") || !in.Confirmed {
+		len(in.Version) != 64 || strings.Trim(in.Version, "0123456789abcdef") != "" || (in.Action != "takeover" && in.Action != "resume") || !in.Confirmed {
 		return aiBad(c, 400, "Confirma la acción para esta conversación.")
 	}
 	actor := aiActor(c)
-	if err = s.repos.Bot.ControlAIConversation(c.Context(), actor, id, in.Publication, chat, in.Version, in.Action == "takeover"); err != nil {
+	ctx, cancel := context.WithTimeout(c.Context(), 8*time.Second)
+	defer cancel()
+	if err = s.repos.Bot.ControlAIConversation(ctx, actor, id, in.Publication, chat, in.Version, in.Action == "takeover"); err != nil {
 		return aiFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "publication_id": in.Publication})

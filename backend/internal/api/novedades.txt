@@ -15,7 +15,7 @@
 - En Conocimiento puedes subir imágenes, revisar su contenido con IA y elegir cuándo compartirlas. Prueba la respuesta con su imagen antes de publicarla.
 - Elige entre nueve avatares animados, prepara ejemplos por separado y personaliza la pregunta y el aviso de atención humana.
 - Vincula eventos o añade fichas con fecha de vigencia. En Memoria puedes activar las preferencias por conversación y consultarlas, corregirlas u olvidarlas sin borrar Chats.
-- En Chats puedes ver el motivo de la pausa y reanudar la atención automática cuando corresponda. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
+- Si administras agentes, elige «Mi respuesta» o «Agente IA» desde el chat para decidir quién atiende esa conversación. Al volver al agente solo responderá a mensajes nuevos. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
 
 ### WhatsApp Business y asistentes
 - Al adjuntar una foto, un vídeo o un documento, escribe / en el pie para insertar el texto de una respuesta rápida. Puedes editarlo antes de enviar. Cada foto conserva su propio texto.

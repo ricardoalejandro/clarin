@@ -43,10 +43,11 @@ func TestAIAgentExclusionsPostgres(t *testing.T) {
 	bots := repos.Bot
 	app := fiber.New()
 	s := &Server{app: app, repos: repos, cfg: &config.Config{WhatsAppCloudTokenEncryptionKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x66}, 32))}}
+	actingAccount, actingUser := account, user
 	group := app.Group("/api", func(c *fiber.Ctx) error {
-		c.Locals("user_id", user)
-		c.Locals("account_id", account)
-		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, Role: "admin"})
+		c.Locals("user_id", actingUser)
+		c.Locals("account_id", actingAccount)
+		c.Locals("claims", &service.JWTClaims{UserID: actingUser, AccountID: actingAccount, Role: "admin"})
 		return c.Next()
 	})
 	s.registerAIBotProvider(group, nil, nil)
@@ -165,6 +166,126 @@ func TestAIAgentExclusionsPostgres(t *testing.T) {
 	jid := peer + "@s.whatsapp.net"
 	chat, err := repos.Chat.GetOrCreate(ctx, account, device, jid, "Fixture")
 	check(err)
+	// The chat selector reads and writes through the same authenticated
+	// controller as Conversations. This synthetic QR fixture has no model,
+	// network transport, or live session.
+	t.Run("ChatReplyMode", func(t *testing.T) {
+		target, err := repos.Chat.GetOrCreate(ctx, account, device, second+"@s.whatsapp.net", "Control")
+		check(err)
+		outside, err := repos.Chat.GetOrCreate(ctx, account, device, "51900000003@s.whatsapp.net", "Outside pilot")
+		check(err)
+		type response struct {
+			Account      uuid.UUID                     `json:"account_id"`
+			Publication  uuid.UUID                     `json:"publication_id"`
+			Conversation *repository.AIBotConversation `json:"conversation"`
+		}
+		do := func(method, path string, data body, status int) response {
+			t.Helper()
+			raw, err := json.Marshal(data)
+			check(err)
+			req := httptest.NewRequest(method, "/api/ai-bots"+path, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Requested-With", "Clarin-Bots-"+actingAccount.String()+"-"+actingUser.String())
+			res, err := app.Test(req, 10000)
+			check(err)
+			defer res.Body.Close()
+			if res.StatusCode != status || res.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s %s status %d, want %d", method, path, res.StatusCode, status)
+			}
+			var out response
+			check(json.NewDecoder(res.Body).Decode(&out))
+			if status == 200 && out.Account != actingAccount {
+				t.Fatal("response for another account")
+			}
+			return out
+		}
+		read := func(id uuid.UUID, want string) *repository.AIBotConversation {
+			t.Helper()
+			row := do("GET", "/conversation?chat_id="+id.String(), nil, 200).Conversation
+			if want == "" {
+				if row != nil {
+					t.Fatal("ineligible chat exposed")
+				}
+			} else if row == nil || row.ID != id || row.BotID != bot || row.State != want || len(row.Version) != 64 {
+				t.Fatalf("canonical state %q missing", want)
+			}
+			return row
+		}
+		changeMode := func(row *repository.AIBotConversation, action string, status int) {
+			t.Helper()
+			result := do("POST", "/"+row.BotID.String()+"/conversations/"+row.ID.String(), body{"publication_id": row.PublicationID, "version": row.Version, "action": action, "confirmed": true}, status)
+			if status == 200 && result.Publication != row.PublicationID {
+				t.Fatal("publication changed")
+			}
+		}
+		excludedChat := read(chat.ID, "excluded")
+		changeMode(excludedChat, "resume", 409)
+		changeMode(excludedChat, "takeover", 409)
+		read(outside.ID, "")
+		auto := read(target.ID, "automatic")
+		wrong := *auto
+		wrong.ID = outside.ID
+		changeMode(&wrong, "takeover", 409)
+		wrong = *auto
+		wrong.PublicationID = uuid.New()
+		changeMode(&wrong, "takeover", 409)
+		actingAccount = other
+		read(target.ID, "")
+		changeMode(auto, "takeover", 409)
+		actingAccount = account
+		// Revoke the viewer, not the publishing membership. Revoking a publisher
+		// intentionally invalidates the publication even if its role is restored.
+		actingUser = uuid.New()
+		exec(`INSERT INTO users(id,account_id,username,email,password_hash,is_active) VALUES ($1,$2,$3,$4,'fixture',true)`, actingUser, account, actingUser.String(), actingUser.String()+"@example.invalid")
+		exec(`INSERT INTO user_accounts(account_id,user_id,role) VALUES ($1,$2,'admin')`, account, actingUser)
+		read(target.ID, "automatic")
+		exec(`UPDATE user_accounts SET role='agent' WHERE account_id=$1 AND user_id=$2`, account, actingUser)
+		do("GET", "/conversation?chat_id="+target.ID.String(), nil, 403)
+		changeMode(auto, "takeover", 403)
+		actingUser = user
+		changeMode(auto, "takeover", 200)
+		paused := read(target.ID, "paused")
+		if paused.Version == auto.Version || paused.PublicationID != auto.PublicationID {
+			t.Fatal("control did not advance independently of publication")
+		}
+		changeMode(auto, "resume", 409)
+		exec(`UPDATE devices SET receive_messages=false WHERE account_id=$1 AND id=$2`, account, device)
+		read(target.ID, "")
+		changeMode(paused, "resume", 409)
+		exec(`UPDATE devices SET receive_messages=true WHERE account_id=$1 AND id=$2`, account, device)
+		exec(`INSERT INTO contact_suppressions(account_id,identity_type,normalized_value) VALUES ($1,'phone',$2)`, account, second)
+		read(target.ID, "")
+		changeMode(paused, "resume", 409)
+		exec(`DELETE FROM contact_suppressions WHERE account_id=$1 AND normalized_value=$2`, account, second)
+		exec(`INSERT INTO contact_review_decisions(account_id,first_id,second_id,evidence,decision,actor_id) VALUES($1,$2,$2,'QA','conflict',$3)`, account, target.ID, user)
+		read(target.ID, "")
+		changeMode(paused, "resume", 409)
+		exec(`DELETE FROM contact_review_decisions WHERE account_id=$1 AND first_id=$2`, account, target.ID)
+		exec(`INSERT INTO leads(account_id,contact_id,jid,title,is_blocked) SELECT account_id,contact_id,jid,'QA',true FROM chats WHERE account_id=$1 AND id=$2`, account, target.ID)
+		read(target.ID, "")
+		changeMode(paused, "resume", 409)
+		exec(`UPDATE leads SET is_blocked=false WHERE account_id=$1 AND jid=$2`, account, second+"@s.whatsapp.net")
+		paused = read(target.ID, "paused")
+		changeMode(paused, "resume", 200)
+		changeMode(paused, "resume", 409)
+		auto = read(target.ID, "automatic")
+		changeMode(excludedChat, "resume", 409)
+		var untouched bool
+		check(pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM ai_bot_runs WHERE account_id=$1 AND chat_id=$2)
+		 AND NOT EXISTS(SELECT FROM messages WHERE account_id=$1 AND chat_id=$2)
+		 AND EXISTS(SELECT FROM ai_bot_publications WHERE account_id=$1 AND id=$3 AND active AND audience='pilot')`, account, target.ID, auto.PublicationID).Scan(&untouched))
+		if !untouched {
+			t.Fatal("switching created a run/message or changed the publication")
+		}
+		// A send which crossed the provider boundary must finish first.
+		exec(`INSERT INTO ai_bot_runs(account_id,bot_id,publication_id,chat_id,contact_id,binding_revision,
+		   incoming_id,incoming_digest,state)
+		   SELECT account_id,$3,$4,id,contact_id,binding_revision,gen_random_uuid(),$5,'sending'
+		   FROM chats WHERE account_id=$1 AND id=$2`, account, target.ID, bot, auto.PublicationID, bytes.Repeat([]byte{0x27}, 32))
+		changeMode(read(target.ID, "automatic"), "takeover", 409)
+		exec(`UPDATE ai_bot_runs SET state='skipped' WHERE account_id=$1 AND chat_id=$2 AND state='sending'`, account, target.ID)
+		read(target.ID, "automatic")
+	})
 	ingress := repository.WithCompanionSession(ctx, epoch)
 	incoming := func(question string) *domain.Message {
 		t.Helper()

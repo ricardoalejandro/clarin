@@ -109,12 +109,20 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 	if filter.Cursor != nil {
 		before, stamp = &filter.Cursor.ID, filter.Cursor.LastAt
 	}
+	// Keep the one-chat route indexable even with a generic prepared plan.
+	// An optional OR predicate could otherwise walk an entire line on each switch.
+	matchChat := "$6::uuid IS NULL"
+	capacity := conversationPageSize + 1
+	if chat != nil {
+		matchChat = "c.id=$6::uuid"
+		capacity = 1
+	}
 	scope := aiBotControlScopeSQL
 	if filter.Filter != "" {
 		scope = aiBotFilteredScopeSQL
 	}
 	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,split_part(c.jid,'@',1),gate.mode,c.last_message_at,
-       encode(sha256(convert_to(concat_ws(':',p.id,c.id,c.contact_id,c.binding_revision,c.state_version,
+       encode(sha256(convert_to(concat_ws(':',p.id,p.device_id,c.id,c.jid,c.contact_id,c.binding_revision,c.state_version,
           gate.mode,h.revision,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight,agent_exclusion.changed_at),'UTF8')),'hex'),
        `+aiBotPeerSQL+`,c.contact_id,c.binding_revision,coalesce(h.revision,0),
        p.bot_id,p.id,coalesce(p.profile->>'name',''),coalesce(last_turn.handoff_reason,''),coalesce(last_turn.reply_fallback,''),
@@ -156,29 +164,28 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
             AND d.binding=p.line_binding AND d.generation=p.line_generation AND d.phone=p.line_phone AND d.reason=''
        JOIN ai_bot_credentials k ON k.account_id=p.account_id AND k.revision=p.key_revision AND k.ciphertext IS NOT NULL
        CROSS JOIN LATERAL (
-         SELECT x.id,x.account_id,x.contact_id,x.binding_revision,x.state_version,x.last_message_at,x.jid,
-           coalesce(nullif(trim(ct.name),''),nullif(trim(x.name),''),'') display_name
-         FROM chats x JOIN contacts ct ON ct.account_id=x.account_id AND ct.id=x.contact_id AND NOT ct.is_group
-         WHERE x.account_id=p.account_id AND x.device_id=p.device_id AND x.canonical_chat_id IS NULL AND NOT x.is_archived
-           AND NOT ct.do_not_contact AND x.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
-           AND x.jid<>p.line_phone||'@s.whatsapp.net'
-           AND (x.jid=ct.jid OR EXISTS(SELECT FROM contact_aliases ca WHERE ca.account_id=x.account_id
-               AND ca.contact_id=ct.id AND ca.alias_type='jid' AND ca.normalized_value=x.jid))
-           AND ((p.provider='whatsapp_cloud_api' AND x.cloud_address_retired_at IS NULL
-               AND x.binding_state<>'conflict' AND x.channel_key='whatsapp_cloud_api:'||p.device_id::text)
-             OR (p.provider='whatsapp_web' AND x.binding_state='verified_continuity'
-               AND x.channel_key='whatsapp_web_owner:'||x.whatsapp_owner_id::text AND EXISTS (
+         SELECT c.id,c.account_id,c.contact_id,c.binding_revision,c.state_version,c.last_message_at,c.jid,
+           coalesce(nullif(trim(ct.name),''),nullif(trim(c.name),''),'') display_name
+         FROM chats c JOIN contacts ct ON ct.account_id=c.account_id AND ct.id=c.contact_id
+         WHERE c.account_id=p.account_id AND c.device_id=p.device_id AND `+matchChat+`
+           AND `+aiBotEligibleChatSQL+`
+           AND NOT EXISTS(SELECT FROM contact_suppressions cs WHERE cs.account_id=c.account_id AND cs.active
+               AND ((cs.identity_type='jid' AND cs.normalized_value=c.jid)
+                 OR (cs.identity_type='phone' AND cs.normalized_value=split_part(c.jid,'@',1))))
+           AND ((p.provider='whatsapp_cloud_api' AND c.cloud_address_retired_at IS NULL
+               AND c.binding_state<>'conflict' AND c.channel_key='whatsapp_cloud_api:'||p.device_id::text)
+             OR (p.provider='whatsapp_web' AND c.binding_state='verified_continuity'
+               AND c.channel_key='whatsapp_web_owner:'||c.whatsapp_owner_id::text AND EXISTS (
                     SELECT FROM whatsapp_device_owner_epochs e WHERE e.account_id=p.account_id AND e.device_id=p.device_id
-                      AND e.owner_id=x.whatsapp_owner_id AND e.id::text=p.line_binding AND e.ended_at IS NULL)))
-           AND (p.audience='all' OR split_part(x.jid,'@',1)=ANY(p.pilot_phones))
-           AND ($5::text='' OR x.jid=$5::text||'@s.whatsapp.net') AND ($6::uuid IS NULL OR x.id=$6::uuid)
-           AND ($9::text='' OR ($10::text<>'' AND strpos(split_part(x.jid,'@',1),$10)>0)
-                OR strpos(lower(translate(coalesce(nullif(trim(ct.name),''),x.name,''),'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')),
+                      AND e.owner_id=c.whatsapp_owner_id AND e.id::text=p.line_binding AND e.ended_at IS NULL)))
+           AND ($5::text='' OR c.jid=$5::text||'@s.whatsapp.net')
+           AND ($9::text='' OR ($10::text<>'' AND strpos(split_part(c.jid,'@',1),$10)>0)
+                OR strpos(lower(translate(coalesce(nullif(trim(ct.name),''),c.name,''),'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')),
                           lower(translate($9,'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')))>0)
-           AND ($11::uuid IS NULL OR x.last_message_at < $12::timestamptz
-                OR (x.last_message_at IS NULL AND $12::timestamptz IS NOT NULL)
-                OR (x.last_message_at IS NOT DISTINCT FROM $12 AND x.id>$11))
-         ORDER BY x.last_message_at DESC NULLS LAST,x.id LIMIT CASE WHEN $13::text='' THEN $14::int END
+           AND ($11::uuid IS NULL OR c.last_message_at < $12::timestamptz
+                OR (c.last_message_at IS NULL AND $12::timestamptz IS NOT NULL)
+                OR (c.last_message_at IS NOT DISTINCT FROM $12 AND c.id>$11))
+         ORDER BY c.last_message_at DESC NULLS LAST,c.id LIMIT CASE WHEN $13::text='' THEN $14::int END
        ) c `+scope+`
        LEFT JOIN LATERAL (
          SELECT result.created_at,result.handoff_reason,result.reply_fallback,result.handoff_action,result.confirmation_expires_at,result.state,
@@ -208,7 +215,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 		return nil, err
 	}
 	defer rows.Close()
-	result := make([]AIBotConversation, 0, 25)
+	result := make([]AIBotConversation, 0, capacity)
 	for rows.Next() {
 		var item AIBotConversation
 		if err = rows.Scan(&item.ID, &item.Name, &item.Phone, &item.State, &item.LastAt, &item.Version,
@@ -243,6 +250,21 @@ func (r *BotRepository) AIConversations(ctx context.Context, actor AIBotActor, b
 	return aiConversations(ctx, r.db, actor, bot, publication, phone, nil)
 }
 
+// Manual control persists until explicitly resumed. A temporary team pause
+// can be extended or released, but safety holds are never user-overridable.
+func canChangeAIConversation(state string, take bool) bool {
+	switch state {
+	case "automatic":
+		return take
+	case "paused":
+		return !take
+	case "human", "handoff":
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotActor, bot, publication, chat uuid.UUID, version string, take bool) error {
 	if bot == uuid.Nil || publication == uuid.Nil || chat == uuid.Nil {
 		return ErrAIBotControl
@@ -256,12 +278,28 @@ func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotAc
 			return ErrAIBotControl
 		}
 		row := rows[0]
-		if take {
-			if row.State != "automatic" && row.State != "human" && row.State != "handoff" {
+		if !canChangeAIConversation(row.State, take) {
+			return ErrAIBotControl
+		}
+		if !take {
+			// The worker also checks alternate and legacy blocked addresses.
+			blocked, err := isOutboundSuppressed(ctx, tx, actor.Account, []string{row.Phone + "@s.whatsapp.net"})
+			if err != nil {
+				return err
+			}
+			if blocked {
 				return ErrAIBotControl
 			}
-		} else if row.State != "paused" && row.State != "human" && row.State != "handoff" {
-			return ErrAIBotControl
+		}
+		// The credential lock stops new sends from starting. A turn already
+		// handed to the provider cannot be cancelled by changing this control.
+		var sending bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ai_bot_runs
+		  WHERE account_id=$1 AND chat_id=$2 AND state='sending')`, actor.Account, chat).Scan(&sending); err != nil {
+			return err
+		}
+		if sending {
+			return ErrAIBotSending
 		}
 		// The resume time excludes every already persisted incoming message.
 		// It cannot clear provider uncertainty, a customer opt-out or a

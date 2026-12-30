@@ -93,3 +93,19 @@ func verifyAgentConversationPages(t *testing.T, actor AIBotActor, r *BotReposito
 		t.Fatal("excluded chat still resumable")
 	}
 }
+
+func TestAIConversationManualControlPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		state            string
+		takeover, resume bool
+	}{
+		{"automatic", true, false}, {"paused", false, true},
+		{"human", true, true}, {"handoff", true, true},
+		{"excluded", false, false}, {"protected", false, false}, {"pending", false, false},
+		{"", false, false}, {"unsupported", false, false},
+	} {
+		if canChangeAIConversation(tc.state, true) != tc.takeover || canChangeAIConversation(tc.state, false) != tc.resume {
+			t.Errorf("unexpected reply controls for %q", tc.state)
+		}
+	}
+}

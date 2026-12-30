@@ -689,9 +689,10 @@ function createDrafts() {
   }
 }
 
-function TextComposer({ chat, drafts, sending, compact, onSend, onTemplate, attachment }: {
+function TextComposer({ chat, drafts, sending, compact, onSend, onTemplate, attachment, agentModeRef }: {
   chat: CloudChat
   attachment: React.ReactNode
+  agentModeRef: (element: HTMLSpanElement | null) => void
   drafts: ReturnType<typeof createDrafts>
   sending: boolean
   compact: boolean
@@ -755,6 +756,7 @@ function TextComposer({ chat, drafts, sending, compact, onSend, onTemplate, atta
       onClick={onTemplate} disabled={sending}><FileText size={21} strokeWidth={1.8} /></button>}
     {attachment}
     <EmojiPicker onEmojiSelect={addEmoji} isOpen={emojiOpen} onToggle={() => setEmojiOpen(open => !open)} buttonClassName={panel.action} />
+    <span ref={agentModeRef} className="contents" />
     <div className={panel.editor}>
       <textarea ref={input} value={draft} aria-label="Escribe un mensaje" placeholder="Escribe un mensaje"
         rows={1} aria-invalid={overLimit} aria-describedby={overLimit ? 'cloud-message-count' : undefined}
@@ -800,6 +802,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
   const [templates, setTemplates] = useState<MetaTemplate[]>([])
   const [messages, setMessages] = useState<Message[]>([])
   const [selectedChat, setSelectedChat] = useState<CloudChat | null>(null)
+  const [agentModeTarget, setAgentModeTarget] = useState<HTMLSpanElement | null>(null)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [filter, setFilter] = useState<View>('all')
@@ -1739,7 +1742,8 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
         </header>
 
         {connected && !privatePeer && !selectedChat.cloud_address_retired_at &&
-          <AgentChatNotice actor={actor} chat={selectedChat} last={messages.at(-1)} />}
+          <AgentChatNotice actor={actor} chat={selectedChat} last={messages.at(-1)}
+            modeTarget={agentModeTarget ?? undefined} compact={narrow} />}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div ref={viewport} data-chat-messages-viewport data-width={pane >= 672 ? 'wide' : narrow ? 'mobile' : 'compact'}
             aria-label="Historial de mensajes" role="region" tabIndex={0} onScroll={event => {
@@ -1779,7 +1783,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
               ? <div role="status" className={panel.composer}><span className="p-3 text-sm text-neutral-600">Verificando la dirección…</span></div>
               : <Notice text="No se pudo verificar la dirección." retry={() => void verifyAddress(selectedChat)} />
           ) : connected && windowOpen ? (
-            <TextComposer key={selectedChat.id} chat={selectedChat} compact={narrow}
+            <TextComposer key={selectedChat.id} chat={selectedChat} compact={narrow} agentModeRef={setAgentModeTarget}
               drafts={drafts} sending={sendingHere}
               attachment={<CloudAttachment files={attachments} chat={selectedChat} disabled={sendingHere}
                 name={displayName(selectedChat)} line={selectedChat.device_name || lineName(selectedChannel)} onSend={file => void sendReply(file)} />}
