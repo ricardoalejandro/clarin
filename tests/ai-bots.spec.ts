@@ -1326,3 +1326,152 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   expect(app.actions).toEqual([])
   app.verify()
 })
+
+// All endpoints, including the optional model call, stay inside this browser fixture.
+for (const width of [375, 1440]) test('Agentes · revisa una imagen y responde con el original sin publicarlo a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width, 'private')
+  const [png, thumbnail] = await page.evaluate(() => [640, 128].map(size => {
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size * 9 / 16
+    const pen = canvas.getContext('2d')!
+    pen.fillStyle = '#065f46'
+    pen.fillRect(0, 0, canvas.width, canvas.height)
+    pen.fillStyle = '#fff'
+    pen.font = 'bold ' + size / 15 + 'px sans-serif'
+    pen.fillText('Taller Faro · 18 h', size / 10, size / 4)
+    return canvas.toDataURL(size === 640 ? 'image/png' : 'image/jpeg').split(',')[1]
+  }))
+  const buffer = Buffer.from(png, 'base64')
+  const image = { id: '10000000-1234-4123-8111-111111111112', name: 'Taller_Faro.png', size: buffer.length, thumbnail }
+  const description = 'El taller Faro se inicia a las 18 h.'
+  const rule = 'Cuando pidan el afiche de Faro.'
+  let uploaded = false, originals = 0, reads = 0
+  await page.route(/\/api\/ai-bots\/images(?:\/[^?]*)?$/, async route => {
+    const req = route.request()
+    const suffix = new URL(req.url()).pathname.slice('/api/ai-bots/images'.length)
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    if (suffix === '/' + image.id + '/describe') {
+      expect(req.method()).toBe('POST')
+      expect(req.postDataJSON()).toMatchObject({ confirmed: true, key_revision: app.data.key_revision })
+      reads++
+      return route.fulfill({ json: { account_id: account, id: image.id, text: description } })
+    }
+    if (suffix === '/' + image.id) {
+      expect(req.method()).toBe('GET')
+      originals++
+      return route.fulfill({ contentType: 'image/png', body: buffer })
+    }
+    expect(suffix).toBe('')
+    if (req.method() === 'GET') return route.fulfill({ json: { account_id: account, images: uploaded ? [image] : [] } })
+    expect(req.method()).toBe('POST')
+    expect(req.headers()['content-type']).toContain('multipart/form-data')
+    expect(req.postDataBuffer()?.includes(buffer)).toBe(true)
+    uploaded = true
+    return route.fulfill({ json: { account_id: account, image } })
+  })
+  await page.route('**/api/ai-bots/luna/test', route => {
+    expect(route.request().postDataJSON().question).toBe('¿Me envías el afiche de Faro?')
+    return route.fulfill({ json: { reply: { text: description, handoff: false, image_id: image.id } } })
+  })
+  await button(page, 'Ajolote').click()
+  await nav(page, /Conocimiento/).click()
+  await button(page, 'Añadir imagen').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Aquí podrás reutilizar')
+  await page.getByLabel('Archivo de imagen').setInputFiles({ name: image.name, mimeType: 'image/png', buffer })
+  await button(page, 'Usar imagen').click()
+  await expect(page.getByLabel('Título de la ficha')).toHaveValue('Taller Faro')
+  await expect(page.getByRole('textbox', { name: 'Contenido', exact: true })).toHaveValue('')
+  await button(page, 'Leer con IA').click()
+  await expect(dialog).toContainText('Se enviará esta imagen a OpenAI')
+  await expect.poll(() => originals).toBe(1)
+  expect(reads).toBe(0)
+  await button(page, 'Enviar a OpenAI').click()
+  await expect(page.getByLabel('Texto sugerido')).toHaveValue(description)
+  await button(page, 'Aplicar a la ficha').click()
+  await page.getByLabel(/^Cuándo enviar la imagen/).fill(rule)
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
+  expect(app.data.bots[0].profile).toMatchObject({
+    avatar: 'axolotl', articles: [{ image_id: image.id, send_when: rule, text: description }],
+  })
+  const trialTab = nav(page, /Prueba/)
+  if (await trialTab.isVisible()) await trialTab.click()
+  await page.getByLabel('Pregunta de prueba').fill('¿Me envías el afiche de Faro?')
+  await button(page, 'Enviar prueba a OpenAI').click()
+  const log = page.getByRole('log', { name: 'Mensajes de prueba' })
+  await expect(log).toContainText(description)
+  const preview = log.getByRole('button', { name: 'Ampliar ' + image.name })
+  await expect(preview.locator('img')).toHaveJSProperty('naturalWidth', 640)
+  await preview.click()
+  await expect(dialog.getByRole('img')).toHaveJSProperty('naturalWidth', 640)
+  expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await button(page, 'Reiniciar prueba').click()
+  await expect(preview).toHaveCount(0)
+  expect(originals).toBe(2)
+  expect(reads).toBe(1)
+  expect(app.data.bots[0].publication).toBeNull()
+  expect(app.actions).toEqual(['save'])
+  app.verify()
+})
+
+for (const width of [375, 1440]) test('Agentes · exclusiones por número sin cambiar la línea publicada a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const original = structuredClone(app.data.bots[0].publication)
+  const pilot = original!.pilot_phones[0]
+  const other = '12025550127'
+  let phones: string[] = []
+  let version = 'a'.repeat(64)
+  const changes: string[] = []
+  await page.route('**/api/ai-bots/luna/exclusions', route => {
+    const req = route.request()
+    const body = req.postDataJSON()
+    expect(req.method()).toBe('POST')
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    if (body.action === 'view') expect(body).toEqual({ action: 'view' })
+    else {
+      changes.push(body.action)
+      if (body.action === 'add') {
+        expect(body).toEqual({ action: 'add', confirmed: true, version, phones: [pilot, other] })
+        phones = [other, pilot]
+        version = 'b'.repeat(64)
+      } else {
+        expect(body).toEqual({ action: 'remove', confirmed: true, version, phones: [pilot] })
+        phones = [other]
+        version = 'c'.repeat(64)
+      }
+    }
+    return route.fulfill({ json: { account_id: account, bot_id: 'luna', limit: 500, phones, version } })
+  })
+  await nav(page, /WhatsApp/).click()
+  await button(page, 'Gestionar excepciones').click()
+  const dialog = page.getByRole('dialog')
+  const field = dialog.getByLabel('Números con código de país')
+  await field.fill('+' + pilot + ', ' + pilot)
+  await expect(dialog.getByRole('alert')).toContainText('repetido')
+  await expect(button(page, 'Excluir número')).toBeDisabled()
+  await field.fill('+' + pilot + '\n+1 (202) 555-0127')
+  await button(page, 'Excluir 2 números').click()
+  await expect(dialog.getByRole('button', { name: 'Quitar +' + pilot })).toBeVisible()
+  expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByText(/número de prueba está excluido/)).toBeVisible()
+  await button(page, 'Gestionar excepciones').click()
+  await button(page, 'Quitar +' + pilot).click()
+  await expect(dialog).toContainText('Las pausas actuales se mantendrán')
+  await button(page, 'Cancelar').click()
+  expect(changes).toEqual(['add'])
+  await button(page, 'Quitar +' + pilot).click()
+  await button(page, 'Quitar excepción').click()
+  await expect(dialog).toContainText('Se mantienen las pausas')
+  await expect(button(page, 'Quitar +' + pilot)).toHaveCount(0)
+  await expect(button(page, 'Quitar +' + other)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByText(/número de prueba está excluido/)).toHaveCount(0)
+  expect(changes).toEqual(['add', 'remove'])
+  expect(app.data.bots[0].publication).toEqual(original)
+  expect(app.actions).toEqual([])
+  app.verify()
+})
