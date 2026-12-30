@@ -16,14 +16,16 @@ type Props = {
   visible: boolean
   stale: boolean
   onKey: () => void
-  onAsk: (question: string, history: ReturnType<typeof trialHistory>) => Promise<Result | undefined>
+  example?: { question: string }
+  onExampleUsed?: () => void
+  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {awaiting_confirmation?:boolean; knowledge_version?:string}) => Promise<Result | undefined>
   onChannel?: () => void
 }
 
-export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel }: Props) {
+export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel, example, onExampleUsed }: Props) {
   const [question, setQuestion] = useState('')
   const [failure, setFailure] = useState('')
-  const [turns, setTurns] = useState<(TrialTurn & { local: boolean })[]>([])
+  const [turns, setTurns] = useState<(TrialTurn & { local: boolean; at: number })[]>([])
   const composer = useRef<HTMLTextAreaElement>(null)
   const refocus = useRef(false)
   const transcript = useRef<HTMLDivElement>(null)
@@ -51,6 +53,13 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
     setQuestion(value)
   }
 
+  useEffect(() => {
+    if (!example || !visible) return
+    if (!question.trim() || question === example.question) editQuestion(example.question)
+    else setFailure('Conservamos tu pregunta sin enviar. Deja el campo vacío para preparar otro ejemplo.')
+    onExampleUsed?.()
+  }, [example, visible, question, onExampleUsed])
+
   function chooseSample(sample: string) {
     editQuestion(sample)
     composer.current?.focus()
@@ -59,7 +68,14 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   async function submit() {
     if (busy || stale || reason || !question.trim()) return
     setFailure('')
-    const result = await onAsk(question.trim(), trialHistory(turns))
+    // Never reintroduce turns from an older agenda after the server has
+    // invalidated the first request following a date or event change.
+    const different = turns.map(turn => (turn.knowledge_version || '') !== (lastTurn?.knowledge_version || '')).lastIndexOf(true)
+    const recent = turns.slice(different+1).filter(turn => Date.now()-turn.at < 30*60*1000)
+    const pending = lastTurn?.awaiting_confirmation && Date.now()-lastTurn.at < 10*60*1000
+    const context = { ...(pending ? { awaiting_confirmation:true } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
+    const result = Object.keys(context).length ?
+      await onAsk(question.trim(), trialHistory(recent),context) : await onAsk(question.trim(), trialHistory(recent))
     if (!result) return // The workspace owns session, refresh and conflict errors.
     const reply = result.result.reply
     if (!reply || typeof reply.handoff !== 'boolean' || typeof reply.text !== 'string' || (!reply.handoff && !reply.text.trim())) {
@@ -67,7 +83,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       return
     }
     refocus.current = true
-    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, local: result.result.local === true }])
+    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff,
+      at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
     setQuestion('')
   }
 
@@ -75,7 +92,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
     <header className="flex shrink-0 items-center gap-2.5 border-b border-slate-100 px-4 py-3">
       <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><FlaskConical size={18} /></span>
       <div className="min-w-0 flex-1">
-        <h2 className="text-sm font-semibold text-slate-900">Prueba privada</h2>
+        <h2 className="text-sm font-semibold text-slate-900">Prueba privada{bot && <span className="ml-1 text-xs font-normal text-slate-500">· v{bot.revision}</span>}</h2>
         <p className="truncate text-xs text-slate-500">OpenAI · {botModelName(profile.model || snapshot.model)}</p>
       </div>
       <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
@@ -99,24 +116,30 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       </div>}
       {turns.map((turn, i) => <div className="mt-4 flex shrink-0 flex-col gap-2" key={i}>
         <Bubble question>{turn.question}</Bubble>
-        {turn.handoff ?
+        {turn.answer && <div className="flex items-end gap-1.5">
+          <Avatar name={profile.name} avatar={profile.avatar} small />
+          <Bubble>{turn.answer}</Bubble>
+        </div>}
+        {turn.awaiting_confirmation && i===turns.length-1 && !busy && !question && <div className="flex justify-end gap-2">
+          {['Sí, por favor','No, gracias'].map(text=><button type="button" key={text} className={button+' bg-white text-xs text-emerald-800 shadow-sm'} onClick={()=>chooseSample(text)}>{text}</button>)}
+        </div>}
+        {turn.handoff &&
           <div className="self-center rounded-xl bg-white/90 px-3 py-2 text-center text-xs leading-5 text-slate-600 shadow-sm">
             <p className="flex items-center justify-center gap-1.5 font-medium text-slate-800">
               <UserRoundCheck className="shrink-0" size={15} aria-hidden />Derivación simulada al equipo
             </p>
             {turn.local && <p>Sin consumo de OpenAI.</p>}
             {i === turns.length - 1 && !sending && <p>Puedes seguir probando.</p>}
-          </div> :
-          <div className="flex items-end gap-1.5">
-            <Avatar name={bot?.profile.name || ''} small />
-            <Bubble>{turn.answer}</Bubble>
+            {turn.handoff_reason && <p>{turn.handoff_reason==='policy'?'Por los límites de atención':turn.handoff_reason==='accepted'?'El cliente aceptó el pase.':turn.handoff_reason==='requested'?'Pedido de atención humana':'Pausa de protección'}</p>}
           </div>}
       </div>)}
       {lastTurn?.handoff && !busy && !stale && !reason && !question.trim() && lastTurn.question !== samples[0] &&
         <button type="button" className={button + ' mt-3 self-center bg-white text-xs text-emerald-800 hover:bg-emerald-50'}
           onClick={() => chooseSample(samples[0])}>{samples[0]}</button>}
       {sending && <div className="mt-4 flex shrink-0 flex-col items-start gap-2">
-        <Bubble question>{question}</Bubble><span className="inline-flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-xs text-slate-600"><Loader2 size={14} className="motion-safe:animate-spin" />Procesando prueba…</span>
+        <Bubble question>{question}</Bubble><span role="status" aria-label="Escribiendo" className="inline-flex h-8 items-center gap-1 rounded-2xl rounded-bl-sm bg-white px-3 text-emerald-700 shadow-sm">
+          {[0,1,2].map(n=><span aria-hidden key={n} className="h-1.5 w-1.5 rounded-full bg-current motion-safe:animate-bounce" style={{animationDelay:n*135+'ms',animationDuration:'850ms'}} />)}
+        </span>
       </div>}
     </div>
     <div className="shrink-0 space-y-2.5 border-t border-slate-200 bg-white p-3">

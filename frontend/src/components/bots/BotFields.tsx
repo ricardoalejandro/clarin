@@ -1,5 +1,6 @@
 'use client'
 
+import { Portrait, characters, CharacterPicker } from './AgentIdentity'
 import type { ReactNode } from 'react'
 import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, CircleHelp, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
 import { botStatus, lineReason, modelChoices, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
@@ -18,7 +19,8 @@ export function Badge({ bot }: { bot?: Assistant }) {
   </span>
 }
 
-export function Avatar({ name, small = false }: { name: string; small?: boolean }) {
+export function Avatar({ name, avatar, small = false }: { name: string; avatar?: Profile['avatar']; small?: boolean }) {
+  if (avatar && avatar !== 'initials' && Object.hasOwn(characters, avatar)) return <Portrait id={avatar} small={small} />
   const initials = name.match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(item => Array.from(item)[0]).join('') || ''
   const palette = [
     'bg-emerald-50 text-emerald-800 ring-emerald-100', 'bg-indigo-50 text-indigo-700 ring-indigo-100',
@@ -45,7 +47,7 @@ function Choice({ active, onSelect, icon: Icon, label, hint }: { active: boolean
   </button>
 }
 
-function TextField({ label, hint, value, max, rows, onChange, optional = false }: {
+export function TextField({ label, hint, value, max, rows, onChange, optional = false }: {
   label: string; hint: string; value: string; max: number; rows: number; onChange: (value: string) => void; optional?: boolean
 }) {
   return <label className="block space-y-1.5">
@@ -74,11 +76,12 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
       <span className="col-span-3 mb-0.5 text-xs font-medium text-slate-600">Empezar con un ejemplo</span>
       {starterProfiles.map(item => <button key={item.title} type="button" className={button + ' border border-slate-200 bg-white !px-1 text-xs text-slate-700 hover:border-emerald-500 hover:text-emerald-800'} onClick={() => onChange(item.profile)}>{item.title}</button>)}
     </div>}
-    <label className="block space-y-1.5 font-semibold text-slate-800">Nombre del asistente
+    <label className="block space-y-1.5 font-semibold text-slate-800">Nombre del agente
       <input autoComplete="off" className={input + ' min-h-11 font-normal'} maxLength={64} placeholder="Ej. Luna · Atención al cliente" value={profile.name} onChange={e => onChange({ name: e.target.value })} />
     </label>
+    <CharacterPicker profile={profile} change={onChange} />
     <fieldset className="min-w-0">
-      <legend className="mb-1.5 font-semibold text-slate-800">Modelo de este asistente</legend>
+      <legend className="mb-1.5 font-semibold text-slate-800">Modelo del agente</legend>
       <div className={'grid gap-2 ' + (wide ? 'grid-cols-4' : 'grid-cols-2')}>
         {modelChoices(snapshot).map(({ id, name, detail }) => {
           const selected = (profile.model || snapshot.model) === id
@@ -90,7 +93,7 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
           </label>
         })}
       </div>
-      <p className="mt-1.5 text-xs leading-5 text-slate-500">Una clave para todos los asistentes de esta cuenta. El <a className="font-medium text-emerald-700 underline underline-offset-2" target="_blank" rel="noopener noreferrer" href="https://openai.com/api/pricing/">coste de OpenAI</a> varía según el modelo.</p>
+      <p className="mt-1.5 text-xs leading-5 text-slate-500">Una clave para todos los agentes de esta cuenta. El <a className="font-medium text-emerald-700 underline underline-offset-2" target="_blank" rel="noopener noreferrer" href="https://openai.com/api/pricing/">coste de OpenAI</a> varía según el modelo.</p>
     </fieldset>
     <fieldset>
       <legend className="mb-1.5 font-semibold text-slate-800">Tono de voz</legend>
@@ -101,7 +104,7 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
     <TextField label="Personalidad" hint="Cómo se presenta, qué lenguaje usa y cómo guía cada conversación." value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
     <TextField label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
     <TextField label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
-    <Note icon={UserRoundCheck}>Si alguien pide atención humana, el chat queda pendiente y el asistente se pausa 24 h para esa conversación.</Note>
+    <Note icon={UserRoundCheck}>En Atención humana puedes personalizar el aviso y pedir confirmación antes de pasar la consulta al equipo.</Note>
   </>
 }
 
@@ -109,8 +112,7 @@ export function KnowledgeFields({ profile, onChange }: { profile: Profile; onCha
   return <>
     <Note icon={BookOpen}>Agrega información que se pueda compartir con clientes. Se envía a OpenAI con cada consulta. Evita claves y datos privados.</Note>
     <TextField label="Información verificada" hint={'Incluye respuestas frecuentes, procedimientos y condiciones vigentes.\n\nEj. Atendemos de lunes a viernes, de 9 a 18 h (Lima). Las citas se solicitan con 24 h de anticipación.'} value={profile.knowledge} onChange={knowledge => onChange({ knowledge })} max={8000} rows={10} />
-    <TextField label="Ejemplos de conversación" optional hint={'Cliente — ¿Puedo reservar para hoy?\nAsistente — Las citas se solicitan con 24 h de anticipación. ¿Qué otro día te conviene?'} value={profile.examples} onChange={examples => onChange({ examples })} max={2000} rows={6} />
-    <Note icon={CircleHelp}>El perfil y esta información orientan las respuestas. El asistente no aprende automáticamente de tus clientes ni consulta el resto de Clarín.</Note>
+    <Note icon={CircleHelp}>Usa esta sección para datos permanentes. En Agenda puedes vincular eventos y añadir información que caduque automáticamente.</Note>
   </>
 }
 
@@ -195,7 +197,7 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       <span className="min-w-36 flex-1 font-semibold">Consultas diarias a OpenAI<span className="mt-1 block text-xs font-normal text-slate-500">Entre 1 y 500 · Reinicio a las 00:00 UTC</span></span>
       <input type="number" min={1} max={500} step={1} inputMode="numeric" className={input + ' max-w-24 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />
     </label>
-    <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el asistente se pausa 24 h en ese chat.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
+    <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el agente se pausa 24 h en ese chat.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
     {bot && <Activity bot={bot} />}
   </>
 }
@@ -208,7 +210,7 @@ export function BotList({ bots, selected, onSelect }: { bots: Assistant[]; selec
       return <button key={bot.id} type="button" onClick={() => onSelect(bot)} aria-current={active ? 'true' : undefined}
         className={'flex w-full min-w-0 items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors focus-visible:outline-emerald-700 motion-reduce:transition-none ' +
           (active ? 'border-emerald-200 bg-emerald-50/70' : 'border-transparent hover:bg-slate-50')}>
-        <Avatar name={bot.profile.name} small />
+        <Avatar name={bot.profile.name} avatar={bot.profile.avatar} small />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13px] font-semibold text-slate-900" title={bot.profile.name}>{bot.profile.name}</span>
           <span className="mt-1 flex flex-wrap items-center gap-1.5">

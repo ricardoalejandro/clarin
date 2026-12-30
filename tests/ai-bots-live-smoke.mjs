@@ -58,6 +58,7 @@ try {
   const initial = snapshot()
   await page.goto(base.origin + '/dashboard/bots', { waitUntil: 'domcontentloaded' })
   let state = await initial
+  await expect(page.getByRole('heading', { name: 'Clarín Agents', exact: true })).toBeVisible()
   assert.ok(state.configured && (suite === 'instructions' || !state.lines.length) && !state.bots.some(b => b.publication), 'Requires an isolated QA account without publications. Only instructions allows a connected line.')
 
   const question = '¿En qué horario atienden?'
@@ -65,15 +66,15 @@ try {
   const region = page.getByRole('region', { name: 'Prueba privada' })
   const log = region.getByRole('log')
   const knowledge = page.getByLabel(/^Información verificada/)
-  const settings = page.getByRole('navigation', { name: 'Configurar asistente' })
+  const settings = page.getByRole('navigation', { name: 'Configurar agente' })
   const previous = new Set(state.bots.map(b => b.id))
-  if (previous.size) await button('Nuevo asistente').click()
+  if (previous.size) await button('Nuevo agente').click()
   if (suite === 'instructions') {
     const chat = page.getByRole('region', { name: 'Configuración por chat' })
     const composer = chat.getByLabel('Instrucciones para configurar el asistente')
     const rows = page.getByRole('list', { name: 'Instrucciones del borrador' })
     await button('Atención').click()
-    await page.getByLabel('Nombre del asistente').fill(name)
+    await page.getByLabel('Nombre del agente').fill(name)
     await settings.getByRole('button', { name: /Conocimiento/ }).click()
     await knowledge.fill(hours)
     await settings.getByRole('button', { name: /Instrucciones/ }).click()
@@ -96,7 +97,13 @@ try {
       const { proposal } = await res.json()
       await expect(button('Aplicar al borrador')).toBeEnabled()
       const { instructions, ...fields } = proposal.profile
-      assert.ok(isDeepStrictEqual({ ...fields, instructions: prior.instructions }, prior), 'Unrelated profile change')
+      // Optional collections on a blank draft can arrive as empty arrays.
+      // The server also serializes empty handoff texts and memory defaults.
+      const normalized = profile => ({
+        memory_enabled: false, handoff_prompt: '', handoff_notice: '', articles: [], dialogues: [], event_ids: [],
+        ...profile, instructions: prior.instructions,
+      })
+      assert.ok(isDeepStrictEqual(normalized(fields), normalized(prior)), 'Unrelated profile change')
       assert.equal(instructions.length, 3)
       assert.ok(isDeepStrictEqual(instructions[1], prior.instructions[1]) && instructions[1].disabled)
       assert.equal(instructions[0].id, prior.instructions[0].id)
@@ -135,7 +142,7 @@ try {
       const { proposal } = await res.json()
       assert.ok(proposal.message.trim())
       await expect(chat.getByRole('log')).toContainText(proposal.message.trim())
-      await expect(page.getByLabel('Nombre del asistente')).toHaveValue('')
+      await expect(page.getByLabel('Nombre del agente')).toHaveValue('')
       await expect(button('Aplicar al borrador')).toBeEnabled()
       return proposal.profile
     }
@@ -145,14 +152,15 @@ try {
     assert.ok(revised.tone === 'professional' && revised.knowledge === first.knowledge)
     if (env.CLARIN_BOTS_CAPTURE_DIR) await page.locator('[data-bot-studio]').screenshot({ path: join(env.CLARIN_BOTS_CAPTURE_DIR, 'design.png') })
     await button('Aplicar al borrador').click()
-    await expect(page.getByLabel('Nombre del asistente')).toHaveValue(revised.name)
+    await settings.getByRole('button', { name: 'Perfil', exact: true }).click()
+    await expect(page.getByLabel('Nombre del agente')).toHaveValue(revised.name)
     await expect(button('Profesional')).toHaveAttribute('aria-pressed', 'true')
     await settings.getByRole('button', { name: /Conocimiento/ }).click()
     await expect(knowledge).toHaveValue(first.knowledge)
     console.log('OK', 'design', 'two-turn review before apply, no writes')
   } else {
     await button('Atención').click()
-    await page.getByLabel('Nombre del asistente').fill(name)
+    await page.getByLabel('Nombre del agente').fill(name)
     if (suite === 'detail') {
       await page.getByLabel(/^Personalidad/).fill('Guía las inscripciones en español. Explica cada paso, qué llevar y cuándo acudir, con un cierre breve.')
       await page.getByLabel(/^Qué puede responder/).fill('Horarios, inscripciones, requisitos de ingreso y próximos pasos.')
@@ -184,7 +192,7 @@ try {
       state = next
       await checkDraft()
       assert.equal(reply.handoff, kind === 'refund')
-      assert.equal(own().tested, !reply.handoff)
+      assert.equal(own().tested, !reply.handoff && !(reply.awaiting_confirmation && reply.handoff_reason === 'requested'))
       if (reply.handoff) {
         await expect(log.getByText('Derivación simulada al equipo')).toBeVisible()
       } else {
@@ -232,6 +240,29 @@ try {
           else await ask(question, 'known', 0, model)
         }
       } else {
+        // New drafts ask for permission first. Neither local turn authorizes
+        // a publication or consumes a model trial.
+        assert.equal(own().profile.handoff_mode, 'confirm')
+        for (const [text, accepted] of [['Quiero hablar con un asesor', false], ['Sí, por favor', true]]) {
+          await button(text).click()
+          await expect(input).toHaveValue(text)
+          const [res, next] = await Promise.all([response('POST', '/' + id + '/test'), snapshot(), input.press('Enter')])
+          assert.ok(res.ok(), 'Handoff trial status ' + res.status())
+          const { local, reply } = await res.json()
+          assert.equal(local, true)
+          assert.equal(!!res.request().postDataJSON().awaiting_confirmation, accepted)
+          assert.equal(reply.handoff, accepted)
+          assert.equal(!!reply.awaiting_confirmation, !accepted)
+          assert.equal(reply.handoff_reason, accepted ? 'accepted' : 'requested')
+          assert.match(reply.text, /minutos/)
+          await expect(log.getByText(reply.text, { exact: true })).toBeVisible()
+          await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(accepted ? 1 : 0)
+          assert.equal(next.trials, state.trials)
+          state = next
+          await checkDraft()
+          assert.equal(own().tested, false)
+        }
+        await button('Reiniciar prueba').click()
         await ask('Deseo solicitar un reembolso', 'refund')
         await button('Reiniciar prueba').click()
         await ask(question, 'unknown')
@@ -242,7 +273,7 @@ try {
       }
     } finally {
       await checkDraft()
-      await button('Eliminar asistente').click()
+      await button('Eliminar agente').click()
       const [removed, next] = await Promise.all([response('DELETE', '/' + id), snapshot(), page.getByRole('dialog').getByRole('button', { name: 'Eliminar', exact: true }).click()])
       assert.ok(removed.ok() && !next.bots.some(bot => bot.id === id), 'Could not remove the QA draft')
     }

@@ -35,12 +35,13 @@ func (s *Server) enqueueCloudAIBot(ctx context.Context, device *domain.Device, c
 }
 
 type aiWorker struct {
-	repo    *repository.BotRepository
-	cipher  *whatsappcloud.TokenCipher
-	respond aiBotResponder
-	allowed func(context.Context, uuid.UUID) (bool, error)
-	ready   func(context.Context, uuid.UUID, domain.AIBotLine) bool
-	send    func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
+	activity func(context.Context, *repository.AIDelivery) func()
+	repo     *repository.BotRepository
+	cipher   *whatsappcloud.TokenCipher
+	respond  aiBotResponder
+	allowed  func(context.Context, uuid.UUID) (bool, error)
+	ready    func(context.Context, uuid.UUID, domain.AIBotLine) bool
+	send     func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
 }
 
 func (s *Server) startAIBotWorkers() {
@@ -52,7 +53,7 @@ func (s *Server) startAIBotWorkers() {
 		return
 	}
 	worker := &aiWorker{repo: s.repos.Bot, cipher: cipher, respond: aibot.Respond,
-		allowed: s.services.ChatGrantAccessAllowed, ready: s.aiBotReady, send: s.sendAIText}
+		allowed: s.services.ChatGrantAccessAllowed, ready: s.aiBotReady, send: s.sendAIText, activity: s.beginAIAgentActivity}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); worker.run(ctx) }()
@@ -61,7 +62,7 @@ func (s *Server) startAIBotWorkers() {
 
 // One bounded poller per server. No WhatsApp callback waits for OpenAI.
 func (w *aiWorker) run(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()
@@ -108,6 +109,7 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	attempted := false
 	state := "skipped"
 	var outgoing *uuid.UUID
+	var decision domain.AIBotReply
 	defer func() {
 		if recover() != nil {
 			state = "provider_error"
@@ -118,7 +120,7 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		}
 		clean, release := context.WithTimeout(context.WithoutCancel(parent), 3*time.Second)
 		defer release()
-		if err := w.repo.FinishAI(clean, run, state, outgoing); err != nil {
+		if err := w.repo.FinishAIDecision(clean, run, state, outgoing, decision); err != nil {
 			log.Printf("[AI bots] settlement failed account=%s state=%s (%T)", run.Account, state, err)
 		}
 	}()
@@ -130,7 +132,11 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		switch {
 		case errors.Is(err, repository.ErrAIBotLimit):
 			state = "limit"
+		case errors.Is(err, repository.ErrAIBotOptOut):
+			decision.HandoffReason = "opt_out"
+			state = "handoff"
 		case errors.Is(err, repository.ErrAIBotLoop):
+			decision.HandoffReason = "loop"
 			state = "handoff"
 		case errors.Is(err, repository.ErrAIBotDenied), errors.Is(err, repository.ErrAIBotConflict):
 		default:
@@ -147,15 +153,25 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		state = "provider_error"
 		return
 	}
-	answer, err := w.respond(ctx, key, job.Profile, job.Question, job.History)
-	if err != nil {
-		state = "provider_error"
-		return
+	if w.activity != nil {
+		defer w.activity(ctx, job)()
 	}
-	if answer.Handoff {
+	if job.LocalReply != nil {
+		decision = *job.LocalReply
+	} else {
+		generated, err := w.respond(ctx, key, job.Profile, job.Question, job.History)
+		if err != nil {
+			state = "provider_error"
+			return
+		}
+		decision = job.Profile.ModelHandoff(generated, job.PendingOffer != uuid.Nil)
+	}
+	if decision.Handoff && decision.Text == "" {
 		state = "handoff"
 		return
 	}
+	job.Decision = decision
+	answer := decision
 	if strings.TrimSpace(answer.Text) == "" || !domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) ||
 		strings.Contains(answer.Text, key) {
 		state = "provider_error"
@@ -163,10 +179,11 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	}
 	// A relay can vary the question while eliciting the same canned answer.
 	// Ask the team to intervene instead of sending it a third time in a row.
-	if n := len(job.History); n >= 2 {
+	if n := len(job.History); n >= 2 && decision.HandoffReason == "" {
 		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 		current := normalize(answer.Text)
 		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {
+			decision.HandoffReason = "loop"
 			state = "handoff"
 			return
 		}

@@ -2,12 +2,14 @@ import { test, expect, type Page } from '@playwright/test'
 import { starterProfiles, type Assistant, type Snapshot } from '../frontend/src/components/bots/botStudio'
 
 test.setTimeout(120_000)
+test.use({ serviceWorkers: 'block' })
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
 const account = 'bots-qa'
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
-const nav = (page: Page, name: RegExp) => page.getByRole('navigation', { name: 'Configurar asistente' }).getByRole('button', { name })
+const nav = (page: Page, name: RegExp) => page.getByRole('navigation', { name: 'Configurar agente' }).getByRole('button', { name })
 const profile: Assistant['profile'] = {
   name: 'Luna · Atención', tone: 'friendly',
+  memory_enabled: false, handoff_prompt: '', handoff_notice: '',
   personality: 'Saluda con calidez, responde en frases cortas y pregunta qué necesita la persona antes de sugerir un servicio.',
   topics: 'Horarios de atención, ubicación de las sedes, servicios y requisitos para una primera visita.',
   boundaries: 'Deriva los cambios de cita, reclamos y consultas que requieran revisar una cuenta.',
@@ -55,7 +57,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   const designs: { profile: Assistant['profile']; question: string; history: { question: string; answer: string }[] }[] = []
   const controls = [
     { id: 'ana', name: 'Ana Torres', phone: '51900000009', state: 'automatic', version: 'a'.repeat(64) },
-    { id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64) },
+    { id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64), handoff_reason: 'accepted', handoff_status: 'notified' },
     { id: 'carla', name: 'Carla Mendoza', phone: '51900000011', state: 'human', version: 'c'.repeat(64) },
     { id: 'pedro', name: 'Pedro Marín', phone: '51900000012', state: 'protected', version: 'd'.repeat(64) },
   ]
@@ -65,7 +67,7 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   const errors: string[] = []
   let status = mode === 'denied' ? 403 : mode === 'error' ? 503 : 200
   page.on('pageerror', error => errors.push(error.message))
-  await page.routeWebSocket('**/ws**', socket => socket.onMessage(() => {}))
+  await page.routeWebSocket('**/*', socket => socket.onMessage(() => {}))
   await page.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.origin !== new URL(baseURL).origin && !url.pathname.startsWith('/api/')) {
@@ -120,15 +122,23 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
         } else if (action === 'test' && bot) {
           actions.push('test')
           questions.push({ question: body.question, history: body.history })
-          const local = body.question === 'Quiero hablar con un asesor'
-          const handoff = local || body.question === 'Sí' || body.question === 'Solicito un reembolso'
+          const request = body.question === 'Quiero hablar con un asesor'
+          const accepted = body.awaiting_confirmation && body.question === 'Sí, por favor'
+          const declined = body.awaiting_confirmation && body.question === 'No, gracias'
+          const local = !!(request || accepted || declined)
+          const prompt = request && bot.profile.handoff_mode === 'confirm'
+          const handoff = !prompt && !declined && (local || body.question === 'Sí' || body.question === 'Solicito un reembolso')
           if (!local) {
             data.requests++
             data.trials++
           }
-          if (!handoff) bot.tested = true
+          if (!local && !handoff) bot.tested = true
           const answer = bot.profile.knowledge === 'test' ? missingHours : '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
-          result = { local, reply: { text: handoff ? '' : answer, handoff } }
+          const text = prompt ? bot.profile.handoff_prompt || 'Podría tardar unos minutos. ¿Confirmas el pase?' :
+            declined ? 'Seguimos por aquí.' : local ? bot.profile.handoff_notice || '' : handoff ? '' : answer
+          const handoff_reason = accepted ? 'accepted' : declined ? 'declined' : request ? 'requested' : handoff ? 'policy' : undefined
+          result = { local, knowledge_version: local ? undefined : 'f'.repeat(64),
+            reply: { text, handoff, awaiting_confirmation: prompt || undefined, handoff_reason } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
           expect(body.settings.confirmed).toBe(true)
@@ -154,8 +164,8 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
     localStorage.setItem('clarin:pwa-install-dismissed-until', String(Date.now() + 86400000))
   })
   await page.goto(baseURL + '/dashboard/bots', { waitUntil: 'domcontentloaded', timeout: 90_000 })
-  await expect(page.getByRole('heading', { name: 'Bots con IA' })).toBeVisible({ timeout: 25000 })
-  await expect(status !== 200 ? button(page, 'Volver a intentar') : page.getByLabel('Nombre del asistente')).toBeVisible({ timeout: 10000 })
+  await expect(page.getByRole('heading', { name: 'Clarín Agents' })).toBeVisible({ timeout: 25000 })
+  await expect(status !== 200 ? button(page, 'Volver a intentar') : page.getByLabel('Nombre del agente')).toBeVisible({ timeout: 10000 })
   return { actions, data, questions, designs, status: (next: number) => { status = next }, verify: () => { expect(errors).toEqual([]); expect(external).toEqual([]) } }
 }
 
@@ -165,14 +175,14 @@ async function openStudioFromTemplates(page: Page) {
   await page.getByRole('link', { name: 'Plantillas', exact: true }).click()
   await expect(page).toHaveURL(baseURL + '/dashboard/documents')
   await expect(page.getByRole('heading', { name: 'Plantillas', exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Bots', exact: true }).click()
-  await expect(page.getByLabel('Nombre del asistente')).toBeVisible()
+  await page.getByRole('link', { name: 'Agentes IA', exact: true }).click()
+  await expect(page.getByLabel('Nombre del agente')).toBeVisible()
   return fixture
 }
 
-test('Bots · protege la edición al usar Atrás y respeta la salida confirmada', async ({ page }) => {
+test('Agentes · protege la edición al usar Atrás y respeta la salida confirmada', async ({ page }) => {
   const fixture = await openStudioFromTemplates(page)
-  const name = page.getByLabel('Nombre del asistente')
+  const name = page.getByLabel('Nombre del agente')
   await name.fill('Atención de prueba')
   await page.goBack()
   const prompt = page.getByRole('dialog', { name: '¿Salir sin guardar?' })
@@ -188,7 +198,7 @@ test('Bots · protege la edición al usar Atrás y respeta la salida confirmada'
   fixture.verify()
 })
 
-test('Bots · Atrás protege la fila de instrucciones antes de guardarla en el borrador', async ({ page }) => {
+test('Agentes · Atrás protege la fila de instrucciones antes de guardarla en el borrador', async ({ page }) => {
   const fixture = await openStudioFromTemplates(page)
   await nav(page, /Instrucciones/).click()
   await button(page, 'Añadir instrucción').click()
@@ -224,8 +234,8 @@ async function capture(page: Page, name: string) {
 
 for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat y elegir modelo sin publicar a ' + width + ' px', async ({ page }) => {
   const app = await openStudio(page, width, 'private')
-  await button(page, 'Nuevo asistente').click()
-  const name = page.getByLabel('Nombre del asistente')
+  await button(page, 'Nuevo agente').click()
+  const name = page.getByLabel('Nombre del agente')
   const designer = page.getByRole('region', { name: 'Configuración por chat' })
   const composer = designer.getByLabel('Instrucciones para configurar el asistente')
   const radio = page.getByRole('radio', { name: /Terra/ })
@@ -250,6 +260,8 @@ for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat
   await designer.locator('summary').click()
   await expect(designer.locator('dd').filter({ hasText: 'Profesional' })).toBeVisible()
   await apply.click()
+  await expect(page.getByLabel(/^Información verificada/)).toHaveValue(profile.knowledge)
+  await nav(page, /Perfil/).click()
   await expect(name).toHaveValue('Inés')
   await expect(button(page, 'Profesional')).toHaveAttribute('aria-pressed', 'true')
   expect(app.actions).toEqual(['design', 'design'])
@@ -312,7 +324,7 @@ test('La primera clave mantiene las instrucciones sin enviarlas y su reemplazo l
 
 test('Volver de Dispositivos conserva el borrador y exige elegir el número QR', async ({ page }) => {
   const app = await openStudio(page, 1440, 'private')
-  const name = page.getByLabel('Nombre del asistente')
+  const name = page.getByLabel('Nombre del agente')
   await name.fill('Mi borrador local')
   await nav(page, /WhatsApp/).click()
   const link = page.getByRole('link', { name: 'Abrir Dispositivos' })
@@ -335,7 +347,7 @@ test('Un error del configurador permite reintentar y una propuesta antigua nunca
   const app = await openStudio(page, 1440)
   await button(page, 'Configurar con IA').click()
   const composer = page.getByLabel('Instrucciones para configurar el asistente')
-  const name = page.getByLabel('Nombre del asistente')
+  const name = page.getByLabel('Nombre del agente')
   const text = 'Quiero cambiar el tono'
   await page.route('**/api/ai-bots/design', route => route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' }), { times: 1 })
   await composer.fill(text)
@@ -348,7 +360,7 @@ test('Un error del configurador permite reintentar y una propuesta antigua nunca
   await name.fill('Cambio local')
   await expect(apply).toBeDisabled()
   await expect(page.getByText(/El borrador cambió/)).toBeVisible()
-  await button(page, 'Nuevo asistente').click()
+  await button(page, 'Nuevo agente').click()
   await button(page, 'Cancelar').click()
   await composer.fill('Mantén mi nombre')
   await composer.press('Enter')
@@ -362,12 +374,14 @@ test('Un error del configurador permite reintentar y una propuesta antigua nunca
 
 for (const width of [1440, 375, 320]) test('Control humano por conversación a ' + width + ' px', async ({ page }) => {
   const app = await openStudio(page, width)
-  await button(page, 'Conversaciones del asistente').click()
+  await button(page, 'Conversaciones del agente').click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Ana Torres')
   await expect(dialog).toContainText('Pausa de seguridad')
   const person = (name: string) => dialog.getByRole('listitem').filter({ hasText: name })
-  await expect(person('Pedro').getByRole('button')).toHaveCount(0)
+  await expect(person('Pedro').getByRole('button', { name: /Reanudar|Tomar control|Mantener pausa/ })).toHaveCount(0)
+  await expect(person('Pedro').getByRole('button', { name: 'Memoria' })).toBeVisible()
+  await expect(person('Leonardo')).toContainText('Aceptó el pase al equipo · Aviso enviado')
   await expect(person('Pedro').getByRole('link')).toHaveAttribute('href', '/dashboard/chat-api?open=pedro&device=api')
   await expect(person('Carla').getByRole('button', { name: 'Mantener pausa' })).toBeVisible()
   expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
@@ -395,7 +409,7 @@ for (const width of [1440, 375, 320]) test('Control humano por conversación a '
   app.status(403)
   await button(page, 'Actualizar lista').click()
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByLabel('Nombre del asistente')).toHaveCount(0)
+  await expect(page.getByLabel('Nombre del agente')).toHaveCount(0)
   expect(app.actions).toEqual(['takeover', 'resume'])
   app.verify()
 })
@@ -447,7 +461,7 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await expect(button(page, 'OpenAI · Clave compartida de la cuenta')).toBeVisible()
   expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toContain(fake)
   await button(page, 'Atención').click()
-  await page.getByLabel('Nombre del asistente').fill('Luna')
+  await page.getByLabel('Nombre del agente').fill('Luna')
   await button(page, /^Guardar/).click()
   await page.getByLabel(/^Información verificada/).fill(profile.knowledge)
   await button(page, /^Guardar/).click()
@@ -472,6 +486,7 @@ for (const width of [1440, 375]) test('Crear, probar y activar solo números pil
   await dialog.getByRole('button', { name: 'Activar para pruebas' }).click()
   await expect(dialog).toHaveCount(0)
   expect(app.actions).toEqual(['key', 'save', 'save', 'test', 'activate'])
+  expect(app.data.bots[0].profile.handoff_mode).toBe('confirm')
   expect(app.data.bots[0].publication).toMatchObject({ provider: 'whatsapp_web', audience: 'pilot', pilot_phones: ['51900000004'] })
   app.verify()
 })
@@ -675,7 +690,7 @@ test.describe('Recuperación', () => {
     await button(page, /Nora · Reservas/).click()
     await dialog.getByRole('button', { name: 'Cancelar' }).click()
     await button(page, 'Aplicar al borrador').click()
-    await expect(page.getByLabel('Nombre del asistente')).toHaveValue('Inés')
+    await expect(page.getByLabel('Nombre del agente')).toHaveValue('Inés')
     await expectPrivate(page, rule, followUp)
     expect(writes).toEqual([])
     const creation = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/ai-bots')
@@ -691,7 +706,7 @@ test.describe('Recuperación', () => {
 
   test('el borrador y las instrucciones solo reaparecen al confirmar la cuenta original', async ({ page }) => {
     const app = await openStudio(page, 1440)
-    const name = page.getByLabel('Nombre del asistente')
+    const name = page.getByLabel('Nombre del agente')
     const composer = page.getByLabel('Instrucciones para configurar el asistente')
     const draft = 'Borrador local de recepción'
     const text = 'Conserva mi nombre y responde con frases breves'
@@ -724,7 +739,7 @@ test.describe('Recuperación', () => {
     const app = await openStudio(page, 1440)
     const bot = app.data.bots[0]
     const name = 'Luna renovada'
-    await page.getByLabel('Nombre del asistente').fill(name)
+    await page.getByLabel('Nombre del agente').fill(name)
     let writes = 0
     await page.route('**/api/ai-bots/luna', async route => {
       writes++
@@ -736,8 +751,11 @@ test.describe('Recuperación', () => {
     await button(page, 'Guardar borrador').click()
     await expect(recovery(page)).toBeVisible()
     await button(page, 'Comprobar acceso').click()
-    await expect(page.getByLabel('Nombre del asistente')).toHaveValue(name)
+    await expect(page.getByLabel('Nombre del agente')).toHaveValue(name)
     await expect(page.getByText('Borrador v4', { exact: true })).toBeVisible()
+    // Renaming an older agent must not enroll it in a new handoff policy.
+    expect(bot.profile.handoff_mode).toBeUndefined()
+    await expect(button(page, 'Preparar aviso')).toBeVisible()
     await page.getByLabel('Pregunta de prueba').fill('Hola')
     await expect(button(page, 'Enviar prueba a OpenAI')).toBeEnabled()
     expect(writes).toBe(1)
@@ -769,7 +787,7 @@ test.describe('Recuperación', () => {
   test('un canal sin cambios locales refleja la audiencia actual al recuperar el acceso', async ({ page }) => {
     const app = await openStudio(page, 1440)
     await page.route('**/api/ai-bots', route => route.fulfill(portal), { times: 1 })
-    await button(page, 'Actualizar asistentes').click()
+    await button(page, 'Actualizar agentes').click()
     await expect(recovery(page)).toBeVisible()
     const bot = app.data.bots[0]
     bot.publication = { ...bot.publication!, id: 'nueva-publicacion', pilot_phones: ['51900000003'], daily_limit: 70 }
@@ -817,9 +835,9 @@ test('Control de acceso, reintento y conflicto sin sobrescribir', async ({ page 
   await expect(button(page, 'Conectar OpenAI')).toHaveCount(0)
   app.status(200)
   await button(page, 'Volver a intentar').click()
-  const name = page.getByLabel('Nombre del asistente')
+  const name = page.getByLabel('Nombre del agente')
   await name.fill('Versión local')
-  await button(page, 'Nuevo asistente').click()
+  await button(page, 'Nuevo agente').click()
   await button(page, 'Cancelar').click()
   await expect(name).toHaveValue('Versión local')
   app.status(409)
@@ -827,7 +845,7 @@ test('Control de acceso, reintento y conflicto sin sobrescribir', async ({ page 
   await expect(button(page, 'Guardar borrador')).toBeDisabled()
   await expect(name).toHaveValue('Versión local')
   app.status(200)
-  await button(page, 'Actualizar asistentes').click()
+  await button(page, 'Actualizar agentes').click()
   await button(page, 'Descartar').click()
   await expect(name).toHaveValue(profile.name)
   app.verify()
@@ -874,11 +892,11 @@ for (const [width, kind] of [
   app.verify()
 })
 
-test('Bots · mantiene el error de clave al consumir la última prueba privada', async ({ page }) => {
+test('Agentes · mantiene el error de clave al consumir la última prueba privada', async ({ page }) => {
   const app = await openStudio(page, 1440, 'private')
   app.data.trials = 49
   app.data.requests = 49
-  await button(page, 'Actualizar asistentes').click()
+  await button(page, 'Actualizar agentes').click()
   await expect(page.getByText('Privadas 49/50')).toBeVisible()
   const reason = 'OpenAI rechazó la clave. Revisa sus permisos para usar el modelo.'
   await page.route('**/api/ai-bots/luna/test', route => {
@@ -909,7 +927,7 @@ test('al empezar por una regla se puede completar el nombre sin perderla', async
   await page.getByRole('dialog').getByRole('button', { name: 'Guardar', exact: true }).click()
   await expect(button(page, 'Guardar')).toBeDisabled()
   await button(page, 'Añade un nombre en Perfil para guardar').click()
-  await page.getByLabel('Nombre del asistente').fill('Recepción')
+  await page.getByLabel('Nombre del agente').fill('Recepción')
   await button(page, 'Guardar').click()
   await expect(page.getByText('Borrador guardado.')).toBeVisible()
   expect(app.data.bots[0].profile.instructions).toEqual([expect.objectContaining({ text: 'Usa como máximo un emoji por respuesta.' })])
@@ -932,13 +950,13 @@ test('deshacer la primera instrucción guardada de un perfil antiguo la elimina 
   await composer.press('Enter')
   await button(page, 'Aplicar al borrador').click()
   await button(page, /^Guardar/).click()
-  await expect(button(page, 'Probar bot')).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, /^Probar (?:bot|agente)$/)).toHaveAttribute('aria-pressed', 'true')
   expect(bot.profile.instructions).toHaveLength(1)
   await button(page, 'Configurar con IA').click()
   await button(page, 'Deshacer').click()
   await expect(page.getByText('Empieza con un ejemplo')).toBeVisible()
   await button(page, /^Guardar/).click()
-  await expect(button(page, 'Probar bot')).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, /^Probar (?:bot|agente)$/)).toHaveAttribute('aria-pressed', 'true')
   expect(bot.profile.instructions).toEqual([])
   expect(app.actions).toEqual(['save', 'save'])
   app.verify()
@@ -1030,5 +1048,194 @@ for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y
   await dialog.getByRole('button', { name: 'Eliminar', exact: true }).click()
   await expect(rows.getByRole('listitem')).toHaveCount(2)
   expect(app.actions).toEqual(['save', 'save'])
+  app.verify()
+})
+
+test('Agentes · prepara la confirmación, espera una respuesta y muestra el aviso antes de derivar', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const bot = app.data.bots[0]
+  const publication = structuredClone(bot.publication)
+  const initialTrials = app.data.trials
+  const prompt = 'Una persona puede tardar unos minutos. ¿Quieres continuar?'
+  const notice = 'Avisamos al equipo. Te responderán por aquí en unos minutos.'
+  const request = 'Quiero hablar con un asesor'
+  const log = page.getByRole('log', { name: 'Mensajes de prueba' })
+  const input = page.getByLabel('Pregunta de prueba')
+  // Hold the first reply locally to inspect the pending state. Falling back
+  // uses openStudio's mock, never the server.
+  let finish!: () => void
+  const hold = new Promise<void>(resolve => { finish = resolve })
+  await page.route('**/api/ai-bots/luna/test', async route => {
+    await hold
+    await route.fallback()
+  }, { times: 1 })
+  const ask = async (text: string, pending: boolean) => {
+    if (pending) await button(page, text).click()
+    else await input.fill(text)
+    await expect(input).toHaveValue(text)
+    const posted = page.waitForRequest(req => req.url().endsWith('/api/ai-bots/luna/test'))
+    await input.press('Enter')
+    const body = (await posted).postDataJSON()
+    expect(!!body.awaiting_confirmation).toBe(pending)
+    expect(body.history).toEqual([])
+    await expect(input).toHaveValue('')
+  }
+  await button(page, 'Preparar aviso').click()
+  await expect(button(page, /Pedir confirmación/)).toHaveAttribute('aria-pressed', 'true')
+  await page.getByLabel(/^Antes de derivar/).fill(prompt)
+  await page.getByLabel(/^Cuando acepta/).fill(notice)
+  await button(page, 'Guardar borrador').click()
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  expect(bot.profile).toMatchObject({ handoff_mode: 'confirm', handoff_prompt: prompt, handoff_notice: notice })
+  const first = ask(request, false)
+  const typing = log.getByRole('status', { name: 'Escribiendo' })
+  try {
+    await expect(typing).toBeVisible()
+    await expect(typing.locator('span[aria-hidden]')).toHaveCount(3)
+    await expect(input).toBeDisabled()
+  } finally {
+    finish()
+    await first
+  }
+  await expect(typing).toHaveCount(0)
+  await expect(log.getByText(prompt)).toBeVisible()
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  await ask('No, gracias', true)
+  await expect(log.getByText('Seguimos por aquí.')).toBeVisible()
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  await ask(request, false)
+  await ask('Sí, por favor', true)
+  await expect(log.getByText(notice)).toBeVisible()
+  await expect(log).toContainText('El cliente aceptó el pase.')
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
+  await nav(page, /Atención humana/).click()
+  await button(page, /Avisar y derivar/).click()
+  await expect(page.getByLabel(/^Mensaje al derivar/)).toHaveValue(notice)
+  await button(page, 'Guardar borrador').click()
+  await expect(log.getByText(notice)).toHaveCount(0)
+  await ask(request, false)
+  await expect(log.getByText(notice)).toBeVisible()
+  await expect(log.getByText(prompt)).toHaveCount(0)
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
+  expect(bot.tested).toBe(false)
+  expect(bot.publication).toEqual(publication)
+  expect(app.data.trials).toBe(initialTrials)
+  expect(app.actions).toEqual(['save', 'test', 'test', 'test', 'test', 'save', 'test'])
+  app.verify()
+})
+
+for (const width of [375, 1440]) test('Agentes · avatar, ejemplos, agenda y memoria en el borrador a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const original = structuredClone(app.data.bots[0].publication)
+  const event = { id: '12000000-1234-4123-8111-111111111111', name: 'Visita al campus', event_date: '2035-06-10T20:00:00Z', location: 'Lima' }
+  const question = '¿Se puede llevar acompañante?'
+  await page.route('**/api/ai-bots/events', async route => {
+    const req = route.request()
+    expect(req.method()).toBe('POST')
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    const body = req.postDataJSON()
+    if (body.ids) expect(body.ids).toEqual([event.id])
+    return route.fulfill({ json: { account_id: account, events: [event] } })
+  })
+  await button(page, 'Panda').click()
+  await expect(button(page, 'Panda')).toHaveAttribute('aria-pressed', 'true')
+  await nav(page, /Ejemplos/).click()
+  await expect(page.getByLabel(/^Ejemplos anteriores/)).toHaveValue(profile.examples)
+  for (const [i, q] of [question, '¿Dónde es?'].entries()) {
+    await button(page, 'Añadir ejemplo').click()
+    const client = page.getByRole('textbox', { name: 'Cliente', exact: true }).nth(i)
+    await expect(client).toBeFocused()
+    await client.fill(q)
+    await page.getByRole('textbox', { name: 'Agente', exact: true }).nth(i).fill(i ? 'En la sede central.' : 'Sí, con registro previo.')
+  }
+  await button(page, 'Pausar ejemplo 2').click()
+  await expect(button(page, 'Activar ejemplo 2')).toBeEnabled()
+  await capture(page, 'ejemplos-' + width)
+  await nav(page, /Agenda/).click()
+  await button(page, 'Elegir eventos').click()
+  await button(page, /Visita al campus/).click()
+  await button(page, 'Elegir eventos').click()
+  await expect(button(page, 'Desvincular ' + event.name)).toBeVisible()
+  await button(page, 'Añadir ficha').click()
+  await page.getByLabel('Título de la ficha').fill('Acceso')
+  await page.getByLabel(/^Contenido/).fill('La entrada es gratuita.')
+  await capture(page, 'agenda-' + width)
+  await nav(page, /Memoria/).click()
+  const toggle = page.getByRole('switch', { name: 'Recordar preferencias' })
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  const saved = app.data.bots[0]
+  expect(saved.profile).toMatchObject({
+    avatar: 'panda', memory_enabled: true, event_ids: [event.id], examples: profile.examples,
+    articles: [{ title: 'Acceso', text: 'La entrada es gratuita.' }],
+    dialogues: [{ question, answer: 'Sí, con registro previo.' }, { question: '¿Dónde es?', disabled: true }],
+  })
+  expect(saved.publication).toEqual(original)
+  await nav(page, /Ejemplos/).click()
+  const items = page.getByRole('listitem').filter({ has: page.getByRole('textbox', { name: 'Cliente', exact: true }) })
+  await expect(items.nth(1).getByRole('button', { name: 'Probar' })).toBeDisabled()
+  await items.first().getByRole('button', { name: 'Probar' }).click()
+  await expect(page.getByLabel('Pregunta de prueba')).toHaveValue(question)
+  expect(app.actions).toEqual(['save'])
+  app.verify()
+})
+
+test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async ({ page }) => {
+  const app = await openStudio(page, 375)
+  const dialog = page.getByRole('dialog')
+  const actions: string[] = []
+  const memory = {
+    version: 'a'.repeat(64), enabled: true, preferences: { language: 'es' } as Record<string, string>,
+    events: [], turns: [{ question: '¿El taller es presencial?', answer: 'Sí, en Lima.' }],
+  }
+  await page.route('**/api/ai-bots/luna/conversations/ana/memory', async route => {
+    const req = route.request()
+    expect(req.method()).toBe('POST')
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    const body = req.postDataJSON()
+    expect(body.publication_id).toBe('live')
+    if (body.action !== 'view') {
+      expect(body.confirmed).toBe(true)
+      expect(body.version).toBe(memory.version)
+      if (body.action === 'save') memory.preferences = body.preferences
+      else {
+        memory.turns = []
+        if (body.action === 'forget') memory.preferences = {}
+      }
+      memory.version = String(actions.length).repeat(64)
+    }
+    actions.push(body.action)
+    return route.fulfill({ json: { account_id: account, publication_id: 'live', chat_id: 'ana', memory } })
+  })
+  await nav(page, /Memoria/).click()
+  await button(page, 'Ver memoria por conversación').click()
+  await dialog.getByRole('listitem').filter({ hasText: 'Ana Torres' }).getByRole('button', { name: 'Memoria' }).click()
+  const language = dialog.getByRole('combobox', { name: /^Idioma/ })
+  await expect(language).toHaveValue('es')
+  await expect(dialog).toContainText('¿El taller es presencial?')
+  await language.selectOption('en')
+  await expect(button(page, 'Vaciar contexto')).toBeDisabled()
+  await button(page, 'Guardar preferencias').click()
+  await button(page, 'Cancelar').click()
+  expect(actions).toEqual(['view'])
+  await button(page, 'Guardar preferencias').click()
+  await button(page, 'Confirmar').click()
+  await expect(dialog).toContainText('Preferencias guardadas.')
+  expect(memory.preferences).toEqual({ language: 'en' })
+  await button(page, 'Vaciar contexto').click()
+  await button(page, 'Confirmar').click()
+  await expect(dialog).toContainText('Sin intercambios recientes disponibles.')
+  await expect(language).toHaveValue('en')
+  await button(page, 'Olvidar todo').click()
+  await button(page, 'Confirmar').click()
+  await expect(language).toHaveValue('')
+  await expect(button(page, 'Olvidar todo')).toBeDisabled()
+  await button(page, 'Volver a conversaciones').click()
+  await expect(dialog).toContainText('Ana Torres')
+  expect(actions).toEqual(['view', 'save', 'clear_context', 'forget'])
+  expect(app.actions).toEqual([])
   app.verify()
 })

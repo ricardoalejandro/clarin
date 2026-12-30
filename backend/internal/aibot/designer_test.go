@@ -39,7 +39,7 @@ func TestAIBotDesignerEditsByNumberAndAddsRows(t *testing.T) {
 			}
 		}
 		if json.NewDecoder(r.Body).Decode(&body) != nil || !strings.HasPrefix(body.Instructions, designRules) ||
-			!slices.Equal(body.Text.Format.Schema.Required, []string{"message", "changes", "instruction_edits", "instruction_additions"}) {
+			!slices.Equal(body.Text.Format.Schema.Required, []string{"message", "changes", "instruction_edits", "instruction_additions", "dialogue_changes"}) {
 			t.Fatal("missing structured instruction operations")
 		}
 		var input struct {

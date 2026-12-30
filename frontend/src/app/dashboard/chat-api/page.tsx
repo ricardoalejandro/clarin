@@ -17,6 +17,7 @@ import { cleanName, formatPhone, getChatDisplayName } from '@/utils/chat'
 import { formatTime } from '@/utils/format'
 import { chatPreview } from '@/utils/chatGroups'
 import ChatAvatar from '@/components/chat/ChatAvatar'
+import { AgentChatNotice } from '@/components/chat/AgentChatNotice'
 import MessageBubble from '@/components/chat/MessageBubble'
 import EmojiPicker from '@/components/chat/EmojiPicker'
 import { groupChatMessages } from '@/components/chat/messageGrouping'
@@ -1737,6 +1738,8 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
           </span>
         </header>
 
+        {connected && !privatePeer && !selectedChat.cloud_address_retired_at &&
+          <AgentChatNotice actor={actor} chat={selectedChat} last={messages.at(-1)} />}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div ref={viewport} data-chat-messages-viewport data-width={pane >= 672 ? 'wide' : narrow ? 'mobile' : 'compact'}
             aria-label="Historial de mensajes" role="region" tabIndex={0} onScroll={event => {

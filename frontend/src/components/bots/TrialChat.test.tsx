@@ -35,6 +35,31 @@ function trial(local: boolean, tested = false, firstResult?: Result, lines: Line
 }
 
 describe('Derivación en la prueba privada', () => {
+  it('no recupera respuestas anteriores al cambio de agenda',async()=>{
+    const { ask,submit }=trial(false,true,{result:{reply:{text:'Sala anterior',handoff:false},knowledge_version:'a'}})
+    await screen.findByText('Sala anterior')
+    ask.mockReset().mockResolvedValue({result:{reply:{text:'Nueva sala',handoff:false},knowledge_version:'b'}})
+    const field=screen.getByRole('textbox',{name:'Pregunta de prueba'})
+    fireEvent.change(field,{target:{value:'¿Y ahora?'}})
+    fireEvent.click(submit)
+    await screen.findByText('Nueva sala')
+    fireEvent.change(field,{target:{value:'¿A qué hora?'}})
+    fireEvent.click(submit)
+    await screen.findAllByText('Nueva sala')
+    expect(ask).toHaveBeenLastCalledWith('¿A qué hora?',[{question:'¿Y ahora?',answer:'Nueva sala'}],{knowledge_version:'b'})
+  })
+
+  it('espera confirmación y muestra el aviso que recibirá el cliente', async () => {
+    const {ask,submit}=trial(true,false,{result:{reply:{text:'¿Confirmas la espera?',handoff:false,awaiting_confirmation:true},knowledge_version:'agenda'}})
+    ask.mockReset().mockResolvedValueOnce({result:{reply:{text:'El equipo puede tardar unos minutos.',handoff:true,handoff_reason:'accepted'},local:true}})
+    await screen.findByText('¿Confirmas la espera?')
+    expect(screen.queryByText('Derivación simulada al equipo')).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'Sí, por favor'}))
+    fireEvent.click(submit)
+    await screen.findByText('El equipo puede tardar unos minutos.')
+    expect(screen.getByText('Derivación simulada al equipo')).toBeVisible()
+    expect(ask).toHaveBeenLastCalledWith('Sí, por favor',expect.any(Array),{awaiting_confirmation:true,knowledge_version:'agenda'})
+  })
   it('explica el resultado local y deja que el usuario confirme la primera consulta a OpenAI', async () => {
     const { ask, submit } = trial(true)
     expect(await screen.findByText(/Sin consumo de OpenAI/)).toBeInTheDocument()

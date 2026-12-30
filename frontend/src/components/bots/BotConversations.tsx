@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  AlertCircle, ArrowUpRight, Bot, CheckCircle2, Clock3, Hand, Headphones, Loader2, MessagesSquare,
+  Brain, AlertCircle, ArrowUpRight, Bot, CheckCircle2, Clock3, Hand, Headphones, Loader2, MessagesSquare,
   Pause, Play, RefreshCw, Search, ShieldCheck, UserRound, UsersRound, X,
 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
+import { ChatMemory } from './AgentMemory'
 import { api } from '@/lib/api'
 import { Avatar, input, primary, quiet, secondary } from './BotFields'
 import { botOptions, type AccessInterruption } from './useBotWorkspace'
@@ -19,7 +20,9 @@ const states = {
   pending: { label: 'Envío en revisión', icon: Clock3, style: 'bg-amber-50 text-amber-800' },
   protected: { label: 'Pausa de seguridad', icon: ShieldCheck, style: 'bg-orange-50 text-orange-800' },
 } as const
-type Conversation = { id: string; name: string; phone: string; state: keyof typeof states; version: string; last_at?: string }
+type Conversation = { id: string; name: string; phone: string; state: keyof typeof states; version: string; last_at?: string; handoff_reason?:string; handoff_status?:string }
+const reasons:Record<string,string>={requested:'Solicitó una persona',accepted:'Aceptó el pase al equipo',declined:'Prefiere continuar con el agente',policy:'Por los límites de atención',opt_out:'Solicitó la baja',unsafe:'Mensaje protegido',loop:'Diálogo repetitivo',offer:'Atención humana ofrecida'}
+const notices:Record<string,string>={confirming:'Esperando confirmación',notified:'Aviso enviado',failed:'Aviso fallido',uncertain:'Aviso sin confirmar',silent:'Sin aviso',expired:'Confirmación vencida',declined:'Pase rechazado'}
 type Operation = { row: Conversation; action: 'takeover' | 'resume' }
 type Data = { account_id: string; publication_id: string; conversations?: Conversation[] }
 type Props = {
@@ -56,6 +59,8 @@ export function BotConversations({ account, user, bot, live, onClose, onAccessFa
   const [value, setValue] = useState('')
   const [filter, setFilter] = useState('')
   const [rows, setRows] = useState<Conversation[]>([])
+  const [memory,setMemory]=useState<Conversation>()
+  const [lockedMemory,setLockedMemory]=useState(false)
   const [selected, setSelected] = useState<Operation>()
   const [busy, setBusy] = useState<'read' | 'write'>()
   const [error, setError] = useState('')
@@ -125,8 +130,8 @@ export function BotConversations({ account, user, bot, live, onClose, onAccessFa
   }
   return <AdminFormDialog open size="user" icon={MessagesSquare} title="Conversaciones"
     description={live.name + ' · +' + live.phone + (live.audience === 'pilot' ? ' · Solo pruebas' : ' · Todos los chats privados')}
-    onClose={onClose} busy={busy === 'write'} bodyClassName="!p-0"
-    footer={selected ? <>
+    onClose={onClose} busy={busy === 'write' || lockedMemory} bodyClassName="!p-0"
+    footer={memory ? undefined : selected ? <>
       <button type="button" className={quiet} onClick={() => setSelected(undefined)}>Volver</button>
       <button type="button" className={primary} onClick={() => void refresh(filter, selected)}>
         {resume ? <Play size={15} /> : <Hand size={15} />}{resume ? 'Reanudar asistente' : 'Tomar control'}
@@ -135,7 +140,8 @@ export function BotConversations({ account, user, bot, live, onClose, onAccessFa
       <button type="button" className={quiet} disabled={!!busy} onClick={() => void refresh(filter)}><RefreshCw size={15} />Actualizar lista</button>
       <button type="button" className={secondary} onClick={onClose} disabled={busy === 'write'}>Cerrar</button>
     </>}>
-    {selected ? <div className="space-y-5 p-5 sm:p-6">
+    {memory ? <ChatMemory key={memory.id} account={account} user={user} bot={bot} publication={live.id} chat={memory.id} name={memory.name || '+'+memory.phone}
+      onLock={setLockedMemory} back={()=>setMemory(undefined)} onFailure={response=>onAccessFailure(response,{action:'conversations'})} /> : selected ? <div className="space-y-5 p-5 sm:p-6">
       <div className="flex items-center gap-3 rounded-2xl bg-slate-50 px-4 py-3"><Person row={selected.row} /></div>
       <div>
         <h3 className="text-base font-semibold text-slate-900">{resume ? '¿Reanudar la atención automática?' : '¿Dejar este chat en manos del equipo?'}</h3>
@@ -181,6 +187,10 @@ export function BotConversations({ account, user, bot, live, onClose, onAccessFa
                     </button>}
                   {(row.state === 'human' || row.state === 'handoff') && <button type="button" className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50" onClick={() => setSelected({ row, action: 'takeover' })}>Mantener pausa</button>}
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <span className="text-xs text-slate-600">{[reasons[row.handoff_reason || ''],notices[row.handoff_status || '']].filter(Boolean).join(' · ')}</span>
+                <button type="button" className={quiet+' !px-2 !text-xs'} onClick={()=>setMemory(row)}><Brain size={15}/>Memoria</button>
               </div>
               {locked && <p className="mt-1.5 text-xs leading-5 text-slate-500">{row.state === 'protected'
                 ? 'Pausa de 24 h por una solicitud de baja o un envío sin confirmar.'

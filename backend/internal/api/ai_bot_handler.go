@@ -30,6 +30,8 @@ func (s *Server) registerAIBotRoutes(protected fiber.Router) {
 func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResponder, design aiBotDesigner) {
 	bots := protected.Group("/ai-bots", s.requirePermission(domain.PermBots), s.requirePermission(domain.PermChats), s.requireAIBotAdmin)
 	bots.Get("/", s.aiBotOverview)
+	bots.Get("/conversation", s.getAIBotConversation)
+	s.registerAIMemoryRoutes(bots)
 	bots.Put("/openai", s.aiBotKey)
 	bots.Delete("/openai", s.aiBotKey)
 	bots.Post("/design", s.designAIBot(design))
@@ -213,6 +215,16 @@ func (s *Server) saveAIBot(c *fiber.Ctx) error {
 	if c.Method() == fiber.MethodPut && !valid {
 		return aiBad(c, 400, "Identificador o versión no válidos.")
 	}
+	if c.Method() == fiber.MethodPut {
+		// Legacy clients lack memory_enabled. An explicit false must still
+		// disable the feature; omission preserves the saved choice.
+		var raw struct{ Profile map[string]json.RawMessage }
+		if err := json.Unmarshal(c.Body(), &raw); err != nil {
+			return aiBad(c, 400, "Revisa la configuración del agente.")
+		}
+		_, present := raw.Profile["memory_enabled"]
+		change.KeepMemoryEnabled = !present
+	}
 	id, err := s.repos.Bot.SaveAIProfile(c.Context(), aiActor(c), change, in.Profile)
 	if err != nil {
 		return aiFailure(c, err)
@@ -291,8 +303,10 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		var in struct {
 			aiVersion
-			Question string             `json:"question"`
-			History  []domain.AIBotTurn `json:"history"`
+			Question             string             `json:"question"`
+			History              []domain.AIBotTurn `json:"history"`
+			AwaitingConfirmation bool               `json:"awaiting_confirmation"`
+			KnowledgeVersion     string             `json:"knowledge_version"`
 		}
 		if !aiJSON(c, &in, 32<<10) || len(in.History) > aibot.MaxTurns {
 			return aiBad(c, 400, "Conversación de prueba no válida.")
@@ -307,11 +321,18 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 				return aiBad(c, 400, "Reinicia la conversación de prueba.")
 			}
 		}
-		if domain.AIBotHandoffNeeded(in.Question) {
-			// A local stop is free and cannot validate a key or unlock publication.
-			return c.JSON(fiber.Map{"success": true, "local": true, "reply": domain.AIBotReply{Handoff: true}})
-		}
 		actor := aiActor(c)
+		if in.AwaitingConfirmation || domain.AIBotHandoffNeeded(in.Question) {
+			profile, err := s.repos.Bot.AITrialHandoffProfile(c.Context(), actor, change)
+			if err != nil {
+				return aiFailure(c, err)
+			}
+			if local, ok := profile.LocalHandoff(in.Question, in.AwaitingConfirmation); ok {
+				// Trial-only state is never passed to live chat, charged against
+				// the OpenAI budget or counted as a successful model test.
+				return c.JSON(fiber.Map{"success": true, "local": true, "reply": local})
+			}
+		}
 		cipher, err := s.cloudTokenCipher()
 		if err != nil {
 			return aiBad(c, 503, "El cifrado de credenciales no está disponible.")
@@ -324,14 +345,18 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		var answer domain.AIBotReply
 		if err == nil {
 			ctx, cancel := context.WithTimeout(c.Context(), 21*time.Second)
+			if in.KnowledgeVersion != trial.KnowledgeVersion {
+				in.History = nil
+			}
+			trial.Profile.RuntimeOfferPending = in.AwaitingConfirmation
 			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
 			cancel()
 			if err == nil && ((!answer.Handoff && strings.TrimSpace(answer.Text) == "") ||
 				!domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) || strings.Contains(answer.Text, key)) {
 				err = aibot.ErrUnsafe
 			}
-			if answer.Handoff {
-				answer.Text = ""
+			if err == nil {
+				answer = trial.Profile.ModelHandoff(answer, in.AwaitingConfirmation)
 			}
 		} else {
 			err = errors.New("credential unavailable")
@@ -342,8 +367,21 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		if err != nil {
 			return aiFailure(c, err)
 		}
-		return c.JSON(fiber.Map{"success": true, "local": false, "reply": answer})
+		return c.JSON(fiber.Map{"success": true, "local": false, "reply": answer, "knowledge_version": trial.KnowledgeVersion})
 	}
+}
+
+func (s *Server) getAIBotConversation(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Query("chat_id"))
+	if err != nil || id == uuid.Nil {
+		return aiBad(c, 400, "Selecciona un chat válido.")
+	}
+	actor := aiActor(c)
+	row, err := s.repos.Bot.AIConversation(c.Context(), actor, id)
+	if err != nil {
+		return aiFailure(c, err)
+	}
+	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "conversation": row})
 }
 
 func (s *Server) listAIBotConversations(c *fiber.Ctx) error {

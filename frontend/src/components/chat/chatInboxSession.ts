@@ -9,6 +9,7 @@ export const ChatInboxSession = createContext<{
   account_id: string
   scope?: string
   sessionScope?: string
+  canManageAIAgents?: boolean
 } | null>(null)
 
 export function matchesInboxAccount(account: string | undefined, ...records: unknown[]) {

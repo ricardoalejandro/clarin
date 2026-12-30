@@ -258,7 +258,7 @@ const ALL_MODULES = [
   { key: 'leads', label: 'Leads', color: 'violet' },
   { key: 'programs', label: 'Programas', color: 'orange' },
   { key: 'automations', label: 'Automatizaciones', color: 'emerald' },
-  { key: 'bots', label: 'Bots', color: 'sky' },
+  { key: 'bots', label: 'Agentes IA', color: 'sky' },
   { key: 'devices', label: 'Dispositivos', color: 'cyan' },
   { key: 'events', label: 'Eventos', color: 'pink' },
   { key: 'meta', label: 'Estudio Meta', color: 'blue' },

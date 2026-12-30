@@ -1,0 +1,17 @@
+{
+  "summary": "Clarín Agents incorpora avisos de derivación con confirmación, preferencias por conversación, ejemplos editables, eventos vigentes y señales de lectura y escritura.",
+  "services": ["backend", "frontend"],
+  "database": "expand",
+  "migrations": ["202701020001_ai_handoff", "202701020002_ai_agent_memory"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Respaldar PostgreSQL y verificar catálogo, migraciones y postcondiciones. Revisar permisos de Bots, Chats y Eventos.",
+    "Comprobar que una publicación anterior conserva su revisión y que el borrador permite activar avisos y personalizar el texto.",
+    "En una prueba privada comprobar el aviso, la aceptación, el rechazo, la baja, las frases ambiguas y una ficha vencida.",
+    "Publicar solo en una línea piloto autorizada y verificar los recibos y la escritura en un segundo dispositivo. Comprobar Pendientes, la intervención del equipo, el aviso único y la reanudación.",
+    "Verificar que cambiar o cancelar un evento retira sus datos y que olvidar preferencias conserva Chats. Confirmar aislamiento entre contactos y cuentas."
+  ],
+  "compatible": false,
+  "recovery": "Los cambios de esquema son aditivos. El servidor anterior desconoce los turnos agrupados, avisos y recuerdos. Antes de volver a una imagen anterior, pausar las publicaciones afectadas y conciliar envíos inciertos sin repetirlos. Conservar la base y las claves. Priorizar una corrección hacia delante. No restaurar datos ni ejecutar migraciones inversas sin autorización independiente."
+}

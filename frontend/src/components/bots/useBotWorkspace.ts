@@ -13,7 +13,7 @@ type Mutation = {
   data: unknown
 }
 export type Proposal = { message: string; profile: Profile }
-export type BotResult = { bot_id?: string; reply?: { text: string; handoff: boolean }; local?: boolean; proposal?: Proposal }
+export type BotResult = { bot_id?: string; knowledge_version?: string; reply?: { text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
 export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted

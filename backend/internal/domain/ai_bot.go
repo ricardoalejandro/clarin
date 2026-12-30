@@ -73,26 +73,42 @@ func (list *AIBotInstructions) UnmarshalJSON(data []byte) error {
 }
 
 type AIBotProfile struct {
-	Model       string `json:"model,omitempty"`
-	Name        string `json:"name"`
-	Tone        string `json:"tone"`
-	Personality string `json:"personality"`
-	Topics      string `json:"topics"`
-	Boundaries  string `json:"boundaries"`
-	Knowledge   string `json:"knowledge"`
-	Examples    string `json:"examples"`
+	RuntimeOfferPending bool              `json:"-"`
+	HandoffMode         string            `json:"handoff_mode,omitempty"`
+	HandoffPrompt       string            `json:"handoff_prompt"`
+	HandoffNotice       string            `json:"handoff_notice"`
+	Avatar              string            `json:"avatar,omitempty"`
+	MemoryEnabled       bool              `json:"memory_enabled"`
+	EventIDs            []string          `json:"event_ids,omitzero"`
+	Articles            []AIAgentArticle  `json:"articles,omitzero"`
+	Dialogues           []AIAgentDialogue `json:"dialogues,omitzero"`
+	RuntimeKnowledge    string            `json:"-"`
+	RuntimePreferences  string            `json:"-"`
+	Model               string            `json:"model,omitempty"`
+	Name                string            `json:"name"`
+	Tone                string            `json:"tone"`
+	Personality         string            `json:"personality"`
+	Topics              string            `json:"topics"`
+	Boundaries          string            `json:"boundaries"`
+	Knowledge           string            `json:"knowledge"`
+	Examples            string            `json:"examples"`
 	// Omission preserves existing rows on a legacy update. An explicit [] clears them.
 	Instructions AIBotInstructions `json:"instructions,omitzero"`
 }
 
 func (p AIBotProfile) Clone() AIBotProfile {
+	p.Articles = slices.Clone(p.Articles)
+	p.EventIDs = slices.Clone(p.EventIDs)
+	p.Dialogues = slices.Clone(p.Dialogues)
 	p.Instructions = slices.Clone(p.Instructions)
 	return p
 }
 
 func (p AIBotProfile) Equal(other AIBotProfile) bool {
-	return p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
+	return p.Avatar == other.Avatar && p.MemoryEnabled == other.MemoryEnabled && slices.Equal(p.Articles, other.Articles) &&
+		slices.Equal(p.EventIDs, other.EventIDs) && slices.Equal(p.Dialogues, other.Dialogues) && p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
 		p.Personality == other.Personality && p.Topics == other.Topics &&
+		p.HandoffMode == other.HandoffMode && p.HandoffPrompt == other.HandoffPrompt && p.HandoffNotice == other.HandoffNotice &&
 		p.Boundaries == other.Boundaries && p.Knowledge == other.Knowledge &&
 		p.Examples == other.Examples && slices.Equal(p.Instructions, other.Instructions)
 }
@@ -170,8 +186,10 @@ type AIBotTurn struct {
 }
 
 type AIBotReply struct {
-	Text    string `json:"text"`
-	Handoff bool   `json:"handoff"`
+	HandoffReason        string `json:"handoff_reason,omitempty"`
+	AwaitingConfirmation bool   `json:"awaiting_confirmation,omitempty"`
+	Text                 string `json:"text"`
+	Handoff              bool   `json:"handoff"`
 }
 
 var (
@@ -180,7 +198,6 @@ var (
 	aiBotKey           = regexp.MustCompile(`^sk-[a-zA-Z0-9_-]{16,509}$`)
 	aiBotOptOut        = regexp.MustCompile(`(?i)(^|[^\pL\pN])(stop|baja|no\s+me\s+(escriba[ns]?|contacte[ns]?|env[ií]e[ns]?)|no\s+quiero\s+(m[aá]s\s+)?(mensajes|recibir)|cancelar\s+suscripci[oó]n|unsubscribe)([^\pL\pN]|$)`)
 	aiBotPriceOrSeason = regexp.MustCompile(`(?i)\b(temporada[ \t]+baja|baja[ \t]+temporada|baja[ \t]+(el|de)[ \t]+precio)\b`)
-	aiBotHandoff       = regexp.MustCompile(`(?i)(^|[^\pL\pN])(asesor[a]?|agente|humano|humana|operador[a]?|representante|persona (real|del equipo)|hablar con (alguien|(una |otra )?persona)|quiero (una |otra )?persona|atenci[oó]n personal|speak (to|with) (a )?(person|agent)|human)([^\pL\pN]|$)`)
 )
 
 func ValidAIBotKey(key string) bool     { return aiBotKey.MatchString(key) }
@@ -194,7 +211,7 @@ func SafeAIBotText(s string, limit int) bool {
 }
 
 func AIBotHandoffNeeded(s string) bool {
-	return !SafeAIBotText(s, AIBotMaxMessage) || AIBotOptOut(s) || aiBotHandoff.MatchString(s)
+	return AIHandoffReason(s) != ""
 }
 
 func AIBotOptOut(s string) bool {
@@ -218,6 +235,12 @@ func (p *AIBotProfile) Validate(ready bool) error {
 
 // A conversation can start before the administrator chooses a name.
 func (p *AIBotProfile) ValidateDraft() error {
+	if p.HandoffMode != "" && p.HandoffMode != "confirm" && p.HandoffMode != "direct" {
+		return errors.New("Elige cómo ofrecer atención humana.")
+	}
+	if err := p.validateAgentFields(); err != nil {
+		return err
+	}
 	if !slices.Contains(AIBotModels(), p.EffectiveModel()) {
 		return errors.New("Elige un modelo compatible de OpenAI.")
 	}
@@ -225,7 +248,7 @@ func (p *AIBotProfile) ValidateDraft() error {
 		value *string
 		max   int
 	}{{&p.Name, 64}, {&p.Personality, 1000}, {&p.Topics, 1500}, {&p.Boundaries, 1500},
-		{&p.Knowledge, 8000}, {&p.Examples, 2000}} {
+		{&p.HandoffPrompt, 500}, {&p.HandoffNotice, 500}, {&p.Knowledge, 8000}, {&p.Examples, 2000}} {
 		*field.value = strings.TrimSpace(*field.value)
 		if !SafeAIBotText(*field.value, field.max) {
 			return errors.New("Respeta la extensión indicada y evita incluir claves en el asistente.")

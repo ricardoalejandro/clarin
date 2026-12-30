@@ -393,10 +393,26 @@ func (c *Client) Send(ctx context.Context, accessToken, phoneNumberID string, in
 }
 
 func (c *Client) MarkRead(ctx context.Context, accessToken, phoneNumberID, messageID string) error {
+	return c.markRead(ctx, accessToken, phoneNumberID, messageID, false)
+}
+
+// MarkReadAndType is a single signal on an incoming Cloud message. Meta
+// clears the indicator on reply or expiry; it has no "paused" request.
+func (c *Client) MarkReadAndType(ctx context.Context, accessToken, phoneNumberID, messageID string) error {
+	return c.markRead(ctx, accessToken, phoneNumberID, messageID, true)
+}
+
+func (c *Client) markRead(ctx context.Context, accessToken, phoneNumberID, messageID string, typing bool) error {
+	if strings.TrimSpace(phoneNumberID) == "" || strings.TrimSpace(messageID) == "" {
+		return errors.New("missing Cloud read target")
+	}
 	payload := map[string]any{
 		"messaging_product": "whatsapp",
 		"status":            "read",
 		"message_id":        strings.TrimSpace(messageID),
+	}
+	if typing {
+		payload["typing_indicator"] = map[string]string{"type": "text"}
 	}
 	return c.do(ctx, http.MethodPost, c.objectURL(phoneNumberID, "messages"), accessToken, payload, nil)
 }

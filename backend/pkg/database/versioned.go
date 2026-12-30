@@ -278,6 +278,8 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202701020002_ai_agent_memory":   aiAgentMemoryMigrationCheck,
+	"202701020001_ai_handoff":        aiHandoffMigrationCheck,
 	"202701010006_meta_plans":        metaPlansCheck,
 	"202701010005_cloud_marketing":   cloudMarketingCheck,
 	"202701010004_meta_assets":       metaAssetsMigrationCheck,

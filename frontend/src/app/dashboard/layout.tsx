@@ -191,7 +191,9 @@ function DashboardLayoutContent({
   const chatOwner = useMemo(() => identity && ({
     id: identity.user.id, account_id: identity.user.account_id,
     scope: identity.scope, sessionScope: identity.sessionScope,
-  }), [identity])
+    canManageAIAgents: !isOffline && !sessionBlocked && identity.user.subscription_active !== false &&
+      (identity.user.role === 'admin' || identity.user.role === 'super_admin'),
+  }), [identity, isOffline, sessionBlocked])
   const leadPolicy = useAccountLeadPolicy(user?.account_id, isOffline)
   const [accountCount, setAccountCount] = useState(1)
   const [startup, setStartup] = useState<'checking' | 'ready' | 'unavailable'>('checking')
@@ -642,7 +644,7 @@ function DashboardLayoutContent({
     { href: '/dashboard/contacts', icon: NotebookTabs, label: 'Contactos', desc: 'Directorio de contactos' },
     { href: '/dashboard/programs', icon: GraduationCap, label: 'Programas', desc: 'Programas educativos' },
     { href: '/dashboard/automations', icon: Workflow, label: 'Automatizaciones', desc: 'Flujos automáticos' },
-    { href: '/dashboard/bots', icon: Bot, label: 'Bots', desc: 'Respuestas conversacionales' },
+    { href: '/dashboard/bots', icon: Bot, label: 'Agentes IA', desc: 'Atención en WhatsApp y flujos clásicos' },
     { href: '/dashboard/devices', icon: Smartphone, label: 'Dispositivos', desc: 'Canales WhatsApp' },
     { href: '/dashboard/leads', icon: Kanban, label: 'Leads', desc: 'Prospectos y oportunidades' },
     { href: '/dashboard/events', icon: CalendarCheck, label: 'Eventos', desc: 'Gestión de eventos' },

@@ -5,10 +5,15 @@
 - En Actividad → Campañas puedes reunir publicaciones y anuncios por objetivo y ver cuáles requieren tu atención.
 - Consulta resultados y crea campañas, conjuntos de anuncios y anuncios en pausa. La activación requiere una confirmación aparte. Las opciones disponibles dependen de los permisos de Meta.
 
+### Clarín Agents
+- Elige un avatar para cada agente, prepara ejemplos por separado y comprueba en una prueba privada el aviso antes de pasar una consulta al equipo.
+- Vincula eventos o añade fichas con fecha de vigencia. En Memoria puedes activar las preferencias por conversación y consultarlas, corregirlas u olvidarlas sin borrar Chats.
+- En Chats puedes ver el motivo de la pausa y reanudar la atención automática cuando corresponda. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
+
 ### WhatsApp Business y asistentes
 - En Configuración → WhatsApp API puedes conectar un número compatible de WhatsApp Business y seguir usándolo en el móvil. Tú decides si quieres traer los contactos y el historial disponibles.
 - En Chat API puedes adjuntar fotos, vídeos, PDF y MP3 al responder. También puedes consultar cuándo termina la ventana de atención y qué permiso necesitas para una plantilla.
-- En Bots puedes configurar tu asistente por chat o a mano y revisar los cambios antes de guardarlos. La cuenta comparte una clave de OpenAI y cada asistente puede usar su propio modelo.
+- En Agentes IA puedes configurar tu agente por chat o a mano y revisar los cambios antes de guardarlos. La cuenta comparte una clave de OpenAI y cada asistente puede usar su propio modelo.
 - En Instrucciones puedes editar o pausar cada regla por separado. El chat propone qué reglas añadir o corregir, te muestra qué cambiaría y te deja elegir qué aplicar al borrador.
 - Prueba las respuestas en privado y vincula tu número de WhatsApp por QR o API. Con «Solo pruebas» eliges qué teléfonos pueden recibir respuestas reales antes de abrir la atención a todos. Puedes retomar el chat en cualquier momento. Los flujos clásicos siguen disponibles.
 

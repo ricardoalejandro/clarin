@@ -52,6 +52,7 @@ import type { SenderShortcut } from './ChatSender'
 import GroupDetailsPanel, { type GroupDetailsPanelHandle } from './GroupDetailsPanel'
 import GroupMentionInput from './GroupMentionInput'
 import ChatAvatar from './ChatAvatar'
+import { AgentChatNotice } from './AgentChatNotice'
 import { isGroupChat, groupWriteRestriction, groupReactionsUnavailable } from '@/utils/chatGroups'
 import { hydrateMentions, serializeMentions, type MentionRange } from '@/utils/chatMentions'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
@@ -3578,6 +3579,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
               </div>
          </div>
 
+         {isActive && liveTarget && actor && !participantChatActive && !isGroupChat(chat) &&
+           <AgentChatNotice actor={actor} chat={chat} last={messages.at(-1)} />}
          {!suspended && showSelectionMenu && selectedMessage && touchKeyboard && typeof document !== 'undefined' && createPortal(
            <>
              <button type="button" data-chat-overlay="selection-backdrop" className="app-viewport pointer-events-auto fixed inset-0 bg-slate-950/20" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.sheet }} onClick={() => clearMessageSelection()} aria-label="Cerrar acciones del mensaje" />

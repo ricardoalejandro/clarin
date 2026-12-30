@@ -1,6 +1,6 @@
-# Asistentes de WhatsApp con OpenAI
+# Clarín Agents para WhatsApp
 
-En **Bots** se gestionan asistentes por cuenta. Los **Flujos clásicos** siguen disponibles desde el encabezado con su editor y simulación originales. El despliegue deja todos los asistentes nuevos apagados. Se necesita una membresía administrativa activa en la cuenta y acceso a Bots y Chats. Cada operación vuelve a verificar la cuenta y el rol.
+En **Agentes IA** se gestionan agentes por cuenta. Los **Flujos clásicos** siguen disponibles desde el encabezado con su editor y simulación originales. El despliegue deja todos los asistentes nuevos apagados. Se necesita una membresía administrativa activa en la cuenta y acceso a Bots y Chats. Cada operación vuelve a verificar la cuenta y el rol.
 
 ## Preparación y puesta en marcha
 
@@ -12,9 +12,27 @@ En **Bots** se gestionan asistentes por cuenta. Los **Flujos clásicos** siguen 
 2. En **Perfil**, elige un modelo. Luna es el predeterminado para consultas rápidas. Prueba Terra para cuidar la redacción, Sol para explicaciones con varios pasos o Astra para casos complejos. Compara las respuestas con una misma consulta y revisa las [tarifas de OpenAI](https://openai.com/api/pricing/). El acceso depende del proyecto.
 3. Pulsa **Configurar con IA** o **Configurar por chat**. Indica qué hace tu negocio y cómo debe atender el asistente. Por ejemplo, «Crea a Alba para una academia. Explica los requisitos paso a paso y deriva los pagos al equipo. Atendemos de lunes a viernes de 9 a 18 h». Puedes pedir ajustes sin aplicar cada propuesta. Abre **Revisar cambios** y verifica en especial los datos de **Conocimiento**. Cuando estés conforme, elige **Aplicar al borrador**.
 4. También puedes escribir directamente el perfil y los conocimientos o partir de un ejemplo. Si editas los campos mientras hay una propuesta pendiente, el chat respeta los cambios manuales y permite generar otra. **Guardar borrador** conserva el trabajo aunque todavía falte información.
-5. En **Probar bot** o **Prueba**, escribe como cliente. La prueba privada usa OpenAI sin enviar nada a WhatsApp. Para publicar, el asistente debe haber respondido una pregunta con la versión, clave y modelo vigentes. Cambiar el modelo de un borrador exige volver a guardarlo y probarlo. La publicación anterior sigue atendiendo hasta que confirmes la actualización.
+5. En **Probar agente** o **Prueba**, escribe como cliente. La prueba privada usa OpenAI sin enviar nada a WhatsApp. Para publicar, el asistente debe haber respondido una pregunta con la versión, clave y modelo vigentes. Cambiar el modelo de un borrador exige volver a guardarlo y probarlo. La publicación anterior sigue atendiendo hasta que confirmes la actualización.
 
-Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus indicaciones y hasta tres intercambios recientes de ese chat. El configurador puede proponer cambios de nombre, tono, personalidad, temas, límites, datos verificados, ejemplos e instrucciones. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. El modelo no se entrena con el historial de la cuenta.
+Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus indicaciones y hasta tres intercambios recientes de ese chat. El configurador puede proponer cambios de nombre, tono, personalidad, temas, límites, datos verificados, ejemplos, atención humana e instrucciones. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. El modelo no se entrena con el historial de la cuenta.
+
+### Avisar antes de pasar al equipo
+
+Los agentes nuevos piden confirmación. Las versiones previas mantienen su comportamiento. Para actualizar una, usa **Perfil → Preparar aviso** o cambia el modo en **Atención humana**. En pantallas pequeñas busca **Equipo**.
+
+1. Elige **Pedir confirmación**. La pregunta previa avisa que una persona puede tardar unos minutos. Puedes editar la pregunta y el mensaje que se enviará cuando el cliente acepte. Un campo vacío usa el texto sugerido.
+2. Guarda el borrador. En **Prueba privada**, escribe «Quiero hablar con una persona». Prueba «No, gracias» y repite la solicitud con «Sí, por favor». El primer caso mantiene la conversación. En el segundo, el cliente recibe el aviso y el equipo ve el chat pendiente. La confirmación vence a los 10 minutos. **Avisar y derivar** omite la pregunta y usa solo el aviso.
+3. Haz además una pregunta que requiera consultar OpenAI. Una respuesta local no valida el modelo ni consume una consulta del proveedor. Comprueba la versión y publica en **WhatsApp** cuando quieras cambiar el comportamiento de la línea. Guardar o probar deja intacta la versión publicada.
+
+Las bajas, los bloqueos de seguridad y los casos de envío incierto conservan sus protecciones. Si hay una incidencia, revisa el chat antes de intervenir. El agente no repite el envío automáticamente.
+
+### Mantener la información al día
+
+- En **Ejemplos**, añade hasta 20 pares de pregunta y respuesta. Puedes probar la pregunta, editar o pausar un ejemplo y aceptar por separado las propuestas del configurador. Los ejemplos antiguos se conservan. Usa los ejemplos para enseñar el tono y la forma de responder.
+- En **Agenda**, añade hasta 12 fichas para la información temporal. La fecha final incluye todo ese día en hora de Lima. Puedes pausarlas. Guarda los datos permanentes en **Conocimiento** y evita repetir allí datos que caducan.
+- Puedes seleccionar hasta 12 eventos de la cuenta si tienes acceso a Eventos. Solo se comparte la información pública elegida, como nombre, horario y ubicación. Se verifica la vigencia al responder. Un evento cancelado o finalizado deja de aportar datos. Si cambia la agenda durante una consulta se descarta la respuesta anterior.
+- En **Memoria**, puedes habilitar el recuerdo de preferencias explícitas durante 30 días desde el último cambio. Se limitan al idioma, trato, detalle, día de la semana y evento de interés. El agente comparte las preferencias vigentes con OpenAI al responder. Se separan por cuenta, agente, línea y conversación.
+- Abre **Conversaciones → Memoria** para consultar el contexto, corregir preferencias, vaciar el contexto reciente u olvidar ambos. El historial de Chats y las pausas se conservan. Al publicar con la función desactivada se eliminan las preferencias del agente.
 
 ### Revisar instrucciones
 
@@ -35,7 +53,7 @@ El borrador sin guardar solo existe en memoria. Cerrar o recargar la pestaña, p
 
 1. Desde una computadora, abre **WhatsApp → Abrir Dispositivos** y pulsa **Agregar**. **QR WhatsApp Web** ya está seleccionado. Escribe un nombre y pulsa **Crear y Conectar**. Si tu dispositivo ya existe, usa su opción de conexión o de visualización del QR.
 2. En el teléfono que usará el asistente, abre **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el código. Puedes hacerlo sin una cuenta de WhatsApp Business Platform (WABA).
-3. Vuelve a Bots. Las líneas se actualizan al volver de Dispositivos. También puedes pulsar **Actualizar líneas**. Selecciona el número que recibirá los mensajes y desde el que responderá el bot. Una línea de esta cuenta solo admite un asistente activo, incluso si está conectada por dos vías.
+3. Vuelve a Agentes IA. Las líneas se actualizan al volver de Dispositivos. También puedes pulsar **Actualizar líneas**. Selecciona el número que recibirá los mensajes y desde el que responderá el bot. Una línea de esta cuenta solo admite un asistente activo, incluso si está conectada por dos vías.
 4. Mantén **Solo pruebas**, indica de 1 a 10 números de otros teléfonos con código de país y ajusta el límite diario. Por ejemplo, si seleccionas la línea A y registras B para pruebas, escribe **desde B a A**. Confirma la activación antes de enviar el mensaje de prueba por WhatsApp. Comprueba el resultado en Chats.
 5. **Todos** amplía la atención a los nuevos mensajes privados de texto admitidos de esa línea. Requiere otra confirmación. El bot no inicia conversaciones ni envía campañas. Usa **Pausar** para detenerlo. Una solicitud ya entregada al proveedor puede terminar aunque pauses el asistente.
 
@@ -62,16 +80,16 @@ Las bajas detectadas, por ejemplo «BAJA» o «No me escribas», y las entregas 
 ## Comportamiento y límites
 
 - Se admiten mensajes nuevos de texto, privados, de hasta 2000 caracteres y con una identidad verificable. Se excluyen grupos, estados, ecos, ediciones, mensajes reenviados detectados, contenido temporal detectado, adjuntos, importaciones, contactos bloqueados y destinatarios con identidad ambigua o sin teléfono visible. En Chat API también se verifica la ventana de servicio de 24 horas.
-- Si el cliente pide atención humana o el asistente detecta ecos o preguntas repetitivas, deriva la conversación al equipo. Revisa los pendientes en Chats. Allí las respuestas automáticas muestran el nombre del asistente y su origen de IA. Las indicaciones de tema y tono dependen del modelo y pueden producir errores.
+- Las solicitudes humanas siguen el modo publicado. El agente puede detenerse si detecta un bucle. Revisa los pendientes en Chats. Allí las respuestas automáticas muestran el nombre del asistente y su origen de IA. Las indicaciones de tema y tono dependen del modelo y pueden producir errores.
 - Se envían a OpenAI las instrucciones del perfil, la pregunta y hasta tres intercambios recientes de esa publicación en el mismo chat y vinculación. El contexto automático abarca 30 minutos y usa hasta 600 caracteres por mensaje previo. Se llama a `/v1/responses` con `store: false`, sin herramientas y con un máximo de 1200 caracteres en la respuesta de WhatsApp. La opción de almacenamiento no sustituye la política de tratamiento o retención del proveedor. Evita incluir datos sensibles en perfiles y ejemplos.
 - El máximo por cuenta es de 20 asistentes, 1000 consultas diarias y 20 por minuto. La configuración por chat y las pruebas privadas comparten un cupo de 50 consultas diarias y 5 por minuto dentro de ese total. Cada asistente admite entre 1 y 500 consultas automáticas diarias. En una conversación se permiten hasta 8 por cada 10 minutos. El día cambia a las 00:00 UTC. Se cuentan las reservas de consulta, incluidos los intentos fallidos. El precio depende del consumo real de tokens y de las tarifas del proveedor.
-- El procesamiento es asíncrono. Se espera brevemente para detectar un mensaje más reciente. La cola no recupera consultas antiguas ni reintenta un envío incierto. Cuando falla una comprobación, se conserva el chat para revisión. Los registros operativos de intentos conservan referencias, horas y estado sin copiar textos ni credenciales. La limpieza retira por lotes registros de más de siete días, sin borrar conversaciones.
+- El procesamiento es asíncrono. Tras una breve espera de 1,2 segundos se agrupan hasta seis textos seguidos dentro de seis segundos y 2000 caracteres. Al atenderlos se solicita a WhatsApp marcar la lectura e indicar la escritura. La visibilidad depende del canal y de la privacidad del destinatario. La cola no recupera consultas antiguas ni reintenta un envío incierto. Cuando falla una comprobación, se conserva el chat para revisión. Los registros operativos de intentos conservan referencias, horas y estado sin copiar textos ni credenciales. La limpieza retira por lotes registros de más de siete días, sin borrar conversaciones.
 
 ## Operación del servidor
 
 El proceso que atiende la API necesita acceso HTTPS a `api.openai.com` con una cadena de confianza válida. La imagen de producción instala `ca-certificates`. En un entorno de pruebas con una imagen mínima, instala el paquete o monta en modo de solo lectura el conjunto de certificados de confianza del entorno. Si hay un proxy HTTPS, comprueba también su autoridad certificadora. Reinicia el proceso tras cambiar la confianza. Mantén siempre activa la verificación TLS.
 
-Comprueba la conexión desde el mismo contenedor. Una petición sin credenciales a `https://api.openai.com/v1/models` debe completar TLS y recibir un 401 de OpenAI. Esa comprobación no valida la clave. Confirma después una respuesta en **Bots → Prueba privada**, sin publicar el asistente. Nunca registres la clave, la pregunta, las cabeceras ni el cuerpo devuelto por el proveedor.
+Comprueba la conexión desde el mismo contenedor. Una petición sin credenciales a `https://api.openai.com/v1/models` debe completar TLS y recibir un 401 de OpenAI. Esa comprobación no valida la clave. Confirma después una respuesta en **Agentes IA → Prueba privada**, sin publicar el asistente. Nunca registres la clave, la pregunta, las cabeceras ni el cuerpo devuelto por el proveedor.
 
 El servidor permite los modelos de la tabla. Guarda la selección en el perfil versionado y comprueba que coincida con el modelo probado al publicar y con el de la publicación al procesar mensajes. Los perfiles anteriores conservan Luna. Una respuesta intermedia, una invocación de herramienta o una salida de otro modelo se descartan. Los presupuestos de salida incluyen el razonamiento cuando corresponda.
 
@@ -82,6 +100,8 @@ El servidor permite los modelos de la tabla. Guarda la selección en el perfil v
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | `low` | 1600 | 3600 |
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | `low` | 1600 | 3600 |
 
+Las migraciones aditivas `202701020001_ai_handoff.sql` y `202701020002_ai_agent_memory.sql` incluyen el estado de la derivación y la memoria. Respalda la base antes de actualizar. Conserva estas tablas y columnas si se retira la versión y verifica las publicaciones antes de reactivarlas.
+
 La migración aditiva `202701010002_ai_bots.sql` crea cinco tablas independientes de los flujos clásicos, con aislamiento por cuenta, índices de exclusión por número y dispositivo, y registro de deduplicación. Las pausas por conversación se identifican mediante un resumen de la cuenta, la línea y el destinatario. Las pausas manuales se conservan hasta retirarlas. No hay conversión automática de flujos existentes. Antes de revertir el binario, pausa los asistentes. La versión anterior puede ignorar las tablas nuevas. Al volver a actualizar, revisa las publicaciones antes de reactivarlas.
 
 El servidor necesita `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY`, la clave de 32 bytes codificada en Base64 que ya utiliza el conector Cloud. Se utiliza AES-256-GCM con datos autenticados separados por producto y cuenta. Conserva la misma clave en todas las réplicas. Un cambio de esta variable sin migrar las credenciales haría ilegibles tanto las de Meta como las de OpenAI. Si no está disponible, se pueden editar borradores, pero se bloquean las pruebas y activaciones. No se necesita una clave global de OpenAI en el servidor. Evita registrar cuerpos o cabeceras de peticiones en proxies y herramientas de diagnóstico.
@@ -90,6 +110,6 @@ Los mensajes se comprueban al recibirlos, antes de consultar OpenAI y justo ante
 
 ## Comprobaciones sin cuentas reales
 
-- Las pruebas de proveedor y dominio usan respuestas sintéticas. Las pruebas HTTP, de cola y de migración requieren una base PostgreSQL local y desechable llamada `clarin_bots_test` en `127.0.0.1` con permiso de crear bases temporales. Configura únicamente `CLARIN_BOTS_TEST_DATABASE_URL` para ellas. Omite la variable si no hay una base aislada. Desde `backend` se ejecutan con `go test -count=1 -run '^TestAIBot|^TestVersionedAIBots' ./internal/aibot ./internal/domain ./internal/whatsapp ./internal/repository ./internal/api ./pkg/database`.
+- Las pruebas de proveedor y dominio usan respuestas sintéticas. Las pruebas HTTP, de cola y de migración requieren una base PostgreSQL local y desechable llamada `clarin_bots_test` en `127.0.0.1` con permiso de crear bases temporales. Configura únicamente `CLARIN_BOTS_TEST_DATABASE_URL` para ellas. Omite la variable si no hay una base aislada. Desde `backend` se ejecutan con `go test -count=1 -run '^Test(AIBot|AIAgent|Agent|VersionedAIBots)' ./internal/aibot ./internal/domain ./internal/whatsapp ./internal/whatsappcloud ./internal/repository ./internal/api ./pkg/database`.
 - Desde `frontend` ejecuta `npx vitest run src/components/bots src/utils/chatInbox.test.ts`. La prueba `tests/ai-bots.spec.ts` de Playwright intercepta sesión, solicitudes y websocket en el servidor de desarrollo. Incluye anchuras de 320 a 1440 px, borrador, configuración de clave, prueba, piloto QR, confirmación del alcance total en Chat API, pausa, toma de control y reanudación por conversación, reintento y conflicto de versión.
 - La validación automatizada no certifica credenciales ni entregas reales. Antes de un uso público, comprueba con un proyecto y números autorizados que un piloto recibe una única respuesta, que otros números no reciben ninguna y que al intervenir el equipo se respeta la pausa.

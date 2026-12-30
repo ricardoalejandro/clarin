@@ -300,6 +300,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	assertEmpty()
 	in := enqueue(qr, "Hola")
 	firstJob := reserve()
+	verifyAgentSignalScope(t, repos, firstJob, in.MessageID)
 	if firstJob.Incoming != in.ID || !firstJob.Profile.Equal(published) || firstJob.Line.Session != epoch {
 		t.Fatal("new draft or wrong target escaped into publication")
 	}
@@ -349,6 +350,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		t.Fatal("latest turn was lost")
 	}
 	check(bots.PauseAI(ctx, actor, first))
+	if _, err := bots.AgentSignals(ctx, next); !errors.Is(err, ErrAIBotConflict) {
+		t.Fatalf("typing survived pause: %v", err)
+	}
 	if !errors.Is(bots.BeginAISend(ctx, next), ErrAIBotConflict) {
 		t.Fatal("sent after pause")
 	}
@@ -395,8 +399,9 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	if count != 0 {
 		t.Fatal("queuing a receipt authorized an import on an ordinary Cloud line")
 	}
-	enqueue(api, "¿Abren?")
+	cloudIncoming := enqueue(api, "¿Abren?")
 	cloudJob := reserve()
+	verifyAgentSignalScope(t, repos, cloudJob, cloudIncoming.MessageID)
 	if cloudJob.Line.DeviceID != cloud || len(cloudJob.History) != 0 {
 		t.Fatal("Cloud selected another line's context")
 	}

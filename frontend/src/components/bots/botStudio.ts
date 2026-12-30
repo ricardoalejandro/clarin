@@ -1,6 +1,16 @@
 import { instructionError, instructionsDiffer, type Instruction } from './instructions'
 
+export type AgentArticle = { id: string; title: string; text: string; from?: string; until?: string; disabled?: boolean }
+export type Dialogue = { id: string; question: string; answer: string; disabled?: boolean }
 export type Profile = {
+  avatar?: import('./AgentIdentity').Character | 'initials'
+  dialogues?: Dialogue[]
+  memory_enabled?: boolean
+  event_ids?: string[]
+  articles?: AgentArticle[]
+  handoff_mode?: 'confirm' | 'direct'
+  handoff_prompt?: string
+  handoff_notice?: string
   model?: string
   name: string
   tone: 'friendly' | 'professional' | 'concise'
@@ -66,10 +76,10 @@ export type Snapshot = {
     trials: number
   }
 }
-export type TrialTurn = { question: string; answer: string; handoff: boolean }
+export type TrialTurn = { question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; handoff_reason?: string }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
 export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recovered?: boolean }
-export type Section = 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
+export type Section = 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
 const modelInfo: Record<string, { name: string; detail: string }> = {
@@ -116,10 +126,12 @@ export function trialQuestions(topics: string) {
   return [...(starter?.questions ?? ['Hola, ¿en qué puedes ayudarme?']), 'Quiero hablar con un asesor']
 }
 
+const newAgent: Profile = { ...blankProfile, handoff_mode: 'confirm' }
+
 export function editorFor(bot?: Assistant): BotEditor {
   const live = bot?.publication
   return {
-    id: bot?.id || '', revision: bot?.revision || 0, profile: bot?.profile || blankProfile,
+    id: bot?.id || '', revision: bot?.revision || 0, profile: bot?.profile || newAgent,
     channel: {
       device: live?.device_id || '', audience: live?.audience || 'pilot',
       recipients: live?.pilot_phones.join(', ') || '', limit: String(live?.daily_limit || 50),
@@ -131,9 +143,32 @@ export function profileComplete(p: Profile) {
   return [p.name, p.personality, p.topics, p.boundaries, p.knowledge].every(value => value.trim().length > 0)
 }
 
+// Go omits empty optional values and serializes fields in declaration order.
+export function sameAgenda(a: Profile, b: Profile) {
+  const from = a.articles ?? []
+  const to = b.articles ?? []
+  const ids = a.event_ids ?? []
+  const nextIds = b.event_ids ?? []
+  return ids.length === nextIds.length && ids.every((id, i) => id === nextIds[i]) &&
+    from.length === to.length && from.every((article, i) => {
+      const next = to[i]
+      return article.id === next.id && article.title === next.title && article.text === next.text &&
+        (article.from || '') === (next.from || '') && (article.until || '') === (next.until || '') &&
+        !!article.disabled === !!next.disabled
+    })
+}
+
 export function profileDiffers(a: Profile, b: Profile) {
   return (a.model || defaultBotModel) !== (b.model || defaultBotModel) ||
     instructionsDiffer(a.instructions, b.instructions) ||
+    (a.avatar || 'initials') !== (b.avatar || 'initials') || !!a.memory_enabled !== !!b.memory_enabled ||
+    (a.handoff_mode || '') !== (b.handoff_mode || '') || (a.handoff_prompt || '') !== (b.handoff_prompt || '') ||
+    (a.handoff_notice || '') !== (b.handoff_notice || '') ||
+    !sameAgenda(a, b) || (a.dialogues?.length ?? 0) !== (b.dialogues?.length ?? 0) ||
+    !!a.dialogues?.some((row, i) => {
+      const next = b.dialogues?.[i]
+      return !next || row.id !== next.id || row.question !== next.question || row.answer !== next.answer || !!row.disabled !== !!next.disabled
+    }) ||
     (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
 }
 
@@ -231,7 +266,8 @@ export function trialFailure(data?: unknown, status?: number) {
 
 export function trialHistory(turns: TrialTurn[]) {
   const trim = (value: string) => Array.from(value).slice(0, 600).join('')
-  return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1).slice(-3)
+  return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1)
+    .filter(turn=>!turn.awaiting_confirmation && turn.handoff_reason!=='declined').slice(-3)
     .map(turn => ({ question: trim(turn.question), answer: trim(turn.answer) }))
 }
 

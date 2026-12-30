@@ -33,10 +33,11 @@ type AIBotOverview struct {
 }
 
 type AIBotChange struct {
-	ID            uuid.UUID
-	Revision      int64
-	KeyRevision   int64
-	PublicationID *uuid.UUID
+	KeepMemoryEnabled bool
+	ID                uuid.UUID
+	Revision          int64
+	KeyRevision       int64
+	PublicationID     *uuid.UUID
 }
 
 const aiBotAdminSQL = `SELECT ua.account_id,ua.user_id,ua.id AS membership
@@ -249,6 +250,9 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 		return id, ErrAIBotTest
 	}
 	err := r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
+		if err := checkAgentEvents(ctx, tx, actor.Account, profile.EventIDs); err != nil {
+			return err
+		}
 		if id == uuid.Nil {
 			if change.Revision != 0 {
 				return ErrAIBotConflict
@@ -263,10 +267,12 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 		}
 		// Legacy clients omit model or instructions. Merge supplied keys in
 		// the revision-checked write so an explicit [] can still clear rows.
-		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=profile || $4::jsonb,
+		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=profile || ($4::jsonb
+                - CASE WHEN $4::jsonb ? 'handoff_mode' THEN ARRAY[]::text[] ELSE ARRAY['handoff_prompt','handoff_notice'] END
+                - CASE WHEN $6::boolean THEN ARRAY['memory_enabled'] ELSE ARRAY[]::text[] END),
             revision=revision+1,updated_by=$5,updated_at=now(),
             tested_revision=NULL,tested_key_revision=NULL,tested_model=NULL WHERE account_id=$1 AND id=$2 AND revision=$3`,
-			actor.Account, id, change.Revision, profile, actor.User))
+			actor.Account, id, change.Revision, profile, actor.User, change.KeepMemoryEnabled))
 	})
 	return id, err
 }
@@ -329,6 +335,14 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		if (errors.As(err, &pg) && pg.Code == "23505") || (err == nil && tag.RowsAffected() != 1) {
 			return ErrAIBotLine
 		}
+		if err != nil {
+			return err
+		}
+		// A deliberate publication with memory off erases saved preferences.
+		// Never resurrect them if the administrator later opts back in.
+		_, err = tx.Exec(ctx, `DELETE FROM ai_agent_memory m USING ai_bot_publications p
+            WHERE p.account_id=$1 AND p.bot_id=$2 AND p.active AND m.account_id=p.account_id AND m.bot_id=p.bot_id
+              AND coalesce(p.profile->>'memory_enabled','false')<>'true'`, actor.Account, change.ID)
 		return err
 	})
 }
@@ -359,9 +373,10 @@ func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid
 }
 
 type AIBotTrial struct {
-	Run        uuid.UUID
-	Profile    domain.AIBotProfile
-	Ciphertext []byte `json:"-"`
+	KnowledgeVersion string
+	Run              uuid.UUID
+	Profile          domain.AIBotProfile
+	Ciphertext       []byte `json:"-"`
 }
 
 func (r *BotRepository) ReserveAITrial(ctx context.Context, actor AIBotActor, change AIBotChange) (*AIBotTrial, error) {
@@ -380,6 +395,9 @@ func (r *BotRepository) ReserveAITrial(ctx context.Context, actor AIBotActor, ch
 		if trial.Profile.Validate(true) != nil {
 			return ErrAIBotTest
 		}
+		if _, trial.KnowledgeVersion, err = resolveAgentKnowledge(ctx, tx, actor.Account, &trial.Profile, time.Now()); err != nil {
+			return err
+		}
 		if err = aiBudget(ctx, tx, actor.Account, change.ID, nil, 0); err != nil {
 			return err
 		}
@@ -394,7 +412,7 @@ func aiTrialState(reply domain.AIBotReply, providerErr error) string {
 	switch {
 	case providerErr != nil:
 		return "provider_error"
-	case reply.Handoff:
+	case reply.Handoff || (reply.AwaitingConfirmation && reply.HandoffReason == "requested"):
 		return "handoff"
 	case strings.TrimSpace(reply.Text) == "":
 		return "provider_error"
