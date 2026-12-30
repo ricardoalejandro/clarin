@@ -35,7 +35,7 @@ function setup(locked = false) {
   const onApply = vi.fn(() => true), onSave = vi.fn()
   render(<fieldset disabled={locked}><LinkedFieldPanel binding={binding} categories={categories}
     onApply={onApply} onSave={onSave} /></fieldset>)
-  const anchor = screen.getByRole('button', { name: 'Cambiar campo de Nombre' })
+  const anchor = screen.getByRole('button', { name: 'Nombre Cambiar campo' })
   return { anchor, onApply, onSave }
 }
 

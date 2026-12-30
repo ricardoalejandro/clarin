@@ -43,11 +43,11 @@ export default function LinkedFieldPanel({ binding, categories, onApply, onSave 
     className={linked ? 'space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3' : ''}>
     {linked && <>
     <h3 className="flex items-center gap-2 text-xs font-semibold text-emerald-900"><Braces aria-hidden size={15} />Campo vinculado</h3>
-    <button type="button" ref={anchor} aria-label={'Cambiar campo de ' + label} disabled={phrase !== null}
+    <button type="button" ref={anchor} disabled={phrase !== null}
       aria-expanded={picking} aria-haspopup="dialog" onClick={() => setPicking(open => !open)}
       className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-left text-sm font-medium text-slate-900 shadow-sm hover:border-emerald-500 focus-visible:outline-emerald-700">
       <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
-      <span className="text-xs text-emerald-700">Cambiar</span><ChevronDown aria-hidden size={14} className="text-emerald-700" />
+      <span className="text-xs text-emerald-700">Cambiar<span className="sr-only"> campo</span></span><ChevronDown aria-hidden size={14} className="text-emerald-700" />
     </button>
     <DynamicFieldsPicker open={picking} anchorRef={anchor} categories={categories} onSelect={apply} onClose={() => setPicking(false)} />
     {hint && <p className="text-xs leading-5 text-amber-900">{hint}</p>}
