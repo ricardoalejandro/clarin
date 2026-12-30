@@ -1,6 +1,6 @@
 {
   "summary": "Clarín Agents incorpora avisos de derivación con confirmación, preferencias por conversación, ejemplos editables, eventos vigentes y señales de lectura y escritura.",
-  "services": ["backend", "frontend"],
+  "services": ["backend", "mcp-file-egress", "frontend"],
   "database": "expand",
   "migrations": ["202701020001_ai_handoff", "202701020002_ai_agent_memory"],
   "configuration": [],
