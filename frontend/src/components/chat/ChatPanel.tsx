@@ -721,6 +721,12 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   const pendingPrepend = useRef<ConversationAnchor | null>(null)
   const navigationEpoch = useRef(0)
   const restoringEpoch = useRef<number | null>(null)
+  const releaseHistoryPosition = () => {
+    if (restoringEpoch.current === navigationEpoch.current) {
+      navigationEpoch.current++
+      restoringEpoch.current = null
+    }
+  }
   const restoreHistoryPosition = useCallback((anchor: ConversationAnchor | null) => {
     if (!anchor || anchor.chatId !== activeChatIdRef.current) return
     const container = messagesContainerRef.current
@@ -729,28 +735,21 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
       restoreConversationAnchor(container, anchor, activeChatIdRef.current)
       return
     }
-    // The target may be outside the mounted rows. First reveal its estimate,
-    // then restore the actual offset after layout and image measurements.
+    // Measured rows can displace a restored bubble on the next layout.
+    // Settle against its actual position and yield immediately to user input.
     restoringEpoch.current = epoch
-    const align = (attempt: number) => {
+    const align = (attempt: number, stable = 0) => {
       if (epoch !== navigationEpoch.current || container !== messagesContainerRef.current) return
-      const mounted = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]'))
-        .some(row => representsMessage(row, anchor.id))
-      if (mounted && attempt === 1) {
-        // Finish measuring variable-height rows above the anchor before correcting the offset.
-        requestAnimationFrame(() => align(2))
+      const result = restoreConversationAnchor(container, anchor, activeChatIdRef.current, attempt < 6)
+      const aligned = result === 'aligned' ? stable + 1 : 0
+      if (!result || aligned >= 2 || attempt >= 6) {
+        restoringEpoch.current = null
         return
       }
-      if (!mounted && historyWindow.current && attempt < 4) {
-        historyWindow.current.reveal(anchor.id!, false)
-        requestAnimationFrame(() => align(attempt + 1))
-        return
-      }
-      restoreConversationAnchor(container, anchor, activeChatIdRef.current)
-      restoringEpoch.current = null
+      if (result === 'missing') historyWindow.current?.reveal(anchor.id!, false)
+      requestAnimationFrame(() => align(attempt + 1, aligned))
     }
-    historyWindow.current.reveal(anchor.id, false)
-    requestAnimationFrame(() => align(1))
+    align(0)
   }, [])
   useLayoutEffect(() => {
     const anchor = pendingPrepend.current
@@ -3658,6 +3657,10 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                 data-chat-messages-viewport
                 data-width={viewportSize}
                 onScroll={searchWindowMessages ? undefined : handleMessagesScroll}
+                onWheelCapture={releaseHistoryPosition}
+                onPointerDownCapture={releaseHistoryPosition}
+                onTouchMoveCapture={releaseHistoryPosition}
+                onKeyDownCapture={releaseHistoryPosition}
                 className={`${styles.viewport} relative min-w-0 flex-1 overflow-y-auto overscroll-contain`}
 	             >
                   <div ref={messagesContentRef} className="flow-root min-w-0" data-chat-messages-content>

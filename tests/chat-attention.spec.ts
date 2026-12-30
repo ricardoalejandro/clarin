@@ -161,20 +161,22 @@ test.describe('Chats and quick replies', () => {
   })
 })
 
-test('changing chats reuses the composer and paging through the virtual window preserves the reading position', async ({ page }) => {
+async function checkHistoryPosition(page: Page, variable: boolean) {
   test.setTimeout(90_000)
-  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.setViewportSize({ width: variable ? 390 : 1280, height: 720 })
   await fixture(page)
   const offsets: number[] = []
+  const release = new Map<number, () => void>()
   await page.route('**/api/chats/chat-1/messages?*', async route => {
     const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
     offsets.push(offset)
+    if (offset) await new Promise<void>(resolve => release.set(offset, resolve))
     const messages = Array.from({ length: 50 }, (_, i) => {
       const n = offset + i
       return {
         id: 'row-' + n, chat_id: 'chat-1', device_id: device.id, message_id: 'wa-' + n,
-        body: 'Mensaje ' + n, is_from_me: true, is_read: true, status: 'read',
-        message_type: 'text', timestamp: new Date(Date.parse(now) - n * 1000).toISOString(),
+        body: 'Mensaje ' + n + (variable ? '\nOtra línea de texto'.repeat(n % 4) : ''), is_from_me: true, is_read: true, status: 'read',
+        message_type: 'text', timestamp: new Date(Date.parse(now) - n * 1000 - (variable && n >= 100 ? 86_400_000 : 0)).toISOString(),
       }
     }).reverse()
     await route.fulfill({ json: { success: true, messages } })
@@ -188,13 +190,31 @@ test('changing chats reuses the composer and paging through the virtual window p
   await expect(message(0)).toBeInViewport()
   await expect(editor).toBeFocused()
   await page.keyboard.insertText('Borrador 1')
+  const position = (id: number) => message(id).locator('[data-chat-direction]').first().evaluate(async bubble => {
+    // Include late virtual measurements and read the bubble, excluding its date separator.
+    const viewport = bubble.closest('[data-chat-messages-viewport]')!
+    const samples: number[] = []
+    for (let frame = 0; frame < 10; frame++) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      samples.push(bubble.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
+    }
+    return samples.slice(-3)
+  })
   for (const offset of [50, 100, 150]) {
     await viewport.evaluate(el => { el.scrollTop = 24 })
     await expect.poll(() => offsets.at(-1)).toBe(offset)
+    const before = await position(offset - 1)
+    release.get(offset)!()
     await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(500)
     await expect(message(offset - 1)).toBeInViewport()
+    const after = await position(offset - 1)
+    for (const top of after) expect(Math.abs(top - before[2]), 'desplazamiento de la burbuja en ' + offset).toBeLessThanOrEqual(1)
   }
   expect(await viewport.locator('[data-chat-message-id]').count()).toBeLessThan(60)
+  if (variable) {
+    await expect(editor).toContainText('Borrador 1')
+    return
+  }
   await choose(2)
   await expect(editor).toBeFocused()
   await expect(editor).not.toContainText('Borrador 1')
@@ -202,6 +222,14 @@ test('changing chats reuses the composer and paging through the virtual window p
   await expect(editor).toContainText('Borrador 1')
   await expect(message(0)).toBeInViewport()
   await expect.poll(() => offsets).toEqual([0, 50, 100, 150, 0])
+}
+
+test('changing chats reuses the composer and paging through the virtual window preserves the reading position', async ({ page }) => {
+  await checkHistoryPosition(page, false)
+})
+
+test('changing days and message heights preserves the reading position in a narrow chat', async ({ page }) => {
+  await checkHistoryPosition(page, true)
 })
 
 test('Escape closes the sticker picker without returning to the list on resize', async ({ page }) => {
