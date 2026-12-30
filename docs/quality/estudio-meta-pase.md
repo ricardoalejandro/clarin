@@ -10,6 +10,19 @@ La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el
 | `review_non_additive_sql` | El detector encuentra escrituras y eventos `UPDATE` en los disparadores de asistentes e inventario. Al desactivar o retirar al operador que publicó un asistente, se desactiva su publicación y se renueva su identificador. | Verificar revocación y deduplicación. Revisar la instalación de los disparadores y los bloqueos sobre tablas activas. Verificar también la protección de chat `cloud_guard_phone_insert`, limitada al teléfono de esa línea Cloud. No deshabilitar estos controles para un pase rápido. |
 | `review_stack_changes` | Cambian la configuración de Compose, la migración de entornos y los contratos de validación. | Comparar la configuración resuelta del servicio con los archivos revisados. Verificar que las variables llegan solo al servidor y que las imágenes de frontend, backend y mcp-file-egress corresponden al mismo commit. |
 
+## Revisión de dependencias antes de publicar
+
+El 29 de diciembre se revisó el archivo de bloqueo de producción, idéntico al de la base del PR. `npm audit --omit=dev` señaló diez paquetes, con un aviso crítico, seis altos y tres moderados. Son coincidencias por versión. Corresponde al responsable de la publicación revisar las rutas afectadas, los parches y las excepciones antes de aprobar el pase.
+
+| Grupo | Qué revisar |
+| --- | --- |
+| `cross-spawn` | Los avisos críticos identificados corresponden al lanzamiento de comandos en Windows. El laboratorio ejecuta Linux. Revisar también las máquinas de construcción. |
+| `dompurify`, `monaco-editor`, `es-toolkit` | Contrastar el uso de `SAFE_FOR_TEMPLATES` y del compilador de plantillas de la capa de compatibilidad. La búsqueda en el código de aplicación y el editor local no encontró usos directos de esas opciones. Verificar dependencias transitivas. |
+| `fabric`, `jsdom`, `parse5` | Distinguir el uso en navegador de la cadena opcional de procesamiento HTML de Node. Al actualizar, repetir la apertura de diseños anteriores y los ensayos de exportación. |
+| `next`, `ws`, `semver` | Revisar las versiones corregidas y el uso efectivo en el servidor autónomo. Repetir las pruebas de sesión, recursos, caché y WebSocket. |
+
+La comprobación cruzada del inventario público de dependencias de Pizarras en OSV encontró coincidencias para `cross-spawn`, `dompurify` y `es-toolkit`. Se consultaron solo nombres públicos y versiones de paquetes. El inventario local y el motor permanecen en la revisión verificada. Una actualización del motor requiere sus propios controles de formato, licencias, origen y colaboración.
+
 ## Orden de publicación
 
 1. **Identificar la versión instalada.** Confirmar el SHA en el servidor autorizado, verificar su ascendencia y revisar el delta completo. Si el despliegue es anterior a la revisión base, incluir sus manifiestos y dependencias. Guardar las comprobaciones e identificadores de las imágenes previas. No conservar secretos en el informe.
