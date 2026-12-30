@@ -39,6 +39,21 @@ const openBatch = async (leads: Lead[]) => {
   click(/Generar \d+ documento/)
   return onClose
 }
+
+// La primera descarga incluye la carga diferida de JSZip y la compresión.
+// Esperamos al cierre real de la operación, sin sondear el DOM por tiempo.
+const completeZip = async (onClose: Awaited<ReturnType<typeof openBatch>>, action: RegExp) => {
+  const closed = new Promise<void>(resolve => onClose.mockImplementationOnce(() => resolve()))
+  await act(async () => {
+    click(action)
+    await closed
+  })
+  expect(onClose).toHaveBeenCalledOnce()
+  const { default: JSZip } = await import('jszip')
+  const [blob] = vi.mocked(downloadBlob).mock.calls[0]
+  const archive = await JSZip.loadAsync(blob, { checkCRC32: true })
+  return Object.keys(archive.files)
+}
 let phrase: string
 const picture = (text: string) => ({
   canvasJson: { fabricJson: { objects: [{ type: 'Group', objects: [{ type: 'Textbox', text }] }] } },
@@ -122,8 +137,9 @@ it('reintenta solo los contactos pendientes y conserva el orden de las tres copi
   expect(rasterize).not.toHaveBeenCalled()
   expect(downloadBlob).not.toHaveBeenCalled()
   expect(onClose).not.toHaveBeenCalled()
-  click(/Reintentar/)
-  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  expect(await completeZip(onClose, /Reintentar/)).toEqual([
+    'Ana_Diploma.png', 'Luis_Diploma.png', 'Otra_oportunidad_Diploma.png',
+  ])
   expect(calls).toEqual(['a', 'b', 'b'].map(id => `/api/contacts/${id}/custom-fields`))
   expect(rasterize.mock.calls.map(([snapshot]) => snapshot)).toMatchObject([
     picture('Ana · Uno'), picture('Luis · Dos'), picture('Otra oportunidad · Uno'),
@@ -155,8 +171,9 @@ it('una alta en vivo no selecciona al nuevo ni genera la fila que quedó fuera d
   expect(screen.queryByText('Fila 50')).toBeNull()
   expect(screen.getByText('Leads seleccionados (49/50)')).toBeVisible()
   expect(downloadBlob).not.toHaveBeenCalled()
-  click(/^Generar 49 documentos$/)
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  expect(await completeZip(onClose, /^Generar 49 documentos$/)).toEqual(
+    leads.slice(0, 49).map((_, i) => `Fila_${i + 1}_Diploma.png`),
+  )
   expect(rasterize.mock.calls.map(([snapshot]) => snapshot)).toMatchObject(
     leads.slice(0, 49).map(item => picture(item.name)),
   )
