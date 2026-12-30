@@ -81,6 +81,46 @@ describe('media album boundaries', () => {
 })
 
 describe('album history and viewer', () => {
+  it.each([false, true])('keeps a contiguous virtual window on the original message during prepend (merges into album: %s)', merge => {
+    const rows = Array.from({ length: 200 }, (_, index) => photo(index,
+      merge && (index === 49 || index === 50) ? {} : { message_type: 'text', media_url: undefined }))
+    const anchor: { current: { id: string } | null } = { current: null }
+    const commits: (string | undefined)[] = []
+    const chatWindow = (start: number) => <div ref={viewport}>
+      <ConversationWindow rows={rows.slice(start)} ref={null} viewport={viewport} anchor={anchor}
+        onVirtualLayout={() => {
+          const row = viewport.current?.querySelector<HTMLElement>('[data-chat-message-id="row-50"],[data-chat-album-ids~="row-50"]')
+          commits.push(row?.dataset.chatMessageId)
+          // ChatPanel consumes this ref during the first layout of the new page.
+          anchor.current = null
+        }}>
+        {(message, _index, album) => <div key={message.id} data-chat-message-id={message.id} data-chat-album-ids={album?.ids} />}
+      </ConversationWindow>
+    </div>
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === viewport.current ? 540 : 46
+    })
+    const view = render(chatWindow(100))
+    view.rerender(chatWindow(50))
+    expect(viewport.current!.querySelector('[data-chat-message-id="row-50"]')).not.toBeNull()
+    viewport.current!.scrollTop = 24
+    fireEvent.scroll(viewport.current!)
+    commits.length = 0
+    anchor.current = { id: 'row-50' }
+    view.rerender(chatWindow(0))
+    expect(commits.length).toBeGreaterThan(0)
+    expect(new Set(commits)).toEqual(new Set([merge ? 'row-49' : 'row-50']))
+    const indexes = Array.from(viewport.current!.querySelectorAll<HTMLElement>('[data-index]'), node => Number(node.dataset.index))
+    expect(indexes.length).toBeLessThan(60)
+    expect(indexes).toEqual(indexes.map((_, i) => indexes[0] + i))
+    // After restoration a real scroll must take ownership of the window.
+    const before = commits.length
+    viewport.current!.scrollTop = 6500
+    fireEvent.scroll(viewport.current!)
+    expect(commits.length).toBeGreaterThan(before)
+    expect(commits.at(-1)).toBeUndefined()
+  })
+
   it('renders four tiles for 58 photos, preloads only two neighbors and downloads the selected message', () => {
     const rows = photos(58)
     const { container } = render(history(rows))

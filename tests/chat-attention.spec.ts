@@ -190,25 +190,39 @@ async function checkHistoryPosition(page: Page, variable: boolean) {
   await expect(message(0)).toBeInViewport()
   await expect(editor).toBeFocused()
   await page.keyboard.insertText('Borrador 1')
-  const position = (id: number) => message(id).locator('[data-chat-direction]').first().evaluate(async bubble => {
-    // Include late virtual measurements and read the bubble, excluding its date separator.
-    const viewport = bubble.closest('[data-chat-messages-viewport]')!
-    const samples: number[] = []
-    for (let frame = 0; frame < 10; frame++) {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      samples.push(bubble.getBoundingClientRect().top - viewport.getBoundingClientRect().top)
-    }
-    return samples.slice(-3)
-  })
   for (const offset of [50, 100, 150]) {
     await viewport.evaluate(el => { el.scrollTop = 24 })
     await expect.poll(() => offsets.at(-1)).toBe(offset)
-    const before = await position(offset - 1)
+    // Start sampling before releasing HTTP. Checking only the final position
+    // misses a flash of earlier messages while the virtualizer measures rows.
+    const probe = await viewport.evaluateHandle(async (el, id) => {
+      const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      const top = () => {
+        const bubble = el.querySelector(`[data-chat-message-id="row-${id}"] [data-chat-direction]`)
+        return bubble ? bubble.getBoundingClientRect().top - el.getBoundingClientRect().top : null
+      }
+      for (let frame = 0; frame < 10; frame++) await nextFrame()
+      const before = top()
+      const samples: (number | null)[] = []
+      const measure = () => {
+        samples.push(top())
+        frameID = requestAnimationFrame(measure)
+      }
+      let frameID = requestAnimationFrame(measure)
+      return async () => {
+        for (let frame = 0; frame < 10; frame++) await nextFrame()
+        cancelAnimationFrame(frameID)
+        return { before, samples }
+      }
+    }, offset - 1)
     release.get(offset)!()
     await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(500)
     await expect(message(offset - 1)).toBeInViewport()
-    const after = await position(offset - 1)
-    for (const top of after) expect(Math.abs(top - before[2]), 'desplazamiento de la burbuja en ' + offset).toBeLessThanOrEqual(1)
+    const { before, samples } = await probe.evaluate(finish => finish())
+    await probe.dispose()
+    expect(before).not.toBeNull()
+    expect(samples).not.toContain(null)
+    for (const top of samples) expect(Math.abs(top! - before!), 'desplazamiento de la burbuja en ' + offset).toBeLessThanOrEqual(1)
   }
   expect(await viewport.locator('[data-chat-message-id]').count()).toBeLessThan(60)
   if (variable) {

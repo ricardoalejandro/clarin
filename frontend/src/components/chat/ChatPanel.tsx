@@ -720,14 +720,20 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   }, [contactTyping])
   const pendingPrepend = useRef<ConversationAnchor | null>(null)
   const navigationEpoch = useRef(0)
-  const restoringEpoch = useRef<number | null>(null)
+  const restoringHistory = useRef<{ epoch: number; prepend?: ConversationAnchor; stable: number } | null>(null)
   const releaseHistoryPosition = () => {
-    if (restoringEpoch.current === navigationEpoch.current) {
+    if (restoringHistory.current?.epoch === navigationEpoch.current) {
       navigationEpoch.current++
-      restoringEpoch.current = null
+      restoringHistory.current = null
     }
   }
-  const restoreHistoryPosition = useCallback((anchor: ConversationAnchor | null) => {
+  const alignMeasuredPrepend = useCallback(() => {
+    const current = restoringHistory.current
+    if (!current?.prepend || current.epoch !== navigationEpoch.current) return
+    const result = restoreConversationAnchor(messagesContainerRef.current, current.prepend, activeChatIdRef.current, true)
+    if (result !== 'aligned') current.stable = 0
+  }, [])
+  const restoreHistoryPosition = useCallback((anchor: ConversationAnchor | null, prepend = false) => {
     if (!anchor || anchor.chatId !== activeChatIdRef.current) return
     const container = messagesContainerRef.current
     const epoch = ++navigationEpoch.current
@@ -737,17 +743,18 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     }
     // Measured rows can displace a restored bubble on the next layout.
     // Settle against its actual position and yield immediately to user input.
-    restoringEpoch.current = epoch
-    const align = (attempt: number, stable = 0) => {
+    const restoration = { epoch, prepend: prepend ? anchor : undefined, stable: 0 }
+    restoringHistory.current = restoration
+    const align = (attempt: number) => {
       if (epoch !== navigationEpoch.current || container !== messagesContainerRef.current) return
       const result = restoreConversationAnchor(container, anchor, activeChatIdRef.current, attempt < 6)
-      const aligned = result === 'aligned' ? stable + 1 : 0
-      if (!result || aligned >= 2 || attempt >= 6) {
-        restoringEpoch.current = null
+      restoration.stable = result === 'aligned' ? restoration.stable + 1 : 0
+      if (!result || restoration.stable >= 2 || attempt >= 6) {
+        restoringHistory.current = null
         return
       }
       if (result === 'missing') historyWindow.current?.reveal(anchor.id!, false)
-      requestAnimationFrame(() => align(attempt + 1, aligned))
+      requestAnimationFrame(() => align(attempt + 1))
     }
     align(0)
   }, [])
@@ -755,7 +762,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     const anchor = pendingPrepend.current
     if (!anchor) return
     pendingPrepend.current = null
-    restoreHistoryPosition(anchor)
+    restoreHistoryPosition(anchor, true)
   }, [messages, restoreHistoryPosition])
   const returnAnchorRef = useRef<ConversationAnchor | null>(null)
   const { actor, revalidate: revalidateSendActor } = useChatSendActor(personalPins.scope)
@@ -2527,7 +2534,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
     if (reachedBottom && chatId) void markDisplayedIncomingRead(chatId, messagesCacheRef.current.get(chatId)?.messages || messages)
     setIsFollowingLatest(current => current === nearBottom ? current : nearBottom)
     if (nearBottom) setPendingLatestMessages(0)
-    if (restoringEpoch.current !== navigationEpoch.current && container.scrollTop < 80 && hasMoreMessages && !historyError && !loadingMore && !loadingMoreRef.current) {
+    if (restoringHistory.current?.epoch !== navigationEpoch.current && container.scrollTop < 80 && hasMoreMessages && !historyError && !loadingMore && !loadingMoreRef.current) {
       loadOlderMessages()
     }
   }
@@ -3692,7 +3699,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
                       <p>Los mensajes nuevos de este grupo aparecerán aquí.</p>
                     </div>
                   )}
-                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} key={chatId} rows={visibleMessages} chat={chat} viewport={messagesContainerRef}
+                  <ConversationWindow ref={historyWindow} anchor={pendingPrepend} onVirtualLayout={alignMeasuredPrepend} key={chatId} rows={visibleMessages} chat={chat} viewport={messagesContainerRef}
                     active={isActive} onOpenSender={isGroupChat(chat) && !selectedMessage ? openSender : undefined} target={activeSearchMessageId} author={isGroupChat(chat) ? undefined : getChatDisplayName(chat)}
                     loadEarlier={!searchWindowMessages && !loading && !loadingMore && !historyError && hasMoreMessages ? loadOlderMessages : undefined}>
                     {(msg, idx, album) => {
