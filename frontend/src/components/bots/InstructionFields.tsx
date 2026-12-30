@@ -179,14 +179,15 @@ export function InstructionFields({ instructions, onChange, onDesign, disabled, 
         const toggle = row.disabled ? 'Reanudar instrucción' : 'Pausar instrucción'
         const Toggle = row.disabled ? Play : Pause
         return <li key={row.id} className="flex min-w-0 items-center p-1">
-          <button type="button" disabled={disabled} aria-label={'Editar instrucción ' + (index + 1)} title="Editar instrucción"
-            aria-describedby={description} onClick={() => setAction({ mode: 'edit', row })}
+          <button type="button" disabled={disabled} title="Editar instrucción"
+            onClick={() => setAction({ mode: 'edit', row })}
             className="flex min-h-11 min-w-0 flex-1 items-start gap-2.5 rounded-xl p-2 text-left transition-colors hover:bg-slate-50 focus-visible:outline-emerald-700 disabled:opacity-50 motion-reduce:transition-none">
             <PencilLine aria-hidden size={15} className="mt-0.5 shrink-0 text-slate-500" />
+            <span className="sr-only">Editar instrucción</span>
             <span id={description} className="min-w-0 flex-1">
               <span className={'line-clamp-3 whitespace-pre-line leading-5 [overflow-wrap:anywhere] ' + (row.disabled ? 'text-slate-500' : 'text-slate-800')}>{row.text}</span>
               <span className={'mt-1 flex items-center gap-1.5 text-[11px] font-medium ' + (row.disabled ? 'text-amber-800' : 'text-emerald-700')}>
-                <span aria-hidden className="tabular-nums text-slate-500">Regla {index + 1}</span>
+                <span className="tabular-nums text-slate-500">Regla {index + 1}</span>
                 <span className="h-1.5 w-1.5 rounded-full bg-current" />{row.disabled ? 'Pausada' : 'Activa'}
               </span>
             </span>

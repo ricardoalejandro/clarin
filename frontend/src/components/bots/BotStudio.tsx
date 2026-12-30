@@ -308,7 +308,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
       </div>
       {!interrupted && <button type="button" className={quiet + (compact ? ' !px-2' : '')} title="Flujos clásicos" aria-label="Flujos clásicos" disabled={saving} onClick={() => protect(onLegacy)}><Workflow size={16} />{width >= 700 && 'Flujos clásicos'}</button>}
       {!interrupted && <button type="button" className={quiet + ' !px-2'} aria-label="Actualizar asistentes" title="Actualizar asistentes" onClick={refresh} disabled={saving}><RefreshCw size={16} className={busy === 'load' ? 'motion-safe:animate-spin' : ''} /></button>}
-      {!!data && !denied && !interrupted && <button type="button" title={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} aria-label={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} className={(data.configured ? secondary : primary) + (compact ? ' !gap-1.5 !px-2' : '')} disabled={blocked} onClick={() => show('openai')}>
+      {!!data && !denied && !interrupted && <button type="button" title={data.configured ? 'Gestionar clave de OpenAI' : 'Conectar OpenAI'} aria-label={data.configured ? 'OpenAI · Clave compartida de la cuenta' : 'Conectar OpenAI'} className={(data.configured ? secondary : primary) + (compact ? ' !gap-1.5 !px-2' : '')} disabled={blocked} onClick={() => show('openai')}>
         {width >= 318 && <KeyRound size={16} />}{!compact && !data.configured && 'Conectar '}OpenAI{data.configured && layout.chat && ' · Clave compartida'}
         {data.configured && width >= 318 && <span className={'h-2 w-2 rounded-full ' + (keyAvailable ? 'bg-emerald-500' : 'bg-amber-500')} />}
       </button>}

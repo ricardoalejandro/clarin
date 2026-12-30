@@ -81,7 +81,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
         onClick={() => { editQuestion(''); setTurns([]); composer.current?.focus() }}><RotateCcw size={16} /></button>
     </header>
-    <div ref={transcript} role="log" aria-label="Mensajes de prueba" aria-live="polite" className="wa-chat-bg flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-4">
+    <div ref={transcript} tabIndex={0} role="log" aria-label="Mensajes de prueba" aria-live="polite" className="wa-chat-bg flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 py-4 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700">
       <span className="mx-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-sm">
         <LockKeyhole size={12} aria-hidden /> Sin enviar a WhatsApp
       </span>

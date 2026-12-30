@@ -113,7 +113,8 @@ export function DesignChat({ profile, snapshot, visible, busy, stale, sending, o
       <button type="button" className={quiet + ' !px-2'} aria-label="Reiniciar configuración por chat" title="Reiniciar chat sin tocar el borrador"
         disabled={busy || (!turns.length && !question)} onClick={clear}><RotateCcw size={16} /></button>
     </header>
-    <div ref={log} className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-3 py-4">
+    <div ref={log} role="group" aria-label="Conversación de diseño" tabIndex={0}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 px-3 py-4 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700">
       {!turns.length && !sending && <div className="mx-auto flex min-h-full max-w-sm flex-col justify-center px-1 py-3">
         <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl border border-emerald-100 bg-white text-emerald-700 shadow-sm"><Sparkles size={23} /></div>
         <h3 className="text-base font-semibold tracking-tight text-slate-900">{profile.topics ? '¿Qué quieres mejorar?' : '¿Cómo quieres que atienda?'}</h3>

@@ -29,7 +29,7 @@ const field = () => screen.getByRole('textbox', { name: 'Instrucción' })
 const write = (value: string) => fireEvent.change(field(), { target: { value } })
 
 describe('Instrucciones del borrador', () => {
-  it.each(['Añadir instrucción', 'Editar instrucción 1'])('protege el texto local y recupera el foco tras cancelar la salida de %s', async action => {
+  it.each(['Añadir instrucción', /^Editar instrucción .*Regla 1 (Activa|Pausada)$/])('protege el texto local y recupera el foco tras cancelar la salida de %s', async action => {
     const { onPending, onChange, suspend } = setup([row(1)])
     click(action)
     const original = action === 'Añadir instrucción' ? '' : 'Regla 1'
@@ -85,21 +85,22 @@ describe('Instrucciones del borrador', () => {
     expect(onChange).toHaveBeenCalledOnce()
     expect(onChange).toHaveBeenCalledWith([{ id: expect.stringMatching(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/), text: selected }])
     update()
-    expect(button('Editar instrucción 1')).toHaveFocus()
+    expect(button(/^Editar instrucción .*Regla 1 (Activa|Pausada)$/)).toHaveFocus()
     expect(screen.getByText('Activa')).toBeVisible()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('pausa, edita y reanuda la misma regla sin alterar las demás ni sus posiciones', () => {
-    const rows = [row(1), row(2), row(3)]
+    const rows = [row(1), row(2, 'Pregunta por la sede.'), row(3)]
     const { onChange, update } = setup(rows)
     click('Pausar instrucción 2')
     const paused = { ...rows[1], disabled: true }
     expect(onChange).toHaveBeenCalledWith([rows[0], paused, rows[2]])
     update()
-    expect(button('Editar instrucción 2')).toHaveAccessibleDescription(/Regla 2 Pausada/)
+    expect(button(/^Editar instrucción .*Regla 2 (Activa|Pausada)$/)).toHaveAccessibleName('Editar instrucción Pregunta por la sede. Regla 2 Pausada')
+    expect(button('Reanudar instrucción 2')).toHaveAccessibleDescription(/Regla 2 Pausada/)
     expect(screen.getByText(/revisar las instrucciones pausadas con IA/)).toBeVisible()
-    click('Editar instrucción 2')
+    click(/^Editar instrucción .*Regla 2 (Activa|Pausada)$/)
     expect(field()).toHaveValue(rows[1].text)
     expect(button('Guardar')).toBeDisabled()
     const text = 'Saluda al inicio.\nUsa un tono cordial.'
@@ -114,7 +115,7 @@ describe('Instrucciones del borrador', () => {
     expect(onChange).toHaveBeenLastCalledWith([rows[0], { ...rows[1], text, disabled: false }, rows[2]])
     update()
     expect(screen.getAllByText('Activa')).toHaveLength(3)
-    expect(rows[1]).toEqual(row(2))
+    expect(rows[1]).toEqual(row(2, 'Pregunta por la sede.'))
   })
 
   it('confirma antes de eliminar, conserva las filas contiguas y devuelve la lista vacía explícita', () => {
@@ -129,7 +130,7 @@ describe('Instrucciones del borrador', () => {
     click('Eliminar')
     expect(onChange).toHaveBeenCalledWith([rows[1]])
     update()
-    expect(button('Editar instrucción 1')).toHaveFocus()
+    expect(button(/^Editar instrucción .*Regla 1 (Activa|Pausada)$/)).toHaveFocus()
     click('Eliminar instrucción 1')
     click('Eliminar')
     expect(onChange).toHaveBeenLastCalledWith([])
@@ -175,14 +176,14 @@ describe('Instrucciones del borrador', () => {
     expect(onChange).not.toHaveBeenCalled()
     update(rows)
     expect(button('Añadir instrucción')).toBeDisabled()
-    click('Editar instrucción 1')
+    click(/^Editar instrucción .*Regla 1 (Activa|Pausada)$/)
     write('Una regla corta.')
     click('Guardar')
     update()
     expect(button('Añadir instrucción')).toBeEnabled()
     update(Array.from({ length: maxInstructions }, (_, i) => row(i)))
     expect(button('Añadir instrucción')).toBeDisabled()
-    expect(button('Editar instrucción 20')).toBeEnabled()
+    expect(button(/^Editar instrucción .*Regla 20 (Activa|Pausada)$/)).toBeEnabled()
   })
 
   it('respeta el bloqueo también dentro del portal y protege una edición ante una actualización externa', () => {
@@ -190,7 +191,7 @@ describe('Instrucciones del borrador', () => {
     const { onChange, update } = setup(rows, true)
     screen.getAllByRole('button').forEach(control => expect(control).toBeDisabled())
     update(rows)
-    click('Editar instrucción 1')
+    click(/^Editar instrucción .*Regla 1 (Activa|Pausada)$/)
     write('Cambios pendientes')
     update(rows, true)
     expect(field()).toBeDisabled()
