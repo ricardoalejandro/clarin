@@ -56,12 +56,20 @@ func (j *AIDelivery) classifyTurn(ctx context.Context, tx pgx.Tx) error {
 		var reflected bool
 		// Redirects are deliberately excluded from the model's history.
 		// They still need echo protection, but must never authorize a transfer.
-		err := tx.QueryRow(ctx, `SELECT CASE WHEN prev.handoff_action<>'' AND right(sent.body,length($6::text))=$6 THEN prev.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END,
+		err := tx.QueryRow(ctx, `SELECT CASE WHEN prev.handoff_action<>'' AND right(sent.body,length($6::text))=$6
+			-- A "yes" quoting another message answers that question, even if
+			-- a handoff was offered more recently. Check the whole burst.
+			AND NOT EXISTS (
+				SELECT FROM messages fragment
+				WHERE fragment.account_id=src.account_id AND fragment.chat_id=src.chat_id
+				  AND fragment.id=ANY($7::uuid[]) AND nullif(fragment.quoted_message_id,'') IS NOT NULL
+				  AND fragment.quoted_message_id IS DISTINCT FROM sent.message_id
+			) THEN prev.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END,
 			lower(trim(coalesce(sent.body,'')))=lower(trim($5::text))
 			FROM ai_bot_runs src
 			JOIN messages current ON current.account_id=src.account_id AND current.chat_id=src.chat_id AND current.id=$3
 			JOIN LATERAL (
-			  SELECT m.id,m.status,m.is_revoked,m.is_edited,m.sender,m.is_from_me,m.created_at,m.body
+			  SELECT m.id,m.message_id,m.status,m.is_revoked,m.is_edited,m.sender,m.is_from_me,m.created_at,m.body
 			  FROM messages m WHERE m.account_id=src.account_id AND m.chat_id=src.chat_id
 			    AND m.created_at<current.created_at
 			    AND m.timestamp>=current.timestamp-interval '16 minutes'
@@ -78,7 +86,7 @@ func (j *AIDelivery) classifyTurn(ctx context.Context, tx pgx.Tx) error {
 				AND ((prev.handoff_action IN ('prompt','offer') AND prev.confirmation_expires_at>clock_timestamp())
 				   OR (prev.handoff_action='' AND prev.handoff_reason IN ('policy','unsafe')))
 				AND prev.created_at>now()-interval '16 minutes' AND ($4::timestamptz IS NULL OR prev.created_at>$4)
-			WHERE src.account_id=$1 AND src.id=$2`, j.Run.Account, j.Run.ID, j.IncomingIDs[0], j.contextAfter(), j.Question, j.Profile.HandoffQuestion()).Scan(&j.PendingOffer, &reflected)
+			WHERE src.account_id=$1 AND src.id=$2`, j.Run.Account, j.Run.ID, j.IncomingIDs[0], j.contextAfter(), j.Question, j.Profile.HandoffQuestion(), j.IncomingIDs).Scan(&j.PendingOffer, &reflected)
 		if err == nil && reflected {
 			return ErrAIBotLoop
 		}

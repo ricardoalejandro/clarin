@@ -33,6 +33,7 @@ func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResp
 	bots.Get("/conversation", s.getAIBotConversation)
 	s.registerAIMemoryRoutes(bots)
 	s.registerAIImageRoutes(bots)
+	s.registerAIQualityRoutes(bots)
 	bots.Put("/openai", s.aiBotKey)
 	bots.Delete("/openai", s.aiBotKey)
 	bots.Post("/design", s.designAIBot(design))
@@ -310,12 +311,23 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			AwaitingConfirmation bool               `json:"awaiting_confirmation"`
 			ConfirmationToken    string             `json:"confirmation_token"`
 			KnowledgeVersion     string             `json:"knowledge_version"`
+			QualityCase          bool               `json:"quality_case"`
 		}
 		if !aiJSON(c, &in, 32<<10) || len(in.History) > aibot.MaxTurns {
 			return aiBad(c, 400, "Conversación de prueba no válida.")
 		}
 		change, valid := in.change(c)
 		in.Question = strings.TrimSpace(in.Question)
+		if in.QualityCase {
+			if len(in.History) != 0 || in.AwaitingConfirmation || in.ConfirmationToken != "" || in.KnowledgeVersion != "" {
+				return aiBad(c, 400, "Prueba el caso con una sola pregunta, sin historial.")
+			}
+			question, err := repository.NormalizeAIQualityQuestion(in.Question)
+			if err != nil {
+				return aiBad(c, 400, err.Error())
+			}
+			in.Question = question
+		}
 		if !valid || in.Question == "" || !domain.SafeAIBotText(in.Question, domain.AIBotMaxMessage) {
 			return aiBad(c, 400, "Indica una pregunta de hasta 2000 caracteres sin incluir claves.")
 		}
@@ -331,7 +343,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		actor := aiActor(c)
 		scope := aiTrialScope(actor, change)
 		pending := in.AwaitingConfirmation && validTrialConfirmation(cipher, scope, in.ConfirmationToken, time.Now())
-		if in.AwaitingConfirmation || domain.AIBotHandoffNeeded(in.Question) || domain.AIBotInjection(in.Question) {
+		if in.AwaitingConfirmation || domain.AIBotHandoffNeeded(in.Question) {
 			profile, err := s.repos.Bot.AITrialHandoffProfile(c.Context(), actor, change)
 			if err != nil {
 				return aiFailure(c, err)
@@ -342,7 +354,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 				if local.HandoffReason == "accepted" && !pending {
 					local = profile.HandoffReply("requested")
 				}
-				return aiTrialResponse(c, cipher, scope, local, true, "")
+				return aiTrialResponse(c, cipher, scope, local, true, "", in.QualityCase)
 			}
 		}
 		trial, err := s.repos.Bot.ReserveAITrial(c.Context(), actor, change)
@@ -370,13 +382,17 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		} else {
 			err = errors.New("credential unavailable")
 		}
-		if finalErr := s.repos.Bot.CompleteAITrial(c.Context(), actor, change, trial.Run, answer, err); finalErr != nil {
+		complete := s.repos.Bot.CompleteAITrial
+		if in.QualityCase {
+			complete = s.repos.Bot.CompleteAIComparison
+		}
+		if finalErr := complete(c.Context(), actor, change, trial.Run, answer, err); finalErr != nil {
 			return aiFailure(c, finalErr)
 		}
 		if err != nil {
 			return aiFailure(c, err)
 		}
-		return aiTrialResponse(c, cipher, scope, answer, false, trial.KnowledgeVersion)
+		return aiTrialResponse(c, cipher, scope, answer, false, trial.KnowledgeVersion, in.QualityCase)
 	}
 }
 

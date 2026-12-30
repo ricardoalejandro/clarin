@@ -6,6 +6,8 @@
 - Consulta resultados y crea campañas, conjuntos de anuncios y anuncios en pausa. La activación requiere una confirmación aparte. Las opciones disponibles dependen de los permisos de Meta.
 
 ### Clarín Agents
+- En Prueba privada puedes ver cómo interpretó el agente tu pregunta. Guarda un caso, indica qué esperabas y vuelve a probarlo al cambiar las instrucciones.
+- Preguntar si hace falta un asesor para inscribirse ya no activa un pase por mencionar al asesor. Si alguien contesta «ok» a una oferta de atención humana, el agente vuelve a preguntar.
 - El agente pide confirmación con el texto que configuraste antes de pasar la conversación al equipo. Las preguntas ajenas al negocio reciben una orientación y el chat sigue disponible.
 - En WhatsApp → Excepciones puedes indicar qué números dejar para atención manual. En Conversaciones puedes buscar por nombre o teléfono, ver quién atiende y reanudar un chat.
 - En Conocimiento puedes subir imágenes, revisar su contenido con IA y elegir cuándo compartirlas. Prueba la respuesta con su imagen antes de publicarla.

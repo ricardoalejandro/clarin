@@ -150,6 +150,7 @@ func TestVersionedAIBotsUpgrade(t *testing.T) {
 	valid(aiAgentReplyFallbackMigrationCheck, false)
 	exec("ROLLBACK TO before_fallback_drift")
 	valid(aiAgentImagesMigrationCheck, true)
+	checkAIQualityUpgrade(t, tx, exec, valid)
 	exec("SAVEPOINT before_image_drift; DROP TRIGGER clarin_storage_inventory_change ON ai_agent_images")
 	valid(aiAgentImagesMigrationCheck, false)
 	exec("ROLLBACK TO before_image_drift; ALTER TABLE ai_agent_images DROP CONSTRAINT ai_image_lifecycle")

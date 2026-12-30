@@ -77,6 +77,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const [side, setSide] = useState<'design' | 'test'>()
   const [designPending, setDesignPending] = useState(false)
   const [instructionPending, setInstructionPending] = useState(false)
+  const [casePending, setCasePending] = useState(false)
   const [designSession, setDesignSession] = useState(0)
   const returningFromDevices = useRef(false)
   const [dialog, setDialog] = useState<Dialog>()
@@ -132,7 +133,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     if (!editing && data?.bots[0]) setEditing(editorFor(data.bots[0]))
   }, [denied, interrupted, data, editing])
 
-  const exit = useDraftNavigation((unsaved || instructionPending) && !denied, editing, designPending || instructionPending)
+  const exit = useDraftNavigation((unsaved || instructionPending || casePending) && !denied, editing, designPending || instructionPending || casePending)
 
   // Refresh device availability after linking in another tab without resetting
   // the editor, the selected audience, or either of the private conversations.
@@ -455,7 +456,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               if (fields.current) fields.current.scrollTop = 0
             }} />
           <TrialChat account={account} user={user} key={editor.id + ':' + editor.revision + ':' + data.key_revision + ':' + (draft.model || snapshot.model)} visible={chat === 'test'} bot={bot} profile={draft}
-            busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile || editor.revision !== bot?.revision} snapshot={snapshot} onKey={() => show('openai')}
+            onCasePending={setCasePending} suspendDialog={exit.confirming}
+            busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile || editor.revision !== bot?.revision} snapshot={snapshot} onKey={() => show('openai')} onAccessFailure={accessFailure}
             example={example} onExampleUsed={()=>setExample(undefined)}
             onAsk={(question, history, context) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history, ...context } })}
             onChannel={activePage === 'channel' ? undefined : () => setSection('channel')} />
@@ -472,7 +474,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         <button type="button" className={quiet} onClick={exit.stay}>Seguir editando</button>
         <button type="button" className={button + ' bg-rose-700 text-white hover:bg-rose-800'} onClick={exit.leave}>Salir sin guardar</button>
       </>}>
-      <p className="text-sm leading-6">Si sales, perderás las ediciones sin guardar y las propuestas del chat.</p>
+      <p className="text-sm leading-6">{casePending ? 'Si sales, perderás el caso de prueba y los demás cambios sin guardar.' : 'Si sales, perderás las ediciones sin guardar y las propuestas del chat.'}</p>
     </AdminFormDialog>}
     {dialog && ['discard', 'delete', 'activate', 'pause'].includes(dialog) && <AdminFormDialog open size="role"
         title={dialog === 'discard' ? '¿Descartar los cambios?' : dialog === 'pause' ? '¿Pausar el agente?' : dialog === 'delete' ? '¿Eliminar el agente?' : 'Confirmar publicación'}
@@ -500,7 +502,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           {live?.active && <p>Los cambios se aplicarán en WhatsApp al +{live.phone}.</p>}
         </div>}
         {dialog === 'pause' && <p className="text-sm leading-6">Dejará de responder en +{live?.phone}. Se conservarán el perfil, el canal y los chats. Los envíos ya entregados al proveedor no se pueden cancelar.</p>}
-        {dialog === 'delete' && <p className="text-sm leading-6">Se eliminarán el perfil y su configuración de canal. Se conservarán la clave de la cuenta y las conversaciones. Esta acción no se puede deshacer.</p>}
+        {dialog === 'delete' && <p className="text-sm leading-6">Se eliminarán el perfil, sus casos de prueba y la configuración de canal. Se conservarán la clave de la cuenta y las conversaciones. Esta acción no se puede deshacer.</p>}
         {dialog === 'discard' && <p className="text-sm leading-6">Puedes cancelar para volver al borrador.</p>}
         {error && <p className="mt-3 text-sm text-rose-700" role="alert">{error}</p>}
       </AdminFormDialog>}

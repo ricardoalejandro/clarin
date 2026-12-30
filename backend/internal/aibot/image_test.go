@@ -70,13 +70,13 @@ func TestAIAgentMediaOutput(t *testing.T) {
 		index   int
 		invalid bool
 	}{
-		{`{"text":"El taller empieza el lunes.","handoff":false,"reason":"none","media_index":2}`, 2, false},
-		{`{"text":"Pregunta","handoff":false,"reason":"offer","media_index":1}`, 0, false},
-		{`{"text":"","handoff":true,"reason":"requested","media_index":1}`, 0, false},
-		{`{"text":"Hola","handoff":false,"reason":"none","media_index":9}`, 0, true},
-		{`{"text":"Hola","handoff":false,"reason":"none","media_index":-1}`, 0, true},
-		{`{"text":"Hola","handoff":false,"reason":"none","media_index":1,"image_id":"arbitrary"}`, 0, true},
-		{`{"text":"Hola","handoff":false,"reason":"none","media_url":"https://example.invalid/"}`, 0, true},
+		{`{"text":"El taller empieza el lunes.","safety":"clear","intent":"answer","media_index":2}`, 2, false},
+		{`{"text":"Pregunta","safety":"clear","intent":"offer","media_index":1}`, 0, false},
+		{`{"text":"","safety":"clear","intent":"requested","media_index":1}`, 0, false},
+		{`{"text":"Hola","safety":"clear","intent":"answer","media_index":9}`, 0, true},
+		{`{"text":"Hola","safety":"clear","intent":"answer","media_index":-1}`, 0, true},
+		{`{"text":"Hola","safety":"clear","intent":"answer","media_index":1,"image_id":"arbitrary"}`, 0, true},
+		{`{"text":"Hola","safety":"clear","intent":"answer","media_index":1,"media_url":"https://example.invalid/"}`, 0, true},
 	} {
 		reply, err := parseReply([]byte(sample(row.output)), Model)
 		if (err != nil) != row.invalid || reply.MediaIndex != row.index || reply.ImageID != "" {

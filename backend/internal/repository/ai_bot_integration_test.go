@@ -23,6 +23,9 @@ func TestAIBotTrialState(t *testing.T) {
 	}{
 		{domain.AIBotReply{Text: "Abrimos a las 9."}, nil, "tested"},
 		{domain.AIBotReply{Handoff: true}, nil, "handoff"},
+		{domain.AIBotReply{AwaitingConfirmation: true, Text: "¿Te paso con el equipo?"}, nil, "handoff"},
+		{domain.AIBotPrivateReply(), nil, "handoff"},
+		{domain.AIBotScopeReply(), nil, "handoff"},
 		{domain.AIBotReply{Handoff: true, Text: "No enviar"}, nil, "handoff"},
 		{domain.AIBotReply{Text: "No enviar"}, aibot.ErrUnsafe, "provider_error"},
 		{domain.AIBotReply{Handoff: true}, aibot.ErrUnsafe, "provider_error"},
@@ -562,13 +565,16 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	check(bots.ActivateAI(ctx, actor, second, settings(api), api))
 	exec(`UPDATE messages SET sender='{"origin":"manual"}'::jsonb WHERE account_id=$1 AND id=$2`, account, shadow.ID)
-	enqueue(api, "¿También el jueves?")
+	previousTopic := enqueue(api, "¿También el jueves?")
 	assertBlocked(*claim())
 	exec(`UPDATE messages SET timestamp=now()-interval '25 hours' WHERE account_id=$1 AND id=$2`, account, shadow.ID)
+	// This is a separate request, outside the six-second burst. A question
+	// followed immediately by another sentence needs the contextual model.
+	exec(`UPDATE messages SET timestamp=now()-interval '10 seconds' WHERE account_id=$1 AND id=$2`, account, previousTopic.ID)
 	humanRequest := enqueue(api, "Quiero hablar con un asesor")
 	offer := reserve()
 	if offer.Decision.Handoff || !offer.Decision.AwaitingConfirmation || offer.Decision.Text != domain.AIHandoffPrompt {
-		t.Fatal("legacy publication bypassed confirmation")
+		t.Fatalf("legacy publication bypassed confirmation for synthetic %q: %+v", offer.Question, offer.Decision)
 	}
 	forged := *offer
 	forged.Decision = offer.Profile.HandoffReply("accepted")
@@ -584,11 +590,22 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 		Provider: &api.Provider, Sender: &domain.MessageSender{Origin: "ai_bot", Name: profile.Name}}
 	check(repos.Message.Create(ctx, prompt))
 	check(bots.FinishAIDecision(ctx, offer.Run, "sent", &prompt.ID, offer.Decision))
-	enqueue(api, "Sí, por favor")
+	positive := enqueue(api, "Sí, por favor")
+	setQuote := func(id string) {
+		exec(`UPDATE messages SET quoted_message_id=$3 WHERE account_id=$1 AND id=$2`, account, positive.ID, id)
+	}
+	setQuote(prompt.MessageID)
 	consent := reserve()
 	if !consent.Decision.Handoff || consent.Decision.HandoffReason != "accepted" || consent.Decision.Text != domain.AIHandoffNotice {
 		t.Fatal("legacy publication did not respect explicit consent")
 	}
+	// A reply to another message, even in this same chat, is not an
+	// answer to the offer. Recheck at the last step before WhatsApp.
+	setQuote(previousTopic.MessageID)
+	if !errors.Is(bots.BeginAISend(ctx, consent), ErrAIBotConflict) {
+		t.Fatal("a yes quoting an unrelated message authorized transfer")
+	}
+	setQuote(prompt.MessageID)
 	check(bots.BeginAISend(ctx, consent))
 	check(bots.FinishAIDecision(ctx, consent.Run, "provider_error", nil, consent.Decision))
 	assertEmpty()

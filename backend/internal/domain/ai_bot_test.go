@@ -105,7 +105,7 @@ func TestAIBotInstructionValidation(t *testing.T) {
 }
 
 func TestAIBotLimitsAndEscalation(t *testing.T) {
-	for _, question := range []string{"¿Un asesor, por favor?", "asesora", "Quiero hablar con una persona", "No me escriban", "No quiero más mensajes", "Quiero hablar con alguien", "Quiero una persona", "STOP", "operadora", "Un agente", "sk-" + strings.Repeat("a", 20), strings.Repeat("ñ", AIBotMaxMessage+1)} {
+	for _, question := range []string{"¿Un asesor, por favor?", "asesora, por favor", "Quiero hablar con una persona", "No me escriban", "No quiero más mensajes", "Quiero hablar con alguien", "Quiero una persona", "STOP", "operadora por favor", "Quisiera un agente", "sk-" + strings.Repeat("a", 20), strings.Repeat("ñ", AIBotMaxMessage+1)} {
 		if !AIBotHandoffNeeded(question) {
 			t.Fatal("expected handoff")
 		}
@@ -161,7 +161,7 @@ func TestAIBotLoopAndOptOut(t *testing.T) {
 	if !AIBotLoop(" DE 9 a   17. ", history) || !AIBotLoop("Horario", history) || AIBotLoop("¿El martes?", history) || AIBotLoop("Horario", nil) {
 		t.Fatal("echo or repetitive relay guard")
 	}
-	if !AIBotOptOut("¡No me escriban!") || AIBotOptOut("Quisiera hablar con una asesora") || !AIBotHandoffNeeded("Una asesora") {
+	if !AIBotOptOut("¡No me escriban!") || AIBotOptOut("Quisiera hablar con una asesora") || !AIBotHandoffNeeded("Una asesora, por favor") {
 		t.Fatal("opt-out must remain distinct from ordinary handoff")
 	}
 }
@@ -169,14 +169,14 @@ func TestAIBotLoopAndOptOut(t *testing.T) {
 func TestAIBotSpanishOptOut(t *testing.T) {
 	for _, question := range []string{
 		"¿Tienen habitaciones en temporada baja?", "¿Cuándo baja el precio?",
-		"Tarifas en baja temporada", "¿Ese producto baja de precio?",
+		"¿La charla es en la planta baja?", "¿Se puede entrar por la parte baja de la calle?", "¿Hay descuentos si la asistencia baja en junio?", "Tarifas en baja temporada", "¿Ese producto baja de precio?",
 	} {
 		if AIBotHandoffNeeded(question) || AIBotOptOut(question) {
 			t.Errorf("ordinary question blocked: %q", question)
 		}
 	}
 	for _, request := range []string{
-		"BAJA", "Dar de baja", "¡No me escribas!", "No me escriba", "No me escriban",
+		"BAJA", "Baja, por favor", "Deseo la baja", "Quiero darme de baja", "Dénme de baja", "No deseo recibir más mensajes", "Cancelar mi suscripción", "Por favor, baja", "Dar de baja", "Por favor darme de baja", "Ya no deseo recibir mensajes. Baja", "¡No me escribas!", "No me escriba", "No me escriban",
 		"no me contacten", "No me contactes", "No me  envíes más mensajes",
 		"En temporada baja, no me escribas", "BAJA. En temporada baja", "Baja el precio. STOP",
 		"Es temporada baja, quiero darme de baja", "NO ME\nESCRIBAS", "BAJA\nEl precio es muy alto",

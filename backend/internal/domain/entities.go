@@ -836,6 +836,14 @@ type WhatsAppConversationWindow struct {
 	CanReply                       bool       `json:"can_reply"`
 }
 
+// AIQualityCase is a synthetic example for a private, single-question test.
+// It never becomes part of the agent's instructions or customer memory.
+type AIQualityCase struct {
+	ID       uuid.UUID `json:"id"`
+	Question string    `json:"question"`
+	Expected string    `json:"expected"`
+}
+
 // BotFlow represents a lead/chat bot definition independent from legacy automations.
 type BotFlow struct {
 	ID               uuid.UUID              `json:"id"`

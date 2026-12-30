@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
+import type { Outcome } from './trialQuality'
 import { trialFailure, validSnapshot, type Snapshot, type Profile } from './botStudio'
 
 export type BotRequest = 'save' | 'key' | 'activate' | 'pause' | 'delete' | 'test' | 'design'
-export type AccessInterruption = { action: BotRequest | 'load' | 'conversations'; savedId?: string }
+export type AccessInterruption = { action: BotRequest | 'load' | 'conversations' | 'cases'; savedId?: string }
 type Mutation = {
   action: BotRequest
   path: string
@@ -13,7 +14,7 @@ type Mutation = {
   data: unknown
 }
 export type Proposal = { message: string; profile: Profile }
-export type BotResult = { bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
+export type BotResult = { outcome?: Outcome; bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
 export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted

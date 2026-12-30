@@ -16,14 +16,29 @@ En **Agentes IA** se gestionan agentes por cuenta. Los **Flujos clásicos** sigu
 
 Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus indicaciones y hasta tres intercambios recientes de ese chat. El configurador puede proponer cambios de nombre, tono, personalidad, temas, límites, datos verificados, ejemplos, atención humana e instrucciones. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. El modelo no se entrena con el historial de la cuenta.
 
+### Revisar cómo entendió una consulta
+
+En **Prueba privada** verás si el agente respondió, pidió una aclaración, ofreció atención humana, orientó la consulta hacia el negocio, protegió la privacidad o adjuntó una imagen.
+
+1. Pulsa **Guardar caso** bajo una respuesta o abre **Casos de prueba → Nuevo caso**. Escribe una pregunta ficticia que se entienda por sí sola. Evita nombres reales, teléfonos, correos y claves. El filtro detecta algunos formatos habituales de datos sensibles. Revisa lo escrito antes de guardarlo.
+2. Elige qué debería hacer el agente. Para «¿Necesito hablar con una persona para inscribirme?» elige **Responde la consulta** si tu información verificada explica cómo inscribirse. Para «Quiero hablar con una persona» elige **Ofrece atención humana**.
+3. Revisa el perfil si hace falta, guarda el borrador y pulsa **Probar** junto al caso. Compara el tipo de respuesta y lee el texto. Una coincidencia de tipo no garantiza que los detalles sean correctos. Los casos nunca se usan como instrucciones ni como ejemplos para el modelo.
+4. Los administradores de la cuenta pueden compartir hasta 30 casos de 600 caracteres por agente. Se conserva la pregunta con el resultado esperado. La comparación visible es temporal. Si eliminas el agente, se eliminan sus casos.
+
+Cada comparación arranca sin historial ni confirmaciones pendientes. Si necesita a OpenAI consume parte del mismo cupo de pruebas. Guardar, consultar y eliminar casos no consumen consultas. La comparación no valida un borrador para publicarlo ni modifica la conversación de prueba, la memoria o la atención en WhatsApp. Para comprobar varias respuestas seguidas, usa el chat de **Prueba privada**.
+
 ### Confirmar antes de pasar al equipo
 
 1. En **Atención humana** (o **Equipo**), edita **Antes de derivar** y **Cuando acepta**. Todos los agentes, incluidos los publicados anteriormente, preguntan antes de transferir. Se respeta tu redacción. Si el primer texto carece de una pregunta, Clarín añade una al final. Los campos vacíos usan el texto sugerido. Incluye el tiempo de espera previsto en tu pregunta.
 2. En **Prueba privada**, escribe «Quiero hablar con una persona». Elige «No, gracias» y comprueba que la atención continúa. Repite la solicitud y responde «Sí, por favor». Solo ahora verás el segundo mensaje y la derivación simulada.
-3. El consentimiento vale para esa pregunta, esa conversación y esa línea durante 10 minutos. Si la persona cambia de tema, un «sí» posterior no confirma la invitación anterior. Ni el modelo ni un historial escrito por el cliente pueden aprobar el pase. Si la pregunta fue rechazada, revocada o editada, el agente no transfiere.
+3. El consentimiento vale para esa pregunta, esa conversación y esa línea durante 10 minutos. «Ok», «¿sí?» y un «sí» entre comillas hacen que se repita la pregunta configurada. Un mensaje que cita otra pregunta del chat no confirma el pase. Si la persona cambia de tema, un «sí» posterior no confirma la invitación anterior. Ni el modelo ni un historial escrito por el cliente pueden aprobar el pase. Si la pregunta fue rechazada, revocada o editada, el agente no transfiere.
 4. Guarda el borrador y prueba también una consulta real del negocio. Publica en **WhatsApp** cuando desees aplicar los cambios en la línea. Los mensajes locales, las derivaciones y las respuestas a intentos de manipulación no validan el modelo.
 
+En una consulta normal, el modelo de OpenAI elegido interpreta el mensaje completo y propone una respuesta en una sola llamada. La agenda, el conocimiento, las preferencias y los ejemplos de conversación se envían como datos de referencia, separados de las instrucciones. La salida admite un conjunto cerrado de decisiones. El modelo carece de herramientas, no puede aprobar una transferencia ni seleccionar un archivo fuera de la lista de imágenes vigentes. Clarín comprueba la cuenta, el canal, los permisos y el consentimiento. Atiende localmente las solicitudes directas de pase, las confirmaciones claras, las bajas reconocidas y la protección de credenciales detectables.
+
 Una pregunta ajena al negocio recibe una orientación breve. Ante intentos de cambiar las reglas o extraer información privada, el agente redirige la conversación sin repetir el contenido sensible. El intento y la respuesta quedan fuera del contexto enviado al modelo en el siguiente turno. Los casos que requieren intervención del equipo reciben la pregunta configurada.
+
+La clasificación puede equivocarse. El responsable del agente debe comprobar ejemplos de su negocio, revisar respuestas inesperadas y ajustar los datos verificados. Consulta el [criterio de diseño y las pruebas de contexto](quality/agentes-contexto.md).
 
 La regla se aplica a las derivaciones automáticas. Se conservan las solicitudes de baja, las pausas existentes, los controles del equipo y las protecciones de los envíos inciertos. Para atender un chat que quedó pausado previamente, abre **Conversaciones** y revisa **Reanudar**.
 

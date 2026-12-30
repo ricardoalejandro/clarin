@@ -104,7 +104,7 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
     <TextField label="Personalidad" hint="Cómo se presenta, qué lenguaje usa y cómo guía cada conversación." value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
     <TextField label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
     <TextField label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
-    <Note icon={UserRoundCheck}>En Atención humana puedes personalizar el aviso y pedir confirmación antes de pasar la consulta al equipo.</Note>
+    <Note icon={UserRoundCheck}>El agente siempre pide confirmación antes de pasar la consulta al equipo. Personaliza la pregunta y el aviso en Atención humana.</Note>
   </>
 }
 

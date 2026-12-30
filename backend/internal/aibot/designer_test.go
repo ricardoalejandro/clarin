@@ -177,7 +177,7 @@ func TestAIBotModelsAndDesignContract(t *testing.T) {
 					}
 					output = `{"instruction_edits":[],"instruction_additions":[],"message":"¿Qué horario?","changes":[{"field":"name","value":"Sol"},{"field":"topics","value":"Horarios"}]}`
 				case "whatsapp_reply":
-					output = `{"text":"De lunes a viernes.","handoff":false}`
+					output = `{"text":"De lunes a viernes.","safety":"clear","intent":"answer","media_index":0}`
 				default:
 					t.Fatal("unexpected output contract")
 				}

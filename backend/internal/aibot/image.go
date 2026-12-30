@@ -49,7 +49,7 @@ func readImage(ctx context.Context, transport http.RoundTripper, key, model, mim
 	}
 	text, err := finalText(result, model)
 	text = strings.TrimSpace(text)
-	if err != nil || text == "" || strings.Contains(text, key) || !domain.SafeAIBotText(text, 2400) || domain.AIBotInjection(text) {
+	if err != nil || text == "" || strings.Contains(text, key) || !domain.SafeAIBotText(text, 2400) || domain.AIBotUnsafeImageText(text) {
 		return "", ErrUnsafe
 	}
 	return text, nil

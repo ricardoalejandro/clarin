@@ -419,7 +419,7 @@ func aiTrialState(reply domain.AIBotReply, providerErr error) string {
 	switch {
 	case providerErr != nil:
 		return "provider_error"
-	case reply.Handoff || reply.HandoffReason != "":
+	case reply.Handoff || reply.AwaitingConfirmation || reply.HandoffReason != "":
 		return "handoff"
 	case strings.TrimSpace(reply.Text) == "":
 		return "provider_error"
@@ -431,6 +431,16 @@ func aiTrialState(reply domain.AIBotReply, providerErr error) string {
 // Every provider attempt counts, but only a reply validates the draft. A
 // simulated handoff must neither grant nor revoke a previous successful test.
 func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, reply domain.AIBotReply, providerErr error) error {
+	return r.completeAITrial(ctx, actor, change, run, reply, providerErr, true)
+}
+
+// A quality comparison uses the usual budget and revision guards. It
+// cannot certify a draft for publication, even when the answer matched.
+func (r *BotRepository) CompleteAIComparison(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, reply domain.AIBotReply, providerErr error) error {
+	return r.completeAITrial(ctx, actor, change, run, reply, providerErr, false)
+}
+
+func (r *BotRepository) completeAITrial(ctx context.Context, actor AIBotActor, change AIBotChange, run uuid.UUID, reply domain.AIBotReply, providerErr error, certify bool) error {
 	if change.ID == uuid.Nil {
 		return ErrAIBotConflict
 	}
@@ -438,11 +448,11 @@ func (r *BotRepository) CompleteAITrial(ctx context.Context, actor AIBotActor, c
 	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
 		err := aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs r SET state=$5::text WHERE r.account_id=$1 AND r.id=$2 AND r.bot_id=$3
            AND r.actor_id=$4 AND r.state='generating' AND r.publication_id IS NULL
-           AND ($5::text <> 'handoff' OR EXISTS (
+           AND ($5::text = 'provider_error' OR EXISTS (
                SELECT FROM ai_bots b JOIN ai_bot_credentials k ON k.account_id=b.account_id
                WHERE b.account_id=r.account_id AND b.id=r.bot_id AND b.revision=$6 AND k.revision=$7 AND k.ciphertext IS NOT NULL
            ))`, actor.Account, run, change.ID, actor.User, state, change.Revision, change.KeyRevision))
-		if err != nil || state != "tested" {
+		if err != nil || state != "tested" || !certify {
 			return err
 		}
 		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots b SET tested_revision=b.revision,tested_key_revision=k.revision,tested_model=`+aiDraftModelSQL+`

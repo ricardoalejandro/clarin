@@ -187,6 +187,7 @@ type AIBotTurn struct {
 }
 
 type AIBotReply struct {
+	Clarification        bool   `json:"-"`
 	ReplyFallback        string `json:"-"`
 	MediaIndex           int    `json:"-"`
 	ImageID              string `json:"image_id,omitempty"`
@@ -197,11 +198,16 @@ type AIBotReply struct {
 }
 
 var (
-	aiBotPhone         = regexp.MustCompile(`^[1-9][0-9]{6,14}$`)
-	aiBotSecret        = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{14,}|EAA[a-z0-9_-]{28,}|(?:access_token|api[_-]?key|client_secret|appsecret_proof)[ \t]*[:=][ \t]*[a-z0-9_./+-]{8,}|bearer[ \t]+[a-z0-9_./+-]{14,})`)
-	aiBotKey           = regexp.MustCompile(`^sk-[a-zA-Z0-9_-]{16,509}$`)
-	aiBotOptOut        = regexp.MustCompile(`(?i)(^|[^\pL\pN])(stop|baja|no\s+me\s+(escriba[ns]?|contacte[ns]?|env[ií]e[ns]?)|no\s+quiero\s+(m[aá]s\s+)?(mensajes|recibir)|cancelar\s+suscripci[oó]n|unsubscribe)([^\pL\pN]|$)`)
-	aiBotPriceOrSeason = regexp.MustCompile(`(?i)\b(temporada[ \t]+baja|baja[ \t]+temporada|baja[ \t]+(el|de)[ \t]+precio)\b`)
+	aiBotPhone  = regexp.MustCompile(`^[1-9][0-9]{6,14}$`)
+	aiBotSecret = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{14,}|EAA[a-z0-9_-]{28,}|(?:access_token|api[_-]?key|client_secret|appsecret_proof)[ \t]*[:=][ \t]*[a-z0-9_./+-]{8,}|bearer[ \t]+[a-z0-9_./+-]{14,})`)
+	aiBotKey    = regexp.MustCompile(`^sk-[a-zA-Z0-9_-]{16,509}$`)
+	// A stop command has a lasting effect. "baja" inside an ordinary
+	// sentence (a floor, a season or a price) is not a command.
+	aiBotStopCommand = regexp.MustCompile(`(?i)(?:^|[\n\r.!?;,¡¿:])[^\pL\pN\r\n]*(?:(?:por favor|porfa|please)\s+)?(?:baja|stop|unsubscribe)(?:[ \t]+(?:por favor|porfa|please|gracias|ahora|ya))?[^\pL\pN\r\n]*(?:$|[\n\r.!?;,:])`)
+	aiBotOptOut      = regexp.MustCompile(`(?i)(^|[^\pL\pN])(?:stop|unsubscribe|` +
+		`(?:dar(?:me|nos|lo|la|se)?|d[eé]n?me|dad?me|quiero|deseo|solicito)\s+(?:la\s+|de\s+)?baja|b[aá]ja(?:me|nos)|` +
+		`no\s+me\s+(?:escriba[ns]?|contacte[ns]?|env[ií]e[ns]?)|no\s+(?:quiero|deseo)\s+(?:m[aá]s\s+)?(?:mensajes|recibir)|` +
+		`cancelar\s+(?:mi\s+|la\s+)?suscripci[oó]n)([^\pL\pN]|$)`)
 )
 
 func ValidAIBotKey(key string) bool     { return aiBotKey.MatchString(key) }
@@ -209,9 +215,19 @@ func ValidAIBotPhone(phone string) bool { return aiBotPhone.MatchString(phone) }
 
 func SafeAIBotText(s string, limit int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= limit &&
-		!aiBotSecret.MatchString(s) && strings.IndexFunc(s, func(r rune) bool {
+		!aiBotSecret.MatchString(s) && !wrappedAISecret(s) && strings.IndexFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
 	}) < 0
+}
+
+// A credential pasted across lines or a burst of messages must not
+// leave the server through either the current turn or earlier context.
+func wrappedAISecret(s string) bool {
+	if !strings.ContainsAny(s, "\r\n") {
+		return false
+	}
+	return aiBotSecret.MatchString(strings.Join(strings.Fields(s), "")) ||
+		aiBotSecret.MatchString(strings.Join(strings.Fields(s), " "))
 }
 
 func AIBotHandoffNeeded(s string) bool {
@@ -219,9 +235,7 @@ func AIBotHandoffNeeded(s string) bool {
 }
 
 func AIBotOptOut(s string) bool {
-	// Ignore only the incidental use of "baja", never a separate request to
-	// stop in the same message. Keep standalone BAJA as a protected opt-out.
-	return aiBotOptOut.MatchString(s) && aiBotOptOut.MatchString(aiBotPriceOrSeason.ReplaceAllString(s, " "))
+	return aiBotStopCommand.MatchString(s) || aiBotOptOut.MatchString(s)
 }
 
 func (p *AIBotProfile) Validate(ready bool) error {

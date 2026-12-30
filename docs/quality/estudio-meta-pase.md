@@ -1,6 +1,6 @@
 # Plan manual de publicación de Estudio Meta, Coexistencia y Clarín Agents
 
-La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json), [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json) y [atención e imágenes de agentes](../../deploy/portainer/changes/20270103-agentes-atencion.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
+La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json), [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json), [atención e imágenes de agentes](../../deploy/portainer/changes/20270103-agentes-atencion.json) y [contexto y pruebas privadas](../../deploy/portainer/changes/20270104-agentes-contexto.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
 
 ## Por qué se requiere una revisión aparte
 
@@ -48,6 +48,7 @@ La comprobación cruzada del inventario público de dependencias de Pizarras en 
 | `202701030001_ai_agent_exclusions` | Incorpora excepciones por cuenta y agente. Desplegar todos los trabajadores antes de usar las listas. Verificar que quitar una excepción no recupera mensajes anteriores. |
 | `202701030002_ai_agent_images` | Biblioteca de imágenes por cuenta con referencia al inventario. Comprobar propiedad, cupo, carga fallida, eliminación de fichas y conservación de archivos de Chats. |
 | `202701030003_ai_agent_reply_fallback` | Añade el motivo operativo de una respuesta alternativa. Verificar cupos, caída de OpenAI y envío de texto si el adjunto falla antes de enviar. |
+| `202701040001_ai_agent_quality_cases` | Tabla adicional por cuenta y agente para preguntas ficticias. Verificar el índice de duplicados, permisos y eliminación con el agente. Comprobar que una comparación no certifica el borrador ni altera el piloto. |
 
 No se requiere ejecutar una carga manual de datos de clientes ni un proceso independiente de inicialización. Comprobar el registro Goose y cada postcondición. Los permisos de uso y de publicación deben revisarse en los roles de cada cuenta.
 

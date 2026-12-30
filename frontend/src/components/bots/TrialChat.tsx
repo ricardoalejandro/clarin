@@ -1,10 +1,13 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowUp, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
+import { AlertCircle, ArrowUp, BookmarkPlus, BookMarked, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
 import {useAgentImages} from './agentImages'
 import {ImageThumb} from './AgentImageLibrary'
 import { Avatar, button, card, primary, quiet } from './BotFields'
+import { QualityCasesDialog } from './QualityCasesDialog'
+import { isExpectation, isOutcome, outcomeLabel, type CaseSeed, type Outcome } from './trialQuality'
+import type { CaseScope } from './useQualityCases'
 import type { Result } from './useBotWorkspace'
 import { botModelName, hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 
@@ -20,16 +23,24 @@ type Props = {
   visible: boolean
   stale: boolean
   onKey: () => void
+  onAccessFailure?: CaseScope['onAccessFailure']
+  onCasePending?: (pending: boolean) => void
+  suspendDialog?: boolean
   example?: { question: string }
   onExampleUsed?: () => void
-  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {awaiting_confirmation?:boolean; confirmation_token?:string; knowledge_version?:string}) => Promise<Result | undefined>
+  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {quality_case?:boolean; awaiting_confirmation?:boolean; confirmation_token?:string; knowledge_version?:string}) => Promise<Result | undefined>
   onChannel?: () => void
 }
 
-export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel, example, onExampleUsed }: Props) {
+export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, busy, sending: testing, visible, stale, onKey, onAccessFailure, onCasePending, suspendDialog, onAsk, onChannel, example, onExampleUsed }: Props) {
   const [question, setQuestion] = useState('')
   const [failure, setFailure] = useState('')
-  const [turns, setTurns] = useState<(TrialTurn & { local: boolean; at: number })[]>([])
+  const [turns, setTurns] = useState<(TrialTurn & { local: boolean; at: number; outcome?: Outcome })[]>([])
+  const [cases, setCases] = useState<{ seed?: CaseSeed }>()
+  const hasCases = !!bot && !!account && !!user && !!onAccessFailure
+  // A standalone check never adds a turn or changes the current draft, scroll or pending consent.
+  const sending = testing && !cases
+  useEffect(() => { if (!hasCases) setCases(undefined) }, [hasCases])
   const library=useAgentImages({account,user},!!account&&!!user&&turns.some(turn=>!!turn.image_id))
   const composer = useRef<HTMLTextAreaElement>(null)
   const refocus = useRef(false)
@@ -71,7 +82,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
   }
 
   async function submit() {
-    if (busy || stale || reason || !question.trim()) return
+    if (busy || stale || reason || !question.trim() || cases) return
     setFailure('')
     // Never reintroduce turns from an older agenda after the server has
     // invalidated the first request following a date or event change.
@@ -89,17 +100,22 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
     }
     refocus.current = true
     setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
+      outcome: isOutcome(result.result.outcome) ? result.result.outcome : undefined,
       at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, confirmation_token:result.result.confirmation_token, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
     setQuestion('')
   }
 
-  return <section aria-label="Prueba privada" className={visible ? card : 'hidden'}>
-    <header className="flex shrink-0 items-center gap-2.5 border-b border-slate-100 px-4 py-3">
-      <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><FlaskConical size={18} /></span>
+  return <section aria-label="Prueba privada" className={visible ? card + ' [container-type:inline-size]' : 'hidden'}>
+    <header className="flex shrink-0 items-center gap-1 border-b border-slate-100 px-3 py-2.5">
+      <span aria-hidden className="mr-1.5 hidden h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700 [@container(min-width:344px)]:grid"><FlaskConical size={18} /></span>
       <div className="min-w-0 flex-1">
         <h2 className="text-sm font-semibold text-slate-900">Prueba privada</h2>
         <p className="truncate text-xs text-slate-500">OpenAI · {botModelName(profile.model || snapshot.model)}</p>
       </div>
+      {hasCases && <button type="button" className={button + ' !gap-1.5 bg-emerald-50 !px-2.5 !text-xs text-emerald-800 hover:bg-emerald-100'}
+        aria-label="Casos de prueba" title="Casos de prueba" disabled={busy || stale} onClick={() => setCases({})}>
+        <BookMarked size={15} aria-hidden />Casos
+      </button>}
       <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
         onClick={() => { editQuestion(''); setTurns([]); composer.current?.focus() }}><RotateCcw size={16} /></button>
     </header>
@@ -129,10 +145,20 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
                <span className="mb-1 block text-xs text-slate-500">{library.error || 'Imagen adjunta'}</span>
           })()}{turn.answer}</Bubble>
         </div>}
+        {turn.outcome && hasCases && <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4 text-slate-700 [@container(min-width:344px)]:ml-10">
+          <span className="rounded-lg bg-white/85 px-2 py-1">{outcomeLabel[turn.outcome]}</span>
+          {isExpectation(turn.outcome) && <button type="button" title="Guardar esta pregunta como caso de prueba"
+            className={button + ' !min-w-0 !gap-1.5 !px-2 !text-xs text-emerald-900 hover:bg-white/80'}
+            disabled={busy || stale} onClick={() => {
+              if (isExpectation(turn.outcome)) setCases({ seed: { question: turn.question, observed: turn.outcome } })
+            }}>
+            <BookmarkPlus size={15} aria-hidden />Guardar caso
+          </button>}
+        </div>}
         {turn.awaiting_confirmation && i===turns.length-1 && !busy && !question && <div className="flex justify-end gap-2">
           {['Sí, por favor','No, gracias'].map(text=><button type="button" key={text} className={button+' bg-white text-xs text-emerald-800 shadow-sm'} onClick={()=>chooseSample(text)}>{text}</button>)}
         </div>}
-        {turn.handoff &&
+        {turn.handoff && turn.outcome !== 'opt_out' &&
           <div className="self-center rounded-xl bg-white/90 px-3 py-2 text-center text-xs leading-5 text-slate-600 shadow-sm">
             <p className="flex items-center justify-center gap-1.5 font-medium text-slate-800">
               <UserRoundCheck className="shrink-0" size={15} aria-hidden />Derivación simulada al equipo
@@ -171,6 +197,10 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
       </div>
       <p className="text-center text-[11px] leading-4 text-slate-500">Las consultas consumen saldo de OpenAI. Usa datos ficticios.</p>
     </div>
+    {cases && hasCases && <QualityCasesDialog suspended={stale} account={account} user={user} bot={bot.id}
+      onPending={onCasePending} suspendDialog={suspendDialog}
+      seed={cases.seed} agentName={bot.profile.name} runBlocked={reason} onAccessFailure={onAccessFailure}
+      onClose={() => setCases(undefined)} onRun={question => onAsk(question, [], { quality_case: true })} />}
   </section>
 }
 
