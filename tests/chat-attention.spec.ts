@@ -1168,6 +1168,13 @@ test.describe('Respuestas rápidas en adjuntos', () => {
       await expect(caption).toHaveText(text)
       await expect(preview).toHaveAttribute('src', photo!)
       await expect(caption).toBeFocused()
+      expect(await caption.evaluate(el => {
+        const selection = window.getSelection()
+        if (!selection?.rangeCount || !selection.isCollapsed || !el.contains(selection.focusNode)) return -1
+        const prefix = selection.getRangeAt(0).cloneRange()
+        prefix.setStart(el, 0)
+        return prefix.toString().length
+      })).toBe(text.length)
       await page.keyboard.insertText(' ¡Te esperamos!')
       const final = text + ' ¡Te esperamos!'
       await expect(caption).toHaveText(final)

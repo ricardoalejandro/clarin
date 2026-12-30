@@ -1,0 +1,15 @@
+{
+  "summary": "Resalta la opción del menú de adjuntos bajo el ratón y sitúa el cursor al final del texto insertado en el pie de foto antes de continuar escribiendo.",
+  "services": ["frontend"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Abrir el chat desde Eventos con un borrador multilínea y pasar el cursor por Fotos, Documento y Contacto. Abrir y cancelar cada selector sin perder texto ni enviar nada.",
+    "Repetir en Chats y verificar las flechas del teclado y Escape.",
+    "Insertar en una foto una respuesta con / por teclado y por toque. Escribir de inmediato y comprobar que el texto añadido queda al final."
+  ],
+  "compatible": true,
+  "recovery": "Utilizar una versión anterior del frontend compatible con la API y las columnas de formato de observaciones. Conservar los borradores y evitar repetir envíos."
+}

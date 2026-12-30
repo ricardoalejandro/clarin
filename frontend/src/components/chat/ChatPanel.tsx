@@ -668,6 +668,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   useLayoutEffect(() => { searchWindowRef.current = searchWindowMessages }, [searchWindowMessages])
   const inputRef = useRef<WhatsAppTextInputHandle>(null)
   const captionInputRef = useRef<WhatsAppTextInputHandle>(null)
+  const captionSelection = useRef<{ chatId: string; itemId: string; text: string } | null>(null)
   const captionAnchorRef = useRef<HTMLDivElement>(null)
   const quickReplyAnchorRef = useRef<HTMLDivElement>(null)
   const attachmentTriggerRef = useRef<HTMLButtonElement>(null)
@@ -1817,6 +1818,18 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   useLayoutEffect(() => {
     attachmentDraftRef.current = attachmentDraft
   }, [attachmentDraft])
+
+  // The editor synchronizes its content in its own layout effect. Restore the
+  // selection in that same commit, before the user can type another character.
+  useLayoutEffect(() => {
+    const pending = captionSelection.current
+    if (!pending) return
+    captionSelection.current = null
+    if (suspended || effectiveReadOnly || pending.chatId !== chatId ||
+      pending.itemId !== selectedAttachment?.id || pending.text !== selectedAttachment.caption) return
+    const end = pending.text.length
+    captionInputRef.current?.setSelection?.({ start: end, end })
+  }, [chatId, effectiveReadOnly, selectedAttachment, showQuickReply, suspended])
 
   useLayoutEffect(() => {
     setDropActive(false)
@@ -3155,20 +3168,14 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   const insertCaptionReply = (reply: QuickReply) => {
     const draft = attachmentDraftRef.current
     const item = draft?.items[draft.index]
-    if (!item || item.id !== selectedAttachment?.id || !reply.body || preparingDraft.current ||
+    if (!chatId || !item || item.id !== selectedAttachment?.id || !reply.body || preparingDraft.current ||
       suspendedRef.current || activeChatIdRef.current !== chatId ||
       extractQuickReplyCommand(item.caption)?.query !== quickReplyFilter) return
     const caption = replaceQuickReplyCommand(item.caption, reply.body)
+    captionSelection.current = { chatId, itemId: item.id, text: caption }
     updateSelected({ caption })
     setShowQuickReply(false)
     setQuickReplyFilter('')
-    requestAnimationFrame(() => {
-      const current = attachmentDraftRef.current
-      const selected = current?.items[current.index]
-      if (!suspendedRef.current && activeChatIdRef.current === chatId && selected?.id === item.id && selected.caption === caption) {
-        captionInputRef.current?.setSelection?.({ start: caption.length, end: caption.length })
-      }
-    })
   }
 
   // Both editors share one catalogue, request generation and keyboard listener.
@@ -4032,27 +4039,27 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
               {showAttachments && (
                 <ConversationMenu anchor={attachmentTriggerRef} label="Opciones de adjuntos" onClose={() => setShowAttachments(false)}>
                   <div className="flex flex-col gap-1">
-                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { fileInputRef.current?.click(); setShowAttachments(false) }}>
+                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition cursor-pointer hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { fileInputRef.current?.click(); setShowAttachments(false) }}>
                           <ImageIcon className="w-5 h-5 text-purple-500" /> Fotos, videos y audio
                       </button>
                       {compactActions && panelWidth < 390 && (
-                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 hover:bg-slate-50" onClick={() => { cameraInputRef.current?.click(); setShowAttachments(false) }}>
+                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 cursor-pointer hover:bg-slate-100" onClick={() => { cameraInputRef.current?.click(); setShowAttachments(false) }}>
                           <Camera className="h-5 w-5 text-emerald-600" /> Tomar una foto
                         </button>
                       )}
-                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { docFileInputRef.current?.click(); setShowAttachments(false) }}>
+                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition cursor-pointer hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { docFileInputRef.current?.click(); setShowAttachments(false) }}>
                           <FileText className="w-5 h-5 text-blue-500" /> Documento
                       </button>
-                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { setShowContactPicker(true); setShowAttachments(false) }}>
+                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition cursor-pointer hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => { setShowContactPicker(true); setShowAttachments(false) }}>
                           <User className="w-5 h-5 text-emerald-500" /> Contacto
                       </button>
                       {compactActions && <>
                       <div className="my-1 border-t border-slate-100" />
-                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('emoji')}>
+                      <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition cursor-pointer hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('emoji')}>
                         <Smile className="h-5 w-5 text-amber-500" /> Emoji
                       </button>
                       {canSendStickers && (
-                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('sticker')}>
+                        <button type="button" role="menuitem" className="flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition cursor-pointer hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" onClick={() => openMobileAccessory('sticker')}>
                           <Smile className="h-5 w-5 text-emerald-500" /> Sticker
                         </button>
                       )}
