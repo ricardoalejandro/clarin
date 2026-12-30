@@ -265,7 +265,7 @@ WITH selected_program AS MATERIALIZED (
 	SELECT 'attendance', a.id, jsonb_build_object('session_id',a.session_id,'participant_id',a.participant_id,'status',a.status,'notes',a.notes)
 	FROM program_attendance a JOIN sessions s ON s.id=a.session_id JOIN participants pp ON pp.id=a.participant_id
 	UNION ALL
-	SELECT 'session_observation', o.id, jsonb_build_object('session_id',o.session_id,'notes',o.notes,'created_at',o.created_at,
+	SELECT 'session_observation', o.id, jsonb_build_object('session_id',o.session_id,'notes',o.notes,'formatted',o.formatted,'created_at',o.created_at,
 		'author_name',COALESCE(o.transfer_author_name,NULLIF(BTRIM(u.display_name),'')),'is_pinned',o.is_pinned,'pinned_at',o.pinned_at)
 	FROM program_session_observations o JOIN sessions s ON s.account_id=o.account_id AND s.id=o.session_id
 	LEFT JOIN users u ON u.id=o.created_by AND ` + programTransferAuthorAccountSQL + `
@@ -280,7 +280,7 @@ WITH selected_program AS MATERIALIZED (
 	WHERE pn.session_id IS NULL OR s.id IS NOT NULL
 	UNION ALL
 	SELECT 'interaction', i.id, jsonb_build_object('participant_id',i.program_participant_id,'session_id',s.id,
-		'type',i.type,'direction',i.direction,'outcome',i.outcome,'notes',i.notes,'next_action',i.next_action,
+		'type',i.type,'direction',i.direction,'outcome',i.outcome,'notes',i.notes,'formatted',i.formatted,'next_action',i.next_action,
 		'next_action_date',i.next_action_date,'source_label',i.source_label,'created_at',i.created_at,
 		'author_name',COALESCE(i.transfer_author_name,NULLIF(BTRIM(u.display_name),'')),'is_pinned',i.is_pinned,'pinned_at',i.pinned_at)
 	FROM interactions i JOIN selected_program p ON p.account_id=i.account_id AND p.id=i.program_id

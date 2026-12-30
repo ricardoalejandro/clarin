@@ -638,7 +638,7 @@ export default function DashboardPage() {
               <div className="border-b border-slate-100 px-4 py-3"><h2 className="text-sm font-black text-slate-800">Agenda operativa</h2><p className="mt-0.5 text-[11px] text-slate-400">Tareas personales y próximos seguimientos.</p></div>
               <div className="divide-y divide-slate-100">
                 {sections.tasks && tasks && tasks.items.slice(0, 3).map(task => (
-                  <Link key={`task-${task.id}`} href={task.due_at && new Date(task.due_at).getTime() < Date.now() ? `/dashboard/tasks?attention=overdue&task=${task.id}` : `/dashboard/tasks?${task.environment_id ? `environment=${task.environment_id}&` : ''}task=${task.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-slate-50/70 sm:flex-nowrap">
+                  <Link key={`task-${task.id}`} href={`/dashboard/tasks?${task.environment_id ? `environment=${task.environment_id}&` : ''}${task.due_at && new Date(task.due_at).getTime() < Date.now() ? 'attention=overdue&' : ''}task=${task.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-slate-50/70 sm:flex-nowrap">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600"><ListChecks className="h-4 w-4" /></div>
                     <div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-slate-700">{task.title}</p><p className="mt-0.5 text-[11px] text-slate-400">Mi tarea · {formatDateTime(task.due_at, dashboard.timezone)}</p></div>
                     {task.due_at && new Date(task.due_at).getTime() < Date.now() && <span className="ml-11 w-full text-[10px] font-bold text-rose-600 sm:ml-0 sm:w-auto">Vencida</span>}

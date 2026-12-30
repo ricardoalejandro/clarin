@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { StorageAction, StorageFile, StorageReview, StorageTarget, StorageUse } from '../frontend/src/components/storage/storageModel'
@@ -360,19 +360,83 @@ const renderedMedia = [
   { type: 'audio' as const, filename: 'audio.wav', mime: 'audio/wav', bytes: wavFixture },
   { type: 'video' as const, filename: 'video.webm', mime: 'video/webm', bytes: () => readFileSync(join(__dirname, 'fixtures/storage/preview.webm')) },
 ]
+
+// Native players verify access before requesting bytes. Keep both phases
+// separate so an unsuccessful HEAD cannot masquerade as a decoding error.
+async function mockStorageStream(page: Page, file: StorageFile, mime: string, bytes: Buffer, fault?: 'access' | 'decode') {
+  const path = '/api/storage/content?' + new URLSearchParams({ object_key: file.object_key })
+  const stream = { path, fault, methods: [] as string[], responses: [] as number[] }
+  page.on('response', response => {
+    if (new URL(response.url()).pathname !== '/api/storage/content') return
+    stream.responses.push(response.status())
+    if (response.request().headers().range) {
+      expect(response.status()).toBe(206)
+      expect(response.headers()['content-range']).toMatch(/^bytes \d+-\d+\/\d+$/)
+    }
+  })
+  await page.route(url => url.pathname === '/api/storage/content', async route => {
+    const request = route.request()
+    expect(request.url() === new URL(path, baseURL).href, 'same origin and only the selected object key').toBe(true)
+    stream.methods.push(request.method())
+    const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', 'Content-Type': mime }
+    if (request.method() === 'HEAD') {
+      if (stream.fault === 'access') return route.fulfill({ status: 503 })
+      return route.fulfill({ status: 200, headers: { ...headers, 'Content-Length': String(bytes.length) } })
+    }
+    expect(request.method()).toBe('GET')
+    const body = stream.fault === 'decode' ? Buffer.alloc(bytes.length) : bytes
+    const range = request.headers().range
+    if (!range) return route.fulfill({ status: 200, headers, body })
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+    const start = match?.[1] ? Number(match[1]) : Math.max(0, body.length - Number(match?.[2]))
+    const end = match?.[1] && match[2] ? Math.min(Number(match[2]), body.length - 1) : body.length - 1
+    if (!match || start > end) return route.fulfill({ status: 416, headers: { 'Content-Range': 'bytes */' + body.length } })
+    return route.fulfill({ status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${body.length}` },
+      body: body.subarray(start, end + 1) })
+  })
+  return stream
+}
+
+async function expectStoragePlayback(element: Locator, stream: Awaited<ReturnType<typeof mockStorageStream>>) {
+  await expect(element).toBeVisible()
+  await expect(element).toHaveAttribute('src', stream.path)
+  await expect(element).toHaveAttribute('preload', 'metadata')
+  await expect(element).toHaveJSProperty('controls', true)
+  await expect.poll(() => element.evaluate((player: HTMLMediaElement) => player.readyState)).toBeGreaterThanOrEqual(1)
+  const start = await element.evaluate(async (player: HTMLMediaElement) => {
+    const time = player.currentTime
+    player.muted = true
+    await player.play()
+    return time
+  })
+  await expect.poll(() => element.evaluate((player: HTMLMediaElement) => player.currentTime)).toBeGreaterThan(start)
+  await expect(element).toHaveJSProperty('error', null)
+  expect(stream.methods.slice(0, 2)).toEqual(['HEAD', 'GET'])
+  expect(stream.responses[0]).toBe(200)
+  expect([200, 206]).toContain(stream.responses[1])
+}
+
 for (const media of renderedMedia) test(`UI: vista previa real ${media.type} decodifica bytes y se cierra sin contenido residual`, async ({ page }) => {
   const mock = await installStorageUI(page, { count: 1 })
   const bytes = media.bytes(); Object.assign(mock.records[0], { filename: media.filename, media_type: media.type, size_bytes: bytes.length })
-  await page.route(url => url.pathname === '/api/storage/content', route => route.fulfill({ status: 200, contentType: media.mime, body: bytes }))
+  const stream = media.type === 'image' ? undefined : await mockStorageStream(page, mock.records[0], media.mime, bytes)
+  if (!stream) await page.route(url => url.pathname === '/api/storage/content', route => route.fulfill({ status: 200, contentType: media.mime, body: bytes }))
   await openStorage(page); await page.getByRole('button', { name: `Ver ${media.filename}`, exact: true }).click()
   const dialog = page.getByRole('dialog', { name: media.filename, exact: true }); await expect(dialog).toBeVisible()
   const element = dialog.locator(media.type === 'image' ? 'img' : media.type)
   await expect(element).toBeVisible()
-  if (media.type === 'image') await expect.poll(() => element.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
-  else await expect.poll(() => element.evaluate(node => (node as HTMLMediaElement).readyState)).toBeGreaterThanOrEqual(1)
-  await expect(element).toHaveAttribute('src', /^blob:/)
+  if (stream) await expectStoragePlayback(element, stream)
+  else {
+    await expect.poll(() => element.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+    await expect(element).toHaveAttribute('src', /^blob:/)
+  }
+  const player = stream && await element.elementHandle()
   await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click(); await expect(dialog).toBeHidden()
   await expect(page.locator('audio,video')).toHaveCount(0)
+  if (player) {
+    await expect.poll(() => player.evaluate(node => (node as HTMLMediaElement).paused && !node.hasAttribute('src'))).toBe(true)
+    await player.dispose()
+  }
 })
 
 test('UI: PDF real se renderiza con PDF.js y vuelve a detalles al cerrar', async ({ page }, testInfo) => {
@@ -395,11 +459,45 @@ test('UI: PDF real se renderiza con PDF.js y vuelve a detalles al cerrar', async
   await expect(page.locator('canvas')).toHaveCount(0)
 })
 
-test('UI: fallo de vista previa informa y permite reintentar sin ventana vacía', async ({ page }) => {
-  const mock = await installStorageUI(page, { count: 1 }); Object.assign(mock.records[0], { filename: 'video-error.webm', media_type: 'video' })
-  await openStorage(page); await page.getByRole('button', { name: 'Ver video-error.webm', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'video-error.webm', exact: true })
+test('UI: fallo de vista previa de imagen conserva el mensaje de la descarga', async ({ page }) => {
+  const mock = await installStorageUI(page, { count: 1 }); Object.assign(mock.records[0], { filename: 'foto-error.png', media_type: 'image' })
+  await openStorage(page); await page.getByRole('button', { name: 'Ver foto-error.png', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'foto-error.png', exact: true })
   await expect(dialog.getByRole('alert')).toContainText('Vista previa de prueba no disponible.')
   await expect(dialog.getByRole('button', { name: 'Reintentar', exact: true })).toBeEnabled()
+  await expect(dialog.locator('img')).toHaveCount(0)
+})
+
+for (const fault of ['access', 'decode'] as const) test(fault === 'access'
+  ? 'UI: fallo de verificación de video bloquea el contenido y permite volver a comprobar el acceso'
+  : 'UI: fallo de vista previa informa y permite reintentar sin ventana vacía', async ({ page }) => {
+  const mock = await installStorageUI(page, { count: 1 })
+  const bytes = readFileSync(join(__dirname, 'fixtures/storage/preview.webm'))
+  const file = Object.assign(mock.records[0], { filename: 'video-error.webm', media_type: 'video' as const, size_bytes: bytes.length })
+  const stream = await mockStorageStream(page, file, 'video/webm', bytes, fault)
+  await openStorage(page)
+  await page.getByRole('button', { name: 'Ver video-error.webm', exact: true }).click()
+  const denied = fault === 'access'
+  const dialog = page.getByRole('dialog', { name: denied ? 'Verificar acceso al archivo' : file.filename, exact: true })
+  await expect(dialog.getByRole('alert')).toContainText(denied ? 'Error 503' : 'Tu navegador no puede reproducir este formato.')
   await expect(dialog.locator('video')).toHaveCount(0)
+  const retry = dialog.getByRole('button', { name: denied ? 'Reintentar verificación' : 'Reintentar', exact: true })
+  await expect(retry).toBeEnabled()
+  if (denied) {
+    await expect(dialog.getByRole('button', { name: 'Descargar', exact: true })).toBeDisabled()
+    expect(stream.methods).toEqual(['HEAD'])
+    expect(stream.responses).toEqual([503])
+  } else {
+    expect(stream.methods.slice(0, 2)).toEqual(['HEAD', 'GET'])
+    expect(stream.responses[0]).toBe(200)
+  }
+  stream.fault = undefined
+  stream.methods.length = stream.responses.length = 0
+  await retry.click()
+  const restored = page.getByRole('dialog', { name: file.filename, exact: true })
+  await expectStoragePlayback(restored.locator('video'), stream)
+  await expect(restored.getByRole('alert')).toHaveCount(0)
+  await expect(restored.getByRole('button', { name: 'Descargar', exact: true })).toBeEnabled()
+  await restored.getByRole('button', { name: 'Cerrar', exact: true }).click()
+  await expect(page.locator('video')).toHaveCount(0)
 })

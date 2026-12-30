@@ -11,7 +11,9 @@ import (
 	"image/png"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
@@ -21,15 +23,14 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 	"github.com/naperu/clarin/internal/service"
 	"github.com/naperu/clarin/internal/storage"
 	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
-	"github.com/naperu/clarin/pkg/cache"
 	"github.com/naperu/clarin/pkg/config"
 	"github.com/naperu/clarin/pkg/database"
 )
@@ -672,130 +673,84 @@ func TestWhiteboardSceneRouterPersistsAndReloadsRepresentativeElements(t *testin
 	})
 }
 
-// TestWhiteboardDeployedRuntimePersistsControlledScene verifies the running
-// backend with a short-lived authenticated session. The exact QA board and
-// session are removed on exit, while assertions inspect PostgreSQL before that
-// cleanup. It must only be enabled intentionally after a deployment.
+// TestWhiteboardDeployedRuntimePersistsControlledScene is opt-in and requires
+// credentials for a dedicated QA user with a .invalid email, access to Pizarras
+// and an explicitly selected account. Use the lab's own API, PostgreSQL and
+// MinIO. Never inherit another session or synthesize application credentials.
 func TestWhiteboardDeployedRuntimePersistsControlledScene(t *testing.T) {
 	if os.Getenv("CLARIN_RUN_WHITEBOARD_RUNTIME_SMOKE") != "1" {
-		t.Skip("set CLARIN_RUN_WHITEBOARD_RUNTIME_SMOKE=1 after an intentional deployment")
+		t.Skip("set CLARIN_RUN_WHITEBOARD_RUNTIME_SMOKE=1 in an isolated QA environment")
 	}
-	rawDatabaseURL := os.Getenv("DATABASE_URL")
-	redisURL := os.Getenv("REDIS_URL")
-	jwtSecret := os.Getenv("JWT_SECRET")
-	baseURL := strings.TrimRight(os.Getenv("CLARIN_RUNTIME_BASE_URL"), "/")
-	minioEndpoint := os.Getenv("MINIO_ENDPOINT")
-	minioAccessKey := os.Getenv("MINIO_ACCESS_KEY")
-	minioSecretKey := os.Getenv("MINIO_SECRET_KEY")
-	minioBucket := os.Getenv("MINIO_BUCKET")
-	if rawDatabaseURL == "" || redisURL == "" || jwtSecret == "" || baseURL == "" || minioEndpoint == "" || minioAccessKey == "" || minioSecretKey == "" || minioBucket == "" {
-		t.Fatal("DATABASE_URL, REDIS_URL, JWT_SECRET, CLARIN_RUNTIME_BASE_URL and MinIO settings are required")
+	for _, name := range []string{
+		"CLARIN_RUNTIME_BASE_URL", "CLARIN_QA_WHITEBOARD_USERNAME", "CLARIN_QA_WHITEBOARD_PASSWORD",
+		"CLARIN_QA_WHITEBOARD_ACCOUNT_ID", "DATABASE_URL", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY",
+		"MINIO_SECRET_KEY", "MINIO_BUCKET",
+	} {
+		if os.Getenv(name) == "" {
+			t.Fatalf("%s is required for the whiteboard runtime smoke test", name)
+		}
 	}
+	accountID, err := uuid.Parse(strings.TrimSpace(os.Getenv("CLARIN_QA_WHITEBOARD_ACCOUNT_ID")))
+	if err != nil || accountID == uuid.Nil {
+		t.Fatal("CLARIN_QA_WHITEBOARD_ACCOUNT_ID must be a non-empty UUID")
+	}
+	username := strings.TrimSpace(os.Getenv("CLARIN_QA_WHITEBOARD_USERNAME"))
+	client := newWhiteboardRuntimeClient(t, os.Getenv("CLARIN_RUNTIME_BASE_URL"))
 	ctx := context.Background()
-	db, err := pgxpool.New(ctx, rawDatabaseURL)
+	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("invalid QA database configuration")
 	}
 	defer db.Close()
-	redisCache, err := cache.New(redisURL)
-	if err != nil {
-		t.Fatal(err)
+	var actorID uuid.UUID
+	if username == "" || db.QueryRow(ctx, `SELECT u.id FROM users u
+		JOIN user_accounts membership ON membership.user_id=u.id AND membership.account_id=$2
+		JOIN accounts a ON a.id=membership.account_id AND a.is_active
+		WHERE u.username=$1 AND u.is_active AND lower(u.email) LIKE '%@%.invalid'`, username, accountID).Scan(&actorID) != nil {
+		t.Fatal("expected an active synthetic user with a .invalid email in the requested QA account")
 	}
 	objectStore, err := storage.New(storage.Config{
-		Endpoint: minioEndpoint, AccessKey: minioAccessKey, SecretKey: minioSecretKey,
-		Bucket: minioBucket, UseSSL: false, PublicURL: "http://" + minioEndpoint,
+		Endpoint: os.Getenv("MINIO_ENDPOINT"), AccessKey: os.Getenv("MINIO_ACCESS_KEY"), SecretKey: os.Getenv("MINIO_SECRET_KEY"),
+		Bucket: os.Getenv("MINIO_BUCKET"), UseSSL: os.Getenv("MINIO_USE_SSL") == "true", PublicURL: os.Getenv("MINIO_PUBLIC_URL"),
 	})
 	if err != nil {
-		t.Fatalf("connect runtime smoke storage: %v", err)
+		t.Fatal("cannot connect to QA object storage")
 	}
 
-	var actorID, accountID uuid.UUID
-	var username, role string
-	var isSuperAdmin bool
-	if err := db.QueryRow(ctx, `SELECT account_user.id,membership.account_id,account_user.username,
-		COALESCE(account_user.is_super_admin,FALSE),membership.role
-		FROM user_accounts membership
-		JOIN users account_user ON account_user.id=membership.user_id AND account_user.is_active
-		JOIN accounts account ON account.id=membership.account_id AND account.is_active
-		WHERE account_user.is_super_admin OR membership.role IN ('admin','super_admin')
-		ORDER BY account_user.is_super_admin DESC,(membership.role IN ('admin','super_admin')) DESC,membership.created_at
-		LIMIT 1`).Scan(&actorID, &accountID, &username, &isSuperAdmin, &role); err != nil {
-		t.Fatalf("select smoke-test administrator: %v", err)
-	}
-	now := time.Now().UTC()
-	sessionID := "whiteboard-smoke-" + uuid.NewString()
-	sessionKey := "session:" + sessionID
-	sessionJSON, _ := json.Marshal(map[string]any{
-		"user_id": actorID.String(), "account_id": accountID.String(), "username": username,
-		"created_at": now.Unix(), "last_seen": now.Unix(),
-	})
-	if err := redisCache.Set(ctx, sessionKey, sessionJSON, 5*time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = redisCache.Del(ctx, sessionKey) }()
-	claims := service.JWTClaims{
-		UserID: actorID, AccountID: accountID, SessionID: sessionID, Username: username,
-		IsAdmin:      domain.HasAccountAdminAuthority(role, isSuperAdmin),
-		IsSuperAdmin: isSuperAdmin, Role: role, Permissions: []string{domain.PermAll},
-		RegisteredClaims: jwt.RegisteredClaims{
-			ID: uuid.NewString(), Issuer: "clarin", IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(5 * time.Minute)),
-		},
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(jwtSecret))
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer client.logout(t)
+	client.login(t, username, actorID, accountID)
 
 	createOperationID := uuid.New()
-	created := performWhiteboardRuntimeRequest(t, http.MethodPost, baseURL+"/api/whiteboards", token, map[string]any{
+	boardID, err := service.StableWhiteboardID(accountID, createOperationID)
+	if err != nil {
+		t.Fatal("cannot derive the QA board ID")
+	}
+	objectPrefix := storage.PrivateObjectKey(accountID, "whiteboards", boardID.String()) + "/"
+	// Derive the exact target before POST so cleanup also covers a lost
+	// response. Never take a deletion target from the HTTP response.
+	if rows, err := whiteboardRuntimeRows(ctx, db, accountID, boardID, objectPrefix); err != nil || rows != 0 {
+		t.Fatal("could not verify an unused QA board namespace")
+	}
+	if objects, err := objectStore.ListPrefix(ctx, objectPrefix); err != nil || len(objects) != 0 {
+		t.Fatal("could not verify an unused QA object prefix")
+	}
+	defer cleanupWhiteboardRuntimeFixture(t, db, objectStore, accountID, actorID, boardID, createOperationID, objectPrefix)
+
+	created := client.request(t, http.MethodPost, "/api/whiteboards", map[string]any{
 		"name": "QA temporal · guardado desplegado", "operation_id": createOperationID,
-		"scene": json.RawMessage(emptyWhiteboardScene), "scene_schema_version": "excalidraw", "editor_version": "0.18.1-clarin.6",
+		"scene": json.RawMessage(emptyWhiteboardScene), "scene_schema_version": "excalidraw", "editor_version": whiteboardEditorVersion,
 	})
 	if created.StatusCode != http.StatusCreated {
-		t.Fatalf("runtime create status=%d body=%s", created.StatusCode, created.Body)
+		t.Fatalf("runtime create status=%d", created.StatusCode)
 	}
 	var createResponse struct {
 		Whiteboard struct {
 			ID uuid.UUID `json:"id"`
 		} `json:"whiteboard"`
 	}
-	if err := json.Unmarshal([]byte(created.Body), &createResponse); err != nil || createResponse.Whiteboard.ID == uuid.Nil {
-		t.Fatalf("decode runtime board: %v body=%s", err, created.Body)
+	if json.Unmarshal(created.Body, &createResponse) != nil || createResponse.Whiteboard.ID != boardID {
+		t.Fatal("runtime create did not return the expected QA board")
 	}
-	boardID := createResponse.Whiteboard.ID
-	objectPrefix := storage.PrivateObjectKey(accountID, "whiteboards", boardID.String()) + "/"
-	defer func() {
-		if _, cleanupErr := objectStore.DeletePrefix(ctx, objectPrefix); cleanupErr != nil {
-			t.Errorf("cleanup runtime smoke objects: %v", cleanupErr)
-		}
-		if remaining, cleanupErr := objectStore.ListPrefix(ctx, objectPrefix); cleanupErr != nil || len(remaining) != 0 {
-			t.Errorf("verify runtime smoke object cleanup: remaining=%d err=%v", len(remaining), cleanupErr)
-		}
-		if _, cleanupErr := db.Exec(ctx, `DELETE FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID); cleanupErr != nil {
-			t.Errorf("cleanup runtime smoke board: %v", cleanupErr)
-		}
-		if _, cleanupErr := db.Exec(ctx, `DELETE FROM media_assets
-			WHERE account_id=$1 AND object_key LIKE $2 AND NOT EXISTS (
-				SELECT 1 FROM whiteboard_assets link WHERE link.account_id=media_assets.account_id AND link.media_asset_id=media_assets.id
-			)`, accountID, objectPrefix+"%"); cleanupErr != nil {
-			t.Errorf("cleanup runtime smoke media inventory: %v", cleanupErr)
-		}
-		if _, cleanupErr := db.Exec(ctx, `DELETE FROM storage_objects
-			WHERE account_id=$1 AND object_key LIKE $2 AND NOT EXISTS (
-				SELECT 1 FROM whiteboard_revisions revision
-				WHERE revision.account_id=storage_objects.account_id AND revision.snapshot_object_key=storage_objects.object_key
-			)`, accountID, objectPrefix+"%"); cleanupErr != nil {
-			t.Errorf("cleanup runtime smoke storage inventory: %v", cleanupErr)
-		}
-		var remainingRows int64
-		if cleanupErr := db.QueryRow(ctx, `SELECT
-			(SELECT COUNT(*) FROM whiteboards WHERE account_id=$1 AND id=$2)+
-			(SELECT COUNT(*) FROM media_assets WHERE account_id=$1 AND object_key LIKE $3)+
-			(SELECT COUNT(*) FROM storage_objects WHERE account_id=$1 AND object_key LIKE $3)`,
-			accountID, boardID, objectPrefix+"%").Scan(&remainingRows); cleanupErr != nil || remainingRows != 0 {
-			t.Errorf("verify runtime smoke database cleanup: remaining=%d err=%v", remainingRows, cleanupErr)
-		}
-	}()
 
 	elements := []map[string]any{
 		{"id": "runtime-rect", "type": "rectangle", "index": "a0", "version": 1, "versionNonce": 201, "x": 40, "y": 40, "width": 180, "height": 100},
@@ -812,11 +767,12 @@ func TestWhiteboardDeployedRuntimePersistsControlledScene(t *testing.T) {
 	payload := map[string]any{
 		"expected_sequence": 0, "operation_id": writeOperationID, "scene": scene,
 		"patch":                map[string]any{"base_sequence": 0, "elements": elements, "app_state": scene["appState"]},
-		"scene_schema_version": "excalidraw", "editor_version": "0.18.1-clarin.6",
+		"scene_schema_version": "excalidraw", "editor_version": whiteboardEditorVersion,
 	}
-	written := performWhiteboardRuntimeRequest(t, http.MethodPatch, baseURL+"/api/whiteboards/"+boardID.String()+"/scene", token, payload)
+	boardPath := "/api/whiteboards/" + boardID.String()
+	written := client.request(t, http.MethodPatch, boardPath+"/scene", payload)
 	if written.StatusCode != http.StatusOK {
-		t.Fatalf("runtime PATCH status=%d body=%s", written.StatusCode, written.Body)
+		t.Fatalf("runtime PATCH status=%d", written.StatusCode)
 	}
 
 	thumbnailImage := image.NewRGBA(image.Rect(0, 0, 2, 2))
@@ -829,57 +785,56 @@ func TestWhiteboardDeployedRuntimePersistsControlledScene(t *testing.T) {
 	if err := png.Encode(&thumbnailPNG, thumbnailImage); err != nil {
 		t.Fatal(err)
 	}
-	uploaded := performWhiteboardRuntimeMultipartRequest(t,
-		baseURL+"/api/whiteboards/"+boardID.String()+"/assets", token,
+	uploaded := client.upload(t, boardPath+"/assets",
 		map[string]string{"file_id": "thumbnail", "kind": "thumbnail"},
 		"file", "thumbnail.png", "image/png", thumbnailPNG.Bytes())
 	if uploaded.StatusCode != http.StatusCreated {
-		t.Fatalf("runtime thumbnail status=%d body=%s", uploaded.StatusCode, uploaded.Body)
+		t.Fatalf("runtime thumbnail status=%d", uploaded.StatusCode)
 	}
 
 	revisionOperationID := uuid.New()
-	revision := performWhiteboardRuntimeRequest(t, http.MethodPost, baseURL+"/api/whiteboards/"+boardID.String()+"/revisions", token, map[string]any{
+	revision := client.request(t, http.MethodPost, boardPath+"/revisions", map[string]any{
 		"expected_sequence": 1, "operation_id": revisionOperationID,
 	})
 	if revision.StatusCode != http.StatusCreated {
-		t.Fatalf("runtime revision status=%d body=%s", revision.StatusCode, revision.Body)
+		t.Fatalf("runtime revision status=%d", revision.StatusCode)
 	}
-	loaded := performWhiteboardRuntimeRequest(t, http.MethodGet, baseURL+"/api/whiteboards/"+boardID.String()+"/scene", token, nil)
+	loaded := client.request(t, http.MethodGet, boardPath+"/scene", nil)
 	if loaded.StatusCode != http.StatusOK {
-		t.Fatalf("runtime GET status=%d body=%s", loaded.StatusCode, loaded.Body)
+		t.Fatalf("runtime GET status=%d", loaded.StatusCode)
 	}
 	var sceneResponse struct {
 		Scene domain.WhiteboardScene `json:"scene"`
 	}
-	if err := json.Unmarshal([]byte(loaded.Body), &sceneResponse); err != nil {
-		t.Fatal(err)
+	if json.Unmarshal(loaded.Body, &sceneResponse) != nil || sceneResponse.Scene.BoardID != boardID {
+		t.Fatal("unexpected QA scene response")
 	}
 	var document struct {
 		Elements []map[string]any `json:"elements"`
 	}
 	if err := json.Unmarshal(sceneResponse.Scene.Scene, &document); err != nil {
-		t.Fatal(err)
+		t.Fatal("invalid QA scene")
 	}
 	var sequence, operationCount int64
 	if err := db.QueryRow(ctx, `SELECT scene_sequence FROM whiteboards WHERE account_id=$1 AND id=$2`, accountID, boardID).Scan(&sequence); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot read QA scene sequence")
 	}
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM whiteboard_operations WHERE account_id=$1 AND board_id=$2`, accountID, boardID).Scan(&operationCount); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot count QA operations")
 	}
 	var thumbnailCount, manualRevisionCount, activeStorageCount int64
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM whiteboard_assets WHERE account_id=$1 AND board_id=$2 AND kind='thumbnail' AND committed_at IS NOT NULL`, accountID, boardID).Scan(&thumbnailCount); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot count QA thumbnails")
 	}
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM whiteboard_revisions WHERE account_id=$1 AND board_id=$2 AND revision_kind='manual' AND operation_id=$3`, accountID, boardID, revisionOperationID).Scan(&manualRevisionCount); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot count QA revisions")
 	}
-	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM storage_objects WHERE account_id=$1 AND object_key LIKE $2 AND status='active'`, accountID, objectPrefix+"%").Scan(&activeStorageCount); err != nil {
-		t.Fatal(err)
+	if err := db.QueryRow(ctx, `SELECT COUNT(*) FROM storage_objects WHERE account_id=$1 AND starts_with(object_key,$2) AND status='active'`, accountID, objectPrefix).Scan(&activeStorageCount); err != nil {
+		t.Fatal("cannot count active QA objects")
 	}
 	storedObjects, err := objectStore.ListPrefix(ctx, objectPrefix)
 	if err != nil {
-		t.Fatalf("list runtime smoke objects: %v", err)
+		t.Fatal("cannot list QA objects")
 	}
 	// Creation owns an immutable system snapshot, then this smoke adds one
 	// thumbnail and one manual snapshot under the same board-only prefix.
@@ -935,40 +890,125 @@ func performWhiteboardSceneRequest(t *testing.T, app *fiber.App, method, path st
 
 type whiteboardRuntimeResponse struct {
 	StatusCode int
-	Body       string
+	Body       []byte
 }
 
-func performWhiteboardRuntimeRequest(t *testing.T, method, url, token string, body any) whiteboardRuntimeResponse {
+type whiteboardRuntimeClient struct {
+	baseURL string
+	http    *http.Client
+}
+
+func newWhiteboardRuntimeClient(t *testing.T, rawURL string) *whiteboardRuntimeClient {
 	t.Helper()
-	var encoded []byte
-	var err error
-	if body != nil {
-		encoded, err = json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
+	origin, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.ForceQuery ||
+		origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") {
+		t.Fatal("CLARIN_RUNTIME_BASE_URL must be a plain API origin")
+	}
+	local := strings.EqualFold(origin.Hostname(), "localhost") || net.ParseIP(origin.Hostname()).IsLoopback()
+	if origin.Scheme != "https" && !(origin.Scheme == "http" && local) {
+		t.Fatal("the QA API requires HTTPS or loopback HTTP")
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal("cannot create an isolated QA session")
+	}
+	return &whiteboardRuntimeClient{
+		baseURL: origin.Scheme + "://" + origin.Host,
+		http: &http.Client{
+			Jar: jar, Timeout: 30 * time.Second,
+			// In particular, never replay a login POST on 307 or 308.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+func (client *whiteboardRuntimeClient) login(t *testing.T, username string, actorID, accountID uuid.UUID) {
+	t.Helper()
+	login := client.request(t, http.MethodPost, "/api/auth/login", map[string]any{
+		"username": username, "password": os.Getenv("CLARIN_QA_WHITEBOARD_PASSWORD"),
+		"supports_account_selection": true,
+		"turnstile_token":            os.Getenv("CLARIN_QA_WHITEBOARD_TURNSTILE_TOKEN"),
+	})
+	var selection struct {
+		Required bool   `json:"requires_account_selection"`
+		Ticket   string `json:"login_ticket"`
+	}
+	if login.StatusCode != http.StatusOK || json.Unmarshal(login.Body, &selection) != nil {
+		t.Fatalf("QA login failed: HTTP %d", login.StatusCode)
+	}
+	if selection.Required {
+		if selection.Ticket == "" {
+			t.Fatal("missing QA account-selection ticket")
+		}
+		login = client.request(t, http.MethodPost, "/api/auth/login/select", map[string]any{
+			"login_ticket": selection.Ticket, "account_id": accountID,
+		})
+	}
+	for _, response := range []whiteboardRuntimeResponse{login, client.request(t, http.MethodGet, "/api/me", nil)} {
+		var identity struct {
+			Success bool `json:"success"`
+			User    struct {
+				ID        uuid.UUID `json:"id"`
+				AccountID uuid.UUID `json:"account_id"`
+				Username  string    `json:"username"`
+			} `json:"user"`
+		}
+		if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &identity) != nil || !identity.Success ||
+			identity.User.ID != actorID || identity.User.AccountID != accountID || identity.User.Username != username {
+			t.Fatalf("could not confirm the expected QA identity and account: HTTP %d", response.StatusCode)
 		}
 	}
-	request, err := http.NewRequest(method, url, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return whiteboardRuntimeResponse{StatusCode: response.StatusCode, Body: string(raw)}
 }
 
-func performWhiteboardRuntimeMultipartRequest(t *testing.T, url, token string, fields map[string]string, fileField, filename, contentType string, data []byte) whiteboardRuntimeResponse {
+func (client *whiteboardRuntimeClient) logout(t *testing.T) {
+	t.Helper()
+	// The jar starts empty and only receives cookies for this login. The
+	// official logout endpoint revokes this session and its refresh token.
+	response := client.request(t, http.MethodPost, "/api/auth/logout", nil)
+	var result struct {
+		Success bool `json:"success"`
+	}
+	if response.StatusCode != http.StatusOK || json.Unmarshal(response.Body, &result) != nil || !result.Success {
+		t.Errorf("QA logout failed: HTTP %d", response.StatusCode)
+	}
+}
+
+func (client *whiteboardRuntimeClient) send(t *testing.T, method, path, contentType string, body io.Reader) whiteboardRuntimeResponse {
+	t.Helper()
+	request, err := http.NewRequest(method, client.baseURL+path, body)
+	if err != nil {
+		t.Fatal("invalid QA request")
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	response, err := client.http.Do(request)
+	if err != nil {
+		t.Fatalf("QA request failed: %s %s", method, path)
+	}
+	defer response.Body.Close()
+	const limit = 2 << 20
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || len(raw) > limit {
+		t.Fatalf("invalid QA response: %s %s, HTTP %d", method, path, response.StatusCode)
+	}
+	return whiteboardRuntimeResponse{StatusCode: response.StatusCode, Body: raw}
+}
+
+func (client *whiteboardRuntimeClient) request(t *testing.T, method, path string, body any) whiteboardRuntimeResponse {
+	t.Helper()
+	if body == nil {
+		return client.send(t, method, path, "", nil)
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal("cannot encode QA request")
+	}
+	return client.send(t, method, path, "application/json", bytes.NewReader(encoded))
+}
+
+func (client *whiteboardRuntimeClient) upload(t *testing.T, path string, fields map[string]string, fileField, filename, contentType string, data []byte) whiteboardRuntimeResponse {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -990,20 +1030,66 @@ func performWhiteboardRuntimeMultipartRequest(t *testing.T, url, token string, f
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, url, &body)
+	return client.send(t, http.MethodPost, path, writer.FormDataContentType(), &body)
+}
+
+func whiteboardRuntimeRows(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, accountID, boardID uuid.UUID, prefix string) (int64, error) {
+	var rows int64
+	err := db.QueryRow(ctx, `SELECT
+		(SELECT COUNT(*) FROM whiteboards WHERE account_id=$1 AND id=$2)+
+		(SELECT COUNT(*) FROM media_assets WHERE account_id=$1 AND starts_with(object_key,$3))+
+		(SELECT COUNT(*) FROM storage_objects WHERE account_id=$1 AND starts_with(object_key,$3))`,
+		accountID, boardID, prefix).Scan(&rows)
+	return rows, err
+}
+
+func cleanupWhiteboardRuntimeFixture(t *testing.T, db *pgxpool.Pool, store *storage.Storage, accountID, actorID, boardID, operationID uuid.UUID, prefix string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := db.Begin(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Error("cannot start QA cleanup")
+		return
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", writer.FormDataContentType())
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Never delete an unrelated board or any of its files, even if a
+	// mismatched server returned an unexpected identifier.
+	if _, err := tx.Exec(ctx, `DELETE FROM whiteboards b WHERE b.account_id=$1 AND b.id=$2 AND b.created_by=$3
+		AND EXISTS (SELECT 1 FROM whiteboard_operations o WHERE o.account_id=b.account_id AND o.board_id=b.id
+			AND o.operation_id=$4 AND o.operation_kind='create' AND o.actor_id=$3)`,
+		accountID, boardID, actorID, operationID); err != nil {
+		t.Error("cannot remove the QA board")
+		return
 	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
+	// starts_with compares the literal board prefix, including the underscore
+	// in _private. Any remaining references prevent the transaction committing.
+	if _, err := tx.Exec(ctx, `DELETE FROM media_assets WHERE account_id=$1 AND starts_with(object_key,$2)
+		AND NOT EXISTS (SELECT 1 FROM whiteboard_assets a
+			WHERE a.account_id=media_assets.account_id AND a.media_asset_id=media_assets.id)`, accountID, prefix); err != nil {
+		t.Error("cannot remove QA media inventory")
+		return
 	}
-	return whiteboardRuntimeResponse{StatusCode: response.StatusCode, Body: string(raw)}
+	if _, err := tx.Exec(ctx, `DELETE FROM storage_objects WHERE account_id=$1 AND starts_with(object_key,$2)
+		AND NOT EXISTS (SELECT 1 FROM whiteboard_revisions r
+			WHERE r.account_id=storage_objects.account_id AND r.snapshot_object_key=storage_objects.object_key)`, accountID, prefix); err != nil {
+		t.Error("cannot remove QA storage inventory")
+		return
+	}
+	if rows, err := whiteboardRuntimeRows(ctx, tx, accountID, boardID, prefix); err != nil || rows != 0 {
+		t.Error("could not verify ownership and removal of the QA data")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Error("cannot commit QA cleanup")
+		return
+	}
+	if _, err := store.DeletePrefix(ctx, prefix); err != nil {
+		t.Error("cannot remove QA objects")
+	}
+	if objects, err := store.ListPrefix(ctx, prefix); err != nil || len(objects) != 0 {
+		t.Error("cannot verify QA object cleanup")
+	}
 }

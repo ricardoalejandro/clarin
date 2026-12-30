@@ -32,7 +32,7 @@ func (s *Server) storageInventoryFreshness(ctx context.Context, accountID uuid.U
 	 (SELECT min(completed_at) FROM storage_inventory_scans WHERE account_id=$1),
 	 (SELECT count(*) FROM storage_inventory_backfill WHERE account_id=$1)<>$2::int OR EXISTS(SELECT 1 FROM storage_inventory_backfill WHERE account_id=$1 AND NOT complete),
 	 EXISTS(SELECT 1 FROM storage_inventory_sources WHERE account_id=$1 AND generation<>indexed_generation),
-	 EXISTS(SELECT 1 FROM storage_inventory_scans WHERE account_id=$1 AND last_error<>'')`, accountID, len(storageInventorySources())).Scan(&scans, &f.LastVerified, &unfinished, &dirty, &failed)
+	 EXISTS(SELECT 1 FROM storage_inventory_scans WHERE account_id=$1 AND last_error<>'')`, accountID, len(storageInventoryBackfillKinds(storageInventorySources()))).Scan(&scans, &f.LastVerified, &unfinished, &dirty, &failed)
 	if err != nil {
 		return f, err
 	}
@@ -93,7 +93,7 @@ func storageInventoryCTE(claims *service.JWTClaims, includePrivateSources ...boo
 		quickReplyManage = "TRUE"
 	}
 	return "WITH " + boardACL + `catalog_state AS (
- SELECT ((SELECT count(*) FROM storage_inventory_backfill WHERE account_id=$1 AND complete)=` + strconv.Itoa(len(storageInventorySources())) + `
+ SELECT ((SELECT count(*) FROM storage_inventory_backfill WHERE account_id=$1 AND complete)=` + strconv.Itoa(len(storageInventoryBackfillKinds(storageInventorySources()))) + `
  AND (SELECT count(*) FROM storage_inventory_scans WHERE account_id=$1 AND completed_at IS NOT NULL)=2
 	 AND NOT EXISTS(SELECT 1 FROM storage_inventory_scans WHERE account_id=$1 AND last_error<>'')
  AND NOT EXISTS(SELECT 1 FROM storage_inventory_sources WHERE account_id=$1 AND generation<>indexed_generation)) AS ready

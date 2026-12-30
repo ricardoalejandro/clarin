@@ -2848,7 +2848,7 @@ export default function ContactsPage() {
       {/* Bulk Document Generation Modal */}
       {showBulkDocModal && (
         <BulkGenerateDocumentModal
-          leads={contacts.map(c => ({
+          leads={contacts.map((c): Lead => ({
             id: c.id,
             jid: c.jid,
             contact_id: c.id,
@@ -2862,6 +2862,8 @@ export default function ContactsPage() {
             dni: c.dni || null,
             birth_date: c.birth_date || null,
             address: c.address || null,
+            distrito: c.distrito || null,
+            ocupacion: c.ocupacion || null,
             status: '',
             pipeline_id: null,
             stage_id: null,
@@ -2881,7 +2883,7 @@ export default function ContactsPage() {
             assigned_to: '',
             created_at: c.created_at,
             updated_at: c.updated_at,
-          }) as Lead)}
+          }))}
           onClose={() => setShowBulkDocModal(false)}
         />
       )}

@@ -11,7 +11,7 @@ export interface ShortcutActions {
 }
 export function setupShortcuts(canvas:Canvas,history:CanvasHistory,actions:ShortcutActions):(e:KeyboardEvent)=>void {
  const handler=(e:KeyboardEvent)=>{
-   if(e.isComposing)return
+   if(e.isComposing || e.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open], [data-layer-dragging="true"]'))return
    const key=e.key.toLowerCase(),command=editorShortcutCommand(e)
    const invoke=(action:()=>void)=>{e.preventDefault();action()}
    const run=(id:EditorCommandId)=>{
@@ -24,6 +24,7 @@ export function setupShortcuts(canvas:Canvas,history:CanvasHistory,actions:Short
    // Native text editing owns selection, clipboard, Delete, arrows and its history.
    if(editorInputOwnsKeyboard(e.target)||actions.isEditingText?.())return
    if(command)return invoke(()=>run(command))
+   if(e.altKey||e.ctrlKey||e.metaKey)return
    if(['arrowup','arrowdown','arrowleft','arrowright'].includes(key)){
      const objects=editorSelection(canvas)
      if(!objects.length||objects.some(isObjectLocked))return

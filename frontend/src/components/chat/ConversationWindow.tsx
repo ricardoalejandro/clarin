@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
 import { ChatMediaActive } from './chatInboxSession'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import type { Chat, Message } from '@/types/chat'
 import { isGroupChat } from '@/utils/chatGroups'
 import { ChatSenders, type OpenSender } from './ChatSender'
@@ -16,6 +16,7 @@ type Album = { ids: string; grid: ReactNode; detail: boolean }
 type Props = {
   ref: Ref<ConversationWindowHandle>
   anchor: RefObject<{ id?: string } | null>
+  onVirtualLayout?: () => void
   viewport: RefObject<HTMLDivElement | null>
   rows: Message[]
   chat?: Chat
@@ -29,7 +30,7 @@ type Props = {
 
 // Album membership is a display projection. Viewer selection follows the
 // original message ID through prepends, WebSocket changes and virtual unmounts.
-export function ConversationWindow({ ref, rows, chat, anchor, viewport, active = true, author, onOpenSender, target, loadEarlier, children }: Props) {
+export function ConversationWindow({ ref, rows, chat, anchor, onVirtualLayout, viewport, active = true, author, onOpenSender, target, loadEarlier, children }: Props) {
   const isGroup = isGroupChat(chat)
   const groups = useMemo(() => conversationRows(rows, isGroup), [rows, isGroup])
   const [viewId, open] = useState('')
@@ -69,7 +70,7 @@ export function ConversationWindow({ ref, rows, chat, anchor, viewport, active =
     {leading && <div className="flex justify-center"><button type="button" onClick={loadEarlier} className="min-h-11 rounded-xl bg-white px-3 text-xs font-medium text-emerald-800 shadow-sm hover:bg-emerald-50">Cargar mensajes anteriores</button></div>}
     <ChatSenders chat={chat} rows={rows} onOpenSender={onOpenSender}>
       {groups.length <= 100 ? groups.map(renderRow)
-        : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor}>{renderRow}</MeasuredRows>}
+        : <MeasuredRows ref={ref} rows={groups} viewport={viewport} anchor={anchor} onVirtualLayout={onVirtualLayout}>{renderRow}</MeasuredRows>}
     </ChatSenders>
     {current && items && <ImageViewer src={canonicalChatMediaUrl(current.media_url)} isOpen messageId={current.id}
       album={{ items, index, onNavigate: open, onShowMessage: () => {
@@ -85,7 +86,7 @@ export function ConversationWindow({ ref, rows, chat, anchor, viewport, active =
   </ChatMediaActive.Provider>
 }
 
-type MeasuredProps = Pick<Props, 'ref' | 'viewport' | 'anchor'> & {
+type MeasuredProps = Pick<Props, 'ref' | 'viewport' | 'anchor' | 'onVirtualLayout'> & {
   rows: AlbumRow[]
   children: (row: AlbumRow) => ReactNode
 }
@@ -94,11 +95,20 @@ function estimate(row: AlbumRow) {
   return row.items ? (row.items.length === 2 ? 235 : 395) : estimateHistoryRow(row.first)
 }
 
-function MeasuredRows({ ref, rows, viewport, anchor, children }: MeasuredProps) {
+function MeasuredRows({ ref, rows, viewport, anchor, onVirtualLayout, children }: MeasuredProps) {
   const virtual = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
     getScrollElement: () => viewport.current,
     getItemKey: useCallback((index: number) => rows[index].first.id, [rows]),
+    // The first render after a prepend still has the previous scroll offset.
+    // Keep a contiguous window around the same message until layout catches up.
+    rangeExtractor: useCallback((range: Range) => {
+      const id = anchor.current?.id
+      if (!id) return defaultRangeExtractor(range)
+      const index = rows.findIndex(row => albumMember(row, id))
+      if (index < 0) return defaultRangeExtractor(range)
+      return defaultRangeExtractor({ ...range, startIndex: index, endIndex: index + range.endIndex - range.startIndex })
+    }, [anchor, rows]),
     initialOffset: () => {
       if (anchor.current?.id) {
         let offset = 0
@@ -112,6 +122,9 @@ function MeasuredRows({ ref, rows, viewport, anchor, children }: MeasuredProps) 
     estimateSize: index => estimate(rows[index]),
     overscan: 10,
   })
+  // Row measurements can commit independently of ChatPanel between frames.
+  // Recheck the bubble after those commits, before the browser paints.
+  useLayoutEffect(() => { onVirtualLayout?.() })
   useImperativeHandle(ref, () => ({
     reveal(id, center) {
       const index = rows.findIndex(row => albumMember(row, id))

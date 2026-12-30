@@ -640,6 +640,9 @@ function checkVersionHeader(res: Response) {
 
 interface FetchOptions extends RequestInit {
   skipAuth?: boolean
+  /** For sensitive JSON workflows. An access page is not a permission
+   * decision. Never repeat a write after a credential rotation in this mode. */
+  verifyAccess?: boolean
   /**
    * Sends the existing cookie credentials without refreshing them or recording
    * activity. Reserved for background authorization probes such as a
@@ -650,11 +653,29 @@ interface FetchOptions extends RequestInit {
   authMode?: 'active' | 'passive' | 'background'
 }
 
+function unverifiedAccess() {
+  return { success: false, status: 503, accessInterrupted: true, error: 'No se pudo verificar el acceso a Clarín.' }
+}
+
+function accessPage(response: Response) {
+  if (response.type === 'opaqueredirect') return true
+  const type = response.headers.get('content-type')?.toLowerCase() || ''
+  if (response.status === 401 || response.status === 403) {
+    return response.headers.get('X-Clarin-Response') !== '1' || !type.includes('application/json')
+  }
+  // Some access gateways return the sign-in document with HTTP 200.
+  return response.ok && (response.redirected || type.includes('text/html'))
+}
+
+function rateLimitHeaders(response: Response) {
+  return response.status === 429 ? { retryAfter: response.headers?.get?.('Retry-After') ?? null } : {}
+}
+
 export async function api<T>(
   endpoint: string,
   options: FetchOptions = {}
-): Promise<{ success: boolean; data?: T; error?: string; status?: number }> {
-  const { skipAuth = false, authMode = 'active', ...fetchOptions } = options
+): Promise<{ success: boolean; data?: T; error?: string; status?: number; accessInterrupted?: boolean; retryAfter?: string | null }> {
+  const { skipAuth = false, authMode = 'active', verifyAccess = false, ...fetchOptions } = options
   const activeAuth = !skipAuth && authMode !== 'passive'
   const recordActivity = !skipAuth && authMode === 'active'
   let requestScope = getAuthScope()
@@ -676,11 +697,13 @@ export async function api<T>(
         return { success: false, error: 'Sesión expirada', status: 401 }
       }
       if (refreshOutcome === 'unavailable') {
+        if (verifyAccess) return unverifiedAccess()
         return { success: false, error: 'No se pudo verificar la sesión temporalmente', status: 503 }
       }
     }
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return cancelledRequest()
+    if (verifyAccess) return unverifiedAccess()
     return { success: false, error: 'No se pudo verificar la sesión temporalmente', status: 503 }
   }
 
@@ -697,11 +720,12 @@ export async function api<T>(
     })
     if (!isCurrent()) return cancelledRequest()
 
+    if (verifyAccess && accessPage(res)) return unverifiedAccess()
     // Check for server version changes
     checkVersionHeader(res)
 
     // Handle empty responses (204 No Content, etc.)
-    if (res.status === 204 || res.headers.get('content-length') === '0') {
+    if (res.ok && (res.status === 204 || res.headers.get('content-length') === '0')) {
       return { success: true, data: undefined as unknown as T, status: res.status }
     }
 
@@ -712,49 +736,56 @@ export async function api<T>(
     } catch {
       if (!isCurrent()) return cancelledRequest()
       // Response body is not JSON (empty or non-JSON)
+      if (verifyAccess && (res.status === 401 || res.status === 403)) return unverifiedAccess()
       if (res.ok) return { success: true, data: undefined as unknown as T, status: res.status }
-      return { success: false, error: `Error ${res.status}`, status: res.status }
+      return { success: false, error: `Error ${res.status}`, status: res.status, ...rateLimitHeaders(res) }
     }
 
     if (!res.ok) {
+      if (verifyAccess && (res.status === 401 || res.status === 403) && !verifiedSessionDenial(res, data)) return unverifiedAccess()
       // Handle 401 - try to refresh token before giving up
       if (res.status === 401 && typeof window !== 'undefined' && activeAuth && !_offlineRuntimeActive) {
         const refreshOutcome = await tryRefreshTokenOutcome()
         requestScope = scopeAfterRefresh(requestScope, refreshOutcome)
         if (!isCurrent()) return cancelledRequest()
         if (refreshOutcome === 'refreshed') {
+          if (verifyAccess && (fetchOptions.method || 'GET').toUpperCase() !== 'GET') return unverifiedAccess()
           const retryRes = await fetch(`${API_BASE}${endpoint}`, {
             ...fetchOptions,
             headers,
             credentials: fetchOptions.credentials ?? 'include',
           })
           if (!isCurrent()) return cancelledRequest()
+          if (verifyAccess && accessPage(retryRes)) return unverifiedAccess()
           checkVersionHeader(retryRes)
-          if (retryRes.status === 204 || retryRes.headers.get('content-length') === '0') {
+          if (retryRes.ok && (retryRes.status === 204 || retryRes.headers.get('content-length') === '0')) {
             if (recordActivity) markAuthActivity()
             return { success: true, data: undefined as unknown as T, status: retryRes.status }
           }
           const retryData = await retryRes.json().catch(() => undefined) as T & { error?: string } | undefined
           if (!isCurrent()) return cancelledRequest()
+          if (verifyAccess && (retryRes.status === 401 || retryRes.status === 403) && !verifiedSessionDenial(retryRes, retryData)) return unverifiedAccess()
           if (retryRes.ok) {
             if (recordActivity) markAuthActivity()
             return { success: true, data: retryData as T, status: retryRes.status }
           }
-          if (retryRes.status === 401) return ambiguousAccessRejection()
+          if (retryRes.status === 401) return verifyAccess ? unverifiedAccess() : ambiguousAccessRejection()
           return {
             success: false,
             data: retryData as T,
             error: retryData?.error || `Error ${retryRes.status}`,
             status: retryRes.status,
+            ...rateLimitHeaders(retryRes),
           }
         } else if (refreshOutcome === 'unavailable') {
+          if (verifyAccess) return unverifiedAccess()
           return { success: false, error: 'No se pudo verificar la sesión temporalmente', status: 503 }
         }
         // Only a verified rejection of the refresh credential ends a session.
         await logoutFromBrowser('expired')
         return { success: false, error: 'Sesión expirada', status: res.status }
       }
-      return { success: false, data: data as T, error: data?.error || `Error ${res.status}`, status: res.status }
+      return { success: false, data: data as T, error: data?.error || `Error ${res.status}`, status: res.status, ...rateLimitHeaders(res) }
     }
 
     if (recordActivity && !_offlineRuntimeActive) markAuthActivity()

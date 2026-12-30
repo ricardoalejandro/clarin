@@ -612,6 +612,9 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
   const renderStatus = () => {
     if (!message.is_from_me) return null
 
+    if (message.status === 'pending' && message.sender?.origin === 'history') {
+      return <Clock className="h-4 w-4" aria-label="Pendiente al importar de WhatsApp" role="img" />
+    }
     switch (message.status) {
       case 'read':
         return <CheckCheck className="h-4 w-4 text-[#168fc0]" aria-label={isGroup ? 'Hay recibos de lectura confirmados' : 'Leído en WhatsApp'} role="img" />

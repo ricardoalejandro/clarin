@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	MaxWhiteboardSceneBytes                 = 16 * 1024 * 1024
+	MaxWhiteboardSceneBytes                 = whiteboardcore.MaxCanonicalSceneBytes
 	MaxWhiteboardLibraryBytes               = 8 * 1024 * 1024
 	MaxClarinTextRunsPerElement             = 4_096
 	MaxClarinParagraphsPerElement           = 4_096
@@ -36,6 +36,7 @@ const (
 )
 
 var ErrWhiteboardPayloadInvalid = errors.New("invalid whiteboard payload")
+var errWhiteboardSceneTooLarge = fmt.Errorf("%w: %w", ErrWhiteboardPayloadInvalid, whiteboardcore.ErrSceneTooLarge)
 
 type WhiteboardService struct {
 	repos *repository.Repositories
@@ -58,12 +59,13 @@ func NormalizeWhiteboardName(raw string, maxRunes int) (string, error) {
 }
 
 func ValidateWhiteboardScene(raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || len(trimmed) > MaxWhiteboardSceneBytes || !json.Valid(trimmed) {
-		return nil, ErrWhiteboardPayloadInvalid
+	if len(raw) > MaxWhiteboardSceneBytes {
+		return nil, errWhiteboardSceneTooLarge
 	}
 	var document map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &document); err != nil {
+	// Unmarshal also checks the entire input. Avoid another scan of a large
+	// scene and reject JSON null before assigning default document fields.
+	if err := json.Unmarshal(raw, &document); err != nil || document == nil {
 		return nil, ErrWhiteboardPayloadInvalid
 	}
 	if rawType, ok := document["type"]; ok {
@@ -176,8 +178,11 @@ func ValidateWhiteboardScene(raw json.RawMessage) (json.RawMessage, error) {
 	document["source"] = json.RawMessage(`"clarin"`)
 
 	validated, err := json.Marshal(document)
-	if err != nil || len(validated) > MaxWhiteboardSceneBytes {
+	if err != nil {
 		return nil, ErrWhiteboardPayloadInvalid
+	}
+	if len(validated) > MaxWhiteboardSceneBytes {
+		return nil, errWhiteboardSceneTooLarge
 	}
 	return validated, nil
 }

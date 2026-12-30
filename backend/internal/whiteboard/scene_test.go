@@ -1,9 +1,66 @@
 package whiteboard
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 )
+
+// The JSONB representation is larger than the wire scene solely due to
+// formatting. An edit of the same size must still fit at the exact boundary.
+func TestMaterializeScenePatchAtExpandedJSONBBoundary(t *testing.T) {
+	const head = `{"type": "excalidraw", "source": "clarin", "version": 2, "appState": {}, "files": {}, "elements": [{"id": "a", "index": "a0", "type": "rectangle", "version": 1, "versionNonce": 9}], "future": {"id": 9007199254740993, "text": "á :  , \" \\ ", "padding": "`
+	const tail = `"}}`
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(head+tail)); err != nil {
+		t.Fatal(err)
+	}
+	padding := MaxCanonicalSceneBytes - compact.Len()
+	stored := make(json.RawMessage, len(head)+padding+len(tail))
+	copy(stored, head)
+	for index := len(head); index < len(head)+padding; index++ {
+		stored[index] = 'x'
+	}
+	copy(stored[len(head)+padding:], tail)
+	if len(stored) <= MaxCanonicalSceneBytes {
+		t.Fatal("fixture must exceed compact byte limit")
+	}
+	patch := []json.RawMessage{json.RawMessage(`{"id":"a","index":"a0","type":"rectangle","version":2,"versionNonce":8}`)}
+	next, hash, err := MaterializeScenePatch(stored, patch, nil)
+	if err != nil || len(next) != MaxCanonicalSceneBytes || len(hash) != 64 {
+		t.Fatalf("edit at byte limit: len=%d hashlen=%d err=%v", len(next), len(hash), err)
+	}
+	if !bytes.Contains(next, patch[0]) || !bytes.Contains(next, []byte(`"future":{"id":9007199254740993,"text":"á :  , \" \\ "`)) {
+		t.Fatal("element edit, integer precision or whitespace inside a literal was lost")
+	}
+	// Increasing the compact size by even one byte must still fail.
+	patch[0] = json.RawMessage(`{"id":"a","index":"a0","type":"rectangle","version":10,"versionNonce":8}`)
+	if out, hash, err := MaterializeScenePatch(next, patch, nil); !errors.Is(err, ErrSceneTooLarge) || out != nil || hash != "" {
+		t.Fatalf("oversized result accepted: len=%d hashlen=%d err=%v", len(out), len(hash), err)
+	}
+}
+
+func TestCompactStoredSceneBounds(t *testing.T) {
+	small := json.RawMessage(`{"elements": []}`)
+	same, err := CompactStoredScene(small)
+	if err != nil || len(same) != len(small) || &same[0] != &small[0] {
+		t.Fatal("ordinary database reads should use the original buffer")
+	}
+	oversized := bytes.Repeat([]byte("x"), maxStoredSceneBytes+1)
+	if _, err := CompactStoredScene(oversized); !errors.Is(err, ErrSceneTooLarge) {
+		t.Fatalf("oversized JSONB must fail before parsing, got %v", err)
+	}
+	oversized = oversized[:MaxCanonicalSceneBytes+1]
+	oversized[0], oversized[len(oversized)-1] = '"', '"'
+	if _, err := CompactStoredScene(oversized); !errors.Is(err, ErrSceneTooLarge) {
+		t.Fatalf("oversized compact data was accepted: %v", err)
+	}
+	oversized[len(oversized)-1] = 'x'
+	if _, err := CompactStoredScene(oversized); !errors.Is(err, ErrInvalidRealtimeMessage) || errors.Is(err, ErrSceneTooLarge) {
+		t.Fatalf("invalid database representation must fail JSON validation: %v", err)
+	}
+}
 
 func TestMaterializeScenePatchPreservesUnknownsAndSanitizesState(t *testing.T) {
 	canonical := json.RawMessage(`{

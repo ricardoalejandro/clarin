@@ -127,8 +127,9 @@ const WhatsAppTextInput = forwardRef<WhatsAppTextInputHandle, WhatsAppTextInputP
     },
   }), [commitEdit])
 
-  // Sync HTML when value changes externally
-  useEffect(() => {
+  // Synchronize external replacements before a parent positions the caret.
+  // Rewriting innerHTML afterwards would reset the browser selection to zero.
+  useLayoutEffect(() => {
     if (!editorRef.current) return
     const currentText = (editorRef.current.innerText || '').replace(/\u00a0/g, ' ')
     if (currentText !== value) {

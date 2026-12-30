@@ -1,0 +1,16 @@
+{
+  "summary": "Permite ajustar el cupo diario de la cuenta, las consultas privadas, cada publicación y la frecuencia. Los cambios se aplican a las próximas reservas sin reiniciar el consumo, alterar el piloto ni publicar borradores.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701050001_ai_agent_limits"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Respaldar PostgreSQL y revisar el catálogo. Comprobar que no haya trabajos en curso. Aplicar la migración y verificar las nuevas restricciones y los valores por defecto.",
+    "Sustituir servidores y trabajadores de manera coordinada antes de actualizar la web. No habilitar la edición de límites con trabajadores antiguos.",
+    "En una cuenta aislada, verificar los límites diarios de 5000, las ventanas de frecuencia, dos administradores concurrentes, el aislamiento entre cuentas y las solicitudes rechazadas sin gasto.",
+    "Confirmar que el cambio conserva consumo, clave, audiencia, actividad, identidad de publicación y controles de conversación. Comprobar el saldo del proyecto de OpenAI."
+  ],
+  "compatible": false,
+  "recovery": "Los binarios anteriores aplican límites fijos y podrían gastar más de lo aprobado o rechazar agentes con más de 500 consultas. Ante incidencias, detener las respuestas afectadas, conciliar las reservas en curso y corregir hacia delante. Conservar las columnas y los topes registrados. No revertir el esquema ni repetir envíos."
+}

@@ -511,11 +511,12 @@ func offlineV3ContactSnapshot(ctx context.Context, tx pgx.Tx, accountID, contact
 		ID        uuid.UUID `json:"id"`
 		Type      string    `json:"type"`
 		Notes     string    `json:"notes"`
+		Formatted bool      `json:"formatted,omitempty"`
 		Author    string    `json:"author"`
 		CreatedAt time.Time `json:"created_at"`
 	}
 	observations := make([]observationDTO, 0)
-	rows, err = tx.Query(ctx, `SELECT interaction.id,interaction.type,COALESCE(interaction.notes,''),COALESCE(NULLIF(author.display_name,''),author.username,''),interaction.created_at
+	rows, err = tx.Query(ctx, `SELECT interaction.id,interaction.type,COALESCE(interaction.notes,''),interaction.formatted,COALESCE(NULLIF(author.display_name,''),author.username,''),interaction.created_at
 		FROM interactions interaction LEFT JOIN users author ON author.id=interaction.created_by
 		WHERE interaction.account_id=$1 AND interaction.contact_id=$2 AND interaction.lead_id IS NULL AND interaction.event_id IS NULL
 		  AND interaction.participant_id IS NULL AND interaction.program_id IS NULL AND interaction.program_session_id IS NULL
@@ -525,7 +526,7 @@ func offlineV3ContactSnapshot(ctx context.Context, tx pgx.Tx, accountID, contact
 	}
 	for rows.Next() {
 		var item observationDTO
-		if err := rows.Scan(&item.ID, &item.Type, &item.Notes, &item.Author, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Type, &item.Notes, &item.Formatted, &item.Author, &item.CreatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}

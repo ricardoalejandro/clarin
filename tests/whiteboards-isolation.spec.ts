@@ -10,6 +10,12 @@ const workEnvironmentID = '10000000-0000-4000-8000-000000000102'
 const workListID = '10000000-0000-4000-8000-000000000103'
 const now = '2026-08-09T06:00:00.000Z'
 const explicitLinkOrigin = 'http://whiteboard-link.invalid'
+function textLayerData(layer?: Record<string, unknown>) {
+  const data = layer?.customData
+  return typeof data === 'object' && data !== null
+    ? data as { clarinCharacterStyle?: { runs?: unknown }; clarinTextFormat?: { runs?: unknown } }
+    : undefined
+}
 const fixtureRoot = resolve(process.cwd(), '.codex/skills/clarin-excalidraw-development/assets/compat-fixtures/v0.18.1')
 const sceneFixture = JSON.parse(readFileSync(resolve(fixtureRoot, 'complex-scene.excalidraw'), 'utf8')) as Record<string, any>
 const imageImportFixture = JSON.parse(readFileSync(resolve(fixtureRoot, 'image-import.excalidraw'), 'utf8')) as Record<string, any>
@@ -3182,13 +3188,13 @@ test('texto enriquecido · color, fuente y tamaño respetan selección, cursor y
     // Selecting the object applies only the changed property to all characters.
     await page.getByTestId('color-top-pick-#2f9e44').click()
     await expect.poll(() => harness.elements.find(element => element.id === partial?.id)?.strokeColor).toBe('#2f9e44')
-    await expect.poll(() => harness.elements.find(element => element.id === partial?.id)?.customData?.clarinCharacterStyle?.runs).toEqual([
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.id === partial?.id))?.clarinCharacterStyle?.runs).toEqual([
       { from: 0, to: 7, fontFamily: 3, fontScale: 1.8 },
     ])
     await page.getByTestId('font-family-normal').click()
     await expect.poll(() => harness.elements.find(element => element.id === partial?.id)?.fontFamily).toBe(6)
     await page.getByTestId('fontSize-medium').click({ force: true })
-    await expect.poll(() => harness.elements.find(element => element.id === partial?.id)?.customData?.clarinCharacterStyle ?? null).toBeNull()
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.id === partial?.id))?.clarinCharacterStyle ?? null).toBeNull()
     await expect(page.getByTestId('fontSize-medium')).toBeChecked()
     await expectEditorSaved(page)
     const wholeExport = await exportEditableScene(page)
@@ -3253,7 +3259,7 @@ test('texto táctil · conserva la selección al aplicar color con un toque', as
     await page.keyboard.press(`${modifier}+Enter`)
     await expect(editable).toBeHidden()
     await expectEditorSaved(page)
-    await expect.poll(() => harness.elements.find(element => element.originalText === 'Toque seguro')?.customData?.clarinCharacterStyle?.runs).toEqual([{ from: 0, to: 5, color: '#E03131' }])
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.originalText === 'Toque seguro'))?.clarinCharacterStyle?.runs).toEqual([{ from: 0, to: 5, color: '#E03131' }])
     const touchEvents = await page.evaluate(() => (window as any).__touchReview as Array<{ type: string; target: string | null }>)
     expect(touchEvents.some(event => event.type === 'touch' && event.target === 'color-top-pick-#e03131')).toBe(true)
     expect(blocked).toEqual([])
@@ -3360,7 +3366,7 @@ test('texto enriquecido · cursiva se activa y desactiva sin depender de negrita
     await expect(editable).toBeHidden()
     await expect.poll(() => Boolean(harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva')))
       .toBe(true)
-    await expect.poll(() => harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva')?.customData?.clarinTextFormat ?? null)
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva'))?.clarinTextFormat ?? null)
       .toBeNull()
     await expectEditorSaved(page)
     const exported = await exportEditableScene(page)
@@ -3370,10 +3376,10 @@ test('texto enriquecido · cursiva se activa y desactiva sin depender de negrita
     // The same final-field removal must work when the element is selected but
     // no contenteditable is active (ActionManager/newElementWith path).
     await italic.click()
-    await expect.poll(() => harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva')?.customData?.clarinTextFormat?.runs ?? null)
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva'))?.clarinTextFormat?.runs ?? null)
       .toEqual([{ from: 0, to: 12, marks: 2 }])
     await italic.click()
-    await expect.poll(() => harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva')?.customData?.clarinTextFormat ?? null)
+    await expect.poll(() => textLayerData(harness.elements.find(element => element.type === 'text' && element.originalText === 'Solo cursiva'))?.clarinTextFormat ?? null)
       .toBeNull()
     await expectEditorSaved(page)
     const exportedAfterWholeElementToggle = await exportEditableScene(page)
@@ -3950,7 +3956,7 @@ test('integración simulada · invitado abre el lienzo antes de descargar la ima
   const fileID = '9999999999999999999999999999999999999999'
   harness.elements = [{ ...clone(imageElementFixture), id: 'guest-progressive-image', fileId: fileID, link: null }]
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' })
-  let releaseDownload: (() => void) | null = null
+  const gate: { releaseDownload?: () => void } = {}
   try {
     await harness.install(context, 'Marta Invitada')
     const shareLinkID = await installGuestWhiteboardHTTP(context, harness, requests, blocked)
@@ -3976,18 +3982,18 @@ test('integración simulada · invitado abre el lienzo antes de descargar la ima
         await route.fallback()
         return
       }
-      await new Promise<void>(resolve => { releaseDownload = resolve })
+      await new Promise<void>(resolve => { gate.releaseDownload = resolve })
       await route.fulfill({ status: 200, contentType: 'image/png', body: imageFixtureBytes })
     })
     const page = await context.newPage()
     await openGuestEditor(page, shareLinkID)
     await expect(page.getByText('Cargando imágenes 0 de 1…')).toBeVisible({ timeout: 30_000 })
-    await expect.poll(() => Boolean(releaseDownload)).toBe(true)
-    releaseDownload?.()
+    await expect.poll(() => Boolean(gate.releaseDownload)).toBe(true)
+    gate.releaseDownload?.()
     await expect(page.getByText(/Cargando imágenes/)).toHaveCount(0, { timeout: 30_000 })
     expect(blocked).toEqual([])
   } finally {
-    releaseDownload?.()
+    gate.releaseDownload?.()
     await context.close().catch(() => undefined)
   }
 })
@@ -4012,6 +4018,7 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
   await harness.install(contexts[2], 'Marta Invitada')
   const guestShareLinkID = await installGuestWhiteboardHTTP(contexts[2], harness, requests, blocked)
   const [presenter, viewer, lateViewer] = await Promise.all(contexts.map(context => context.newPage()))
+  const anaViewports = () => harness.viewportDeliveries.filter(item => item.sender === 'Ana QA').length
 
   try {
     await Promise.all([openEditor(presenter), openEditor(viewer)])
@@ -4032,6 +4039,7 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
 	  await expect.poll(() => harness.followChanges.filter(change => change.sender === 'Luis QA')).toEqual([
 		{ sender: 'Luis QA', target: actorIDFor('Ana QA'), action: 'FOLLOW' },
 	  ])
+	  await expect.poll(anaViewports).toBeGreaterThan(0)
 	  await selfAvatar.dispatchEvent('click')
 	  await expect.poll(() => harness.followChanges.filter(change => change.sender === 'Luis QA')).toEqual([
 		{ sender: 'Luis QA', target: actorIDFor('Ana QA'), action: 'FOLLOW' },
@@ -4050,16 +4058,23 @@ test('integración simulada · presentación pide consentimiento, sigue el viewp
     await presenter.getByRole('button', { name: /Finalizar presentación/ }).click()
     await presenter.getByRole('button', { name: 'Invitar a seguirme' }).click()
 
+    const beforeAcceptance = anaViewports()
     await viewer.getByRole('button', { name: 'Seguir' }).click()
     await expect(viewer.getByText(/Siguiendo a/)).toBeVisible()
-    await expect.poll(() => harness.viewportDeliveries.filter(item => item.sender === 'Ana QA').length).toBeGreaterThan(0)
+    await expect.poll(anaViewports).toBeGreaterThan(beforeAcceptance)
     await expectEditorSaved(viewer)
 
     await openGuestEditor(lateViewer, guestShareLinkID)
     await expect(lateViewer.getByText('Ana QA te invita a seguir su presentación')).toBeVisible()
+    const beforeGuest = anaViewports()
+    await lateViewer.getByRole('button', { name: 'Seguir', exact: true }).click()
+    await expect(lateViewer.getByText(/Siguiendo a/)).toBeVisible()
+    await expect.poll(anaViewports).toBeGreaterThan(beforeGuest)
+    await expect(presenter.getByRole('button', { name: /Finalizar presentación · 2 siguiendo/ })).toBeVisible()
 
     await contexts[0].close()
     await expect(viewer.getByText(/Siguiendo a/)).toBeHidden()
+    await expect(lateViewer.getByText(/Siguiendo a/)).toBeHidden()
     await expect(lateViewer.getByText('Ana QA te invita a seguir su presentación')).toBeHidden()
     expect(blocked).toEqual([])
   } finally {
@@ -4330,6 +4345,49 @@ test('integración simulada · Pizarras permanece same-origin y reconcilia ACK p
 
 
 // Member editor + real Next history/CSP; persistence transport is deliberately mocked.
+test('una importación con pausa 429 vuelve a guardar la escena completa con sus extensiones', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
+  const harness = new WhiteboardRealtimeHarness()
+  harness.failTicketsFor('Ana QA')
+  await harness.install(context, 'Ana QA')
+  await installWhiteboardHTTP(context, harness, 'Ana QA', new Set(), [], new Set())
+  const attempts: Array<{ method: string; operation: string; scene: Record<string, any> }> = []
+  await context.route(`**/api/whiteboards/${boardID}/scene`, async route => {
+    const req = route.request()
+    if (req.method() === 'GET') return route.fallback()
+    const input = req.postDataJSON()
+    attempts.push({ method: req.method(), operation: input.operation_id, scene: input.scene })
+    if (attempts.length === 1) return json(route, { error: 'Espera', code: 'rate_limited', retry_after_ms: 1_500 }, 429)
+    return route.fallback()
+  })
+  try {
+    const page = await context.newPage()
+    await openEditor(page)
+    const replacement = clone(sceneFixture.elements.find((element: Record<string, any>) => element.type === 'rectangle'))
+    replacement.id = 'replacement'
+    replacement.frameId = replacement.containerId = replacement.boundElements = null
+    const file = { ...clone(sceneFixture), elements: [replacement], files: {}, future: { imported: true } }
+    await openWhiteboardMore(page)
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByText('Importar archivo', { exact: true }).click()
+    await (await chooser).setFiles({
+      name: 'replacement.excalidraw', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)),
+    })
+    await expect(page.getByText(/Muchos cambios seguidos/)).toBeVisible()
+    await expect.poll(() => harness.httpSceneWrites.length, { timeout: 15_000 }).toBe(1)
+    expect(attempts.map(item => item.method)).toEqual(['PUT', 'PUT'])
+    expect(attempts[1].operation).not.toEqual(attempts[0].operation)
+    expect(attempts[1].scene.future).toEqual({ imported: true })
+    expect(harness.elements.map(element => element.id)).toEqual(['replacement'])
+    await page.reload()
+    await expect(page.locator('canvas.interactive')).toBeVisible({ timeout: 30_000 })
+    const exported = await exportEditableScene(page)
+    expect(exported.elements.map(element => element.id)).toEqual(['replacement'])
+  } finally {
+    await context.close()
+  }
+})
+
 test('navegación del miembro conserva la edición posterior al Back y cancela Back y Forward sin perder el cursor', async ({ browser }, testInfo) => {
   test.setTimeout(180_000)
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' })
@@ -4340,11 +4398,11 @@ test('navegación del miembro conserva la edición posterior al Back y cancela B
   await installWhiteboardHTTP(context, harness, 'Ana QA', new Set(), [], new Set())
   let failWrites = false
   let holdWrite = true
-  let releaseWrite: (() => void) | null = null
+  const gate: { releaseWrite?: () => void } = {}
   await context.route(`**/api/whiteboards/${boardID}/scene`, async route => {
     if (route.request().method() === 'GET') { await route.fallback(); return }
     if (failWrites) { await json(route, { error: 'Fallo controlado de guardado' }, 503); return }
-    if (holdWrite) { holdWrite = false; await new Promise<void>(resolve => { releaseWrite = resolve }) }
+    if (holdWrite) { holdWrite = false; await new Promise<void>(resolve => { gate.releaseWrite = resolve }) }
     await route.fallback()
   })
   const page = await context.newPage()
@@ -4372,11 +4430,11 @@ test('navegación del miembro conserva la edición posterior al Back y cancela B
     const historyLength = await page.evaluate(() => history.length)
     await drawRectangle(page, 0)
     await page.evaluate(() => history.back())
-    await expect.poll(() => Boolean(releaseWrite), { timeout: 20_000 }).toBe(true)
+    await expect.poll(() => Boolean(gate.releaseWrite), { timeout: 20_000 }).toBe(true)
     await expect(page).toHaveURL(editorURL)
     await expect(page.locator('canvas.interactive')).toBeVisible()
     await drawRectangle(page, 30)
-    releaseWrite!()
+    gate.releaseWrite!()
     await expect(page).toHaveURL(`${baseURL}/dashboard/whiteboards?qa_history=exact#catalog`, { timeout: 30_000 })
     expect(harness.elements.filter(element => !element.isDeleted && element.type === 'rectangle')).toHaveLength(2)
     await expect(page.getByLabel('Abrir Pizarra QA autónoma', { exact: true }).first()).toBeVisible()
@@ -4420,7 +4478,7 @@ test('navegación del miembro conserva la edición posterior al Back y cancela B
     await expect(page).toHaveURL(`${baseURL}/dashboard/whiteboards`)
     expect(cspViolations).toEqual([])
   } finally {
-    releaseWrite?.()
+    gate.releaseWrite?.()
     await testInfo.attach('whiteboard-history-transitions.json', { body: Buffer.from(JSON.stringify(historyTransitions, null, 2)), contentType: 'application/json' })
     await context.close()
   }

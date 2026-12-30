@@ -270,7 +270,7 @@ func (r *TaskWorkRepository) MoveTaskToEnvironment(ctx context.Context, accountI
 			return nil, nil, resolveErr
 		}
 		if environmentAccess == nil || !environmentAccess.CanView {
-			return nil, nil, ErrTaskAccessInvalid
+			return nil, nil, ErrTaskParticipantEnvironmentRequired
 		}
 		var directLevel *string
 		if err := tx.QueryRow(ctx, `SELECT access_level FROM task_access_grants

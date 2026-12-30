@@ -33,7 +33,6 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  CalendarDays,
   Check,
   ChevronLeft,
   GripVertical,
@@ -50,19 +49,17 @@ import {
   X,
 } from 'lucide-react'
 import { apiPost } from '@/lib/api'
-import { markTaskCreateUncertain, retainTaskCreateOperation, type TaskCreateOperation } from './taskCreateOperation'
+import TaskInlineCreate, { resolvedCreateStatus, type TaskInlineDraft } from './TaskInlineCreate'
+import TaskDueIndicator, { taskDuePresentation } from './TaskDueIndicator'
 import { useKanbanPan } from '@/lib/useKanbanPan'
 import {
-  TASK_PRIORITY_CONFIG,
   Task,
   TaskFolder,
   TaskList,
   TaskMoveResponse,
-  TaskPriority,
   TaskSort,
   TaskWorkflowStatus,
 } from '@/types/task'
-import TaskUserCombobox from './TaskUserCombobox'
 import type { TaskAccountUser } from './TaskEditorModal'
 import { TaskListPicker } from './TaskSelectPicker'
 import { cardClickSelectsTask, selectionAfterToggle, selectionForDrag, touchHoldSelectsTask, uniqueBulkItems } from './taskBoardSelection'
@@ -79,27 +76,15 @@ import {
 import { TASK_OVERLAY_LAYERS } from './taskOverlayLayers'
 import { taskLocationLabel } from './taskBreadcrumbVisibility'
 import { taskWorkspaceMenuPosition } from './taskInteractionVisuals'
-import OperationalDatePicker from '../operational-date/OperationalDatePicker'
-import { useOperationalDateFields } from '../operational-date/useOperationalDateFields'
-import { taskDueDateOnlyValue } from './TaskDateRangePicker'
 import type { TaskHierarchyCounts } from './taskHierarchyCounts'
 import { allTasksCanBeAdministered, canAdministerTask, canEditTask } from './taskPermissionActions'
 import { resolveTaskIdentityColor, taskIdentityTint } from './taskIdentityColor'
 import { MANUAL_SORT, sortedTasks } from './taskSorting'
 import { TaskPriorityIndicator } from './TaskSemanticIndicators'
+import { TaskPriorityPicker } from './TaskPropertyPicker'
 import TaskCompletionButton from './TaskCompletionButton'
 
-export interface TaskInlineDraft {
-  title: string
-  listId: string
-  statusId: string
-  ownerId: string
-  dueDate: string
-  priority: TaskPriority
-  startAt?: string
-  dueAt?: string
-  isAllDay?: boolean
-}
+export type { TaskInlineDraft } from './TaskInlineCreate'
 
 interface Props {
   sort?: TaskSort
@@ -140,7 +125,6 @@ interface Props {
 
 type ColumnOrders = Record<string, string[]>
 
-const dueFormatter = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short' })
 const animateTaskLayoutChanges: AnimateLayoutChanges = args => args.previousItems !== args.items
   ? false
   : defaultAnimateLayoutChanges(args)
@@ -161,12 +145,6 @@ function resolvedStatus(task: Task, boardStatus: TaskWorkflowStatus, allStatuses
     return allStatuses.find(status => status.id === task.status_id) || task.status_detail
   }
   return allStatuses.find(status => status.workflow_id === task.status_detail?.workflow_id && status.category === boardStatus.category)
-}
-
-function resolvedCreateStatus(boardStatus: TaskWorkflowStatus, list: TaskList | undefined, allStatuses: TaskWorkflowStatus[]) {
-  if (!isSyntheticStatus(boardStatus)) return allStatuses.find(status => status.id === boardStatus.id) || boardStatus
-  if (!list?.workflow_id) return undefined
-  return allStatuses.find(status => status.workflow_id === list.workflow_id && status.category === boardStatus.category)
 }
 
 function initialOrders(tasks: Task[], statuses: TaskWorkflowStatus[], lists: TaskList[], groupByList: boolean, sort: TaskSort): ColumnOrders {
@@ -318,6 +296,7 @@ function TaskBoardCard({
   onCreateSubtask,
   onStar,
   onComplete,
+  onPriority,
   statuses,
   highlighted,
   active,
@@ -333,6 +312,7 @@ function TaskBoardCard({
   onEdit: () => void
   onCreateSubtask: () => void
   onStar: () => void
+  onPriority: (priority: Task['priority']) => void
   onComplete?: (status: TaskWorkflowStatus) => void
   statuses: TaskWorkflowStatus[]
   highlighted?: boolean
@@ -352,9 +332,13 @@ function TaskBoardCard({
     animateLayoutChanges: animateTaskLayoutChanges,
     disabled: !editable,
   })
-  const overdue = Boolean(task.due_at && new Date(task.due_at) < new Date() && !['done', 'cancelled'].includes(task.status_detail?.category || ''))
   const done = task.status_detail?.category === 'done'
 	const identityColor = task.resolved_color || resolveTaskIdentityColor(task.color).color
+  const due = task.due_at ? taskDuePresentation(task) : null
+  // Keep the card geometry fixed while the pointer or keyboard reveals its actions.
+  const hideForActions = editable && !selectionMode
+    ? '[@media(pointer:fine)]:group-hover:opacity-0 [@media(pointer:fine)]:group-focus-within:opacity-0'
+    : ''
   const cancelTouchHold = () => {
     if (touchHoldTimerRef.current) clearTimeout(touchHoldTimerRef.current)
     touchHoldTimerRef.current = null
@@ -372,6 +356,7 @@ function TaskBoardCard({
     onTouchStartCapture={event => {
       const touch = event.touches[0]
       if (!editable || !touch || selected) return
+      if (event.target instanceof Element && event.target.closest('[data-task-card-field],[data-task-completion-control],[data-task-card-actions]')) return
       touchOriginRef.current = { x: touch.clientX, y: touch.clientY }
       touchHoldTimerRef.current = setTimeout(() => {
         if (!touchHoldSelectsTask(Boolean(selected), 0)) return
@@ -400,8 +385,8 @@ function TaskBoardCard({
       }
       if (!suppressOpen()) onOpen(event.currentTarget.querySelector<HTMLElement>('[data-task-board-title]'))
     }}
-		className={`group relative cursor-pointer touch-manipulation select-none overflow-hidden rounded-xl border p-3 text-left shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-emerald-500 ${isDragging ? 'opacity-20' : 'hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md'} ${selected ? 'border-emerald-400 ring-2 ring-emerald-100' : highlighted ? 'animate-[task-created-pulse_1.6s_ease-out] border-emerald-400 ring-4 ring-emerald-100' : overdue ? 'border-rose-200' : 'border-slate-200'}`}
-		style={{ transform: CSS.Transform.toString(transform), transition, backgroundColor: selected ? taskIdentityTint(identityColor, .12) : taskIdentityTint(identityColor, .045) }}
+		className={`group relative cursor-pointer touch-manipulation select-none overflow-hidden rounded-xl border px-3 py-2 text-left shadow-sm outline-none transition focus-visible:ring-2 focus-visible:ring-emerald-500 ${isDragging ? 'opacity-20' : 'hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md'} ${selected ? 'border-emerald-400 ring-2 ring-emerald-100' : highlighted ? 'animate-[task-created-pulse_1.6s_ease-out] border-emerald-400 ring-4 ring-emerald-100' : due?.overdue ? 'border-rose-200' : 'border-slate-200'}`}
+		style={{ transform: CSS.Transform.toString(transform), transition, backgroundColor: selected ? taskIdentityTint(identityColor, .12) : '#fff' }}
   >
 		<span className="absolute inset-y-0 left-0 w-1" style={{ backgroundColor: identityColor }} aria-hidden />
     {active && <span data-task-active-indicator aria-hidden="true" className="absolute inset-y-3 right-0 w-1 rounded-l-full bg-slate-500" />}
@@ -417,22 +402,26 @@ function TaskBoardCard({
         }}
         className="mt-0.5"
       />
-      <h4 className={`min-w-0 flex-1 text-sm font-semibold leading-5 ${done ? 'text-slate-400 line-through' : 'text-slate-800'}`}><button type="button" data-task-board-title onPointerDown={stopControlStart} onMouseDown={stopControlStart} onTouchStart={stopControlStart} onClick={event => { event.stopPropagation(); if (!suppressOpen()) onOpen(event.currentTarget) }} aria-label={`Abrir tarea ${task.title}`} className="w-full rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">{task.title}</button></h4>
-      <button ref={setActivatorNodeRef} type="button" {...attributes} {...listeners} disabled={!editable} onClick={event => event.stopPropagation()} aria-label={editable ? `Arrastrar ${task.title}` : `${task.title}: solo lectura`} title={editable ? 'Arrastrar tarea' : 'No tienes permiso para mover esta tarea'} className="mt-[-3px] flex h-7 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg text-slate-300 outline-none transition hover:bg-slate-100 hover:text-slate-600 focus:ring-2 focus:ring-emerald-400 active:cursor-grabbing disabled:cursor-default disabled:opacity-25"><GripVertical className="h-4 w-4" /></button>
+      <div className="min-w-0 flex-1">
+        <h4 className={`text-sm font-semibold leading-5 [overflow-wrap:anywhere] ${done ? 'text-slate-400 line-through' : 'text-slate-800'}`}><button type="button" data-task-board-title onPointerDown={stopControlStart} onMouseDown={stopControlStart} onTouchStart={stopControlStart} onClick={event => { event.stopPropagation(); if (!suppressOpen()) onOpen(event.currentTarget) }} aria-label={`Abrir tarea ${task.title}`} className="w-full rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">{task.title}</button></h4>
+        {showListName && <p className="mt-0.5 truncate text-[11px] font-medium text-slate-500">{taskLocationLabel(task)}</p>}
+      </div>
+      <button ref={setActivatorNodeRef} type="button" {...attributes} {...listeners} disabled={!editable} onClick={event => event.stopPropagation()} aria-label={editable ? `Arrastrar ${task.title}` : `${task.title}: solo lectura`} title={editable ? 'Arrastrar tarea' : 'No tienes permiso para mover esta tarea'} className="flex h-8 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 shrink-0 cursor-grab items-center justify-center rounded-lg text-slate-300 outline-none transition hover:bg-slate-100 hover:text-slate-600 focus:ring-2 focus:ring-emerald-400 active:cursor-grabbing disabled:cursor-default disabled:opacity-25"><GripVertical className="h-4 w-4" /></button>
     </div>
 
-    {showListName && <p className="ml-7 mt-1 truncate text-[10px] font-medium text-slate-400">{taskLocationLabel(task)}</p>}
-
-    <div className="ml-7 mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[10px]">
-      <TaskPriorityIndicator priority={task.priority} />
-      {task.due_at && <span className={`inline-flex items-center gap-1 rounded-md bg-slate-50 px-1.5 py-1 font-medium ${overdue ? 'bg-rose-50 text-rose-600' : 'text-slate-500'}`}><CalendarDays className="h-3 w-3" />{dueFormatter.format(new Date(task.due_at))}</span>}
-      {Boolean(task.subtask_count) && <span className={`inline-flex items-center gap-1 rounded-md bg-slate-50 px-1.5 py-1 ${task.subtask_done === task.subtask_count ? 'text-emerald-600' : 'text-slate-400'}`}><ListChecks className="h-3 w-3" />{task.subtask_done}/{task.subtask_count}</span>}
-      {Boolean(task.comment_count) && <span className="inline-flex items-center gap-1 text-slate-400"><MessageCircle className="h-3 w-3" />{task.comment_count}</span>}
-      {Boolean(task.attachment_count) && <span className="inline-flex items-center gap-1 text-slate-400"><Paperclip className="h-3 w-3" />{task.attachment_count}</span>}
-      <span className="ml-auto flex h-6 min-w-6 items-center justify-center rounded-full bg-slate-100 px-1.5 font-bold text-slate-500" title={task.assigned_to_name || 'Sin responsable'}>{(task.assigned_to_name || '?').slice(0, 2).toUpperCase()}</span>
+    <div className="mt-1.5 flex min-h-9 min-w-0 flex-wrap items-center gap-2 pl-1 text-[11px]">
+      {editable && !selectionMode ?
+        <div data-task-card-field onClick={stopControlStart} onPointerDown={stopControlStart} onMouseDown={stopControlStart} onTouchStart={stopControlStart}>
+          <TaskPriorityPicker inline="label" value={task.priority} onChange={onPriority} />
+        </div> : <TaskPriorityIndicator priority={task.priority} />}
+      {due && <TaskDueIndicator presentation={due} />}
+      {Boolean(task.subtask_count) && <span className={`inline-flex items-center gap-1 rounded-md bg-slate-50 px-1.5 py-1 ${hideForActions} ${task.subtask_done === task.subtask_count ? 'text-emerald-600' : 'text-slate-400'}`}><ListChecks className="h-3 w-3" />{task.subtask_done}/{task.subtask_count}</span>}
+      {Boolean(task.comment_count) && <span className={`inline-flex items-center gap-1 text-slate-400 ${hideForActions}`}><MessageCircle className="h-3 w-3" />{task.comment_count}</span>}
+      {Boolean(task.attachment_count) && <span className={`inline-flex items-center gap-1 text-slate-400 ${hideForActions}`}><Paperclip className="h-3 w-3" />{task.attachment_count}</span>}
+      <span className={`ml-auto flex h-6 min-w-6 items-center justify-center rounded-full bg-emerald-50 px-1.5 text-[10px] font-bold text-emerald-800 ${editable && selectionMode ? '[@media(pointer:fine)]:opacity-0' : hideForActions}`} title={task.assigned_to_name || 'Sin responsable'}>{(task.assigned_to_name || '?').slice(0, 2).toUpperCase()}</span>
     </div>
 
-    {editable && <div className={`absolute right-9 top-2 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 shadow-lg transition ${selectionMode ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:translate-y-0 [@media(pointer:coarse)]:opacity-100'}`}>
+    {editable && <div data-task-card-actions className={`absolute bottom-2 right-2 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 shadow-md transition [@media(pointer:coarse)]:static [@media(pointer:coarse)]:mt-1 [@media(pointer:coarse)]:justify-between [@media(pointer:coarse)]:border-0 [@media(pointer:coarse)]:p-0 [@media(pointer:coarse)]:shadow-none [@media(pointer:coarse)]:[&>button]:flex [@media(pointer:coarse)]:[&>button]:h-11 [@media(pointer:coarse)]:[&>button]:w-11 [@media(pointer:coarse)]:[&>button]:items-center [@media(pointer:coarse)]:[&>button]:justify-center ${selectionMode ? 'pointer-events-auto translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:translate-y-0 [@media(pointer:coarse)]:opacity-100'}`}>
       <button type="button" role="checkbox" aria-checked={selected} aria-label={`${selected ? 'Quitar' : 'Seleccionar'} ${task.title}`} onPointerDown={stopControlStart} onMouseDown={stopControlStart} onTouchStart={stopControlStart} onClick={event => { event.stopPropagation(); onSelect(event.shiftKey) }} title={selected ? 'Quitar de la selección' : 'Seleccionar tarea'} className={`rounded-md p-1.5 transition ${selected ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-emerald-50 hover:text-emerald-700'}`}><Check className="h-3.5 w-3.5" /></button>
       {!selectionMode && <>
       <button type="button" onPointerDown={stopControlStart} onMouseDown={stopControlStart} onTouchStart={stopControlStart} onClick={event => { event.stopPropagation(); onCreateSubtask() }} title="Crear subtarea" className="rounded-md p-1.5 text-slate-400 hover:bg-emerald-50 hover:text-emerald-700"><Plus className="h-3.5 w-3.5" /></button>
@@ -443,134 +432,6 @@ function TaskBoardCard({
   </article>
 }
 
-function InlineCreate({
-  status,
-  allStatuses,
-  lists,
-  defaultListId,
-  users,
-  currentUserId,
-  onCreated,
-  onOperation,
-  onMore,
-}: {
-  status: TaskWorkflowStatus
-  allStatuses: TaskWorkflowStatus[]
-  lists: TaskList[]
-  defaultListId?: string
-  users: TaskAccountUser[]
-  currentUserId: string
-  onCreated: (task: Task, operationId: string, hierarchyCounts?: TaskHierarchyCounts) => void
-  onOperation: (operationId: string, active: boolean) => void
-  onMore: (statusId?: string, draft?: TaskInlineDraft) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const dateFields = useOperationalDateFields()
-  const [listId, setListId] = useState(defaultListId || (lists.length === 1 ? lists[0].id : ''))
-  const [title, setTitle] = useState('')
-  const [ownerId, setOwnerId] = useState(currentUserId || users[0]?.id || '')
-  const [dueDate, setDueDate] = useState('')
-  const [priority, setPriority] = useState<TaskPriority>('medium')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const [creationUncertain, setCreationUncertain] = useState(false)
-  const createOperationRef = useRef<TaskCreateOperation | null>(null)
-  const savingRef = useRef(false)
-  const list = lists.find(item => item.id === listId)
-  const targetStatus = resolvedCreateStatus(status, list, allStatuses)
-
-  useEffect(() => {
-    if (!ownerId && (currentUserId || users[0]?.id)) setOwnerId(currentUserId || users[0].id)
-  }, [currentUserId, ownerId, users])
-  useEffect(() => {
-    if (lists.some(item => item.id === listId)) return
-    setListId(lists.find(item => item.id === defaultListId)?.id || (lists.length === 1 ? lists[0].id : ''))
-  }, [defaultListId, listId, lists])
-
-  const draft = (): TaskInlineDraft | undefined => {
-    if (!list || !targetStatus) return undefined
-    const latestDate = dateFields.value('due', dueDate)
-    const dueAt = taskDueDateOnlyValue(latestDate)
-    return {
-      title: title.trim(), listId: list.id, statusId: targetStatus.id, ownerId, dueDate: latestDate, priority,
-      dueAt, isAllDay: Boolean(dueAt),
-    }
-  }
-
-  const close = () => {
-    if (savingRef.current) return
-    setOpen(false)
-    if (createOperationRef.current?.uncertain) return
-    createOperationRef.current = null
-    dateFields.reset()
-    setTitle(''); setDueDate(''); setPriority('medium'); setError('')
-  }
-  const create = async () => {
-    if (!title.trim() || !ownerId || !list || !targetStatus || savingRef.current) return
-    if (!dateFields.validate()) return
-    savingRef.current = true
-    setSaving(true)
-    setError('')
-    const dueAt = taskDueDateOnlyValue(dateFields.value('due', dueDate))
-    createOperationRef.current = retainTaskCreateOperation(createOperationRef.current, {
-      title: title.trim(),
-      description: '',
-      type: 'reminder',
-      priority,
-      assigned_to: ownerId,
-      list_id: list.id,
-      status_id: targetStatus.id,
-      start_at: '',
-      due_at: dueAt ? new Date(dueAt).toISOString() : '',
-      is_all_day: Boolean(dueAt),
-      recurrence_rule: '',
-      reminder_minutes: 0,
-      placement: 'top',
-    })
-    const operationId = createOperationRef.current.operationID
-    onOperation(operationId, true)
-    const result = await apiPost<{ task: Task; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts }>('/api/tasks', {
-      ...createOperationRef.current.payload,
-      operation_id: operationId,
-    })
-    if (!result.success || !result.data?.task) {
-      if (!result.status || result.status >= 500 || result.status === 408) {
-        createOperationRef.current = markTaskCreateUncertain(createOperationRef.current)
-        setCreationUncertain(true)
-        setError('No recibimos confirmación. Reintenta para recuperar la misma tarea sin duplicarla.')
-      } else setError(result.error || 'No se pudo crear la tarea')
-      savingRef.current = false
-      setSaving(false)
-      onOperation(operationId, false)
-      return
-    }
-    onCreated(result.data.task, result.data.operation_id || operationId, result.data.hierarchy_counts)
-    createOperationRef.current = null
-    setCreationUncertain(false)
-    savingRef.current = false
-    setSaving(false)
-    onOperation(operationId, false)
-    close()
-  }
-
-  if (!open) return <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-500 transition hover:bg-white hover:text-emerald-700"><Plus className="h-3.5 w-3.5" />Agregar tarea</button>
-
-  return <div className="rounded-xl border border-emerald-300 bg-white p-2.5 shadow-lg shadow-emerald-950/5">
-    <input autoFocus disabled={saving || creationUncertain} value={title} onChange={event => setTitle(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void create() } if (event.key === 'Escape') { event.preventDefault(); close() } }} placeholder="Nombre de la tarea…" className="w-full bg-transparent text-sm font-semibold text-slate-800 outline-none placeholder:text-slate-300" />
-    {lists.length > 1 && <select disabled={saving || creationUncertain} value={listId} onChange={event => setListId(event.target.value)} aria-label="Lista de la tarea" className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-[11px] font-semibold text-slate-600 outline-none focus:border-emerald-400"><option value="">Selecciona una lista…</option>{lists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
-    {!list && <p className="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[10px] font-medium text-amber-700">Selecciona una lista para crear desde el tablero.</p>}
-    {list && !targetStatus && <p className="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[10px] font-medium text-amber-700">La lista no tiene un estado equivalente.</p>}
-    <div className="mt-2 grid grid-cols-2 gap-1.5">
-      <TaskUserCombobox disabled={saving || creationUncertain} users={users} value={ownerId} onChange={setOwnerId} className="min-h-9 !rounded-lg !px-2 !py-1 text-xs" />
-      <OperationalDatePicker mode="date" compact disabled={saving || creationUncertain} label="Fecha de entrega" value={dueDate} onDraftStateChange={dateFields.track('due')} onChange={setDueDate} />
-      <select disabled={saving || creationUncertain} value={priority} onChange={event => setPriority(event.target.value as TaskPriority)} aria-label="Prioridad" className="rounded-lg border border-slate-200 px-2 py-2 text-[11px] font-medium text-slate-600 outline-none focus:border-emerald-400">{(Object.keys(TASK_PRIORITY_CONFIG) as TaskPriority[]).map(value => <option key={value} value={value}>{TASK_PRIORITY_CONFIG[value].label}</option>)}</select>
-      <button type="button" disabled={saving || creationUncertain} onClick={() => { if (!dateFields.validate()) return; const snapshot = draft(); const selectedStatusId = targetStatus?.id; close(); onMore(selectedStatusId, snapshot) }} className="rounded-lg border border-slate-200 px-2 py-2 text-[11px] font-semibold text-slate-500 hover:bg-slate-50">Abrir formulario completo</button>
-    </div>
-    {error && <p className="mt-2 text-[10px] font-medium text-rose-600">{error}</p>}
-    <div className="mt-2 flex items-center justify-between"><span className="text-[9px] text-slate-400">Enter para guardar · Esc para cancelar</span><div className="flex gap-1"><button type="button" disabled={saving} onClick={close} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100" aria-label="Cancelar"><X className="h-3.5 w-3.5" /></button><button type="button" disabled={!title.trim() || !ownerId || !list || !targetStatus || saving} onClick={() => void create()} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">{saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}{creationUncertain ? 'Reintentar creación' : 'Crear'}</button></div></div>
-  </div>
-}
-
 function BoardColumn({
   status,
   taskIds,
@@ -579,6 +440,7 @@ function BoardColumn({
   users,
   currentUserId,
   lists,
+  folders,
   defaultListId,
   collapsed,
   temporarilyExpanded,
@@ -594,6 +456,7 @@ function BoardColumn({
   onCreateSubtask,
   onStar,
   onComplete,
+  onPriority,
   onOperation,
   recentlyCreatedTaskId,
   activeTaskId,
@@ -610,6 +473,7 @@ function BoardColumn({
   users: TaskAccountUser[]
   currentUserId: string
   lists: TaskList[]
+  folders: TaskFolder[]
   defaultListId?: string
   collapsed: boolean
   temporarilyExpanded: boolean
@@ -624,6 +488,7 @@ function BoardColumn({
   onEdit: (task: Task) => void
   onCreateSubtask: (task: Task) => void
   onStar: (task: Task) => void
+  onPriority: (task: Task, priority: Task['priority']) => void
   onComplete: (task: Task, status: TaskWorkflowStatus) => void
   onOperation: (operationId: string, active: boolean) => void
   recentlyCreatedTaskId?: string
@@ -696,7 +561,7 @@ function BoardColumn({
     </button>
   </section>
 
-  return <section ref={setNodeRef} data-task-column-id={status.id} data-task-column-collapsed="false" className={`flex h-full min-h-[360px] w-[300px] shrink-0 items-start rounded-2xl transition ${isOver && canReceive ? 'bg-emerald-50/50 ring-2 ring-inset ring-emerald-300' : ''}`}>
+  return <section ref={setNodeRef} data-task-column-id={status.id} data-task-column-collapsed="false" className={`flex h-full min-h-0 w-[300px] shrink-0 items-start rounded-2xl transition ${isOver && canReceive ? 'bg-emerald-50/50 ring-2 ring-inset ring-emerald-300' : ''}`}>
     <div data-task-column-surface className={`flex max-h-full w-full flex-col overflow-hidden rounded-2xl border shadow-sm transition ${isOver && canReceive ? 'border-emerald-400 shadow-emerald-100' : 'border-slate-200'}`} style={{ background: `color-mix(in srgb, ${statusColor} 6%, #f8fafc)` }}>
     <header className="relative flex shrink-0 items-center gap-2 border-b border-white/80 bg-white/85 px-3 py-2.5 backdrop-blur">
       <span className="h-2.5 w-2.5 shrink-0 rounded-full ring-4 ring-slate-100" style={{ backgroundColor: statusColor }} />
@@ -713,19 +578,19 @@ function BoardColumn({
       {!isSyntheticStatus(status) && canManageStructure && <button type="button" role="menuitem" onClick={() => { closeMenu(false); onConfigureStatuses() }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-600 outline-none hover:bg-slate-50 focus:bg-emerald-50 focus:text-emerald-800"><Pencil className="h-3.5 w-3.5" />Modificar estados</button>}
     </div>, document.body)}
 
-    <div className="kanban-col-scroll min-h-0 overflow-y-auto overscroll-contain p-2">
+    <div className="kanban-col-scroll min-h-0 overflow-y-auto overscroll-contain p-2 [overflow-anchor:none]">
       <SortableContext items={taskIds} strategy={allowReorder ? verticalListSortingStrategy : () => null} id={`sortable:${status.id}`}>
         <div className="space-y-2">
           {taskIds.map(taskId => {
             const task = tasksById.get(taskId)
             if (!task) return null
             const workflowStatuses = allStatuses.filter(item => item.workflow_id === task.status_detail?.workflow_id)
-            return <TaskBoardCard key={task.id} task={task} statuses={workflowStatuses} columnId={status.id} showListName={showListName} suppressOpen={suppressOpen} onOpen={trigger => onOpen(task, trigger)} onEdit={() => onEdit(task)} onCreateSubtask={() => onCreateSubtask(task)} onStar={() => onStar(task)} onComplete={canEditTask(task) ? nextStatus => onComplete(task, nextStatus) : undefined} highlighted={recentlyCreatedTaskId === task.id} active={activeTaskId === task.id} selected={selectedTaskIds.has(task.id)} selectionMode={selectedTaskIds.size > 0} onSelect={shift => onSelectTask(task.id, shift, taskIds)} />
+            return <TaskBoardCard key={task.id} task={task} statuses={workflowStatuses} columnId={status.id} showListName={showListName} suppressOpen={suppressOpen} onOpen={trigger => onOpen(task, trigger)} onEdit={() => onEdit(task)} onCreateSubtask={() => onCreateSubtask(task)} onStar={() => onStar(task)} onPriority={priority => onPriority(task, priority)} onComplete={canEditTask(task) ? nextStatus => onComplete(task, nextStatus) : undefined} highlighted={recentlyCreatedTaskId === task.id} active={activeTaskId === task.id} selected={selectedTaskIds.has(task.id)} selectionMode={selectedTaskIds.size > 0} onSelect={shift => onSelectTask(task.id, shift, taskIds)} />
           })}
           {!taskIds.length && isOver && <div className="flex h-12 items-center justify-center rounded-xl border border-dashed border-emerald-400 bg-white text-xs font-semibold text-emerald-700">Suelta aquí</div>}
         </div>
       </SortableContext>
-      {canCreate && <div className={taskIds.length ? 'mt-2' : ''}><InlineCreate status={status} allStatuses={allStatuses} lists={lists} defaultListId={defaultListId} users={users} currentUserId={currentUserId} onCreated={onTaskCreated} onOperation={onOperation} onMore={onCreateFull} /></div>}
+      {canCreate && <div className={taskIds.length ? 'mt-2' : ''}><TaskInlineCreate folders={folders} status={status} allStatuses={allStatuses} lists={lists} defaultListId={defaultListId} users={users} currentUserId={currentUserId} onCreated={onTaskCreated} onOperation={onOperation} onMore={onCreateFull} /></div>}
       {!taskIds.length && !isOver && <p className="px-2 pb-1 text-[10px] font-medium text-slate-400">Sin tareas en este estado</p>}
     </div>
     </div>
@@ -1257,7 +1122,7 @@ export default function TaskBoard({
   const selectedCanTrash = allTasksCanBeAdministered(selectedTasks)
   const editableDestinationLists = allLists.filter(list => list.permissions?.can_edit === true)
 
-  return <div className="relative flex h-full min-h-[430px] flex-col">
+  return <div className="relative flex h-full min-h-0 flex-col">
     <div className="sr-only" aria-live="polite">{announcement}</div>
     {moveError && <div className="mb-2 flex shrink-0 items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"><span className="min-w-0 flex-1">{moveError.message}</span><button type="button" onClick={moveError.retry} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 font-bold shadow-sm"><RotateCcw className="h-3 w-3" />Reintentar</button><button type="button" onClick={() => setMoveError(null)} aria-label="Cerrar" className="rounded p-1 hover:bg-white"><X className="h-3.5 w-3.5" /></button></div>}
     {selectedTaskIds.length > 0 && !activeId && <div data-task-bulk-actions className="mx-3 mb-2 flex shrink-0 flex-wrap items-center gap-2 rounded-2xl border border-emerald-200 bg-white px-3 py-2 shadow-lg shadow-emerald-950/5 sm:mx-4"><span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-black text-white">{selectedTaskIds.length}</span><span className="text-xs font-semibold text-slate-700">{selectedTaskIds.length === 1 ? 'tarea seleccionada' : 'tareas seleccionadas'}</span><div className="ml-auto flex items-center gap-2"><button type="button" onClick={() => setBulkMoveDialogOpen(true)} className="min-h-9 rounded-xl border border-slate-200 px-3 text-xs font-bold text-slate-600 hover:border-emerald-300 hover:bg-emerald-50">Mover a lista…</button>{selectedCanTrash && <button type="button" onClick={() => setBulkTrashDialogOpen(true)} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-rose-200 px-3 text-xs font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-3.5 w-3.5" />Papelera</button>}<button type="button" onClick={() => { setSelectedTaskIds([]); setSelectionAnchorID('') }} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100" aria-label="Limpiar selección"><X className="h-4 w-4" /></button></div></div>}
@@ -1283,6 +1148,7 @@ export default function TaskBoard({
           users={users}
           currentUserId={currentUserId}
           lists={lists}
+          folders={folders}
           defaultListId={defaultListId}
           collapsed={collapsedStatusIds.includes(status.id)}
           temporarilyExpanded={Boolean(activeId && overColumnId === status.id)}
@@ -1305,6 +1171,7 @@ export default function TaskBoard({
           onEdit={onEdit}
           onCreateSubtask={onCreateSubtask}
           onStar={task => void onStar(task)}
+          onPriority={(task, priority) => void onQuickUpdate(task, { priority })}
           onComplete={(task, doneStatus) => void quickComplete(task, doneStatus)}
         />)}
       </div>

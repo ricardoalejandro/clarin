@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, whiteboardMissingAssetIDs } from './whiteboardSaveState'
-import { buildWhiteboardSavePayload, planWhiteboardAssetPersistence, retainWhiteboardPendingSave } from './whiteboards'
+import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, snapshotWhiteboardBaseline, whiteboardMissingAssetIDs } from './whiteboardSaveState'
+import { buildWhiteboardSavePayload, buildWhiteboardSceneWritePlan, planWhiteboardAssetPersistence, retainWhiteboardPendingSave } from './whiteboards'
 
 function image(id: string) {
   return { id, type: 'image', fileId: id, version: 1, versionNonce: 1, isDeleted: false, points: [[0, 0]] }
@@ -11,6 +11,31 @@ function scene(elements = [image('a')]) {
 }
 
 describe('whiteboard save capture and observation', () => {
+  it('preserves the confirmed revision and relations during an in-place move or binding update', () => {
+    const element = { id: 'moved', type: 'rectangle', x: 401, version: 2, versionNonce: 3, boundElements: [{ id: 'label', type: 'text' }] }
+    const objects = [element, { id: 'other', type: 'rectangle', x: 700, version: 1 }]
+    const baseline = snapshotWhiteboardBaseline(objects)
+    element.boundElements[0].id = 'other-label'
+    expect(buildWhiteboardSceneWritePlan(objects, baseline)).toEqual({ kind: 'patch', elements: [element] })
+    element.boundElements[0].id = 'label'
+    element.x++
+    element.version++
+    expect(baseline[0]).toMatchObject({ x: 401, version: 2 })
+    expect(buildWhiteboardSceneWritePlan(objects, baseline)).toEqual({ kind: 'patch', elements: [element] })
+    const added = { id: 'new', type: 'ellipse', version: 1 }
+    expect(buildWhiteboardSceneWritePlan([...objects, added], baseline)).toEqual({ kind: 'patch', elements: [element, added] })
+  })
+
+  it('observes a keyboard move applied directly to a programmatic scene', () => {
+    const item = image('a')
+    const canonical = scene([item])
+    const latest = { current: scene() }
+    applyWhiteboardProgrammaticScene(latest, canonical, () => {
+      item.version++
+      expect(observeWhiteboardScene(latest, canonical)).toBe(true)
+    })
+  })
+
   it('observes a gesture immediately after a canonical update, before any animation frame', () => {
     const latest = { current: scene() }
     const canonical = scene()

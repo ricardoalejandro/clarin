@@ -1,0 +1,16 @@
+{
+  "summary": "Los agentes interpretan el mensaje completo, distinguen una consulta de un pedido de atención y comprueban a qué pregunta se responde antes de derivar. Los administradores pueden guardar y repetir casos ficticios por agente.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701040001_ai_agent_quality_cases"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Respaldar PostgreSQL y comprobar las postcondiciones de la tabla de casos y sus índices. Actualizar primero los servidores y trabajadores y después la web.",
+    "En Prueba privada, distinguir las reglas del taller de las instrucciones privadas y comprobar que la conversación continúa. Revisar en el consumo de OpenAI que se reserva una sola consulta por turno interpretado.",
+    "Probar el mensaje configurado, una respuesta ambigua, el rechazo y el cambio de tema. En una línea de ensayo autorizada, comprobar que un sí citado a otro mensaje no inicia el pase.",
+    "Guardar y comparar una pregunta ficticia con otra sesión sin cambiar la revisión, la publicación ni la memoria. Comprobar el aislamiento entre cuentas y que la comparación sola no habilita la publicación."
+  ],
+  "compatible": true,
+  "recovery": "La tabla es aditiva. Conservarla y mantener juntas las versiones de web y servidores. Si falla la comprobación del consentimiento, detener la atención automática de las líneas afectadas, conciliar los intentos pendientes y corregir hacia delante. No repetir envíos."
+}

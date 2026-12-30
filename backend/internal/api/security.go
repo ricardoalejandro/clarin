@@ -152,6 +152,15 @@ func (s *Server) checkLoginAbuseLimit(c *fiber.Ctx, username string) error {
 }
 
 func (s *Server) checkAbuseLimits(c *fiber.Ctx, eventType, subject string, limits []abuseLimit) error {
+	if s.consumeAbuseLimits(c, eventType, subject, limits) > 0 {
+		return fiber.NewError(fiber.StatusTooManyRequests, "Demasiados intentos. Intenta nuevamente más tarde.")
+	}
+	return nil
+}
+
+// consumeAbuseLimits returns the cooldown of the first exhausted budget.
+// Callers can expose it without repeating the increment or revealing the key.
+func (s *Server) consumeAbuseLimits(c *fiber.Ctx, eventType, subject string, limits []abuseLimit) time.Duration {
 	for _, limit := range limits {
 		count, err := s.incrementAbuseCounter(c.Context(), limit.Key, limit.Window)
 		if err != nil {
@@ -165,10 +174,18 @@ func (s *Server) checkAbuseLimits(c *fiber.Ctx, eventType, subject string, limit
 				"limit":  limit.Max,
 				"window": limit.Window.String(),
 			})
-			return fiber.NewError(fiber.StatusTooManyRequests, "Demasiados intentos. Intenta nuevamente más tarde.")
+			// IncrWithTTL refreshes Redis expiry on each attempt. The
+			// in-memory fallback instead has a fixed expiration time.
+			retryAfter := limit.Window
+			if s.cache == nil || err != nil {
+				s.abuseLimiter.mu.Lock()
+				retryAfter = time.Until(s.abuseLimiter.buckets[limit.Key].ExpiresAt)
+				s.abuseLimiter.mu.Unlock()
+			}
+			return max(time.Second, retryAfter)
 		}
 	}
-	return nil
+	return 0
 }
 
 func (s *Server) incrementAbuseCounter(ctx context.Context, key string, ttl time.Duration) (int64, error) {

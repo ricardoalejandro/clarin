@@ -65,7 +65,7 @@ func (p *DevicePool) validateManualHandoff(ctx context.Context, instance *Device
 	if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
 		return err
 	}
-	if actor.Sender.Origin != "manual" && actor.Sender.Origin != "quick_reply" {
+	if actor.Sender.Origin != "manual" && actor.Sender.Origin != "quick_reply" && actor.Sender.Origin != "ai_bot" {
 		return nil
 	}
 	if instance == nil || instance.AccountID != actor.AccountID ||

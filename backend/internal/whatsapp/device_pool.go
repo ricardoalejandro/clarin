@@ -1363,6 +1363,11 @@ func (p *DevicePool) handleMessage(ctx context.Context, instance *DeviceInstance
 		"is_from_me":  isFromMe,
 	})
 
+	if p.repos.Bot != nil && liveAIText(evt) {
+		_, session := instance.companionIdentity()
+		p.repos.Bot.EnqueueAI(ctx, msg, domain.DeviceProviderWhatsAppWeb, session)
+	}
+
 	// Keep the provider evidence discoverable without logging content, names
 	// or WhatsApp addresses. Text and timing are never evidence of authorship.
 	log.Printf("[Message] stored account=%s device=%s message=%s from_me=%t peer=%t bot=%t routed=%t initiated=%t device_copy=%t history=%t",
@@ -3267,7 +3272,12 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 	}
 	applyOutboundGroupMentions(ctx, jid, msg)
 	request := whatsmeow.SendRequestExtra{ID: instance.Client.GenerateMessageID()}
-	if actor, ok := domain.MessageSendContextFrom(ctx); ok && actor.Sender.Origin == "mcp" {
+	// AI replies need the same one-shot, account- and session-scoped peer
+	// proof as MCP. Never retry a failed send against a different address.
+	if actor, ok := domain.MessageSendContextFrom(ctx); ok && (actor.Sender.Origin == "mcp" || actor.Sender.Origin == "ai_bot") {
+		if actor.Sender.Origin == "ai_bot" && (actor.BeforeProviderSend == nil || jid.Server != types.DefaultUserServer) {
+			return whatsmeow.SendResponse{}, jid, ErrMCPDestinationUnverified
+		}
 		return deliverMCPChatOnce(jid, func(lookup bool) (types.JID, error) { return p.mcpTransportTarget(ctx, instance, jid, lookup) },
 			func(to types.JID) error {
 				if err := p.ensureOutboundAllowed(ctx, instance, to); err != nil {
@@ -3275,7 +3285,7 @@ func (p *DevicePool) sendMessageWithLIDFallback(ctx context.Context, instance *D
 				}
 				return nil
 			}, func(to types.JID) (whatsmeow.SendResponse, error) {
-				if err := domain.ValidateMessageSendAuthorization(ctx); err != nil {
+				if err := p.validateManualHandoff(ctx, instance); err != nil {
 					return whatsmeow.SendResponse{}, err
 				}
 				if final, err := p.mcpTransportTarget(ctx, instance, jid, false); err != nil || final != to {
@@ -3720,6 +3730,7 @@ func (p *DevicePool) publicToProxyURL(publicURL string) string {
 // PreUploadedMedia contains the WhatsApp upload metadata for reuse across multiple recipients.
 // Upload once, send many — avoids re-uploading the same file per recipient during campaigns.
 type PreUploadedMedia struct {
+	agent                 *agentUpload
 	URL                   string
 	DirectPath            string
 	MediaKey              []byte
@@ -4140,6 +4151,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	if media == nil {
 		return nil, fmt.Errorf("el archivo no está disponible")
 	}
+	if media.agent != nil && !media.agent.valid(ctx, deviceID, to, media) {
+		return nil, repository.ErrChatBindingChanged
+	}
 	if err := ValidateAudioCaption(media.MediaType, caption); err != nil {
 		return nil, err
 	}
@@ -4207,6 +4221,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 		ForwardingSource: "clarin",
 		Status:           strPtr("sent"),
 		Timestamp:        sendResp.Timestamp,
+	}
+	if media.agent != nil {
+		message.MediaAssetID = &media.agent.asset
 	}
 	if media.MediaType == domain.MessageTypeDocument {
 		message.MediaFilename = strPtr(documentFilename)

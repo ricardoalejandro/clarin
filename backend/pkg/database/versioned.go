@@ -278,6 +278,25 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202701060001_observation_format": `SELECT count(*)=2
+        FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid IN (to_regclass('interactions'),to_regclass('program_session_observations'))
+          AND a.attname='formatted' AND NOT a.attisdropped AND a.attnotnull
+          AND a.atttypid='boolean'::regtype AND a.attgenerated=''
+          AND pg_get_expr(d.adbin,d.adrelid)='false'`,
+	"202701050001_ai_agent_limits":         aiAgentLimitsMigrationCheck,
+	"202701040001_ai_agent_quality_cases":  aiAgentQualityCasesMigrationCheck,
+	"202701030003_ai_agent_reply_fallback": aiAgentReplyFallbackMigrationCheck,
+	"202701030002_ai_agent_images":         aiAgentImagesMigrationCheck,
+	"202701030001_ai_agent_exclusions":     aiAgentExclusionsMigrationCheck,
+	"202701020002_ai_agent_memory":         aiAgentMemoryMigrationCheck,
+	"202701020001_ai_handoff":              aiHandoffMigrationCheck,
+	"202701010006_meta_plans":              metaPlansCheck,
+	"202701010005_cloud_marketing":         cloudMarketingCheck,
+	"202701010004_meta_assets":             metaAssetsMigrationCheck,
+	"202701010003_meta_studio":             metaStudioCheck,
+	"202701010002_ai_bots":                 aiBotsMigrationCheck,
+	"202701010001_cloud_coexistence":       cloudCoexistenceCheck,
 	"202612310001_mcp_contacts_only": `SELECT
       EXISTS(SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_clients'
         AND column_name='contacts_only' AND data_type='boolean' AND is_nullable='NO' AND column_default='false')

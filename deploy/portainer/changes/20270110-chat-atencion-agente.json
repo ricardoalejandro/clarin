@@ -1,0 +1,15 @@
+{
+  "summary": "En los chats privados con un agente asignado y permisos de administración se puede elegir Mi respuesta o Agente IA. El control opera solo sobre el chat y la línea actuales y respeta los bloqueos, la audiencia y las exclusiones.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "none",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Usar una línea de laboratorio. Revisar en Chats, una ficha de Evento y Chat API que el selector coincida con el estado del chat en Agentes IA. Cambiar de modo conservando el borrador.",
+    "Comprobar que la intervención humana sigue pausando el agente y que la reanudación afecta únicamente a futuros mensajes. No enviar al elegir una opción.",
+    "Verificar que el piloto, las excepciones, un destinatario bloqueado, un envío pendiente y la revisión desactualizada impiden reanudar. Probar los límites entre cuentas y roles."
+  ],
+  "compatible": true,
+  "recovery": "Se puede retornar al cliente anterior compatible manteniendo el estado de las conversaciones. Comprobar las pausas en Agentes IA antes de reanudar la atención. No repetir solicitudes sin verificar su resultado."
+}

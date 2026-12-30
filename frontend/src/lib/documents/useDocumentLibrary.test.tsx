@@ -22,6 +22,21 @@ it('queries exactly at 500 ms, aborts the previous request and clears immediatel
  expect(api).toHaveBeenCalledTimes(3)
  unmount(); expect(vi.mocked(api).mock.calls[2][1]?.signal?.aborted).toBe(true)
 })
+it.each([{}, { templates: null }, { templates: [null], total: 1 }, { templates: [], total: -1 }, { templates: [], total: 0, next_cursor: {} }])(
+ 'keeps the last valid list if a successful response is incomplete (%j)', async data => {
+  const original = [{ id: '1', name: 'Diploma' }]
+  vi.mocked(api).mockReset().mockResolvedValueOnce(page(original, 'next')).mockResolvedValueOnce({ success: true, data }).mockResolvedValueOnce(page([]))
+  const { result } = renderHook(useDocumentLibrary)
+  await waitFor(() => expect(result.current.templates).toEqual(original))
+  await act(async () => { await result.current.retry() })
+  expect(result.current.error).toBe('No se pudieron cargar las plantillas.')
+  expect(result.current.templates).toEqual(original)
+  expect(result.current.cursor).toBe('next')
+  await act(async () => { await result.current.retry() })
+  expect(result.current.error).toBe('')
+  expect(result.current.templates).toEqual([])
+ })
+
 it('merges canonical pages without duplicate cards and retains rows on error', async () => {
  vi.mocked(api).mockReset().mockResolvedValueOnce(page([{ id: '1', name: 'old' }], 'next')).mockResolvedValueOnce(page([{ id: '1', name: 'updated' }, { id: '2' }])).mockResolvedValueOnce({ success: false, error: 'Sin conexión' })
  const { result } = renderHook(useDocumentLibrary)

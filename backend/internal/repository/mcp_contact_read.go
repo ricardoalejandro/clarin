@@ -115,7 +115,7 @@ func (r *ContactProfileRepository) readMCPContacts(ctx context.Context, tx pgx.T
 	}
 	if tool == "list_contact_observations" {
 		// Preserve the canonical history, including notes shared by other modules.
-		return mcpContactPage(ctx, tx, "observations", `SELECT jsonb_build_object('observation_id',i.id,'notes',i.notes,'type',i.type,
+		return mcpContactPage(ctx, tx, "observations", `SELECT jsonb_build_object('observation_id',i.id,'notes',i.notes,'formatted',i.formatted,'type',i.type,
     'source_label',i.source_label,'author',coalesce(x.external_author,u.display_name,u.username,i.transfer_author_name),
     'source',x.external_source,'external_id',x.external_id,'occurred_at',x.external_timestamp,
     'created_at',i.created_at,'updated_at',i.updated_at,'pinned',i.is_pinned,'outcome',i.outcome,'next_action',i.next_action)

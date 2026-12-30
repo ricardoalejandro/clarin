@@ -935,7 +935,7 @@ func (r *ContactProfileRepository) CountObservations(ctx context.Context, accoun
 	return total, err
 }
 
-func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accountID, userID, contactID uuid.UUID, contextType string, contextID uuid.UUID, notes string) (*domain.Interaction, error) {
+func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accountID, userID, contactID uuid.UUID, contextType string, contextID uuid.UUID, notes string, formatted ...bool) (*domain.Interaction, error) {
 	notes = strings.TrimSpace(notes)
 	if notes == "" {
 		return nil, fmt.Errorf("notes are required")
@@ -948,7 +948,7 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 
 	interaction := &domain.Interaction{
 		ID: uuid.New(), AccountID: accountID, ContactID: &contactID,
-		Type: domain.InteractionTypeNote, Notes: &notes, CreatedBy: &userID,
+		Type: domain.InteractionTypeNote, Notes: &notes, Formatted: len(formatted) > 0 && formatted[0], CreatedBy: &userID,
 	}
 	sourceLabel := "Contacto"
 	var verified bool
@@ -1023,8 +1023,8 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 		WITH inserted AS (
 			INSERT INTO interactions (
 				id,account_id,contact_id,lead_id,event_id,participant_id,program_id,program_session_id,
-				program_participant_id,source_label,type,direction,outcome,notes,next_action,next_action_date,created_by,created_at,updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),NOW())
+				program_participant_id,source_label,type,direction,outcome,notes,next_action,next_action_date,created_by,created_at,updated_at,formatted
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),NOW(),$18)
 			RETURNING id,account_id,contact_id,lead_id,event_id,participant_id,program_id,program_session_id,
 			          program_participant_id,source_label,type,direction,outcome,notes,next_action,next_action_date,created_by,created_at,updated_at,is_pinned
 		)
@@ -1038,7 +1038,7 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 	`, interaction.ID, interaction.AccountID, interaction.ContactID, interaction.LeadID,
 		interaction.EventID, interaction.ParticipantID, interaction.ProgramID, interaction.ProgramSessionID,
 		interaction.ProgramParticipantID, interaction.SourceLabel, interaction.Type, interaction.Direction,
-		interaction.Outcome, interaction.Notes, interaction.NextAction, interaction.NextActionDate, interaction.CreatedBy,
+		interaction.Outcome, interaction.Notes, interaction.NextAction, interaction.NextActionDate, interaction.CreatedBy, interaction.Formatted,
 	).Scan(
 		&interaction.ID, &interaction.AccountID, &interaction.ContactID, &interaction.LeadID,
 		&interaction.EventID, &interaction.ParticipantID, &interaction.ProgramID, &interaction.ProgramSessionID,
@@ -1058,10 +1058,10 @@ func (r *ContactProfileRepository) CreateObservation(ctx context.Context, accoun
 	return interaction, nil
 }
 
-func (r *ContactProfileRepository) UpdateObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time) (*domain.Interaction, error) {
+func (r *ContactProfileRepository) UpdateObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time, formatted *bool) (*domain.Interaction, error) {
 	command, err := r.db.Exec(ctx, `
-	 UPDATE interactions i SET notes=$6,updated_at=NOW(),updated_by=$4
-	 WHERE `+observationMembershipSQL+` AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4) AND i.updated_at=$7`, accountID, contactID, observationID, userID, isAdmin, notes, expected)
+	 UPDATE interactions i SET notes=$6,formatted=COALESCE($8::boolean,i.formatted),updated_at=NOW(),updated_by=$4
+	 WHERE `+observationMembershipSQL+` AND i.id=$3 AND i.type='note' AND ($5 OR i.created_by=$4) AND i.updated_at=$7`, accountID, contactID, observationID, userID, isAdmin, notes, expected, formatted)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,457 @@
+.picker {
+  container-type: inline-size;
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.legend {
+  color: #1e293b;
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin-bottom: 0.55rem;
+}
+
+.legend span {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: #64748b;
+  margin-left: 0.25rem;
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: clamp(6px, 1.9cqi, 12px);
+  max-width: 445px;
+}
+
+@container (min-width: 506px) {
+  .options {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    max-width: 800px;
+    gap: 1.25cqi;
+  }
+}
+
+@container (max-width: 243px) {
+  .options {
+    grid-template-columns: repeat(auto-fit, minmax(min(44px, 100%), 1fr));
+  }
+}
+
+.option {
+  background: none;
+  border: 0;
+  padding: 0;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  position: relative;
+  min-width: 0;
+  min-height: 44px;
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: 29%;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 160ms ease-out;
+}
+.option:disabled {
+  cursor: not-allowed;
+}
+.option:focus-visible {
+  outline: 2px solid #047857;
+  outline-offset: 3px;
+}
+.option[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 1.5px white,
+    0 0 0 3.5px #059669;
+}
+.option:hover:not(:disabled):not([aria-pressed='true']) {
+  box-shadow: 0 2px 10px rgb(54 94 101 / 15%);
+}
+
+.check {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #047857;
+  color: #fff;
+}
+
+.initials {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  color: #475569;
+  font-weight: 600;
+  font-size: clamp(14px, 4cqi, 19px);
+  background: linear-gradient(145deg, #f8fafc, #e2e8f0);
+}
+.portrait {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: block;
+  pointer-events: none;
+}
+.small {
+  width: 36px;
+  height: 36px;
+}
+.gallery {
+  width: 100%;
+  height: auto;
+}
+.breathe {
+  transform-origin: 64px 114px;
+}
+.head {
+  transform-origin: 64px 96px;
+}
+.blink {
+  transform-origin: 64px 65px;
+}
+.portrait[data-character='robot'] .blink {
+  transform-origin: 64px 61px;
+}
+.ear {
+  transform-origin: 37px 40px;
+}
+.tail {
+  transform-origin: 43px 106px;
+}
+.flower {
+  transform-origin: 92px 37px;
+}
+.wing {
+  transform-origin: 42px 87px;
+}
+.paw {
+  opacity: 0;
+  transform-origin: 86px 106px;
+}
+.sparks {
+  opacity: 0;
+  transform-origin: 85px 80px;
+}
+.beacon {
+  opacity: 0.12;
+}
+.portrait[data-character='axolotl'] .ear {
+  transform-origin: 30px 58px;
+}
+
+.sprout {
+  transform-origin: 64px 29px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .blink {
+    animation: blink var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .gaze {
+    animation: look calc(var(--beat) * 1.8) ease-in-out var(--phase) infinite;
+  }
+  .head {
+    animation: nod var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .portrait[data-character='owl'] .head {
+    animation-name: listen;
+  }
+  .portrait:not(.small) .breathe {
+    animation: breathe var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .portrait:is([data-character='cat'], [data-character='fox'], [data-character='bunny']) .ear {
+    animation: twitch var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .portrait[data-character='axolotl'] .ear {
+    animation: fan var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .tail {
+    animation: sway var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .sprout {
+    animation: wave var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .flower {
+    animation: twirl var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .beacon {
+    animation: pulse 2.8s ease-in-out var(--phase) infinite;
+  }
+  .portrait[data-character='penguin'] .wing {
+    animation: flap var(--beat) ease-in-out var(--phase) infinite;
+  }
+  .portrait:not(.gallery) .paw,
+  .option:is([aria-pressed='true'], :hover, :focus-visible) .paw {
+    animation: hello 12s ease-in-out infinite;
+  }
+  .portrait:not(.gallery) .wink,
+  .option:is([aria-pressed='true'], :hover, :focus-visible) .wink {
+    animation: wink 9s ease-in-out infinite;
+  }
+  .portrait:not(.gallery) .sparks,
+  .option:is([aria-pressed='true'], :hover, :focus-visible) .sparks {
+    animation: glitter 8s ease-in-out infinite;
+  }
+  /* Idle tiles occasionally glance or blink. Only the active character
+     performs its full gesture so the rest of the form stays quiet. */
+  .option:not([aria-pressed='true'], :hover, :focus-visible)
+    :is(.breathe, .head, .ear, .tail, .wing, .sprout, .beacon, .flower) {
+    animation: none;
+  }
+  .option:is(:hover, :focus-visible):not(:disabled) .portrait {
+    animation: greet 480ms ease-in-out;
+  }
+  .option:active:not(:disabled) .portrait {
+    transform: scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .option {
+    transition: none;
+  }
+}
+@keyframes blink {
+  0%,
+  21%,
+  25%,
+  74%,
+  78%,
+  100% {
+    transform: scaleY(1);
+  }
+  23%,
+  76% {
+    transform: scaleY(0.11);
+  }
+}
+@keyframes look {
+  0%,
+  10%,
+  33%,
+  72%,
+  91%,
+  100% {
+    transform: none;
+  }
+  14%,
+  29% {
+    transform: translate(-2.75px, -1px);
+  }
+  76%,
+  88% {
+    transform: translate(2.5px, 0.5px);
+  }
+}
+@keyframes nod {
+  0%,
+  25%,
+  53%,
+  100% {
+    transform: none;
+  }
+  32%,
+  41% {
+    transform: translateY(-1.75px) rotate(4deg);
+  }
+  49% {
+    transform: translateY(0.8px) rotate(-1.5deg);
+  }
+}
+@keyframes breathe {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
+  34% {
+    transform: translateY(-1.8px);
+  }
+}
+@keyframes twitch {
+  0%,
+  52%,
+  63%,
+  100% {
+    transform: none;
+  }
+  55%,
+  61% {
+    transform: rotate(7deg);
+  }
+  58% {
+    transform: rotate(-3deg);
+  }
+}
+@keyframes sway {
+  0%,
+  48%,
+  82%,
+  100% {
+    transform: none;
+  }
+  56%,
+  74% {
+    transform: rotate(19deg);
+  }
+  64% {
+    transform: rotate(-4deg);
+  }
+}
+@keyframes wave {
+  0%,
+  52%,
+  74%,
+  100% {
+    transform: none;
+  }
+  58%,
+  70% {
+    transform: rotate(-11deg);
+  }
+  64% {
+    transform: rotate(10deg);
+  }
+}
+@keyframes twirl {
+  0%,
+  45%,
+  100% {
+    transform: none;
+  }
+  59% {
+    transform: rotate(65deg);
+  }
+}
+@keyframes greet {
+  0%,
+  100% {
+    transform: none;
+  }
+  35% {
+    transform: translateY(-3px) rotate(-5deg);
+  }
+  65% {
+    transform: translateY(0) rotate(3deg);
+  }
+}
+
+@keyframes listen {
+  0%,
+  16%,
+  59%,
+  100% {
+    transform: none;
+  }
+  24%,
+  32% {
+    transform: rotate(-8deg);
+  }
+  43%,
+  48% {
+    transform: rotate(7deg);
+  }
+}
+@keyframes flap {
+  0%,
+  12%,
+  34%,
+  100% {
+    transform: none;
+  }
+  17%,
+  27% {
+    transform: rotate(48deg);
+  }
+  22% {
+    transform: rotate(3deg);
+  }
+}
+@keyframes fan {
+  0%,
+  40%,
+  75%,
+  100% {
+    transform: none;
+  }
+  48%,
+  66% {
+    transform: rotate(9deg) scale(1.04);
+  }
+  57% {
+    transform: rotate(-8deg);
+  }
+}
+@keyframes hello {
+  0%,
+  15%,
+  100% {
+    opacity: 0;
+    transform: translate(-4px, 7px) scale(0.5);
+  }
+  2%,
+  12% {
+    opacity: 1;
+    transform: none;
+  }
+  4%,
+  8% {
+    opacity: 1;
+    transform: rotate(26deg) translateY(-3px);
+  }
+  6%,
+  10% {
+    opacity: 1;
+    transform: rotate(-9deg) translateY(-2px);
+  }
+}
+@keyframes wink {
+  0%,
+  4%,
+  14%,
+  100% {
+    transform: none;
+  }
+  7%,
+  11% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes glitter {
+  0%,
+  24%,
+  100% {
+    opacity: 0;
+    transform: translate(-8px, 3px) scale(0.45);
+  }
+  10% {
+    opacity: 1;
+    transform: translate(5px, -5px);
+  }
+  17% {
+    opacity: 0.95;
+    transform: translate(7px, -10px) scale(0.9);
+  }
+}
+@keyframes pulse {
+  0%,
+  28%,
+  100% {
+    opacity: 0.12;
+  }
+  14% {
+    opacity: 0.96;
+  }
+}

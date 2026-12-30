@@ -4,12 +4,11 @@ import { markTaskCreateUncertain, retainTaskCreateOperation, type TaskCreateOper
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { CalendarRange, Check, FileImage, Flag, Loader2, Maximize2, Minimize2, Move, PanelRight, Paperclip, Repeat2, RotateCcw, Sparkles, X } from 'lucide-react'
+import { CalendarRange, Check, FileImage, Flag, Loader2, Maximize2, Minimize2, Move, PanelRight, Paperclip, Repeat2, RotateCcw, ListTodo, Settings2, ChevronRight, X } from 'lucide-react'
 import { apiGet, apiPost, apiPut, apiUpload } from '@/lib/api'
 import { useLeadPolicy } from '@/components/LeadPolicyProvider'
 import {
   REMINDER_OPTIONS,
-  TASK_PRIORITY_CONFIG,
   TASK_TYPE_CONFIG,
   Task,
   TaskAttachment,
@@ -22,7 +21,7 @@ import {
 import type { RelatedTaskScope } from '@/types/crm-detail'
 import TaskUserCombobox from './TaskUserCombobox'
 import TaskCollaboratorPicker from './TaskCollaboratorPicker'
-import { TaskStatusPicker } from './TaskPropertyPicker'
+import { TaskPriorityPicker, TaskStatusPicker } from './TaskPropertyPicker'
 import { TaskListPicker, TaskSelectPicker } from './TaskSelectPicker'
 import { mergeTaskCatalogPage } from './TaskRemoteHierarchyPicker'
 import { environmentFolderListQuery } from './taskEnvironmentAccess'
@@ -146,6 +145,9 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   const fileRef = useRef<HTMLInputElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)
+  // The ref owns the synchronous lock. React may render before setSaving
+  // commits or accept another shortcut before the parent commits open=false.
+  // Release only on a recoverable error or a new editor session.
   const savingRef = useRef(false)
   const attachmentObjectURLsRef = useRef(new Map<string, string>())
   const dirtyRef = useRef(false)
@@ -154,7 +156,6 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   const closeDecisionPromiseRef = useRef<Promise<boolean> | null>(null)
   const taskWindow = useTaskWindow({ storageKey: 'clarin:tasks:editor-window', storageScope, defaultMode: 'floating', defaultWidth: 980, defaultHeight: 820, minWidth: 560, minHeight: 520, align: 'center' })
   onCloseRef.current = onClose
-  savingRef.current = saving
   dirtyRef.current = dirty || dateFields.dirty
   const markDirty = () => setDirty(true)
 
@@ -282,7 +283,7 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
         return
       }
       if (event.key !== 'Tab' || !dialogRef.current || !taskWindow.isModal) return
-      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'))
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]),summary,a[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')).filter(node => !node.closest('[inert]') && node.getClientRects().length > 0)
       if (!focusable.length) { event.preventDefault(); dialogRef.current.focus(); return }
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
@@ -426,9 +427,8 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   useEffect(() => () => settleCloseDecision(false), [settleCloseDecision])
 
   const save = async (confirmGrants = false) => {
-    if (!dateFields.validate()) return false
+    if (savingRef.current || !taskEditable || !dateFields.validate() || !canSave) return false
     const submittedStart = dateFields.value('start', startAt), submittedDue = dateFields.value('due', dueAt)
-    if (!taskEditable || !canSave || savingRef.current) return false
     const creationSession = creationSessionRef.current
     savingRef.current = true
     setSaving(true)
@@ -436,15 +436,18 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
     if (saveIntent === 'retry-attachments' && createdTask) {
       const failed = await uploadCreationAttachments(createdTask.id, creationSession)
       if (creationSession !== creationSessionRef.current) return false
-      savingRef.current = false
-      setSaving(false)
       if (failed) {
+        savingRef.current = false
+        setSaving(false)
         setError(`La tarea ya está creada. ${failed} ${failed === 1 ? 'archivo sigue pendiente' : 'archivos siguen pendientes'}; puedes reintentar sin duplicarla.`)
         return false
       }
       onClose()
       return true
     }
+    // A keyboard save can precede blur of the percentage field.
+    const submittedProgress = !taskCompleted && progressMode === 'manual' && manualProgressValidation.valid
+      ? manualProgressValidation.value : manualProgress
     const draftBody = {
       title: title.trim(), description, type, priority,
       assigned_to: ownerId, collaborator_ids: collaboratorIds,
@@ -452,9 +455,9 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
       start_at: submittedStart ? new Date(submittedStart).toISOString() : '',
       due_at: submittedDue ? new Date(submittedDue).toISOString() : '',
       is_all_day: Boolean(submittedStart || submittedDue) && allDay,
-      progress: taskCompleted ? 100 : progressMode === 'automatic' ? (task?.progress || 0) : manualProgress,
+      progress: taskCompleted ? 100 : progressMode === 'automatic' ? (task?.progress || 0) : submittedProgress,
       progress_mode: progressMode,
-      manual_progress: manualProgress,
+      manual_progress: submittedProgress,
       is_milestone: milestone,
       recurrence_rule: recurrence, reminder_minutes: reminder || 0,
 			color,
@@ -488,7 +491,7 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
             confirm_grants: body.confirm_grants,
           })
         : await apiPost<TaskMutationResponse>('/api/tasks', body)
-    if (!task && creationSession !== creationSessionRef.current) {
+    if (creationSession !== creationSessionRef.current) {
       onOperation?.(operationId, false)
       return false
     }
@@ -498,6 +501,10 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
         setError('')
       } else if (task && result.status === 409) {
         const latest = await apiGet<{ task: Task }>(`/api/tasks/${task.id}`)
+        if (creationSession !== creationSessionRef.current) {
+          onOperation?.(operationId, false)
+          return false
+        }
         if (latest.success && latest.data?.task) setEditVersion(latest.data.task.version || editVersion)
         setError('La tarea cambió en otra sesión. Conservamos todos tus campos; revisa y vuelve a guardar sobre la versión más reciente.')
       } else if (!task && (!result.status || result.status >= 500 || result.status === 408)) {
@@ -525,25 +532,30 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
       setDirty(false)
       const failed = await uploadCreationAttachments(result.data.task.id, creationSession)
       if (creationSession !== creationSessionRef.current) return false
-      savingRef.current = false
-      setSaving(false)
       if (failed) {
+        savingRef.current = false
+        setSaving(false)
         setError(`La tarea quedó creada correctamente. ${failed} ${failed === 1 ? 'archivo no pudo adjuntarse' : 'archivos no pudieron adjuntarse'}; reintenta y no crearemos otra tarea.`)
         // The task already exists and the enclosing retry controls now own
         // the remaining upload work. Closing only the expanded editor exposes
         // those controls without ever creating the task again.
         return true
       }
-      onClose()
-      return true
     }
-    savingRef.current = false
-    setSaving(false)
     onClose()
     return true
   }
 
   if (!open || typeof document === 'undefined') return null
+  const advancedPreview = [
+    type !== 'reminder' && TASK_TYPE_CONFIG[type]?.label,
+    collaboratorIds.length > 0 && `${collaboratorIds.length} ${collaboratorIds.length === 1 ? 'colaborador' : 'colaboradores'}`,
+    milestone && 'Hito',
+    recurrence && 'Recurrente',
+    reminder > 0 && 'Con aviso',
+    !progressValid ? 'Revisa el progreso' : progressMode === 'automatic' ? 'Progreso automático' : manualProgress > 0 && `${manualProgress}%`,
+    color && 'Color propio',
+  ].filter(Boolean).join(' · ')
   const recurrenceOptions = [
     { value: '', label: 'No se repite', description: 'Tarea única', leading: <Repeat2 className="h-4 w-4" /> },
     { value: 'daily', label: 'Cada día', description: 'Se repite diariamente', leading: <Repeat2 className="h-4 w-4" /> },
@@ -557,62 +569,74 @@ const TaskEditorModal = forwardRef<TaskEditorModalHandle, Props>(function TaskEd
   return createPortal(
     <div data-task-editor-modal data-window-mode={taskWindow.effectiveMode} data-backdrop-mode={windowVisual.blocksWorkspace ? 'modal' : taskWindow.effectiveMode} style={{ ...windowVisual.backdropStyle, zIndex: TASK_OVERLAY_LAYERS.window }} className={`fixed inset-0 transition-[background-color,backdrop-filter] duration-200 ${windowVisual.blocksWorkspace ? '' : 'pointer-events-none'}`} onMouseDown={event => { if (event.target === event.currentTarget && windowVisual.blocksWorkspace) void requestClose() }}>
       <div ref={dialogRef} onPaste={pasteTaskImages} onKeyDown={event => { if (!event.defaultPrevented && isTaskEditorSubmitShortcut(event.nativeEvent) && !document.querySelector(`${TASK_PICKER_BLOCKING_LAYER_SELECTOR}, [role="dialog"][aria-label^="Elegir "]`)) { event.preventDefault(); void save() } }} data-window-mode={taskWindow.effectiveMode} tabIndex={-1} role="dialog" aria-modal={taskWindow.isModal} aria-labelledby="task-editor-title" aria-busy={saving} style={taskWindow.panelStyle} className={`pointer-events-auto fixed flex flex-col overflow-hidden border border-white/80 bg-white shadow-[0_28px_80px_rgba(15,23,42,0.24)] ring-1 ring-slate-900/5 outline-none ${taskWindow.effectiveMode === 'maximized' || taskWindow.isMobile ? 'rounded-none sm:rounded-2xl' : taskWindow.effectiveMode === 'docked' ? 'rounded-l-3xl' : 'rounded-3xl'}`}>
-        <div onPointerDown={taskWindow.beginDrag} onDoubleClick={taskWindow.toggleMaximized} className={`flex select-none items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-7 ${taskWindow.effectiveMode === 'floating' ? 'cursor-move' : ''}`}>
-          <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-emerald-600"><Sparkles className="h-3.5 w-3.5" /> Clarin Work</div>
-            <h2 id="task-editor-title" className="mt-1 text-xl font-bold text-slate-900">{task ? 'Editar tarea' : parentTaskId ? 'Crear subtarea' : 'Crear una tarea'}</h2>
-            {parentTaskTitle && !task && <p className="mt-1 max-w-lg truncate text-xs text-slate-400">Dentro de {parentTaskTitle}</p>}
+        <div onPointerDown={taskWindow.beginDrag} onDoubleClick={event => { if (!taskWindow.isMobile && !(event.target as HTMLElement).closest('[data-no-window-drag]')) taskWindow.toggleMaximized() }} className={`flex shrink-0 select-none items-center justify-between gap-3 border-b border-slate-100 px-4 py-2 sm:px-6 ${taskWindow.effectiveMode === 'floating' ? 'cursor-move' : ''}`}>
+          <div className="min-w-0">
+            <h2 id="task-editor-title" className="flex items-center gap-2 text-base font-bold text-slate-900"><ListTodo className="h-5 w-5 shrink-0 text-emerald-600" />{task ? 'Editar tarea' : parentTaskId ? 'Crear subtarea' : 'Crear una tarea'}</h2>
+            {parentTaskTitle && !task && <p className="mt-1 truncate text-xs text-slate-500">Dentro de {parentTaskTitle}</p>}
           </div>
-          <div data-no-window-drag className="flex items-center gap-1"><button type="button" title="Acoplar a la derecha" aria-label="Acoplar a la derecha" onClick={() => taskWindow.setMode('docked')} className={`rounded-xl p-2 transition ${taskWindow.effectiveMode === 'docked' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400 hover:bg-slate-100'}`}><PanelRight className="h-4 w-4" /></button><button type="button" title="Ventana flotante" aria-label="Ventana flotante" onClick={() => taskWindow.setMode('floating')} className={`rounded-xl p-2 transition ${taskWindow.effectiveMode === 'floating' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400 hover:bg-slate-100'}`}><Move className="h-4 w-4" /></button>{taskWindow.effectiveMode === 'floating' && <button type="button" title="Restablecer tamaño" aria-label="Restablecer tamaño" onClick={taskWindow.resetGeometry} className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"><RotateCcw className="h-4 w-4" /></button>}<button type="button" title={taskWindow.effectiveMode === 'maximized' ? 'Restaurar' : 'Maximizar'} aria-label={taskWindow.effectiveMode === 'maximized' ? 'Restaurar' : 'Maximizar'} onClick={taskWindow.toggleMaximized} className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700">{taskWindow.effectiveMode === 'maximized' ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button><button disabled={saving} onClick={() => { void requestClose() }} className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X className="h-5 w-5" /></button></div>
+          <div data-no-window-drag className="flex shrink-0 items-center gap-0.5">{!taskWindow.isMobile && <><button type="button" title="Acoplar a la derecha" aria-label="Acoplar a la derecha" onClick={() => taskWindow.setMode('docked')} className={`rounded-xl p-2.5 [@media(pointer:coarse)]:p-3 transition ${taskWindow.effectiveMode === 'docked' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400 hover:bg-slate-100'}`}><PanelRight className="h-4 w-4" /></button><button type="button" title="Ventana flotante" aria-label="Ventana flotante" onClick={() => taskWindow.setMode('floating')} className={`rounded-xl p-2.5 [@media(pointer:coarse)]:p-3 transition ${taskWindow.effectiveMode === 'floating' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400 hover:bg-slate-100'}`}><Move className="h-4 w-4" /></button>{taskWindow.effectiveMode === 'floating' && <button type="button" title="Restablecer tamaño" aria-label="Restablecer tamaño" onClick={taskWindow.resetGeometry} className="rounded-xl p-2.5 [@media(pointer:coarse)]:p-3 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"><RotateCcw className="h-4 w-4" /></button>}<button type="button" title={taskWindow.effectiveMode === 'maximized' ? 'Restaurar' : 'Maximizar'} aria-label={taskWindow.effectiveMode === 'maximized' ? 'Restaurar' : 'Maximizar'} onClick={taskWindow.toggleMaximized} className="rounded-xl p-2.5 [@media(pointer:coarse)]:p-3 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700">{taskWindow.effectiveMode === 'maximized' ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button></>}<button type="button" aria-label="Cerrar formulario" disabled={saving} onClick={() => { void requestClose() }} className="rounded-xl p-2.5 [@media(pointer:coarse)]:p-3 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X className="h-5 w-5" /></button></div>
         </div>
 
-        <div inert={Boolean(createdTask) || creationUncertain} aria-disabled={Boolean(createdTask) || creationUncertain} className={`overflow-y-auto px-5 py-5 transition sm:px-7 ${createdTask ? 'opacity-70' : ''}`}>
-          <input autoFocus value={title} onChange={event => { setTitle(event.target.value); markDirty() }} placeholder="¿Qué hay que lograr?" className="w-full border-0 bg-transparent p-0 text-2xl font-semibold text-slate-900 outline-none placeholder:text-slate-300" />
-          <div className={`mt-5 grid gap-4 ${taskWindow.effectiveMode === 'docked' ? '' : 'lg:grid-cols-2'}`}>
-            <section className="space-y-4 rounded-2xl border border-slate-200 p-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="text-xs font-semibold text-slate-500">Lista<div className="mt-1.5"><TaskListPicker disabled={Boolean(parentTaskId || task?.parent_task_id)} environmentId={catalogEnvironmentID} value={listId} lists={catalogLists} folders={catalogFolders} selectedLabel={task?.list_id === listId ? task.list_name : undefined} selectedDescription={task?.list_id === listId && task.folder_name ? `${task.folder_name} / ${task.list_name || 'Lista'}` : undefined} onItemsLoaded={mergeRemoteCatalog} onChange={(next, list) => { if (list) setCatalogLists(current => mergeTaskCatalogPage(current, [list])); setListId(next); markDirty() }} /></div></div>
-                <div className="text-xs font-semibold text-slate-500">Estado<div className="mt-1.5"><TaskStatusPicker value={statusId} statuses={statuses} onChange={nextID => { setStatusId(nextID); if (nextID) setError(''); markDirty() }} /></div></div>
-              </div>
-              <div>
-                <div className="mb-2 text-xs font-semibold text-slate-500">Prioridad</div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">{(Object.keys(TASK_PRIORITY_CONFIG) as TaskPriority[]).map(key => <button key={key} onClick={() => { setPriority(key); markDirty() }} className={`rounded-xl px-2 py-2 text-xs font-medium transition ${priority === key ? `${TASK_PRIORITY_CONFIG[key].bg} ${TASK_PRIORITY_CONFIG[key].color} ring-1 ring-current` : 'bg-slate-100 text-slate-500'}`}>{TASK_PRIORITY_CONFIG[key].label}</button>)}</div>
-              </div>
-              <label className="block text-xs font-semibold text-slate-500">Responsable<span className="mt-1.5 block"><TaskUserCombobox users={users} value={ownerId} onChange={value => { setOwnerId(value); markDirty() }} /></span></label>
-            </section>
-
-            <section className="space-y-4 rounded-2xl border border-slate-200 p-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-800"><CalendarRange className="h-4 w-4 text-emerald-600" /> Planificación</div>
-              <TaskDateRangePicker label="Fecha de entrega" startValue={startAt} endValue={dueAt} allDay={allDay} disabled={saving || Boolean(createdTask)} pending={saving} onStartDraftStateChange={dateFields.track('start')} onEndDraftStateChange={dateFields.track('due')} onAllDayDraftChange={value => { setAllDay(value); markDirty() }} onApply={range => { setStartAt(range.startAt); setDueAt(range.endAt); setAllDay(range.isAllDay); markDirty() }} />
-              {startAt && dueAt && new Date(dueAt) < new Date(startAt) && <p className="text-xs font-medium text-rose-600">La entrega no puede ser anterior al inicio.</p>}
-            </section>
+        <div inert={Boolean(createdTask) || creationUncertain} aria-disabled={Boolean(createdTask) || creationUncertain} className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5 ${createdTask ? 'opacity-70' : ''}`}>
+          <div className="mx-auto max-w-4xl">
+          <input autoFocus aria-label="Nombre de la tarea" aria-required="true" value={title} onChange={event => { setTitle(event.target.value); markDirty() }} placeholder="¿Qué hay que lograr?" className="min-h-11 w-full rounded-lg border border-transparent bg-transparent px-1 text-xl font-semibold text-slate-900 outline-none placeholder:text-slate-400 hover:border-slate-200 focus:border-emerald-300 focus:ring-2 focus:ring-emerald-50 sm:text-2xl" />
+          <div className="mt-4 grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, max(160px, 46%)), 1fr))' }}>
+            <div className="min-w-0 space-y-1.5 text-xs font-semibold text-slate-600"><span>Lista</span>
+              <TaskListPicker compact disabled={Boolean(parentTaskId || task?.parent_task_id)} environmentId={catalogEnvironmentID} value={listId} lists={catalogLists} folders={catalogFolders} selectedLabel={task?.list_id === listId ? task.list_name : undefined} selectedDescription={task?.list_id === listId && task.folder_name ? `${task.folder_name} / ${task.list_name || 'Lista'}` : undefined} onItemsLoaded={mergeRemoteCatalog} onChange={(next, list) => { if (list) setCatalogLists(current => mergeTaskCatalogPage(current, [list])); setListId(next); markDirty() }} />
+            </div>
+            <div className="min-w-0 space-y-1.5 text-xs font-semibold text-slate-600"><span>Estado</span>
+              <TaskStatusPicker compact className="!min-h-11" value={statusId} statuses={statuses} onChange={nextID => { setStatusId(nextID); if (nextID) setError(''); markDirty() }} />
+            </div>
+            <div className="min-w-0 space-y-1.5 text-xs font-semibold text-slate-600"><span>Responsable</span>
+              <TaskUserCombobox compact users={users} value={ownerId} onChange={value => { setOwnerId(value); markDirty() }} />
+            </div>
+            <div className="min-w-0 space-y-1.5 text-xs font-semibold text-slate-600"><span>Prioridad</span>
+              <TaskPriorityPicker value={priority} compact onChange={next => { setPriority(next); markDirty() }} />
+            </div>
           </div>
-          <TaskDescriptionEditor value={description} onChange={value => { setDescription(value); markDirty() }} storageScope={storageScope} panelRef={dialogRef} disabled={saving || Boolean(createdTask)} pending={saving && !createdTask} onSubmit={save} className="mt-4" error={error && <div role="alert" className="mb-3 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-700">{error}</div>} />
+          <div className="mt-4">
+            <div className="mb-1.5 text-xs font-semibold text-slate-600">{startAt ? 'Fechas' : 'Fecha de entrega'}</div>
+            <TaskDateRangePicker compact label="Fecha de entrega" startValue={startAt} endValue={dueAt} allDay={allDay} disabled={saving || Boolean(createdTask)} pending={saving} onStartDraftStateChange={dateFields.track('start')} onEndDraftStateChange={dateFields.track('due')} onAllDayDraftChange={value => { setAllDay(value); markDirty() }} onApply={range => { setStartAt(range.startAt); setDueAt(range.endAt); setAllDay(range.isAllDay); markDirty() }} />
+          </div>
+          <TaskDescriptionEditor value={description} onChange={value => { setDescription(value); markDirty() }} storageScope={storageScope} panelRef={dialogRef} disabled={saving || Boolean(createdTask)} pending={saving && !createdTask} onSubmit={save} className="mt-2" error={error && <div role="alert" className="mb-3 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs font-medium text-rose-700">{error}</div>} />
 
-          {!task && <section className="mt-5 rounded-2xl border border-slate-200 bg-white p-4">
-            <div className="flex items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-sm font-bold text-slate-800"><Paperclip className="h-4 w-4 text-emerald-600" />Adjuntos {queueProgress.total > 0 && <span className="font-normal text-slate-400">{queueProgress.uploaded}/{queueProgress.total}</span>}</h3><p className="mt-1 text-[10px] leading-4 text-slate-400">Selecciona archivos o pega imágenes con Ctrl/⌘ + V. Se subirán después de crear la tarea.</p></div><button type="button" disabled={saving || Boolean(createdTask)} onClick={() => fileRef.current?.click()} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-40"><Paperclip className="h-3.5 w-3.5" />Adjuntar</button><input ref={fileRef} type="file" multiple className="hidden" onChange={event => addAttachments(Array.from(event.target.files || []))} /></div>
-            {attachmentQueue.length > 0 ? <div className="mt-3 grid gap-2 sm:grid-cols-2">{attachmentQueue.map(item => <div key={item.id} className={`flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2.5 ${item.status === 'failed' ? 'border-rose-200 bg-rose-50' : item.status === 'uploaded' ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}><span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white text-slate-500 shadow-sm">{item.status === 'uploading' ? <Loader2 className="h-4 w-4 animate-spin text-emerald-600" /> : item.status === 'uploaded' ? <Check className="h-4 w-4 text-emerald-600" /> : item.previewUrl ? <img src={item.previewUrl} alt="" className="h-full w-full object-cover" /> : <FileImage className="h-4 w-4" />}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-700">{item.file.name}</span><span className={`block truncate text-[10px] ${item.status === 'failed' ? 'text-rose-600' : 'text-slate-400'}`}>{item.status === 'failed' ? item.error : item.status === 'uploaded' ? 'Adjuntado' : item.status === 'uploading' ? 'Subiendo…' : `${Math.max(1, Math.round(item.file.size / 1024))} KB · pendiente`}</span></span>{item.status !== 'uploading' && item.status !== 'uploaded' && <button type="button" aria-label={`Quitar ${item.file.name}`} onClick={() => { const url = attachmentObjectURLsRef.current.get(item.id); if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url); attachmentObjectURLsRef.current.delete(item.id); setAttachmentQueue(current => current.filter(candidate => candidate.id !== item.id)) }} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div>)}</div> : <div className="mt-3 rounded-xl border border-dashed border-slate-300 px-4 py-4 text-center text-xs text-slate-400">Todavía no hay archivos en la cola.</div>}
+          {!task && <section className="mt-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button type="button" disabled={saving || Boolean(createdTask)} onClick={() => fileRef.current?.click()} className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-40"><Paperclip className="h-4 w-4" />Adjuntar</button>
+              <input ref={fileRef} type="file" multiple className="hidden" onChange={event => { addAttachments(Array.from(event.target.files || [])); event.target.value = '' }} />
+              <span className="text-xs text-slate-500">{queueProgress.total ? `Adjuntos ${queueProgress.uploaded}/${queueProgress.total}` : 'También puedes pegar imágenes.'}</span>
+            </div>
+            {attachmentQueue.length > 0 && <div className="mt-2 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))' }}>{attachmentQueue.map(item => <div key={item.id} className={`flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2.5 ${item.status === 'failed' ? 'border-rose-200 bg-rose-50' : item.status === 'uploaded' ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}><span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white text-slate-500 shadow-sm">{item.status === 'uploading' ? <Loader2 className="h-4 w-4 animate-spin text-emerald-600" /> : item.status === 'uploaded' ? <Check className="h-4 w-4 text-emerald-600" /> : item.previewUrl ? <img src={item.previewUrl} alt="" className="h-full w-full object-cover" /> : <FileImage className="h-4 w-4" />}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-700">{item.file.name}</span><span className={`block truncate text-[10px] ${item.status === 'failed' ? 'text-rose-600' : 'text-slate-400'}`}>{item.status === 'failed' ? item.error : item.status === 'uploaded' ? 'Adjuntado' : item.status === 'uploading' ? 'Subiendo…' : `${Math.max(1, Math.round(item.file.size / 1024))} KB · pendiente`}</span></span>{item.status !== 'uploading' && item.status !== 'uploaded' && <button type="button" aria-label={`Quitar ${item.file.name}`} onClick={() => { const url = attachmentObjectURLsRef.current.get(item.id); if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url); attachmentObjectURLsRef.current.delete(item.id); setAttachmentQueue(current => current.filter(candidate => candidate.id !== item.id)) }} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-white hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div>)}</div>}
           </section>}
 
-          {!parentTaskId && <details open={Boolean(task)} className="mt-5 rounded-xl border border-slate-200"><summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-600 hover:bg-slate-50">Opciones avanzadas<span className="ml-2 text-xs font-normal text-slate-400">Colaboradores, progreso y recordatorios</span></summary><div className="space-y-5 border-t border-slate-100 p-4">
+          {!parentTaskId && <details key={task?.id || 'new'} open={Boolean(task)} data-task-advanced className="group/advanced mt-4 rounded-xl [container-type:inline-size] border border-slate-200">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-emerald-400">
+              <Settings2 className="h-4 w-4 shrink-0 text-slate-500" /><span className="shrink-0">Opciones avanzadas</span>
+              <span className={`ml-auto min-w-0 truncate text-xs font-normal ${progressValid ? 'text-slate-500' : 'text-rose-700'}`}>{advancedPreview || <span className="hidden [@container(min-width:440px)]:inline">Tipo, colaboradores, progreso y avisos</span>}</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-open/advanced:rotate-90 motion-reduce:transition-none" />
+            </summary>
+            <div className="space-y-4 border-t border-slate-100 p-4">
               {!parentTaskId && <div>
                 <div className="mb-2 text-xs font-semibold text-slate-500">Tipo</div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">{(Object.keys(TASK_TYPE_CONFIG) as TaskType[]).map(key => <button key={key} onClick={() => { setType(key); markDirty() }} className={`rounded-xl border px-2 py-2 text-xs transition ${type === key ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}><span className="mr-1">{TASK_TYPE_CONFIG[key].icon}</span>{TASK_TYPE_CONFIG[key].label}</button>)}</div>
+                <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 120px), 1fr))' }}>{(Object.keys(TASK_TYPE_CONFIG) as TaskType[]).map(key => <button key={key} onClick={() => { setType(key); markDirty() }} className={`rounded-xl border px-2 py-2 text-xs transition ${type === key ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}><span className="mr-1">{TASK_TYPE_CONFIG[key].icon}</span>{TASK_TYPE_CONFIG[key].label}</button>)}</div>
               </div>}
 							{!parentTaskId && <div><div className="mb-2 text-xs font-semibold text-slate-500">Color de identidad</div><button type="button" aria-label="Heredar color de la lista" onClick={() => { setColor(null); markDirty() }} className={`mb-2 flex min-h-11 w-full items-center gap-3 rounded-xl border px-3 text-left ${color === null ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200'}`}><span className="h-7 w-7 rounded-lg border-2 border-white shadow" style={{ backgroundColor: inheritedColor }} /><span className="min-w-0 flex-1"><span className="block text-xs font-bold text-slate-700">Heredar de la lista</span><span className="block truncate text-[10px] text-slate-400">{selectedList?.name || 'Color predeterminado'} · {inheritedColor}</span></span>{color === null && <Check className="h-4 w-4 text-emerald-600" />}</button><TaskColorPicker value={effectiveColor} label="Personalizar color de la tarea" onChange={value => { setColor(value); markDirty() }} /></div>}
               {!parentTaskId && <div><div className="mb-1 text-xs font-semibold text-slate-500">Colaboradores</div><p className="mb-2 text-[10px] leading-4 text-slate-400">Participantes adicionales; el responsable continúa siendo el propietario.</p><TaskCollaboratorPicker users={users} value={collaboratorIds} ownerID={ownerId} onChange={value => { setCollaboratorIds(value); markDirty() }} emptyLabel={ownerId ? 'Sin colaboradores adicionales.' : 'Selecciona primero un responsable.'} /></div>}
               {!parentTaskId && <div className="flex flex-wrap gap-2"><button onClick={() => { setMilestone(value => !value); markDirty() }} className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium ${milestone ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200 text-slate-600'}`}><Flag className="h-3.5 w-3.5" /> Hito</button></div>}
-              {!parentTaskId && <TaskProgressControl id={`task-editor-progress-${task?.id || 'new'}`} mode={progressMode} inputValue={progressInput} canonicalManualValue={manualProgress} effectiveProgress={task?.progress || 0} completed={taskCompleted} disabled={saving || Boolean(createdTask)} error={progressError} subtaskDone={task?.subtask_done || 0} subtaskCount={task?.subtask_count || 0} onModeChange={nextMode => { if (nextMode === progressMode) return; setProgressMode(nextMode); setProgressError(''); setProgressInput(String(manualProgress)); markDirty() }} onInputChange={value => { setProgressInput(value); setProgressError('') }} onCommit={() => { const validation = validateManualProgress(progressInput); if (!validation.valid) { setProgressError(validation.error); return }; setProgressError(''); setManualProgress(validation.value); setProgressInput(String(validation.value)); if (validation.value !== manualProgress) markDirty() }} onReset={() => { setProgressInput(String(manualProgress)); setProgressError('') }} />}
-              {!parentTaskId && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><div className="text-xs font-semibold text-slate-500"><Repeat2 className="mr-1 inline h-3.5 w-3.5" />Recurrencia<div className="mt-1.5"><TaskSelectPicker value={recurrence} options={recurrenceOptions} onChange={value => { setRecurrence(value); markDirty() }} label="Seleccionar recurrencia" /></div></div><div className="text-xs font-semibold text-slate-500">Recordatorio<div className="mt-1.5"><TaskSelectPicker value={String(reminder)} options={reminderOptions} onChange={value => { setReminder(Number(value)); markDirty() }} label="Seleccionar recordatorio" /></div></div></div>}
+              {!parentTaskId && <TaskProgressControl id={`task-editor-progress-${task?.id || 'new'}`} mode={progressMode} inputValue={progressInput} canonicalManualValue={manualProgress} effectiveProgress={task?.progress || 0} completed={taskCompleted} disabled={saving || Boolean(createdTask)} error={progressError} subtaskDone={task?.subtask_done || 0} subtaskCount={task?.subtask_count || 0} onModeChange={nextMode => { if (nextMode === progressMode) return; setProgressMode(nextMode); setProgressError(''); setProgressInput(String(manualProgress)); markDirty() }} onInputChange={value => { setProgressInput(value); setProgressError(''); markDirty() }} onCommit={() => { const validation = validateManualProgress(progressInput); if (!validation.valid) { setProgressError(validation.error); return }; setProgressError(''); setManualProgress(validation.value); setProgressInput(String(validation.value)); if (validation.value !== manualProgress) markDirty() }} onReset={() => { setProgressInput(String(manualProgress)); setProgressError('') }} />}
+              {!parentTaskId && <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))' }}><div className="min-w-0 text-xs font-semibold text-slate-500"><Repeat2 className="mr-1 inline h-3.5 w-3.5" />Recurrencia<div className="mt-1.5"><TaskSelectPicker value={recurrence} options={recurrenceOptions} onChange={value => { setRecurrence(value); markDirty() }} label="Seleccionar recurrencia" /></div></div><div className="text-xs font-semibold text-slate-500">Recordatorio<div className="mt-1.5"><TaskSelectPicker value={String(reminder)} options={reminderOptions} onChange={value => { setReminder(Number(value)); markDirty() }} label="Seleccionar recordatorio" /></div></div></div>}
           </div></details>}
           {leadCreationBlocked && <div role="status" className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">{leadPolicyReady ? 'Leads está desactivado.' : 'Estamos comprobando la disponibilidad de Leads.'} Conservamos este borrador; no se pueden crear nuevas tareas vinculadas a una oportunidad.</div>}
-          {error && <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">{error}</div>}
+          </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-5 py-4 sm:px-7">
-          <span className={`hidden text-xs sm:block ${createdTask ? 'font-semibold text-amber-700' : 'text-slate-400'}`}>{createdTask ? 'La tarea ya existe; sólo quedan adjuntos pendientes.' : 'Ctrl/⌘ + Enter guarda la tarea desde cualquier campo.'}</span>
-          <div className="ml-auto flex gap-2"><button disabled={saving} onClick={() => { void requestClose() }} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40">{createdTask ? 'Cerrar' : 'Cancelar'}</button><button disabled={!canSave || saving} onClick={() => { void save() }} className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">{saving ? createdTask ? 'Reintentando…' : attachmentQueue.length && !task ? 'Creando y adjuntando…' : parentTaskId && !task ? 'Creando subtarea…' : 'Guardando…' : createdTask ? `Reintentar ${queueProgress.pending} ${queueProgress.pending === 1 ? 'adjunto' : 'adjuntos'}` : creationUncertain ? 'Reintentar creación' : task ? 'Guardar cambios' : parentTaskId ? 'Crear subtarea' : 'Crear tarea'}</button></div>
+        <footer className="shrink-0 border-t border-slate-100 bg-white px-3 py-2.5 sm:px-6">
+          {error && <div role="alert" className="mb-2 max-h-24 overflow-y-auto rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{error}</div>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className={`hidden text-xs sm:block ${createdTask ? 'font-semibold text-amber-700' : 'text-slate-500'}`}>{createdTask ? 'La tarea ya existe. Quedan adjuntos pendientes.' : <><kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px]">Ctrl/⌘ + Enter</kbd> para guardar</>}</span>
+          <div className="ml-auto flex max-w-full gap-2"><button disabled={saving} onClick={() => { void requestClose() }} className="min-h-11 rounded-xl px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-40">{createdTask ? 'Cerrar' : 'Cancelar'}</button><button disabled={!canSave || saving} onClick={() => { void save() }} className="min-h-11 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">{saving ? createdTask ? 'Reintentando…' : attachmentQueue.length && !task ? 'Creando y adjuntando…' : parentTaskId && !task ? 'Creando subtarea…' : 'Guardando…' : createdTask ? `Reintentar ${queueProgress.pending} ${queueProgress.pending === 1 ? 'adjunto' : 'adjuntos'}` : creationUncertain ? 'Reintentar creación' : task ? 'Guardar cambios' : parentTaskId ? 'Crear subtarea' : 'Crear tarea'}</button></div>
         </div>
+        </footer>
         {taskWindow.effectiveMode === 'floating' && resizeEdges.map(edge => <span key={edge} data-task-window-resize={edge} aria-hidden="true" onPointerDown={event => taskWindow.beginResize(edge, event)} className={`absolute z-10 ${edge === 'n' ? '-top-1 left-4 right-4 h-2 cursor-n-resize' : edge === 's' ? '-bottom-1 left-4 right-4 h-2 cursor-s-resize' : edge === 'e' ? '-right-1 bottom-4 top-4 w-2 cursor-e-resize' : edge === 'w' ? '-left-1 bottom-4 top-4 w-2 cursor-w-resize' : edge === 'ne' ? '-right-1 -top-1 h-4 w-4 cursor-ne-resize' : edge === 'nw' ? '-left-1 -top-1 h-4 w-4 cursor-nw-resize' : edge === 'se' ? '-bottom-1 -right-1 h-4 w-4 cursor-se-resize' : '-bottom-1 -left-1 h-4 w-4 cursor-sw-resize'}`} />)}
       </div>
       {confirmClose && <div className="pointer-events-auto fixed inset-0 z-[160] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm"><div ref={confirmCloseDialogRef} role="alertdialog" aria-modal="true" aria-labelledby="task-editor-close-title" aria-describedby="task-editor-close-description" className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl"><h3 id="task-editor-close-title" className="text-lg font-black text-slate-900">{createdTask ? '¿Cerrar con adjuntos pendientes?' : '¿Descartar el borrador?'}</h3><p id="task-editor-close-description" className="mt-2 text-sm leading-6 text-slate-500">{createdTask ? 'La tarea ya fue creada y no se duplicará. Si cierras ahora, los archivos fallidos saldrán de esta cola.' : 'Hay cambios sin guardar. Puedes continuar editando o cerrar y descartarlos.'}</p><div className="mt-6 flex justify-end gap-2"><button ref={confirmCloseContinueRef} type="button" onClick={() => { setConfirmClose(false); settleCloseDecision(false) }} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100">Continuar editando</button><button type="button" onClick={() => { setConfirmClose(false); setDirty(false); onCloseRef.current(); settleCloseDecision(true) }} className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white">{createdTask ? 'Cerrar' : 'Descartar'}</button></div></div></div>}

@@ -2,7 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProgramParticipantAttendanceSection from './ProgramParticipantAttendanceSection'
 
-vi.mock('@/components/ObservationHistoryModal', () => ({ default: (props: { isOpen: boolean; mutationMode: string; attendanceContext?: { participantId: string } }) => props.isOpen ? <div data-testid="history-mode">{props.mutationMode}:{props.attendanceContext?.participantId}</div> : null }))
+vi.mock('@/components/ObservationHistoryModal', () => ({ default: (props: {
+  isOpen: boolean
+  mutationMode: string
+  attendanceContext?: { participantId: string }
+  observations: Array<{ id: string; formatted?: boolean }>
+}) => props.isOpen ? <div data-testid="history-mode" data-formatted={props.observations[0]?.formatted}
+  data-observation-id={props.observations[0]?.id}>{props.mutationMode}:{props.attendanceContext?.participantId}</div> : null }))
 
 const fetchMock = vi.fn()
 const props = { programId: 'program-1', participantId: 'participant-1', participantName: 'Participant', enrolledAt: '2026-10-01', participationStatus: 'dropped', droppedAt: '2026-10-07' }
@@ -14,6 +20,20 @@ beforeEach(() => { fetchMock.mockReset(); vi.stubGlobal('fetch', fetchMock) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('participant attendance participation window reconciliation', () => {
+  it('keeps the chosen formatting in both the preview and the refreshed attendance history', async () => {
+    const observation = { id: 'preview', notes: '*Confirmado*', formatted: true, created_at: '2026-10-04T12:00:00Z' }
+    const session = { ...absent, observation_count: 1, observation_preview: observation }
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true, summary: summary(50), sessions: [session] }))
+      .mockResolvedValueOnce(Response.json({ success: true, observations: [{ ...observation, id: 'history' }] }))
+    render(<ProgramParticipantAttendanceSection {...props} />)
+    expect((await screen.findByText('Confirmado')).tagName).toBe('STRONG')
+    fireEvent.click(screen.getByRole('button', { name: 'Observaciones (1)' }))
+    const history = screen.getByTestId('history-mode')
+    expect(history).toHaveAttribute('data-formatted', 'true')
+    await waitFor(() => expect(history).toHaveAttribute('data-observation-id', 'history'))
+    expect(history).toHaveAttribute('data-formatted', 'true')
+  })
+
   it('forwards the current observation mode without removing consultation', async () => {
     fetchMock.mockResolvedValue(result(50))
     const view = render(<ProgramParticipantAttendanceSection {...props} mutationMode="append-only" />)

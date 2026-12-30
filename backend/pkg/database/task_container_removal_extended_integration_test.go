@@ -271,8 +271,39 @@ func TestTaskContainerRemovalExtendedLifecycle(t *testing.T) {
 			}
 		}
 		var actualStatus uuid.UUID
-		if err := db.QueryRow(ctx, `SELECT status_id FROM tasks WHERE account_id=$1 AND id=$2`, account, task).Scan(&actualStatus); err != nil || actualStatus != customOpen {
+		if err := db.QueryRow(ctx, `SELECT status_id FROM tasks WHERE account_id=$1 AND id=$2 AND list_id=$3 AND deleted_at IS NULL`, account, task, active).Scan(&actualStatus); err != nil || actualStatus != customOpen {
 			t.Fatalf("task remapped during folder preservation: %v %v", actualStatus, err)
+		}
+	})
+
+	t.Run("folder preservation keeps scheduled events and leaves old trash in place", func(t *testing.T) {
+		folder := newFolder("Preserve calendar")
+		active, trashed := newList("Events", &folder), newList("Earlier trash", &folder)
+		exec(`UPDATE task_lists SET deleted_at=NOW()-INTERVAL '1 day',deleted_by=$3 WHERE account_id=$1 AND id=$2`, account, trashed, actor)
+		event, job := uuid.New(), uuid.New()
+		exec(`INSERT INTO work_events(id,account_id,list_id,organizer_id,title,start_at,end_at,timezone,created_by)
+			VALUES($1,$2,$3,$4,'Preserved event',NOW()+INTERVAL '1 day',NOW()+INTERVAL '25 hours','UTC',$4)`, event, account, active, actor)
+		exec(`INSERT INTO work_event_attendees(account_id,event_id,user_id,reminder_minutes) VALUES($1,$2,$3,10),($1,$2,$4,10)`, account, event, actor, attendee)
+		exec(`INSERT INTO work_event_reminder_jobs(id,account_id,event_id,occurrence_key,user_id,reminder_at)
+			VALUES($1,$2,$3,'single',$4,NOW()+INTERVAL '23 hours')`, job, account, event, attendee)
+		req := prepare(folder, "folder", domain.TaskContainerRemovalRequest{Mode: "preserve_contents"})
+		req.CancelFutureEvents = false
+		operation := uuid.New()
+		if _, err := repo.RemoveTaskContainer(ctx, account, actor, folder, "folder", req, operation, true); err != nil {
+			t.Fatal(err)
+		}
+		if replay, err := repo.RemoveTaskContainer(ctx, account, actor, folder, "folder", req, operation, true); err != nil || !replay.Replayed {
+			t.Fatalf("folder preservation retry was not idempotent: %v", err)
+		}
+		var intact bool
+		if err := db.QueryRow(ctx, `SELECT
+			EXISTS(SELECT FROM task_folders WHERE account_id=$1 AND id=$2 AND deleted_at IS NOT NULL AND trash_operation_id=$7)
+			AND EXISTS(SELECT FROM task_lists WHERE account_id=$1 AND id=$3 AND folder_id IS NULL AND deleted_at IS NULL)
+			AND EXISTS(SELECT FROM task_lists WHERE account_id=$1 AND id=$4 AND folder_id=$2 AND deleted_at IS NOT NULL AND trash_operation_id IS NULL)
+			AND EXISTS(SELECT FROM work_events WHERE account_id=$1 AND id=$5 AND list_id=$3 AND status='scheduled' AND deleted_at IS NULL AND cancelled_at IS NULL)
+			AND EXISTS(SELECT FROM work_event_reminder_jobs WHERE account_id=$1 AND id=$6 AND event_id=$5 AND cancelled_at IS NULL)`,
+			account, folder, active, trashed, event, job, operation).Scan(&intact); err != nil || !intact {
+			t.Fatalf("folder preservation changed a scheduled event, reminder or prior deletion: %v", err)
 		}
 	})
 

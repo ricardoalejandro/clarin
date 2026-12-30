@@ -65,12 +65,12 @@ const observationOrderSQL = ` ORDER BY (i.type='note' AND i.is_pinned) DESC,i.pi
 const ContactObservationRowsSQL = `(
  SELECT id,account_id,contact_id,lead_id,event_id,participant_id,program_id,program_session_id,program_participant_id,
         source_label,type,direction,outcome,notes,next_action,next_action_date,created_by,created_at,transfer_author_name,
-        updated_at,updated_by,is_pinned,pinned_at,pinned_by
+        updated_at,updated_by,is_pinned,pinned_at,pinned_by,formatted
  FROM interactions
  UNION ALL
  SELECT pn.id,pn.account_id,pn.contact_id,NULL,NULL,NULL,pn.program_id,pn.session_id,pn.participant_id,
         'Programa · '||p.name,'program_note',NULL,NULLIF(pn.outcome,''),pn.note,NULL,pn.follow_up_at,pn.created_by,
-        pn.created_at,pn.transfer_author_name,pn.updated_at,NULL,FALSE,NULL,NULL
+        pn.created_at,pn.transfer_author_name,pn.updated_at,NULL,FALSE,NULL,NULL,FALSE
  FROM program_participant_notes pn
  JOIN programs p ON p.id=pn.program_id AND p.account_id=pn.account_id
  JOIN program_participants pp ON pp.id=pn.participant_id AND pp.program_id=p.id AND pp.contact_id=pn.contact_id
@@ -79,7 +79,7 @@ const ContactObservationRowsSQL = `(
 
 const observationProjectionSQL = `SELECT i.id,i.account_id,i.contact_id,i.lead_id,i.event_id,i.participant_id,
  i.program_id,i.program_session_id,i.program_participant_id,COALESCE(i.source_label,''),
- i.type,i.direction,i.outcome,i.notes,i.next_action,i.next_action_date,i.created_by,i.created_at,
+ i.type,i.direction,i.outcome,i.notes,i.formatted,i.next_action,i.next_action_date,i.created_by,i.created_at,
  COALESCE(NULLIF(BTRIM(u.display_name),''),NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(u.email),''),i.transfer_author_name),
  e.name,i.updated_at,i.updated_by,
  COALESCE(NULLIF(BTRIM(editor.display_name),''),NULLIF(BTRIM(editor.username),''),NULLIF(BTRIM(editor.email),'')),
@@ -93,7 +93,7 @@ func scanObservation(row pgx.Row, userID uuid.UUID, isAdmin bool) (*domain.Inter
 	item := &domain.Interaction{}
 	err := row.Scan(&item.ID, &item.AccountID, &item.ContactID, &item.LeadID, &item.EventID, &item.ParticipantID,
 		&item.ProgramID, &item.ProgramSessionID, &item.ProgramParticipantID, &item.SourceLabel,
-		&item.Type, &item.Direction, &item.Outcome, &item.Notes, &item.NextAction, &item.NextActionDate,
+		&item.Type, &item.Direction, &item.Outcome, &item.Notes, &item.Formatted, &item.NextAction, &item.NextActionDate,
 		&item.CreatedBy, &item.CreatedAt, &item.CreatedByName, &item.EventName, &item.UpdatedAt, &item.UpdatedBy, &item.UpdatedByName,
 		&item.IsPinned, &item.PinnedAt, &item.PinnedBy)
 	if err != nil {

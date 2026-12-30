@@ -100,9 +100,9 @@ func TestProgramTransferRoundTripAndAttendanceConflict(t *testing.T) {
 	integrityExec(t, pool, `INSERT INTO program_sessions(id,account_id,program_id,date,title,start_time,end_time) VALUES($1,$2,$3,'2026-10-02','Synthetic class','20:00','21:00'),($4,$2,$3,'2026-09-30','Synthetic legacy class','20:00','21:00')`, otherSameDayA, a.account, a.program, olderA)
 	integrityExec(t, pool, `INSERT INTO program_session_topics(account_id,session_id,kind,course_id,course_topic_id,course_name_snapshot,topic_title_snapshot) VALUES($1,$2,'course',$3,$4,'Synthetic academic plan','Original topic title')`, a.account, sessionA, courseA, topicA)
 	integrityExec(t, pool, `INSERT INTO program_attendance(session_id,participant_id,status,notes) VALUES($1,$2,'late',NULL),($3,$2,'present','Preserve out-of-window history')`, sessionA, participantA, olderA)
-	integrityExec(t, pool, `INSERT INTO program_session_observations(account_id,session_id,notes,created_by,created_at,is_pinned,pinned_at,pinned_by) VALUES($1,$2,$3,$4,$5::timestamptz,TRUE,$5::timestamptz,$4)`, a.account, sessionA, classNote, a.user, authored)
+	integrityExec(t, pool, `INSERT INTO program_session_observations(account_id,session_id,notes,formatted,created_by,created_at,is_pinned,pinned_at,pinned_by) VALUES($1,$2,$3,TRUE,$4,$5::timestamptz,TRUE,$5::timestamptz,$4)`, a.account, sessionA, classNote, a.user, authored)
 	integrityExec(t, pool, `INSERT INTO program_participant_notes(account_id,program_id,participant_id,contact_id,session_id,note,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::timestamptz)`, a.account, a.program, participantA, a.contact, sessionA, followUp, a.user, authored)
-	integrityExec(t, pool, `INSERT INTO interactions(account_id,contact_id,program_id,program_session_id,program_participant_id,type,notes,created_by,source_label,created_at) VALUES($1,$2,$3,$4,$5,'attendance',$6,$7,'Synthetic origin label',$8::timestamptz)`, a.account, a.contact, a.program, sessionA, participantA, attendanceNotes, a.user, authored)
+	integrityExec(t, pool, `INSERT INTO interactions(account_id,contact_id,program_id,program_session_id,program_participant_id,type,notes,formatted,created_by,source_label,created_at) VALUES($1,$2,$3,$4,$5,'attendance',$6,TRUE,$7,'Synthetic origin label',$8::timestamptz)`, a.account, a.contact, a.program, sessionA, participantA, attendanceNotes, a.user, authored)
 
 	if _, err := ExportProgramTransfer(ctx, pool, b.account, a.program); !errors.Is(err, programtransfer.ErrNotFound) {
 		t.Fatalf("foreign program export: %v", err)
@@ -148,11 +148,11 @@ func TestProgramTransferRoundTripAndAttendanceConflict(t *testing.T) {
 	transferTestCount(t, pool, 0, `SELECT count(*) FROM interactions WHERE account_id=$1 AND notes=$2`, b.account, unrelated)
 
 	observations, err := repo.ListSessionObservations(ctx, b.account, programB, sessionB, b.user, false)
-	if err != nil || len(observations) != 1 || observations[0].Notes != classNote || !observations[0].IsPinned || observations[0].CreatedBy != nil || observations[0].CreatedByName == nil || *observations[0].CreatedByName != author || observations[0].CreatedAt.UTC().Format(time.RFC3339) != dateAuthored || observations[0].CanEdit {
+	if err != nil || len(observations) != 1 || !observations[0].Formatted || observations[0].Notes != classNote || !observations[0].IsPinned || observations[0].CreatedBy != nil || observations[0].CreatedByName == nil || *observations[0].CreatedByName != author || observations[0].CreatedAt.UTC().Format(time.RFC3339) != dateAuthored || observations[0].CanEdit {
 		t.Fatalf("class observation lost provenance or gained authority: %v", err)
 	}
 	attendanceObs, err := repo.ListAttendanceObservations(ctx, b.account, programB, sessionB, participantB)
-	if err != nil || len(attendanceObs) != 1 || attendanceObs[0].Notes != attendanceNotes || attendanceObs[0].CreatedByName == nil || *attendanceObs[0].CreatedByName != author || attendanceObs[0].CreatedBy != nil {
+	if err != nil || len(attendanceObs) != 1 || !attendanceObs[0].Formatted || attendanceObs[0].Notes != attendanceNotes || attendanceObs[0].CreatedByName == nil || *attendanceObs[0].CreatedByName != author || attendanceObs[0].CreatedBy != nil {
 		t.Fatalf("attendance observation unavailable or lost provenance: %v", err)
 	}
 	transferTestCount(t, pool, 1, `SELECT count(*) FROM program_participant_notes WHERE account_id=$1 AND program_id=$2 AND participant_id=$3 AND session_id=$4 AND contact_id=$5 AND note=$6 AND created_by IS NULL AND transfer_author_name=$7`, b.account, programB, participantB, sessionB, contactB, followUp, author)

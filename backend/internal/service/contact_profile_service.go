@@ -42,12 +42,12 @@ func (s *ContactProfileService) CountObservations(ctx context.Context, accountID
 	return s.repos.ContactProfile.CountObservations(ctx, accountID, contactID)
 }
 
-func (s *ContactProfileService) CreateObservation(ctx context.Context, accountID, userID, contactID uuid.UUID, contextType string, contextID uuid.UUID, notes string) (*domain.Interaction, error) {
-	return s.repos.ContactProfile.CreateObservation(ctx, accountID, userID, contactID, contextType, contextID, notes)
+func (s *ContactProfileService) CreateObservation(ctx context.Context, accountID, userID, contactID uuid.UUID, contextType string, contextID uuid.UUID, notes string, formatted bool) (*domain.Interaction, error) {
+	return s.repos.ContactProfile.CreateObservation(ctx, accountID, userID, contactID, contextType, contextID, notes, formatted)
 }
 
-func (s *ContactProfileService) UpdateObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time) (*domain.Interaction, error) {
-	return s.repos.ContactProfile.UpdateObservation(ctx, accountID, contactID, observationID, userID, isAdmin, notes, expected)
+func (s *ContactProfileService) UpdateObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time, formatted *bool) (*domain.Interaction, error) {
+	return s.repos.ContactProfile.UpdateObservation(ctx, accountID, contactID, observationID, userID, isAdmin, notes, expected, formatted)
 }
 func (s *ContactProfileService) PinObservation(ctx context.Context, accountID, contactID, observationID, userID uuid.UUID, isAdmin, pinned bool) (*domain.Interaction, error) {
 	return s.repos.ContactProfile.PinObservation(ctx, accountID, contactID, observationID, userID, isAdmin, pinned)

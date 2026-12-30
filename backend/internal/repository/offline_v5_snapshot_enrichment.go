@@ -732,7 +732,7 @@ func offlineV5ProgramContext(ctx context.Context, tx pgx.Tx, accountID, programI
 	}
 
 	observations := make([]domain.ProgramSessionObservation, 0)
-	rows, err = tx.Query(ctx, `SELECT observation.id,observation.session_id,observation.notes,observation.created_by,
+	rows, err = tx.Query(ctx, `SELECT observation.id,observation.session_id,observation.notes,observation.formatted,observation.created_by,
 		NULLIF(COALESCE(NULLIF(author.display_name,''),author.username,''),''),observation.created_at,observation.updated_at,
 		observation.updated_by,NULLIF(COALESCE(NULLIF(editor.display_name,''),editor.username,''),''),observation.is_pinned,
 		observation.pinned_at,observation.pinned_by
@@ -747,7 +747,7 @@ func offlineV5ProgramContext(ctx context.Context, tx pgx.Tx, accountID, programI
 	}
 	for rows.Next() {
 		var item domain.ProgramSessionObservation
-		if err := rows.Scan(&item.ID, &item.SessionID, &item.Notes, &item.CreatedBy, &item.CreatedByName, &item.CreatedAt,
+		if err := rows.Scan(&item.ID, &item.SessionID, &item.Notes, &item.Formatted, &item.CreatedBy, &item.CreatedByName, &item.CreatedAt,
 			&item.UpdatedAt, &item.UpdatedBy, &item.UpdatedByName, &item.IsPinned, &item.PinnedAt, &item.PinnedBy); err != nil {
 			rows.Close()
 			return nil, nil, nil, nil, err
@@ -766,7 +766,7 @@ func offlineV5ProgramContext(ctx context.Context, tx pgx.Tx, accountID, programI
 
 	attendanceObservations := make([]map[string]any, 0)
 	rows, err = tx.Query(ctx, `SELECT interaction.id,interaction.program_session_id,interaction.program_participant_id,interaction.contact_id,
-		interaction.notes,interaction.created_by,
+		interaction.notes,interaction.formatted,interaction.created_by,
 		NULLIF(COALESCE(NULLIF(author.display_name,''),author.username,''),''),interaction.created_at,interaction.source_label
 		FROM interactions interaction JOIN programs program
 		  ON program.account_id=interaction.account_id AND program.id=interaction.program_id
@@ -782,15 +782,16 @@ func offlineV5ProgramContext(ctx context.Context, tx pgx.Tx, accountID, programI
 	for rows.Next() {
 		var id, sessionID, participantID, contactID uuid.UUID
 		var notes, sourceLabel string
+		var formatted bool
 		var createdBy *uuid.UUID
 		var createdByName *string
 		var createdAt time.Time
-		if err := rows.Scan(&id, &sessionID, &participantID, &contactID, &notes, &createdBy, &createdByName, &createdAt, &sourceLabel); err != nil {
+		if err := rows.Scan(&id, &sessionID, &participantID, &contactID, &notes, &formatted, &createdBy, &createdByName, &createdAt, &sourceLabel); err != nil {
 			rows.Close()
 			return nil, nil, nil, nil, err
 		}
 		attendanceObservations = append(attendanceObservations, map[string]any{"id": id, "session_id": sessionID,
-			"participant_id": participantID, "contact_id": contactID, "notes": notes, "created_by": createdBy,
+			"participant_id": participantID, "contact_id": contactID, "notes": notes, "formatted": formatted, "created_by": createdBy,
 			"created_by_name": createdByName, "created_at": createdAt, "source_label": sourceLabel})
 	}
 	if err := rows.Err(); err != nil {

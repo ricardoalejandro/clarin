@@ -3,8 +3,15 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActiveSelection, Group, Point, Canvas, Gradient, Pattern, Rect, StaticCanvas, Textbox, FabricImage, util } from './runtime'
 import { DynamicText } from './objects'
-import { loadTemplateToCanvas, canvasToTemplateJson } from './serialization'
-import { exportCanvasToBlob } from './export'
+import { loadTemplateToCanvas, canvasToTemplateJson, extractFieldsUsed } from './serialization'
+import { exportCanvasToBlob, renderDocumentSnapshot } from './export'
+import { buildDocumentDesign, chooseDesign, designIds } from '@/lib/documents/designs'
+import { prepareStudioImage } from '@/lib/documents/studioImage'
+import { moveEditorLayers, selectEditorLayers, setEditorLayerLocks } from './editorLayers'
+import { ensureObjectIds, isDocumentObject, isObjectLocked } from './editorModel'
+import { zoomToFit, zoomToSelection, zoomIn, zoomOut, drawGridDots } from './canvas'
+import { applyDesignPalette, detectDesignPalette } from './editorPalette'
+import { DESIGN_PALETTES } from '@/lib/documents/designs'
 import { CanvasHistory } from './history'
 import { editorSelection, groupEditorSelection, ungroupEditorSelection, serializeWorldObjects, pasteWorldObjects, alignEditorSelection, distributeEditorSelection, applyObjectLock, coverImageCrop, normalizeEditorColor } from './editorModel'
 import { createDocumentRenderSnapshot } from './editorSnapshot'
@@ -17,6 +24,7 @@ import {createDocumentThumbnail} from './editorThumbnail'
 // Keep Fabric's real browser classes, serializers and rendering code. JSDOM
 // supplies the DOM; the installed native canvas supplies actual raster pixels.
 const canvases: StaticCanvas[] = []
+const decodedImages = new WeakMap<HTMLImageElement, Awaited<ReturnType<typeof loadImage>>>()
 
 beforeEach(() => {
   const surfaces = new WeakMap<HTMLCanvasElement, NativeCanvas>()
@@ -45,7 +53,8 @@ beforeEach(() => {
       get(target, property) {
         if (property === 'drawImage') {
           return (image: unknown, ...args: number[]) => {
-            const source = image instanceof HTMLCanvasElement ? surfaceFor(image) : image
+            const source = image instanceof HTMLCanvasElement ? surfaceFor(image)
+              : image instanceof HTMLImageElement ? decodedImages.get(image) ?? image : image
             return Reflect.apply(target.drawImage, target, [source, ...args])
           }
         }
@@ -90,6 +99,34 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
     reader.onerror = () => reject(reader.error)
     reader.readAsArrayBuffer(blob)
   })
+}
+
+// JSDOM doesn't decode images. Supply a real two-color PNG to Fabric's image loader.
+async function twoColorImage() {
+  const raster = createCanvas(64, 32)
+  const context = raster.getContext('2d')
+  context.fillStyle = '#ff0000'
+  context.fillRect(0, 0, 32, 32)
+  context.fillStyle = '#0000ff'
+  context.fillRect(32, 0, 32, 32)
+  const src = raster.toDataURL('image/png')
+  const bitmap = await loadImage(raster.toBuffer('image/png'))
+  vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, value: string) {
+    this.setAttribute('src', value)
+    if (value !== src) {
+      this.dispatchEvent(new Event('error'))
+      return
+    }
+    this.width = bitmap.width
+    this.height = bitmap.height
+    Object.defineProperties(this, {
+      naturalWidth: { value: bitmap.width },
+      naturalHeight: { value: bitmap.height },
+    })
+    decodedImages.set(this, bitmap)
+    this.dispatchEvent(new Event('load'))
+  })
+  return src
 }
 
 describe('Fabric 6 compatibility on the patched Fabric runtime', () => {
@@ -230,6 +267,40 @@ describe('Fabric 6 compatibility on the patched Fabric runtime', () => {
     expect(canvas.getObjects()[1]).toMatchObject({ left: 12, top: 40, fieldName: 'name', isDynamic: true })
   })
 
+  it.each([[32, 16], [80, 60]])('fits the entire V2 image in its %i × %i frame before and after saving as V3', async (width, height) => {
+    const src = await twoColorImage()
+    const legacy = { version: 2, elements: [{ type: 'image', src, x: 10, y: 8, width, height, locked: true }] }
+    const canvas = new Canvas(document.createElement('canvas'), { width: 100, height: 80, renderOnAddRemove: false })
+    canvases.push(canvas)
+    canvas.__pageWidth = 100
+    canvas.__pageHeight = 80
+    const background = await loadTemplateToCanvas(canvas, legacy, 50, 40)
+    const image = canvas.getObjects().find(isDocumentObject)!
+    expect(image).toBeInstanceOf(FabricImage)
+    expect(image.getBoundingRect()).toMatchObject({ left: 10, top: 8, width, height })
+    expect(isObjectLocked(image)).toBe(true)
+    const saved = canvasToTemplateJson(canvas, background)
+    expect(saved.version).toBe(3)
+    for (const canvasJson of [legacy, saved]) {
+      const png = await renderDocumentSnapshot({ canvasJson, width: 100, height: 80 }, { format: 'png', multiplier: 1 })
+      const pixels = createCanvas(100, 80).getContext('2d')
+      pixels.drawImage(await loadImage(Buffer.from(await blobBytes(png))), 0, 0)
+      expect(Array.from(pixels.getImageData(12, 10, 1, 1).data)).toEqual([255, 0, 0, 255])
+      expect(Array.from(pixels.getImageData(10 + width - 3, 8 + height - 3, 1, 1).data)).toEqual([0, 0, 255, 255])
+      expect(Array.from(pixels.getImageData(10 + width + 2, 11, 1, 1).data)).toEqual([255, 255, 255, 255])
+    }
+  })
+
+  it('retains an intentional V3 image crop and independent scales', async () => {
+    const src = await twoColorImage()
+    const canvas = makeCanvas()
+    const image = { type: 'Image', src, left: 10, top: 8, width: 32, height: 32, cropX: 32, scaleX: 1.5, scaleY: 0.5 }
+    await loadTemplateToCanvas(canvas, { version: 3, fabricJson: { objects: [image] } }, 50, 40)
+    canvas.renderAll()
+    expect(canvas.getObjects()[0].getBoundingRect()).toMatchObject({ left: 10, top: 8, width: 48, height: 16 })
+    expect(Array.from(canvas.getContext().getImageData(12, 10, 1, 1).data)).toEqual([0, 0, 255, 255])
+  })
+
   it('preserves canvas history and excludes the editor page from saved templates', async () => {
     const canvas = new Canvas(document.createElement('canvas'), { renderOnAddRemove: false })
     canvases.push(canvas)
@@ -288,8 +359,164 @@ describe('Fabric 6 compatibility on the patched Fabric runtime', () => {
 
 
 describe('document editor geometry and resource-independent snapshots',()=>{
+  it.each([
+    ['square', 1080, 50, 100, 270, 0],
+    ['portrait', 1350, 100, 50, 0, 405],
+    ['story', 1920, 100, 50, 0, 690],
+  ] as const)('frames the whole page once for %s with solid margins and unchanged proportions', async (format, height, pageWidth, pageHeight, x, y) => {
+    // Red covers the full source page. A green square reveals stretching,
+    // and the blue paper color should only be visible in the new margins.
+    const template = {
+      ...buildDocumentDesign(chooseDesign('certificate')),
+      id: 'private', account_id: 'studio', revision: 1, name: 'Private', description: '', thumbnail_url: '', created_at: '', updated_at: '',
+      page_width: pageWidth, page_height: pageHeight, fields_used: [],
+      canvas_json: { version: 3, background: { color: '#26557A' }, fabricJson: { objects: [
+        { type: 'Rect', left: 0, top: 0, width: pageWidth * 2, height: pageHeight * 2, strokeWidth: 0, fill: '#DF4040' },
+        { type: 'Rect', left: pageWidth - 10, top: pageHeight - 10, width: 20, height: 20, strokeWidth: 0, fill: '#00AA00' },
+      ] } },
+    }
+    const before = JSON.stringify(template)
+    const file = await prepareStudioImage(template, new AbortController().signal, format)
+    const bitmap = await loadImage(Buffer.from(await blobBytes(file.blob)))
+    expect([bitmap.width, bitmap.height, file.blob.type]).toEqual([1080, height, 'image/jpeg'])
+    const pixels = createCanvas(1080, height).getContext('2d')
+    pixels.drawImage(bitmap, 0, 0)
+    const verify = (left: number, top: number, expected: number[]) => {
+      const pixel = pixels.getImageData(left, top, 1, 1).data
+      expected.forEach((value, channel) => expect(Math.abs(pixel[channel] - value)).toBeLessThan(8))
+    }
+    verify(6, 6, [38, 85, 122])
+    verify(1074, height - 6, [38, 85, 122])
+    for (const left of [x + 6, 1080 - x - 6]) {
+      for (const top of [y + 6, height - y - 6]) verify(left, top, [223, 64, 64])
+    }
+    for (const offset of [42, 68]) {
+      const expected = offset < 54 ? [0, 170, 0] : [223, 64, 64]
+      verify(540 + offset, height / 2, expected)
+      verify(540, height / 2 + offset, expected)
+    }
+    expect(JSON.stringify(template)).toBe(before)
+  })
+
   function interactive(){const canvas=new Canvas(document.createElement('canvas'),{width:600,height:400,renderOnAddRemove:false});canvases.push(canvas);canvas.__pageWidth=420;canvas.__pageHeight=280;return canvas}
   function matrices(objects:any[]){return objects.map(o=>o.calcTransformMatrix().map((v:number)=>Math.round(v*1e6)/1e6))}
+  it.each(designIds)('renders the %s design, preserves all editable layers and exports without page helpers', async id => {
+    const canvas = interactive()
+    const design = buildDocumentDesign(chooseDesign(id))
+    const bg = await loadTemplateToCanvas(canvas, design.canvas_json, design.page_width, design.page_height)
+    const objects = canvas.getObjects().filter(isDocumentObject)
+    expect(objects.length).toBe(design.canvas_json.fabricJson.objects.length)
+    expect(extractFieldsUsed(canvas)).toEqual(design.fields_used)
+    expect(objects.some(item => item instanceof Textbox && item.type.toLowerCase() === 'dynamictext' && item.editable)).toBe(true)
+    const json = canvasToTemplateJson(canvas, bg)
+    expect((json.fabricJson as { objects: unknown[] }).objects).toHaveLength(objects.length)
+    expect(JSON.stringify(json)).not.toMatch(/__isPage|rgba\(15,23,42,0.13/)
+    const snapshot = await createDocumentRenderSnapshot(canvas, 'page', false)
+    const blob = await renderDocumentSnapshot(snapshot, { format: 'png', multiplier: 1 })
+    const image = await loadImage(Buffer.from(await blobBytes(blob)))
+    expect([image.width, image.height]).toEqual([design.page_width * 2, design.page_height * 2])
+    await loadTemplateToCanvas(canvas, json, design.page_width, design.page_height)
+    expect(extractFieldsUsed(canvas)).toEqual(design.fields_used)
+    expect(canvas.getObjects().filter(isDocumentObject).length).toBe(objects.length)
+  })
+  it('reorders an active selection around a reserved page and ignores unrelated groups or locked objects', async () => {
+    const canvas = interactive()
+    const page = new Rect({ width: 300, height: 200 })
+    Object.assign(page, { __isPage: true })
+    const [a, b, c, d] = [0, 50, 100, 150].map(left => new Rect({ left, top: 18, width: 20, height: 15, angle: 12 }))
+    canvas.add(page, a, b, c, d)
+    const before = matrices([a, b, c, d])
+    selectEditorLayers(canvas, [b, d])
+    expect(moveEditorLayers(canvas, [d, b], 'back')).toBe(true)
+    expect(canvas.getObjects()).toEqual([page, b, d, a, c])
+    expect(matrices([a, b, c, d])).toEqual(before)
+    expect(editorSelection(canvas)).toEqual([b, d])
+    setEditorLayerLocks(canvas, [d], true)
+    expect(isObjectLocked(canvas.getActiveObject()!)).toBe(true)
+    expect(moveEditorLayers(canvas, [b, d], 'up')).toBe(false)
+    setEditorLayerLocks(canvas, [d], false)
+    expect(isObjectLocked(canvas.getActiveObject()!)).toBe(false)
+    const group = groupEditorSelection(canvas)!
+    expect(moveEditorLayers(canvas, [a, b], 'front')).toBe(false)
+    expect(moveEditorLayers(canvas, [b], { target: d })).toBe(true)
+    expect(group.getObjects()).toEqual([d, b])
+    expect(moveEditorLayers(canvas, [a], { target: page })).toBe(false)
+    expect(canvas.getObjects()[0]).toBe(page)
+  })
+  it('restores explicit locks on grouped text and detects both fields and inline markers', async () => {
+    const canvas = interactive()
+    const field = new DynamicText('{{nombre}}', { width: 152, fontSize: 12, fieldName: 'nombre', isDynamic: true })
+    const label = new Textbox('DNI {{dni}} · {{nombre}}', { width: 180, top: 50, fontSize: 12 })
+    Object.assign(field, { objectId: 'same' })
+    Object.assign(label, { objectId: 'same' })
+    const group = new Group([field, label])
+    ensureObjectIds([group])
+    canvas.add(group)
+    expect(extractFieldsUsed(canvas)).toEqual(['nombre', 'dni'])
+    expect((field as any).objectId).not.toBe((label as any).objectId)
+    setEditorLayerLocks(canvas, [field], true)
+    expect(field.editable).toBe(false)
+    const saved = canvasToTemplateJson(canvas, { color: '#ffffff' })
+    await loadTemplateToCanvas(canvas, saved, 210, 140)
+    const reloaded = canvas.getObjects().find(obj => obj instanceof Group) as Group
+    const locked = reloaded.getObjects()[0] as DynamicText
+    expect(isObjectLocked(locked)).toBe(true)
+    expect(locked.editable).toBe(false)
+    const copy = await pasteWorldObjects(canvas, await serializeWorldObjects([reloaded]))
+    expect(isObjectLocked((copy[0] as Group).getObjects()[0])).toBe(true)
+    setEditorLayerLocks(canvas, [locked], false)
+    expect(locked.editable).toBe(true)
+    expect(isObjectLocked(locked)).toBe(false)
+    expect(extractFieldsUsed(canvas)).toEqual(['nombre', 'dni'])
+  })
+  it('keeps the viewport center stable while zooming a translated selection', () => {
+    const canvas = interactive()
+    const object = new Rect({ left: 55, top: 30, width: 60, height: 45, angle: 15 })
+    canvas.add(object)
+    canvas.setActiveObject(object)
+    const center = object.getCenterPoint()
+    const page = zoomToFit(canvas)
+    expect(zoomToSelection(canvas)).toBeGreaterThan(page)
+    for (const zoom of [zoomIn, zoomOut, zoomOut]) {
+      zoom(canvas)
+      const viewport = center.transform(canvas.viewportTransform)
+      expect(viewport.x).toBeCloseTo(300)
+      expect(viewport.y).toBeCloseTo(200)
+    }
+    expect(zoomToFit(canvas)).toBeCloseTo(page)
+  })
+  it('changes starter colors without flattening groups or overwriting custom, hidden or locked styles', () => {
+    const source = DESIGN_PALETTES.navy, target = DESIGN_PALETTES.jade
+    const title = new Textbox('Nombre personalizado', { fill: source.ink, stroke: source.soft, width: 180, fontSize: 13 })
+    const locked = new Rect({ fill: source.ink, width: 20, height: 15 })
+    applyObjectLock(locked, true)
+    const hidden = new Rect({ fill: source.accent, visible: false })
+    const custom = new Rect({ fill: '#00FF33', stroke: source.accent })
+    const group = new Group([title, locked, custom])
+    const objects = [group, hidden]
+    const geometry = matrices([title, locked, custom])
+    expect(detectDesignPalette(objects, '#FFFFFF')).toBeUndefined()
+    expect(detectDesignPalette(objects, source.paper)).toBe('navy')
+    expect(applyDesignPalette(objects, 'navy', 'navy')).toBe(false)
+    expect(applyDesignPalette(objects, 'navy', 'jade')).toBe(true)
+    expect(title).toMatchObject({ text: 'Nombre personalizado', fill: target.ink, stroke: target.soft })
+    expect(custom).toMatchObject({ fill: '#00FF33', stroke: target.accent })
+    expect(locked.fill).toBe(source.ink)
+    expect(hidden.fill).toBe(source.accent)
+    expect(matrices([title, locked, custom])).toEqual(geometry)
+    expect(detectDesignPalette(objects, target.paper)).toBe('jade')
+    applyObjectLock(group, true)
+    expect(applyDesignPalette(objects, 'jade', 'violet')).toBe(false)
+  })
+  it('skips invalid or subpixel grid intervals on large pages', () => {
+    const draw = vi.fn()
+    const ctx = { save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), arc: draw, fill: vi.fn() } as unknown as CanvasRenderingContext2D
+    drawGridDots(ctx, 300, 220, 0, .05, 0, 0, 4000, 4000)
+    expect(draw).not.toHaveBeenCalled()
+    drawGridDots(ctx, 300, 220, 1, .05, 0, 0, 4000, 4000)
+    expect(draw).toHaveBeenCalledTimes(41 * 41)
+    expect(draw.mock.calls[1].slice(0, 2)).toEqual([0, 5])
+  })
   it('keeps transformed real groups selected as one object and restores child world geometry when ungrouping',()=>{
     const canvas=interactive(),a=new Rect({left:20,top:30,width:40,height:20,angle:11}),b=new Rect({left:90,top:45,width:20,height:30})
     canvas.add(a,b);canvas.setActiveObject(new ActiveSelection([a,b],{canvas}))

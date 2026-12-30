@@ -498,11 +498,11 @@ func TestProgramAcademicMigrationAndAttendance(t *testing.T) {
 		t.Fatalf("session card stats did not expose confirmed separately: %#v", listedConfirmedStats)
 	}
 	confirmedParticipants, err := repos.Program.GetParticipantsByAttendanceStatus(ctx, accountID, programID, emptySessionID, domain.AttendanceStatusConfirmed)
-	if err != nil || len(confirmedParticipants) != 1 || confirmedParticipants[0].ID != legacyParticipantID {
+	if err != nil || len(confirmedParticipants) != 1 || confirmedParticipants[0].ID != legacyParticipantID || confirmedParticipants[0].ContactName != legacy.ParticipantName {
 		t.Fatalf("confirmed attendance filter = %#v, err=%v", confirmedParticipants, err)
 	}
 	unmarkedParticipants, err := repos.Program.GetParticipantsByAttendanceStatus(ctx, accountID, programID, emptySessionID, "unmarked")
-	if err != nil || len(unmarkedParticipants) != 1 || unmarkedParticipants[0].ID != participantID {
+	if err != nil || len(unmarkedParticipants) != 1 || unmarkedParticipants[0].ID != participantID || unmarkedParticipants[0].ContactName != observed.ParticipantName {
 		t.Fatalf("unmarked attendance filter included confirmed or lost missing row: %#v, err=%v", unmarkedParticipants, err)
 	}
 	sessionStats, participantStats, err := repos.Program.GetAttendanceStats(ctx, accountID, programID, []time.Time{

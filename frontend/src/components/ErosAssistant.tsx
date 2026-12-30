@@ -1468,6 +1468,7 @@ export default function ErosAssistant({ isOpenProp = false, onClose }: { isOpenP
             height: mobileVH ? `${mobileVH}px` : 'var(--app-height)',
           } : {}),
         }}
+        role="region"
         aria-label="Asistente Eros"
       >
         {isDocked && (
@@ -1611,10 +1612,10 @@ export default function ErosAssistant({ isOpenProp = false, onClose }: { isOpenP
               <Sparkles size={14} className="text-white/80" />
             </button>
             {!isMobile && (
-              <div className="flex items-center rounded-lg bg-black/10 p-0.5" aria-label="Modo de ventana">
-                <button onClick={() => erosWindow.setMode('floating')} className={`rounded-md p-1 ${isFloating ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Ventana flotante"><Square size={12} /></button>
-                <button onClick={() => erosWindow.setMode('maximized')} className={`rounded-md p-1 ${isMaximizedView ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Maximizar"><Maximize2 size={12} /></button>
-                {erosWindow.canDock && <button onClick={() => erosWindow.setMode('docked')} className={`rounded-md p-1 ${isDocked ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Acoplar a la derecha"><PanelRight size={12} /></button>}
+              <div className="flex items-center rounded-lg bg-black/10 p-0.5" role="group" aria-label="Modo de ventana">
+                <button type="button" aria-pressed={isFloating} onClick={() => erosWindow.setMode('floating')} className={`rounded-md p-1 ${isFloating ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Ventana flotante"><Square size={12} /></button>
+                <button type="button" aria-pressed={isMaximizedView} onClick={() => erosWindow.setMode('maximized')} className={`rounded-md p-1 ${isMaximizedView ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Maximizar"><Maximize2 size={12} /></button>
+                {erosWindow.canDock && <button type="button" aria-pressed={isDocked} onClick={() => erosWindow.setMode('docked')} className={`rounded-md p-1 ${isDocked ? 'bg-white/25 text-white' : 'text-white/65 hover:bg-white/15'}`} title="Acoplar a la derecha"><PanelRight size={12} /></button>}
               </div>
             )}
             <button
@@ -1875,6 +1876,8 @@ export default function ErosAssistant({ isOpenProp = false, onClose }: { isOpenP
             </div>
             <button
               onClick={() => sendMessage()}
+              type="button"
+              aria-label="Enviar a Eros"
               data-eros-send
               disabled={!input.trim() || isLoading || activeRun?.status === 'waiting_for_input' || !erosConfigured}
               className="p-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-40 disabled:hover:bg-emerald-500 transition-all shrink-0 active:scale-95"

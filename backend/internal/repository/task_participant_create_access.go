@@ -20,6 +20,10 @@ func taskCreateParticipantsNeedingGrant(ctx context.Context, q taskAccessQuerier
 		if err != nil {
 			return nil, err
 		}
+		// A private list alone does not preclude a direct task grant.
+		if access == nil || access.InheritedFrom == taskEnvironmentRequiredSource {
+			return nil, ErrTaskParticipantEnvironmentRequired
+		}
 		if !TaskAccessAllows(access, domain.TaskAccessEdit) {
 			affected = append(affected, participantID)
 		}

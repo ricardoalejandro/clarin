@@ -37,6 +37,11 @@ func taskWorkError(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "Recurso de tareas no encontrado"})
 	case errors.Is(err, repository.ErrTaskAccessDenied):
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"success": false, "error": "No tienes acceso suficiente a este recurso", "code": "task_access_denied"})
+	case errors.Is(err, repository.ErrTaskParticipantEnvironmentRequired):
+		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
+			"success": false, "code": "participant_environment_access_required",
+			"error": "El responsable y los colaboradores necesitan al menos el permiso «Ver» en el entorno. Revisa el acceso o cambia la selección.",
+		})
 	case errors.Is(err, repository.ErrTaskAccessInvalid):
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"success": false, "error": "La configuración de acceso no es válida", "code": "invalid_task_access"})
 	case errors.Is(err, repository.ErrTaskAccessRevisionConflict):

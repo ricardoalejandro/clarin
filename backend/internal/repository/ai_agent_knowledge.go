@@ -1,0 +1,184 @@
+package repository
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/domain"
+)
+
+// The selector and the response resolver share this deliberately narrow
+// projection. Descriptions, recipients, tags, activity and notes stay in CRM.
+type AIAgentEvent struct {
+	ID        string     `json:"id,omitempty"`
+	Name      string     `json:"name"`
+	EventDate time.Time  `json:"event_date"`
+	EventEnd  *time.Time `json:"event_end,omitempty"`
+	Location  string     `json:"location,omitempty"`
+	Started   bool       `json:"started,omitempty"`
+}
+
+// The released editor currently has one explicit business timezone.
+var aiLima = func() *time.Location {
+	z, err := time.LoadLocation("America/Lima")
+	if err != nil {
+		return time.FixedZone("America/Lima", -5*3600)
+	}
+	return z
+}()
+
+func agentEventIDs(input []string) ([]uuid.UUID, error) {
+	if len(input) > 12 {
+		return nil, ErrAIBotConflict
+	}
+	ids := make([]uuid.UUID, 0, len(input))
+	seen := map[uuid.UUID]bool{}
+	for _, raw := range input {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil || id.String() != raw || seen[id] {
+			return nil, ErrAIBotConflict
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// Reject links to another account, but allow an already-ended event to
+// remain in a draft. Its public data will not enter active knowledge.
+func checkAgentEvents(ctx context.Context, tx pgx.Tx, account uuid.UUID, selected []string) error {
+	if len(selected) == 0 {
+		return nil
+	}
+	ids, err := agentEventIDs(selected)
+	if err != nil {
+		return err
+	}
+	var count int
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM events WHERE account_id=$1 AND id=ANY($2::uuid[])`, account, ids).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return ErrAIBotConflict
+	}
+	return nil
+}
+
+func (r *BotRepository) AIAgentEvents(ctx context.Context, actor AIBotActor, search string, ids []string) ([]AIAgentEvent, error) {
+	if ok, err := r.CanManageAI(ctx, actor); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrAIBotDenied
+	}
+	return agentEvents(ctx, r.db, actor.Account, search, ids, time.Now())
+}
+
+func agentEvents(ctx context.Context, q aiBotControlQuery, account uuid.UUID, search string, selected []string, now time.Time) ([]AIAgentEvent, error) {
+	ids, err := agentEventIDs(selected)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the hot path indexable by (account_id,id) even after PostgreSQL
+	// promotes the prepared statement to a generic plan.
+	const active = `SELECT id::text,name,event_date,event_end,coalesce(location,'')
+        FROM events WHERE account_id=$1 AND status='active' AND event_date IS NOT NULL
+          AND coalesce(event_end,event_date)>$2::timestamptz AND (event_end IS NULL OR event_end>=event_date)`
+	const ordered = ` ORDER BY event_date,id LIMIT 25`
+	var rows pgx.Rows
+	if len(ids) > 0 {
+		rows, err = q.Query(ctx, active+` AND id=ANY($3::uuid[])`+ordered, account, now, ids)
+	} else {
+		rows, err = q.Query(ctx, active+` AND ($3::text='' OR strpos(lower(name),lower($3::text))>0)`+ordered, account, now, strings.TrimSpace(search))
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	events := make([]AIAgentEvent, 0, 12)
+	for rows.Next() {
+		var e AIAgentEvent
+		if err = rows.Scan(&e.ID, &e.Name, &e.EventDate, &e.EventEnd, &e.Location); err != nil {
+			return nil, err
+		}
+		e.Name = strings.TrimSpace(e.Name)
+		e.Location = strings.TrimSpace(e.Location)
+		if e.Name == "" || !domain.SafeAIBotText(e.Name, 255) || !domain.SafeAIBotText(e.Location, 500) {
+			continue
+		}
+		e.EventDate = e.EventDate.In(aiLima)
+		e.Started = !now.Before(e.EventDate)
+		if e.EventEnd != nil {
+			end := e.EventEnd.In(aiLima)
+			e.EventEnd = &end
+		}
+		events = append(events, e)
+	}
+	return events, rows.Err()
+}
+
+func aiDigest(input []byte) string {
+	hash := sha256.Sum256(input)
+	return hex.EncodeToString(hash[:])
+}
+
+// Evaluate on the server for trials, live requests and again at the physical
+// send boundary. A midnight cutoff, cancellation, reschedule or location edit
+// invalidates an in-flight answer as well as stale turns on the next request.
+func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uuid.UUID, p *domain.AIBotProfile, now time.Time) ([]AIAgentEvent, string, error) {
+	events := []AIAgentEvent{}
+	if len(p.EventIDs) > 0 {
+		var err error
+		events, err = agentEvents(ctx, q, account, "", p.EventIDs, now)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	day := now.In(aiLima).Format(time.DateOnly)
+	type article struct {
+		Title      string `json:"title"`
+		Text       string `json:"text"`
+		MediaIndex int    `json:"media_index,omitempty"`
+		SendWhen   string `json:"send_when,omitempty"`
+	}
+	data := struct {
+		Today    string         `json:"today_lima"`
+		Articles []article      `json:"articles"`
+		Events   []AIAgentEvent `json:"events"`
+	}{day, []article{}, []AIAgentEvent{}}
+	p.RuntimeImageIDs = nil
+	for _, a := range p.Articles {
+		if !a.Disabled && a.From <= day && (a.Until == "" || a.Until >= day) {
+			entry := article{Title: a.Title, Text: a.Text}
+			if a.ImageID != "" {
+				p.RuntimeImageIDs = append(p.RuntimeImageIDs, a.ImageID)
+				entry.MediaIndex = len(p.RuntimeImageIDs)
+				entry.SendWhen = a.SendWhen
+			}
+			data.Articles = append(data.Articles, entry)
+		}
+	}
+	for _, e := range events {
+		e.ID = ""
+		data.Events = append(data.Events, e)
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, "", err
+	}
+	p.RuntimeKnowledge = string(raw)
+	version := ""
+	if len(p.Articles) > 0 || len(p.EventIDs) > 0 {
+		// A replacement with identical captions must still invalidate history.
+		if len(p.RuntimeImageIDs) > 0 {
+			raw = append(raw, strings.Join(p.RuntimeImageIDs, ",")...)
+		}
+		version = aiDigest(raw)
+	}
+	return events, version, nil
+}

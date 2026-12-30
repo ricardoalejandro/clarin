@@ -1785,7 +1785,7 @@ export default function SettingsPage() {
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex min-h-11 items-center gap-1.5 px-3 py-2.5 sm:px-5 sm:py-3 font-medium transition whitespace-nowrap text-xs sm:text-sm ${
                   activeTab === tab.id
-                    ? 'text-emerald-600 border-b-2 border-emerald-600 bg-emerald-50/50'
+                    ? 'text-emerald-800 border-b-2 border-emerald-600 bg-emerald-50/50'
                     : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
@@ -2689,7 +2689,8 @@ export default function SettingsPage() {
             </div>
           )}
 
-          {activeTab === 'whatsapp-api' && <WhatsAppAPISettingsPanel />}
+          {activeTab === 'whatsapp-api' && <WhatsAppAPISettingsPanel key={account?.id} accountID={account?.id || ''}
+            canChats={Boolean(user?.is_super_admin || user?.is_admin || user?.permissions?.includes('chats') || user?.permissions?.includes('*'))} />}
 
           {/* Quick Replies Tab */}
           {activeTab === 'quick-replies' && (

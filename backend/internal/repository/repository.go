@@ -159,7 +159,7 @@ type UserRepository struct {
 func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
 	user := &domain.User{}
 	err := r.db.QueryRow(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		WHERE u.username = $1 AND u.is_active = TRUE
 	`, username).Scan(
@@ -175,7 +175,7 @@ func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*d
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	user := &domain.User{}
 	err := r.db.QueryRow(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name, u.seen_product_release
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name, u.seen_product_release
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		WHERE u.id = $1
 	`, id).Scan(
@@ -190,7 +190,7 @@ func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Use
 
 func (r *UserRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID) ([]*domain.User, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin,
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin,
 		       COALESCE(ua.role, u.role), COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM user_accounts ua
 		JOIN users u ON u.id = ua.user_id
@@ -219,7 +219,7 @@ func (r *UserRepository) GetByAccountID(ctx context.Context, accountID uuid.UUID
 
 func (r *UserRepository) GetAll(ctx context.Context) ([]*domain.User, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, u.display_name, u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
+		SELECT u.id, u.account_id, u.username, u.email, u.password_hash, COALESCE(u.display_name, ''), u.is_admin, u.is_active, u.is_super_admin, u.role, COALESCE(u.eros_enabled, false), u.created_at, u.updated_at, a.name
 		FROM users u JOIN accounts a ON a.id = u.account_id
 		ORDER BY u.created_at DESC
 	`)
@@ -1210,7 +1210,12 @@ func (r *ChatRepository) GetOrCreate(ctx context.Context, accountID, deviceID uu
 // GetOrCreateFromMessage accepts a WhatsApp Web sender's push name. It may
 // initialize an empty private chat or Contact name, never rename either one.
 func (r *ChatRepository) GetOrCreateFromMessage(ctx context.Context, accountID, deviceID uuid.UUID, jid, pushName string) (*domain.Chat, error) {
-	return r.getOrCreate(ctx, accountID, deviceID, jid, pushName, true)
+	chat, err := r.getOrCreate(ctx, accountID, deviceID, jid, pushName, true)
+	var retired *pgconn.PgError
+	if errors.As(err, &retired) && retired.Code == "23514" && retired.ConstraintName == "cloud_phone_retired" {
+		return nil, ErrContactIdentityConflict
+	}
+	return chat, err
 }
 
 func (r *ChatRepository) getOrCreate(ctx context.Context, accountID, deviceID uuid.UUID, jid, name string, preserveNames bool) (*domain.Chat, error) {
@@ -1834,7 +1839,8 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		SELECT c.id, c.account_id, c.device_id, c.contact_id, c.jid, c.name, c.last_message, c.last_message_at,
 		       c.unread_count, c.is_archived, c.is_pinned, c.created_at, c.updated_at,
 		       d.name, d.phone,
-		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,COALESCE(ctc.whatsapp_username,''),`+chatObservedUsernameSQL+`, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version
+		       ctc.phone, ctc.avatar_url, ctc.custom_name, ctc.name,COALESCE(ctc.whatsapp_username,''),`+chatObservedUsernameSQL+`, c.waiting_since,c.waiting_since IS NOT NULL,c.state_version,
+		       c.last_inbound_at,c.customer_service_window_expires_at,c.cloud_address_retired_at
 		FROM chats c
 		LEFT JOIN devices d ON c.device_id = d.id
 		LEFT JOIN contacts ctc ON ctc.id = c.contact_id AND ctc.account_id = c.account_id
@@ -1845,6 +1851,7 @@ func (r *ChatRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Cha
 		&chat.IsPinned, &chat.CreatedAt, &chat.UpdatedAt,
 		&chat.DeviceName, &chat.DevicePhone,
 		&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName, &chat.WhatsAppUsername, &chat.ObservedUsername, &chat.WaitingSince, &chat.NeedsReply, &chat.StateVersion,
+		&chat.LastInboundAt, &chat.CustomerServiceWindowExpiresAt, &chat.CloudAddressRetiredAt,
 	)
 	if err == pgx.ErrNoRows {
 		return nil, nil
@@ -2073,7 +2080,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 	selectQuery += `) SELECT
 		c.id,c.account_id,c.device_id,c.contact_id,c.jid,c.name,c.last_message,c.last_message_at,
 		c.unread_count,c.is_archived,cp.is_pinned,cp.pinned_at,cp.pin_version,
-		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,
+		c.last_inbound_at,c.last_outbound_at,c.customer_service_window_expires_at,c.last_message_provider,c.cloud_address_retired_at,
 		c.created_at,c.updated_at,d.name,d.phone,ctc.phone,ctc.avatar_url,ctc.custom_name,ctc.name,COALESCE(ctc.whatsapp_username,''),` + chatObservedUsernameSQL + `,
 		(c.jid NOT LIKE '%@g.us' AND EXISTS (SELECT 1 FROM leads l WHERE l.account_id=c.account_id AND l.jid=c.jid AND l.is_blocked)),
 		` + conversationWaitingSQL + `,c.state_version
@@ -2094,7 +2101,7 @@ func (r *ChatRepository) GetByAccountIDWithFilters(ctx context.Context, accountI
 			&chat.ID, &chat.AccountID, &chat.DeviceID, &chat.ContactID, &chat.JID, &chat.Name,
 			&chat.LastMessage, &chat.LastMessageAt, &chat.UnreadCount, &chat.IsArchived,
 			&chat.IsPinned, &chat.PinnedAt, &chat.PinVersion, &chat.LastInboundAt, &chat.LastOutboundAt,
-			&chat.CustomerServiceWindowExpiresAt, &chat.LastMessageProvider,
+			&chat.CustomerServiceWindowExpiresAt, &chat.LastMessageProvider, &chat.CloudAddressRetiredAt,
 			&chat.CreatedAt, &chat.UpdatedAt,
 			&chat.DeviceName, &chat.DevicePhone,
 			&chat.ContactPhone, &chat.ContactAvatarURL, &chat.ContactCustomName, &chat.ContactName,
@@ -2262,7 +2269,7 @@ func (r *MediaAssetRepository) Upsert(ctx context.Context, input MediaAssetUpser
 }
 
 func (r *MessageRepository) Create(ctx context.Context, msg *domain.Message) error {
-	return r.createMessage(ctx, msg, nil)
+	return r.createMessage(ctx, msg, nil, nil)
 }
 
 // CreateHistoricalPoll commits the message (including a repaired placeholder)
@@ -2273,7 +2280,7 @@ func (r *MessageRepository) CreateHistoricalPoll(ctx context.Context, msg *domai
 		msg.MessageType == nil || *msg.MessageType != domain.MessageTypePoll || len(options) == 0 {
 		return errors.New("invalid historical poll")
 	}
-	return r.createMessage(ctx, msg, options)
+	return r.createMessage(ctx, msg, options, nil)
 }
 
 func insertHistoryPollOptionsTx(ctx context.Context, tx pgx.Tx, msg *domain.Message, options []string) error {
@@ -2296,7 +2303,7 @@ func insertHistoryPollOptionsTx(ctx context.Context, tx pgx.Tx, msg *domain.Mess
 	return nil
 }
 
-func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Message, historyPollOptions []string) error {
+func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Message, historyPollOptions []string, afterInsert func(pgx.Tx) error) error {
 	msg.RepairedPlaceholder = false
 	if msg.SharingLimits != nil && !msg.SharingLimits.Valid() {
 		return fmt.Errorf("invalid message sharing limits")
@@ -2410,6 +2417,15 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 				return tx.Commit(ctx)
 			}
 		}
+		if errors.Is(err, pgx.ErrNoRows) && aiBotEcho(ctx, msg) {
+			if err = attachAIBotEcho(ctx, tx, msg); err != nil {
+				return err
+			}
+			if err = ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
 		if !errors.Is(err, pgx.ErrNoRows) || msg.Sender == nil || msg.Sender.UserID == nil {
 			if errors.Is(err, pgx.ErrNoRows) && (msg.ForwardingHydrated || privacyChanged) {
 				if reconcileErr := ReconcileConversationMessageTx(ctx, tx, msg.AccountID, msg.ChatID, msg.MessageID); reconcileErr != nil {
@@ -2463,6 +2479,11 @@ func (r *MessageRepository) createMessage(ctx context.Context, msg *domain.Messa
 		}
 		if err := insertHistoryPollOptionsTx(ctx, tx, msg, historyPollOptions); err != nil {
 			return err
+		}
+		if afterInsert != nil {
+			if err := afterInsert(tx); err != nil {
+				return err
+			}
 		}
 		if queuedEvents, err = enqueueMCPIncomingEventTx(ctx, tx, msg); err != nil {
 			return err
@@ -8437,11 +8458,11 @@ func (r *InteractionRepository) Create(ctx context.Context, i *domain.Interactio
 	i.CreatedAt = time.Now()
 	return r.db.QueryRow(ctx, `
 		WITH inserted AS (
-			INSERT INTO interactions (id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at, program_id, program_session_id, program_participant_id, source_label)
+			INSERT INTO interactions (id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at, program_id, program_session_id, program_participant_id, source_label, formatted)
 			SELECT $1,$2,ct.id,
 			       CASE WHEN $7::varchar='note' AND ct.id IS NOT NULL THEN NULL ELSE l.id END,
 			       $5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-			       CASE WHEN $18::text<>'' THEN $18 WHEN l.id IS NOT NULL THEN 'Oportunidad · ' || l.title ELSE '' END
+			       CASE WHEN $18::text<>'' THEN $18 WHEN l.id IS NOT NULL THEN 'Oportunidad · ' || l.title ELSE '' END, $19
 			FROM (SELECT $3::uuid AS requested_contact,$4::uuid AS requested_lead) request
 			LEFT JOIN leads l ON l.id=request.requested_lead AND l.account_id=$2
 			LEFT JOIN contacts ct ON ct.id=COALESCE(request.requested_contact,l.contact_id) AND ct.account_id=$2
@@ -8453,12 +8474,12 @@ func (r *InteractionRepository) Create(ctx context.Context, i *domain.Interactio
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''))
 		FROM inserted
 		LEFT JOIN users u ON u.id=inserted.created_by
-	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel).Scan(&i.ID, &i.ContactID, &i.LeadID, &i.SourceLabel, &i.CreatedByName)
+	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel, i.Formatted).Scan(&i.ID, &i.ContactID, &i.LeadID, &i.SourceLabel, &i.CreatedByName)
 }
 
 func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountID, participantID uuid.UUID) ([]*domain.Interaction, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
+		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date, i.created_by, i.created_at,
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
@@ -8474,7 +8495,7 @@ func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountI
 	var interactions []*domain.Interaction
 	for rows.Next() {
 		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 			return nil, err
 		}
 		interactions = append(interactions, it)
@@ -8491,7 +8512,7 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 		limit = 50
 	}
 	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
+		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date, i.created_by, i.created_at,
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
@@ -8508,7 +8529,7 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 	var interactions []*domain.Interaction
 	for rows.Next() {
 		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 			return nil, err
 		}
 		interactions = append(interactions, it)
@@ -8516,13 +8537,13 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 	return interactions, nil
 }
 
-func (r *InteractionRepository) GetLastByParticipantID(ctx context.Context, participantID uuid.UUID) (*domain.Interaction, error) {
+func (r *InteractionRepository) GetLastByParticipantID(ctx context.Context, accountID, participantID uuid.UUID) (*domain.Interaction, error) {
 	it := &domain.Interaction{}
 	err := r.db.QueryRow(ctx, `
-		SELECT id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at
-		FROM interactions WHERE participant_id = $1
+		SELECT id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, formatted, next_action, next_action_date, created_by, created_at
+		FROM interactions WHERE account_id = $1 AND participant_id = $2
 		ORDER BY created_at DESC LIMIT 1
-	`, participantID).Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt)
+	`, accountID, participantID).Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}

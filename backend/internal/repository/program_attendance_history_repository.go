@@ -123,7 +123,7 @@ const getParticipantAttendanceHistoryPageQuery = `
 		GROUP BY pst.session_id
 	), observation_ranked AS (
 		SELECT i.program_session_id AS session_id, i.id,
-		       COALESCE(i.notes, '') AS notes, i.created_by,
+		       COALESCE(i.notes, '') AS notes, i.formatted,i.created_by,
 		       COALESCE(u.display_name,i.transfer_author_name) AS created_by_name, i.created_at,
 		       COALESCE(i.source_label, '') AS source_label,
 		       COUNT(*) OVER (PARTITION BY i.program_session_id)::int AS observation_count,
@@ -153,7 +153,7 @@ const getParticipantAttendanceHistoryPageQuery = `
 	         rs.date >= pc.enrolled_on
 	         AND (pc.ended_on IS NULL OR rs.date < pc.ended_on)
 	       ) AS historical,
-	       rs.sort_start_time, rs.created_at
+	       rs.sort_start_time, rs.created_at, COALESCE(lo.formatted,FALSE)
 	FROM ranked_sessions rs
 	JOIN participant_context pc ON TRUE
 	LEFT JOIN program_attendance pa
@@ -188,6 +188,7 @@ func scanProgramAttendanceHistorySession(row programAttendanceHistoryRowScanner)
 	}
 	var topicsJSON []byte
 	var observationID *uuid.UUID
+	var formatted bool
 	var observationNotes *string
 	var observationCreatedBy *uuid.UUID
 	var observationCreatedByName *string
@@ -200,7 +201,7 @@ func scanProgramAttendanceHistorySession(row programAttendanceHistoryRowScanner)
 		&session.ObservationCount,
 		&observationID, &observationNotes, &observationCreatedBy,
 		&observationCreatedByName, &observationCreatedAt, &observationSourceLabel,
-		&session.Historical, &session.CursorStartTime, &session.CursorCreatedAt,
+		&session.Historical, &session.CursorStartTime, &session.CursorCreatedAt, &formatted,
 	); err != nil {
 		return nil, err
 	}
@@ -216,6 +217,7 @@ func scanProgramAttendanceHistorySession(row programAttendanceHistoryRowScanner)
 	if observationID != nil {
 		observation := &domain.ProgramAttendanceObservation{
 			ID:            *observationID,
+			Formatted:     formatted,
 			CreatedBy:     observationCreatedBy,
 			CreatedByName: observationCreatedByName,
 		}

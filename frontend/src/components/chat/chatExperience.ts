@@ -64,19 +64,33 @@ export function sendOnEnter(event: { key: string; shiftKey: boolean; isComposing
 }
 
 export type ConversationAnchor = { id?: string; offset: number; scrollTop: number; chatId: string }
+// The day separator lives inside the first row. When an earlier message
+// from that day arrives the separator moves, but the bubble must stay put.
+function readingTop(row: HTMLElement) {
+  const bubble = row.querySelector('[data-chat-day]') && row.querySelector('[data-chat-direction]')
+  return (bubble || row).getBoundingClientRect().top
+}
+
 export function captureConversationAnchor(container: HTMLElement | null, chatId: string): ConversationAnchor {
   const top = container?.getBoundingClientRect().top || 0
   const row = container && Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]'))
     .find(element => element.getBoundingClientRect().bottom > top)
-  return { chatId, id: row?.dataset.chatMessageId, offset: row ? row.getBoundingClientRect().top - top : 0, scrollTop: container?.scrollTop || 0 }
+  return { chatId, id: row?.dataset.chatMessageId, offset: row ? readingTop(row) - top : 0, scrollTop: container?.scrollTop || 0 }
 }
 export function representsMessage(row: HTMLElement, id?: string) {
   return Boolean(id && (row.dataset.chatMessageId === id || row.dataset.chatAlbumIds?.split(' ').includes(id)))
 }
-export function restoreConversationAnchor(container: HTMLElement | null, anchor: ConversationAnchor | null, chatId: string | null) {
+export function restoreConversationAnchor(container: HTMLElement | null, anchor: ConversationAnchor | null, chatId: string | null, waitForMount = false) {
   if (!container || !anchor || anchor.chatId !== chatId) return
   const row = Array.from(container.querySelectorAll<HTMLElement>('[data-chat-message-id]')).find(element => representsMessage(element, anchor.id))
-  container.scrollTop = row ? container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top - anchor.offset : anchor.scrollTop
+  if (!row) {
+    if (!waitForMount) container.scrollTop = anchor.scrollTop
+    return 'missing'
+  }
+  const delta = readingTop(row) - container.getBoundingClientRect().top - anchor.offset
+  if (Math.abs(delta) < 1) return 'aligned'
+  container.scrollTop += delta
+  return 'adjusted'
 }
 
 

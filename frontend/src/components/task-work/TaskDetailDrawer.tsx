@@ -1,6 +1,6 @@
 'use client'
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type ReactNode } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Activity,
@@ -119,7 +119,7 @@ type PendingOperations = Record<string, number>
 type Failure = {
   message: string
   canRetry: boolean
-  scope: 'operation' | 'save' | 'comment'
+  scope: 'operation' | 'save' | 'comment' | 'participant-access'
   kind: TaskSaveFailureKind
 }
 type TaskCommentCreatePayload = {
@@ -136,6 +136,11 @@ type TaskMutationResponse = {
   affected_user_ids?: string[]
   current?: TaskDescriptionConflict
 }
+
+function needsParticipantEnvironmentAccess(result: { status?: number; data?: { code?: string } }) {
+  return result.status === 422 && result.data?.code === 'participant_environment_access_required'
+}
+
 type TaskCommentPage = { comments: TaskComment[]; has_more: boolean; next_offset: number }
 type TaskDetailDraft = {
   title: string
@@ -192,10 +197,10 @@ const resizeHandles: Record<TaskDetailResizeEdge, string> = {
 }
 const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100 disabled:bg-slate-50 disabled:opacity-60'
 
-function TaskPropertyRow({ label, icon, children, className = '' }: { label: string; icon: ReactNode; children: ReactNode; className?: string }) {
-  return <div className={`grid gap-2 border-b border-slate-100 px-3 py-3 last:border-b-0 sm:grid-cols-[8.75rem_minmax(0,1fr)] sm:items-start sm:px-4 ${className}`}>
-    <div className="flex min-h-10 items-center gap-2 text-xs font-bold text-slate-500"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">{icon}</span><span>{label}</span></div>
-    <div className="min-w-0">{children}</div>
+function TaskPropertyRow({ label, icon, children }: { label: string; icon: ReactNode; children: ReactNode }) {
+  return <div className="min-w-0">
+    <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-600"><span className="text-slate-400">{icon}</span>{label}</div>
+    {children}
   </div>
 }
 
@@ -234,6 +239,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const [loading, setLoading] = useState(false)
   const [sectionsLoading, setSectionsLoading] = useState(false)
   const [pending, setPending] = useState<PendingOperations>({})
+  const [collaboratorPreview, setCollaboratorPreview] = useState<{ taskId: string; operationID: string; version: Task['version']; ids: string[] } | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
   const [lastConfirmedAtByTask, setLastConfirmedAtByTask] = useState<Record<string, string>>({})
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false)
@@ -243,6 +249,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const [panelWidth, setPanelWidth] = useState(0)
   const [participantGrantPrompt, setParticipantGrantPrompt] = useState<ParticipantGrantPrompt | null>(null)
 
+  const titleFieldRef = useRef<HTMLTextAreaElement>(null)
   const [titleDraft, setTitleDraft] = useState('')
   const [descriptionDraft, setDescriptionDraft] = useState('')
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
@@ -332,7 +339,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const editingProgressRef = useRef(false)
   const taskNavigationReturnRef = useRef<{ parentTaskId: string; childTaskId: string; scrollTop: number; tab: DetailTab } | null>(null)
   const pendingParentRestoreRef = useRef<{ parentTaskId: string; childTaskId: string; scrollTop: number; tab: DetailTab } | null>(null)
-  const updateTaskRef = useRef<(key: string, body: Record<string, unknown>, confirmGrants?: boolean) => Promise<boolean>>(async () => false)
+  const updateTaskRef = useRef<(key: string, body: Record<string, unknown>, grantVersion?: Task['version']) => Promise<boolean>>(async () => false)
   const descriptionSaveHandlerRef = useRef<(request: TaskDescriptionSaveRequest) => Promise<TaskDescriptionSaveOutcome>>(async () => ({ kind: 'error', message: 'No se pudo guardar la descripción.' }))
   const descriptionAutosaveRef = useRef<TaskDescriptionAutosaveCoordinator | null>(null)
   const detailWindow = useTaskDetailWindow(storageScope, availableWorkspaceWidth)
@@ -431,6 +438,9 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     failureRetryRef.current = entry.retry
     setFailure(entry.failure)
   }, [])
+  const showParticipantAccessFailure = useCallback((message: string | undefined, taskID: string) => {
+    showFailure(message || 'El participante necesita acceso al Entorno de la tarea.', undefined, taskID, { scope: 'participant-access' })
+  }, [showFailure])
   const clearFailure = useCallback((taskID = taskIdRef.current) => {
     if (taskID) failuresByTaskRef.current.delete(taskID)
     if (taskIdRef.current !== taskID) return
@@ -579,7 +589,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     if (!token) return
     const response = await apiGet<{ task: Task }>(historicalReadURL(`/api/tasks/${token.taskId}`), { signal: token.signal })
     if (!acceptsReadToken(token)) return
-    if (response.success && response.data?.task) applyTask(response.data.task)
+    if (response.success && response.data?.task) applyTask({ ...response.data.task, collaborators: response.data.task.collaborators ?? [] })
     else showFailure(response.error || 'No se pudo actualizar la tarea', () => { void refreshTask() }, token.taskId)
   }, [acceptsReadToken, applyTask, captureReadToken, historicalReadURL, showFailure])
 
@@ -721,7 +731,9 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       showFailure(taskRes.error || 'No se pudo abrir la tarea', () => { void load() }, requestedTaskId)
       return
     }
-    applyTask(taskRes.data.task, !draftsByTaskRef.current.has(requestedTaskId))
+    // Full reads omit an empty collaborator list. Partial task updates do not
+    // replace that list unless they include it explicitly.
+    applyTask({ ...taskRes.data.task, collaborators: taskRes.data.task.collaborators ?? [] }, !draftsByTaskRef.current.has(requestedTaskId))
     const [childRes, commentRes, activityRes, attachmentRes, dependencyRes] = await Promise.all(sectionRequests)
     if (controller.signal.aborted || loadSequenceRef.current !== sequence || taskIdRef.current !== requestedTaskId) return
     setChildren(childRes.data?.tasks || [])
@@ -913,7 +925,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   useEffect(() => subscribeWebSocket(raw => {
     const envelope = raw as {
       event?: string
-      data?: { action?: string; task_id?: string; description?: string; version?: number; updated_at?: string; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts; related_task_ids?: string[]; task?: Task; subtask?: Task; comment_id?: string; comment?: TaskComment; attachment_id?: string; attachment_scope?: string; origin?: string }
+      data?: { action?: string; task_id?: string; description?: string; version?: number; updated_at?: string; operation_id?: string; hierarchy_counts?: TaskHierarchyCounts; related_task_ids?: string[]; task?: Task; collaborators?: Task['collaborators']; subtask?: Task; comment_id?: string; comment?: TaskComment; attachment_id?: string; attachment_scope?: string; origin?: string }
     }
     if (envelope.event !== 'task_update' && envelope.event !== 'task_overdue') return
     const message = envelope.data || {}
@@ -958,7 +970,12 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       window.setTimeout(() => { void refreshActivity() }, 120)
       return
     }
-    if (message.task?.id === currentTaskId) applyTask(message.task)
+    if (message.task?.id === currentTaskId) {
+      const incoming = message.task
+      applyTask(message.action === 'collaborators_updated' && Array.isArray(message.collaborators)
+        ? { ...incoming, collaborators: message.collaborators }
+        : incoming)
+    }
     if (message.action === 'subtasks_updated' && (message.task_id === currentTaskId || message.task_id === currentParentId)) {
       void refreshTask()
       if (message.task_id === currentTaskId) void refreshChildren()
@@ -1084,6 +1101,12 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   }, [dependencySettledSearch, dependencyTaskId, taskId])
 
   const visibleTask = task?.id === taskId ? task : null
+  useLayoutEffect(() => {
+    const field = titleFieldRef.current
+    if (!field) return
+    field.style.height = 'auto'
+    field.style.height = `${field.scrollHeight + 2}px`
+  }, [panelWidth, titleDraft, visibleTask?.id])
   const taskTransitioning = Boolean(task && task.id !== taskId)
   const list = lists.find(item => item.id === visibleTask?.list_id)
   const explicitWorkflowID = visibleTask?.status_detail?.workflow_id
@@ -1131,6 +1154,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     commentPhase,
   })
   const compactSaveStatus = detailWindow.isMobile || (panelWidth > 0 && panelWidth < 620)
+  const showSaveStatus = failure?.scope !== 'participant-access' || saveStatusModel.phase !== 'saved'
   const revealSaveFeedback = useCallback((description: boolean) => {
     setTab('details')
     window.requestAnimationFrame(() => {
@@ -1196,7 +1220,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     onOpenTask(currentTask.parent_task_id)
   }
 
-  const updateTask = useCallback((key: string, body: Record<string, unknown>, confirmGrants = false): Promise<boolean> => {
+  const updateTask = useCallback((key: string, body: Record<string, unknown>, grantVersion?: Task['version']): Promise<boolean> => {
     const requestedTaskId = taskIdRef.current
     if (!requestedTaskId) return Promise.resolve(false)
     beginPending(key, requestedTaskId)
@@ -1220,11 +1244,18 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
         applyTask(optimistic)
         onChanged(optimistic, operationID)
       }
+      // Writes may queue behind another edit. Only use the approval for
+      // the same version that prompted the user, even after that wait.
+      const confirmGrants = !!grantVersion && current.version === grantVersion
       const result = await apiPut<TaskMutationResponse>(`/api/tasks/${requestedTaskId}`, { ...body, version: current.version, operation_id: operationID, confirm_grants: confirmGrants })
       if (!result.success || !result.data?.task) {
         if (hasVisualUpdate) {
           applyTask(current)
           onChanged(current, operationID)
+        }
+        if (needsParticipantEnvironmentAccess(result)) {
+          showParticipantAccessFailure(result.error, requestedTaskId)
+          return false
         }
         if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
           const retryBody = body
@@ -1232,7 +1263,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
             setParticipantGrantPrompt({
               taskId: requestedTaskId,
               affectedUserIDs: result.data.affected_user_ids || [],
-              retry: () => { void updateTaskRef.current(key, retryBody, true) },
+              retry: () => { void updateTaskRef.current(key, retryBody, current.version) },
             })
           } else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
           return false
@@ -1260,7 +1291,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     const queued = previousQueue.then(execute, execute)
     taskWriteQueuesRef.current.set(requestedTaskId, queued.then(() => undefined, () => undefined))
     return queued.finally(() => endPending(key, requestedTaskId))
-  }, [applyTask, beginPending, clearFailure, endPending, onChanged, refreshTask, showFailure, workflows])
+  }, [applyTask, beginPending, clearFailure, endPending, onChanged, refreshTask, showFailure, showParticipantAccessFailure, workflows])
   updateTaskRef.current = updateTask
 
 	const changeColor = async (nextColor: string | null) => {
@@ -1303,6 +1334,7 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     const requestedTaskId = taskIdRef.current
     if (!requestedTaskId) return true
     if (descriptionComposingRef.current) return false
+    // Keep Listo available during autosave. flush awaits any write already in flight.
     return descriptionAutosaveRef.current?.flush(requestedTaskId) ?? true
   }
   const changeDescription = (value: string) => {
@@ -1405,40 +1437,51 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       return
     }
     const next = shouldSelect ? [...ids, userId] : ids.filter(id => id !== userId)
-    const participant = users.find(user => user.id === userId)
-    const optimisticCollaborators = shouldSelect
-      ? [...(currentTask.collaborators || []), { user_id: userId, display_name: participant?.display_name || participant?.username || 'Usuario', username: participant?.username || '', created_at: new Date().toISOString() }]
-      : (currentTask.collaborators || []).filter(item => item.user_id !== userId)
-    beginPending('collaborators', requestedTaskId)
-    applyTask({ ...currentTask, collaborators: optimisticCollaborators })
     const operationID = crypto.randomUUID()
-    const result = await apiPut<{ task?: Task; collaborators?: Task['collaborators']; version?: number; code?: string; affected_user_ids?: string[] }>(`/api/tasks/${currentTask.id}/collaborators`, {
-      user_ids: next,
-      version: currentTask.version,
-      operation_id: operationID,
-      confirm_grants: confirmGrants,
-    })
-    if (result.success && result.data?.task) {
-      const canonical = { ...result.data.task, collaborators: result.data.collaborators ?? [] }
-      applyTask(canonical)
-      onChanged(canonical)
-      clearFailure(requestedTaskId)
-    } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
-      applyTask(currentTask)
-      if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
+    beginPending('collaborators', requestedTaskId)
+    // A 409 can require an explicit grant. Preview the selection without
+    // changing the confirmed snapshot used to decide whether to resubmit.
+    setCollaboratorPreview({ taskId: requestedTaskId, operationID, version: currentTask.version, ids: next })
+    const retry = () => {
+      if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId)
+      else void setCollaborator(userId, shouldSelect)
+    }
+    try {
+      const result = await apiPut<{ task?: Task; collaborators?: Task['collaborators']; version?: number; code?: string; affected_user_ids?: string[] }>(`/api/tasks/${currentTask.id}/collaborators`, {
+        user_ids: next,
+        version: currentTask.version,
+        operation_id: operationID,
+        confirm_grants: confirmGrants,
+      })
+      if (result.success && result.data?.task?.id === requestedTaskId) {
+        const canonical = { ...result.data.task, collaborators: result.data.collaborators ?? result.data.task.collaborators ?? [] }
+        applyTask(canonical)
+        onChanged(canonical)
+        clearFailure(requestedTaskId)
+      } else if (needsParticipantEnvironmentAccess(result)) {
+        showParticipantAccessFailure(result.error, requestedTaskId)
+      } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
+        if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
           taskId: requestedTaskId,
           affectedUserIDs: result.data.affected_user_ids || [],
-          retry: () => { void setCollaborator(userId, shouldSelect, true) },
+          retry: () => {
+            const latest = taskRef.current
+            if (latest?.id !== requestedTaskId) return
+            // A newer version may require grants for different people.
+            void setCollaborator(userId, shouldSelect, !!currentTask.version && latest.version === currentTask.version)
+          },
         })
-      else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
-    } else if (result.status === 409) {
-      if (taskIdRef.current === requestedTaskId) await refreshTask()
-      showFailure('La tarea cambió en otra sesión. Ya cargamos la versión reciente; puedes aplicar tu selección nuevamente.', () => { if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId); else void setCollaborator(userId, shouldSelect) }, requestedTaskId, { scope: 'save', kind: 'conflict' })
-    } else if (!result.success) {
-      applyTask(currentTask)
-      showFailure(result.error || 'No se pudieron actualizar los colaboradores', () => { if (taskIdRef.current !== requestedTaskId) onOpenTaskRef.current(requestedTaskId); else void setCollaborator(userId, shouldSelect) }, requestedTaskId, { scope: 'save', kind: 'error' })
+        else showFailure('Este cambio necesita confirmar acceso. Vuelve a la tarea para continuar.', () => onOpenTaskRef.current(requestedTaskId), requestedTaskId)
+      } else if (result.status === 409) {
+        if (taskIdRef.current === requestedTaskId) await refreshTask()
+        showFailure('La tarea cambió en otra sesión. Revisa la lista de colaboradores antes de volver a intentarlo.', retry, requestedTaskId, { scope: 'save', kind: 'conflict' })
+      } else {
+        showFailure(result.error || 'No se pudieron actualizar los colaboradores.', retry, requestedTaskId, { scope: 'save', kind: 'error' })
+      }
+    } finally {
+      setCollaboratorPreview(current => current?.operationID === operationID ? null : current)
+      endPending('collaborators', requestedTaskId)
     }
-    endPending('collaborators', requestedTaskId)
   }
 
   const setCollaboratorSelection = (nextIDs: string[]) => {
@@ -1472,7 +1515,8 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
     } else {
       if (taskIdRef.current === ownerTaskId) setChildren(current => current.map(item => item.id === child.id ? child : item))
       onChanged(child, operationID)
-      showFailure(result.error || 'No se pudo actualizar la subtarea', () => onOpenTaskRef.current(ownerTaskId), ownerTaskId)
+      if (needsParticipantEnvironmentAccess(result)) showParticipantAccessFailure(result.error, ownerTaskId)
+      else showFailure(result.error || 'No se pudo actualizar la subtarea', () => onOpenTaskRef.current(ownerTaskId), ownerTaskId)
     }
     endPending(`child:${child.id}`, ownerTaskId)
   }
@@ -1521,6 +1565,10 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       const saved = draftsByTaskRef.current.get(requestedTaskId)
       if (saved) draftsByTaskRef.current.set(requestedTaskId, { ...saved, subtaskDraft: createTaskQuickSubtaskDraft(currentTask, statuses), subtaskDraftTouched: false })
       onChanged(createdChild, result.data.operation_id || operationID, result.data.hierarchy_counts)
+    } else if (needsParticipantEnvironmentAccess(result)) {
+      // El rechazo definitivo permite corregir el responsable sin perder el borrador.
+      subtaskCreateOperationsRef.current.delete(requestedTaskId)
+      showParticipantAccessFailure(result.error, requestedTaskId)
     } else if (result.status === 409 && result.data?.code === 'access_change_confirmation_required') {
       if (taskIdRef.current === requestedTaskId) setParticipantGrantPrompt({
         taskId: requestedTaskId,
@@ -1837,16 +1885,16 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-[10px] font-bold text-emerald-700">{initials(item.author_name)}</div>
       <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-3.5 py-3 shadow-sm">
         <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-700">{item.author_name}</p><p className="mt-0.5 text-[10px] text-slate-400">{dateFormatter.format(new Date(item.created_at))}{item.updated_at && item.updated_at !== item.created_at ? ' · editado' : ''}</p></div>
+          <div className="min-w-0"><p className="truncate text-xs font-bold text-slate-700">{item.author_name}</p><p className="mt-0.5 text-[10px] text-slate-500">{dateFormatter.format(new Date(item.created_at))}{item.updated_at && item.updated_at !== item.created_at ? ' · editado' : ''}</p></div>
           <div className="flex shrink-0 gap-1 opacity-100 sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
             {item.can_edit && <button type="button" aria-label="Editar comentario" onClick={() => { setEditingCommentId(item.id); setEditingCommentBody(item.body); setEditingMentionIds(item.mentions?.map(mention => mention.user_id) || []); setEditingAttachmentIds(item.attachments?.map(file => file.id) || []); setCommentAttachmentLookup(current => mergeCommentAttachmentDrafts(current, item.attachments || [])) }} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"><Pencil className="h-3.5 w-3.5" /></button>}
             {item.can_delete && <button type="button" aria-label="Eliminar comentario" onClick={() => void deleteComment(item)} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>}
           </div>
         </div>
         {editingCommentId === item.id ? <div className="mt-3 space-y-2">
-          <textarea autoFocus rows={3} value={editingCommentBody} onChange={event => setEditingCommentBody(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void saveComment(item) } }} className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-emerald-400 focus:bg-white" />
+          <textarea aria-label="Editar comentario" autoFocus rows={3} value={editingCommentBody} onChange={event => setEditingCommentBody(event.target.value)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void saveComment(item) } }} className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-emerald-400 focus:bg-white" />
           <div className="flex flex-wrap gap-1.5">{editingMentionIds.map(id => { const user = users.find(candidate => candidate.id === id); return <button key={id} onClick={() => setEditingMentionIds(current => current.filter(value => value !== id))} className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-semibold text-emerald-700">@{user?.display_name || user?.username} ×</button> })}{editingAttachmentIds.map(id => { const file = resolveCommentAttachment(id, commentAttachmentLookup, attachments); return <button key={id} onClick={() => setEditingAttachmentIds(current => current.filter(value => value !== id))} className="rounded-full bg-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600">{file?.filename || 'Archivo'} ×</button> })}</div>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2"><TaskUserCombobox users={users} value="" onChange={id => addMention(id, true)} excludeIds={editingMentionIds} placeholder="Mencionar a alguien…" /><button onClick={() => editCommentFileRef.current?.click()} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50"><Paperclip className="h-4 w-4" /></button><input ref={editCommentFileRef} type="file" className="hidden" onChange={event => void uploadFiles(Array.from(event.target.files || []), 'edit-comment')} /></div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2"><TaskUserCombobox users={users} value="" onChange={id => addMention(id, true)} excludeIds={editingMentionIds} placeholder="Mencionar a alguien…" /><button type="button" aria-label="Adjuntar archivo al comentario" onClick={() => editCommentFileRef.current?.click()} className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50"><Paperclip className="h-4 w-4" /></button><input ref={editCommentFileRef} type="file" className="hidden" onChange={event => void uploadFiles(Array.from(event.target.files || []), 'edit-comment')} /></div>
           <div className="flex justify-end gap-2"><button onClick={() => setEditingCommentId('')} className="min-h-9 rounded-lg px-3 text-xs font-semibold text-slate-500 hover:bg-slate-100">Cancelar</button><button disabled={isPending(editKey) || !editingCommentBody.trim()} onClick={() => void saveComment(item)} className="min-h-9 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white disabled:opacity-40">{isPending(editKey) ? 'Guardando…' : 'Guardar'}</button></div>
         </div> : <>
           <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-5 text-slate-600">{item.body}</p>
@@ -1860,42 +1908,39 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   const activityPane = <div className="flex min-h-0 flex-1 flex-col bg-slate-50/70">
     <div className="border-b border-slate-200 bg-white px-4 py-3">
       <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-bold text-slate-800">Actividad</h3><span className="text-[10px] font-semibold text-slate-400">{comments.length}{commentsHasMore ? '+' : ''} comentarios</span></div>
-      <div className="mt-2 flex rounded-xl bg-slate-100 p-1">{([['all', 'Todo'], ['comments', 'Comentarios'], ['changes', 'Cambios']] as [FeedFilter, string][]).map(([key, label]) => <button key={key} onClick={() => setFeedFilter(key)} className={`min-h-8 flex-1 rounded-lg px-2 text-[11px] font-semibold transition ${feedFilter === key ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>{label}</button>)}</div>
+      <div className="mt-2 flex rounded-xl bg-slate-100 p-1">{([['all', 'Todo'], ['comments', 'Comentarios'], ['changes', 'Cambios']] as [FeedFilter, string][]).map(([key, label]) => <button key={key} onClick={() => setFeedFilter(key)} className={`min-h-8 flex-1 rounded-lg px-2 text-[11px] font-semibold transition ${feedFilter === key ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-600 hover:text-slate-700'}`}>{label}</button>)}</div>
     </div>
     <div ref={feedScrollRef} onScroll={event => { const element = event.currentTarget; const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 72; feedNearBottomRef.current = nearBottom; if (nearBottom) setNewFeedItems(false) }} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">
       {commentsHasMore && feedFilter !== 'changes' && <div className="flex justify-center py-2"><button type="button" disabled={commentsLoadingMore} onClick={() => { void loadOlderComments() }} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-600 shadow-sm hover:border-emerald-200 hover:text-emerald-700 disabled:opacity-50">{commentsLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Cargar comentarios anteriores</button></div>}
-      {feed.map(item => item.kind === 'comment' ? renderComment(item.comment) : <div key={item.id} className="relative flex gap-3 py-3 before:absolute before:bottom-0 before:left-[15px] before:top-0 before:w-px before:bg-slate-200 first:before:top-1/2 last:before:bottom-1/2"><div className="z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white"><Activity className="h-3.5 w-3.5 text-emerald-600" /></div><div className="min-w-0 pt-0.5"><p className="text-sm leading-5 text-slate-600"><strong className="font-semibold text-slate-800">{item.activity.actor_name || 'Sistema'}</strong> {activityLabels[item.activity.action] || item.activity.action.replaceAll('_', ' ')}</p><p className="mt-0.5 text-[10px] text-slate-400">{dateFormatter.format(new Date(item.activity.created_at))}</p></div></div>)}
-      {!feed.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center"><MessageSquare className="h-8 w-8 text-slate-300" /><p className="mt-2 text-sm font-medium text-slate-500">Todavía no hay actividad aquí.</p><p className="mt-1 max-w-xs text-xs text-slate-400">{canComment ? 'Escribe el primer comentario para empezar la conversación.' : 'Tu nivel actual permite consultar la actividad.'}</p></div>}
+      {feed.map(item => item.kind === 'comment' ? renderComment(item.comment) : <div key={item.id} className="relative flex gap-3 py-3 before:absolute before:bottom-0 before:left-[15px] before:top-0 before:w-px before:bg-slate-200 first:before:top-1/2 last:before:bottom-1/2"><div className="z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white"><Activity className="h-3.5 w-3.5 text-emerald-600" /></div><div className="min-w-0 pt-0.5"><p className="text-sm leading-5 text-slate-600"><strong className="font-semibold text-slate-800">{item.activity.actor_name || 'Sistema'}</strong> {activityLabels[item.activity.action] || item.activity.action.replaceAll('_', ' ')}</p><p className="mt-0.5 text-[10px] text-slate-500">{dateFormatter.format(new Date(item.activity.created_at))}</p></div></div>)}
+      {!feed.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center"><MessageSquare className="h-8 w-8 text-slate-300" /><p className="mt-2 text-sm font-medium text-slate-500">Todavía no hay actividad aquí.</p><p className="mt-1 max-w-xs text-xs text-slate-500">{canComment ? 'Escribe el primer comentario para empezar la conversación.' : 'Tu nivel actual permite consultar la actividad.'}</p></div>}
       {newFeedItems && <button type="button" onClick={() => { const element = feedScrollRef.current; if (element) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' }); feedNearBottomRef.current = true; setNewFeedItems(false) }} className="sticky bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white shadow-lg">Nueva actividad ↓</button>}
     </div>
     {canComment ? <div className="shrink-0 border-t border-slate-200 bg-white p-3 sm:p-4">
       <div aria-busy={commentPublishing} className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm focus-within:border-emerald-300 focus-within:ring-4 focus-within:ring-emerald-50">
-        <textarea rows={2} value={comment} readOnly={commentPublishing} onChange={event => { clearCommentFailure(); setComment(event.target.value) }} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void sendComment() } }} placeholder="Escribe un comentario…" className="w-full resize-none bg-transparent px-1 text-sm text-slate-700 outline-none placeholder:text-slate-400 read-only:cursor-wait" />
+        <textarea aria-label="Escribe un comentario" rows={2} value={comment} readOnly={commentPublishing} onChange={event => { clearCommentFailure(); setComment(event.target.value) }} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); void sendComment() } }} placeholder="Escribe un comentario…" className="w-full resize-none bg-transparent px-1 text-sm text-slate-700 outline-none placeholder:text-slate-400 read-only:cursor-wait" />
         <div className="mt-2 flex flex-wrap gap-1.5">{commentMentionIds.map(id => { const user = users.find(candidate => candidate.id === id); return <button key={id} disabled={commentPublishing} onClick={() => { clearCommentFailure(); setCommentMentionIds(current => current.filter(value => value !== id)) }} className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-semibold text-emerald-700 disabled:cursor-wait disabled:opacity-60">@{user?.display_name || user?.username} ×</button> })}{commentAttachmentIds.map(id => { const file = resolveCommentAttachment(id, commentAttachmentLookup, attachments); return <button key={id} disabled={commentPublishing} onClick={() => { clearCommentFailure(); setCommentAttachmentIds(current => current.filter(value => value !== id)) }} className="rounded-full bg-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600 disabled:cursor-wait disabled:opacity-60">{file?.filename || 'Archivo'} ×</button> })}</div>
         <div className="mt-2 flex items-end gap-2"><div className="min-w-0 flex-1"><TaskUserCombobox users={users} value="" onChange={id => addMention(id)} excludeIds={commentMentionIds} placeholder="Mencionar a alguien…" className="py-2" disabled={commentPublishing} /></div><button title="Adjuntar archivo" onClick={() => commentFileRef.current?.click()} disabled={commentUploadPending || commentPublishing} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-40">{commentUploadPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}</button><input ref={commentFileRef} type="file" disabled={commentPublishing} className="hidden" onChange={event => void uploadFiles(Array.from(event.target.files || []), 'comment')} /><button title="Publicar comentario (Ctrl/⌘ + Enter)" onClick={() => void sendComment()} disabled={commentPublishing || commentUploadPending || !comment.trim()} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white transition hover:bg-emerald-700 disabled:opacity-30">{commentPublishing ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Send className="h-4 w-4" />}</button></div>
       </div>
-      <p className="mt-1.5 hidden text-center text-[10px] text-slate-400 sm:block">Ctrl/⌘ + Enter para publicar</p>
+      <p className="mt-1.5 hidden text-center text-[10px] text-slate-500 sm:block">Ctrl/⌘ + Enter para publicar</p>
     </div> : <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 text-center text-xs font-semibold text-slate-500">Necesitas Comentar para participar en esta conversación.</div>}
   </div>
 
   const detailsPane = visibleTask && (() => {
     const task = visibleTask
-    return <div className="mx-auto w-full max-w-4xl space-y-7 pb-8">
-    <section aria-labelledby={`task-properties-${task.id}`}>
-      <div className="mb-3"><h3 id={`task-properties-${task.id}`} className="text-xs font-black uppercase tracking-[0.14em] text-slate-500">Propiedades</h3><p className="mt-1 text-[11px] text-slate-400">Actualiza lo esencial sin salir de la tarea.</p></div>
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_8px_24px_rgba(15,23,42,0.04)]">
+    return <div className="mx-auto w-full max-w-4xl space-y-5 pb-8">
+    <section aria-labelledby={`task-properties-${task.id}`} className="[container-type:inline-size] space-y-3">
+      <h3 id={`task-properties-${task.id}`} className="text-sm font-bold text-slate-800">Propiedades</h3>
+      <div className="grid grid-cols-1 items-start gap-3 [@container(min-width:332px)]:grid-cols-2 [@container(min-width:780px)]:grid-cols-4">
         <TaskPropertyRow label="Estado" icon={<Check className="h-3.5 w-3.5" />}>
-          <div className="flex items-center gap-2"><div className="min-w-0 flex-1"><TaskStatusPicker value={task.status_id || ''} statuses={statuses} disabled={!canEdit} pending={isPending('status')} onChange={statusID => { void updateTask('status', { status_id: statusID }) }} /></div><TaskCompletionButton task={task} statuses={statuses} disabled={!canEdit} pending={isPending('status')} onChange={statusID => { void updateTask('status', { status_id: statusID }) }} /></div>
+          <div className="flex items-center gap-1.5"><div className="min-w-0 flex-1"><TaskStatusPicker compact className="!min-h-11" value={task.status_id || ''} statuses={statuses} disabled={!canEdit} pending={isPending('status')} onChange={statusID => { void updateTask('status', { status_id: statusID }) }} /></div><TaskCompletionButton compact task={task} statuses={statuses} disabled={!canEdit} pending={isPending('status')} onChange={statusID => { void updateTask('status', { status_id: statusID }) }} /></div>
         </TaskPropertyRow>
-        <TaskPropertyRow label="Responsable" icon={<UserRound className="h-3.5 w-3.5" />}><TaskUserCombobox users={users} value={task.assigned_to} onChange={userId => { void updateTask('owner', { assigned_to: userId }) }} disabled={!canEdit || isPending('owner')} /></TaskPropertyRow>
-        <TaskPropertyRow label="Fechas" icon={<CalendarRange className="h-3.5 w-3.5" />}><TaskDateRangePicker key={task.id} label="Fecha de entrega" startValue={startDraft} endValue={dueDraft} allDay={allDayDraft} disabled={!canEdit} pending={isPending('dates')} onStartDraftStateChange={receiveStartDate} onEndDraftStateChange={receiveDueDate} onAllDayDraftChange={setAllDayDraft} onApply={range => { setStartDraft(range.startAt); setDueDraft(range.endAt); setAllDayDraft(range.isAllDay); void saveDates(range.startAt, range.endAt, range.isAllDay) }} /></TaskPropertyRow>
-        <TaskPropertyRow label="Prioridad" icon={<Flag className="h-3.5 w-3.5" />}><TaskPriorityPicker value={task.priority} disabled={!canEdit} pending={isPending('priority')} onChange={priority => { void updateTask('priority', { priority }) }} /></TaskPropertyRow>
-        <TaskPropertyRow label="Progreso" icon={<Activity className="h-3.5 w-3.5" />}><TaskProgressControl id={`task-progress-${task.id}`} mode={progressMode} inputValue={progressInput} canonicalManualValue={progressDraft} effectiveProgress={task.progress || 0} completed={taskCompleted} disabled={!canEdit} pending={isPending('progress')} error={progressError} subtaskDone={task.subtask_done || 0} subtaskCount={task.subtask_count || 0} onModeChange={changeProgressMode} onFocus={() => { editingProgressRef.current = true }} onInputChange={value => { setProgressInput(value); setProgressError('') }} onCommit={() => { void commitManualProgress() }} onReset={() => { editingProgressRef.current = false; const canonical = task.manual_progress ?? task.progress ?? 0; setProgressDraft(canonical); setProgressInput(String(canonical)); setProgressError('') }} /></TaskPropertyRow>
-        <TaskPropertyRow label="Lista" icon={<ListTodo className="h-3.5 w-3.5" />}><TaskListPicker value={task.list_id || ''} lists={lists} folders={folders} disabled={!canEdit || Boolean(task.parent_task_id) || isPending('list')} onChange={listID => { void updateTask('list', { list_id: listID }) }} />{task.parent_task_id && <p className="mt-1.5 text-[10px] leading-4 text-slate-400">Las subtareas heredan la lista de su tarea principal y se trasladan junto con ella.</p>}</TaskPropertyRow>
-        <TaskPropertyRow label="Color" icon={<Palette className="h-3.5 w-3.5" />}>
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"><button type="button" disabled={!canEdit || isPending('color')} onClick={() => { void changeColor(null) }} className={`flex min-h-11 min-w-0 items-center gap-3 rounded-xl border px-3 text-left outline-none transition focus:ring-4 focus:ring-emerald-100 disabled:opacity-50 ${!task.color ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 hover:border-slate-300'}`}><span className="h-7 w-7 shrink-0 rounded-lg border-2 border-white shadow" style={{ backgroundColor: resolveTaskIdentityColor(null, list?.color).color }} /><span className="min-w-0 flex-1"><span className="block text-xs font-bold text-slate-700">Heredar de la lista</span><span className="block truncate text-[10px] text-slate-400">{list?.name || 'Color predeterminado'} · {resolveTaskIdentityColor(null, list?.color).color}</span></span>{!task.color && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}</button><TaskColorPicker value={task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color} disabled={!canEdit || isPending('color')} label="Cambiar color de la tarea" onChange={value => { void changeColor(value) }} /></div>
-        </TaskPropertyRow>
+        <TaskPropertyRow label="Responsable" icon={<UserRound className="h-3.5 w-3.5" />}><TaskUserCombobox compact selectedName={task.assigned_to_name} users={users} value={task.assigned_to} onChange={userId => { void updateTask('owner', { assigned_to: userId }) }} disabled={!canEdit || isPending('owner')} /></TaskPropertyRow>
+        <TaskPropertyRow label="Prioridad" icon={<Flag className="h-3.5 w-3.5" />}><TaskPriorityPicker compact value={task.priority} disabled={!canEdit} pending={isPending('priority')} onChange={priority => { void updateTask('priority', { priority }) }} /></TaskPropertyRow>
+        <TaskPropertyRow label="Lista" icon={<ListTodo className="h-3.5 w-3.5" />}><TaskListPicker compact value={task.breadcrumbs_visible === false ? '' : task.list_id || ''} selectedLabel={task.breadcrumbs_visible === false ? 'Compartida contigo' : task.list_name} lists={lists} folders={folders} disabled={!canEdit || Boolean(task.parent_task_id) || isPending('list')} onChange={listID => { void updateTask('list', { list_id: listID }) }} />{task.parent_task_id && <p className="mt-1.5 text-[10px] leading-4 text-slate-400">Se mueve con la tarea principal.</p>}</TaskPropertyRow>
       </div>
+        <TaskPropertyRow label={startDraft ? 'Fechas' : 'Fecha de entrega'} icon={<CalendarRange className="h-3.5 w-3.5" />}><TaskDateRangePicker compact key={task.id} label="Fecha de entrega" startValue={startDraft} endValue={dueDraft} allDay={allDayDraft} disabled={!canEdit} pending={isPending('dates')} onStartDraftStateChange={receiveStartDate} onEndDraftStateChange={receiveDueDate} onAllDayDraftChange={setAllDayDraft} onApply={range => { setStartDraft(range.startAt); setDueDraft(range.endAt); setAllDayDraft(range.isAllDay); void saveDates(range.startAt, range.endAt, range.isAllDay) }} /></TaskPropertyRow>
+      <TaskProgressControl id={`task-progress-${task.id}`} mode={progressMode} inputValue={progressInput} canonicalManualValue={progressDraft} effectiveProgress={task.progress || 0} completed={taskCompleted} disabled={!canEdit} pending={isPending('progress')} error={progressError} subtaskDone={task.subtask_done || 0} subtaskCount={task.subtask_count || 0} onModeChange={changeProgressMode} onFocus={() => { editingProgressRef.current = true }} onInputChange={value => { setProgressInput(value); setProgressError('') }} onCommit={() => { void commitManualProgress() }} onReset={() => { editingProgressRef.current = false; const canonical = task.manual_progress ?? task.progress ?? 0; setProgressDraft(canonical); setProgressInput(String(canonical)); setProgressError('') }} />
     </section>
 
     <TaskDescriptionEditor
@@ -1905,7 +1950,6 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       onCompositionChange={changeDescriptionComposition}
       storageScope={storageScope}
       panelRef={panelRef}
-      pending={isPending('description')}
       disabled={!canEdit}
       onCommit={saveDescription}
       onExpandedChange={expanded => { editingDescriptionRef.current = expanded; setDescriptionExpanded(expanded) }}
@@ -1913,15 +1957,50 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       onRetry={() => { void descriptionAutosaveRef.current?.retry(task.id) }}
       onKeepLocal={() => { void descriptionAutosaveRef.current?.keepLocal(task.id) }}
       onUseRemote={useRemoteDescription}
-      saveIndicator={<TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} />}
+      saveIndicator={showSaveStatus && <TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} />}
       error={failure && <div role="alert" className="mb-3 flex shrink-0 items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 leading-5">{failure.message}</span>{failure.canRetry && <button type="button" onClick={() => { const retry = failureRetryRef.current; clearFailure(); retry?.() }} className="shrink-0 rounded-lg bg-white px-2.5 py-1 font-semibold shadow-sm hover:bg-rose-100">Reintentar</button>}</div>}
     />
 
+    {!task.parent_task_id && <section>
+      <div className="mb-3 flex items-center justify-between"><div><h3 className="text-sm font-bold text-slate-800">Subtareas <span className="font-normal text-slate-500">{children.filter(item => item.status_detail?.category === 'done').length}/{children.length}</span></h3></div></div>
+      {canEdit && <div className="mb-3"><TaskQuickSubtaskComposer compact parent={task} value={subtaskDraft} statuses={statuses} users={users} pending={isPending('subtask-create')} creationUncertain={Boolean(subtaskCreateOperationsRef.current.get(task.id)?.uncertain)} onChange={draft => { subtaskDraftTouchedRef.current = true; setSubtaskDraft(draft) }} onSubmit={draft => createQuickSubtask(draft)} onCancel={() => { subtaskDraftTouchedRef.current = false; setSubtaskDraft(createTaskQuickSubtaskDraft(task, statuses)) }} onMoreOptions={draft => onCreateSubtask(task, draft)} /></div>}
+      <div className="space-y-2">{children.map(child => <div key={child.id} className="group flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 transition hover:border-emerald-200 hover:bg-emerald-50/30"><TaskCompletionButton compact task={child} statuses={statuses} disabled={!canEdit} pending={isPending(`child:${child.id}`)} onChange={() => toggleChild(child)} /><button id={`task-child-link-${child.id}`} data-task-child-link={child.id} onClick={() => openChildTask(child.id)} className="min-w-0 flex-1 text-left"><span className={`block truncate text-sm font-medium ${child.status_detail?.category === 'done' ? 'text-slate-600 line-through' : 'text-slate-700'}`}>{child.title}</span><span className="mt-0.5 block truncate text-[10px] text-slate-500">{child.assigned_to_name || 'Sin responsable'} · {child.due_at ? dateFormatter.format(new Date(child.due_at)) : 'Sin fecha'}</span></button><span className="hidden shrink-0 rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500 sm:block">{child.status_detail?.name || 'Por hacer'}</span><ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition group-hover:translate-x-0.5" /></div>)}</div>
+    </section>}
+
     <section>
-      <div className="mb-1.5 flex items-center gap-2"><UserRound className="h-4 w-4 text-emerald-600" /><h3 className="text-sm font-bold text-slate-800">Colaboradores</h3>{isPending('collaborators') && <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />}</div>
-      <p className="mb-3 text-xs leading-5 text-slate-400">Participan y reciben contexto de la tarea; el responsable continúa siendo su único propietario.</p>
-      <TaskCollaboratorPicker users={users} value={task.collaborators?.map(item => item.user_id) || []} ownerID={task.assigned_to} disabled={!canEdit} pending={isPending('collaborators')} onChange={setCollaboratorSelection} />
+      <div className="mb-2 flex items-center gap-2"><UserRound className="h-4 w-4 text-emerald-600" /><h3 className="text-sm font-bold text-slate-800">Colaboradores</h3>{isPending('collaborators') && <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />}</div>
+      <TaskCollaboratorPicker users={users}
+        value={collaboratorPreview?.taskId === task.id && collaboratorPreview.version === task.version
+          ? collaboratorPreview.ids
+          : task.collaborators?.map(item => item.user_id) || []}
+        ownerID={task.assigned_to} disabled={!canEdit} pending={isPending('collaborators')} onChange={setCollaboratorSelection} />
     </section>
+
+    <section>
+      <div className="mb-3 flex items-center justify-between gap-3"><div><h3 className="flex items-center gap-2 text-sm font-bold text-slate-800"><Paperclip className="h-4 w-4 text-emerald-600" /> Archivos <span className="font-normal text-slate-500">{attachments.length}</span></h3><p className="mt-1 text-[10px] text-slate-500">{canEdit ? 'Adjunta archivos o pega imágenes con Ctrl/⌘ + V.' : 'Puedes consultar y descargar los archivos visibles.'}</p></div>{canEdit && <><button onClick={() => fileRef.current?.click()} disabled={isPending('upload:task')} className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40">{isPending('upload:task') && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Adjuntar</button><input ref={fileRef} type="file" multiple className="hidden" onChange={event => void uploadFiles(Array.from(event.target.files || []))} /></>}</div>
+      <div className="grid gap-2 sm:grid-cols-2">{attachments.map(item => <div key={item.id} className="group flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 transition hover:border-emerald-200 hover:shadow-sm"><button type="button" onClick={() => setPreviewAttachment(item)} className="flex min-w-0 flex-1 items-center gap-2 text-left"><div className="rounded-lg bg-slate-100 p-2 transition group-hover:bg-emerald-50"><File className="h-4 w-4 text-slate-500 group-hover:text-emerald-600" /></div><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-slate-700">{item.filename}</p><p className="text-[10px] text-slate-500">{Math.max(1, Math.round(item.size_bytes / 1024))} KB · {canComment ? 'Ver y comentar' : 'Ver archivo'}</p></div></button><a aria-label={`Descargar ${item.filename}`} href={item.url} target="_blank" rel="noreferrer" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><Download className="h-4 w-4" /></a>{canEdit && <button aria-label={`Quitar ${item.filename}`} disabled={isPending(`attachment-delete:${item.id}`)} onClick={() => { void removeAttachment(item) }} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div>)}{!attachments.length && !canEdit && <div className="text-xs text-slate-500">No hay archivos en esta tarea.</div>}</div>
+    </section>
+
+    <section>
+      <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-800"><Link2 className="h-4 w-4 text-emerald-600" /> Dependencias <span className="font-normal text-slate-500">{dependencies.length}</span></h3>
+      <div className="space-y-2">{dependencies.map(dep => { const incoming = dep.successor_task_id === task.id; const linkedTaskId = incoming ? dep.predecessor_task_id : dep.successor_task_id; return <div key={dep.id} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"><span className="shrink-0 rounded-lg bg-white px-2 py-1 text-[10px] font-semibold text-slate-500">{incoming ? 'Bloqueada por' : 'Bloquea a'}</span><button onClick={() => onOpenTask(linkedTaskId)} className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:underline">{incoming ? dep.predecessor_title : dep.successor_title}</button>{canEdit && <button aria-label="Eliminar dependencia" disabled={isPending(`dependency-delete:${dep.id}`)} onClick={() => { void removeDependency(dep) }} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div> })}
+        {canEdit && <div className="relative"><div className="flex gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input aria-label="Buscar tarea predecesora" value={dependencySearch} onFocus={() => setDependencyPickerOpen(true)} onChange={event => { dependencySearchAbortRef.current?.abort(); dependencySearchSequenceRef.current += 1; setDependencySearching(false); setDependencySearch(event.target.value); if (!event.target.value.trim()) setDependencySettledSearch(''); setDependencyTaskId(''); setDependencyPickerOpen(true) }} onKeyDown={event => { if (event.key === 'Escape' && dependencyPickerOpen) { event.preventDefault(); event.stopPropagation(); setDependencyPickerOpen(false) } }} placeholder="Buscar tarea predecesora…" className={`${inputClass} pl-9 pr-9`} />{(dependencySearchPending || dependencySearching) && <Loader2 aria-label={dependencySearchPending ? 'Esperando para buscar' : 'Buscando dependencias'} className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-600" />}</div><button type="button" aria-label="Añadir dependencia" onClick={() => { void addDependency() }} disabled={!dependencyTaskId || isPending('dependency-create')} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white disabled:opacity-30">{isPending('dependency-create') ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}</button></div>
+          {selectedDependency && <p className="mt-1.5 truncate text-[10px] font-medium text-emerald-700">Seleccionada: {selectedDependency.title}</p>}
+          {dependencyPickerOpen && !dependencyTaskId && <div className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">{dependencyCandidates.map(candidate => <button key={candidate.id} onClick={() => { dependencySearchAbortRef.current?.abort(); dependencySearchSequenceRef.current += 1; setDependencyTaskId(candidate.id); setDependencySearch(candidate.title); setDependencySettledSearch(candidate.title.trim()); setDependencySearching(false); setDependencyPickerOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-emerald-50"><span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-700">{candidate.title}</span><span className="shrink-0 text-[10px] text-slate-500">{candidate.breadcrumbs_visible === false ? 'Compartida contigo' : candidate.list_name || 'Bandeja'}</span></button>)}{!dependencyCandidates.length && !dependencySearching && !dependencySearchPending && <p className="px-3 py-5 text-center text-xs text-slate-500">No encontramos tareas disponibles.</p>}</div>}
+        </div>}
+      </div>
+    </section>
+
+    <details key={`color-${task.id}`} className="group/color border-y border-slate-100">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-semibold text-slate-700 outline-none hover:text-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-400 [&::-webkit-details-marker]:hidden">
+        <Palette className="h-4 w-4 text-emerald-600" />Color de la tarea
+        <span className="ml-auto h-3.5 w-3.5 rounded-md" style={{ backgroundColor: task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color }} />
+        <ChevronRight className="h-4 w-4 text-slate-400 transition-transform group-open/color:rotate-90" />
+      </summary>
+      <div className="pb-3">
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"><button type="button" disabled={!canEdit || isPending('color')} onClick={() => { void changeColor(null) }} className={`flex min-h-11 min-w-0 items-center gap-3 rounded-xl border px-3 text-left outline-none transition focus:ring-4 focus:ring-emerald-100 disabled:opacity-50 ${!task.color ? 'border-emerald-300 bg-emerald-50' : 'border-slate-200 hover:border-slate-300'}`}><span className="h-7 w-7 shrink-0 rounded-lg border-2 border-white shadow" style={{ backgroundColor: resolveTaskIdentityColor(null, list?.color).color }} /><span className="min-w-0 flex-1"><span className="block text-xs font-bold text-slate-700">Heredar de la lista</span><span className="block truncate text-[10px] text-slate-500">{task.breadcrumbs_visible === false ? 'Color predeterminado' : list?.name || 'Color predeterminado'} · {resolveTaskIdentityColor(null, list?.color).color}</span></span>{!task.color && <Check className="h-4 w-4 shrink-0 text-emerald-600" />}</button><TaskColorPicker value={task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color} disabled={!canEdit || isPending('color')} label="Cambiar color de la tarea" onChange={value => { void changeColor(value) }} /></div>
+      </div>
+    </details>
 
     <TaskAccessPanel task={task} users={users} onChanged={(changed, operationID) => {
       if (changed) {
@@ -1933,26 +2012,6 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
       }
     }} />
 
-    {!task.parent_task_id && <section>
-      <div className="mb-3 flex items-center justify-between"><div><h3 className="text-sm font-bold text-slate-800">Subtareas <span className="font-normal text-slate-400">{children.filter(item => item.status_detail?.category === 'done').length}/{children.length}</span></h3><p className="mt-1 text-[11px] text-slate-400">Crea pasos asignables sin perder el contexto.</p></div></div>
-      {canEdit && <div className="mb-3"><TaskQuickSubtaskComposer parent={task} value={subtaskDraft} statuses={statuses} users={users} pending={isPending('subtask-create')} creationUncertain={Boolean(subtaskCreateOperationsRef.current.get(task.id)?.uncertain)} onChange={draft => { subtaskDraftTouchedRef.current = true; setSubtaskDraft(draft) }} onSubmit={draft => createQuickSubtask(draft)} onCancel={() => { subtaskDraftTouchedRef.current = false; setSubtaskDraft(createTaskQuickSubtaskDraft(task, statuses)) }} onMoreOptions={draft => onCreateSubtask(task, draft)} /></div>}
-      <div className="space-y-2">{children.map(child => <div key={child.id} className="group flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5 transition hover:border-emerald-200 hover:bg-emerald-50/30"><TaskCompletionButton compact task={child} statuses={statuses} disabled={!canEdit} pending={isPending(`child:${child.id}`)} onChange={() => toggleChild(child)} /><button id={`task-child-link-${child.id}`} data-task-child-link={child.id} onClick={() => openChildTask(child.id)} className="min-w-0 flex-1 text-left"><span className={`block truncate text-sm font-medium ${child.status_detail?.category === 'done' ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{child.title}</span><span className="mt-0.5 block truncate text-[10px] text-slate-400">{child.assigned_to_name || 'Sin responsable'} · {child.due_at ? dateFormatter.format(new Date(child.due_at)) : 'Sin fecha'}</span></button><span className="hidden shrink-0 rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500 sm:block">{child.status_detail?.name || 'Por hacer'}</span><ChevronRight className="h-4 w-4 shrink-0 text-slate-300 transition group-hover:translate-x-0.5" /></div>)}{!children.length && <div className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-sm text-slate-400">Divide el trabajo en pasos pequeños y asignables.</div>}</div>
-    </section>}
-
-    <section>
-      <div className="mb-3 flex items-center justify-between gap-3"><div><h3 className="flex items-center gap-2 text-sm font-bold text-slate-800"><Paperclip className="h-4 w-4 text-emerald-600" /> Archivos <span className="font-normal text-slate-400">{attachments.length}</span></h3><p className="mt-1 text-[10px] text-slate-400">{canEdit ? 'Adjunta archivos o pega imágenes con Ctrl/⌘ + V.' : 'Puedes consultar y descargar los archivos visibles.'}</p></div>{canEdit && <><button onClick={() => fileRef.current?.click()} disabled={isPending('upload:task')} className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40">{isPending('upload:task') && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Adjuntar</button><input ref={fileRef} type="file" multiple className="hidden" onChange={event => void uploadFiles(Array.from(event.target.files || []))} /></>}</div>
-      <div className="grid gap-2 sm:grid-cols-2">{attachments.map(item => <div key={item.id} className="group flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 transition hover:border-emerald-200 hover:shadow-sm"><button type="button" onClick={() => setPreviewAttachment(item)} className="flex min-w-0 flex-1 items-center gap-2 text-left"><div className="rounded-lg bg-slate-100 p-2 transition group-hover:bg-emerald-50"><File className="h-4 w-4 text-slate-500 group-hover:text-emerald-600" /></div><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold text-slate-700">{item.filename}</p><p className="text-[10px] text-slate-400">{Math.max(1, Math.round(item.size_bytes / 1024))} KB · {canComment ? 'Ver y comentar' : 'Ver archivo'}</p></div></button><a aria-label={`Descargar ${item.filename}`} href={item.url} target="_blank" rel="noreferrer" className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"><Download className="h-4 w-4" /></a>{canEdit && <button aria-label={`Quitar ${item.filename}`} disabled={isPending(`attachment-delete:${item.id}`)} onClick={() => { void removeAttachment(item) }} className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div>)}{!attachments.length && <div className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-sm text-slate-400 sm:col-span-2">{canEdit ? 'Adjunta documentos, imágenes o entregables.' : 'No hay archivos en esta tarea.'}</div>}</div>
-    </section>
-
-    <section>
-      <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-800"><Link2 className="h-4 w-4 text-emerald-600" /> Dependencias <span className="font-normal text-slate-400">{dependencies.length}</span></h3>
-      <div className="space-y-2">{dependencies.map(dep => { const incoming = dep.successor_task_id === task.id; const linkedTaskId = incoming ? dep.predecessor_task_id : dep.successor_task_id; return <div key={dep.id} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2"><span className="shrink-0 rounded-lg bg-white px-2 py-1 text-[10px] font-semibold text-slate-500">{incoming ? 'Bloqueada por' : 'Bloquea a'}</span><button onClick={() => onOpenTask(linkedTaskId)} className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:underline">{incoming ? dep.predecessor_title : dep.successor_title}</button>{canEdit && <button aria-label="Eliminar dependencia" disabled={isPending(`dependency-delete:${dep.id}`)} onClick={() => { void removeDependency(dep) }} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X className="h-3.5 w-3.5" /></button>}</div> })}
-        {canEdit && <div className="relative"><div className="flex gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input value={dependencySearch} onFocus={() => setDependencyPickerOpen(true)} onChange={event => { dependencySearchAbortRef.current?.abort(); dependencySearchSequenceRef.current += 1; setDependencySearching(false); setDependencySearch(event.target.value); if (!event.target.value.trim()) setDependencySettledSearch(''); setDependencyTaskId(''); setDependencyPickerOpen(true) }} onKeyDown={event => { if (event.key === 'Escape' && dependencyPickerOpen) { event.preventDefault(); event.stopPropagation(); setDependencyPickerOpen(false) } }} placeholder="Buscar tarea predecesora…" className={`${inputClass} pl-9 pr-9`} />{(dependencySearchPending || dependencySearching) && <Loader2 aria-label={dependencySearchPending ? 'Esperando para buscar' : 'Buscando dependencias'} className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-emerald-600" />}</div><button onClick={() => { void addDependency() }} disabled={!dependencyTaskId || isPending('dependency-create')} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white disabled:opacity-30">{isPending('dependency-create') ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}</button></div>
-          {selectedDependency && <p className="mt-1.5 truncate text-[10px] font-medium text-emerald-700">Seleccionada: {selectedDependency.title}</p>}
-          {dependencyPickerOpen && !dependencyTaskId && <div className="mt-2 max-h-48 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">{dependencyCandidates.map(candidate => <button key={candidate.id} onClick={() => { dependencySearchAbortRef.current?.abort(); dependencySearchSequenceRef.current += 1; setDependencyTaskId(candidate.id); setDependencySearch(candidate.title); setDependencySettledSearch(candidate.title.trim()); setDependencySearching(false); setDependencyPickerOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-emerald-50"><span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-700">{candidate.title}</span><span className="shrink-0 text-[10px] text-slate-400">{candidate.breadcrumbs_visible === false ? 'Compartida contigo' : candidate.list_name || 'Bandeja'}</span></button>)}{!dependencyCandidates.length && !dependencySearching && !dependencySearchPending && <p className="px-3 py-5 text-center text-xs text-slate-400">No encontramos tareas disponibles.</p>}</div>}
-        </div>}
-      </div>
-    </section>
     </div>
   })()
 
@@ -1973,32 +2032,30 @@ const TaskDetailDrawer = forwardRef<TaskDetailDrawerHandle, Props>(function Task
   >
         {detailWindow.effectiveMode === 'floating' && (Object.entries(resizeHandles) as [TaskDetailResizeEdge, string][]).map(([edge, classes]) => <div key={edge} className={`absolute z-30 ${classes}`} onPointerDown={event => detailWindow.beginResize(edge, event)} />)}
         {(loading || taskTransitioning) && !visibleTask ? <div className="flex flex-1 flex-col items-center justify-center"><Loader2 className="h-7 w-7 animate-spin text-emerald-600" /><p className="mt-3 text-sm text-slate-400">Abriendo tarea…</p></div> : visibleTask ? (() => { const task = visibleTask; return <>
-          <header onPointerDown={detailWindow.beginDrag} onDoubleClick={event => { if (!detailWindow.temporaryModeActive && !(event.target as HTMLElement).closest('button,a,input,textarea,select,[data-no-window-drag]')) detailWindow.toggleMaximized() }} className={`shrink-0 select-none border-b border-slate-200 bg-white px-4 py-3 sm:px-6 sm:py-4 ${detailWindow.effectiveMode === 'floating' ? 'cursor-move' : ''}`}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-				<div className="mb-1.5 flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] text-slate-400"><span className="h-3.5 w-3.5 shrink-0 rounded-md border-2 border-white shadow-sm" style={{ backgroundColor: task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color }} aria-label={`Color de identidad ${task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color}`} />{parentTask && <><button data-no-window-drag onClick={returnToParent} className="max-w-44 truncate font-semibold text-emerald-700 hover:underline">{parentTask.title}</button><ChevronRight className="h-3 w-3 shrink-0" /></>}{task.breadcrumbs_visible === false ? <span className="truncate font-semibold text-violet-600">Compartida contigo</span> : <><span className="truncate">{task.folder_name || 'Clarin Work'}</span><ChevronRight className="h-3 w-3 shrink-0" /><span className="truncate">{task.list_name || 'Bandeja general'}</span></>}{task.is_milestone && <span className="ml-1 flex shrink-0 items-center gap-1 rounded-full bg-violet-50 px-2 py-1 font-medium text-violet-700"><Flag className="h-3 w-3" /> Hito</span>}</div>
-				<div data-no-window-drag className="relative"><textarea rows={1} value={titleDraft} disabled={!canEdit || isPending('title')} onFocus={() => { editingTitleRef.current = true }} onChange={event => setTitleDraft(event.target.value.replace(/\n/g, ' '))} onBlur={() => { void saveTitle() }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); skipTitleSaveRef.current = true; setTitleDraft(task.title); event.currentTarget.blur() } }} aria-label="Título de la tarea" className="block min-h-9 w-full resize-none overflow-hidden rounded-lg border border-transparent bg-transparent py-1 pr-8 text-lg font-bold leading-7 text-slate-900 outline-none transition hover:border-slate-200 focus:border-emerald-300 focus:bg-white focus:px-2 focus:ring-4 focus:ring-emerald-50 disabled:opacity-80 sm:text-xl" />{isPending('title') && <Loader2 className="absolute right-2 top-2 h-4 w-4 animate-spin motion-reduce:animate-none text-emerald-600" />}</div>
-                <div data-no-window-drag className="mt-0.5 min-w-0"><TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} announce={!descriptionExpanded} /></div>
-              </div>
+          <header onPointerDown={detailWindow.beginDrag} onDoubleClick={event => { if (!detailWindow.temporaryModeActive && !(event.target as HTMLElement).closest('button,a,input,textarea,select,[data-no-window-drag]')) detailWindow.toggleMaximized() }} className={`shrink-0 select-none border-b border-slate-200 bg-white px-4 py-2.5 sm:px-5 ${detailWindow.effectiveMode === 'floating' ? 'cursor-move' : ''}`}>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs text-slate-500"><span className="h-3.5 w-3.5 shrink-0 rounded-md border-2 border-white shadow-sm" style={{ backgroundColor: task.resolved_color || resolveTaskIdentityColor(task.color, list?.color).color }} aria-hidden="true" />{parentTask && <><button data-no-window-drag onClick={returnToParent} className="min-w-0 max-w-44 truncate font-semibold text-emerald-700 hover:underline">{parentTask.title}</button><ChevronRight className="h-3 w-3 shrink-0" /></>}{task.breadcrumbs_visible === false ? <span className="truncate font-semibold text-violet-600">Compartida contigo</span> : <>{task.folder_name && !parentTask && panelWidth >= 620 && <><span className="truncate">{task.folder_name}</span><ChevronRight className="h-3 w-3 shrink-0" /></>}<span className="truncate">{task.list_name || 'Bandeja general'}</span></>}{task.is_milestone && <span className="ml-1 flex shrink-0 items-center gap-1 rounded-full bg-violet-50 px-2 py-1 font-medium text-violet-700"><Flag className="h-3 w-3" /> Hito</span>}</div>
               <div data-no-window-drag className="flex shrink-0 gap-0.5">
-                {!detailWindow.isMobile && detailWindow.temporaryModeActive && <span role="img" aria-label="Vista maximizada temporal por espacio disponible" title="Vista maximizada temporal por espacio disponible" className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400"><Maximize2 className="h-4 w-4" /></span>}
-                {!detailWindow.isMobile && !detailWindow.temporaryModeActive && <><button title="Acoplar a la derecha" onClick={() => detailWindow.setMode('docked')} className={`flex h-9 w-9 items-center justify-center rounded-xl hover:bg-slate-100 ${detailWindow.effectiveMode === 'docked' ? 'text-emerald-600' : 'text-slate-400'}`}><PanelRight className="h-4 w-4" /></button><button title="Ventana flotante" onClick={() => detailWindow.setMode('floating')} className={`flex h-9 w-9 items-center justify-center rounded-xl hover:bg-slate-100 ${detailWindow.effectiveMode === 'floating' ? 'text-emerald-600' : 'text-slate-400'}`}><Move className="h-4 w-4" /></button></>}
-                {!detailWindow.isMobile && detailWindow.effectiveMode === 'floating' && <button title="Restablecer tamaño" aria-label="Restablecer tamaño" onClick={detailWindow.resetGeometry} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"><RotateCcw className="h-4 w-4" /></button>}
-                {!detailWindow.isMobile && !detailWindow.temporaryModeActive && <button title={detailWindow.effectiveMode === 'maximized' ? 'Restaurar ventana' : 'Maximizar'} onClick={detailWindow.toggleMaximized} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700">{detailWindow.effectiveMode === 'maximized' ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button>}
-                {canEdit && <button title="Editar todas las propiedades" aria-label="Editar todas las propiedades" onClick={() => onEdit(task)} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 outline-none hover:bg-slate-100 hover:text-slate-700 focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2"><Pencil className="h-4 w-4" /></button>}
-                {!task.parent_task_id && canAdmin && <button title="Mover a otro Entorno" onClick={() => setMoveEnvironmentOpen(true)} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-violet-50 hover:text-violet-700"><ArrowRightLeft className="h-4 w-4" /></button>}
-                {canAdmin && <button title="Mover a Papelera" disabled={isPending('archive')} onClick={() => { setArchiveTaskId(task.id); setArchiveError(''); setArchiveConfirmOpen(true) }} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>}
-                <button title="Cerrar" onClick={() => requestCloseRef.current()} className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"><X className="h-5 w-5" /></button>
+                {!detailWindow.isMobile && detailWindow.temporaryModeActive && <span role="img" aria-label="Vista maximizada temporal por espacio disponible" title="Vista maximizada temporal por espacio disponible" className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500"><Maximize2 className="h-4 w-4" /></span>}
+                {!detailWindow.isMobile && !detailWindow.temporaryModeActive && <><button title="Acoplar a la derecha" onClick={() => detailWindow.setMode('docked')} className={`flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 hover:bg-slate-100 ${detailWindow.effectiveMode === 'docked' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400'}`}><PanelRight className="h-4 w-4" /></button><button title="Ventana flotante" onClick={() => detailWindow.setMode('floating')} className={`flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 hover:bg-slate-100 ${detailWindow.effectiveMode === 'floating' ? 'bg-emerald-50 text-emerald-700' : 'text-slate-400'}`}><Move className="h-4 w-4" /></button></>}
+                {!detailWindow.isMobile && detailWindow.effectiveMode === 'floating' && <button title="Restablecer tamaño" aria-label="Restablecer tamaño" onClick={detailWindow.resetGeometry} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 hover:bg-slate-100 hover:text-slate-700"><RotateCcw className="h-4 w-4" /></button>}
+                {!detailWindow.isMobile && !detailWindow.temporaryModeActive && <button title={detailWindow.effectiveMode === 'maximized' ? 'Restaurar ventana' : 'Maximizar'} onClick={detailWindow.toggleMaximized} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 hover:bg-slate-100 hover:text-slate-700">{detailWindow.effectiveMode === 'maximized' ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button>}
+                {canEdit && <button title="Editar todas las propiedades" aria-label="Editar todas las propiedades" onClick={() => onEdit(task)} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 outline-none hover:bg-slate-100 hover:text-slate-700 focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2"><Pencil className="h-4 w-4" /></button>}
+                {!task.parent_task_id && canAdmin && <button title="Mover a otro Entorno" onClick={() => setMoveEnvironmentOpen(true)} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 hover:bg-violet-50 hover:text-violet-700"><ArrowRightLeft className="h-4 w-4" /></button>}
+                {canAdmin && <button title="Mover a Papelera" disabled={isPending('archive')} onClick={() => { setArchiveTaskId(task.id); setArchiveError(''); setArchiveConfirmOpen(true) }} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>}
+                <button title="Cerrar" onClick={() => requestCloseRef.current()} className="flex h-8 w-8 items-center justify-center rounded-lg [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 text-slate-500 hover:bg-slate-100 hover:text-slate-700"><X className="h-5 w-5" /></button>
               </div>
             </div>
-            {!isWide && <nav data-no-window-drag className="mt-3 flex rounded-xl bg-slate-100 p-1">{([['details', 'Detalles'], ['activity', `Actividad${comments.length ? ` · ${comments.length}${commentsHasMore ? '+' : ''}` : ''}`]] as [DetailTab, string][]).map(([key, label]) => <button key={key} onClick={() => setTab(key)} className={`min-h-9 flex-1 rounded-lg px-3 text-xs font-semibold transition ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>{label}</button>)}</nav>}
+            <div data-no-window-drag className="relative"><textarea ref={titleFieldRef} rows={1} value={titleDraft} disabled={!canEdit || isPending('title')} onFocus={() => { editingTitleRef.current = true }} onChange={event => setTitleDraft(event.target.value.replace(/\n/g, ' '))} onBlur={() => { void saveTitle() }} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); skipTitleSaveRef.current = true; setTitleDraft(task.title); event.currentTarget.blur() } }} aria-label="Título de la tarea" className="block max-h-[min(6rem,18dvh)] min-h-9 w-full resize-none overflow-y-auto [overflow-wrap:anywhere] rounded-lg border border-transparent bg-transparent py-1 pr-1 text-lg font-bold leading-7 text-slate-900 outline-none transition hover:border-slate-200 focus:border-emerald-300 focus:bg-white focus:ring-4 focus:ring-emerald-50 disabled:opacity-80 sm:text-xl" />{isPending('title') && <Loader2 className="absolute right-2 top-2 h-4 w-4 animate-spin motion-reduce:animate-none text-emerald-600" />}</div>
+            <div data-no-window-drag className="mt-0.5 min-w-0">{showSaveStatus && <TaskSaveStatusIndicator model={saveStatusModel} compact={compactSaveStatus} onAction={handleSaveStatusAction} announce={!descriptionExpanded} />}</div>
+            {!isWide && <nav data-no-window-drag aria-label="Panel de tarea" className="mt-2 flex rounded-xl bg-slate-100 p-1">{([['details', 'Detalles'], ['activity', `Actividad${comments.length ? ` · ${comments.length}${commentsHasMore ? '+' : ''}` : ''}`]] as [DetailTab, string][]).map(([key, label]) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)} className={`min-h-9 flex-1 rounded-lg [@media(pointer:coarse)]:min-h-11 px-3 text-xs font-semibold transition ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-700'}`}>{label}</button>)}</nav>}
           </header>
 
           {!canEdit && !descriptionExpanded && <div role="status" className="mx-4 mt-3 rounded-xl border border-violet-100 bg-violet-50 px-3 py-2.5 text-xs font-semibold text-violet-700 sm:mx-6">Acceso {canComment ? 'Comentar' : 'Ver'} · puedes consultar esta tarea{canComment ? ' y participar en la conversación' : ''}.</div>}
           {failure && !descriptionExpanded && <div data-task-detail-failure role="alert" className="mx-4 mt-3 flex shrink-0 items-start gap-2 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2.5 text-xs text-rose-700 sm:mx-6"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1 leading-5">{failure.message}</span>{failure.canRetry && <button onClick={() => { const retry = failureRetryRef.current; clearFailure(); retry?.() }} className="shrink-0 rounded-lg bg-white px-2.5 py-1 font-semibold shadow-sm hover:bg-rose-100">Reintentar</button>}<button aria-label="Cerrar aviso" onClick={() => clearFailure()} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-rose-100"><X className="h-3.5 w-3.5" /></button></div>}
-          {sectionsLoading && !descriptionExpanded && <div role="status" className="mx-4 mt-2 flex shrink-0 items-center gap-2 text-[11px] font-medium text-slate-400 sm:mx-6"><Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />Actualizando comentarios, actividad y archivos…</div>}
+          {sectionsLoading && !descriptionExpanded && <div role="status" className="mx-4 mt-2 flex shrink-0 items-center gap-2 text-[11px] font-medium text-slate-500 sm:mx-6"><Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />Actualizando comentarios, actividad y archivos…</div>}
 
-          {isWide ? <div className="flex min-h-0 flex-1"><main ref={detailsScrollRef} className="min-w-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6 lg:px-8">{detailsPane}</main><section className="flex w-[390px] min-h-0 shrink-0 flex-col border-l border-slate-200">{activityPane}</section></div> : tab === 'details' ? <main ref={detailsScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">{detailsPane}</main> : activityPane}
+          {isWide ? <div className="flex min-h-0 flex-1"><main ref={detailsScrollRef} className="min-w-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6 lg:px-8">{detailsPane}</main><section className="flex w-[390px] min-h-0 shrink-0 flex-col border-l border-slate-200">{activityPane}</section></div> : tab === 'details' ? <main ref={detailsScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{detailsPane}</main> : activityPane}
         </> })() : <div className="flex flex-1 flex-col items-center justify-center px-6 text-center"><AlertCircle className="h-8 w-8 text-rose-300" /><p className="mt-3 text-sm font-semibold text-slate-700">No pudimos abrir esta tarea.</p><button onClick={() => { void load() }} className="mt-3 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Reintentar</button></div>}
       </aside>
   const auxiliaryLayers = <>

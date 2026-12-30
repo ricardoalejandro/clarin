@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,12 +25,22 @@ type taskRemovalScope struct {
 	folderIDs            []uuid.UUID
 	listIDs              []uuid.UUID
 	retainedListIDs      []uuid.UUID
+	trashedListIDs       []uuid.UUID
 	futureSharedEventIDs []uuid.UUID
 	directViews          int
 	archived             bool
 	destinationArchived  bool
 	sourceManage         bool
 	destinationManage    bool
+}
+
+// A preserved folder releases its live and individually archived lists. Only
+// the exact set already in Trash may still be attached. Both reads order by ID.
+func (s *taskRemovalScope) validateFolderRemainder(ids []uuid.UUID, liveChild bool) error {
+	if liveChild || !slices.Equal(ids, s.trashedListIDs) {
+		return ErrTaskRemovalPreviewChanged
+	}
+	return nil
 }
 
 func taskRemovalHash(value any) string {
@@ -273,6 +284,8 @@ func loadTaskRemovalScopeTx(ctx context.Context, tx pgx.Tx, accountID, actorID, 
 				p.CanExecute = false
 				p.Blockers = append(p.Blockers, "No puedes administrar todo el contenido")
 			}
+		} else {
+			s.trashedListIDs = append(s.trashedListIDs, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -671,15 +684,26 @@ func (r *TaskWorkRepository) RemoveTaskContainer(ctx context.Context, accountID,
 	if err != nil {
 		return nil, err
 	}
-	// The ordinary lifecycle invariant remains true at the commit boundary.
+	// Only lists left under the removed container must be empty.
+	removedListIDs := s.listIDs
+	if targetType == "folder" && req.Mode == "preserve_contents" {
+		var liveChild bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(array_agg(id ORDER BY id),'{}'::uuid[]),COALESCE(bool_or(deleted_at IS NULL),FALSE)
+			FROM task_lists WHERE account_id=$1 AND folder_id=$2`, accountID, targetID).Scan(&removedListIDs, &liveChild); err != nil {
+			return nil, err
+		}
+		if err := s.validateFolderRemainder(removedListIDs, liveChild); err != nil {
+			return nil, err
+		}
+	}
 	var retained int
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE account_id=$1 AND list_id=ANY($2::uuid[]) AND deleted_at IS NULL`, accountID, s.listIDs).Scan(&retained); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE account_id=$1 AND list_id=ANY($2::uuid[]) AND deleted_at IS NULL`, accountID, removedListIDs).Scan(&retained); err != nil {
 		return nil, err
 	}
 	if retained > 0 {
 		return nil, ErrTaskContainerNotEmpty
 	}
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM work_events WHERE account_id=$1 AND list_id=ANY($2::uuid[]) AND deleted_at IS NULL`, accountID, s.listIDs).Scan(&retained); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM work_events WHERE account_id=$1 AND list_id=ANY($2::uuid[]) AND deleted_at IS NULL`, accountID, removedListIDs).Scan(&retained); err != nil {
 		return nil, err
 	}
 	if retained > 0 {

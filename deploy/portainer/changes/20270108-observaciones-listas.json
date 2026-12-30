@@ -1,0 +1,16 @@
+{
+  "summary": "Observaciones compactas en Eventos, Leads, Programas y datos de contacto con formato opcional por nota y texto simple por defecto.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701060001_observation_format"],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Comprobar en móvil y escritorio una observación corta, una extensa con enlaces y varias con acceso al historial.",
+    "Ampliar y contraer desde la fila sin cambiar de participante, abrir la ficha ni alterar el texto original.",
+    "Guardar el mismo texto con y sin formato. Comprobarlo en la ficha, historial, asistencia y sesiones de Programas. Editar y verificar que la siguiente nota comienza en texto simple.",
+    "Verificar las columnas formatted con valor predeterminado false y la lectura literal de las observaciones previas."
+  ],
+  "compatible": true,
+  "recovery": "Conservar las columnas nuevas al volver a una versión compatible. La interfaz anterior presenta los marcadores como texto y no actualiza el indicador al editar. Revisar esas ediciones antes de reactivar el formato."
+}

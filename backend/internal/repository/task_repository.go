@@ -563,15 +563,6 @@ func (r *TaskRepository) UpdateTx(ctx context.Context, tx pgx.Tx, t *domain.Task
 				participantRootID = *t.ParentTaskID
 			}
 			participantEnvironmentID = lockedLists[*t.ListID].environmentID
-			var accessErr error
-			affectedParticipants, accessErr = taskParticipantsNeedingGrant(ctx, tx, t.AccountID,
-				participantEnvironmentID, &participantRootID, participantIDs)
-			if accessErr != nil {
-				return accessErr
-			}
-			if len(affectedParticipants) > 0 && !t.ConfirmParticipantGrants {
-				return &TaskParticipantAccessConfirmationError{AffectedUserIDs: affectedParticipants}
-			}
 		}
 	} else if err := lockLegacyTaskOrderTx(ctx, tx, t.AccountID); err != nil {
 		return err
@@ -611,6 +602,19 @@ func (r *TaskRepository) UpdateTx(ctx context.Context, tx pgx.Tx, t *domain.Task
 		}
 		if t.ListID != nil && currentAccess.EnvironmentID != participantEnvironmentID {
 			return ErrTaskBulkMoveInvalid
+		}
+	}
+	// Validate the current task revision and the actor before reporting
+	// whether other participants can see this environment.
+	if t.ListID != nil {
+		var accessErr error
+		affectedParticipants, accessErr = taskParticipantsNeedingGrant(ctx, tx, t.AccountID,
+			participantEnvironmentID, &participantRootID, participantIDs)
+		if accessErr != nil {
+			return accessErr
+		}
+		if len(affectedParticipants) > 0 && !t.ConfirmParticipantGrants {
+			return &TaskParticipantAccessConfirmationError{AffectedUserIDs: affectedParticipants}
 		}
 	}
 	if t.ListID != nil && t.StatusID != nil {

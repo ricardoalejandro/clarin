@@ -12,17 +12,45 @@ import (
 const (
 	MaxCanonicalSceneBytes = 16 << 20
 	MaxCanonicalElements   = 50_000
+
+	// PostgreSQL adds one space per comma/colon. Even an array of single
+	// digits needs two compact bytes per separator. Expanded numeric
+	// exponents still count toward the compact limit.
+	maxStoredSceneBytes = MaxCanonicalSceneBytes + MaxCanonicalSceneBytes/2
 )
+
+var ErrSceneTooLarge = fmt.Errorf("%w: canonical scene too large", ErrInvalidRealtimeMessage)
+
+// CompactStoredScene is only for the current scene read from JSONB. Client
+// writes must still pass the strict raw and normalized size checks. Do not
+// round-trip through interface{}: editor extensions may contain large numbers.
+func CompactStoredScene(scene json.RawMessage) (json.RawMessage, error) {
+	if len(scene) <= MaxCanonicalSceneBytes {
+		return scene, nil
+	}
+	if len(scene) > maxStoredSceneBytes {
+		return nil, ErrSceneTooLarge
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, scene); err != nil {
+		return nil, fmt.Errorf("%w: canonical scene", ErrInvalidRealtimeMessage)
+	}
+	if compact.Len() > MaxCanonicalSceneBytes {
+		return nil, ErrSceneTooLarge
+	}
+	return compact.Bytes(), nil
+}
 
 // MaterializeScenePatch applies a validated element patch to the current
 // canonical scene without rebuilding unknown document or element properties.
 // Per-user editor state is excluded through SanitizePersistedAppState.
 func MaterializeScenePatch(canonical json.RawMessage, elements []json.RawMessage, appState json.RawMessage) (json.RawMessage, string, error) {
+	canonical, err := CompactStoredScene(canonical)
+	if err != nil {
+		return nil, "", err
+	}
 	if len(canonical) == 0 || bytes.Equal(bytes.TrimSpace(canonical), []byte("null")) {
 		canonical = json.RawMessage(`{}`)
-	}
-	if len(canonical) > MaxCanonicalSceneBytes || !json.Valid(canonical) {
-		return nil, "", fmt.Errorf("%w: canonical scene", ErrInvalidRealtimeMessage)
 	}
 
 	document := make(map[string]json.RawMessage)
@@ -73,7 +101,7 @@ func MaterializeScenePatch(canonical json.RawMessage, elements []json.RawMessage
 		return nil, "", fmt.Errorf("encode scene: %w", err)
 	}
 	if len(materialized) > MaxCanonicalSceneBytes {
-		return nil, "", fmt.Errorf("%w: canonical scene too large", ErrInvalidRealtimeMessage)
+		return nil, "", ErrSceneTooLarge
 	}
 	sum := sha256.Sum256(materialized)
 	return materialized, hex.EncodeToString(sum[:]), nil

@@ -3,7 +3,7 @@ import { api } from '@/lib/api'
 import { getAuthScope, subscribeAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import type { DocumentTemplate } from '@/types/document'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
-import { documentLibraryPath, mergeDocumentPage, type DocumentLibraryPage } from './documentLibrary'
+import { documentLibraryPath, mergeDocumentPage, usableDocumentPage, type DocumentLibraryPage } from './documentLibrary'
 export function useDocumentLibrary() {
  const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
  const [dataScope, setDataScope] = useState(scope)
@@ -20,7 +20,11 @@ export function useDocumentLibrary() {
   const response = await api<DocumentLibraryPage>(documentLibraryPath(settled, next), { signal: controller.signal })
   if (controller.signal.aborted || id !== active.current.id || identity !== getAuthScope()) return
   setDataScope(identity)
-  if (response.success && response.data) { setTemplates(old => next ? mergeDocumentPage(old, response.data!.templates) : response.data!.templates); setCursor(response.data.next_cursor || '') }
+  const page = response.data
+  if (response.success && usableDocumentPage(page)) {
+    setTemplates(old => next ? mergeDocumentPage(old, page.templates) : page.templates)
+    setCursor(page.next_cursor || '')
+  }
   else setError(response.error || 'No se pudieron cargar las plantillas.')
   setLoading(false)
  }, [settled, scope])

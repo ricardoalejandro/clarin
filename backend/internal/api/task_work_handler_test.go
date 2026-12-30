@@ -4,14 +4,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 )
+
+func TestTaskParticipantEnvironmentAccessResponse(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("update: %w", repository.ErrTaskParticipantEnvironmentRequired), "participant_environment_access_required"},
+		{repository.ErrTaskAccessInvalid, "invalid_task_access"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			app := fiber.New()
+			app.Put("/", func(c *fiber.Ctx) error { return taskWorkError(c, tc.err) })
+			resp, err := app.Test(httptest.NewRequest("PUT", "/", nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != 422 || body["success"] != false || body["code"] != tc.code || body["affected_user_ids"] != nil {
+				t.Fatalf("unexpected error response %d %v", resp.StatusCode, body)
+			}
+			if tc.code == "participant_environment_access_required" && !strings.Contains(fmt.Sprint(body["error"]), "«Ver» en el entorno") {
+				t.Fatalf("missing guidance: %v", body)
+			}
+		})
+	}
+}
 
 func TestComputeCriticalPathUsesLongestDependencyChain(t *testing.T) {
 	start := time.Date(2026, time.July, 1, 9, 0, 0, 0, time.UTC)

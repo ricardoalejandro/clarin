@@ -118,7 +118,7 @@ func (r *TaskLocationViewRepository) Duplicate(ctx context.Context, input TaskLo
 		return nil, false, err
 	}
 	if initial.BoardID != input.SourceBoardID || initial.Deleted || initial.BoardArchived ||
-		initial.Version != input.ExpectedVersion || initial.AccessRevision != input.ExpectedAccessRevision || string(initial.Scene) != string(input.Scene) {
+		initial.Version != input.ExpectedVersion || initial.AccessRevision != input.ExpectedAccessRevision || !whiteboardDuplicateSceneMatches(initial.Scene, input.Scene) {
 		return nil, false, ErrTaskLocationViewConflict
 	}
 	_, lockedEnvironmentID, err := requireTaskLocationManageTx(ctx, tx, input.AccountID, input.ActorID,
@@ -134,7 +134,7 @@ func (r *TaskLocationViewRepository) Duplicate(ctx context.Context, input TaskLo
 		current.EnvironmentID != initial.EnvironmentID || current.BoardID != input.SourceBoardID ||
 		current.Deleted || current.BoardArchived || current.Version != input.ExpectedVersion ||
 		current.AccessRevision != input.ExpectedAccessRevision || current.VisibilityMode != initial.VisibilityMode ||
-		string(current.Scene) != string(input.Scene) || lockedEnvironmentID != current.EnvironmentID {
+		!whiteboardDuplicateSceneMatches(current.Scene, input.Scene) || lockedEnvironmentID != current.EnvironmentID {
 		return nil, false, ErrTaskLocationViewConflict
 	}
 	if _, _, err := requireWorkWhiteboardAccessTx(ctx, tx, input.AccountID, input.ActorID,

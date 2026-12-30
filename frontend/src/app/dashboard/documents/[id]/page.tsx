@@ -2,7 +2,7 @@
 
 /**
  * Document Template Editor — Fabric.js 7.4
- * Full-featured design editor with snap guides, zoom to 1000%, dynamic fields, QR codes.
+ * Editable page layouts, dynamic contact fields and print previews.
  */
 
 import { useState, useEffect, useRef, useCallback, useReducer, useSyncExternalStore } from 'react'
@@ -10,14 +10,10 @@ import { useParams, useRouter } from 'next/navigation'
 import {flushSync} from 'react-dom'
 import {commitFocusedEditorDraft} from '@/lib/fabric/shortcuts'
 import {
-  ArrowLeft, Save, Download, ZoomIn, ZoomOut, Undo2, Redo2, Type, Square, Circle,
-  Image as ImageIcon, Minus, MousePointer, Trash2, Copy, Layers, Eye, EyeOff,
-  Lock, Unlock, ChevronDown, AlignLeft, AlignCenter, AlignRight, Bold, Italic, Underline,
-  FileDown, ImagePlus, Grid3X3, Hand,
-  AlignStartVertical, AlignEndVertical, AlignCenterVertical,
-  AlignStartHorizontal, AlignEndHorizontal, AlignCenterHorizontal,
-  Ruler, FlipVertical2, Group, Ungroup, Triangle, Table2,
-  Paintbrush, ClipboardPaste, MoreHorizontal, PanelRightClose, PanelRightOpen, Check, AlertCircle, X, MoveHorizontal, MoveVertical,
+  ArrowLeft, Save, Download, Undo2, Redo2,
+  Layers, Eye, Lock, Unlock, AlignLeft, AlignCenter, AlignRight, Bold, Italic, Underline,
+  ImagePlus, Table2, Paintbrush, ClipboardPaste, MoreHorizontal, Check, AlertCircle, X, Braces,
+  Settings2, LayoutTemplate,
 } from 'lucide-react'
 import { api, apiUpload } from '@/lib/api'
 import {getAuthScope,isAuthIdentityChanging,subscribeAuthScope} from '@/lib/authScope'
@@ -31,12 +27,22 @@ import type {
 
 import type { CanvasHistory as CanvasHistoryType } from '@/lib/fabric/history'
 import type { SnapGuide, DistanceLabel, ExportOptions } from '@/lib/fabric'
-import { formatFieldValue, DATE_PRESETS, DEFAULT_FIELD_FORMAT, type FieldFormat, type FieldFormatType, type TextTransform } from '@/lib/dynamicFieldFormat'
-import DynamicFieldsPicker from '@/components/DynamicFieldsPicker'
+import { formatFieldValue, resolveDatePreset, DATE_PRESETS, DEFAULT_FIELD_FORMAT, type FieldFormat, type FieldFormatType, type TextTransform } from '@/lib/dynamicFieldFormat'
+import DynamicFieldsPicker, { type DynamicFieldCategory } from '@/components/DynamicFieldsPicker'
+import LinkedFieldPanel from '@/components/documents/LinkedFieldPanel'
+import { documentFieldCategories, rebindDocumentText, type DocumentTextBinding } from '@/lib/documents/fieldBinding'
 import EditorPopover from '@/components/documents/EditorPopover'
 import EditorColorPicker from '@/components/documents/EditorColorPicker'
 import EditorFontPicker from '@/components/documents/EditorFontPicker'
 import EditorDesignProvider from '@/components/documents/EditorDesignContext'
+import { buildDocumentDesign, DOCUMENT_DESIGNS, DESIGN_PALETTES, type DesignChoice, type DesignPalette } from '@/lib/documents/designs'
+import { EditorDesignLibrary, PagePalette } from '@/components/documents/DesignGallery'
+import { applyDesignPalette, detectDesignPalette } from '@/lib/fabric/editorPalette'
+import DesignPreviewDialog from '@/components/documents/DesignPreviewDialog'
+import EditorToolbar, { EditorSelectionTools, EditorShortcutsDialog, EditorViewTools, hasContextBar } from '@/components/documents/EditorToolbar'
+import { layerLabel, moveEditorLayers, resolveEditorLayerTarget, selectEditorLayers, setEditorLayerLocks } from '@/lib/fabric/editorLayers'
+import { EDITOR_PANEL_WIDTH, supportsDockedPanel, rulerSteps } from '@/lib/fabric/editorViewport'
+import { withDocumentRequestDeadline, DocumentRequestTimeoutError } from '@/lib/documents/documentRequest'
 import EditorLayers from '@/components/documents/EditorLayers'
 import EditorImageControls, {ImageDraft} from '@/components/documents/EditorImageControls'
 import EditorCommandMenu from '@/components/documents/EditorCommandMenu'
@@ -47,7 +53,7 @@ import DocumentExportDialog from '@/components/documents/DocumentExportDialog'
 import DocumentResourceAlert from '@/components/documents/DocumentResourceAlert'
 import {DocumentImageLoadError} from '@/lib/documents/resourceErrors'
 import { validateDocumentCanvas, validateDocumentTemplate } from '@/lib/documents/documentValidation'
-import { editorSelection, isDocumentObject, isObjectLocked, applyObjectLock, ensureObjectIds, groupEditorSelection, ungroupEditorSelection, serializeWorldObjects, pasteWorldObjects, alignEditorSelection, distributeEditorSelection, coverImageCrop, editorInputOwnsKeyboard } from '@/lib/fabric/editorModel'
+import { editorSelection, isDocumentObject, isObjectLocked, ensureObjectIds, groupEditorSelection, ungroupEditorSelection, serializeWorldObjects, pasteWorldObjects, alignEditorSelection, distributeEditorSelection, coverImageCrop, editorInputOwnsKeyboard } from '@/lib/fabric/editorModel'
 import { imageFrameChild,imageEditingTarget,imageTargetAtPoint,replaceEditorImage } from '@/lib/fabric/imageFrame'
 import {liveDocumentImagePixels,documentImageBudgetError,imageFilterPixelFactor} from '@/lib/fabric/imageBudget'
 import { createDocumentRenderSnapshot } from '@/lib/fabric/editorSnapshot'
@@ -58,28 +64,37 @@ import {createDocumentThumbnail} from '@/lib/fabric/editorThumbnail'
 
 // ─── Page Component ───────────────────────────────────────────────────────────
 
+type EditorLeaveRequest = { target: string; resume?: () => void }
+
 export default function DocumentEditorPage() {
+  const params = useParams()
   const scope=useSyncExternalStore(subscribeAuthScope,getAuthScope,()=> 'server')
   if(scope==='server'||isAuthIdentityChanging(scope))return <div role="status" className="flex h-full items-center justify-center text-sm text-slate-500">Preparando las plantillas de la cuenta…</div>
-  return <DocumentEditorWorkspace key={scope}/>
+  return <DocumentEditorWorkspace key={scope + ':' + params.id} templateId={params.id as string} />
 }
-function DocumentEditorWorkspace() {
-  const params = useParams()
+function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const router = useRouter()
-  const templateId = params.id as string
 
   // ─── State ────────────────────────────────────────────────────────────
   const [template, setTemplate] = useState<DocumentTemplate | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const [proof, setProof] = useState<DocumentTemplate | null>(null)
+  const [showShortcuts, setShowShortcuts] = useState(false)
+  const [designConfirm, setDesignConfirm] = useState<DesignChoice | null>(null)
   const [templateName, setTemplateName] = useState('')
+  // The native input owns the typing session, including IME, selection and
+  // undo. A pending title protects navigation without snapshotting Fabric
+  // on every character. Save and preview already commit focused inputs.
+  const titlePending = useRef(false)
+  const [renaming, setRenaming] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [background, setBackground] = useState<{ color: string; imageUrl?: string }>({ color: '#ffffff' })
   const [selectedObjects, setSelectedObjects] = useState<FabricObject[]>([])
   const [activeTool, setActiveTool] = useState<string>('select')
   const [showGrid, setShowGrid] = useState(false)
   const [gridSize, setGridSize] = useState(20)
+  const grid = useRef({ showGrid, gridSize })
   const [showRulers, setShowRulers] = useState(true)
   const [showMargins, setShowMargins] = useState(false)
   const [marginSize, setMarginSize] = useState(10)
@@ -92,7 +107,7 @@ function DocumentEditorWorkspace() {
   const [canRedo, setCanRedo] = useState(false)
   const [showExportMenu, setShowExportMenu] = useState(false)
   const [showDynamicFields, setShowDynamicFields] = useState(false)
-  const [rightTab, setRightTab] = useState<'properties' | 'layers'>('properties')
+  const [rightTab, setRightTab] = useState<'properties' | 'layers' | 'designs'>('properties')
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; scene?:{x:number;y:number};documentActions?:boolean } | null>(null)
   const [allObjects, setAllObjects] = useState<FabricObject[]>([])
   const [editingText, setEditingText] = useState(false)
@@ -137,20 +152,29 @@ function DocumentEditorWorkspace() {
 
   const [editorError, setEditorError] = useState('')
   const [imageLoadError, setImageLoadError] = useState<DocumentImageLoadError | null>(null)
-  const [dirty, setDirty] = useState(false)
+  const [documentDirty, setDirty] = useState(false)
+  const dirty = documentDirty || renaming
   const [saveMessage, setSaveMessage] = useState('')
   const [conflict, setConflict] = useState<DocumentTemplate | null>(null)
   const [loadNonce, setLoadNonce] = useState(0)
-  const [leaveTarget, setLeaveTarget] = useState<string | null>(null)
+  const [leaveRequest, setLeaveRequest] = useState<EditorLeaveRequest | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [dockedOpen, setDockedOpen] = useState(true)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const fitPage = useRef(true)
   const [surfaceWidth, setSurfaceWidth] = useState(1200)
+  const docked = supportsDockedPanel(surfaceWidth)
+  const panelOpen = docked ? dockedOpen : drawerOpen
+  const setPanelOpen = docked ? setDockedOpen : setDrawerOpen
+  useEffect(() => { if (docked) setDrawerOpen(false) }, [docked])
   const [uploading, setUploading] = useState(false)
   const [alignToPage, setAlignToPage] = useState(false)
   const [brushColor, setBrushColor] = useState('#0F172A')
   const [brushWidth, setBrushWidth] = useState(2)
   const [editingGroup, setEditingGroup] = useState<FabricObject | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const inspectorRef = useRef<HTMLDivElement>(null)
+  const fieldCategoriesRef = useRef<DynamicFieldCategory[]>([])
   const latestActionsRef = useRef<Record<string, (...args:any[])=>any>>({})
   const templateRef = useRef<DocumentTemplate | null>(null)
   const sessionRef = useRef(0)
@@ -163,7 +187,7 @@ function DocumentEditorWorkspace() {
   const [restoring,setRestoring]=useState(false)
   const [commandPending,setCommandPending]=useState(false)
   const commandBusyRef=useRef(false)
-  const pendingNavigationRef=useRef<(()=>void)|null>(null)
+  const pendingNavigationRef = useRef<EditorLeaveRequest | null>(null)
   const dirtyRef = useRef(false)
   const documentSettingsRef = useRef<any>({})
   documentSettingsRef.current = {name:templateName,pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides}
@@ -176,25 +200,57 @@ function DocumentEditorWorkspace() {
   }
   const reconcileDirty = () => {
     const next=JSON.stringify(captureDocument())
-    setDirty(!!savedSnapshotRef.current&&next!==savedSnapshotRef.current)
+    const changed = !!savedSnapshotRef.current && next !== savedSnapshotRef.current
+    setDirty(changed)
     setCanUndo(historyRef.current?.canUndo??false);setCanRedo(historyRef.current?.canRedo??false)
+    return !changed && !titlePending.current
   }
+  const trackTitle = (pending: boolean) => {
+    if (titlePending.current === pending) return
+    titlePending.current = pending
+    dirtyRef.current = documentDirty || pending
+    setRenaming(pending)
+  }
+  const commitTitle = (name: string) => {
+    if (!titlePending.current) return
+    // Blur can occur between pointerdown and pointerup on Undo. Record
+    // the rename now so the control stays enabled for that same click.
+    documentSettingsRef.current.name = name
+    setTemplateName(name)
+    trackTitle(false)
+    setDirty(true)
+    dirtyRef.current = true
+    historyRef.current?.save()
+  }
+  // A delayed save can only resume the specific request that started it.
+  // Cancelling and reopening the same destination creates a new request.
+  const setLeaveTarget = useCallback((target: string | null, resume?: () => void) => {
+    const request = target ? { target, resume } : null
+    pendingNavigationRef.current = request
+    setLeaveRequest(request)
+  }, [])
   const requestLeave = (href:string) => {if(dirtyRef.current)setLeaveTarget(href);else router.push(href)}
-  const continueLeave=(target:string)=>{
+  const continueLeave = (request: EditorLeaveRequest) => {
+    if (pendingNavigationRef.current !== request) return
     dirtyRef.current=false;setDirty(false);setLeaveTarget(null)
-    if(target==='history'){const resume=pendingNavigationRef.current;pendingNavigationRef.current=null;resume?.()}
-    else if(target==='reload')setLoadNonce(n=>n+1)
-    else router.push(target)
+    if (request.target === 'history') request.resume?.()
+    else if (request.target === 'reload') setLoadNonce(n => n + 1)
+    else router.push(request.target)
   }
-  useEffect(()=>installEditorNavigationGuard(window,()=>dirtyRef.current,resume=>{pendingNavigationRef.current=resume;setLeaveTarget('history')}),[])
+  useEffect(() => installEditorNavigationGuard(window, () => dirtyRef.current, resume => setLeaveTarget('history', resume)), [setLeaveTarget])
   useEffect(()=>{
     const before=(e:BeforeUnloadEvent)=>{if(dirtyRef.current){e.preventDefault();e.returnValue=''}}
     const links=(e:MouseEvent)=>{const a=(e.target as HTMLElement)?.closest<HTMLAnchorElement>('a[href]');if(!dirtyRef.current||!a||a.target==='_blank'||e.ctrlKey||e.metaKey||a.download)return;const next=new URL(a.href,location.href);if(next.href===location.href)return;e.preventDefault();e.stopPropagation();setLeaveTarget(next.href)}
     window.addEventListener('beforeunload',before);document.addEventListener('click',links,true)
     return()=>{window.removeEventListener('beforeunload',before);document.removeEventListener('click',links,true);uploadAbortRef.current?.abort()}
-  },[])
+  },[setLeaveTarget])
   useEffect(()=>{const el=surfaceRef.current;if(!el)return;const observer=new ResizeObserver(entries=>setSurfaceWidth(entries[0].contentRect.width));observer.observe(el);return()=>observer.disconnect()},[loading])
-  useEffect(()=>{if(fabricReady){historyRef.current?.save();reconcileDirty()}},[templateName,pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides,fabricReady])
+  useEffect(()=>{if(fabricReady){historyRef.current?.save();reconcileDirty()}},[pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides,fabricReady])
+
+  useEffect(() => {
+    grid.current = { showGrid, gridSize }
+    fabricRef.current?.requestRenderAll()
+  }, [showGrid, gridSize])
 
   // ─── Custom fields (from account) ─────────────────────────────────────
   const [customFields, setCustomFields] = useState<Array<{ id: string; name: string; slug: string }>>([])
@@ -208,13 +264,22 @@ function DocumentEditorWorkspace() {
     const controller=new AbortController(),generation=++sessionRef.current
     clipboardAbortRef.current.abort();clipboardAbortRef.current=new AbortController()
     setLoading(true);setSaving(false);setEditorError('');setImageLoadError(null);setTemplate(null);setConflict(null);setDirty(false);savedSnapshotRef.current=''
+    titlePending.current = false
+    setRenaming(false)
     ;(async()=>{
-      const res=await api<{template:DocumentTemplate}>(`/api/document-templates/${templateId}`,{signal:controller.signal})
+      const res = await withDocumentRequestDeadline(
+        signal => api<{template: DocumentTemplate}>(`/api/document-templates/${templateId}`, { signal }),
+        controller.signal,
+      )
       if(controller.signal.aborted||generation!==sessionRef.current)return
       if(res.success&&res.data?.template){const item=res.data.template;templateRef.current=item;setTemplate(item);setTemplateName(item.name);setPageWidth(item.page_width);setPageHeight(item.page_height)}
       else setEditorError(res.error||'No se pudo abrir la plantilla. Inténtalo de nuevo.')
       setLoading(false)
-    })()
+    })().catch(reason => {
+      if (controller.signal.aborted || generation !== sessionRef.current) return
+      setEditorError(reason instanceof DocumentRequestTimeoutError ? 'La plantilla tardó más de 30 segundos en abrirse.' : 'No se pudo cargar la plantilla.')
+      setLoading(false)
+    })
     return()=>{controller.abort();uploadAbortRef.current?.abort();saveAbortRef.current?.abort();deleteAbortRef.current?.abort();clipboardAbortRef.current.abort();sessionRef.current++}
   },[templateId,loadNonce])
 
@@ -229,7 +294,7 @@ function DocumentEditorWorkspace() {
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
-    const h = (e: Event) => { e.preventDefault(); e.stopPropagation() }
+    const h = (e: Event) => e.preventDefault()
     el.addEventListener('contextmenu', h, true)
     return () => el.removeEventListener('contextmenu', h, true)
   }, [fabricReady])
@@ -249,10 +314,12 @@ function DocumentEditorWorkspace() {
       if (!canvas || !fabricModRef.current) return
       e.preventDefault()
       e.stopPropagation()
+      fitPage.current = false
       if (e.ctrlKey || e.metaKey) {
         fabricModRef.current.applyWheelZoom(canvas, e.clientX, e.clientY, e.deltaY, setZoom)
       } else {
         fabricModRef.current.applyWheelPan(canvas, e.deltaX, e.deltaY, e.shiftKey)
+        forceRender()
       }
     }
     el.addEventListener('wheel', handler, { passive: false, capture: true })
@@ -288,8 +355,13 @@ function DocumentEditorWorkspace() {
         pageWidth: pageWidth,
         pageHeight: pageHeight,
         pasteboardColor: savedPasteboard || '#E8EDF3',
-        onZoomChange: (z) => setZoom(z),
-        onSelectionChange: (objs) => { setSelectedObjects(objs); forceRender() },
+        onZoomChange: z => { fitPage.current = false; setZoom(z) },
+        onSelectionChange: (objs) => {
+          setSelectedObjects(objs)
+          if (objs.length && inspectorRef.current) inspectorRef.current.scrollTop = 0
+          if (objs.length) setRightTab(current => current === 'designs' ? 'properties' : current)
+          forceRender()
+        },
         onObjectModified: () => {
           historyRef.current?.save()
           updateHistoryState()
@@ -298,7 +370,7 @@ function DocumentEditorWorkspace() {
         onSnapGuides: (guides) => setSnapGuides(guides),
         onDistanceLabels: (labels) => setDistanceLabels(labels),
         getUserGuides: () => userGuidesRef.current,
-        onPan: forceRender,
+        onPan: () => { fitPage.current = false; forceRender() },
       })
 
       if (disposed) { canvas.dispose(); return }
@@ -306,15 +378,13 @@ function DocumentEditorWorkspace() {
 
       // Grid drawing via afterRender (draw on lower/main canvas context)
       canvas.on('after:render', ({ ctx }: any) => {
-        const gridEl = document.getElementById('__showGrid')
-        if (!gridEl || gridEl.dataset.show !== 'true') return
-        if (!ctx) return
+        if (!ctx || !grid.current.showGrid) return
         const vpt = canvas.viewportTransform!
         fabricMod.drawGridDots(
           ctx,
           canvas.getElement().width,
           canvas.getElement().height,
-          parseInt(gridEl.dataset.size || '20'),
+          grid.current.gridSize,
           canvas.getZoom(),
           vpt[4], vpt[5],
           canvas.__pageWidth,
@@ -338,13 +408,25 @@ function DocumentEditorWorkspace() {
         }
       })
 
-      // Text editing state
+      // A field may be edited in place as well as with the inspector.
+      // Track its starting binding through every keystroke so Ctrl+S and
+      // preview never substitute an old key for the whole edited phrase.
+      let editingField: { target: FabricObject & DocumentTextBinding; before: DocumentTextBinding } | null = null
       canvas.on('text:editing:entered', (e: any) => {
+        const target = e?.target
+        editingField = target instanceof fabricMod.DynamicText ? {
+          target,
+          before: {
+            text: target.text, isDynamic: target.isDynamic, fieldName: target.fieldName,
+            elementName: target.elementName, fieldFormat: target.fieldFormat,
+          },
+        } : null
         editingTextRef.current = true
         setEditingText(true)
         setEditingTextObj(e?.target ?? null)
       })
       canvas.on('text:editing:exited', () => {
+        editingField = null
         editingTextRef.current = false
         setEditingText(false)
         setEditingTextObj(null)
@@ -353,7 +435,15 @@ function DocumentEditorWorkspace() {
       })
       // Track cursor/selection changes inside an IText for toolbar active state.
       canvas.on('text:selection:changed', () => setEditingSelVersion(v => v + 1))
-      canvas.on('text:changed', () => {setEditingSelVersion(v => v + 1);reconcileDirty()})
+      canvas.on('text:changed', event => {
+        if (editingField && Object.is(event.target, editingField.target)) {
+          const { target, before } = editingField
+          const next = target.text === before.text ? before : rebindDocumentText(before, target.text, fieldCategoriesRef.current)
+          target.set({ fieldName: next.fieldName, isDynamic: next.isDynamic, fieldFormat: next.fieldFormat, elementName: next.elementName })
+        }
+        setEditingSelVersion(v => v + 1)
+        reconcileDirty()
+      })
 
       // Load template data
       try {
@@ -401,7 +491,9 @@ function DocumentEditorWorkspace() {
       const history = new CanvasHistory(canvas, {
         capture: captureDocument,
         restore: async (snapshot:any) => {
-          await fabricMod.loadTemplateToCanvas(canvas,snapshot.canvasJson,snapshot.pageWidth,snapshot.pageHeight)
+          await fabricMod.loadTemplateToCanvas(canvas,snapshot.canvasJson,snapshot.pageWidth,snapshot.pageHeight,initialization.signal)
+          if (disposed) return
+          if (fitPage.current) setZoom(fabricMod.zoomToFit(canvas))
           documentSettingsRef.current={...snapshot}
           setTemplateName(snapshot.name);setPageWidth(snapshot.pageWidth);setPageHeight(snapshot.pageHeight);setBackground(snapshot.background)
           setShowGrid(snapshot.showGrid);setGridSize(snapshot.gridSize);setShowRulers(snapshot.showRulers);setShowMargins(snapshot.showMargins);setMarginSize(snapshot.marginSize);setPasteboardColorState(snapshot.pasteboardColor);setUserGuides(snapshot.userGuides||[])
@@ -415,13 +507,9 @@ function DocumentEditorWorkspace() {
       canvas.on('path:created',()=>{ensureObjectIds(canvas.getObjects().filter(isDocumentObject));pushHistory()})
       canvas.on('mouse:dblclick',(event:any)=>{const target=event.target;if(target instanceof fabricCoreRef.current!.Group && !(target instanceof fabricCoreRef.current!.ActiveSelection) && !isObjectLocked(target)){target.set({interactive:true,subTargetCheck:true});setEditingGroup(target);canvas.requestRenderAll()}})
 
-      // Fit canvas in viewport
-      setTimeout(() => {
-        if (disposed) return
-        const z = fabricMod.zoomToFit(canvas, 60)
-        setZoom(z)
-      }, 100)
-
+      fitPage.current = true
+      setZoom(fabricMod.zoomToFit(canvas))
+      setRightTab(canvas.getObjects().some(isDocumentObject) ? 'properties' : 'designs')
       setFabricReady(true)
       refreshObjectList()
       updateHistoryState()
@@ -447,33 +535,34 @@ function DocumentEditorWorkspace() {
 
   // ─── Resize handler — keep canvas filling container ──────────────────
   useEffect(() => {
-    const container = containerRef.current
     const canvas = fabricRef.current
+    const container = canvas?.wrapperEl?.parentElement || containerRef.current
     if (!container || !canvas || !fabricReady) return
 
-    let resizeTimer: ReturnType<typeof setTimeout>
-    const handleResize = () => {
-      clearTimeout(resizeTimer)
-      resizeTimer = setTimeout(async () => {
-        const fabricMod = fabricModRef.current
-        if (!fabricMod || !fabricRef.current) return
-        fabricMod.resizeCanvas(fabricRef.current,(fabricRef.current as any).wrapperEl?.parentElement||container)
-        fabricRef.current.calcOffset();fabricRef.current.requestRenderAll();forceRender()
-      }, 100)
-    }
-
-    const observer = new ResizeObserver(handleResize)
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const mod = fabricModRef.current
+        if (!mod || canvas !== fabricRef.current || !container.clientWidth || !container.clientHeight) return
+        const previous = { width: canvas.width, height: canvas.height }
+        mod.resizeCanvas(canvas, container)
+        if (fitPage.current) setZoom(mod.zoomToFit(canvas))
+        else {
+          const [a, b, c, d, x, y] = canvas.viewportTransform
+          canvas.setViewportTransform([a, b, c, d, x + (canvas.width - previous.width) / 2, y + (canvas.height - previous.height) / 2])
+        }
+        forceRender()
+      })
+    })
     observer.observe(container)
-    return () => {
-      clearTimeout(resizeTimer)
-      observer.disconnect()
-    }
+    return () => { cancelAnimationFrame(frame); observer.disconnect() }
   }, [fabricReady])
 
   // ─── Space key / Ctrl key / Hand tool for pan mode ────────────────────────────────
   useEffect(() => {
     const downHandler = (e: KeyboardEvent) => {
-      if (editorInputOwnsKeyboard(e.target)) return
+      if (e.defaultPrevented || document.querySelector('[aria-modal="true"], [data-layer-dragging="true"]') || editorInputOwnsKeyboard(e.target) || (e.target instanceof HTMLElement && e.target.closest('button, a'))) return
       if (e.code === 'Space' && !editingText) {
         e.preventDefault()
         spaceHeldRef.current = true
@@ -511,6 +600,7 @@ function DocumentEditorWorkspace() {
     if (activeTool === 'hand' && fabricRef.current) {
       fabricRef.current.setCursor('grab')
       fabricRef.current.defaultCursor = 'grab'
+      fabricRef.current.skipTargetFind = true
       fabricRef.current.selection = false
       fabricRef.current.__panActive = true
     }
@@ -522,6 +612,7 @@ function DocumentEditorWorkspace() {
       if (activeTool === 'hand' && fabricRef.current) {
         fabricRef.current.setCursor('default')
         fabricRef.current.defaultCursor = 'default'
+        fabricRef.current.skipTargetFind = false
         fabricRef.current.selection = true
         fabricRef.current.__panActive = false
       }
@@ -666,7 +757,7 @@ function DocumentEditorWorkspace() {
     if (!canvas || !history || !fabricMod || !fabricCore) return
 
     const cleanup = fabricMod.setupShortcuts(canvas, history, {
-      onCommand:id=>latestActionsRef.current.command(id),
+      onCommand: id => latestActionsRef.current.command(id),
       onChanged:()=>latestActionsRef.current.changed(),
       isEditingText: () => editingTextRef.current,
     })
@@ -725,23 +816,41 @@ function DocumentEditorWorkspace() {
       const result=await api<{template:DocumentTemplate}>(asCopy?'/api/document-templates':`/api/document-templates/${current.id}`,{method:asCopy?'POST':'PUT',body:JSON.stringify(payload),signal:controller.signal})
       if(generation!==sessionRef.current)return false
       if(!result.success){
-        if(result.status===409)setConflict(result.data?.template||null)
+        if (result.status === 409 && result.data?.template) {
+          setConflict(result.data.template)
+          return false
+        }
         setEditorError(result.error||'No se guardó la plantilla. Tus cambios siguen aquí.');return false
       }
-      if(!result.data?.template){setEditorError('El servidor no confirmó la versión guardada. Reintenta.');return false}
-      const canonical=result.data.template
+      const canonical = result.data?.template
+      if (!canonical || (!asCopy && (
+        canonical.id !== current.id || canonical.account_id !== current.account_id ||
+        canonical.revision !== current.revision + 1 ||
+        typeof canonical.name !== 'string' || canonical.name.trim() !== captured.name.trim()
+      ))) {
+        setEditorError('El servidor no confirmó la versión guardada. Reintenta.')
+        return false
+      }
       if(asCopy){
-        if(JSON.stringify(captureDocument())!==JSON.stringify(captured)){setSaveMessage('Copia guardada. Hay cambios posteriores sin guardar.');setEditorError('La copia se guardó. Tus cambios más recientes siguen en esta plantilla para que puedas guardarlos también.');return true}
+        if(titlePending.current || JSON.stringify(captureDocument())!==JSON.stringify(captured)){setSaveMessage('Copia guardada. Hay cambios posteriores sin guardar.');setEditorError('La copia se guardó. Tus cambios más recientes siguen en esta plantilla para que puedas guardarlos también.');return true}
         dirtyRef.current=false;setDirty(false);router.replace('/dashboard/documents/'+canonical.id);return true
       }
       templateRef.current=canonical;setTemplate(canonical);setConflict(null)
       const canonicalSnapshot={...captured,name:canonical.name}
-      if(documentSettingsRef.current.name===captured.name){documentSettingsRef.current.name=canonical.name;setTemplateName(canonical.name)}
-      savedSnapshotRef.current=JSON.stringify(canonicalSnapshot);reconcileDirty();setSaveMessage(thumbnailFailed?'Cambios guardados. La miniatura se actualizará al volver a guardar.':'Guardado')
-      return true
-    } catch {setEditorError('No se pudo confirmar el guardado. Tu borrador se conserva; comprueba la versión actual antes de volver a intentarlo.');return false}
+      if(!titlePending.current && documentSettingsRef.current.name===captured.name){documentSettingsRef.current.name=canonical.name;setTemplateName(canonical.name)}
+      savedSnapshotRef.current = JSON.stringify(canonicalSnapshot)
+      setSaveMessage(thumbnailFailed?'Cambios guardados. La miniatura se actualizará al volver a guardar.':'Guardado')
+      return reconcileDirty()
+    } catch {setEditorError('No se pudo confirmar el guardado. Tu borrador se conserva. Comprueba la versión actual antes de volver a intentarlo.');return false}
     finally {clearTimeout(timeout);if(saveAbortRef.current===controller)saveAbortRef.current=null;saveLockRef.current=false;if(generation===sessionRef.current)setSaving(false)}
   },[])
+
+  const saveAndContinue = async (request: EditorLeaveRequest) => {
+    const allChangesSaved = await handleSave()
+    if (pendingNavigationRef.current !== request) return
+    if (allChangesSaved) continueLeave(request)
+    else setLeaveTarget(null)
+  }
 
   const handleDeleteTemplate=useCallback(async()=>{
     const current=templateRef.current;if(!current||deleteAbortRef.current)return
@@ -855,8 +964,10 @@ function DocumentEditorWorkspace() {
       canvas.setCursor('default')
       canvas.defaultCursor = 'default'
 
-      // Enter text editing mode
-      text.enterEditing()
+      if (dynField) {
+        setRightTab('properties')
+        setPanelOpen(true)
+      } else text.enterEditing()
       canvas.renderAll()
       historyRef.current?.save()
       refreshObjectList()
@@ -1069,21 +1180,16 @@ function DocumentEditorWorkspace() {
 
   const orderSelection=useCallback((direction:'up'|'down'|'front'|'back')=>{
     const canvas=fabricRef.current;if(!canvas)return
-    const objects=editorSelection(canvas);if(objects.some(isObjectLocked))return
-    canvas.discardActiveObject()
-    const sorted=[...objects].sort((a,b)=>canvas.getObjects().indexOf(a)-canvas.getObjects().indexOf(b))
-    if(direction==='up'||direction==='front')sorted.reverse()
-    for(const object of sorted){const collection=object.parent||canvas,items=collection.getObjects(),index=items.indexOf(object),min=object.parent?0:items.filter(o=>!isDocumentObject(o)).length
-      collection.moveObjectTo(object,direction==='front'?items.length-1:direction==='back'?min:Math.max(min,index+(direction==='up'?1:-1)))}
-    if(objects.length)canvas.setActiveObject(objects.length===1?objects[0]:new fabricCoreRef.current!.ActiveSelection(objects,{canvas}))
-    canvas.requestRenderAll();pushHistory()
+    if (moveEditorLayers(canvas, editorSelection(canvas), direction)) pushHistory()
   },[pushHistory])
   const bringForward=()=>orderSelection('up'),sendBackward=()=>orderSelection('down'),bringToFront=()=>orderSelection('front'),sendToBack=()=>orderSelection('back')
 
   const toggleLock = useCallback(() => {
-    const objects=fabricRef.current?editorSelection(fabricRef.current):[]
-    const locked=!objects.every(o=>o.lockMovementX)
-    objects.forEach(o=>applyObjectLock(o,locked));fabricRef.current?.requestRenderAll();pushHistory()
+    const canvas = fabricRef.current
+    if (!canvas) return
+    const objects = editorSelection(canvas)
+    setEditorLayerLocks(canvas, objects, !objects.every(isObjectLocked))
+    pushHistory()
   },[pushHistory])
   const handleAlign = useCallback((alignment:string)=>{if(fabricRef.current){alignEditorSelection(fabricRef.current,alignment,alignToPage||editorSelection(fabricRef.current).length===1);pushHistory()}},[alignToPage,pushHistory])
 
@@ -1096,6 +1202,35 @@ function DocumentEditorWorkspace() {
     canvas.renderAll()
     pushHistory()
   }, [selectedObj, pushHistory])
+
+  const inspectPreviewLayer = (objectId: string) => {
+    const canvas = fabricRef.current
+    if (!canvas || !fabricCoreRef.current) return
+    const { Group } = fabricCoreRef.current
+    const findLayer = (objects: FabricObject[]): FabricObject | undefined => {
+      for (const object of objects) {
+        if ((object as FabricObject & { objectId?: string }).objectId === objectId) return object
+        if (object instanceof Group) {
+          const match = findLayer(object.getObjects())
+          if (match) return match
+        }
+      }
+    }
+    const match = findLayer(canvas.getObjects().filter(isDocumentObject))
+    const layer = match && resolveEditorLayerTarget(match)
+    setProof(null)
+    if (!layer) { setEditorError('La capa cambió. Abre de nuevo la vista previa para revisarla.'); return }
+    for (let group: FabricObject | undefined = editingGroup || undefined; group; group = group.parent) group.set({ interactive: false })
+    for (let parent = layer.parent; parent; parent = parent.parent) parent.set({ interactive: true, subTargetCheck: true })
+    setEditingGroup(layer.parent || null)
+    selectEditorLayers(canvas, [layer])
+    setRightTab('properties')
+    setPanelOpen(true)
+    requestAnimationFrame(() => {
+      const panel = inspectorRef.current
+      if (panel) { panel.scrollTop = 0; panel.focus({ preventScroll: true }) }
+    })
+  }
 
   // ─── Background color ─────────────────────────────────────────────────
   const handleBgColorChange = useCallback((color: string) => {
@@ -1179,6 +1314,7 @@ function DocumentEditorWorkspace() {
   const handleZoomIn = useCallback(() => {
     const mod = fabricModRef.current
     if (!fabricRef.current || !mod) return
+    fitPage.current = false
     const z = mod.zoomIn(fabricRef.current, mod.ZOOM_BTN_STEP)
     setZoom(z)
   }, [])
@@ -1186,6 +1322,7 @@ function DocumentEditorWorkspace() {
   const handleZoomOut = useCallback(() => {
     const mod = fabricModRef.current
     if (!fabricRef.current || !mod) return
+    fitPage.current = false
     const z = mod.zoomOut(fabricRef.current, mod.ZOOM_BTN_STEP)
     setZoom(z)
   }, [])
@@ -1211,7 +1348,7 @@ function DocumentEditorWorkspace() {
   // All entry points execute this registry against the live Fabric selection.
   const getCommandState=():EditorCommandState=>{
     const canvas=fabricRef.current,objects=canvas?editorSelection(canvas):[],only=objects.length===1?objects[0]:null
-    return {ready:fabricReady,busy:restoring||commandPending||uploading||!!historyRef.current?.busy||commandBusyRef.current||!!uploadAbortRef.current,saving,count:objects.length,objectCount:canvas?canvas.getObjects().filter(o=>isDocumentObject(o)&&o.visible&&o.selectable).length:0,locked:objects.some(isObjectLocked),allLocked:objects.length>0&&objects.every(isObjectLocked),image:!!only&&!!imageEditingTarget(only),group:!!only&&isInstance(only,'Group')&&!imageFrameChild(only),clipboard:clipboardRef.current.length>0,canUndo,canRedo,alignToPage}
+    return {ready:fabricReady,busy:restoring||commandPending||uploading||!!historyRef.current?.busy||commandBusyRef.current||!!uploadAbortRef.current,saving,count:objects.length,objectCount:canvas?canvas.getObjects().filter(o=>isDocumentObject(o)&&o.visible&&o.selectable).length:0,locked:objects.some(isObjectLocked),allLocked:objects.length>0&&objects.every(isObjectLocked),image:!!only&&!!imageEditingTarget(only),group:!!only&&isInstance(only,'Group')&&!imageFrameChild(only),clipboard:clipboardRef.current.length>0,canUndo:canUndo||renaming,canRedo:canRedo&&!renaming,alignToPage}
   }
   const visibleCenter=()=>{
     const canvas=fabricRef.current,fc=fabricCoreRef.current;if(!canvas||!fc)return undefined
@@ -1241,55 +1378,111 @@ function DocumentEditorWorkspace() {
     distributeH:()=>{if(fabricRef.current){distributeEditorSelection(fabricRef.current,'x');pushHistory()}},
     distributeV:()=>{if(fabricRef.current){distributeEditorSelection(fabricRef.current,'y');pushHistory()}},
     selectAll:()=>{const canvas=fabricRef.current,fc=fabricCoreRef.current;if(!canvas||!fc)return;const objects=canvas.getObjects().filter(o=>isDocumentObject(o)&&o.selectable&&o.visible);canvas.discardActiveObject();if(objects.length)canvas.setActiveObject(objects.length===1?objects[0]:new fc.ActiveSelection(objects,{canvas}));canvas.requestRenderAll()},
-    fit:()=>{const canvas=fabricRef.current,mod=fabricModRef.current;if(canvas&&mod)setZoom(mod.zoomToFit(canvas))},
-    zoomIn:handleZoomIn,zoomOut:handleZoomOut,zoom100:()=>{const canvas=fabricRef.current,fc=fabricCoreRef.current;if(canvas&&fc){canvas.zoomToPoint(new fc.Point(canvas.width/2,canvas.height/2),1);setZoom(1)}},
+    fit:()=>{const canvas=fabricRef.current,mod=fabricModRef.current;if(canvas&&mod){fitPage.current=true;setZoom(mod.zoomToFit(canvas));forceRender()}},
+    fitSelection:()=>{const canvas=fabricRef.current,mod=fabricModRef.current;if(canvas&&mod){fitPage.current=false;setZoom(mod.zoomToSelection(canvas));forceRender()}},
+    preview: () => {
+      const canvas = fabricRef.current, mod = fabricModRef.current, current = templateRef.current
+      if (!canvas || !mod || !current) return
+      flushSync(() => commitFocusedEditorDraft(canvas, surfaceRef.current))
+      const captured = captureDocument()
+      if (!captured) return
+      setProof({
+        ...current, name: captured.name.trim() || current.name, canvas_json: captured.canvasJson,
+        page_width: captured.pageWidth, page_height: captured.pageHeight,
+        fields_used: mod.extractFieldsUsed(canvas),
+      })
+    },
+    shortcuts: () => setShowShortcuts(true),
+    zoomIn:handleZoomIn,zoomOut:handleZoomOut,zoom100:()=>{const canvas=fabricRef.current,fc=fabricCoreRef.current;if(canvas&&fc){fitPage.current=false;canvas.zoomToPoint(new fc.Point(canvas.width/2,canvas.height/2),1);setZoom(1)}},
     grid:()=>setShowGrid(value=>!value),rulers:()=>setShowRulers(value=>!value),margins:()=>setShowMargins(value=>!value),
-    export:()=>setShowExportMenu(true),saveCopy:()=>handleSave(true),deleteTemplate:()=>setDeleteConfirm(true),cancel:cancelEditorGesture,
+    export:()=>setShowExportMenu(true),saveCopy:()=>handleSave(true),deleteTemplate:()=>setDeleteConfirm(true),
+    cancel: () => {
+      if (drawerOpen && !docked && !contextMenu && !showTablePicker && !showDynamicFields) {
+        setDrawerOpen(false)
+        surfaceRef.current?.querySelector<HTMLButtonElement>('[data-panel-toggle]')?.focus()
+      } else cancelEditorGesture()
+    },
   }
   const runCommand=(id:EditorCommandId,invocation:EditorCommandInvocation={})=>executeEditorCommand(id,getCommandState(),commandHandlers,invocation)
+  const applyDesign = async (choice: DesignChoice) => {
+    const canvas = fabricRef.current, mod = fabricModRef.current
+    if (!canvas || !mod || getCommandState().busy || saving || !fabricReady) return
+    const next = buildDocumentDesign(choice)
+    const generation = sessionRef.current
+    setDesignConfirm(null)
+    await runResourceCommand(async () => {
+      try {
+        cancelEditorGesture()
+        flushSync(() => commitFocusedEditorDraft(canvas, surfaceRef.current))
+        const bg = await mod.loadTemplateToCanvas(canvas, next.canvas_json, next.page_width, next.page_height, clipboardAbortRef.current.signal)
+        if (generation !== sessionRef.current || canvas !== fabricRef.current) return
+        canvas.backgroundColor = pasteboardColor
+        documentSettingsRef.current = {
+          ...documentSettingsRef.current, pageWidth: next.page_width, pageHeight: next.page_height,
+          background: bg, userGuides: [],
+        }
+        setPageWidth(next.page_width)
+        setPageHeight(next.page_height)
+        setBackground(bg)
+        setUserGuides([])
+        setSelectedObjects([])
+        setEditingGroup(null)
+        setRightTab('properties')
+        setDrawerOpen(false)
+        setEditorError('')
+        fitPage.current = true
+        setZoom(mod.zoomToFit(canvas))
+        pushHistory()
+      } catch {
+        if (generation === sessionRef.current) setEditorError('No se pudo preparar el diseño. Vuelve a intentarlo.')
+      }
+    })
+  }
   const commandState=getCommandState()
   const command=(id:EditorCommandId)=>resolveEditorCommand(id,commandState)
   latestActionsRef.current={command:runCommand,changed:()=>{refreshObjectList();reconcileDirty()},cancel:cancelEditorGesture}
 
   // ─── Loading ──────────────────────────────────────────────────────────
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full bg-slate-50">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm text-slate-600">Cargando editor...</p>
-        </div>
-      </div>
-    )
+    return <div role="status" className="flex h-full flex-col items-center justify-center gap-3 bg-slate-50">
+      <div aria-hidden className="h-7 w-7 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent motion-reduce:animate-none" />
+      <p className="text-sm text-slate-600">Cargando editor…</p>
+    </div>
   }
 
   if (!template) {
-    return (
-      <div className="flex items-center justify-center h-full bg-slate-50">
-        <div className="space-y-3 text-center"><p role="alert" className="text-slate-600">{editorError||'Plantilla no encontrada'}</p><button className="min-h-11 rounded-xl border px-4" onClick={()=>setLoadNonce(n=>n+1)}>Reintentar</button><button className="min-h-11 rounded-xl px-4 text-emerald-700" onClick={()=>router.push('/dashboard/documents')}>Volver a plantillas</button></div>
-      </div>
-    )
+    return <div className="flex h-full items-center justify-center overflow-y-auto bg-slate-50 p-4">
+      <section className="my-auto max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+        <AlertCircle className="mx-auto mb-4 h-7 w-7 text-amber-600" />
+        <h1 className="text-base font-semibold text-slate-900">Plantilla no disponible</h1>
+        <p role="alert" className="mt-2 break-words text-sm leading-relaxed text-slate-600">
+          {editorError || 'No se ha encontrado la plantilla en esta cuenta.'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2 text-sm font-medium">
+          <button className="min-h-11 rounded-xl bg-emerald-700 px-4 text-white hover:bg-emerald-800" onClick={() => setLoadNonce(n => n + 1)}>Reintentar</button>
+          <button className="min-h-11 rounded-xl px-4 text-slate-700 hover:bg-slate-100" onClick={() => router.push('/dashboard/documents')}>Volver a plantillas</button>
+        </div>
+      </section>
+    </div>
   }
 
   const zoomPercent = Math.round(zoom * 100)
+  const views = { grid: showGrid, rulers: showRulers, margins: showMargins }
+  const wideTools = hasContextBar(surfaceWidth)
+  const toolClass = (active = false) => 'flex w-full shrink-0 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-medium transition-colors disabled:opacity-40 motion-reduce:transition-none ' +
+    (wideTools ? 'h-12' : 'h-11') + (active ? ' bg-emerald-50 text-emerald-800' : ' text-slate-600 hover:bg-slate-100 hover:text-slate-900')
+  const hint = activeTool === 'pencil' ? 'Dibujo libre · Esc para terminar'
+    : drawingTool ? 'Mayús mantiene la proporción'
+    : activeTool === 'text' ? 'Haz clic o arrastra para escribir'
+    : hasSelection ? selectedObjects.length + (selectedObjects.length === 1 ? ' seleccionado' : ' seleccionados')
+    : 'Arrastra desde una regla para crear una guía'
 
   // Constants for rendering (from module or defaults)
   const SYSTEM_FONTS = fabricModRef.current?.SYSTEM_FONTS ?? ['Arial', 'Helvetica', 'Times New Roman', 'Georgia', 'Verdana', 'Courier New']
   const GOOGLE_FONTS = fabricModRef.current?.GOOGLE_FONTS ?? ['Roboto', 'Open Sans', 'Montserrat', 'Poppins']
-  const DYNAMIC_FIELD_CATEGORIES = (() => {
-    const base = (fabricModRef.current?.DYNAMIC_FIELD_CATEGORIES ?? []) as Array<{ label: string; fields: Array<{ key: string; label: string; template: string }> }>
-    if (customFields.length === 0) return base
-    const personalizados = {
-      label: 'Personalizados',
-      fields: customFields.map(f => ({
-        key: f.slug,
-        label: f.name,
-        template: `{{${f.slug}}}`,
-      })),
-    }
-    return [...base, personalizados]
-  })()
+  const DYNAMIC_FIELD_CATEGORIES = documentFieldCategories(fabricModRef.current?.DYNAMIC_FIELD_CATEGORIES ?? [], customFields)
   const PAGE_SIZES = fabricModRef.current?.PAGE_SIZES ?? {}
+  fieldCategoriesRef.current = DYNAMIC_FIELD_CATEGORIES
   const GRID_SIZES = fabricModRef.current?.GRID_SIZES ?? [10, 20, 40, 50]
   const MM_TO_PX = fabricModRef.current?.MM_TO_PX ?? 2
   const GUIDE_COLOR = fabricModRef.current?.GUIDE_COLOR ?? '#10b981'
@@ -1297,61 +1490,84 @@ function DocumentEditorWorkspace() {
 
   return (
     <EditorDesignProvider canvas={fabricRef.current}><div ref={surfaceRef} className="clarin-document-editor relative flex h-full min-h-0 flex-col overflow-hidden bg-slate-50 text-slate-800">
-      {/* Hidden elements to pass state to canvas afterRender */}
-      <div id="__showGrid" data-show={String(showGrid)} data-size={String(gridSize)} className="hidden" />
-
-      <header className="z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-2">
-        <button aria-label="Volver a plantillas" title="Volver a plantillas" onClick={()=>requestLeave('/dashboard/documents')} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-slate-100"><ArrowLeft className="h-5 w-5"/></button>
+      <header className="z-20 flex shrink-0 flex-wrap items-center gap-x-1 border-b border-slate-200 bg-white px-2 py-1.5">
+        <button aria-label="Volver a plantillas" title="Volver a plantillas" onClick={() => requestLeave('/dashboard/documents')}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"><ArrowLeft className="h-5 w-5" /></button>
         <div className="min-w-36 flex-1">
-          <input aria-label="Nombre de la plantilla" maxLength={200} value={templateName} onChange={e=>setTemplateName(e.target.value)} className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:border-slate-200 focus:border-emerald-500"/>
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-xs text-slate-500"><span>{pageWidth} × {pageHeight} mm</span><span aria-live="polite">{!fabricReady?(imageLoadError||editorError?'Carga incompleta':'Cargando recursos…'):saving?'Guardando…':dirty?'Cambios sin guardar':saveMessage||'Todos los cambios guardados'}</span></p>
+          <input key={templateName} aria-label="Nombre de la plantilla" maxLength={200} defaultValue={templateName} disabled={!fabricReady || restoring}
+            onChange={e => trackTitle(e.currentTarget.value !== templateName)}
+            onBlur={e => commitTitle(e.currentTarget.value)}
+            className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:border-slate-200 focus:border-emerald-500" />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 pb-1 text-[11px] text-slate-500">
+            <span className={surfaceWidth < 360 ? 'sr-only' : ''}>{pageWidth} × {pageHeight} mm</span>
+            <span aria-live="polite" className="flex min-w-0 items-center gap-1">
+              {fabricReady && !saving && !dirty && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-emerald-600" />}
+              {dirty && !saving && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+              {!fabricReady ? (imageLoadError || editorError ? 'Carga incompleta' : 'Cargando recursos…')
+                : saving ? 'Guardando…' : dirty ? 'Cambios sin guardar' : saveMessage || 'Todos los cambios guardados'}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-1">
-          <button aria-label="Deshacer" title="Deshacer (Ctrl+Z)" disabled={command('undo').disabled} onClick={()=>void runCommand('undo')} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100 disabled:opacity-30"><Undo2 className="h-4 w-4"/></button>
-          <button aria-label="Rehacer" title="Rehacer (Ctrl+Mayús+Z)" disabled={command('redo').disabled} onClick={()=>void runCommand('redo')} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100 disabled:opacity-30"><Redo2 className="h-4 w-4"/></button>
-          <button disabled={command('export').disabled} onClick={()=>runCommand('export')} className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 text-sm font-medium hover:bg-slate-50 disabled:opacity-40"><Download className="h-4 w-4"/><span className="hidden sm:inline">Exportar</span></button>
-          <button disabled={command('save').disabled} onClick={()=>void runCommand('save')} className="flex min-h-11 items-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><Save className="h-4 w-4"/>{saving?'Guardando…':'Guardar'}</button>
-          <button aria-label="Más acciones" title="Más acciones" onClick={e=>{const r=e.currentTarget.getBoundingClientRect();setContextMenu({x:r.right-288,y:r.bottom+6,documentActions:true})}} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100"><MoreHorizontal className="h-5 w-5"/></button>
+        <div className={'flex items-center ' + (surfaceWidth < 584 ? 'basis-full justify-between' : 'gap-1')}>
+          <button aria-label="Deshacer" title="Deshacer (Ctrl+Z)" disabled={command('undo').disabled} onClick={() => void runCommand('undo')} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100 disabled:opacity-30"><Undo2 className="h-4 w-4" /></button>
+          <button aria-label="Rehacer" title="Rehacer (Ctrl+Mayús+Z)" disabled={command('redo').disabled} onClick={() => void runCommand('redo')} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100 disabled:opacity-30"><Redo2 className="h-4 w-4" /></button>
+          <button aria-label="Vista previa" title="Vista previa (P)" disabled={command('preview').disabled} onClick={() => runCommand('preview')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl px-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40">
+            <Eye className="h-4 w-4" />{surfaceWidth >= 870 && 'Vista previa'}
+          </button>
+          <button aria-label="Exportar" title="Exportar" disabled={command('export').disabled} onClick={() => runCommand('export')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl border border-slate-200 px-2.5 text-sm font-medium hover:bg-slate-50 disabled:opacity-40">
+            <Download className="h-4 w-4" />{surfaceWidth >= 680 && 'Exportar'}
+          </button>
+          <button aria-label={saving ? 'Guardando…' : 'Guardar'} disabled={command('save').disabled} onClick={() => void runCommand('save')} className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">
+            {surfaceWidth >= 346 && <Save className="h-4 w-4" />}{saving && surfaceWidth >= 380 ? 'Guardando…' : 'Guardar'}
+          </button>
+          <button aria-label="Más acciones" title="Más acciones" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setContextMenu({ x: r.right - 288, y: r.bottom + 6, documentActions: true }) }} className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-slate-100"><MoreHorizontal className="h-5 w-5" /></button>
         </div>
       </header>
       {imageLoadError&&<DocumentResourceAlert error={imageLoadError} onRetry={()=>setLoadNonce(n=>n+1)}/>}
       {editorError&&<div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800"><AlertCircle className="h-4 w-4 shrink-0"/><span className="flex-1">{editorError}</span>{!fabricReady&&<button className="min-h-11 rounded-lg border border-rose-200 px-3" onClick={()=>setLoadNonce(n=>n+1)}>Reintentar</button>}{fabricReady&&<button aria-label="Cerrar aviso" className="h-11 w-11" onClick={()=>setEditorError('')}><X className="mx-auto h-4 w-4"/></button>}</div>}
-      {conflict&&<div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900"><span className="flex-1">Otra sesión ha actualizado esta plantilla. Conserva tus cambios como una copia o carga la versión del servidor.</span><button className="min-h-11 rounded-xl border border-amber-300 px-3" onClick={()=>void handleSave(true)}>Guardar como copia</button><button className="min-h-11 rounded-xl border border-amber-300 px-3" onClick={()=>setLeaveTarget('reload')}>Cargar versión actual</button></div>}
-      <div role="toolbar" aria-label="Vista del documento" data-document-toolbar className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-3 py-1">
-        <div className="flex shrink-0 items-center rounded-xl border border-slate-200">
-          <button title="Alejar" aria-label="Alejar" disabled={command('zoomOut').disabled} onClick={()=>runCommand('zoomOut')} className="h-11 w-10"><ZoomOut className="mx-auto h-4 w-4"/></button>
-          <button title="Restablecer zoom al 100%" disabled={command('zoom100').disabled} onClick={()=>runCommand('zoom100')} className="min-h-11 min-w-14 text-xs font-medium">{zoomPercent}%</button>
-          <button title="Acercar" aria-label="Acercar" disabled={command('zoomIn').disabled} onClick={()=>runCommand('zoomIn')} className="h-11 w-10"><ZoomIn className="mx-auto h-4 w-4"/></button>
+      {conflict && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+        <AlertCircle className="h-4 w-4 shrink-0" />
+        <p className="min-w-0 flex-1 basis-56">Otra sesión actualizó esta plantilla. Tu borrador sigue aquí.</p>
+        <div className="flex flex-wrap gap-2">
+          <button className="min-h-11 rounded-xl border border-amber-300 bg-white px-2 text-xs font-semibold" disabled={saving}
+            onClick={() => void handleSave(true)}>Guardar como copia</button>
+          <button className="min-h-11 rounded-xl px-2 text-xs font-medium hover:bg-amber-100" disabled={saving}
+            onClick={() => setLeaveTarget('reload')}>Cargar versión actual</button>
         </div>
-        <button aria-label="Ajustar página" disabled={command('fit').disabled} onClick={()=>runCommand('fit')} className="min-h-11 shrink-0 whitespace-nowrap rounded-xl px-2 text-xs hover:bg-slate-100">{surfaceWidth<640?'Ajustar':'Ajustar página'}</button>
-        {(surfaceWidth>=640||editingGroup)&&<div data-editor-context-hint className={surfaceWidth<640?'order-last basis-full text-xs text-slate-500':'min-w-0 flex-1 text-xs text-slate-500'}>{editingGroup?<button onClick={cancelEditorGesture} className="min-h-11 text-emerald-700">← Salir del grupo</button>:activeTool==='pencil'?'Dibujo libre · Esc para terminar':drawingTool?'Arrastra para dibujar · Mayús mantiene proporción':activeTool==='text'?'Haz clic o arrastra un área para escribir':hasSelection?selectedObjects.length+' seleccionado'+(selectedObjects.length===1?'':'s'):'Selecciona un objeto o inserta uno desde la barra'}</div>}
-        <button title={panelOpen?'Ocultar panel':'Mostrar panel'} aria-label={panelOpen?'Ocultar panel':'Mostrar panel'} aria-expanded={panelOpen} onClick={()=>setPanelOpen(v=>!v)} className="ml-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-slate-100">{panelOpen?<PanelRightClose className="h-5 w-5"/>:<PanelRightOpen className="h-5 w-5"/>}</button>
-      </div>
+      </div>}
+      <EditorToolbar state={commandState} run={runCommand} views={views} width={surfaceWidth} zoom={zoomPercent}
+        panelOpen={panelOpen} togglePanel={() => setPanelOpen(open => !open)} editingGroup={!!editingGroup} hint={hint} />
       {/* ─── Main Area ───────────────────────────────────────────────── */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* ─── Left Toolbar ─────────────────────────────────────────── */}
-        <div className="w-14 overflow-y-auto bg-white border-r border-slate-200 flex flex-col items-center py-2 gap-1 flex-shrink-0 z-10">
-          {(['select','hand','text','rect','circle','triangle','pencil','line'] as const).map(id=>{
-            const action=command(id),label=(action.toolbarLabel||action.label)+(action.shortcut?' ('+action.shortcut+')':'')
-            return <button key={id} onClick={()=>runCommand(id)} title={label} aria-label={label} disabled={action.disabled} className={'p-2 rounded-lg transition disabled:opacity-40 '+(activeTool===id?'bg-emerald-50 text-emerald-700':'text-slate-600 hover:text-slate-800 hover:bg-slate-100')}><EditorCommandIcon name={action.icon}/></button>
+        <div role="toolbar" aria-label="Herramientas de diseño" aria-orientation="vertical"
+          onClick={() => { if (drawerOpen) setDrawerOpen(false) }}
+          className={`z-10 flex shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-slate-200 bg-white px-1 py-2 [scrollbar-width:thin] ${wideTools ? 'w-[72px]' : 'w-14'}`}>
+          {(['select','hand','text','rect','circle','triangle','pencil','line'] as const).map(id => {
+            const action = command(id), title = action.toolbarLabel || action.label
+            const label = title + (action.shortcut ? ' (' + action.shortcut + ')' : '')
+            return <button key={id} onClick={() => runCommand(id)} title={label} aria-label={label} aria-pressed={activeTool === id}
+              disabled={action.disabled} className={toolClass(activeTool === id)}>
+              <EditorCommandIcon name={action.icon} className="h-[18px] w-[18px]" />
+              {wideTools && <span className="tracking-tight">{id === 'hand' ? 'Mover' : id === 'pencil' ? 'Dibujo' : title}</span>}
+            </button>
           })}
-
-          {/* Image upload */}
-          <button onClick={()=>runCommand('image')} disabled={command('image').disabled} title="Subir imagen" className="p-2 rounded-lg text-slate-600 hover:text-slate-800 hover:bg-slate-100 transition">
-            <ImagePlus className="w-4 h-4" />
+          <hr className="my-1 w-7 border-slate-200" />
+          <button onClick={() => runCommand('image')} disabled={command('image').disabled} title="Subir imagen" aria-label="Subir imagen" className={toolClass()}>
+            <ImagePlus className="h-[18px] w-[18px]" />{wideTools && 'Imagen'}
           </button>
           <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={handleImageUpload} />
           <input ref={replaceImageInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={handleReplaceImageInput} />
 
           {/* Table */}
-          <div className="relative">
+          <div className="relative w-full">
             <button
               ref={tableButtonRef}
               onClick={() => { setShowTablePicker(!showTablePicker); setShowDynamicFields(false) }}
-              title="Tabla"
-              className={`p-2 rounded-lg transition ${showTablePicker ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:text-slate-800 hover:bg-slate-100'}`}
+              title="Tabla" aria-label="Tabla" aria-expanded={showTablePicker} disabled={command('rect').disabled}
+              className={toolClass(showTablePicker)}
             >
-              <Table2 className="w-4 h-4" />
+              <Table2 className="h-[18px] w-[18px]" />{wideTools && 'Tabla'}
             </button>
             {showTablePicker && (
               <EditorPopover anchor={tableButtonRef.current} label="Insertar tabla" width={320} onClose={()=>setShowTablePicker(false)}>
@@ -1382,54 +1598,36 @@ function DocumentEditorWorkspace() {
           </div>
 
           {/* Dynamic fields */}
-          <div className="relative">
+          <div className="relative w-full">
             <button
               ref={dynamicFieldsBtnRef}
               onClick={() => { setShowDynamicFields(!showDynamicFields); setShowTablePicker(false) }}
-              title="Campos dinámicos"
-              className={`p-2 rounded-lg transition ${showDynamicFields ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:text-slate-800 hover:bg-slate-100'}`}
+              title="Campos dinámicos" aria-label="Campos dinámicos" aria-expanded={showDynamicFields} disabled={command('text').disabled}
+              className={toolClass(showDynamicFields)}
             >
-              <Layers className="w-4 h-4" />
+              <Braces className="h-[18px] w-[18px]" />{wideTools && 'Campos'}
             </button>
             <DynamicFieldsPicker
               open={showDynamicFields}
               anchorRef={dynamicFieldsBtnRef}
-              categories={DYNAMIC_FIELD_CATEGORIES as any}
+              categories={DYNAMIC_FIELD_CATEGORIES}
               onSelect={(f) => { addDynamicField(f); setShowDynamicFields(false) }}
               onClose={() => setShowDynamicFields(false)}
             />
           </div>
 
-          <hr className="w-6 border-slate-200 my-1" />
-
-          {/* View toggles */}
-          <button disabled={command('grid').disabled} onClick={()=>runCommand('grid')} title="Grilla" className={`p-2 rounded-lg transition ${showGrid ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:text-slate-800 hover:bg-slate-100'}`}>
-            <Grid3X3 className="w-4 h-4" />
+          <button type="button" title="Explorar diseños" aria-label="Explorar diseños" disabled={!fabricReady || commandState.busy}
+            className={toolClass(panelOpen && rightTab === 'designs')} onClick={() => { setRightTab('designs'); setPanelOpen(true) }}>
+            <LayoutTemplate className="h-[18px] w-[18px]" />{wideTools && 'Diseños'}
           </button>
-          <button disabled={command('rulers').disabled} onClick={()=>runCommand('rulers')} title="Reglas" className={`p-2 rounded-lg transition ${showRulers ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:text-slate-800 hover:bg-slate-100'}`}>
-            <Ruler className="w-4 h-4" />
-          </button>
-          <button disabled={command('margins').disabled} onClick={()=>runCommand('margins')} title="Márgenes" className={`p-2 rounded-lg transition ${showMargins ? 'bg-emerald-50 text-emerald-700' : 'text-slate-600 hover:text-slate-800 hover:bg-slate-100'}`}>
-            <FlipVertical2 className="w-4 h-4" />
-          </button>
-
-          <hr className="w-6 border-slate-200 my-1" />
-
-          {hasSelection&&<>
-            {commandState.count>1&&<button title={command('alignTarget').label} aria-label={command('alignTarget').label} disabled={command('alignTarget').disabled} onClick={()=>runCommand('alignTarget')} className="p-2 text-[10px] text-emerald-700 disabled:opacity-40">{alignToPage?'Pág.':'Selec.'}</button>}
-            {(['alignLeft','alignCenterH','alignRight','alignTop','alignCenterV','alignBottom',...(commandState.count>=3?['distributeH','distributeV'] as const:[])] as const).map(id=>{const action=command(id);return <button key={id} aria-label={action.label} title={action.label+(commandState.count===1?' en página':'')} disabled={action.disabled} onClick={()=>runCommand(id)} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40"><EditorCommandIcon name={action.icon}/></button>})}
-            <hr className="my-1 w-6 border-slate-200"/>
-            {(['lock',...(commandState.count>1?['group'] as const:commandState.group?['ungroup'] as const:[]),'duplicate','delete'] as const).map(id=>{const action=command(id);return <button key={id} aria-label={action.label} title={action.label+(action.shortcut?' ('+action.shortcut+')':'')} disabled={action.disabled} onClick={()=>void runCommand(id)} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40"><EditorCommandIcon name={action.icon}/></button>})}
-          </>}
-
         </div>
 
         {/* ─── Canvas Area ──────────────────────────────────────────── */}
         <div
           ref={containerRef}
-          className="flex-1 relative overflow-hidden"
+          className="relative isolate min-w-0 flex-1 overflow-hidden"
           style={{ backgroundColor: pasteboardColor }}
-          onClick={() => { setShowDynamicFields(false); setShowTablePicker(false) }}
+          onClick={() => { setShowDynamicFields(false); setShowTablePicker(false); setDrawerOpen(false) }}
           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
           onDragOver={handleCanvasDragOver}
           onDragLeave={handleCanvasDragLeave}
@@ -1467,16 +1665,16 @@ function DocumentEditorWorkspace() {
                   document.addEventListener('mouseup', handleUp)
                 }}
               >
-                {Array.from({ length: Math.ceil(pageWidth) + 1 }, (_, i) => i).map(mm => (
+                {rulerSteps(pageWidth, zoom, fabricRef.current?.viewportTransform?.[4], fabricRef.current?.width).map(({ mm, major }) => (
                   <div key={mm} className="absolute bottom-0" style={{ left: `${mm * MM_TO_PX * zoom + (fabricRef.current?.viewportTransform?.[4] ?? 0)}px` }}>
-                    {mm % 10 === 0 ? (
+                    {major ? (
                       <>
                         <div className="w-px h-2.5 bg-slate-500" />
-                        <span className="text-[8px] text-slate-500 absolute -left-2 -top-2.5">{mm}</span>
+                        <span className="text-[9px] text-slate-500 absolute -left-2 -top-2.5">{mm}</span>
                       </>
-                    ) : mm % 5 === 0 ? (
+                    ) : (
                       <div className="w-px h-1.5 bg-slate-600" />
-                    ) : null}
+                    )}
                   </div>
                 ))}
               </div>
@@ -1508,16 +1706,16 @@ function DocumentEditorWorkspace() {
                   document.addEventListener('mouseup', handleUp)
                 }}
               >
-                {Array.from({ length: Math.ceil(pageHeight) + 1 }, (_, i) => i).map(mm => (
+                {rulerSteps(pageHeight, zoom, fabricRef.current?.viewportTransform?.[5], fabricRef.current?.height).map(({ mm, major }) => (
                   <div key={mm} className="absolute left-0" style={{ top: `${mm * MM_TO_PX * zoom + (fabricRef.current?.viewportTransform?.[5] ?? 0)}px` }}>
-                    {mm % 10 === 0 ? (
+                    {major ? (
                       <>
                         <div className="h-px w-2.5 bg-slate-500" />
-                        <span className="text-[8px] text-slate-500 absolute left-0 -top-1.5" style={{ writingMode: 'vertical-lr', transform: 'rotate(180deg)' }}>{mm}</span>
+                        <span className="text-[9px] text-slate-500 absolute left-0 -top-1.5" style={{ writingMode: 'vertical-lr', transform: 'rotate(180deg)' }}>{mm}</span>
                       </>
-                    ) : mm % 5 === 0 ? (
+                    ) : (
                       <div className="h-px w-1.5 bg-slate-600" />
-                    ) : null}
+                    )}
                   </div>
                 ))}
               </div>
@@ -1677,10 +1875,12 @@ function DocumentEditorWorkspace() {
               const scene = obj.getBoundingRect()
               const b={left:scene.left*zoom+vpt[4],top:scene.top*zoom+vpt[5],width:scene.width*zoom,height:scene.height*zoom}
               // Position above the textbox (or below if no space)
-              const toolbarH = 52
+              const toolbarH = 58
               let top = b.top - toolbarH - 4
               if (top < 4) top = b.top + b.height + 4
-              const left = Math.min(canvas.width-150,Math.max(150,b.left+b.width/2))
+              top = Math.max(0, Math.min(top, canvas.height - toolbarH))
+              const half = Math.min(canvas.width / 2, 163)
+              const left = Math.min(canvas.width - half, Math.max(half, b.left + b.width / 2))
               // Touch editingSelVersion to re-render on selection change
               void editingSelVersion
 
@@ -1731,12 +1931,13 @@ function DocumentEditorWorkspace() {
               }
 
               const hasSel = getSel()[0] < getSel()[1]
-              const btn = "h-7 w-7 flex items-center justify-center rounded-md text-slate-800 hover:bg-slate-100 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              const activeBtn = "bg-emerald-600 text-white hover:bg-emerald-500"
+              const buttonBase = "h-7 w-7 shrink-0 flex items-center justify-center rounded-md transition disabled:opacity-40 disabled:cursor-not-allowed"
+              const btn = buttonBase + " text-slate-800 hover:bg-slate-100"
+              const activeBtn = buttonBase + " bg-emerald-700 text-white hover:bg-emerald-800"
 
               return (
                 <div
-                  className="absolute flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200 shadow-2xl"
+                  className="absolute flex max-w-full items-center gap-0.5 overflow-x-auto px-1.5 py-1 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200 shadow-2xl"
                   style={{
                     left: `${left}px`,
                     top: `${top}px`,
@@ -1747,19 +1948,19 @@ function DocumentEditorWorkspace() {
                   onMouseDown={(e) => e.preventDefault()}
                 >
                   <button
-                    className={`${btn} ${styleActive('fontWeight', 'bold') ? activeBtn : ''}`}
+                    className={styleActive('fontWeight', 'bold') ? activeBtn : btn}
                     title="Negrita"
                     disabled={!hasSel}
                     onClick={toggleBold}
                   ><Bold className="w-3.5 h-3.5" /></button>
                   <button
-                    className={`${btn} ${styleActive('fontStyle', 'italic') ? activeBtn : ''}`}
+                    className={styleActive('fontStyle', 'italic') ? activeBtn : btn}
                     title="Cursiva"
                     disabled={!hasSel}
                     onClick={toggleItalic}
                   ><Italic className="w-3.5 h-3.5" /></button>
                   <button
-                    className={`${btn} ${styleActive('underline', true) ? activeBtn : ''}`}
+                    className={styleActive('underline', true) ? activeBtn : btn}
                     title="Subrayado"
                     disabled={!hasSel}
                     onClick={toggleUnderline}
@@ -1772,7 +1973,7 @@ function DocumentEditorWorkspace() {
                     <span className="text-xs font-bold">A+</span>
                   </button>
                   <div className="w-px h-5 bg-[#3a3a4d] mx-1" />
-                  <div className="w-28"><EditorColorPicker label="Color del texto seleccionado" value={obj.getSelectionStyles(...getSel(),true)?.[0]?.fill||obj.fill} onChange={setFill} allowNone={false}/></div>
+                  <div className="w-28 shrink-0"><EditorColorPicker label="Color del texto seleccionado" value={obj.getSelectionStyles(...getSel(),true)?.[0]?.fill||obj.fill} onChange={setFill} allowNone={false}/></div>
                 </div>
               )
             })()}
@@ -1816,6 +2017,7 @@ function DocumentEditorWorkspace() {
                   document.addEventListener('mousemove', handleMove)
                   document.addEventListener('mouseup', handleUp)
                 }}
+                onDoubleClick={() => setUserGuides(prev => prev.filter(g => g.id !== guide.id))}
                 onContextMenu={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -1859,6 +2061,7 @@ function DocumentEditorWorkspace() {
                   document.addEventListener('mousemove', handleMove)
                   document.addEventListener('mouseup', handleUp)
                 }}
+                onDoubleClick={() => setUserGuides(prev => prev.filter(g => g.id !== guide.id))}
                 onContextMenu={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -1891,28 +2094,40 @@ function DocumentEditorWorkspace() {
         </div>
 
         {/* ─── Right Panel ──────────────────────────────────────────── */}
-        <>{panelOpen&&<aside aria-label="Propiedades y capas" className={'flex min-h-0 w-72 max-w-[calc(100%-56px)] flex-shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white '+(surfaceWidth<900?'absolute inset-y-0 right-0 z-30 shadow-2xl':'z-10')}>
-          {/* Tabs */}
-          <div className="flex border-b border-slate-200">
-            <button
-              onClick={() => setRightTab('properties')}
-              className={`flex-1 py-2.5 text-xs font-medium transition ${rightTab === 'properties' ? 'text-emerald-700 border-b-2 border-emerald-500' : 'text-slate-500 hover:text-slate-700'}`}
-            >
-              Propiedades
-            </button>
-            <button
-              onClick={() => setRightTab('layers')}
-              className={`flex-1 py-2.5 text-xs font-medium transition ${rightTab === 'layers' ? 'text-emerald-700 border-b-2 border-emerald-500' : 'text-slate-500 hover:text-slate-700'}`}
-            >
-              Capas ({allObjects.length})
-            </button>
+        {panelOpen && <aside aria-label="Propiedades y capas"
+          className={'flex min-h-0 flex-shrink-0 flex-col overflow-hidden border-l border-slate-200 bg-white ' + (docked ? 'z-10' : 'absolute inset-y-0 right-0 z-30 shadow-2xl')}
+          style={{ width: EDITOR_PANEL_WIDTH, maxWidth: docked ? undefined : 'calc(100% - 20px)' }}>
+          <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 px-2 py-1.5">
+            {([
+              { key: 'properties', label: 'Propiedades', Icon: Settings2 },
+              { key: 'layers', label: 'Capas (' + allObjects.length + ')', Icon: Layers },
+              { key: 'designs', label: 'Diseños', Icon: LayoutTemplate },
+            ] as const).map(({ key, label, Icon }) => <button key={key} type="button" aria-pressed={rightTab === key} onClick={() => setRightTab(key)}
+              className={`flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition-colors motion-reduce:transition-none ${rightTab === key ? 'bg-emerald-50 text-emerald-800' : 'text-slate-600 hover:bg-slate-100'}`}>
+              <Icon className="h-4 w-4" />{label}
+            </button>)}
+            {!docked && <button type="button" onClick={() => setDrawerOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100" aria-label="Cerrar panel"><X className="h-4 w-4" /></button>}
           </div>
-
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            {rightTab === 'properties' ? (
+          <div key={rightTab} ref={inspectorRef} tabIndex={-1} inert={!fabricReady || commandState.busy} className="min-w-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 outline-none [scrollbar-width:thin]">
+            {rightTab === 'designs' ? (
+              <EditorDesignLibrary disabled={!fabricReady || saving || commandState.busy} onApply={choice => {
+                if (allObjects.length || background.imageUrl || background.color.toUpperCase() !== '#FFFFFF' || userGuides.length || dirty) setDesignConfirm(choice)
+                else void applyDesign(choice)
+              }} />
+            ) : rightTab === 'properties' ? (
               selectedObj ? (
-                <><div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold">{(selectedObj as any).elementName||'Objeto'}</span><button onClick={()=>runCommand('lock')} disabled={command('lock').disabled} className="min-h-11 rounded-lg px-2 text-xs text-slate-600">{isObjectLocked(selectedObj)?'Desbloquear':'Bloquear'}</button></div><fieldset disabled={isObjectLocked(selectedObj)} className="space-y-4 disabled:opacity-60"><PropertiesContent key={(selectedObj as any).objectId}
+                <>
+                  <div className="flex min-h-11 min-w-0 items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-sm font-semibold" title={layerLabel(selectedObj)}>{layerLabel(selectedObj)}</span>
+                    <button aria-label={isObjectLocked(selectedObj) ? 'Desbloquear capa' : 'Bloquear capa'} title={command('lock').label}
+                      onClick={() => runCommand('lock')} disabled={command('lock').disabled || editingText}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100">
+                      {isObjectLocked(selectedObj) ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <fieldset disabled={isObjectLocked(selectedObj)} className="min-w-0 space-y-4 disabled:opacity-60"><PropertiesContent key={(selectedObj as any).objectId}
                   selectedObj={selectedObj}
+                  fieldCategories={DYNAMIC_FIELD_CATEGORIES}
                   updateProp={updateProp}
                   pushHistory={pushHistory}
                   isInstance={isInstance}
@@ -1929,6 +2144,7 @@ function DocumentEditorWorkspace() {
                   copiedFieldFormatRef={copiedFieldFormatRef}
                 /></fieldset></>
               ) : selectedObjects.length > 1 ? (
+                <fieldset disabled={commandState.locked} className="min-w-0 space-y-3 disabled:opacity-60">
                 <MultiSelectProperties
                   selectedObjects={selectedObjects}
                   fabricRef={fabricRef}
@@ -1936,12 +2152,21 @@ function DocumentEditorWorkspace() {
                   isInstance={isInstance}
                   copiedFieldFormatRef={copiedFieldFormatRef}
                 />
+                </fieldset>
               ) : (
                 <DocumentProperties
                   pageWidth={pageWidth}
                   pageHeight={pageHeight}
                   background={background}
                   handleBgColorChange={handleBgColorChange}
+                  onApplyPalette={(source, next) => {
+                    const canvas = fabricRef.current
+                    if (!canvas || getCommandState().busy || saving) return
+                    if (applyDesignPalette(canvas.getObjects(), source, next)) {
+                      handleBgColorChange(DESIGN_PALETTES[next].paper)
+                      pushHistory()
+                    }
+                  }}
                   handleBgImageUpload={handleBgImageUpload}
                   bgFileInputRef={bgFileInputRef}
                   setBackground={setBackground}
@@ -1965,6 +2190,7 @@ function DocumentEditorWorkspace() {
                     const canvas = fabricRef.current
                     if (fabricMod && canvas) {
                       fabricMod.resizePageRect(canvas, w, h)
+                      if (fitPage.current) setZoom(fabricMod.zoomToFit(canvas))
                       documentSettingsRef.current={...documentSettingsRef.current,pageWidth:w,pageHeight:h}
                       setPageWidth(w)
                       setPageHeight(h)
@@ -1974,21 +2200,51 @@ function DocumentEditorWorkspace() {
                 />
               )
             ) : (
-              <EditorLayers objects={allObjects} selected={selectedObjects} canvas={fabricRef.current} onChange={pushHistory} onEditGroup={setEditingGroup}/>
+              <EditorLayers objects={allObjects} selected={selectedObjects} canvas={fabricRef.current} onChange={pushHistory} onEditGroup={group => {
+                if (editingGroup && editingGroup !== group && !group?.isDescendantOf(editingGroup)) {
+                  let previous: FabricObject | undefined = editingGroup
+                  while (previous && previous !== group) { previous.set({ interactive: false }); previous = previous.parent }
+                }
+                setEditingGroup(group)
+              }}/>
             )}
           </div>
-        </aside>}</>
+        </aside>}
       </div>
 
+      {!wideTools && <div role="toolbar" aria-label={hasSelection ? 'Acciones de selección' : 'Ayudas de diseño'}
+        className="flex shrink-0 items-center justify-evenly overflow-x-auto border-t border-slate-200 bg-white px-1 py-1">
+        {hasSelection
+          ? <EditorSelectionTools state={commandState} run={runCommand} compact />
+          : <EditorViewTools views={views} state={commandState} run={runCommand} />}
+      </div>}
+
+      {proof && <DesignPreviewDialog template={proof} onClose={() => setProof(null)} onSelectLayer={inspectPreviewLayer} />}
+      {showShortcuts && <EditorShortcutsDialog state={commandState} onClose={() => setShowShortcuts(false)} />}
+      {designConfirm && <EditorConfirmDialog title="Reemplazar diseño de página" onCancel={() => setDesignConfirm(null)}
+        actions={<>
+          <button className="min-h-11 rounded-xl border px-3" onClick={() => setDesignConfirm(null)}>Cancelar</button>
+          <button className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" disabled={saving || commandState.busy}
+            onClick={() => void applyDesign(designConfirm)}>Reemplazar diseño</button>
+        </>}>
+        «{DOCUMENT_DESIGNS[designConfirm.id].name}» sustituirá el tamaño de página, el fondo, las guías y las capas actuales ({allObjects.length}).
+        Podrás deshacer este cambio antes de salir. Guarda la plantilla para conservarlo.
+      </EditorConfirmDialog>}
       {contextMenu&&<EditorCommandMenu state={commandState} point={contextMenu} documentActions={!!contextMenu.documentActions} onClose={()=>setContextMenu(null)} onCommand={id=>{void runCommand(id,{point:contextMenu.scene||visibleCenter()})}}/>}
       {imageEditorTarget&&<ImageDraft image={imageEditorTarget.image} frame={imageEditorTarget.frame} canvas={fabricRef.current} anchor={null} point={imageEditorTarget.point} onClose={()=>setImageEditorTarget(null)} onCommit={pushHistory}/>}
       {showExportMenu&&fabricRef.current&&<DocumentExportDialog canvas={fabricRef.current} templateName={templateName} pageWidth={pageWidth} pageHeight={pageHeight} onClose={()=>setShowExportMenu(false)}/>}
-      {leaveTarget&&<EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}}>Seguir editando</button><button className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700" onClick={()=>{const target=leaveTarget;continueLeave(target)}}>Descartar cambios</button><button disabled={saving} className="min-h-11 rounded-xl bg-emerald-600 px-3 text-white disabled:opacity-50" onClick={async()=>{if(await handleSave()){const target=leaveTarget;continueLeave(target)}}}>Guardar y continuar</button></>}>Guarda esta versión antes de salir o descarta tus cambios para continuar.</EditorConfirmDialog>}
+      {leaveRequest && <EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={() => setLeaveTarget(null)} actions={<>
+        <button className="min-h-11 rounded-xl border px-3" onClick={() => setLeaveTarget(null)}>Seguir editando</button>
+        <button disabled={saving} className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700 disabled:opacity-50" onClick={() => continueLeave(leaveRequest)}>Descartar cambios</button>
+        <button disabled={saving} className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" onClick={() => void saveAndContinue(leaveRequest)}>Guardar y continuar</button>
+      </>}>
+        {saving ? 'Guardando la plantilla… Puedes seguir editando para cancelar la salida.' : 'Guarda esta versión antes de salir o descarta tus cambios para continuar.'}
+      </EditorConfirmDialog>}
       {deleteConfirm&&<EditorConfirmDialog title="Eliminar esta plantilla" onCancel={()=>setDeleteConfirm(false)} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>setDeleteConfirm(false)}>Cancelar</button><button disabled={deleting} className="min-h-11 rounded-xl bg-rose-600 px-3 text-white disabled:opacity-50" onClick={()=>void handleDeleteTemplate()}>{deleting?'Eliminando…':'Eliminar plantilla'}</button></>}>La plantilla se eliminará de la biblioteca. Los documentos que ya exportaste se conservan.</EditorConfirmDialog>}
       {(restoring||commandPending)&&<div role="status" className="absolute inset-0 z-50 flex items-center justify-center bg-white/70 text-sm text-slate-600">{restoring?'Restaurando cambios…':'Preparando elementos…'}</div>}
       {uploading&&<div role="status" className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border bg-white px-4 py-2 text-sm shadow-lg">Preparando imagen…<button className="min-h-11 text-emerald-700" onClick={()=>{uploadAbortRef.current?.abort();setUploading(false)}}>Cancelar</button></div>}
       {activeTool==='pencil'&&<div className="absolute bottom-4 left-20 z-20 flex max-w-[calc(100%-120px)] items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-lg"><EditorColorPicker value={brushColor} onChange={setBrushColor} label="Color del pincel" allowNone={false}/><label className="shrink-0 text-xs">Grosor<input aria-label="Grosor del pincel" type="number" min=".5" max="100" step=".5" value={brushWidth} onChange={e=>setBrushWidth(Math.max(.5,Math.min(100,Number(e.target.value)||.5)))} className="ml-2 h-11 w-16 rounded-xl border px-2"/></label></div>}
-      <style jsx global>{'.clarin-document-editor button:not([data-user-guide]){min-height:36px}.clarin-document-editor input[type=number],.clarin-document-editor select{min-height:36px}.clarin-document-editor button:focus-visible,.clarin-document-editor input:focus-visible{outline:2px solid #10b981;outline-offset:2px}@media(pointer:coarse){.clarin-document-editor button,.clarin-document-editor input,.clarin-document-editor select{min-height:44px}}'}</style>
+      <style jsx global>{'.clarin-document-editor button:not([data-user-guide]){min-height:36px}.clarin-document-editor input[type=number],.clarin-document-editor select{min-height:36px}.clarin-document-editor button:focus-visible,.clarin-document-editor input:focus-visible{outline:2px solid #047857;outline-offset:2px}@media(pointer:coarse){.clarin-document-editor button:not([data-user-guide]),.clarin-document-editor input,.clarin-document-editor select{min-height:44px}}'}</style>
     </div></EditorDesignProvider>
   )
 }
@@ -1997,11 +2253,12 @@ function DocumentEditorWorkspace() {
 // ─── Properties Panel Sub-Component ─────────────────────────────────────────
 
 function PropertiesContent({
-  selectedObj, updateProp, pushHistory, isInstance, fabricRef, fileInputRef, replaceImageInputRef, onCommand,
+  selectedObj, fieldCategories, updateProp, pushHistory, isInstance, fabricRef, fileInputRef, replaceImageInputRef, onCommand,
   SYSTEM_FONTS, GOOGLE_FONTS, bringForward, sendBackward, bringToFront, sendToBack,
   copiedFieldFormatRef,
 }: {
   selectedObj: FabricObject
+  fieldCategories: DynamicFieldCategory[]
   updateProp: (prop: string, value: any) => void
   pushHistory: () => void
   isInstance: (obj: any, type: string) => boolean
@@ -2022,6 +2279,7 @@ function PropertiesContent({
   const isDynamic=isInstance(obj,'DynamicText')&&obj.isDynamic&&!!obj.fieldName
   const framedImage=imageFrameChild(selectedObj)
   const isImage=isInstance(obj,'FabricImage')||!!framedImage
+  const canPaint = selectionPaintCapabilities([selectedObj]).stroke
   const isLine=isInstance(obj,'Line')||obj.type.toLowerCase()==='path'
   const [linked,setLinked]=useState(true)
   const position=selectedObj.getXY()
@@ -2030,7 +2288,16 @@ function PropertiesContent({
   const heading='text-xs font-semibold text-slate-600'
   const fonts=[...SYSTEM_FONTS,...GOOGLE_FONTS]
   return <>
-    <section className="space-y-2"><h3 className={heading}>Posición y tamaño <span className="font-normal text-slate-400">mm</span></h3>
+    {isInstance(obj, 'DynamicText') && !obj.isEditing && <LinkedFieldPanel binding={obj} categories={fieldCategories} onSave={() => onCommand('save')} onApply={changes => {
+      const canvas = fabricRef.current
+      if (!canvas || canvas.getActiveObject() !== selectedObj || isObjectLocked(selectedObj)) return false
+      selectedObj.set(changes)
+      selectedObj.setCoords()
+      canvas.requestRenderAll()
+      pushHistory()
+      return true
+    }} />}
+    <section className="space-y-2"><h3 className={heading}>Posición y tamaño <span className="font-normal text-slate-600">mm</span></h3>
       <div className="grid grid-cols-2 gap-2"><EditorNumberField label="X" value={position.x/2} onCommit={v=>setPosition('x',v)}/><EditorNumberField label="Y" value={position.y/2} onCommit={v=>setPosition('y',v)}/><EditorNumberField label="Ancho" min={.1} value={selectedObj.getScaledWidth()/2} onCommit={v=>setSize('x',v)}/><EditorNumberField label="Alto" min={.1} value={selectedObj.getScaledHeight()/2} onCommit={v=>setSize('y',v)}/></div>
       <label className="flex min-h-11 items-center gap-2 text-xs"><input type="checkbox" checked={linked} onChange={e=>setLinked(e.target.checked)} className="accent-emerald-600"/>Mantener proporción</label>
       <EditorNumberField label="Rotación (°)" value={obj.angle||0} onCommit={v=>updateProp('angle',v%360)}/>
@@ -2043,7 +2310,7 @@ function PropertiesContent({
       <EditorNumberField label="Espaciado entre letras" min={-200} max={1000} value={obj.charSpacing||0} onCommit={v=>updateProp('charSpacing',v)}/>
     </section>}
     {isDynamic&&<section className="border-t border-slate-200 pt-4"><DynamicFormatSection objs={[obj]} fabricRef={fabricRef} pushHistory={pushHistory} copiedFieldFormatRef={copiedFieldFormatRef}/></section>}
-    {!isImage&&<section className="space-y-3 border-t border-slate-200 pt-4"><h3 className={heading}>{isText?'Contorno':'Apariencia'}</h3>{!isText&&!isLine&&<EditorColorPicker label="Relleno" value={obj.fill} onChange={v=>updateProp('fill',v)}/>}<EditorColorPicker label="Color del contorno" value={obj.stroke||'transparent'} onChange={v=>updateProp('stroke',v)}/><EditorNumberField label="Grosor del contorno" min={0} max={100} step={.25} value={obj.strokeWidth||0} onCommit={v=>updateProp('strokeWidth',v)}/>{isInstance(obj,'Rect')&&<EditorNumberField label="Radio de las esquinas" min={0} max={200} value={obj.rx||0} onCommit={v=>{selectedObj.set({rx:v,ry:v} as any);fabricRef.current?.requestRenderAll();pushHistory()}}/>}</section>}
+    {canPaint&&<section className="space-y-3 border-t border-slate-200 pt-4"><h3 className={heading}>{isText?'Contorno':'Apariencia'}</h3>{!isText&&!isLine&&<EditorColorPicker label="Relleno" value={obj.fill} onChange={v=>updateProp('fill',v)}/>}<EditorColorPicker label="Color del contorno" value={obj.stroke||'transparent'} onChange={v=>updateProp('stroke',v)}/><EditorNumberField label="Grosor del contorno" min={0} max={100} step={.25} value={obj.strokeWidth||0} onCommit={v=>updateProp('strokeWidth',v)}/>{isInstance(obj,'Rect')&&<EditorNumberField label="Radio de las esquinas" min={0} max={200} value={obj.rx||0} onCommit={v=>{selectedObj.set({rx:v,ry:v} as any);fabricRef.current?.requestRenderAll();pushHistory()}}/>}</section>}
     {isImage&&<section className="space-y-3 border-t border-slate-200 pt-4"><h3 className={heading}>Imagen</h3><EditorImageControls image={framedImage||obj} frame={framedImage?obj:undefined} canvas={fabricRef.current} onCommit={pushHistory} onCrop={()=>onCommand('crop')}/><button onClick={()=>onCommand('replace')} className="min-h-11 w-full rounded-xl border border-dashed border-slate-300 px-3 text-sm hover:border-emerald-500">Reemplazar imagen</button><p className="text-xs leading-relaxed text-slate-500">El reemplazo conserva la posición y el marco sin deformar la imagen.</p></section>}
     <section className="space-y-3 border-t border-slate-200 pt-4"><EditorNumberField label="Opacidad (%)" min={0} max={100} value={(obj.opacity??1)*100} onCommit={v=>updateProp('opacity',v/100)}/><ShadowControl selectedObj={selectedObj} updateProp={updateProp}/></section>
     <section className="space-y-2 border-t border-slate-200 pt-4"><h3 className={heading}>Orden</h3><div className="grid grid-cols-2 gap-2">{[{label:'Al frente',run:bringToFront},{label:'Al fondo',run:sendToBack},{label:'Subir una capa',run:bringForward},{label:'Bajar una capa',run:sendBackward}].map(({label,run})=><button key={label} onClick={run} className="min-h-11 rounded-xl border border-slate-200 text-xs hover:bg-slate-50">{label}</button>)}</div></section>
@@ -2115,7 +2382,7 @@ function DocumentProperties({
   pageWidth, pageHeight, background, handleBgColorChange, handleBgImageUpload, bgFileInputRef,
   setBackground, showGrid, setShowGrid, gridSize, setGridSize, showRulers, setShowRulers,
   showMargins, setShowMargins, marginSize, setMarginSize, pasteboardColor, onPasteboardColorChange,
-  allObjects, PAGE_SIZES, GRID_SIZES, onPageResize,
+  allObjects, PAGE_SIZES, GRID_SIZES, onPageResize, onApplyPalette,
 }: {
   pageWidth: number
   pageHeight: number
@@ -2134,13 +2401,27 @@ function DocumentProperties({
   PAGE_SIZES: Record<string, { label: string; w: number; h: number }>
   GRID_SIZES: number[]
   onPageResize: (widthMm: number, heightMm: number) => void
+  onApplyPalette: (source: DesignPalette, next: DesignPalette) => void
 }) {
-  return <div className="space-y-5">
-    <section className="space-y-3"><h3 className="text-xs font-semibold text-slate-600">Tamaño de página</h3>
-      <div className="grid grid-cols-2 gap-2">{Object.entries(PAGE_SIZES).filter(([key])=>key!=='custom').map(([key,cfg])=><button key={key} onClick={()=>onPageResize(pageWidth>pageHeight?cfg.h:cfg.w,pageWidth>pageHeight?cfg.w:cfg.h)} className={'min-h-11 rounded-xl border px-2 text-xs '+((pageWidth===cfg.w&&pageHeight===cfg.h)||(pageWidth===cfg.h&&pageHeight===cfg.w)?'border-emerald-300 bg-emerald-50 text-emerald-800':'border-slate-200 hover:bg-slate-50')}>{cfg.label}</button>)}</div>
+  const palette = detectDesignPalette(allObjects, background.color)
+  return <div className="space-y-4">
+    <section className="space-y-3">
+      <h3 className="text-xs font-semibold text-slate-600">Tamaño de página</h3>
+      <div className="grid grid-cols-2 gap-2">
+        {Object.entries(PAGE_SIZES).filter(([key]) => key !== 'custom').map(([key, cfg]) => {
+          const small = Math.min(cfg.w, cfg.h), large = Math.max(cfg.w, cfg.h)
+          const [width, height] = pageWidth > pageHeight ? [large, small] : [small, large]
+          const active = pageWidth === width && pageHeight === height
+          return <button key={key} aria-pressed={active} onClick={() => onPageResize(width, height)}
+            className={'min-h-11 rounded-xl border px-2 text-xs ' + (active ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-200 hover:bg-slate-50')}>
+            {cfg.label}
+          </button>
+        })}
+      </div>
       <div className="grid grid-cols-2 gap-2"><EditorNumberField label="Ancho (mm)" min={10} max={2000} value={pageWidth} onCommit={v=>onPageResize(v,pageHeight)}/><EditorNumberField label="Alto (mm)" min={10} max={2000} value={pageHeight} onCommit={v=>onPageResize(pageWidth,v)}/></div>
       <button onClick={()=>onPageResize(pageHeight,pageWidth)} className="min-h-11 w-full rounded-xl border border-slate-200 text-xs">Cambiar orientación</button>
     </section>
+    {palette && <PagePalette active={palette} onSelect={next => onApplyPalette(palette, next)} />}
     <section className="space-y-3 border-t border-slate-200 pt-4"><h3 className="text-xs font-semibold text-slate-600">Fondo de página</h3><EditorColorPicker label="Color de página" value={background.color} onChange={handleBgColorChange} allowNone={false}/>
       {background.imageUrl?<div className="flex items-center gap-2"><img src={background.imageUrl} alt="Fondo de página" className="h-12 w-16 rounded-lg border object-cover"/><button onClick={()=>bgFileInputRef.current?.click()} className="min-h-11 text-xs text-emerald-700">Cambiar</button><button onClick={()=>setBackground(prev=>({...prev,imageUrl:undefined}))} className="min-h-11 text-xs text-rose-700">Quitar</button></div>:<button onClick={()=>bgFileInputRef.current?.click()} className="min-h-11 w-full rounded-xl border border-dashed border-slate-300 text-xs hover:border-emerald-500">Añadir imagen de fondo</button>}
       <input ref={bgFileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={handleBgImageUpload}/>
@@ -2150,9 +2431,9 @@ function DocumentProperties({
       {showGrid&&<label className="block text-xs text-slate-500">Separación de cuadrícula<select aria-label="Separación de cuadrícula" value={gridSize} onChange={e=>setGridSize(Number(e.target.value))} className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-white px-3">{GRID_SIZES.map(size=><option key={size} value={size}>{size/2} mm</option>)}</select></label>}
       {showMargins&&<EditorNumberField label="Margen (mm)" min={1} max={Math.max(1,Math.min(pageWidth,pageHeight)/2-1)} value={marginSize} onCommit={setMarginSize}/>}
       <EditorColorPicker label="Color del área de trabajo" value={pasteboardColor} onChange={onPasteboardColorChange} allowNone={false}/>
-      <p className="text-xs leading-relaxed text-slate-500">Las ayudas y el área de trabajo no aparecen en la exportación. Arrastra desde una regla para crear una guía; doble clic sobre la guía para quitarla.</p>
+      <p className="text-xs leading-relaxed text-slate-500">Las ayudas y el área de trabajo no aparecen en la exportación. Arrastra desde una regla para crear una guía. Haz doble clic en la guía para quitarla.</p>
     </section>
-    <p className="text-center text-xs text-slate-400">{allObjects.length} elementos en la página</p>
+    <p className="text-center text-xs text-slate-600">{allObjects.length} elementos en la página</p>
   </div>
 }
 
@@ -2229,7 +2510,7 @@ function MultiSelectProperties({
   return (
     <>
       <div className="flex items-center gap-2 px-1">
-        <div className="w-7 h-7 rounded-md bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-700 text-[11px] font-bold">{count}</div>
+        <div className="w-7 h-7 rounded-md bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center text-emerald-800 text-[11px] font-bold">{count}</div>
         <div>
           <p className="text-xs font-semibold text-slate-900">Selección múltiple</p>
           <p className="text-[10px] text-slate-500">{count} objetos</p>
@@ -2359,17 +2640,17 @@ function MultiSelectProperties({
             <div className="flex items-center gap-1 mt-2">
               <button
                 onClick={() => writeAll('fontWeight', fontWeight === 'bold' ? 'normal' : 'bold')}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${fontWeight === 'bold' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${fontWeight === 'bold' ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={fontWeight === null ? 'Negrita (mixto)' : 'Negrita'}
               ><strong>B</strong></button>
               <button
                 onClick={() => writeAll('fontStyle', fontStyle === 'italic' ? 'normal' : 'italic')}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${fontStyle === 'italic' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${fontStyle === 'italic' ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={fontStyle === null ? 'Cursiva (mixto)' : 'Cursiva'}
               ><em>I</em></button>
               <button
                 onClick={() => writeAll('underline', !underline)}
-                className={`flex-1 px-2 py-1 text-xs rounded border ${underline === true ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                className={`flex-1 px-2 py-1 text-xs rounded border ${underline === true ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 title={underline === null ? 'Subrayado (mixto)' : 'Subrayado'}
               ><u>U</u></button>
             </div>
@@ -2378,7 +2659,7 @@ function MultiSelectProperties({
                 <button
                   key={a}
                   onClick={() => writeAll('textAlign', a)}
-                  className={`px-2 py-1 text-[10px] rounded border ${textAlign === a ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
+                  className={`px-2 py-1 text-[10px] rounded border ${textAlign === a ? 'bg-emerald-700 border-emerald-500 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'}`}
                 >{a}</button>
               ))}
             </div>
@@ -2425,12 +2706,16 @@ function DynamicFormatSection({
   const allSameSerialized = objs.every(o => JSON.stringify(o.fieldFormat ?? DEFAULT_FIELD_FORMAT) === JSON.stringify(firstFmt))
   const fmt: FieldFormat = allSameSerialized ? firstFmt : DEFAULT_FIELD_FORMAT
   const mixed = !allSameSerialized
+  const firstObject = objs[0]
+  const [editingDatePattern, setEditingDatePattern] = useState(false)
+  useEffect(() => { setEditingDatePattern(false) }, [firstObject, objs.length, fmt.type])
 
   const [, force] = useReducer((x: number) => x + 1, 0)
 
   const writeFormat = (updates: Partial<FieldFormat>) => {
     const canvas = fabricRef.current
     if (!canvas) return
+    if (objs.some(isObjectLocked)) return
     objs.forEach(o => {
       const current: FieldFormat = o.fieldFormat ?? DEFAULT_FIELD_FORMAT
       const next: FieldFormat = { ...current, ...updates }
@@ -2458,7 +2743,7 @@ function DynamicFormatSection({
     } else if (type === 'percent') {
       base.decimals = fmt.decimals ?? 2
     } else if (type === 'date' || type === 'datetime') {
-      base.datePreset = fmt.datePreset ?? (type === 'datetime' ? 'datetime_short' : 'date_long_es')
+      base.datePreset = resolveDatePreset(type, fmt)
     }
     writeFormat(base)
   }
@@ -2521,7 +2806,7 @@ function DynamicFormatSection({
       <div className="mt-1.5 space-y-1.5">
         <div>
           <span className="text-[10px] text-slate-500">Tipo</span>
-          <select value={fmt.type} onChange={e => setType(e.target.value as FieldFormatType)} className={selCls}>
+          <select aria-label="Tipo de formato" value={fmt.type} onChange={e => setType(e.target.value as FieldFormatType)} className={selCls}>
             <option value="general">General</option>
             <option value="number">Número</option>
             <option value="currency">Moneda</option>
@@ -2573,21 +2858,18 @@ function DynamicFormatSection({
         )}
 
         {(fmt.type === 'date' || fmt.type === 'datetime') && (() => {
-          const currentPreset = fmt.datePreset ?? (fmt.type === 'datetime' ? 'dd/MM/yyyy HH:mm' : 'dd/MM/yyyy')
+          const currentPreset = resolveDatePreset(fmt.type, fmt)
           const matchesPreset = DATE_PRESETS.some(p => p.value === currentPreset)
-          const selectValue = matchesPreset ? currentPreset : 'custom'
+          const selectValue = matchesPreset && !editingDatePattern ? currentPreset : 'custom'
           return (
             <>
               <div>
-                <span className="text-[10px] text-slate-500">Preset</span>
-                <select value={selectValue}
+                <span className="text-[10px] text-slate-500">Formato de fecha</span>
+                <select aria-label="Formato de fecha" value={selectValue}
                   onChange={e => {
-                    if (e.target.value === 'custom') {
-                      // Keep the current pattern; if it already matches a preset, start with same
-                      writeFormat({ datePreset: currentPreset })
-                    } else {
-                      writeFormat({ datePreset: e.target.value })
-                    }
+                    const custom = e.target.value === 'custom'
+                    setEditingDatePattern(custom)
+                    if (!custom) writeFormat({ datePreset: e.target.value })
                   }}
                   className={selCls}>
                   {DATE_PRESETS.map(p => (
@@ -2596,13 +2878,16 @@ function DynamicFormatSection({
                   <option value="custom">Personalizado…</option>
                 </select>
               </div>
-              {!matchesPreset && (
+              {selectValue === 'custom' && (
                 <div>
                   <span className="text-[10px] text-slate-500">Patrón</span>
-                  <input type="text" value={currentPreset}
-                    onChange={e => writeFormat({ datePreset: e.target.value })}
+                  <input type="text" aria-label="Patrón de fecha" value={fmt.datePreset === '' ? '' : currentPreset}
+                    onChange={e => {
+                      setEditingDatePattern(true)
+                      writeFormat({ datePreset: e.target.value })
+                    }}
                     className={inputCls} placeholder="dd/MM/yyyy HH:mm" />
-                  <span className="text-[9px] text-slate-500 block mt-0.5">dd, MM, MMMM, yyyy, HH, mm, ss, EEEE</span>
+                  <span className="text-[9px] text-slate-500 block mt-0.5">dd, dddd, MM, MMMM, yyyy, HH, mm, ss, tt</span>
                 </div>
               )}
             </>

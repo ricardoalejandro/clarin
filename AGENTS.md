@@ -42,6 +42,9 @@ If a task touches multiple areas, read all matching skills before editing.
 
 ## Clarin Interface Design Invariants
 
+- Optimize every module for people who work continuously across records, as in Clarín Chats and WhatsApp Web. Make the next action obvious and give immediate feedback to typing, clicks, keyboard commands and navigation. Preserve drafts, scroll and focus across fast switches. Keep the main view usable during long work, defer secondary data and cancel obsolete requests. Never imply success before a consequential external action is confirmed.
+- Treat speed, clarity and elegance as product requirements. Group the most-used controls in a compact, symmetrical layout, progressively reveal secondary fields and use short, purposeful motion. Verify actual interaction latency and responsiveness on narrow and wide screens with realistic data. Include regression tests for established workflows before replacing them.
+
 - Treat visual quality and functional completeness as one requirement. A beautiful control that is ambiguous, clipped, inaccessible, inert, or unreliable is unfinished.
 - Keep operational surfaces calm, dense, scannable, and proportional. Use measured available space, one deliberate scroll owner, progressive disclosure, and responsive reflow before truncation.
 - Use professional viewport-aware portaled controls when choices need search, hierarchy, semantics, icons, colors, dates, time, or timezone; never let a picker render behind or outside its owning surface.

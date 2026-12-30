@@ -8,6 +8,7 @@ const harness = vi.hoisted(() => ({
   files: {} as Record<string, any>,
   appState: { viewBackgroundColor: '#ffffff' } as Record<string, any>,
   upload: vi.fn(),
+  sendPatch: vi.fn(),
   events: null as any,
   frames: [] as FrameRequestCallback[],
 }))
@@ -53,7 +54,7 @@ vi.mock('@/lib/whiteboardExcalidrawAdapter', async () => {
 vi.mock('@/lib/whiteboardsApi', () => ({
   connectWhiteboardRoom: (input: any) => {
     harness.events = input
-    return { sendPatch: () => null, close: () => {}, sendCursor: () => {}, retryNow: () => {} }
+    return { sendPatch: harness.sendPatch, close: () => {}, sendCursor: () => {}, retryNow: () => {} }
   },
   uploadWhiteboardGuestAsset: (...args: any[]) => harness.upload(...args),
   downloadWhiteboardGuestAsset: vi.fn(), listWhiteboardGuestAssets: vi.fn(), requestWhiteboardGuestCollabTicket: vi.fn(),
@@ -100,7 +101,7 @@ function edit(elements: any[], files = harness.files) {
 async function openEditor() {
   render(<GuestWhiteboardEditor shareLinkID="share" />)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Guardar ahora' })).toBeInTheDocument())
-  act(() => { for (const frame of harness.frames.splice(0)) frame(0) })
+  await act(async () => { for (const frame of harness.frames.splice(0)) frame(0) })
 }
 
 function manualSave() { fireEvent.click(screen.getByRole('button', { name: 'Guardar ahora' })) }
@@ -108,28 +109,195 @@ function manualSave() { fireEvent.click(screen.getByRole('button', { name: 'Guar
 describe('guest editor save interleavings', () => {
   const writes: any[] = []
   let responseGate: (() => Promise<void>) | null = null
-  let firstFailure: { status: number; code: string; missing_file_ids?: string[] } | null = null
+  let firstFailure: { status: number; code: string; missing_file_ids?: string[]; retry_after_ms?: number; retryAfter?: string } | null = null
+  let failCount = 1
+  let allowExport = true
+  let access: 'edit' | 'view' = 'edit'
   beforeEach(() => {
     writes.length = 0
+    failCount = 1
+    allowExport = true
+    access = 'edit'
     responseGate = null
     firstFailure = null
     harness.elements = []
     harness.files = {}
     harness.frames = []
     harness.props = null
+    harness.sendPatch.mockReset().mockReturnValue(null)
     harness.upload.mockReset().mockResolvedValue({ success: true, data: { asset: { id: 'stored' } } })
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { harness.frames.push(callback); return harness.frames.length })
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
-      if (!options?.method) return { ok: true, status: 200, json: async () => ({ session: { id: 'guest', display_name: 'QA', access_level: 'edit' }, allow_export: true, scene: { board_id: 'board', sequence: 0, scene: { elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} } } }) }
+      if (!options?.method) return { ok: true, status: 200, json: async () => ({ session: { id: 'guest', display_name: 'QA', access_level: access }, allow_export: allowExport, scene: { board_id: 'board', sequence: 0, scene: { elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} } } }) }
       const payload = JSON.parse(options.body)
       writes.push(payload)
       if (responseGate) await responseGate()
-      if (writes.length === 1 && firstFailure) return { ok: false, status: firstFailure.status, json: async () => ({ ...firstFailure, error: 'Guardado pendiente' }) }
+      if (writes.length <= failCount && firstFailure) return {
+        ok: false, status: firstFailure.status,
+        headers: new Headers(firstFailure.retryAfter ? { 'Retry-After': firstFailure.retryAfter } : {}),
+        json: async () => ({ ...firstFailure, error: 'Guardado pendiente' }),
+      }
       return { ok: true, status: 200, json: async () => ({ result: { scene: { board_id: 'board', sequence: writes.length, scene: payload.scene } } }) }
     }))
   })
 
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  async function advance(ms: number) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  }
+
+  it.each([
+    { status: 400, code: 'invalid_whiteboard_payload' },
+    { status: 413, code: 'whiteboard_patch_too_large' },
+  ])('retries a rejected $status PATCH as the newest complete scene, never the stale delta', async failure => {
+    firstFailure = failure
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(401)])
+    await advance(1_200)
+    expect(writes[0].patch.elements[0].x).toBe(401)
+    expect(screen.getByText(/última versión completa/)).toBeInTheDocument()
+    edit([rectangle(402)])
+    await advance(10_000)
+    expect(writes).toHaveLength(1)
+    manualSave()
+    await advance(0)
+    expect(writes).toHaveLength(2)
+    expect(writes[1].patch).toBeUndefined()
+    expect(writes[1].operation_id).not.toBe(writes[0].operation_id)
+    expect(writes[1].scene.elements[0].x).toBe(402)
+    expect(screen.getByRole('button', { name: 'Guardar ahora' })).toBeDisabled()
+  })
+
+  it('sends a single snapshot for a large UTF-8 gesture instead of a known oversized PATCH', async () => {
+    await openEditor()
+    vi.useFakeTimers()
+    edit([{ ...rectangle(2), label: '😄'.repeat(270_000) }])
+    await advance(1_200)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].patch).toBeUndefined()
+    expect(writes[0].scene.elements[0].label).toHaveLength(540_000)
+  })
+
+  it.each([true, false])('keeps oversized scenes editable without overriding export permission %s', async allowed => {
+    allowExport = allowed
+    await openEditor()
+    vi.useFakeTimers()
+    edit([{ ...rectangle(2), label: '&'.repeat(2_800_000) }])
+    await advance(10_000)
+    expect(writes).toHaveLength(0)
+    expect(screen.getByText(/16 MiB/)).toBeInTheDocument()
+    expect(Boolean(screen.queryByRole('button', { name: 'Exportar copia editable' }))).toBe(allowed)
+    expect(Boolean(screen.queryByText(/Exporta una copia editable/))).toBe(allowed)
+    edit([rectangle(3)])
+    await advance(1_200)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].scene.elements).toEqual([rectangle(3)])
+    expect(screen.queryByText(/16 MiB/)).toBeNull()
+  })
+
+  it('honors the longer Retry-After through edits, manual clicks and reconnect, coalescing the new capture', async () => {
+    firstFailure = { status: 429, code: 'whiteboard_guest_save_rate_limited', retryAfter: '8', retry_after_ms: 2_300 }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(1)])
+    await advance(1_200)
+    expect(screen.getByText(/Muchos cambios seguidos/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Guardar ahora' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Reintentar guardado' })).toBeNull()
+    manualSave()
+    act(() => harness.events.onConnectionChange('open'))
+    edit([rectangle(2)])
+    await advance(1_500)
+    edit([rectangle(3)])
+    await advance(6_499)
+    expect(writes).toHaveLength(1)
+    await advance(1)
+    expect(writes).toHaveLength(2)
+    expect(writes[1].scene.elements).toEqual([rectangle(3)])
+    expect(writes[1].operation_id).not.toBe(writes[0].operation_id)
+    expect(screen.queryByText(/Muchos cambios seguidos/)).toBeNull()
+    await advance(60_000)
+    expect(writes).toHaveLength(2)
+  })
+
+  it('stops after three rate limits, including across reconnect, and allows an explicit retry', async () => {
+    failCount = 3
+    firstFailure = { status: 429, code: 'whiteboard_guest_save_rate_limited', retry_after_ms: 1_500 }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(1)])
+    await advance(1_200)
+    await advance(1_500)
+    await advance(1_500)
+    expect(writes).toHaveLength(3)
+    edit([rectangle(5)])
+    act(() => harness.events.onConnectionChange('open'))
+    await advance(1_500)
+    expect(screen.getByRole('button', { name: 'Reintentar guardado' })).toBeEnabled()
+    act(() => harness.events.onConnectionChange('open'))
+    await advance(60_000)
+    expect(writes).toHaveLength(3)
+    manualSave()
+    await advance(0)
+    expect(writes).toHaveLength(4)
+    expect(writes[3].scene.elements).toEqual([rectangle(5)])
+  })
+
+  it('caps thrown network errors and only replays the uncertain capture before later edits', async () => {
+    responseGate = async () => { throw new TypeError('Network failure') }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(1)])
+    await advance(1_200)
+    edit([rectangle(2)])
+    await advance(60_000)
+    expect(writes).toHaveLength(3)
+    expect(writes[1]).toEqual(writes[0])
+    expect(writes[2]).toEqual(writes[0])
+    responseGate = null
+    manualSave()
+    await advance(250)
+    expect(writes[3]).toEqual(writes[0])
+    expect(writes[4].scene.elements).toEqual([rectangle(2)])
+  })
+
+  it('does not write a deferred scene after leaving the editor', async () => {
+    firstFailure = { status: 429, code: 'whiteboard_guest_save_rate_limited', retry_after_ms: 2_000 }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(1)])
+    await advance(1_200)
+    cleanup()
+    await advance(60_000)
+    expect(writes).toHaveLength(1)
+  })
+
+  it.each([false, true])('does not save after access becomes read-only, during rate wait %s', async duringRateWait => {
+    firstFailure = { status: 429, code: 'whiteboard_guest_save_rate_limited', retry_after_ms: 3_000 }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(8)])
+    if (duringRateWait) await advance(1_200)
+    access = 'view'
+    await act(async () => harness.events.onEvent({ event: 'error', code: 'permission_changed', data: { access } }))
+    expect(screen.queryByRole('button', { name: 'Guardar ahora' })).toBeNull()
+    await advance(60_000)
+    expect(writes).toHaveLength(duringRateWait ? 1 : 0)
+  })
+
+  it('keeps a terminal rejection actionable through a realtime resynchronization', async () => {
+    firstFailure = { status: 400, code: 'invalid_whiteboard_payload' }
+    await openEditor()
+    vi.useFakeTimers()
+    edit([rectangle(6)])
+    await advance(1_200)
+    await act(async () => harness.events.onEvent({ event: 'sync.required', sequence: 0 }))
+    await advance(2_000)
+    expect(writes).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Reintentar guardado' })).not.toBeNull()
+  })
 
   it('prepares and saves only the image capture whose upload completed', async () => {
     let finish!: () => void
@@ -189,6 +357,24 @@ describe('guest editor save interleavings', () => {
     manualSave()
     await waitFor(() => expect(writes.length).toBe(3))
     expect(harness.upload.mock.calls.map(call => call[1])).toEqual(['a', 'a'])
+  })
+
+  it('uploads an evicted image again after a WS rejection and REST identifies the missing file', async () => {
+    firstFailure = { status: 422, code: 'whiteboard_assets_missing', missing_file_ids: ['a'] }
+    harness.sendPatch.mockRejectedValueOnce({ code: 'whiteboard_assets_missing' })
+    await openEditor()
+    vi.useFakeTimers()
+    edit([image('a')], { a: file('a') })
+    await advance(1_200)
+    expect(harness.sendPatch).toHaveBeenCalledTimes(1)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].operation_id).toBe(harness.sendPatch.mock.calls[0][0].operation_id)
+    manualSave()
+    await advance(0)
+    expect(writes).toHaveLength(2)
+    expect(harness.upload.mock.calls.map(call => call[1])).toEqual(['a', 'a'])
+    expect(writes[1].operation_id).not.toBe(writes[0].operation_id)
+    expect(screen.queryByRole('button', { name: 'Reintentar guardado' })).toBeNull()
   })
 
   it('prepares a new operation only after an explicit uncommitted missing-asset rejection', async () => {

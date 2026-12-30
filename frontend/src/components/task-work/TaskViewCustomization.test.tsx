@@ -4,6 +4,14 @@ import TaskViewCustomization from './TaskViewCustomization'
 
 afterEach(cleanup)
 describe('view customization draft', () => {
+  it('describes the active grouping and subtask display without changing the action name', () => {
+    const props = { direction: 'asc' as const, collapsedGroupKeys: [], onGrouping: vi.fn(), onSubtasks: vi.fn() }
+    const view = render(<TaskViewCustomization {...props} groupBy="status" subtaskMode="collapsed" />)
+    expect(screen.getByRole('button', { name: 'Personalizar vista' })).toHaveAccessibleDescription('Estado · subtareas contraídas')
+    view.rerender(<TaskViewCustomization {...props} compact groupBy="priority" subtaskMode="expanded" />)
+    expect(screen.getByRole('button', { name: 'Personalizar vista' })).toHaveAccessibleDescription('Prioridad · subtareas expandidas')
+  })
+
   it('applies grouping and subtasks together and resets only changed grouping collapses', () => {
     const onGrouping = vi.fn(), onSubtasks = vi.fn()
     render(<TaskViewCustomization groupBy="status" direction="asc" collapsedGroupKeys={['old']} subtaskMode="collapsed" onGrouping={onGrouping} onSubtasks={onSubtasks} />)

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ prepared: vi.fn(), enter: vi.fn(), fallback: vi.fn(), dismiss: vi.fn() }))
@@ -29,9 +29,25 @@ beforeEach(() => {
   mocks.enter.mockResolvedValue({ active: true, mode: 'offline' })
   availability.mockResolvedValue({ enabled: true } as Awaited<ReturnType<typeof offlineAvailabilityV5>>)
 })
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('Offline v5 outage choice', () => {
+  it('espacia las consultas durante una interrupción del portal y verifica al regresar', async () => {
+    vi.useFakeTimers()
+    mocks.prepared.mockResolvedValue(false)
+    availability.mockRejectedValue(new OfflineAPIErrorV5(401, 'untrusted_response', 'portal'))
+    const { unmount } = render(<OfflineConnectionBannerV5 userId="user-a" accountId="account-a" username="prueba" />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_000) })
+    expect(availability).toHaveBeenCalledTimes(2)
+    availability.mockResolvedValue({ enabled: true } as Awaited<ReturnType<typeof offlineAvailabilityV5>>)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(availability).toHaveBeenCalledTimes(3)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(availability).toHaveBeenCalledTimes(4)
+    unmount()
+    window.dispatchEvent(new Event('focus'))
+    expect(availability).toHaveBeenCalledTimes(4)
+  })
   it('offers only the exact prepared identity and stays on the canonical surface', async () => {
     render(<OfflineConnectionBannerV5 userId="user-a" accountId="account-a" username="ricardo" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Seguir sin conexión' }))

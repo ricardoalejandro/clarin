@@ -36,14 +36,17 @@ export default function TaskBuiltinViewSwitcher({ value, active = true, width, o
     window.addEventListener('scroll', measure, true)
     return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', measure); window.removeEventListener('scroll', measure, true) }
   }, [open])
-  return <div className="flex min-w-0 shrink-0 items-center" role="group" aria-label="Vistas de tareas">
+  const advanced = active && (value === 'gantt' || value === 'summary')
+  const spread = width < 500
+  return <div className={`flex min-w-0 shrink-0 items-center ${spread ? 'grow [&>button]:grow [&>button]:justify-center' : ''}`} role="group" aria-label="Vistas de tareas">
     {views.filter((view, index) => index < 3 || (active && view.id === value)).map(option => {
       const Icon = option.icon
       const selected = active && value === option.id
-      const hideLabel = width < (active && (value === 'gantt' || value === 'summary') ? 410 : 310) && !selected
-      return <button key={option.id} type="button" aria-label={option.label} aria-pressed={selected} title={hideLabel ? option.label : undefined} onClick={() => onChange(option.id)} className={`flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${selected ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:bg-white/60 hover:text-slate-800'}`}><Icon className="h-3.5 w-3.5" /><span className={hideLabel ? 'sr-only' : ''}>{option.label}</span></button>
+      const hideLabel = width < (advanced ? 428 : 328) && !selected
+      const hideIcon = selected && advanced && width < 288
+      return <button key={option.id} type="button" aria-label={option.label} aria-pressed={selected} title={hideLabel ? option.label : undefined} onClick={() => onChange(option.id)} className={`flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg ${hideIcon ? 'px-0.5' : 'px-2'} text-xs font-semibold transition motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${selected ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:bg-white/60 hover:text-slate-800'}`}>{!hideIcon && <Icon className="h-3.5 w-3.5" />}<span className={hideLabel ? 'sr-only' : ''}>{option.label}</span></button>
     })}
-    <button ref={trigger} type="button" aria-label="Más vistas" aria-haspopup="menu" aria-expanded={open} title="Más vistas" onClick={() => setOpen(current => !current)} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-500 hover:bg-white/60"><MoreHorizontal className="h-4 w-4" /><span className={width < 500 ? 'sr-only' : ''}>Más vistas</span></button>
+    <button ref={trigger} type="button" aria-label="Más vistas" aria-haspopup="menu" aria-expanded={open} title="Más vistas" onClick={() => setOpen(current => !current)} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-600 hover:bg-white/60"><MoreHorizontal className="h-4 w-4" /><span className={width < 500 ? 'sr-only' : ''}>Más vistas</span></button>
     {open && createPortal(<>
       <button type="button" tabIndex={-1} aria-label="Cerrar más vistas" onClick={close} className="fixed inset-0 cursor-default" style={{ zIndex: TASK_OVERLAY_LAYERS.workspacePopover - 1 }} />
       <div ref={menu} role="menu" aria-label="Más vistas" style={{ ...position, zIndex: TASK_OVERLAY_LAYERS.workspacePopover }} className="fixed overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg" onKeyDown={event => {

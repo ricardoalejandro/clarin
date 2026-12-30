@@ -333,7 +333,8 @@ describe('Contact status projection', () => {
       expect(play).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: 'Reproducir estado' }))
     }
-    expect(play).toHaveBeenCalledOnce()
+    // The sound button renders before the media element's playback effect.
+    await waitFor(() => expect(play).toHaveBeenCalledOnce())
     expect(fetch.mock.calls.some(([, init]) => init.method === 'POST')).toBe(false)
     fireEvent.click(sound)
     const player = document.querySelector('video, audio')!

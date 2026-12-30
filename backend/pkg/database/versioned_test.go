@@ -115,9 +115,15 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`CREATE TABLE accounts(id UUID PRIMARY KEY DEFAULT gen_random_uuid());
 		INSERT INTO accounts DEFAULT VALUES;
 		INSERT INTO accounts DEFAULT VALUES;
-		CREATE TABLE users(is_admin boolean);
+		-- Minimal pre-Goose media inventory contract. The full migration and
+		-- trigger effects run against real media_assets in provider tests.
+		CREATE TABLE media_assets(id uuid PRIMARY KEY, account_id uuid NOT NULL, UNIQUE(account_id,id));
+		CREATE FUNCTION clarin_storage_inventory_source_change() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RETURN NULL; END; $$;
+		CREATE TABLE users(is_admin boolean,id uuid PRIMARY KEY DEFAULT gen_random_uuid(),is_active boolean DEFAULT true);
+		CREATE TABLE chat_send_operations(account_id uuid,provider_chat_id uuid,updated_at timestamptz,state text);
 		INSERT INTO users VALUES(true);
-		CREATE TABLE user_accounts(user_id uuid, account_id uuid, UNIQUE(user_id, account_id));
+		CREATE TABLE user_accounts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, account_id uuid, role text, UNIQUE(user_id, account_id));
 		CREATE TABLE mcp_clients(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account_id uuid REFERENCES accounts(id),
         events_enabled boolean NOT NULL DEFAULT false, send_only boolean NOT NULL DEFAULT false,
         events_revision bigint NOT NULL DEFAULT 0, sender_revision bigint NOT NULL DEFAULT 0,
@@ -142,9 +148,12 @@ func TestVersionedPostgres(t *testing.T) {
         INSERT INTO mcp_oauth_codes VALUES(gen_random_uuid());
         CREATE TABLE mcp_direct_sends(id uuid,account_id uuid,client_id uuid,idempotency_key uuid);
         INSERT INTO mcp_direct_sends SELECT gen_random_uuid(),account_id,id,gen_random_uuid() FROM mcp_clients;
-        CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text);
-        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, UNIQUE(account_id,id));
-        CREATE TABLE devices(account_id uuid,id uuid, UNIQUE(account_id,id));
+        CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text, UNIQUE(account_id,id));
+        CREATE TABLE whatsapp_opt_ins(account_id uuid,phone varchar(30),UNIQUE(account_id,phone));
+        -- Include the pre-existing Cloud routing fields used by cloud_guard_phone_insert.
+        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, device_id uuid,
+            channel_key varchar(150) NOT NULL DEFAULT 'whatsapp_web', jid varchar(255) NOT NULL, UNIQUE(account_id,id));
+        CREATE TABLE devices(account_id uuid,id uuid, waba_id varchar(100), UNIQUE(account_id,id));
         CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
         CREATE TABLE messages(id uuid,account_id uuid,timestamp timestamptz,body text,media_filename text,is_revoked boolean,is_view_once boolean);
         INSERT INTO messages(account_id,body) SELECT id,'¡Sí, Muñoz!' FROM accounts;
@@ -267,6 +276,21 @@ func TestVersionedPostgres(t *testing.T) {
           SELECT id,ARRAY['search_contacts'],7 FROM accounts LIMIT 1;
         INSERT INTO mcp_sessions(id,client_id,scope,contact_revision)
           SELECT gen_random_uuid(),id,'mcp:read',contact_revision FROM mcp_clients WHERE contact_revision=7`)
+	// The first ALTER and both ledgers must roll back if the second table
+	// has an incompatible column. The prior deployment stays valid.
+	exec(`CREATE TABLE program_session_observations(
+		id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid NOT NULL,
+		session_id uuid NOT NULL,notes text NOT NULL,formatted text);
+		INSERT INTO program_session_observations(account_id,session_id,notes)
+		SELECT DISTINCT account_id, account_id, '*literal* _test_' FROM contacts`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("accepted incompatible session observation format")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202701050001_ai_agent_limits')
+		AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='interactions'::regclass AND attname='formatted')
+		AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202701060001_observation_format')
+		AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202701060001)`)
+	exec(`ALTER TABLE program_session_observations DROP COLUMN formatted`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -290,11 +314,41 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612210001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612220001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202612220001_event_membership_defaults'`)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202701050001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202701050001_ai_agent_limits'`)
+	check(aiAgentLimitsMigrationCheck)
+	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202701060001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202701060001_observation_format'`)
+	check(migrationChecks["202701060001_observation_format"])
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202612270001 AND is_applied`)
+	check(`SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='chats'::regclass
+        AND tgname='cloud_guard_phone_insert' AND tgenabled='O' AND NOT tgisinternal`)
 	checkContactHistoryUpgrade(check, exec)
+	check(`SELECT count(*)=9 AND bool_and(NOT formatted) FROM interactions`)
+	check(`SELECT count(DISTINCT account_id)=2 AND bool_and(NOT formatted AND notes='*literal* _test_')
+		FROM program_session_observations`)
+	// A previous binary can still insert literal notes. Opting in to
+	// formatting affects only the explicit record in its own account.
+	exec(`INSERT INTO interactions(account_id,type,notes)
+		SELECT account_id,'note','*literal*' FROM program_session_observations;
+		INSERT INTO program_session_observations(account_id,session_id,notes)
+		SELECT account_id,session_id,'*literal*' FROM program_session_observations`)
+	for _, table := range []string{"interactions", "program_session_observations"} {
+		check("SELECT count(*)=2 AND bool_and(NOT formatted) FROM " + table + " WHERE notes='*literal*'")
+		exec("UPDATE " + table + " SET formatted=true WHERE notes='*literal*' AND account_id='00000000-0000-4000-8000-000000000068'")
+		exec("ALTER TABLE " + table + " ALTER COLUMN formatted SET DEFAULT true")
+		if _, err := MigrationStatus(ctx, db); err == nil {
+			t.Fatalf("unexpected format default accepted on %s", table)
+		}
+		exec("ALTER TABLE " + table + " ALTER COLUMN formatted SET DEFAULT false, ALTER COLUMN formatted DROP NOT NULL")
+		if _, err := MigrationStatus(ctx, db); err == nil {
+			t.Fatalf("nullable format accepted on %s", table)
+		}
+		exec("ALTER TABLE " + table + " ALTER COLUMN formatted SET NOT NULL")
+	}
 	// The combined WhatsApp and Contacts grant from the previous version
 	// remains unchanged. Remove only this synthetic row before legacy checks.
 	check(`SELECT count(*)=1 FROM mcp_clients c JOIN mcp_sessions s ON s.client_id=c.id
@@ -347,6 +401,9 @@ func TestVersionedPostgres(t *testing.T) {
 	exec(`ALTER TABLE users ALTER COLUMN seen_product_release SET DEFAULT 0`)
 	if err := MigratePending(ctx, db, "qa-repeat"); err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range []string{"interactions", "program_session_observations"} {
+		check("SELECT count(*)=2 AND bool_and(formatted=(account_id='00000000-0000-4000-8000-000000000068')) FROM " + table + " WHERE notes='*literal*'")
 	}
 	check(`SELECT count(*)=2 AND bool_and(seen_product_release=CASE WHEN is_admin THEN 70 ELSE 0 END) FROM users`)
 	exec(`ALTER TABLE team_presence_days ALTER COLUMN active DROP NOT NULL`)
@@ -465,6 +522,8 @@ func TestVersionedPostgres(t *testing.T) {
 	}
 	t.Run("previous release startup", func(t *testing.T) { checkPreviousStartup(t, 202612170004) })
 	t.Run("previous contacts release startup", func(t *testing.T) { checkPreviousStartup(t, 202612310001) })
+	t.Run("previous agents release startup", func(t *testing.T) { checkPreviousStartup(t, 202701050001) })
+	t.Run("previous limits release startup", func(t *testing.T) { checkPreviousStartup(t, 202701060001) })
 	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_owner_delivery`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("disabled owner delivery guard accepted")

@@ -1,66 +1,68 @@
-# WhatsApp Cloud API directo con Meta
+# WhatsApp Business y Chat API en Clarín
 
-Clarin mantiene dos productos separados:
+## Qué hace falta para la revisión de Meta
 
-- `Chats`: sesiones históricas de WhatsApp Web mediante QR.
-- `Chat API`: WhatsApp Cloud API oficial, conectado directamente con Meta.
+El trámite para conectar cuentas de otros negocios se llama **Tech Provider**. Meta comprueba el negocio, la aplicación y dos permisos distintos. Hay que presentar un texto y una grabación por cada permiso. La aprobación y la elegibilidad de la línea dependen de Meta.
 
-No hay un BSP intermediario. Cada cliente conserva su propio WhatsApp Business Account (WABA), acepta los términos de Meta y configura su método de pago directamente en Meta. Clarin actúa como Tech Provider y aloja el flujo Embedded Signup.
+**Los dos vídeos de demostración de esta entrega usan datos simulados.** Sirven para ensayar el recorrido en Clarín. En la solicitud final se debe ver la aplicación conectada y, para mensajería, la recepción en WhatsApp. Un estado «Enviado» dentro de Clarín por sí solo no demuestra la recepción. No se ha presentado la solicitud.
 
-## Configuración de Meta
+| Grabación | Permiso | Evidencia que debe verse |
+| --- | --- | --- |
+| 01 · Gestión de plantillas | `whatsapp_business_management` | El administrador elige una línea, crea una plantilla y muestra la respuesta real de Meta. |
+| 02 · Mensajería | `whatsapp_business_messaging` | El agente crea y envía un mensaje desde Clarín. En WhatsApp Web o el teléfono receptor se ve el mismo mensaje. |
 
-1. Usar el Business Portfolio verificado que administra Clarin.
-2. Crear o seleccionar una Meta App de tipo Business y agregar el producto WhatsApp.
-3. Configurar Embedded Signup con Coexistence para WhatsApp Business App.
-4. Solicitar mediante App Review los accesos avanzados que Meta exige para el flujo: `business_management`, `whatsapp_business_management` y `whatsapp_business_messaging`.
-5. Configurar el webhook público `https://<dominio>/api/whatsapp/cloud/webhook`. Para Cloud API se requiere `messages`; en Coexistence también deben habilitarse, según las capacidades aprobadas por Meta para la app, `smb_message_echoes`, `history` y `smb_app_state_sync`.
-6. Registrar el dominio público de Clarin y sus URLs permitidas en la app/configuración de Meta.
+## Preparar la aplicación
 
-Documentación oficial:
+1. En el [panel de aplicaciones de Meta](https://developers.facebook.com/apps/), vincular el portafolio empresarial y el caso de uso de WhatsApp. Verificar el negocio y revisar nombre, categoría, icono, dominio, contacto, política de privacidad y procedimiento de eliminación de datos.
+2. Configurar Facebook Login for Business para WhatsApp Embedded Signup, con el dominio HTTPS de Clarín y los permisos de gestión de la cuenta y envío de mensajes. Las conexiones de Estudio Meta para publicidad y publicaciones se autorizan por separado.
+3. Guardar los valores del entorno en el gestor de secretos del servicio. Reiniciar el backend con los valores aplicados y revisar el diagnóstico en **Configuración → WhatsApp API**. El dominio debe admitir el SDK y las ventanas emergentes del inicio de sesión de Meta.
+4. En **WhatsApp → Configuración** de Meta, registrar la URL de verificación que muestra Clarín, terminada en `/api/whatsapp/cloud/webhook`. Verificar el desafío GET y la firma SHA-256 del POST sobre el cuerpo original. Suscribir `messages`, `account_update`, `history`, `smb_app_state_sync`, `smb_message_echoes` y `user_preferences` cuando esté disponible. Confirmar que el proxy acepta el tamaño de las entregas de historial y no registra credenciales ni contenido.
+5. Para las pruebas iniciales usar activos propios autorizados y destinatarios de prueba. Configurar la facturación de la cuenta del negocio. Para terceros se necesita el acceso avanzado correspondiente. Verificar en el panel los requisitos que muestre para esa aplicación antes de iniciar la revisión.
 
-- [Meta Tech Providers](https://developers.facebook.com/docs/whatsapp/solution-providers/tech-providers/)
-- [Embedded Signup](https://developers.facebook.com/docs/whatsapp/embedded-signup/)
-- [Embedded Signup para usuarios de WhatsApp Business App](https://developers.facebook.com/docs/whatsapp/embedded-signup/custom-flows/onboarding-business-app-users/)
-- [Cloud API webhooks](https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/)
-- [Cloud API messages](https://developers.facebook.com/docs/whatsapp/cloud-api/guides/send-messages/)
+| Variable | Uso |
+| --- | --- |
+| `PUBLIC_URL` | Origen público HTTPS del entorno conectado a Meta. |
+| `WHATSAPP_CLOUD_APP_ID` y `WHATSAPP_CLOUD_CONFIG_ID` | Identificadores de la aplicación y su configuración de inicio de sesión. |
+| `WHATSAPP_CLOUD_APP_SECRET` | Intercambio de código y validación de la firma entrante. Solo en el backend. |
+| `WHATSAPP_CLOUD_VERIFY_TOKEN` | Valor privado que debe coincidir con el de la verificación en Meta. |
+| `WHATSAPP_CLOUD_GRAPH_VERSION` | Versión de Graph API habilitada para esa aplicación. |
+| `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY` | Clave aleatoria de 32 bytes codificada en base64. Si ya hay una clave en uso, conservarla. Su rotación requiere recifrado, también de los secretos de Bots IA. |
 
-## Variables del servidor
+## Vincular una línea sin perder la aplicación móvil
 
-```dotenv
-WHATSAPP_CLOUD_APP_ID=
-WHATSAPP_CLOUD_APP_SECRET=
-WHATSAPP_CLOUD_CONFIG_ID=
-WHATSAPP_CLOUD_GRAPH_VERSION=v23.0
-WHATSAPP_CLOUD_VERIFY_TOKEN=
-WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY=
-PUBLIC_URL=https://clarin.example.com
-```
+- Programar el alta con el dueño de la línea. Meta exige una versión compatible de WhatsApp Business y decide si el número es elegible. **El alta puede desvincular los equipos asociados, incluido el QR que ya usa Clarín.** Coordinar la nueva vinculación y elegir un único canal de respuesta automática para el mismo número.
+- En **Configuración → WhatsApp API → Números**, elegir **Conectar número**. Dar permiso para contactos e historial de forma independiente. Completar el flujo de Meta en la cuenta correcta y confirmar en el móvil. Evitar cambios de sesión durante el alta.
+- Clarín solicita la modalidad de coexistencia, recibe el código en el navegador y verifica en el servidor los activos devueltos. Comprueba `is_on_biz_app` y `platform_type` para el número seleccionado. Omite el registro de una línea nueva porque la línea ya está registrada. La suscripción a la cuenta y la sincronización de plantillas se comprueban por separado.
+- Si se necesita el historial, solicitarlo de inmediato dentro de las primeras 24 horas. La ventana efectiva la controla Meta. Los chats individuales pueden incluir hasta 180 días y los identificadores de adjuntos históricos se limitan a mensajes recientes de hasta 14 días. Hay tipos de mensaje y dispositivos complementarios sin soporte. El historial importado no abre una ventana de servicio ni dispara una respuesta automática.
+- Confirmar una entrada real en **Chat API**, responder una vez y verificar el mismo texto en el receptor. Enviar desde WhatsApp Business y verificar el eco en Clarín. Revisar una edición, una eliminación y los estados de entrega. Fuera de la ventana de atención, elegir una plantilla aprobada y comprobar el permiso del destinatario. Una plantilla comercial requiere consentimiento comercial específico. Una baja tiene prioridad.
+- **Desconectar** en Clarín detiene el canal y elimina su credencial local. Se cancelan las importaciones pendientes sin iniciar y no se vuelven a cursar automáticamente las solicitudes inciertas. Para desvincular a un proveedor en Meta, el titular usa la configuración de la plataforma empresarial en su aplicación móvil.
+- Un cambio de teléfono puede suspender temporalmente la conexión. Ante `ACCOUNT_OFFBOARDED` se detienen los envíos. Si llega `ACCOUNT_RECONNECTED` para una vinculación previamente activa con credencial vigente, se puede restaurar sin un alta nueva. La espera automática de Clarín es de hasta 24 horas. Después se requiere reconexión explícita. `PARTNER_REMOVED` retira la autorización. El aviso de reconexión no puede deshacer una desconexión manual ni una retirada de permiso.
 
-Generar los secretos de infraestructura:
+## Grabación 01 · Configuración y plantilla
 
-```bash
-openssl rand -hex 32     # WHATSAPP_CLOUD_VERIFY_TOKEN
-openssl rand -base64 32  # WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY
-```
+Usar un administrador de prueba y una cuenta empresarial propia. Grabar solo la ventana necesaria, sin claves, notificaciones personales ni herramientas de desarrollo. Abrir **Configuración → WhatsApp API → Plantillas**. Elegir una línea y crear una solicitud con nombre exclusivo, idioma y categoría apropiados. Completar el texto y los ejemplos ficticios. Revisar el mensaje y enviarlo a Meta una sola vez. Mostrar el registro real devuelto, incluso si su estado sigue en revisión. No declarar que Meta la aprobó hasta que el estado lo confirme.
 
-La clave de cifrado protege los business tokens con AES-256-GCM y autenticación ligada a `account_id + device_id`. No debe exponerse al frontend, imprimirse ni cambiarse sin recifrar las credenciales existentes.
+**Texto sugerido para el revisor**
 
-## Flujo implementado
+> Clarín lets an authorized administrator manage the WhatsApp Business assets that their organization connects through Embedded Signup. In Settings → WhatsApp API, the administrator selects a connected business number, views its message templates and submits a template with its language, category, content and sample values. Clarín shows the status returned by Meta. We request whatsapp_business_management to discover and manage these authorized assets, subscribe the business account to webhooks, and create and retrieve message templates. Access is restricted to the administrator’s organization.
 
-1. El administrador abre `Configuración -> WhatsApp API` y pulsa `Conectar con Meta`.
-2. El navegador ejecuta Embedded Signup en modo `whatsapp_business_app_onboarding`.
-3. Meta devuelve un código de un solo uso y el WABA; algunas versiones del evento también incluyen el ID del número.
-4. El backend intercambia el código por un business token y solo acepta el número que Meta confirme dentro de ese WABA con `is_on_biz_app=true` y `platform_type=CLOUD_API`; después cifra el token.
-5. Clarin suscribe su app al WABA, sincroniza plantillas y activa el canal.
-6. Webhooks entrantes crean o reutilizan el `Contact` padre y escriben el chat en el canal Cloud independiente.
-7. Los mensajes libres solo se habilitan dentro de la ventana oficial de 24 horas. Fuera de ella se exige una plantilla aprobada sincronizada desde Meta.
-8. Un mensaje entrante registra opt-in conversacional. Si un operador inicia con plantilla, debe declarar el origen y evidencia del consentimiento; Clarin lo audita por cuenta, contacto, número y usuario.
+## Grabación 02 · Envío y recepción
 
-## Límites funcionales de este corte
+Colocar **Chat API** y el WhatsApp receptor de prueba uno junto al otro. Abrir una conversación válida iniciada por el receptor recientemente. Escribir un mensaje ficticio identificable, por ejemplo «Confirmamos tu cita de prueba para el martes a las 10». Pulsar Enviar una sola vez. Mantener ambas ventanas visibles hasta ver el texto idéntico y su hora en el dispositivo receptor. Opcionalmente responder desde WhatsApp y mostrar la entrada en Clarín. Si la aplicación todavía no puede usar cuentas de terceros, Meta también documenta la demostración con **API Setup** y un destinatario de prueba autorizado. Mantener ocultos los tokens.
 
-- La bandeja inicial permite texto dentro de la ventana y plantillas para iniciar/continuar conversaciones.
-- El selector inicial admite plantillas de texto con variables posicionales en encabezado/cuerpo. Las plantillas que exigen archivos, encabezados multimedia o botones dinámicos se muestran como no compatibles hasta implementar sus parámetros específicos.
-- No habilita campañas, grupos, estados, stickers, reacciones ni envío de archivos por Cloud API.
-- Los mensajes nuevos enviados desde la app de WhatsApp Business se incorporan mediante `smb_message_echoes` cuando Meta entrega ese evento. Las ediciones y revocaciones se conservan en la auditoría del webhook, pero todavía no modifican el mensaje local.
-- La solicitud e ingestión del histórico previo, contactos sincronizados y descarga de sus medios todavía no forman parte de este corte.
-- Desactivar un canal en Clarin y dar de baja la suscripción en Meta se implementarán como una operación explícita posterior; eliminar una sesión QR no equivale a desconectar Cloud API.
+**Texto sugerido para el revisor**
+
+> Clarín provides a shared customer service inbox for businesses that connect their own WhatsApp Business number. Authorized agents select the connected line in Chat API, open a customer conversation and send a reply. Clarín uses whatsapp_business_messaging to send messages on behalf of that business and display incoming messages and delivery updates. Outside the customer service window, agents use approved templates with recipient permission. The recording shows the agent sending a unique test message and the same message appearing in the recipient’s WhatsApp client.
+
+## Entrega del expediente
+
+Adjuntar el vídeo y el texto de cada permiso por separado. Proporcionar a Meta acceso temporal de revisión con el menor alcance necesario mediante el apartado privado del formulario. Incluir instrucciones para llegar a las pantallas y confirmar los dominios autorizados. Revisar las declaraciones sobre tratamiento, conservación y eliminación de datos antes de presentar. Retirar el acceso de prueba al finalizar.
+
+## Documentación oficial consultada
+
+- [Requisitos de Tech Provider](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers)
+- [App Review y evidencia por permiso](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/app-review)
+- [Implementar Embedded Signup](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation)
+- [Alta de clientes como Tech Provider](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider)
+- [Coexistencia con la aplicación móvil](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users)
+- [Cambio de equipo y reconexión](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/reconnect-offboarded-coexistence-clients)

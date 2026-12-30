@@ -14,6 +14,18 @@ describe('authoritative task summary', () => {
     expect(screen.getByText('En revisión')).toBeInTheDocument()
     expect(screen.getByText('Responsable completo')).toBeInTheDocument()
     expect(screen.getByText('125 · 6 vencidas')).toBeInTheDocument()
+    expect(screen.getByLabelText('Indicadores de tareas')).toHaveTextContent('Progreso medio40%')
+    expect(screen.getByText('17%')).toBeVisible()
+    expect(screen.getByText('Tareas completadas')).toBeVisible()
+    expect(screen.getByText('Total')).toHaveClass('text-slate-600')
+  })
+
+  it('keeps both summary sections legible when the active scope has no tasks', () => {
+    render(<TaskSummaryView summary={{ total: 0, done: 0, active: 0, overdue: 0, owners: 0, progress: 0, by_status: [], by_owner: [] }} />)
+    expect(screen.getByText('Sin tareas en esta vista.')).toBeVisible()
+    expect(screen.getByText('Sin tareas asignadas en esta vista.')).toBeVisible()
+    expect(screen.getAllByText('0%')).toHaveLength(2)
+    expect(screen.getAllByRole('term')).toHaveLength(5)
   })
 
   it('does not display zero totals before receiving an authoritative summary', () => {

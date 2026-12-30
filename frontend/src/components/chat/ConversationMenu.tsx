@@ -24,7 +24,7 @@ export default function ConversationMenu({ anchor, children, label = 'Acciones d
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true); window.visualViewport?.addEventListener('resize', place)
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); window.visualViewport?.removeEventListener('resize', place) }
   }, [anchor])
-  return createPortal(<div ref={root} data-chat-overlay="conversation-menu" role="menu" aria-label={label} style={{ ...position, width: 'min(256px, calc(100vw - 16px))', zIndex: portal ? OPERATIONAL_OVERLAY_LAYERS.menu : 80 }} className="fixed overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl" onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
+  return createPortal(<div ref={root} data-chat-overlay="conversation-menu" role="menu" aria-label={label} style={{ ...position, width: 'min(256px, calc(100vw - 16px))', zIndex: portal ? OPERATIONAL_OVERLAY_LAYERS.menu : 80 }} className="pointer-events-auto fixed overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl" onPointerDown={event => event.stopPropagation()} onKeyDown={event => {
     if (event.key === 'Escape' && onClose) { event.preventDefault(); event.stopPropagation(); onClose(); anchor.current?.focus(); return }
     if (event.key === 'Tab' && onClose) { onClose(); anchor.current?.focus(); return }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return

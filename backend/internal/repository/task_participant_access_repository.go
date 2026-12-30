@@ -135,18 +135,26 @@ func taskParticipantsNeedingGrant(ctx context.Context, q taskAccessQuerier, acco
 	affected := make([]uuid.UUID, 0)
 	for _, participantID := range participantIDs {
 		var access *domain.TaskEffectiveAccess
-		var err error
 		if rootTaskID != nil {
-			resolved, resolveErr := resolveTaskAccessWith(ctx, q, accountID, participantID, *rootTaskID)
-			err = resolveErr
-			if resolved != nil {
-				access = resolved.Access
+			resolved, err := resolveTaskAccessWith(ctx, q, accountID, participantID, *rootTaskID)
+			if err != nil {
+				return nil, err
 			}
+			// A private task may be shared, but a task grant can never give
+			// visibility to its environment. Only offer a grant that can work.
+			if !resolved.EnvironmentView {
+				return nil, ErrTaskParticipantEnvironmentRequired
+			}
+			access = resolved.Access
 		} else {
+			var err error
 			access, _, err = resolveEnvironmentAccessWith(ctx, q, accountID, participantID, environmentID)
-		}
-		if err != nil {
-			return nil, err
+			if err != nil {
+				return nil, err
+			}
+			if !TaskAccessAllows(access, domain.TaskAccessView) {
+				return nil, ErrTaskParticipantEnvironmentRequired
+			}
 		}
 		if access == nil || !access.CanEdit {
 			affected = append(affected, participantID)

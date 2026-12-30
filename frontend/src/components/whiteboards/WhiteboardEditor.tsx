@@ -37,7 +37,6 @@ import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types'
 import type { AppState, BinaryFileData, BinaryFiles, ExcalidrawImperativeAPI, LibraryItems } from '@excalidraw/excalidraw/types'
 import {
   combineWhiteboardLibraryItems,
-  buildWhiteboardRealtimePatch,
   buildWhiteboardSceneWritePlan,
   createWhiteboardOperationID,
   mergeWhiteboardAcknowledgedElements,
@@ -51,7 +50,6 @@ import {
   whiteboardRealtimeSyncRecoveryPlan,
   reconcileWhiteboardCanonicalAck,
   reconcileWhiteboardLibraryConflict,
-  retainWhiteboardPendingSave,
   sanitizeWhiteboardAppState,
   sanitizeWhiteboardExternalLink,
   sanitizeWhiteboardFilesForPersistence,
@@ -68,7 +66,6 @@ import {
   whiteboardEditorAccess,
   whiteboardImageExportDialogAppState,
   whiteboardMoreMenuPosition,
-  whiteboardSaveFailureAction,
   whiteboardSaveRetryStateAfterReconnect,
   whiteboardSaveRetryDelay,
   whiteboardThumbnailDelay,
@@ -83,14 +80,13 @@ import {
   type WhiteboardEditorLayout,
   type WhiteboardLibraryRecord,
   type WhiteboardRealtimeEvent,
-  type WhiteboardSavePayload,
-  type WhiteboardSaveRetryBlockReason,
   type WhiteboardSceneDocument,
-  type WhiteboardScenePatch,
   type WhiteboardSceneRecord,
   type WhiteboardSummary,
 } from '@/lib/whiteboards'
-import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, whiteboardMissingAssetIDs } from '@/lib/whiteboardSaveState'
+import { dispatchWhiteboardSave, prepareWhiteboardSave, type PendingWhiteboardSave } from '@/lib/whiteboardsSave'
+import { useWhiteboardSaveCooldown } from '@/hooks/useWhiteboardSaveCooldown'
+import { applyWhiteboardProgrammaticScene, captureWhiteboardScene, observeWhiteboardScene, snapshotWhiteboardBaseline } from '@/lib/whiteboardSaveState'
 import {
   buildExcalidrawWhiteboardSavePayload,
   restoreClarinWhiteboardScene,
@@ -224,19 +220,6 @@ interface LatestScene {
   elements: readonly ExcalidrawElement[]
   appState: AppState
   files: BinaryFiles
-}
-
-interface PendingWhiteboardSave {
-  operationID: string
-  payload: WhiteboardSavePayload
-  realtimePatch: WhiteboardScenePatch | null
-  capturedVersion: number
-  capturedElements: readonly unknown[]
-  capturedAppState: Record<string, unknown>
-  automaticFailures: number
-  rejectedMissingAssets?: boolean
-  automaticRetryBlockReason: WhiteboardSaveRetryBlockReason
-  notFoundDiagnosed: boolean
 }
 
 interface LoadedWhiteboardLibraries {
@@ -468,6 +451,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
   const thumbnailScheduledSequenceRef = useRef(-1)
   const savingRef = useRef(false)
   const queuedSaveRef = useRef(false)
+  const importPendingRef = useRef(false)
   const pendingSaveRef = useRef<PendingWhiteboardSave | null>(null)
   const changeVersionRef = useRef(0)
   const lastSavedChangeVersionRef = useRef(0)
@@ -966,7 +950,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     const files = {} as BinaryFiles
     if (signal?.aborted) return
     sequenceRef.current = record.sequence
-    acknowledgedElementsRef.current = [...scene.elements]
+    acknowledgedElementsRef.current = snapshotWhiteboardBaseline(scene.elements)
     acknowledgedAppStateRef.current = sanitizeWhiteboardAppState(scene.appState)
     latestSceneRef.current = {
       elements: scene.elements as readonly ExcalidrawElement[],
@@ -975,6 +959,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     }
     dirtyRef.current = false
     changeVersionRef.current = 0
+    importPendingRef.current = false
     lastSavedChangeVersionRef.current = 0
     suppressLibraryChangesRef.current = true
     personalLibraryRef.current = null
@@ -1852,14 +1837,17 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     document: WhiteboardSceneDocument,
     capturedElements: readonly unknown[],
     capturedAppState: Record<string, unknown>,
+    replacingScene = false,
   ) => {
     const canonical = restoreClarinWhiteboardScene(document)
+    const baseline = snapshotWhiteboardBaseline(canonical.elements)
     const current = latestSceneRef.current
     const api = editorAPIRef.current
     if (current) {
       const currentAppState = api?.getAppState() || current.appState
       const reconciled = reconcileWhiteboardCanonicalAck({
         canonicalElements: canonical.elements,
+        replacingScene,
         capturedElements,
         currentElements: api?.getSceneElementsIncludingDeleted() || current.elements,
         canonicalAppState: canonical.appState,
@@ -1881,12 +1869,12 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       })
       void hydrateReferencedAssets(elements)
     }
-    sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(canonical)
+    if (!replacingScene) sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(canonical)
     sceneFileMetadataRef.current = sanitizeWhiteboardFilesForPersistence(
       mergeWhiteboardFileRecords(sceneFileMetadataRef.current, canonical.files),
     )
     return {
-      elements: [...canonical.elements] as readonly unknown[],
+      elements: baseline,
       appState: sanitizeWhiteboardAppState(canonical.appState),
     }
   }, [hydrateReferencedAssets])
@@ -1900,6 +1888,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       record.scene,
       acknowledgedElementsRef.current,
       acknowledgedAppStateRef.current,
+      importPendingRef.current,
     )
     sequenceRef.current = record.sequence
     acknowledgedElementsRef.current = confirmed.elements
@@ -1910,11 +1899,14 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     return true
   }, [applyCanonicalWriteConfirmation, boardID])
 
+  const { blocked: saveBlocked, pause: pauseSave, resume: resumeSave, saveCoolingDown, saveCooldownMessage } =
+    useWhiteboardSaveCooldown(phase === 'ready' && canEdit)
+
   const flushSave = useCallback(async (reason: 'autosave' | 'manual' | 'import' = 'autosave') => {
+    if (!mountedRef.current || saveBlocked.current) return
     if (!canEdit || !dirtyRef.current) return
     if (reason === 'autosave' && pendingSaveRef.current?.automaticRetryBlockReason) return
-    if (!savingRef.current && reason !== 'autosave' && pendingSaveRef.current?.rejectedMissingAssets) pendingSaveRef.current = null
-    if (reason !== 'autosave' && pendingSaveRef.current) {
+    if (!savingRef.current && reason !== 'autosave' && pendingSaveRef.current) {
       pendingSaveRef.current.automaticFailures = 0
       pendingSaveRef.current.automaticRetryBlockReason = null
     }
@@ -1931,6 +1923,8 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     let scene: LatestScene = initialScene
     savingRef.current = true
     queuedSaveRef.current = false
+    const automaticFailures = pendingSaveRef.current?.automaticFailures ?? 0
+    if (pendingSaveRef.current?.rebuild) pendingSaveRef.current = null
     let capturedVersion = pendingSaveRef.current?.capturedVersion ?? changeVersionRef.current
     if (pendingSaveRef.current) setSaveState('saving')
     setError(null)
@@ -1941,17 +1935,20 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
         const capturedSequence = sequenceRef.current
         const capturedRootExtensions = structuredClone(sceneRootExtensionsRef.current)
         const capturedFileMetadata = structuredClone(sceneFileMetadataRef.current)
-        const writePlan = buildWhiteboardSceneWritePlan(scene.elements, acknowledgedElementsRef.current)
+        const writePlan = buildWhiteboardSceneWritePlan(scene.elements, acknowledgedElementsRef.current,
+          reason !== 'autosave' || importPendingRef.current)
         const files = await uploadPendingFiles(scene.files, scene.elements)
+        if (!mountedRef.current || saveBlocked.current) return
         scene = { ...scene, files }
         // Later gestures stay in latestSceneRef; this write contains only the
         // immutable scene whose binary assets were just prepared.
         setSaveState('saving')
         const operationID = createWhiteboardOperationID()
-        const canPatch = reason === 'autosave' && writePlan.kind === 'patch'
-        pending = retainWhiteboardPendingSave(pending, () => ({
-          operationID,
+        const canPatch = writePlan.kind === 'patch'
+        pending = prepareWhiteboardSave({
           capturedVersion,
+          automaticFailures,
+          allowExport: true,
           payload: buildExcalidrawWhiteboardSavePayload({
             sceneSequence: capturedSequence,
             operationID,
@@ -1963,109 +1960,59 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
             includePatch: canPatch,
             patchElements: writePlan.elements,
           }),
-          realtimePatch: null as WhiteboardScenePatch | null,
-          capturedElements: [],
-          capturedAppState: {},
-          automaticFailures: 0,
-          automaticRetryBlockReason: null,
-          notFoundDiagnosed: false,
-        }))
-        pending.capturedElements = [...pending.payload.scene.elements]
-        pending.capturedAppState = sanitizeWhiteboardAppState(pending.payload.scene.appState)
-        // HTTP fallback and realtime must hash exactly the same immutable delta.
-        pending.realtimePatch = pending.payload.patch ? buildWhiteboardRealtimePatch({
-          sceneSequence: pending.payload.expected_sequence,
-          operationID: pending.operationID,
-          elements: pending.payload.patch.elements,
-          appState: pending.payload.patch.app_state,
-        }) : null
+        })
         pendingSaveRef.current = pending
       }
       capturedVersion = pending.capturedVersion
       lastOperationIDRef.current = pending.operationID
-      const realtimeSave = pending.realtimePatch
-        ? roomRef.current?.sendPatch(pending.realtimePatch)
-        : null
-      let acknowledgement: WhiteboardRealtimeEvent | null = null
-      if (realtimeSave) {
-        try {
-          acknowledgement = await realtimeSave
-        } catch {
-          // The immutable operation immediately falls through to authenticated
-          // REST with the same operation_id and payload hash.
-        }
-      }
-      let nextSequence: number
-      let updatedAt = new Date().toISOString()
-      let nextAcknowledgedElements: readonly unknown[] = pending.capturedElements
-      let nextAcknowledgedAppState = pending.capturedAppState
-      if (acknowledgement) {
-        if (typeof acknowledgement.sequence !== 'number') throw new Error('Clarin no confirmó la secuencia guardada.')
-        nextSequence = acknowledgement.sequence
-        if (acknowledgement.scene && nextSequence >= sequenceRef.current) {
-          const confirmed = applyCanonicalWriteConfirmation(
-            acknowledgement.scene,
-            pending.capturedElements,
-            pending.capturedAppState,
-          )
-          nextAcknowledgedElements = confirmed.elements
-          nextAcknowledgedAppState = confirmed.appState
-        }
-      } else {
+      const result = await dispatchWhiteboardSave(pending, roomRef.current, true, async payload => {
+        if (!mountedRef.current || saveBlocked.current) return null
         const attempt = await runWhiteboardWrite({
           browserOnline: navigator.onLine,
           runtimeOffline: isOffline,
-          write: () => saveWhiteboard(boardID, pending.payload),
+          write: () => saveWhiteboard(boardID, payload),
         })
-        if (!attempt.attempted) {
-          setSaveState('offline')
+        return attempt.attempted ? attempt.result : null
+      })
+      if (!mountedRef.current) return
+      if (result.kind === 'offline') {
+        if (!saveBlocked.current) setSaveState('offline')
+        return
+      }
+      if (result.kind === 'failed') {
+        for (const fileID of result.missingAssets) persistedFileIDsRef.current.delete(fileID)
+        if (result.retryAfterMs) {
+          pauseSave(result.retryAfterMs, !pending.automaticRetryBlockReason)
+          setSaveState('pending')
           return
         }
-        const response = attempt.result
-        if (!response.success || !response.data?.result.scene) {
-          const missingAssets = whiteboardMissingAssetIDs(response.data?.code, response.data?.missing_file_ids)
-          if (missingAssets.length) {
-            for (const fileID of missingAssets) persistedFileIDsRef.current.delete(fileID)
-            pending.rejectedMissingAssets = true
-          }
-          pending.automaticFailures += 1
-          const failureAction = whiteboardSaveFailureAction(response.status, pending.automaticFailures)
-          if (failureAction === 'conflict') {
-            pending.automaticRetryBlockReason = 'conflict'
-            if (await reconcileWhiteboardWriteConflict()) {
-              pendingSaveRef.current = null
-              queuedSaveRef.current = true
-              setSaveState('pending')
-              setError('Otra sesión guardó antes. Clarin concilió la versión canónica con tus cambios y volverá a guardarlos.')
-            } else {
-              setSaveState('conflict')
-              setError('Otra sesión guardó cambios antes que tú. Tus cambios siguen en pantalla; recarga la versión actual antes de continuar.')
-            }
+        if (result.status === 409) {
+          if (await reconcileWhiteboardWriteConflict()) {
+            pendingSaveRef.current = null
+            queuedSaveRef.current = true
+            setSaveState('pending')
+            setError('Otra sesión guardó antes. Clarin concilió la versión canónica con tus cambios y volverá a guardarlos.')
             return
           }
-          pending.automaticRetryBlockReason = failureAction === 'retry' ? null : failureAction
-          let message = errorMessage(response.status, response.error)
-          if (response.status === 400) {
-            message = 'Clarin rechazó el formato de esta escena. Tus cambios siguen en pantalla; no se volverán a enviar automáticamente.'
-          } else if (response.status === 401) {
-            message = 'Tu sesión expiró antes de confirmar el guardado. Tus cambios siguen en pantalla.'
-          } else if (response.status === 404 && !pending.notFoundDiagnosed) {
-            pending.notFoundDiagnosed = true
-            message = await diagnoseWhiteboardWriteNotFound()
-          }
-          throw new Error(message)
+          setSaveState('conflict')
+          setError('Otra sesión guardó cambios antes que tú. Tus cambios siguen en pantalla. Recarga la versión actual antes de continuar.')
+          return
         }
-        nextSequence = response.data.result.scene.sequence
-        updatedAt = response.data.result.scene.updated_at
-        if (nextSequence >= sequenceRef.current) {
-          const confirmed = applyCanonicalWriteConfirmation(
-            response.data.result.scene.scene,
-            pending.capturedElements,
-            pending.capturedAppState,
-          )
-          nextAcknowledgedElements = confirmed.elements
-          nextAcknowledgedAppState = confirmed.appState
+        if (result.status === 401) throw new Error('Tu sesión expiró antes de confirmar el guardado. Tus cambios siguen en pantalla.')
+        if (result.status === 404 && !pending.notFoundDiagnosed) {
+          pending.notFoundDiagnosed = true
+          throw new Error(await diagnoseWhiteboardWriteNotFound())
         }
+        throw new Error(errorMessage(result.status, result.error))
+      }
+      const updatedAt = result.updatedAt || new Date().toISOString()
+      let nextSequence = result.sequence
+      let nextAcknowledgedElements = pending.capturedElements
+      let nextAcknowledgedAppState = pending.capturedAppState
+      if (result.scene && nextSequence >= sequenceRef.current) {
+        const confirmed = applyCanonicalWriteConfirmation(result.scene, pending.capturedElements, pending.capturedAppState)
+        nextAcknowledgedElements = confirmed.elements
+        nextAcknowledgedAppState = confirmed.appState
       }
       if (nextSequence < sequenceRef.current) {
         nextAcknowledgedElements = acknowledgedElementsRef.current
@@ -2077,6 +2024,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       acknowledgedAppStateRef.current = nextAcknowledgedAppState
       persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(nextAcknowledgedElements))
       lastSavedChangeVersionRef.current = Math.max(lastSavedChangeVersionRef.current, capturedVersion)
+      importPendingRef.current = false
       if (pendingSaveRef.current === pending) pendingSaveRef.current = null
       const unchanged = capturedVersion === changeVersionRef.current
       dirtyRef.current = !unchanged
@@ -2097,7 +2045,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
         && dirtyRef.current
         && networkOrLocal,
       )
-      if (queuedSaveRef.current || capturedVersion !== changeVersionRef.current || retryUnacknowledged) {
+      if (mountedRef.current && !saveBlocked.current && (queuedSaveRef.current || capturedVersion !== changeVersionRef.current || retryUnacknowledged)) {
         queuedSaveRef.current = false
         if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
         const delay = retryUnacknowledged && pendingSaveRef.current
@@ -2106,7 +2054,19 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
         autosaveTimerRef.current = setTimeout(() => { void flushSave('autosave') }, delay)
       }
     }
-  }, [applyCanonicalWriteConfirmation, boardID, canEdit, diagnoseWhiteboardWriteNotFound, isOffline, networkOrLocal, reconcileWhiteboardWriteConflict, scheduleThumbnail, uploadPendingFiles])
+  }, [applyCanonicalWriteConfirmation, pauseSave, saveBlocked, boardID, canEdit, diagnoseWhiteboardWriteNotFound, isOffline, networkOrLocal, reconcileWhiteboardWriteConflict, scheduleThumbnail, uploadPendingFiles])
+
+  useEffect(() => {
+    resumeSave.current = automatic => {
+      if (!mountedRef.current || !dirtyRef.current || phase !== 'ready' || !canEdit) return
+      if (automatic) {
+        void flushSave('autosave')
+      } else {
+        setSaveState('error')
+        setError('El guardado sigue pendiente. Ya puedes reintentar sin perder tus cambios.')
+      }
+    }
+  }, [canEdit, flushSave, phase, resumeSave])
 
   const onChange = useCallback((elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
     const openSidebar = appState.openSidebar as { name?: string } | null
@@ -2118,24 +2078,29 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     const retryBlocked = Boolean(pendingSaveRef.current?.automaticRetryBlockReason)
     setSaveState(!networkOrLocal ? 'offline' : retryBlocked ? 'error' : 'pending')
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current)
-    if (!retryBlocked) autosaveTimerRef.current = setTimeout(() => { void flushSave('autosave') }, WHITEBOARD_AUTOSAVE_DELAY_MS)
-  }, [canEdit, flushSave, loadLibraryAssets, networkOrLocal])
+    if (!saveBlocked.current && !retryBlocked) autosaveTimerRef.current = setTimeout(() => { void flushSave('autosave') }, WHITEBOARD_AUTOSAVE_DELAY_MS)
+  }, [canEdit, flushSave, loadLibraryAssets, networkOrLocal, saveBlocked])
 
   const applySceneRecord = useCallback((record: WhiteboardSceneRecord, preserveLocalChanges = false) => {
     if (record.sequence < sequenceRef.current) return
     const api = editorAPIRef.current
     const scene = restoreClarinWhiteboardScene(record.scene)
     persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(scene.elements))
-    sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(scene)
-    sceneFileMetadataRef.current = sanitizeWhiteboardFilesForPersistence(scene.files)
+    const replacingScene = preserveLocalChanges && importPendingRef.current
+    if (!replacingScene) {
+      sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(scene)
+      sceneFileMetadataRef.current = sanitizeWhiteboardFilesForPersistence(scene.files)
+    }
     const existingFiles = snapshotWhiteboardFiles(
       (api?.getFiles() || latestSceneRef.current?.files) as unknown as Record<string, unknown> | undefined,
     ) as unknown as BinaryFiles
     const remoteElements = scene.elements as readonly ExcalidrawElement[]
+    const baseline = snapshotWhiteboardBaseline(remoteElements)
     const currentAppState = api?.getAppState()
     const reconciled = preserveLocalChanges && api && currentAppState
       ? reconcileWhiteboardCanonicalAck({
         canonicalElements: remoteElements,
+        replacingScene,
         capturedElements: acknowledgedElementsRef.current,
         currentElements: api.getSceneElementsIncludingDeleted(),
         canonicalAppState: scene.appState,
@@ -2153,15 +2118,17 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       ) as unknown as AppState
       : scene.appState as unknown as AppState
     sequenceRef.current = record.sequence
-    acknowledgedElementsRef.current = [...remoteElements]
+    acknowledgedElementsRef.current = baseline
     acknowledgedAppStateRef.current = sanitizeWhiteboardAppState(scene.appState)
     applyWhiteboardProgrammaticScene(latestSceneRef, { elements, appState, files: existingFiles }, () => {
       api?.updateScene({ elements, appState, captureUpdate: CaptureUpdateAction.NEVER })
     })
     setBoard(current => current ? { ...current, scene_sequence: record.sequence, updated_at: record.updated_at } : current)
     if (!preserveLocalChanges) dirtyRef.current = false
-    setSaveState(preserveLocalChanges ? 'pending' : 'saved')
-    setError(null)
+    if (!preserveLocalChanges || !pendingSaveRef.current?.automaticRetryBlockReason) {
+      setSaveState(preserveLocalChanges ? 'pending' : 'saved')
+      setError(null)
+    }
   }, [])
 
   const reloadCanonicalForRealtime = useCallback(async (event: WhiteboardRealtimeEvent, force = false) => {
@@ -2192,7 +2159,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       )
       canonicalSyncAppliedSequenceRef.current = Math.max(requestedSequence, response.data.scene.sequence)
       roomRef.current?.confirmSync?.()
-      if (preserveLocalChanges && canEdit) {
+      if (preserveLocalChanges && canEdit && !pendingSaveRef.current?.automaticRetryBlockReason) {
         // Keep an immutable pending write across reconnect sync. Reusing its
         // operation_id lets the backend return the canonical idempotent result
         // when the prior acknowledgement was the only thing that was lost.
@@ -2367,8 +2334,8 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
             return
           }
           if (event.code === 'session_expired' || event.code === 'authorization_unavailable' || event.code === 'presence_unavailable' || event.code === 'rate_limited') return
-          // Correlated operation errors reject sendPatch() and are recovered by
-          // the idempotent REST fallback before any user-facing failure state.
+          // Correlated errors go to the save handler. It owns backoff, known
+          // rejections and idempotent recovery after an uncertain ACK.
           if (!event.operation_id) setError(event.error || 'La colaboración en tiempo real encontró un error.')
           return
         }
@@ -2422,8 +2389,9 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
           const api = editorAPIRef.current
           const local = api.getSceneElementsIncludingDeleted()
           const appState = api.getAppState()
+          const delta = snapshotWhiteboardBaseline(event.elements)
           const elements = reconcileElements(local, event.elements as never, appState)
-          acknowledgedElementsRef.current = mergeWhiteboardAcknowledgedElements(acknowledgedElementsRef.current, event.elements)
+          acknowledgedElementsRef.current = mergeWhiteboardAcknowledgedElements(acknowledgedElementsRef.current, delta)
           persistedFileIDsRef.current = new Set(referencedWhiteboardFileIDs(acknowledgedElementsRef.current))
           acknowledgedAppStateRef.current = {
             ...acknowledgedAppStateRef.current,
@@ -2555,6 +2523,15 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       const importedScene = importedRecord.scene && typeof importedRecord.scene === 'object' ? importedRecord.scene : importedRecord
       const restored = await loadFromBlob(file, api.getAppState(), api.getSceneElements())
       const files = await rasterizeWhiteboardFiles((restored.files || {}) as unknown as Record<string, unknown>) as unknown as BinaryFiles
+      if (!mountedRef.current || api !== editorAPIRef.current) return
+      // Never replace a document beneath an in-flight write or an operation
+      // whose outcome is unknown. A definitive rejection (e.g. 429) still
+      // permits editing, but its timer must resume with a complete PUT.
+      if (savingRef.current || (pendingSaveRef.current && !pendingSaveRef.current.rebuild)) {
+        setError('Hay un guardado pendiente. Confirma el guardado antes de importar el archivo.')
+        return
+      }
+      importPendingRef.current = true
       sceneRootExtensionsRef.current = whiteboardSceneRootExtensions(importedScene)
       const importedSceneRecord = importedScene && typeof importedScene === 'object' && !Array.isArray(importedScene)
         ? importedScene as Record<string, unknown>
@@ -2785,7 +2762,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
   const editorMenu = useMemo(() => <MainMenu>
     <MainMenu.Group title="Pizarra Clarin">
       <MainMenu.Item icon={<ArrowLeft className="h-4 w-4" />} onSelect={requestBackFromWhiteboard}>{backActionLabel}</MainMenu.Item>
-      {canEdit && <MainMenu.Item icon={<Save className="h-4 w-4" />} shortcut="Ctrl+S" onSelect={() => void flushSave('manual')}>Guardar ahora</MainMenu.Item>}
+      {canEdit && !saveCoolingDown && <MainMenu.Item icon={<Save className="h-4 w-4" />} shortcut="Ctrl+S" onSelect={() => void flushSave('manual')}>Guardar ahora</MainMenu.Item>}
       {canEdit && <MainMenu.Item icon={<FileUp className="h-4 w-4" />} onSelect={() => importInputRef.current?.click()}>Importar archivo</MainMenu.Item>}
     </MainMenu.Group>
     <MainMenu.Separator />
@@ -2801,7 +2778,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
       {canManageAccess && <MainMenu.Item icon={<Share2 className="h-4 w-4" />} onSelect={openWhiteboardShare}>Compartir desde Clarin</MainMenu.Item>}
       <MainMenu.Item icon={<History className="h-4 w-4" />} onSelect={() => { void openHistory() }}>Historial de Clarin</MainMenu.Item>
     </MainMenu.Group></>}
-  </MainMenu>, [backActionLabel, board?.effective_access?.can_view, canEdit, canManageAccess, flushSave, openClarinLibraries, openHistory, openWhiteboardShare, requestBackFromWhiteboard])
+  </MainMenu>, [backActionLabel, board?.effective_access?.can_view, canEdit, canManageAccess, flushSave, openClarinLibraries, openHistory, openWhiteboardShare, requestBackFromWhiteboard, saveCoolingDown])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2847,6 +2824,8 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
   })
   const canvasNoticeSource = error
     ? 'error'
+    : saveCooldownMessage
+      ? 'save-cooldown'
     : publicLibraryImportError
       ? 'public-error'
       : publicLibraryImporting
@@ -2868,7 +2847,9 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
               : assetHydrationMessage
                 ? 'assets'
                 : null
-  const canvasNoticeMessage = canvasNoticeSource === 'public-loading'
+  const canvasNoticeMessage = canvasNoticeSource === 'save-cooldown'
+    ? saveCooldownMessage
+    : canvasNoticeSource === 'public-loading'
     ? 'Clarin está validando y guardando la biblioteca seleccionada…'
     : canvasNoticeSource === 'archived'
       ? 'Esta pizarra está en la Papelera y se abre en modo lectura.'
@@ -2891,6 +2872,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
     || (canvasNoticeSource === 'fonts' && fontPreloadProgress.phase === 'error')
     || (canvasNoticeSource === 'assets' && assetHydrationProgress.phase === 'error')
   const canvasNoticeIsWarning = canvasNoticeSource === 'permission'
+    || canvasNoticeSource === 'save-cooldown'
     || (canvasNoticeSource === 'realtime' && Boolean(realtimeNotice?.warning))
     || canvasNoticeSource === 'archived'
     || canvasNoticeSource === 'historical'
@@ -2963,7 +2945,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
             showShare={showShareInToolbar}
             canManageAccess={canManageAccess}
             canEdit={canEdit}
-            saveState={saveState}
+            saveState={saveCoolingDown ? 'pending' : saveState}
             moreOpen={moreOpen}
             onShare={openWhiteboardShare}
             onRetrySave={() => saveState === 'conflict' ? void reloadCanonical() : void flushSave('manual')}
@@ -3009,7 +2991,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
             showShare={showShareInToolbar}
             canManageAccess={canManageAccess}
             canEdit={canEdit}
-            saveState={saveState}
+            saveState={saveCoolingDown ? 'pending' : saveState}
             moreOpen={moreOpen}
             onShare={openWhiteboardShare}
             onRetrySave={() => saveState === 'conflict' ? void reloadCanonical() : void flushSave('manual')}
@@ -3072,7 +3054,7 @@ const WhiteboardEditor = forwardRef<WhiteboardEditorHandle, WhiteboardEditorProp
         <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); openClarinLibraries() }} className="whiteboard-more-item"><LibraryBig className="h-4 w-4" />Administrar bibliotecas</button>
         {canManageAccess && !showShareInToolbar && <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); openWhiteboardShare() }} className="whiteboard-more-item"><Share2 className="h-4 w-4" />Compartir</button>}
         <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); void openHistory() }} className="whiteboard-more-item"><History className="h-4 w-4" />Historial</button>
-        {canEdit && <button type="button" role="menuitem" disabled={whiteboardSaveIsBusy(saveState) || saveState === 'saved'} onClick={() => { setMoreOpen(false); void flushSave('manual') }} className="whiteboard-more-item disabled:opacity-40"><Save className="h-4 w-4" />Guardar ahora</button>}
+        {canEdit && <button type="button" role="menuitem" disabled={saveCoolingDown || whiteboardSaveIsBusy(saveState) || saveState === 'saved'} onClick={() => { setMoreOpen(false); void flushSave('manual') }} className="whiteboard-more-item disabled:opacity-40"><Save className="h-4 w-4" />Guardar ahora</button>}
       </div>
       <div className="grid gap-1 border-t border-slate-100 pt-1">
         {canEdit && <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); importInputRef.current?.click() }} className="whiteboard-more-item"><FileUp className="h-4 w-4" />Importar archivo</button>}

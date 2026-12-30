@@ -313,8 +313,10 @@ func (s *Server) handlePutWhiteboardGuestScene(c *fiber.Ctx) error {
 	if guest.Session.ShareLinkID != expectedLinkID {
 		return whiteboardError(c, repository.ErrWhiteboardSessionUnavailable)
 	}
-	if err := s.checkWhiteboardGuestSnapshotPersistenceBudget(c, guest.Session.AccountID, guest.Session.BoardID); err != nil {
-		return err
+	if retryAfter, err := s.checkWhiteboardGuestSnapshotPersistenceBudget(c, guest.Session.AccountID, guest.Session.BoardID); err != nil {
+		return whiteboardError(c, err)
+	} else if retryAfter > 0 {
+		return whiteboardGuestSaveRateLimited(c, retryAfter)
 	}
 	prepared, err := s.prepareAndUploadWhiteboardSnapshot(c.Context(), guest.Session.AccountID, guest.Session.BoardID, request.OperationID, request.Scene)
 	if err != nil {
@@ -346,8 +348,8 @@ func (s *Server) handlePatchWhiteboardGuestScene(c *fiber.Ctx) error {
 		return whiteboardError(c, err)
 	}
 	request, err := parseWhiteboardSceneWrite(c)
-	if err != nil || len(request.Patch) == 0 || !json.Valid(request.Patch) {
-		return whiteboardError(c, repository.ErrWhiteboardInvalid)
+	if err != nil {
+		return whiteboardError(c, err)
 	}
 	tokenHash := service.HashWhiteboardSecret(secret)
 	guest, err := s.repos.Whiteboard.ResolveGuestSession(c.Context(), tokenHash, domain.WhiteboardAccessEdit, time.Now().UTC())
@@ -357,20 +359,7 @@ func (s *Server) handlePatchWhiteboardGuestScene(c *fiber.Ctx) error {
 	if guest.Session.ShareLinkID != expectedLinkID {
 		return whiteboardError(c, repository.ErrWhiteboardSessionUnavailable)
 	}
-	var patch whiteboardRealtimePatchData
-	if err := json.Unmarshal(request.Patch, &patch); err != nil || len(patch.Elements) > whiteboardcore.MaxElementsPerPatch {
-		return whiteboardError(c, repository.ErrWhiteboardInvalid)
-	}
-	patch.ClientBaseSequence = request.ExpectedSequence
-	patch.AppState, err = whiteboardcore.SanitizePersistedAppState(patch.AppState)
-	if err != nil {
-		return whiteboardError(c, repository.ErrWhiteboardInvalid)
-	}
-	var persistedAppState map[string]json.RawMessage
-	if err := json.Unmarshal(patch.AppState, &persistedAppState); err != nil || (len(patch.Elements) == 0 && len(persistedAppState) == 0) {
-		return whiteboardError(c, repository.ErrWhiteboardInvalid)
-	}
-	requestHash, err := whiteboardPatchRequestPayloadHash(request.ExpectedSequence, patch.Elements, patch.AppState)
+	patch, requestHash, err := parseWhiteboardScenePatch(request)
 	if err != nil {
 		return whiteboardError(c, err)
 	}
@@ -392,7 +381,7 @@ func (s *Server) handlePatchWhiteboardGuestScene(c *fiber.Ctx) error {
 	patch.BaseSequence = current.Sequence
 	materialized, _, err := whiteboardcore.MaterializeScenePatch(current.Scene, patch.Elements, patch.AppState)
 	if err != nil {
-		return whiteboardError(c, repository.ErrWhiteboardInvalid)
+		return whiteboardError(c, whiteboardMaterializationError(err))
 	}
 	materialized, sceneHash, err := service.ValidateAndHashWhiteboardScene(materialized)
 	if err != nil {

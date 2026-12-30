@@ -720,7 +720,7 @@ func (r *ProgramRepository) ListSessions(ctx context.Context, accountID, program
 		       COALESCE(obs.observation_count, 0), COALESCE(obs.pinned_count, 0),
 		       obs.id, obs.notes, obs.created_by, obs.created_by_name, obs.created_at,
 		       obs.updated_at, obs.updated_by, obs.updated_by_name, obs.is_pinned,
-		       obs.pinned_at, obs.pinned_by
+		       obs.pinned_at, obs.pinned_by, COALESCE(obs.formatted,FALSE)
 		FROM program_sessions ps
 		JOIN programs p ON p.id = ps.program_id AND p.account_id = $1
 		LEFT JOIN course_topics ct ON ct.id = ps.course_topic_id AND ct.account_id = p.account_id
@@ -742,7 +742,7 @@ func (r *ProgramRepository) ListSessions(ctx context.Context, accountID, program
 			       OR ps.date < LEAST(pp.dropped_at, pp.completed_at))
 		) att ON TRUE
 		LEFT JOIN LATERAL (
-			SELECT o.id, o.notes, o.created_by, COALESCE(creator.display_name,o.transfer_author_name) AS created_by_name,
+			SELECT o.id, o.notes, o.formatted, o.created_by, COALESCE(creator.display_name,o.transfer_author_name) AS created_by_name,
 			       o.created_at, o.updated_at, o.updated_by, editor.display_name AS updated_by_name,
 			       o.is_pinned, o.pinned_at, o.pinned_by,
 			       COUNT(*) OVER ()::int AS observation_count,
@@ -772,6 +772,7 @@ func (r *ProgramRepository) ListSessions(ctx context.Context, accountID, program
 		var observationCreatedBy, observationUpdatedBy, observationPinnedBy *uuid.UUID
 		var observationCreatedAt, observationUpdatedAt, observationPinnedAt *time.Time
 		var observationPinned *bool
+		var formatted bool
 		if err := rows.Scan(
 			&s.ID, &s.ProgramID, &s.Date, &s.Title, &s.Topic, &s.CourseTopicID,
 			&s.SessionType, &s.StartTime, &s.EndTime, &s.Location, &s.CreatedAt, &s.UpdatedAt,
@@ -779,12 +780,12 @@ func (r *ProgramRepository) ListSessions(ctx context.Context, accountID, program
 			&confirmed, &present, &absent, &late, &s.ObservationCount, &s.PinnedObservationCount,
 			&observationID, &observationNotes, &observationCreatedBy, &observationCreatedByName, &observationCreatedAt,
 			&observationUpdatedAt, &observationUpdatedBy, &observationUpdatedByName, &observationPinned,
-			&observationPinnedAt, &observationPinnedBy,
+			&observationPinnedAt, &observationPinnedBy, &formatted,
 		); err != nil {
 			return nil, err
 		}
 		if observationID != nil {
-			preview := &domain.ProgramSessionObservation{ID: *observationID, SessionID: s.ID, CreatedBy: observationCreatedBy, CreatedByName: observationCreatedByName, UpdatedBy: observationUpdatedBy, UpdatedByName: observationUpdatedByName, PinnedAt: observationPinnedAt, PinnedBy: observationPinnedBy}
+			preview := &domain.ProgramSessionObservation{ID: *observationID, SessionID: s.ID, CreatedBy: observationCreatedBy, CreatedByName: observationCreatedByName, UpdatedBy: observationUpdatedBy, UpdatedByName: observationUpdatedByName, PinnedAt: observationPinnedAt, PinnedBy: observationPinnedBy, Formatted: formatted}
 			if observationNotes != nil {
 				preview.Notes = *observationNotes
 			}
@@ -1123,14 +1124,14 @@ func (r *ProgramRepository) GetSessionRoster(ctx context.Context, accountID, pro
 		       c.phone, c.avatar_url, COALESCE(c.avatar_revision,0), pp.status, pp.enrolled_at,
 		       pp.dropped_at, pp.completed_at, COALESCE(pa.status,''),
 		       latest.id, latest.notes, latest.created_by, latest.created_by_name,
-		       latest.created_at, latest.source_label, COALESCE(latest.observation_count,0)
+		       latest.created_at, latest.source_label, COALESCE(latest.observation_count,0),COALESCE(latest.formatted,FALSE)
 		FROM program_sessions ps
 		JOIN programs p ON p.account_id=$1 AND p.id=$2 AND ps.account_id=p.account_id AND ps.program_id=p.id AND ps.id=$3
 		JOIN program_participants pp ON pp.program_id=p.id
 		JOIN contacts c ON c.account_id=p.account_id AND c.id=pp.contact_id
 		LEFT JOIN program_attendance pa ON pa.session_id=ps.id AND pa.participant_id=pp.id
 		LEFT JOIN LATERAL (
-			SELECT i.id, COALESCE(i.notes,'') notes, i.created_by, COALESCE(u.display_name,i.transfer_author_name) created_by_name,
+			SELECT i.id, COALESCE(i.notes,'') notes,i.formatted, i.created_by, COALESCE(u.display_name,i.transfer_author_name) created_by_name,
 			       i.created_at, COALESCE(i.source_label,'') source_label,
 			       COUNT(*) OVER ()::int observation_count
 			FROM interactions i LEFT JOIN users u ON u.id=i.created_by
@@ -1151,16 +1152,17 @@ func (r *ProgramRepository) GetSessionRoster(ctx context.Context, accountID, pro
 	for rows.Next() {
 		entry := &domain.ProgramSessionRosterEntry{ObservationPreview: make([]*domain.ProgramAttendanceObservation, 0)}
 		var oid *uuid.UUID
+		var formatted bool
 		var notes, byName, source *string
 		var by *uuid.UUID
 		var created *time.Time
 		if err := rows.Scan(&entry.ParticipantID, &entry.ContactID, &entry.ContactName, &entry.ContactPhone, &entry.AvatarURL, &entry.AvatarRevision,
 			&entry.ParticipationStatus, &entry.EnrolledAt, &entry.DroppedAt, &entry.CompletedAt, &entry.AttendanceStatus,
-			&oid, &notes, &by, &byName, &created, &source, &entry.ObservationCount); err != nil {
+			&oid, &notes, &by, &byName, &created, &source, &entry.ObservationCount, &formatted); err != nil {
 			return nil, err
 		}
 		if oid != nil {
-			o := &domain.ProgramAttendanceObservation{ID: *oid, CreatedBy: by, CreatedByName: byName}
+			o := &domain.ProgramAttendanceObservation{ID: *oid, Formatted: formatted, CreatedBy: by, CreatedByName: byName}
 			if notes != nil {
 				o.Notes = *notes
 			}
@@ -1179,7 +1181,7 @@ func (r *ProgramRepository) GetSessionRoster(ctx context.Context, accountID, pro
 
 func (r *ProgramRepository) ListSessionObservations(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, isAdmin bool) ([]*domain.ProgramSessionObservation, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT o.id,o.account_id,o.session_id,o.notes,o.created_by,COALESCE(creator.display_name,o.transfer_author_name),o.created_at,
+		SELECT o.id,o.account_id,o.session_id,o.notes,o.formatted,o.created_by,COALESCE(creator.display_name,o.transfer_author_name),o.created_at,
 		       o.updated_at,o.updated_by,editor.display_name,o.is_pinned,o.pinned_at,o.pinned_by
 		FROM program_session_observations o
 		JOIN program_sessions ps ON ps.account_id=o.account_id AND ps.id=o.session_id
@@ -1196,7 +1198,7 @@ func (r *ProgramRepository) ListSessionObservations(ctx context.Context, account
 	items := make([]*domain.ProgramSessionObservation, 0)
 	for rows.Next() {
 		o := &domain.ProgramSessionObservation{}
-		if err := rows.Scan(&o.ID, &o.AccountID, &o.SessionID, &o.Notes, &o.CreatedBy, &o.CreatedByName, &o.CreatedAt, &o.UpdatedAt, &o.UpdatedBy, &o.UpdatedByName, &o.IsPinned, &o.PinnedAt, &o.PinnedBy); err != nil {
+		if err := rows.Scan(&o.ID, &o.AccountID, &o.SessionID, &o.Notes, &o.Formatted, &o.CreatedBy, &o.CreatedByName, &o.CreatedAt, &o.UpdatedAt, &o.UpdatedBy, &o.UpdatedByName, &o.IsPinned, &o.PinnedAt, &o.PinnedBy); err != nil {
 			return nil, err
 		}
 		own := o.CreatedBy != nil && *o.CreatedBy == userID
@@ -1208,18 +1210,18 @@ func (r *ProgramRepository) ListSessionObservations(ctx context.Context, account
 	return items, rows.Err()
 }
 
-func (r *ProgramRepository) CreateSessionObservation(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, notes string) (*domain.ProgramSessionObservation, error) {
+func (r *ProgramRepository) CreateSessionObservation(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, notes string, formatted ...bool) (*domain.ProgramSessionObservation, error) {
 	o := &domain.ProgramSessionObservation{}
 	err := r.db.QueryRow(ctx, `
 		WITH inserted AS (
-		 INSERT INTO program_session_observations(account_id,session_id,notes,created_by)
-		 SELECT $1,ps.id,$4,$5 FROM program_sessions ps JOIN programs p ON p.account_id=ps.account_id AND p.id=ps.program_id
+		 INSERT INTO program_session_observations(account_id,session_id,notes,created_by,formatted)
+		 SELECT $1,ps.id,$4,$5,$6 FROM program_sessions ps JOIN programs p ON p.account_id=ps.account_id AND p.id=ps.program_id
 		 WHERE ps.account_id=$1 AND p.id=$2 AND ps.id=$3
 		 RETURNING *
 		)
-		SELECT i.id,i.account_id,i.session_id,i.notes,i.created_by,u.display_name,i.created_at,i.updated_at,i.updated_by,NULL::text,i.is_pinned,i.pinned_at,i.pinned_by
+		SELECT i.id,i.account_id,i.session_id,i.notes,i.formatted,i.created_by,u.display_name,i.created_at,i.updated_at,i.updated_by,NULL::text,i.is_pinned,i.pinned_at,i.pinned_by
 		FROM inserted i LEFT JOIN users u ON u.id=i.created_by AND u.account_id=i.account_id
-	`, accountID, programID, sessionID, notes, userID).Scan(&o.ID, &o.AccountID, &o.SessionID, &o.Notes, &o.CreatedBy, &o.CreatedByName, &o.CreatedAt, &o.UpdatedAt, &o.UpdatedBy, &o.UpdatedByName, &o.IsPinned, &o.PinnedAt, &o.PinnedBy)
+	`, accountID, programID, sessionID, notes, userID, len(formatted) > 0 && formatted[0]).Scan(&o.ID, &o.AccountID, &o.SessionID, &o.Notes, &o.Formatted, &o.CreatedBy, &o.CreatedByName, &o.CreatedAt, &o.UpdatedAt, &o.UpdatedBy, &o.UpdatedByName, &o.IsPinned, &o.PinnedAt, &o.PinnedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrSessionNotFound
 	}
@@ -1232,13 +1234,13 @@ func (r *ProgramRepository) CreateSessionObservation(ctx context.Context, accoun
 	return o, nil
 }
 
-func (r *ProgramRepository) UpdateSessionObservation(ctx context.Context, accountID, programID, sessionID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time) (*domain.ProgramSessionObservation, error) {
+func (r *ProgramRepository) UpdateSessionObservation(ctx context.Context, accountID, programID, sessionID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time, formatted *bool) (*domain.ProgramSessionObservation, error) {
 	command, err := r.db.Exec(ctx, `
-		UPDATE program_session_observations o SET notes=$7,updated_at=NOW(),updated_by=$5
+		UPDATE program_session_observations o SET notes=$7,formatted=COALESCE($9::boolean,o.formatted),updated_at=NOW(),updated_by=$5
 		FROM program_sessions ps JOIN programs p ON p.account_id=ps.account_id AND p.id=ps.program_id
 		WHERE o.account_id=$1 AND o.id=$4 AND o.session_id=$3 AND ps.account_id=o.account_id AND ps.id=o.session_id AND p.id=$2
 		  AND ($6 OR o.created_by=$5) AND o.updated_at=$8
-	`, accountID, programID, sessionID, observationID, userID, isAdmin, notes, expected)
+	`, accountID, programID, sessionID, observationID, userID, isAdmin, notes, expected, formatted)
 	if err != nil {
 		return nil, err
 	}
@@ -1311,17 +1313,20 @@ func (r *ProgramRepository) classifySessionObservationMutation(ctx context.Conte
 	return ErrProgramSessionObservationConflict
 }
 
+// A first WhatsApp interaction may arrive without a saved name or a phone.
+const attendanceParticipantName = `COALESCE(
+	         NULLIF(c.custom_name, ''), NULLIF(c.name, ''), NULLIF(c.push_name, ''),
+	         NULLIF(c.phone, ''), 'Sin nombre'
+	       )`
+
 const getAttendanceBySessionQuery = `
 	SELECT a.id, a.session_id, a.participant_id, COALESCE(a.status, ''), a.notes,
 	       a.created_at, a.updated_at,
-	       COALESCE(
-	         NULLIF(c.custom_name, ''), NULLIF(c.name, ''), NULLIF(c.push_name, ''),
-	         NULLIF(c.phone, ''), 'Sin nombre'
-	       ) AS participant_name,
+	       ` + attendanceParticipantName + ` AS participant_name,
 	       c.phone,
 	       latest.id, latest.notes, latest.created_by, latest.created_by_name,
 	       latest.created_at, latest.source_label,
-	       COALESCE(latest.observation_count, 0)
+	       COALESCE(latest.observation_count, 0), COALESCE(latest.formatted,FALSE)
 	FROM program_attendance a
 	JOIN program_sessions ps
 	  ON ps.id = a.session_id AND ps.account_id = $1
@@ -1332,7 +1337,7 @@ const getAttendanceBySessionQuery = `
 	JOIN contacts c
 	  ON c.id = pp.contact_id AND c.account_id = p.account_id
 	LEFT JOIN LATERAL (
-		SELECT i.id, COALESCE(i.notes, '') AS notes, i.created_by,
+		SELECT i.id, COALESCE(i.notes, '') AS notes, i.formatted, i.created_by,
 		       COALESCE(u.display_name,i.transfer_author_name) AS created_by_name, i.created_at,
 		       COALESCE(i.source_label, '') AS source_label,
 		       (COUNT(*) OVER ())::int AS observation_count
@@ -1357,6 +1362,7 @@ type programAttendanceScanner interface {
 func scanProgramAttendance(row programAttendanceScanner) (*domain.ProgramAttendance, error) {
 	attendance := &domain.ProgramAttendance{ObservationPreview: make([]*domain.ProgramAttendanceObservation, 0)}
 	var observationID *uuid.UUID
+	var formatted bool
 	var observationNotes *string
 	var observationCreatedBy *uuid.UUID
 	var observationCreatedByName *string
@@ -1368,13 +1374,14 @@ func scanProgramAttendance(row programAttendanceScanner) (*domain.ProgramAttenda
 		&attendance.ParticipantName, &attendance.ParticipantPhone,
 		&observationID, &observationNotes, &observationCreatedBy,
 		&observationCreatedByName, &observationCreatedAt, &observationSourceLabel,
-		&attendance.ObservationCount,
+		&attendance.ObservationCount, &formatted,
 	); err != nil {
 		return nil, err
 	}
 	if observationID != nil {
 		observation := &domain.ProgramAttendanceObservation{
 			ID:            *observationID,
+			Formatted:     formatted,
 			CreatedBy:     observationCreatedBy,
 			CreatedByName: observationCreatedByName,
 		}
@@ -1441,7 +1448,7 @@ func (r *ProgramRepository) ListAttendanceObservations(ctx context.Context, acco
 		return nil, err
 	}
 	rows, err := r.db.Query(ctx, `
-		SELECT i.id, COALESCE(i.notes, ''), i.created_by, COALESCE(u.display_name,i.transfer_author_name),
+		SELECT i.id, COALESCE(i.notes, ''), i.formatted,i.created_by, COALESCE(u.display_name,i.transfer_author_name),
 		       i.created_at, COALESCE(i.source_label, '')
 		FROM interactions i
 		LEFT JOIN users u ON u.id = i.created_by
@@ -1457,7 +1464,7 @@ func (r *ProgramRepository) ListAttendanceObservations(ctx context.Context, acco
 	observations := make([]*domain.ProgramAttendanceObservation, 0)
 	for rows.Next() {
 		observation := &domain.ProgramAttendanceObservation{}
-		if err := rows.Scan(&observation.ID, &observation.Notes, &observation.CreatedBy, &observation.CreatedByName, &observation.CreatedAt, &observation.SourceLabel); err != nil {
+		if err := rows.Scan(&observation.ID, &observation.Notes, &observation.Formatted, &observation.CreatedBy, &observation.CreatedByName, &observation.CreatedAt, &observation.SourceLabel); err != nil {
 			return nil, err
 		}
 		observations = append(observations, observation)
@@ -1465,7 +1472,7 @@ func (r *ProgramRepository) ListAttendanceObservations(ctx context.Context, acco
 	return observations, rows.Err()
 }
 
-func (r *ProgramRepository) CreateAttendanceObservation(ctx context.Context, accountID, userID, programID, sessionID, participantID uuid.UUID, notes string) (*domain.ProgramAttendanceObservation, error) {
+func (r *ProgramRepository) CreateAttendanceObservation(ctx context.Context, accountID, userID, programID, sessionID, participantID uuid.UUID, notes string, formatted ...bool) (*domain.ProgramAttendanceObservation, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -1475,14 +1482,14 @@ func (r *ProgramRepository) CreateAttendanceObservation(ctx context.Context, acc
 	if err != nil {
 		return nil, err
 	}
-	observation := &domain.ProgramAttendanceObservation{Notes: notes, CreatedBy: &userID, SourceLabel: sourceLabel}
+	observation := &domain.ProgramAttendanceObservation{Notes: notes, Formatted: len(formatted) > 0 && formatted[0], CreatedBy: &userID, SourceLabel: sourceLabel}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO interactions (
 			account_id, contact_id, type, notes, created_by,
-			program_id, program_session_id, program_participant_id, source_label
-		) VALUES ($1, $2, 'attendance', $3, $4, $5, $6, $7, $8)
+			program_id, program_session_id, program_participant_id, source_label, formatted
+		) VALUES ($1, $2, 'attendance', $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id, created_at
-	`, accountID, contactID, notes, userID, programID, sessionID, participantID, sourceLabel).Scan(&observation.ID, &observation.CreatedAt); err != nil {
+	`, accountID, contactID, notes, userID, programID, sessionID, participantID, sourceLabel, observation.Formatted).Scan(&observation.ID, &observation.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `SELECT display_name FROM users WHERE id = $1`, userID).Scan(&observation.CreatedByName); err != nil && err != pgx.ErrNoRows {
@@ -1555,7 +1562,7 @@ func (r *ProgramRepository) DeleteAttendanceObservation(ctx context.Context, acc
 
 const getParticipantsByAttendanceStatusQuery = `
 SELECT pp.id, pp.program_id, pp.contact_id, pp.status, pp.enrolled_at,
-c.name, c.phone
+` + attendanceParticipantName + ` AS contact_name, c.phone
 FROM program_participants pp
 JOIN programs p ON p.id = pp.program_id AND p.account_id = $1
 JOIN program_sessions s ON s.id = $3 AND s.program_id = p.id AND s.account_id = p.account_id
@@ -1569,7 +1576,7 @@ WHERE pp.program_id = $2 AND a.status = $4
 
 const getUnmarkedParticipantsByAttendanceStatusQuery = `
 SELECT pp.id, pp.program_id, pp.contact_id, pp.status, pp.enrolled_at,
-c.name, c.phone
+` + attendanceParticipantName + ` AS contact_name, c.phone
 FROM program_participants pp
 JOIN programs p ON p.id = pp.program_id AND p.account_id = $1
 JOIN contacts c ON c.id = pp.contact_id AND c.account_id = p.account_id

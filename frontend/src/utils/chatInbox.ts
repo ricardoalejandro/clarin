@@ -3,7 +3,8 @@ import type { Chat, ChatState, Message } from '@/types/chat'
 
 export type InboxView = 'all' | 'unread' | 'pending'
 export function mergeMessageSender(incoming: Message['sender'], existing: Message['sender']) {
-  return incoming?.user_id ? incoming : existing?.user_id ? existing : incoming || existing
+  if (incoming?.user_id || existing?.user_id) return incoming?.user_id ? incoming : existing
+  return existing?.origin === 'ai_bot' && incoming?.origin !== 'ai_bot' ? existing : incoming || existing
 }
 export function matchesInbox(chat: Chat, view: InboxView) {
   return view === 'pending' ? Boolean(chat.needs_reply) : view === 'unread' ? chat.unread_count > 0 : true
@@ -39,6 +40,7 @@ export function nextPendingChat(chats: Chat[], currentId: string | null, anchor?
 }
 export function messageAuthor(message: Message): { name: string; origin: string } {
   const sender = message.sender
+  if (sender?.origin === 'ai_bot') return { name: sender.name || 'Asistente', origin: 'Respuesta automática con IA' }
   const origins: Record<string, string> = { mcp: 'Integración MCP', manual: 'Enviado desde Clarin', quick_reply: 'Respuesta rápida', automation: 'Envío automático o integración', campaign: 'Campaña', whatsapp_external: 'Enviado desde WhatsApp', history: 'Historial importado' }
   return { name: sender?.name || (sender?.origin === 'mcp' ? 'Asistente' : sender?.origin === 'whatsapp_external' ? 'Usuario de WhatsApp no identificado' : sender?.origin === 'automation' ? 'Sistema' : sender?.origin === 'campaign' ? 'Campaña' : 'Autor no registrado'), origin: sender ? origins[sender.origin] || 'Origen no registrado' : 'Este mensaje no conserva información del usuario que lo envió.' }
 }

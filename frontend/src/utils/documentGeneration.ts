@@ -9,6 +9,7 @@ import type { CustomFieldValue } from '@/types/custom-field'
 import type { DocumentTemplate } from '@/types/document'
 import { formatFieldValue, type FieldFormat } from '@/lib/dynamicFieldFormat'
 import { documentPlainText } from '@/lib/documents/documentText'
+import { customDocumentSlug, documentDate, documentMarkers, FIELD_MAP } from '@/lib/documents/fieldSyntax'
 import { validateDocumentTemplate } from '@/lib/documents/documentValidation'
 import { safeDocumentFilename } from '@/lib/documents/documentLibrary'
 import { renderDocumentSnapshot } from '@/lib/fabric/export'
@@ -51,32 +52,6 @@ const MM_TO_PX = 2
 
 // ─── Field Substitution Map ──────────────────────────────────────────────────
 
-const FIELD_MAP: Record<string, (lead: Lead) => string> = {
-  nombre: (l) => l.name || '',
-  apellido: (l) => l.last_name || '',
-  nombre_completo: (l) => `${l.name || ''} ${l.last_name || ''}`.trim(),
-  dni: (l) => l.dni || '',
-  telefono: (l) => l.phone || '',
-  email: (l) => l.email || '',
-  empresa: (l) => l.company || '',
-  direccion: (l) => l.address || '',
-  distrito: (l) => l.distrito || '',
-  ocupacion: (l) => l.ocupacion || '',
-  edad: (l) => l.age != null ? String(l.age) : '',
-  fecha_nacimiento: (l) => {
-    if (!l.birth_date) return ''
-    try { return new Date(l.birth_date).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' }) }
-    catch { return l.birth_date }
-  },
-  etapa: (l) => l.stage_name || '',
-  pipeline: (l) => l.pipeline_id || '',
-  tags: (l) => l.tags?.join(', ') || '',
-  notas: (l) => l.notes || '',
-  fecha_actual: () => new Date().toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' }),
-  asignado: (l) => l.assigned_to || '',
-  estado: (l) => l.status || '',
-}
-
 /**
  * Fields that represent native types (not string). Used by resolveFieldTyped so
  * the formatter can apply number/date presentations correctly.
@@ -108,7 +83,7 @@ export function resolveFieldTyped(key: string, lead: Lead): ResolvedField {
   if (typeHint === 'date') {
     if (normalized === 'fecha_actual') return { type: 'date', value: new Date() }
     if (normalized === 'fecha_nacimiento' && lead.birth_date) {
-      const d = new Date(lead.birth_date)
+      const d = documentDate(lead.birth_date, true)
       if (!isNaN(d.getTime())) return { type: 'date', value: d }
     }
   }
@@ -123,11 +98,12 @@ export function resolveFieldTyped(key: string, lead: Lead): ResolvedField {
   // Custom field lookup by slug
   const cfv = lead.custom_field_values
   if (cfv && Array.isArray(cfv)) {
-    const match = cfv.find((v: CustomFieldValue) => v.field_slug?.toLowerCase() === normalized)
+    const slug = customDocumentSlug(normalized)
+    const match = cfv.find((v: CustomFieldValue) => v.field_slug?.toLowerCase() === slug)
     if (match) {
       if (match.value_number != null) return { type: 'number', value: match.value_number }
       if (match.value_date != null) {
-        const d = new Date(match.value_date)
+        const d = documentDate(match.value_date, match.field_type === 'date')
         if (!isNaN(d.getTime())) return { type: 'date', value: d }
       }
       if (match.value_bool != null) return { type: 'bool', value: match.value_bool }
@@ -152,7 +128,8 @@ function resolveField(key: string, lead: Lead): string {
   // Fallback: look up custom field values by slug
   const cfv = lead.custom_field_values
   if (cfv && Array.isArray(cfv)) {
-    const match = cfv.find((v: CustomFieldValue) => v.field_slug?.toLowerCase() === normalized)
+    const slug = customDocumentSlug(normalized)
+    const match = cfv.find((v: CustomFieldValue) => v.field_slug?.toLowerCase() === slug)
     if (match) {
       if (match.value_text != null) {
         // If the stored text contains HTML tags (rich text variant), strip them for plain render.
@@ -161,7 +138,7 @@ function resolveField(key: string, lead: Lead): string {
       }
       if (match.value_number != null) return String(match.value_number)
       if (match.value_date != null) {
-        try { return new Date(match.value_date).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' }) }
+        try { return documentDate(match.value_date, match.field_type === 'date').toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' }) }
         catch { return match.value_date }
       }
       if (match.value_bool != null) return match.value_bool ? 'Sí' : 'No'
@@ -214,7 +191,7 @@ export function substituteFields(elements: CanvasElement[], lead: Lead): CanvasE
       return copy
     }
     if (copy.content && copy.content.includes('{{')) {
-      copy.content = copy.content.replace(/\{\{(\w+)\}\}/g, (_, field: string) => {
+      copy.content = copy.content.replace(documentMarkers(), (_, field: string) => {
         return resolveField(field, lead)
       })
     }
@@ -226,7 +203,7 @@ export function substituteFields(elements: CanvasElement[], lead: Lead): CanvasE
 
 /** Substitute only text slots in a cloned, validated design. Never feed data
  * values into HTML, image URLs, object types or other executable properties. */
-export function substituteDocumentFields(template: DocumentTemplate, lead: Lead): Record<string, unknown> {
+export function substituteDocumentFields(template: DocumentTemplate, lead: Lead, inlineLayers?: Set<string>): Record<string, unknown> {
   const invalid = validateDocumentTemplate(template)
   if (invalid) throw new Error(invalid)
   const design = JSON.parse(JSON.stringify(template.canvas_json)) as Record<string, unknown>
@@ -238,8 +215,16 @@ export function substituteDocumentFields(template: DocumentTemplate, lead: Lead)
     if (textKey && object.isDynamic && typeof object.fieldName === 'string') {
       const fmt = object.fieldFormat as FieldFormat | undefined
       object[textKey] = fmt && fmt.type !== 'general' ? formatFieldValue(resolveFieldTyped(object.fieldName, lead).value, fmt) : resolveField(object.fieldName, lead)
-      if (object.fill === '#059669') object.fill = '#000000'
-    } else if (textKey) object[textKey] = object[textKey].replace(/\{\{(\w+)\}\}/g, (_: string, field: string) => resolveField(field, lead))
+      // Only legacy documents stored the green placeholder as the actual ink.
+      if (design.version !== 3 && object.fill === '#059669') object.fill = '#000000'
+    } else if (textKey) {
+      object[textKey] = object[textKey].replace(documentMarkers(), (_: string, field: string) => {
+        // Track layer identity only during preview. Never persist marker
+        // metadata or substituted values back into the editable document.
+        if (typeof object.objectId === 'string' && object.objectId.trim()) inlineLayers?.add(object.objectId)
+        return resolveField(field, lead)
+      })
+    }
     for (const value of Object.values(object)) visit(value)
   }
   visit(design)
@@ -281,8 +266,31 @@ export async function generateBulk(
 export async function packageAsZip(files: { blob: Blob; filename: string }[]): Promise<Blob> {
   const JSZip = (await import('jszip')).default
   const zip = new JSZip()
-  for (const file of files) {
-    zip.file(file.filename, file.blob)
+  // Keep the archive flat. Normalize before splitting, as Unicode compatibility
+  // characters can become path separators during extraction.
+  const names = files.map(({ filename }) => {
+    const basename = filename.normalize('NFKC').split(/[\\/]/).pop() || ''
+    return basename.replace(/[:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '') || 'documento'
+  })
+  // JSZip replaces same-name entries. Reserve even later recipients' original
+  // names before assigning suffixes, including on case-insensitive filesystems.
+  const reserved = new Set(names.map(name => name.toUpperCase()))
+  const nextSuffix = new Map<string, number>()
+  for (const [index, name] of names.entries()) {
+    const key = name.toUpperCase()
+    let entry = name
+    let suffix = nextSuffix.get(key)
+    if (suffix !== undefined) {
+      const dot = name.lastIndexOf('.')
+      const stem = dot > 0 ? name.slice(0, dot) : name
+      const extension = dot > 0 ? name.slice(dot) : ''
+      do {
+        entry = `${stem} (${suffix++})${extension}`
+      } while (reserved.has(entry.toUpperCase()))
+      reserved.add(entry.toUpperCase())
+    }
+    nextSuffix.set(key, suffix ?? 2)
+    zip.file(entry, files[index].blob)
   }
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' })
 }

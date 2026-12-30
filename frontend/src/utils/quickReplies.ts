@@ -115,6 +115,19 @@ export function quickReplyTextProjection(items: QuickReplyItem[]) {
   return items.filter(item => item.type === 'text').map(item => item.text || '').join('\n\n')
 }
 
+// With explicit items, body is only a search projection. The item normalizer
+// also handles legacy replies whose single attachment uses body as its caption.
+export function quickReplyCaption(reply: QuickReply): string {
+  const captions = new Map(getQuickReplyAttachments(reply).map((attachment, index) =>
+    [attachment.id || `legacy-media-${index}`, attachment.caption],
+  ))
+  return getQuickReplyItems(reply)
+    .map(item => item.type === 'text' ? item.text : captions.get(item.attachment_id || ''))
+    .map(text => text?.trim())
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 export function markQuickReplyAttachmentSent(draft: QuickReplyComposerDraft): QuickReplyComposerDraft {
   return {
     ...draft,

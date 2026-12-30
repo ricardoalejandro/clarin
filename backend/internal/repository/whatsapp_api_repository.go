@@ -122,6 +122,7 @@ func (r *WhatsAppAPIRepository) GetCloudCredential(ctx context.Context, accountI
 		SELECT device_id, account_id, access_token_encrypted, token_expires_at, granted_scopes
 		FROM whatsapp_cloud_credentials
 		WHERE account_id = $1 AND device_id = $2
+    AND NOT EXISTS(SELECT FROM cloud_coexistence WHERE account_id=$1 AND device_id=$2 AND lifecycle<>'connected')
 	`, accountID, deviceID).Scan(
 		&credential.DeviceID, &credential.AccountID, &credential.AccessTokenEncrypted,
 		&credential.TokenExpiresAt, &credential.GrantedScopes,
@@ -142,7 +143,9 @@ func (r *WhatsAppAPIRepository) ActivateCloudDevice(ctx context.Context, account
 		    last_seen_at = NOW(),
 		    updated_at = NOW()
 		WHERE id = $3 AND account_id = $4 AND provider = $5
-	`, domain.DeviceStatusConnected, webhookStatus, deviceID, accountID, domain.DeviceProviderWhatsAppCloudAPI, templatesEnabled)
+   AND NOT EXISTS(SELECT FROM cloud_coexistence WHERE account_id=$4 AND device_id=$3 AND lifecycle<>'connected')
+   AND EXISTS(SELECT FROM whatsapp_cloud_credentials WHERE account_id=$4 AND device_id=$3)
+ `, domain.DeviceStatusConnected, webhookStatus, deviceID, accountID, domain.DeviceProviderWhatsAppCloudAPI, templatesEnabled)
 	if err != nil {
 		return err
 	}
@@ -215,20 +218,38 @@ func (r *WhatsAppAPIRepository) HasActiveOptIn(ctx context.Context, accountID uu
 	return active, err
 }
 
-func (r *WhatsAppAPIRepository) LatestInboundCloudMessageID(ctx context.Context, accountID, deviceID, chatID uuid.UUID) (string, error) {
-	var messageID string
-	err := r.db.QueryRow(ctx, `
-		SELECT message_id
-		FROM messages
-		WHERE account_id = $1 AND device_id = $2 AND chat_id = $3
-		  AND provider = $4 AND is_from_me = FALSE
-		ORDER BY timestamp DESC, created_at DESC
-		LIMIT 1
-	`, accountID, deviceID, chatID, domain.DeviceProviderWhatsAppCloudAPI).Scan(&messageID)
-	if err == pgx.ErrNoRows {
-		return "", nil
+// CloudReadTarget pins an explicit boundary to an incoming row from this
+// account, physical thread and line. No fallback to the newest message.
+func (r *WhatsAppAPIRepository) CloudReadTarget(ctx context.Context, device *domain.Device, chatID uuid.UUID, through string) (uuid.UUID, error) {
+	rowID, _ := uuid.Parse(through)
+	var id uuid.UUID
+	err := r.db.QueryRow(ctx, `SELECT m.id FROM messages m
+ JOIN chats c ON c.id=m.chat_id AND c.account_id=m.account_id AND c.device_id=m.device_id
+ WHERE m.account_id=$1 AND m.device_id=$2 AND m.chat_id=$3 AND m.provider='whatsapp_cloud_api'
+ AND c.channel_key='whatsapp_cloud_api:'||$2::uuid::text AND c.canonical_chat_id IS NULL
+ AND NOT m.is_from_me AND NOT coalesce(m.is_revoked,false) AND coalesce(m.sender->>'origin','')<>'history'
+ AND (m.id=$4 OR m.message_id=$5) ORDER BY (m.id=$4) DESC LIMIT 1`,
+		device.AccountID, device.ID, chatID, rowID, through).Scan(&id)
+	return id, err
+}
+
+// Only acknowledge the provider ID committed by MarkAsRead. Looking up the
+// latest inbound message again could select a new, unseen arrival instead.
+func (r *WhatsAppAPIRepository) CanReportCloudRead(ctx context.Context, device *domain.Device, chatID uuid.UUID, readThrough string) (bool, error) {
+	if readThrough == "" {
+		return false, nil
 	}
-	return messageID, err
+	var allowed bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (
+  SELECT FROM devices d
+  JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id
+  JOIN messages m ON m.account_id=d.account_id AND m.device_id=d.id AND m.chat_id=c.id AND m.provider=d.provider
+  WHERE `+activeCloudLine+` AND c.id=$5 AND c.cloud_address_retired_at IS NULL
+    AND c.channel_key='whatsapp_cloud_api:'||d.id::text AND m.message_id=$6
+    AND m.is_read AND NOT m.is_from_me AND NOT coalesce(m.is_revoked,false)
+    AND coalesce(m.sender->>'origin','')<>'history'
+ )`, device.AccountID, device.ID, device.WABAID, device.PhoneNumberID, chatID, readThrough).Scan(&allowed)
+	return allowed, err
 }
 
 func (r *WhatsAppAPIRepository) UpsertSyncedTemplate(ctx context.Context, template *domain.WhatsAppMessageTemplate) error {
@@ -269,22 +290,27 @@ func (r *WhatsAppAPIRepository) DeleteStaleSyncedTemplates(ctx context.Context, 
 	return err
 }
 
-func (r *WhatsAppAPIRepository) UpdateCloudMessageStatus(ctx context.Context, accountID, deviceID uuid.UUID, messageID, status string, at time.Time) error {
-	_, err := r.db.Exec(ctx, `
+// A status may arrive before a send is persisted. Return ErrNoRows for the
+// bounded receipt queue, and publish the stored state even on stale webhooks.
+func (r *WhatsAppAPIRepository) UpdateCloudMessageStatus(ctx context.Context, accountID, deviceID uuid.UUID, messageID, status string, at time.Time) (uuid.UUID, string, error) {
+	var chat uuid.UUID
+	var stored string
+	err := r.db.QueryRow(ctx, `
 		UPDATE messages
 		SET status = CASE
-		      WHEN $4 = 'failed' THEN 'failed'
-		      WHEN $4 = 'read' AND status <> 'failed' THEN 'read'
-		      WHEN $4 = 'delivered' AND status NOT IN ('read','failed') THEN 'delivered'
-		      WHEN $4 = 'sent' AND status NOT IN ('read','delivered','failed') THEN 'sent'
+		      WHEN $4 = 'read' THEN 'read'
+		      WHEN $4 = 'delivered' AND status IS DISTINCT FROM 'read' THEN 'delivered'
+		      WHEN $4 = 'failed' AND COALESCE(status,'') NOT IN ('read','delivered') THEN 'failed'
+		      WHEN $4 = 'sent' AND COALESCE(status,'') NOT IN ('read','delivered','failed') THEN 'sent'
 		      ELSE status
 		    END,
-		    delivered_at = CASE WHEN $4 = 'delivered' AND status <> 'failed' THEN COALESCE(delivered_at, $5) ELSE delivered_at END,
-		    read_at = CASE WHEN $4 = 'read' AND status <> 'failed' THEN COALESCE(read_at, $5) ELSE read_at END
+		    delivered_at = CASE WHEN $4 = 'delivered' THEN COALESCE(delivered_at, $5) ELSE delivered_at END,
+		    read_at = CASE WHEN $4 = 'read' THEN COALESCE(read_at, $5) ELSE read_at END
 		WHERE account_id = $1 AND device_id = $2 AND message_id = $3
 		  AND provider = $6 AND is_from_me = TRUE
-	`, accountID, deviceID, messageID, status, at, domain.DeviceProviderWhatsAppCloudAPI)
-	return err
+		RETURNING chat_id,status
+	`, accountID, deviceID, messageID, status, at, domain.DeviceProviderWhatsAppCloudAPI).Scan(&chat, &stored)
+	return chat, stored, err
 }
 
 func (r *WhatsAppAPIRepository) GetCloudDeviceByPhoneNumberID(ctx context.Context, phoneNumberID string) (*domain.Device, error) {
@@ -366,6 +392,22 @@ func (r *WhatsAppAPIRepository) GetTemplateByID(ctx context.Context, id, account
 	return template, err
 }
 
+// ReserveCloudTemplate serializes submissions. Only an unambiguous provider
+// rejection without a Meta ID permits correcting and resubmitting the same name.
+func (r *WhatsAppAPIRepository) ReserveCloudTemplate(ctx context.Context, t *domain.WhatsAppMessageTemplate) error {
+	if t.DeviceID == nil || t.MetaTemplateID != nil || t.Status != "submitting" {
+		return pgx.ErrNoRows
+	}
+	return r.db.QueryRow(ctx, `INSERT INTO whatsapp_message_templates AS existing
+	 (account_id,device_id,name,language,category,status,components)
+	 SELECT account_id,id,$3,$4,$5,'submitting',$6 FROM devices WHERE account_id=$1 AND id=$2
+	  AND provider='whatsapp_cloud_api' AND api_sending_enabled AND status='connected' AND delete_operation_id IS NULL
+	 ON CONFLICT(account_id,device_id,name,language) WHERE device_id IS NOT NULL
+	 DO UPDATE SET category=EXCLUDED.category,components=EXCLUDED.components,status='submitting',updated_at=now()
+	 WHERE existing.status='failed' AND existing.meta_template_id IS NULL
+	 RETURNING id,created_at,updated_at`, t.AccountID, t.DeviceID, t.Name, t.Language, t.Category, t.Components).Scan(&t.ID, &t.CreatedAt, &t.UpdatedAt)
+}
+
 func (r *WhatsAppAPIRepository) CreateTemplate(ctx context.Context, template *domain.WhatsAppMessageTemplate) error {
 	components := template.Components
 	if len(components) == 0 {
@@ -385,18 +427,24 @@ func (r *WhatsAppAPIRepository) UpdateTemplate(ctx context.Context, template *do
 	if len(components) == 0 {
 		components = json.RawMessage("[]")
 	}
-	_, err := r.db.Exec(ctx, `
+	tag, err := r.db.Exec(ctx, `
 		UPDATE whatsapp_message_templates
 		SET device_id = $1, name = $2, language = $3, category = $4, status = $5,
 		    components = $6, meta_template_id = $7, rejection_reason = $8, updated_at = NOW()
-		WHERE id = $9 AND account_id = $10
+		WHERE id = $9 AND account_id = $10 AND meta_template_id IS NULL AND status NOT IN ('unknown','submitting')
 	`, template.DeviceID, template.Name, template.Language, template.Category, template.Status, components,
 		template.MetaTemplateID, template.RejectionReason, template.ID, template.AccountID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return pgx.ErrNoRows
+	}
 	return err
 }
 
 func (r *WhatsAppAPIRepository) DeleteTemplate(ctx context.Context, id, accountID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM whatsapp_message_templates WHERE id = $1 AND account_id = $2`, id, accountID)
+	tag, err := r.db.Exec(ctx, `DELETE FROM whatsapp_message_templates WHERE id = $1 AND account_id = $2 AND meta_template_id IS NULL AND status NOT IN ('unknown','submitting')`, id, accountID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return pgx.ErrNoRows
+	}
 	return err
 }
 
@@ -434,12 +482,29 @@ func (r *WhatsAppAPIRepository) ClaimWebhookEvent(ctx context.Context, event *do
 			error_message = NULL,
 			received_at = NOW()
 		WHERE whatsapp_webhook_events.processed = FALSE
+ AND whatsapp_webhook_events.phone_number_id = EXCLUDED.phone_number_id
+ AND (whatsapp_webhook_events.account_id IS NULL OR whatsapp_webhook_events.account_id = EXCLUDED.account_id)
+ AND (whatsapp_webhook_events.device_id IS NULL OR whatsapp_webhook_events.device_id = EXCLUDED.device_id)
 		  AND (whatsapp_webhook_events.error_message IS NOT NULL
 		       OR whatsapp_webhook_events.received_at < NOW() - INTERVAL '5 minutes')
 		RETURNING id, received_at
 	`, event.AccountID, event.DeviceID, event.PhoneNumberID, event.EventID, event.EventType, payload, event.ErrorMessage).
 		Scan(&event.ID, &event.ReceivedAt)
 	if err == pgx.ErrNoRows {
+		// A second delivery during a live claim must not acknowledge a
+		// crashed first delivery. Never wait for another line's event.
+		if event.AccountID != nil && event.DeviceID != nil {
+			var inflight bool
+			err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM whatsapp_webhook_events WHERE event_id=$1
+			  AND account_id=$2 AND device_id=$3 AND phone_number_id=$4 AND processed=FALSE)`,
+				event.EventID, event.AccountID, event.DeviceID, event.PhoneNumberID).Scan(&inflight)
+			if err != nil {
+				return false, err
+			}
+			if inflight {
+				return false, ErrWebhookInProgress
+			}
+		}
 		return false, nil
 	}
 	if err != nil {
@@ -447,6 +512,8 @@ func (r *WhatsAppAPIRepository) ClaimWebhookEvent(ctx context.Context, event *do
 	}
 	return true, nil
 }
+
+var ErrWebhookInProgress = errors.New("webhook already being processed")
 
 // CompleteWebhookEvent records the outcome for a previously claimed event.
 func (r *WhatsAppAPIRepository) CompleteWebhookEvent(ctx context.Context, id uuid.UUID, processed bool, errorMessage *string) error {
@@ -463,7 +530,11 @@ func (r *WhatsAppAPIRepository) ListWebhookEvents(ctx context.Context, accountID
 		limit = 50
 	}
 	rows, err := r.db.Query(ctx, `
-		SELECT id, account_id, device_id, phone_number_id, event_id, event_type, payload, processed, error_message, received_at
+		SELECT id, account_id, device_id, phone_number_id, event_type, processed,
+		CASE WHEN error_message IS NULL THEN NULL
+		  WHEN NOT processed THEN 'Pendiente de reintento'
+		  WHEN error_message = 'receive_messages disabled for channel' THEN 'Recepción desactivada'
+		  ELSE 'Evento omitido. Comprueba la identidad y el mensaje de origen.' END, received_at
 		FROM whatsapp_webhook_events
 		WHERE account_id = $1
 		ORDER BY received_at DESC
@@ -477,8 +548,8 @@ func (r *WhatsAppAPIRepository) ListWebhookEvents(ctx context.Context, accountID
 	var events []*domain.WhatsAppWebhookEvent
 	for rows.Next() {
 		event := &domain.WhatsAppWebhookEvent{}
-		if err := rows.Scan(&event.ID, &event.AccountID, &event.DeviceID, &event.PhoneNumberID, &event.EventID, &event.EventType,
-			&event.Payload, &event.Processed, &event.ErrorMessage, &event.ReceivedAt); err != nil {
+		if err := rows.Scan(&event.ID, &event.AccountID, &event.DeviceID, &event.PhoneNumberID, &event.EventType,
+			&event.Processed, &event.ErrorMessage, &event.ReceivedAt); err != nil {
 			return nil, err
 		}
 		events = append(events, event)
@@ -490,17 +561,17 @@ func (r *WhatsAppAPIRepository) UpdateChatServiceWindow(ctx context.Context, cha
 	if inbound {
 		_, err := r.db.Exec(ctx, `
 			UPDATE chats
-			SET last_inbound_at = $1,
-			    customer_service_window_expires_at = $2,
+			SET last_inbound_at = GREATEST(last_inbound_at,$1),
+			    customer_service_window_expires_at = GREATEST(customer_service_window_expires_at,$2),
 			    last_message_provider = $3,
 			    updated_at = NOW()
-			WHERE id = $4
+			WHERE id = $4 AND cloud_address_retired_at IS NULL
 		`, at, at.Add(24*time.Hour), provider, chatID)
 		return err
 	}
 	_, err := r.db.Exec(ctx, `
 		UPDATE chats
-		SET last_outbound_at = $1,
+		SET last_outbound_at = GREATEST(last_outbound_at,$1),
 		    last_message_provider = $2,
 		    updated_at = NOW()
 		WHERE id = $3

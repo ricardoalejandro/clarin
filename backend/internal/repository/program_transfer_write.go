@@ -229,15 +229,15 @@ var programTransferWriteSQL = map[string]programTransferWriteStatement{
 	},
 	"session_observation": {
 		create: `
-			INSERT INTO program_session_observations (id,account_id,session_id,notes,transfer_author_name,created_at,updated_at,is_pinned,pinned_at)
-			SELECT r.id,r.account_id,ps.id,x.notes,NULLIF(r.f->>'author_name',''),x.created_at,x.created_at,x.is_pinned,
+			INSERT INTO program_session_observations (id,account_id,session_id,notes,formatted,transfer_author_name,created_at,updated_at,is_pinned,pinned_at)
+			SELECT r.id,r.account_id,ps.id,x.notes,COALESCE(x.formatted,FALSE),NULLIF(r.f->>'author_name',''),x.created_at,x.created_at,x.is_pinned,
 			       CASE WHEN x.is_pinned THEN x.pinned_at END
 			FROM r
 			CROSS JOIN LATERAL jsonb_populate_record(NULL::program_session_observations,r.f) x
 			JOIN program_sessions ps ON ps.account_id=r.account_id AND ps.program_id=r.program_id AND ps.id=x.session_id
 		`,
 		update: `
-			UPDATE program_session_observations o SET notes=x.notes,is_pinned=x.is_pinned,pinned_at=CASE WHEN x.is_pinned THEN x.pinned_at END,
+			UPDATE program_session_observations o SET notes=x.notes,formatted=COALESCE(x.formatted,o.formatted),is_pinned=x.is_pinned,pinned_at=CASE WHEN x.is_pinned THEN x.pinned_at END,
 			       pinned_by=CASE WHEN x.is_pinned AND o.is_pinned AND o.pinned_at IS NOT DISTINCT FROM x.pinned_at THEN o.pinned_by END,
 			       updated_at=NOW(),updated_by=r.actor_id
 			FROM r
@@ -270,8 +270,8 @@ var programTransferWriteSQL = map[string]programTransferWriteStatement{
 	"interaction": {
 		create: `
 			INSERT INTO interactions (id,account_id,program_id,program_participant_id,contact_id,program_session_id,type,direction,
-			                          outcome,notes,next_action,next_action_date,source_label,created_at,updated_at,transfer_author_name,is_pinned,pinned_at)
-			SELECT r.id,r.account_id,r.program_id,pp.id,c.id,x.program_session_id,x.type,x.direction,x.outcome,x.notes,x.next_action,
+			                          outcome,notes,formatted,next_action,next_action_date,source_label,created_at,updated_at,transfer_author_name,is_pinned,pinned_at)
+			SELECT r.id,r.account_id,r.program_id,pp.id,c.id,x.program_session_id,x.type,x.direction,x.outcome,x.notes,COALESCE(x.formatted,FALSE),x.next_action,
 			       x.next_action_date,COALESCE(x.source_label,''),x.created_at,x.created_at,NULLIF(r.f->>'author_name',''),x.is_pinned,
 			       CASE WHEN x.is_pinned THEN x.pinned_at END
 			FROM r
@@ -285,7 +285,7 @@ var programTransferWriteSQL = map[string]programTransferWriteStatement{
 			  AND (x.type<>'attendance' OR ps.id IS NOT NULL)
 		`,
 		update: `
-			UPDATE interactions i SET direction=x.direction,outcome=x.outcome,notes=x.notes,next_action=x.next_action,next_action_date=x.next_action_date,
+			UPDATE interactions i SET direction=x.direction,outcome=x.outcome,notes=x.notes,formatted=COALESCE(x.formatted,i.formatted),next_action=x.next_action,next_action_date=x.next_action_date,
 			       source_label=COALESCE(x.source_label,''),is_pinned=x.is_pinned,pinned_at=CASE WHEN x.is_pinned THEN x.pinned_at END,
 			       pinned_by=CASE WHEN x.is_pinned AND i.is_pinned AND i.pinned_at IS NOT DISTINCT FROM x.pinned_at THEN i.pinned_by END,
 			       updated_at=NOW(),updated_by=r.actor_id

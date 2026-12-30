@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,7 +11,27 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/storage"
+	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
 )
+
+func TestValidateWhiteboardSceneKeepsStrictClientByteLimits(t *testing.T) {
+	check := func(scene json.RawMessage) {
+		t.Helper()
+		out, err := ValidateWhiteboardScene(scene)
+		if out != nil || !errors.Is(err, ErrWhiteboardPayloadInvalid) || !errors.Is(err, whiteboardcore.ErrSceneTooLarge) {
+			t.Fatalf("oversized client input: len=%d output=%d err=%v", len(scene), len(out), err)
+		}
+	}
+	// A client cannot opt into JSONB recovery by padding a tiny scene.
+	raw := bytes.Repeat([]byte(" "), MaxWhiteboardSceneBytes+1)
+	raw[0], raw[len(raw)-1] = '{', '}'
+	check(raw)
+	// Defaults added during normalization also count toward the stored limit.
+	raw = raw[:MaxWhiteboardSceneBytes]
+	copy(raw, `{"extra":"`)
+	copy(raw[len(raw)-2:], `"}`)
+	check(raw)
+}
 
 func TestWhiteboardSnapshotRoundTripIsPrivateAndDeterministic(t *testing.T) {
 	t.Parallel()
@@ -47,8 +69,10 @@ func TestWhiteboardSnapshotRoundTripIsPrivateAndDeterministic(t *testing.T) {
 
 func TestWhiteboardPayloadAndCursorValidation(t *testing.T) {
 	t.Parallel()
-	if _, err := ValidateWhiteboardScene(json.RawMessage(`[]`)); err == nil {
-		t.Fatal("array scene was accepted")
+	for _, invalid := range []string{`[]`, `null`, `{} {}`, ``} {
+		if _, err := ValidateWhiteboardScene(json.RawMessage(invalid)); !errors.Is(err, ErrWhiteboardPayloadInvalid) {
+			t.Fatalf("invalid scene %q was accepted", invalid)
+		}
 	}
 	if _, err := ValidateWhiteboardLibrary(json.RawMessage(`{"items":[]}`)); err == nil {
 		t.Fatal("library without libraryItems was accepted")

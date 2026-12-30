@@ -189,7 +189,7 @@ func TestWorkWhiteboardPurgeAccountActorLockOrder(t *testing.T) {
 			run: func(operationCtx context.Context) error {
 				_, _, operationErr := repositories.TaskLocationView.Duplicate(operationCtx, repository.TaskLocationViewDuplicateInput{
 					ViewID: uuid.New(), BoardID: uuid.New(), SourceViewID: uuid.New(), SourceBoardID: uuid.New(),
-					AccountID: accountID, ActorID: actorID, Name: "Lock duplicate", ExpectedVersion: 1,
+					AccountID: accountID, ActorID: actorID, Name: "Lock duplicate", ExpectedVersion: 1, ExpectedAccessRevision: 1,
 					Scene: scene, SceneSchemaVersion: "excalidraw", EditorVersion: "0.18.1-clarin.6",
 					OperationID: uuid.New(), RequestPayloadHash: strings.Repeat("d", 64),
 					ResultSceneHash: strings.Repeat("e", 64), SnapshotObjectKey: "lock/duplicate.json",

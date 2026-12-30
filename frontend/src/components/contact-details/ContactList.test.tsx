@@ -23,9 +23,10 @@ vi.mock('@/components/WhatsAppDevicePicker', () => ({ default: () => null }))
 vi.mock('@/components/operational-window/OperationalWindowShell', () => ({ default: ({ children }: { children: ReactNode }) => <div>{children}</div> }))
 vi.mock('@/components/crm-detail/CrmDetailWorkspace', () => ({ default: ({ detail, chat }: { detail: ReactNode; chat: ReactNode }) => <div>{detail}{chat}</div> }))
 vi.mock('@/components/FormulaEditor', () => ({ default: () => null }))
-vi.mock('@/components/BulkGenerateDocumentModal', () => ({ default: () => null }))
+vi.mock('@/components/BulkGenerateDocumentModal', () => ({ default: vi.fn(() => null) }))
 
 import ContactsPage from '@/app/dashboard/contacts/page'
+import BulkGenerateDocumentModal from '@/components/BulkGenerateDocumentModal'
 import { beginAuthIdentityChange, completeAuthIdentityChange } from '@/lib/authScope'
 
 const definition = { id: 'synthetic-field-1', name: 'Calidad QA', slug: 'calidad_qa', field_type: 'text', config: {}, sort_order: 0 }
@@ -456,6 +457,25 @@ describe('Contact ID paste, evidence and deep links', () => {
 })
 
 describe('Direct and related contact scope', () => {
+  it('passes the contact district and occupation to document templates without mixing recipients', async () => {
+    mockIdentification(() => ({
+      contacts: [
+        { ...direct, distrito: 'Distrito de prueba', ocupacion: 'Diseño', birth_date: '2000-02-29T00:00:00Z' },
+        { ...linked, name: 'Otra persona' },
+      ],
+      total: 2,
+    }))
+    render(<ContactsPage />)
+    fireEvent.click(await screen.findByTitle('Más acciones'))
+    const generate = await screen.findByRole('button', { name: /^Generar documentos$/i })
+    await waitFor(() => expect(generate).toBeEnabled())
+    fireEvent.click(generate)
+    expect(vi.mocked(BulkGenerateDocumentModal).mock.lastCall?.[0].leads).toMatchObject([
+      { contact_id: syntheticA, distrito: 'Distrito de prueba', ocupacion: 'Diseño', birth_date: '2000-02-29T00:00:00Z' },
+      { contact_id: syntheticB, distrito: null, ocupacion: null, birth_date: null },
+    ])
+  })
+
   it('combines source, line, absence and ID, and clears filters without losing the search', async () => {
     const queries = mockIdentification(() => ({}))
     render(<ContactsPage />)

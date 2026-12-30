@@ -113,6 +113,24 @@ describe('manual chat send queue', () => {
     expect(requests.filter(r => r.init.method === 'POST')).toHaveLength(2)
   })
 
+  it.each(['ai_bot_sending', 'ai_bot_reservation_unavailable'])('keeps a blocked operator draft for a deliberate retry (%s)', async (code) => {
+    const { queue, requests, changed } = setup()
+    const first = queue.enqueue(item('held'))
+    const detail = 'Revisa la conversación antes de enviar otro mensaje.'
+    requests[0].resolve(response({ success: false, code, error: detail }, 409))
+    expect(await first).toBe(false)
+    expect(queue.pending).toBe(true)
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ operationId: 'held' }), 'failed', undefined, detail)
+    queue.recheck()
+    expect(requests).toHaveLength(1)
+    const retry = queue.retry(target(), 'optimistic-held')
+    expect(requests[1].init.method).toBe('POST')
+    expect(requests[1].init.body).toBe(requests[0].init.body)
+    requests[1].resolve(success('only'))
+    expect(await retry).toBe(true)
+    expect(queue.pending).toBe(false)
+  })
+
   it('permits independent chats while retaining the first recipient, rejects foreign retries and advances after explicit discard', async () => {
     const { queue, requests } = setup()
     const first = queue.enqueue(item('a'))

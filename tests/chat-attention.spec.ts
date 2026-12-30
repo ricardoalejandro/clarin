@@ -1,4 +1,4 @@
-import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3011'
 const accountID = '10000000-0000-4000-a000-000000000002'
@@ -6,16 +6,17 @@ const now = '2026-09-21T12:00:00.000Z'
 const device = { id: 'device-qa', name: 'Canal QA', status: 'connected', provider: 'whatsapp_web', runtime_capabilities: { can_start_chat: true, can_check_whatsapp: true, can_send_reaction: true, can_send_sticker: true } }
 const sampleReply = { id: '10000000-0000-4000-8000-000000000001', shortcut: 'bienvenida', title: 'Bienvenida personal', body: 'Hola\n\nGracias', updated_at: now, attachments: [{ id: '20000000-0000-4000-8000-000000000001', media_asset_id: '30000000-0000-4000-8000-000000000001', media_url: '/whatsapp-chat-background.png', media_type: 'image', media_filename: 'bienvenida.png', caption: '*Tu reserva está lista* 😊\nTe esperamos.', position: 0 }], items: [{ id: '40000000-0000-4000-8000-000000000001', type: 'text', text: 'Hola' }, { id: '40000000-0000-4000-8000-000000000002', type: 'media', attachment_id: '20000000-0000-4000-8000-000000000001' }, { id: '40000000-0000-4000-8000-000000000003', type: 'text', text: 'Gracias' }] }
 
-async function fixture(page: Page) {
+async function fixture(page: Page, { failFirstImage = true, firstChatId = 'chat-1' } = {}) {
   page.on('pageerror', error => console.log('QA page error:', error.message))
   page.on('console', message => { if (message.type() === 'error') console.log('QA browser:', message.text().slice(0, 400)) })
   let reply = structuredClone(sampleReply)
   const saved: any[] = [], sends: any[] = []
   const chats = [1, 2, 3].map(i => ({ account_id:accountID, id: `chat-${i}`, jid: `5199900000${i}@s.whatsapp.net`, name: `Contacto QA ${i}`, device_id: device.id, unread_count: 1, needs_reply: true, waiting_since: `2026-09-21T0${i}:00:00.000Z` as string | null, state_version: 1, last_message: `Consulta ${i}`, last_message_at: now }))
+  chats[0].id = firstChatId
   const history = new Map(chats.map(chat => [chat.id, [{ id: `incoming-${chat.id}`, message_id: `incoming-${chat.id}`, body: 'Necesito información', is_from_me: false, is_read: false, status: 'delivered', message_type: 'text', timestamp: now }] as any[]]))
   let socket: WebSocketRoute | undefined
   const emit = (chat: typeof chats[number]) => socket?.send(JSON.stringify({ type: 'chat_update', data: { ...chat, chat_id: chat.id } }))
-  let failImage = true
+  let failImage = failFirstImage
   const operationChecks: string[] = []
   await page.routeWebSocket('**/ws**', ws => { socket = ws; ws.onMessage(() => undefined) })
   await page.route('**/api/**', async route => {
@@ -161,20 +162,22 @@ test.describe('Chats and quick replies', () => {
   })
 })
 
-test('changing chats reuses the composer and paging through the virtual window preserves the reading position', async ({ page }) => {
+async function checkHistoryPosition(page: Page, variable: boolean) {
   test.setTimeout(90_000)
-  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.setViewportSize({ width: variable ? 390 : 1280, height: 720 })
   await fixture(page)
   const offsets: number[] = []
+  const release = new Map<number, () => void>()
   await page.route('**/api/chats/chat-1/messages?*', async route => {
     const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
     offsets.push(offset)
+    if (offset) await new Promise<void>(resolve => release.set(offset, resolve))
     const messages = Array.from({ length: 50 }, (_, i) => {
       const n = offset + i
       return {
         id: 'row-' + n, chat_id: 'chat-1', device_id: device.id, message_id: 'wa-' + n,
-        body: 'Mensaje ' + n, is_from_me: true, is_read: true, status: 'read',
-        message_type: 'text', timestamp: new Date(Date.parse(now) - n * 1000).toISOString(),
+        body: 'Mensaje ' + n + (variable ? '\nOtra línea de texto'.repeat(n % 4) : ''), is_from_me: true, is_read: true, status: 'read',
+        message_type: 'text', timestamp: new Date(Date.parse(now) - n * 1000 - (variable && n >= 100 ? 86_400_000 : 0)).toISOString(),
       }
     }).reverse()
     await route.fulfill({ json: { success: true, messages } })
@@ -191,10 +194,42 @@ test('changing chats reuses the composer and paging through the virtual window p
   for (const offset of [50, 100, 150]) {
     await viewport.evaluate(el => { el.scrollTop = 24 })
     await expect.poll(() => offsets.at(-1)).toBe(offset)
+    // Start sampling before releasing HTTP. Checking only the final position
+    // misses a flash of earlier messages while the virtualizer measures rows.
+    const probe = await viewport.evaluateHandle(async (el, id) => {
+      const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      const top = () => {
+        const bubble = el.querySelector(`[data-chat-message-id="row-${id}"] [data-chat-direction]`)
+        return bubble ? bubble.getBoundingClientRect().top - el.getBoundingClientRect().top : null
+      }
+      for (let frame = 0; frame < 10; frame++) await nextFrame()
+      const before = top()
+      const samples: (number | null)[] = []
+      const measure = () => {
+        samples.push(top())
+        frameID = requestAnimationFrame(measure)
+      }
+      let frameID = requestAnimationFrame(measure)
+      return async () => {
+        for (let frame = 0; frame < 10; frame++) await nextFrame()
+        cancelAnimationFrame(frameID)
+        return { before, samples }
+      }
+    }, offset - 1)
+    release.get(offset)!()
     await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(500)
     await expect(message(offset - 1)).toBeInViewport()
+    const { before, samples } = await probe.evaluate(finish => finish())
+    await probe.dispose()
+    expect(before).not.toBeNull()
+    expect(samples).not.toContain(null)
+    for (const top of samples) expect(Math.abs(top! - before!), 'desplazamiento de la burbuja en ' + offset).toBeLessThanOrEqual(1)
   }
   expect(await viewport.locator('[data-chat-message-id]').count()).toBeLessThan(60)
+  if (variable) {
+    await expect(editor).toContainText('Borrador 1')
+    return
+  }
   await choose(2)
   await expect(editor).toBeFocused()
   await expect(editor).not.toContainText('Borrador 1')
@@ -202,6 +237,14 @@ test('changing chats reuses the composer and paging through the virtual window p
   await expect(editor).toContainText('Borrador 1')
   await expect(message(0)).toBeInViewport()
   await expect.poll(() => offsets).toEqual([0, 50, 100, 150, 0])
+}
+
+test('changing chats reuses the composer and paging through the virtual window preserves the reading position', async ({ page }) => {
+  await checkHistoryPosition(page, false)
+})
+
+test('changing days and message heights preserves the reading position in a narrow chat', async ({ page }) => {
+  await checkHistoryPosition(page, true)
 })
 
 test('Escape closes the sticker picker without returning to the list on resize', async ({ page }) => {
@@ -968,5 +1011,354 @@ voiceTest.describe('Voice notes · Chromium', () => {
     expect(qa.sends[0]).toMatchObject({ chat_id: 'chat-1', to: qa.chats[0].jid, device_id: device.id, audio_ptt: true })
     await expect(page.locator('[data-chat-messages-viewport] audio')).toHaveCount(0)
     await expect.poll(qa.liveTracks).toBe(0)
+  })
+})
+
+test.describe('Respuestas rápidas en adjuntos', () => {
+  test.skip(!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname), 'Solo con frontend local')
+  test.use({ serviceWorkers: 'block' })
+  const text = 'La charla comienza a las seis.'
+  const invitation = {
+    id: '10000000-0000-4000-8000-000000000002', shortcut: 'invitacion', title: 'Horario',
+    body: text, updated_at: now, attachments: [], items: [{ id: '40000000-0000-4000-8000-000000000004', type: 'text', text }],
+  }
+  const onlyMedia = {
+    ...sampleReply, id: '10000000-0000-4000-8000-000000000003', shortcut: 'soloimagen', title: 'Solo imagen',
+    body: '', attachments: [{ ...sampleReply.attachments[0], caption: '' }], items: [sampleReply.items[1]],
+  }
+  type AgentScenario = 'available' | 'excluded' | 'unavailable' | 'conflict'
+  async function openAttachmentChat(page: Page, fromEvent: boolean, scenario?: AgentScenario) {
+    const qa = await fixture(page, { failFirstImage: false, firstChatId: scenario ? '40000000-0000-4000-8000-000000000011' : undefined })
+    const contact = { id: 'contact-a', account_id: accountID, name: qa.chats[0].name, phone: '', whatsapp_username: 'invitada_qa' }
+    const chat = Object.assign(qa.chats[0], { kind: 'direct', binding_state: 'verified_continuity', contact_id: contact.id })
+    const event = { id: 'event-a', name: 'Evento QA', color: '#0891B2', status: 'active', updated_at: now, total_participants: 1 }
+    const participant = { id: 'participant-a', event_id: event.id, contact_id: contact.id, name: contact.name,
+      stage_id: 'stage-a', stage_name: 'Invitados', membership_state: 'active', status: 'invited', created_at: now }
+    const uploads: string[] = []
+    const actions: string[] = []
+    const reads: string[] = []
+    const agent = {
+      id: chat.id, bot_id: '40000000-0000-4000-8000-000000000012', publication_id: '40000000-0000-4000-8000-000000000013',
+      agent_name: 'Agente QA', phone: chat.jid.split('@')[0], version: 'a'.repeat(64),
+      state: scenario === 'excluded' ? 'excluded' : 'automatic', processing: false,
+    }
+    await page.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin !== new URL(baseURL).origin) return route.abort()
+      const ok = (data: object) => route.fulfill({ json: { success: true, ...data } })
+      const path = url.pathname
+      if (scenario && path.startsWith('/api/ai-bots/')) {
+        expect(request.headers()['x-requested-with']).toBe('Clarin-Bots-' + accountID + '-advisor-qa')
+        if (path === '/api/ai-bots/conversation') {
+          expect(request.method()).toBe('GET')
+          expect(url.searchParams.get('chat_id')).toBe(chat.id)
+          reads.push(agent.version)
+          return ok({ account_id: accountID, conversation: scenario === 'unavailable' ? null : agent })
+        }
+        expect(path).toBe('/api/ai-bots/' + agent.bot_id + '/conversations/' + chat.id)
+        expect(request.method()).toBe('POST')
+        const body = request.postDataJSON()
+        actions.push(body.action)
+        expect(body).toEqual({
+          publication_id: agent.publication_id, version: agent.version, confirmed: true,
+          action: agent.state === 'automatic' ? 'takeover' : 'resume',
+        })
+        agent.version = (actions.length === 1 ? 'b' : 'c').repeat(64)
+        if (scenario === 'conflict') return route.fulfill({ status: 409, json: { success: false, error: 'Conflicto de versión' } })
+        agent.state = body.action === 'takeover' ? 'paused' : 'automatic'
+        return ok({ account_id: accountID, publication_id: agent.publication_id })
+      }
+      if (path === '/api/me') return ok({ accounts: [], user: {
+        id: 'advisor-qa', username: 'qa', account_id: accountID, account_name: 'Cuenta QA', is_admin: true, role: 'admin', permissions: ['*'],
+      } })
+      if (path === '/api/events/event-a') return ok({ event })
+      if (path === '/api/events/event-a/participants/paginated') return ok({
+        stages: [{ id: 'stage-a', name: participant.stage_name, color: event.color, position: 1, total_count: 1, participants: [participant], has_more: false }],
+        unassigned: { total_count: 0, participants: [], has_more: false }, all_tags: [],
+      })
+      if (path === '/api/events/event-a/participants') return ok({ participants: [participant], total: 1 })
+      if (path === '/api/events/event-a/participants/participant-a') return ok({ participant })
+      if (path === '/api/contact-profiles/contact-a') return ok({ contact, capabilities: { can_view: true }, observation_count: 0 })
+      if (path === '/api/contact-profiles/contact-a/observations') return ok({ observations: [], total: 0 })
+      if (path === '/api/chats/resolve-whatsapp') {
+        expect(url.searchParams.get('contact_id')).toBe(contact.id)
+        return ok({ mode: 'open_direct', devices: [{ ...device, existing_chat: chat }] })
+      }
+      if (path === '/api/quick-replies') {
+        const replies = [invitation, sampleReply, onlyMedia].filter(reply => reply.shortcut.startsWith(url.searchParams.get('query') || ''))
+        return ok({ quick_replies: replies, total: replies.length, has_more: false, next_cursor: '' })
+      }
+      if (path === '/api/media/upload') {
+        expect(request.headers()['x-chat-account-id']).toBe(accountID)
+        const form = await new Response(new Uint8Array(request.postDataBuffer()!), {
+          headers: { 'content-type': request.headers()['content-type'] },
+        }).formData()
+        const photo = form.get('file') as File
+        expect(photo.type).toMatch(/^image\//)
+        uploads.push(photo.name)
+        return ok({ proxy_url: '/api/media/file/' + accountID + '/uploads/' + photo.name, filename: photo.name })
+      }
+      return route.fallback()
+    })
+    if (fromEvent) {
+      await page.goto(baseURL + '/dashboard/events/event-a')
+      await page.getByText(participant.name, { exact: true }).first().click()
+      await page.getByRole('button', { name: 'Enviar mensaje a ' + participant.name }).click()
+    } else {
+      await page.goto(baseURL + '/dashboard/chats')
+      await page.getByRole('button', { name: 'Conversación con ' + chat.name, exact: true }).click()
+    }
+    return { chat, sends: qa.sends, uploads, actions, reads }
+  }
+
+  test.describe('modo de atención', () => {
+    const draft = 'Ya confirmé el horario, te cuento en un momento.'
+    async function openMode(page: Page, fromEvent: boolean, scenario: AgentScenario) {
+      const qa = await openAttachmentChat(page, fromEvent, scenario)
+      const composer = page.getByRole('textbox', { name: 'Escribe un mensaje…', exact: true })
+      await composer.fill(draft)
+      const menu = page.getByRole('menu', { name: 'Modo de respuesta' })
+      const control = (mode: string) => page.getByRole('button', { name: 'Modo de respuesta: ' + mode, exact: true })
+      const manual = menu.getByRole('menuitemradio', { name: 'Mi respuesta' })
+      const automatic = menu.getByRole('menuitemradio', { name: 'Agente IA' })
+      const checkDraft = async () => {
+        await expect(composer).toBeInViewport()
+        await expect(composer).toHaveText(draft)
+        expect(qa.sends).toEqual([])
+        expect(qa.uploads).toEqual([])
+      }
+      return { ...qa, menu, manual, automatic, control, checkDraft }
+    }
+
+    for (const width of [1440, 375]) test.describe(width + ' px', () => {
+      const touch = width === 375
+      test.use({ hasTouch: touch, viewport: { width, height: 812 } })
+      for (const fromEvent of [false, true]) test((fromEvent ? 'Eventos' : 'Chats') + ' alterna solo el chat activo sin enviar el borrador', async ({ page }) => {
+        const { menu, manual, automatic, actions, reads, control, checkDraft } = await openMode(page, fromEvent, 'available')
+        const choose = async (item: Locator) => {
+          await expect(item).toBeInViewport({ ratio: 0.99 })
+          if (touch) await item.tap()
+          else await item.click()
+        }
+        await choose(control('Agente IA'))
+        await expect(automatic).toHaveAttribute('aria-checked', 'true')
+        await expect(manual).toHaveAttribute('aria-checked', 'false')
+        if (!touch) {
+          await page.keyboard.press('Escape')
+          await expect(menu).toBeHidden()
+          await checkDraft()
+          await choose(control('Agente IA'))
+        }
+        expect(actions).toEqual([])
+        await choose(manual)
+        await expect(menu).toBeHidden()
+        await expect.poll(() => reads.at(-1)).toBe('b'.repeat(64))
+        expect(actions).toEqual(['takeover'])
+        await checkDraft()
+        if (touch) await choose(control('Mi respuesta'))
+        else await control('Mi respuesta').press('ArrowDown')
+        await expect(manual).toHaveAttribute('aria-checked', 'true')
+        await expect(automatic).toHaveAttribute('aria-checked', 'false')
+        if (touch) await choose(automatic)
+        else {
+          await manual.press('ArrowDown')
+          await expect(automatic).toBeFocused()
+          await page.keyboard.press('Enter')
+        }
+        await expect(menu).toBeHidden()
+        await expect.poll(() => reads.at(-1)).toBe('c'.repeat(64))
+        await expect(control('Agente IA')).toBeInViewport()
+        if (!touch) await expect(control('Agente IA')).toBeFocused()
+        expect(actions).toEqual(['takeover', 'resume'])
+        await checkDraft()
+      })
+    })
+
+    test('sin agente en la línea se conserva la escritura manual', async ({ page }) => {
+      const { reads, actions, checkDraft } = await openMode(page, false, 'unavailable')
+      await expect.poll(() => reads.length).toBeGreaterThan(0)
+      await expect(page.getByRole('button', { name: /^Modo de respuesta:/ })).toHaveCount(0)
+      await checkDraft()
+      expect(actions).toEqual([])
+    })
+
+    test('Eventos no permite reanudar un número excluido', async ({ page }) => {
+      const { actions, control, automatic, manual, checkDraft } = await openMode(page, true, 'excluded')
+      await control('Mi respuesta').click()
+      await expect(manual).toHaveAttribute('aria-checked', 'true')
+      await expect(automatic).toHaveAttribute('aria-disabled', 'true')
+      await page.keyboard.press('Escape')
+      await checkDraft()
+      expect(actions).toEqual([])
+    })
+
+    test('un conflicto de versión vuelve a consultar el chat sin repetir la orden', async ({ page }) => {
+      const { reads, actions, control, manual, checkDraft } = await openMode(page, false, 'conflict')
+      await control('Agente IA').click()
+      await manual.click()
+      await expect(page.getByText('La conversación cambió. Revisa su estado.', { exact: true })).toBeVisible()
+      await expect.poll(() => reads.at(-1)).toBe('b'.repeat(64))
+      await expect(control('Agente IA')).toBeInViewport()
+      await checkDraft()
+      expect(actions).toEqual(['takeover'])
+    })
+  })
+
+  for (const fromEvent of [true, false]) test('el ratón resalta y selecciona adjuntos con borrador en ' + (fromEvent ? 'Eventos' : 'Chats'), async ({ page }) => {
+    await page.setViewportSize({ width: 1893, height: 972 })
+    const { sends, uploads } = await openAttachmentChat(page, fromEvent)
+    const composer = page.getByRole('textbox', { name: 'Escribe un mensaje…', exact: true })
+    await composer.fill('Hola, ya está listo.\n\nTe comparto el horario de la próxima charla.\n\nSaludos.')
+    const trigger = page.getByRole('button', { name: 'Adjuntar archivo', exact: true })
+    const menu = page.getByRole('menu', { name: 'Opciones de adjuntos' })
+    const labels = ['Fotos, videos y audio', 'Documento', 'Contacto']
+    const option = (index: number) => menu.getByRole('menuitem', { name: labels[index], exact: true })
+    for (let index = 0; index < labels.length; index++) {
+      await trigger.click()
+      const item = option(index)
+      await item.hover()
+      await expect.poll(() => item.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) &&
+          el.matches(':hover') && getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      })).toBe(true)
+      if (index === 2) {
+        await item.click()
+        const picker = page.getByRole('dialog', { name: 'Enviar Contacto', exact: true })
+        await expect(picker).toBeVisible()
+        await picker.getByRole('button', { name: 'Cerrar selector de contactos' }).click()
+        await expect(picker).toHaveCount(0)
+        await expect(composer).toContainText('Te comparto el horario')
+      } else {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'), item.click()])
+        const accept = await chooser.element().getAttribute('accept')
+        expect(accept).toContain(index === 0 ? 'video/*' : '.pdf')
+        await chooser.setFiles([])
+        await expect(composer).toContainText('Te comparto el horario')
+      }
+      await expect(menu).toHaveCount(0)
+    }
+    await trigger.click()
+    await option(0).press('ArrowDown')
+    await expect(option(1)).toBeFocused()
+    await page.keyboard.press('ArrowUp')
+    await expect(option(0)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(trigger).toBeFocused()
+    expect(sends).toHaveLength(0)
+    expect(uploads).toHaveLength(0)
+  })
+
+  async function prepare(page: Page, fromEvent: boolean, count = 1) {
+    const { chat, sends, uploads } = await openAttachmentChat(page, fromEvent)
+    await page.getByRole('button', { name: 'Adjuntar archivo', exact: true }).click()
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem', { name: 'Fotos, videos y audio' }).click(),
+    ])
+    const bytes = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.getContext('2d')!.fillRect(0, 0, 300, 150)
+      return canvas.toDataURL().split(',')[1]
+    })
+    await chooser.setFiles(Array.from({ length: count }, (_, i) => ({
+      name: 'afiche-' + i + '.png', mimeType: 'image/png', buffer: Buffer.from(bytes, 'base64'),
+    })))
+    const draft = page.getByRole('dialog', { name: 'Preparar adjuntos' })
+    const caption = draft.getByRole('textbox', { name: /Agregar pie de foto/ })
+    const preview = draft.getByRole('img', { name: 'Vista previa del adjunto' })
+    await expect(preview).toBeVisible()
+    return { draft, caption, preview, chat, sends, uploads }
+  }
+
+  for (const width of [1440, 375]) test.describe('Evento a ' + width + ' px', () => {
+    test.use({ hasTouch: width === 375 })
+    test('seleccionar y editar antes de enviar', async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 })
+      const { draft, caption, preview, chat, sends, uploads } = await prepare(page, true)
+      const photo = await preview.getAttribute('src')
+      await caption.fill('/')
+      const option = page.getByRole('option', { name: /invitacion/ })
+      await expect(option).toBeInViewport({ ratio: 0.99 })
+      if (width === 375) await option.tap()
+      else {
+        await caption.press('ArrowDown')
+        await expect(option).toHaveAttribute('aria-selected', 'true')
+        await caption.press('Enter')
+      }
+      await expect(option).toBeHidden()
+      await expect(caption).toHaveText(text)
+      await expect(preview).toHaveAttribute('src', photo!)
+      await expect(caption).toBeFocused()
+      expect(await caption.evaluate(el => {
+        const selection = window.getSelection()
+        if (!selection?.rangeCount || !selection.isCollapsed || !el.contains(selection.focusNode)) return -1
+        const prefix = selection.getRangeAt(0).cloneRange()
+        prefix.setStart(el, 0)
+        return prefix.toString().length
+      })).toBe(text.length)
+      await page.keyboard.insertText(' ¡Te esperamos!')
+      const final = text + ' ¡Te esperamos!'
+      await expect(caption).toHaveText(final)
+      expect(sends).toEqual([])
+      expect(uploads).toEqual([])
+      await draft.getByRole('button', { name: 'Enviar adjunto' }).click()
+      await expect.poll(() => sends.length).toBe(1)
+      expect(uploads).toHaveLength(1)
+      expect(sends[0]).toMatchObject({
+        chat_id: chat.id, device_id: device.id, to: chat.jid, body: final, media_type: 'image', media_filename: uploads[0],
+      })
+      await expect(draft).toBeHidden()
+    })
+  })
+
+  test('Evento, Enter nunca envía al buscar un atajo sin resultados o sin texto', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const { draft, caption, preview, uploads, sends } = await prepare(page, true)
+    const picker = page.getByRole('dialog', { name: 'Respuestas rápidas' })
+    for (const shortcut of ['inexistente', 'soloimagen']) {
+      const prefix = 'Tu invitación /' + shortcut
+      await caption.fill(prefix)
+      await expect(picker.getByText('No hay respuestas con texto')).toBeVisible()
+      await expect(picker.getByRole('option')).toHaveCount(0)
+      await caption.press('Enter')
+      await expect(caption).toHaveText(prefix)
+      await expect(preview).toBeVisible()
+      await caption.press('Escape')
+      await expect(picker).toBeHidden()
+      await expect(caption).toBeFocused()
+    }
+    await caption.fill('Tu invitación /inv')
+    await page.getByRole('option', { name: /invitacion/ }).click()
+    await expect(caption).toHaveText('Tu invitación ' + text)
+    await draft.getByRole('button', { name: 'Cancelar adjunto' }).click()
+    await expect(draft).toBeHidden()
+    expect(sends).toEqual([])
+    expect(uploads).toEqual([])
+  })
+
+  test('Chats, cancelar el selector y editar únicamente la foto activa', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 768 })
+    const { draft, caption, uploads, sends } = await prepare(page, false, 2)
+    await caption.fill('Texto de la primera foto')
+    await draft.getByRole('button', { name: 'Foto siguiente' }).click()
+    await caption.fill('Invitación /bien')
+    const option = page.getByRole('option', { name: /bienvenida/ })
+    await expect(option).toBeVisible()
+    await caption.press('Escape')
+    await expect(option).toBeHidden()
+    await expect(caption).toHaveText('Invitación /bien')
+    await caption.fill('Invitación /')
+    await option.click()
+    await expect(caption).toHaveText(/Invitación Hola[\s\S]*Tu reserva está lista[\s\S]*Gracias/)
+    await expect(draft.getByRole('button', { name: 'Enviar 2 fotos' })).toBeVisible()
+    await draft.getByRole('button', { name: 'Foto anterior' }).click()
+    await expect(caption).toHaveText('Texto de la primera foto')
+    await draft.getByRole('button', { name: 'Cancelar adjunto' }).click()
+    await expect(draft).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Enviar respuesta rápida preparada' })).toBeHidden()
+    expect(sends).toEqual([])
+    expect(uploads).toEqual([])
   })
 })

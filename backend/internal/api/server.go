@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,6 +58,10 @@ func strPtr(s string) *string {
 }
 
 type Server struct {
+	metaStudio             *metaStudio
+	cloudHTTP              *http.Client // optional transport for provider contract tests
+	cloudMediaSlots        chan struct{}
+	cloudSyncWake          chan struct{}
 	uploads                uploadQuota
 	forwardTransport       forwardBatchTransport
 	forwardDeviceCheck     func(context.Context, uuid.UUID, uuid.UUID) (*domain.Device, error)
@@ -253,6 +258,10 @@ func NewServer(cfg *config.Config, services *service.Services, repos *repository
 	})
 
 	server.setupRoutes()
+	server.startCloudSync()
+	server.startAIBotWorkers()
+	server.startMetaStudio()
+	server.startMetaAssetCleanup()
 	server.startWhiteboardFanout()
 	server.startSurveyUploadCleanupWorker()
 	server.startTaskMediaGCWorker()
@@ -442,6 +451,12 @@ func (s *Server) setupRoutes() {
 	// whiteboard session cookie through read-only validation.
 	api.Post("/whiteboards/:id/collab-ticket", s.whiteboardCollabAuthMiddleware, s.handleCreateWhiteboardCollabTicket)
 
+	// This callback only deposits a short-lived code. The initiating browser
+	// must still finish it under its original account and authenticated session.
+	s.metaStudio = s.newMetaStudio()
+	api.Get("/meta/oauth/callback", s.metaStudio.callback)
+	api.Get("/meta/media/:id", s.publicMetaAsset)
+
 	// Protected routes
 	protected := api.Group("", s.authMiddleware)
 
@@ -604,11 +619,12 @@ func (s *Server) setupRoutes() {
 	chatAPI.Get("/channels", s.handleListChatAPIChannels)
 	chatAPI.Get("/templates", s.handleListChatAPITemplates)
 	chatAPI.Get("/chats", s.handleGetChatAPIChats)
-	chatAPI.Get("/chats/:id", s.requireChatAPIConversation, s.handleGetChatDetails)
-	chatAPI.Get("/chats/:id/messages", s.requireChatAPIConversation, s.handleGetMessages)
-	chatAPI.Put("/chats/:id/messages/:messageId/reaction", s.requireChatAPIConversation, s.handleSetWhatsAppCloudReaction)
-	chatAPI.Post("/chats/:id/read", s.requireChatAPIConversation, s.handleMarkChatAPIRead)
-	chatAPI.Post("/messages/send", s.messageActorMiddleware, s.handleSendWhatsAppCloudMessage)
+	chatAPI.Get("/chats/:id", cloudActorScope, s.requireChatAPIConversation, s.handleGetChatDetails)
+	chatAPI.Get("/chats/:id/messages", cloudActorScope, s.requireChatAPIConversation, s.handleGetMessages)
+	chatAPI.Put("/chats/:id/messages/:messageId/reaction", cloudActorScope, s.requireChatAPIConversation, s.handleSetWhatsAppCloudReaction)
+	chatAPI.Post("/chats/:id/read", cloudActorScope, s.requireChatAPIConversation, s.handleMarkChatAPIRead)
+	chatAPI.Post("/messages/send", cloudActorScope, s.messageActorMiddleware, s.handleSendWhatsAppCloudMessage)
+	chatAPI.Post("/messages/attachment", cloudActorScope, parseCloudAttachment, s.messageActorMiddleware, s.handleSendWhatsAppCloudMessage)
 
 	// Message routes
 	// A receipt lookup must never run group preparation or contact WhatsApp.
@@ -1239,7 +1255,8 @@ func (s *Server) setupRoutes() {
 	whatsappAPI.Put("/templates/:id", s.handleUpdateWhatsAppTemplate)
 	whatsappAPI.Delete("/templates/:id", s.handleDeleteWhatsAppTemplate)
 	whatsappAPI.Get("/webhook-events", s.handleListWhatsAppWebhookEvents)
-	whatsappAPI.Get("/windows", s.handleListWhatsAppWindows)
+	whatsappAPI.Get("/windows", s.requirePermission(domain.PermChats), s.handleListWhatsAppWindows)
+	s.cloudRoutes(whatsappAPI, media)
 
 	// Chat bots v1 — administrable and simulable, no automatic paid sends in this phase
 	bots := protected.Group("/bots", s.requirePermission(domain.PermBots))
@@ -1251,6 +1268,8 @@ func (s *Server) setupRoutes() {
 	bots.Post("/:id/publish", s.handlePublishBot)
 	bots.Post("/:id/simulate", s.handleSimulateBot)
 	bots.Get("/:id/logs", s.handleListBotLogs)
+	s.registerAIBotRoutes(protected)
+	s.registerMetaRoutes(protected)
 
 	// Automation routes
 	automations := protected.Group("/automations", s.requirePermission(domain.PermAutomations), s.requirePlanFeature("automations"))
@@ -3697,7 +3716,8 @@ func (s *Server) handleGetMessages(c *fiber.Ctx) error {
 
 	chatID = chat.ID
 	cacheKey := ""
-	if s.cache != nil && offset == 0 && limit <= 50 && len(chat.AliasChatIDs) == 0 {
+	cloud, _ := c.Locals("chat_api_device").(*domain.Device)
+	if cloud == nil && s.cache != nil && offset == 0 && limit <= 50 && len(chat.AliasChatIDs) == 0 {
 		cacheKey = fmt.Sprintf("messages:%s:%s:r%d:%d:%d", accountID.String(), chatID.String(), chat.BindingRevision, limit, offset)
 		if cached, err := s.cache.Get(c.Context(), cacheKey); err == nil && cached != nil {
 			projected, projectionErr := s.projectCachedChatMedia(c.Context(), accountID, cached)
@@ -3715,6 +3735,11 @@ func (s *Server) handleGetMessages(c *fiber.Ctx) error {
 
 	if err := s.projectChatMedia(c.Context(), accountID, messages); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo comprobar la disponibilidad de los adjuntos"})
+	}
+	if cloud != nil {
+		if err := s.projectCloudMedia(c.Context(), cloud, chatID, messages); err != nil {
+			return mcpFail(c, 500, "No se pudo cargar la disponibilidad de los archivos.")
+		}
 	}
 	if err := s.services.Chat.AttachReactions(c.Context(), accountID, chatID, messages); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "No se pudieron cargar las reacciones"})
@@ -14761,6 +14786,7 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		Direction            *string    `json:"direction"`
 		Outcome              *string    `json:"outcome"`
 		Notes                *string    `json:"notes"`
+		Formatted            bool       `json:"formatted"`
 		NextAction           *string    `json:"next_action"`
 		NextActionDate       *time.Time `json:"next_action_date"`
 	}
@@ -14793,6 +14819,7 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		Direction:      req.Direction,
 		Outcome:        req.Outcome,
 		Notes:          req.Notes,
+		Formatted:      req.Formatted,
 		NextAction:     req.NextAction,
 		NextActionDate: req.NextActionDate,
 		CreatedBy:      &userID,
@@ -14963,7 +14990,7 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			rows, err := s.repos.DB().Query(c.Context(), `
 				SELECT
 				       i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id,
-				       i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date,
+				       i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date,
 				       i.created_by, i.created_at,
 				       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 				       COALESCE(i.source_label, '')
@@ -14980,7 +15007,7 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			var all []*domain.Interaction
 			for rows.Next() {
 				it := &domain.Interaction{}
-				if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+				if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 					return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 				}
 				all = append(all, it)
@@ -15817,6 +15844,7 @@ func (s *Server) storageReferencedObjectKeysWithInventory(ctx context.Context, i
 		direct bool
 	}
 	columns := []refColumn{
+		{"ai_agent_images a JOIN media_assets ma ON ma.account_id=a.account_id AND ma.id=a.media_asset_id", "ma.object_key", "", true},
 		{"storage_media_trash", "object_key", "state IN ('trash','purging')", true},
 		{"storage_removed_references", "object_key", "state IN ('removed','purging')", true},
 		{"storage_upload_ownership", "object_key", "state='active'", true},

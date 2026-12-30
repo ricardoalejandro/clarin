@@ -11,8 +11,10 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
+	"github.com/naperu/clarin/internal/service"
 	"github.com/naperu/clarin/internal/whatsappcloud"
 	"github.com/naperu/clarin/internal/ws"
 )
@@ -148,7 +150,7 @@ func (s *Server) cloudClient() (*whatsappcloud.Client, error) {
 		s.cfg.WhatsAppCloudGraphVersion,
 		s.cfg.WhatsAppCloudAppID,
 		s.cfg.WhatsAppCloudAppSecret,
-		nil,
+		s.cloudHTTP,
 	), nil
 }
 
@@ -184,9 +186,15 @@ func (s *Server) handleCompleteWhatsAppEmbeddedSignup(c *fiber.Ctx) error {
 		PhoneNumberID string `json:"phone_number_id"`
 		BusinessID    string `json:"business_id,omitempty"`
 		Coexistence   bool   `json:"coexistence"`
+		SyncContacts  bool   `json:"sync_contacts"`
+		SyncHistory   bool   `json:"sync_history"`
+		AccountID     string `json:"account_id,omitempty"`
 	}
 	if err := c.BodyParser(&request); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Solicitud inválida"})
+	}
+	if request.AccountID != "" && request.AccountID != accountID.String() {
+		return mcpFail(c, 409, "Cambiaste de cuenta. Vuelve a iniciar la conexión.")
 	}
 	request.Code = strings.TrimSpace(request.Code)
 	request.WABAID = strings.TrimSpace(request.WABAID)
@@ -217,15 +225,15 @@ func (s *Server) handleCompleteWhatsAppEmbeddedSignup(c *fiber.Ctx) error {
 	}
 	client, err := s.cloudClient()
 	if err != nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "La conexión de WhatsApp no está disponible."})
 	}
 	token, err := client.ExchangeCode(c.Context(), request.Code)
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "meta_code_exchange_failed"})
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "No se pudo verificar la autorización con Meta. Inicia la conexión de nuevo.", "code": "meta_code_exchange_failed"})
 	}
 	phone, err := client.FindCoexistencePhone(c.Context(), token.AccessToken, request.WABAID, request.PhoneNumberID)
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "meta_coexistence_phone_not_found"})
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "Meta no confirmó un número disponible para coexistencia en esta cuenta.", "code": "meta_coexistence_phone_not_found"})
 	}
 	request.PhoneNumberID = strings.TrimSpace(phone.ID)
 	if !validMetaObjectID(request.PhoneNumberID) {
@@ -240,7 +248,7 @@ func (s *Server) handleCompleteWhatsAppEmbeddedSignup(c *fiber.Ctx) error {
 	}
 	if existing == nil {
 		if err := s.enforcePlanLimit(c.Context(), accountID, "max_devices", 1); err != nil {
-			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "plan_limit_reached", "limit": "max_devices"})
+			return c.Status(fiber.StatusPaymentRequired).JSON(fiber.Map{"success": false, "error": "Revisa el límite de dispositivos de tu plan antes de añadir otro número.", "code": "plan_limit_reached", "limit": "max_devices"})
 		}
 	}
 	displayPhone := strings.TrimSpace(phone.DisplayPhoneNumber)
@@ -275,7 +283,7 @@ func (s *Server) handleCompleteWhatsAppEmbeddedSignup(c *fiber.Ctx) error {
 	cipher, err := s.cloudTokenCipher()
 	if err != nil {
 		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, device.ID, "token_encryption_error")
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "La conexión de WhatsApp no está disponible."})
 	}
 	encryptedToken, err := cipher.Seal(token.AccessToken, cloudCredentialAAD(accountID, device.ID))
 	if err != nil {
@@ -297,25 +305,41 @@ func (s *Server) handleCompleteWhatsAppEmbeddedSignup(c *fiber.Ctx) error {
 		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, device.ID, "credential_storage_error")
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo guardar la credencial cifrada"})
 	}
+	if err = s.cloudSync().Enrol(c.Context(), accountID, device.ID); err != nil {
+		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, device.ID, "enrolment_error")
+		return mcpFail(c, 500, "Vuelve a conectar el canal para completar el alta.")
+	}
 	if err := client.SubscribeApp(c.Context(), token.AccessToken, request.WABAID); err != nil {
 		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, device.ID, "subscription_error")
 		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-			"success": false, "error": err.Error(), "code": "meta_webhook_subscription_failed",
+			"success": false, "error": "Meta no confirmó la suscripción del número. Reintenta la conexión.", "code": "meta_webhook_subscription_failed",
 			"device": device, "retry_available": true,
 		})
 	}
-	templateCount, templateErr := s.syncCloudTemplates(c.Context(), accountID, device, token.AccessToken)
+	templateCount, templateErr := s.syncCloudTemplates(c.Context(), device, token.AccessToken, false)
 	templatesEnabled := templateErr == nil
 	if err := s.repos.WhatsAppAPI.ActivateCloudDevice(c.Context(), accountID, device.ID, "subscribed", templatesEnabled); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "Meta quedó conectado, pero Clarin no pudo activar el canal"})
 	}
+	s.notifyCloudLine(accountID, device.ID, domain.DeviceStatusConnected)
+	var queued int64
+	var syncErr error
+	if request.SyncContacts || request.SyncHistory {
+		queued, syncErr = s.cloudSync().Request(c.Context(), accountID, device.ID, request.SyncContacts, request.SyncHistory)
+		if queued > 0 {
+			s.signalCloudSync()
+		}
+	}
 	device, _ = s.services.Device.GetByID(c.Context(), device.ID)
 	response := fiber.Map{
 		"success": true, "device": device, "templates_synced": templateCount,
-		"coexistence": true, "billing": "customer_managed",
+		"coexistence": true, "billing": "customer_managed", "queued": queued,
 	}
 	if templateErr != nil {
-		response["warning"] = "El canal quedó conectado, pero las plantillas todavía no pudieron sincronizarse: " + templateErr.Error()
+		response["warning"] = "El canal quedó conectado, pero las plantillas todavía no pudieron sincronizarse."
+	}
+	if syncErr != nil || ((request.SyncContacts || request.SyncHistory) && queued == 0) {
+		response["sync_warning"] = "El canal está conectado. Revisa las solicitudes de sincronización y el plazo de 24 horas."
 	}
 	return c.Status(fiber.StatusCreated).JSON(response)
 }
@@ -338,7 +362,7 @@ func (s *Server) loadCloudAccessToken(ctx context.Context, accountID, deviceID u
 	return cipher.Open(credential.AccessTokenEncrypted, cloudCredentialAAD(accountID, deviceID))
 }
 
-func (s *Server) syncCloudTemplates(ctx context.Context, accountID uuid.UUID, device *domain.Device, accessToken string) (int, error) {
+func (s *Server) syncCloudTemplates(ctx context.Context, device *domain.Device, accessToken string, refresh bool) (int, error) {
 	if device == nil || device.WABAID == nil || strings.TrimSpace(*device.WABAID) == "" {
 		return 0, errors.New("el canal no tiene WABA")
 	}
@@ -350,7 +374,7 @@ func (s *Server) syncCloudTemplates(ctx context.Context, accountID uuid.UUID, de
 	if err != nil {
 		return 0, err
 	}
-	activeMetaIDs := make([]string, 0, len(templates))
+	catalog := make([]*domain.WhatsAppMessageTemplate, 0, len(templates))
 	for _, source := range templates {
 		var rejectionReason *string
 		if strings.TrimSpace(source.RejectedReason) != "" {
@@ -361,9 +385,8 @@ func (s *Server) syncCloudTemplates(ctx context.Context, accountID uuid.UUID, de
 		if metaTemplateID == "" {
 			return 0, errors.New("Meta returned a template without an ID")
 		}
-		activeMetaIDs = append(activeMetaIDs, metaTemplateID)
 		template := &domain.WhatsAppMessageTemplate{
-			AccountID:       accountID,
+			AccountID:       device.AccountID,
 			DeviceID:        &device.ID,
 			Name:            strings.TrimSpace(source.Name),
 			Language:        strings.TrimSpace(source.Language),
@@ -373,11 +396,9 @@ func (s *Server) syncCloudTemplates(ctx context.Context, accountID uuid.UUID, de
 			MetaTemplateID:  &metaTemplateID,
 			RejectionReason: rejectionReason,
 		}
-		if err := s.repos.WhatsAppAPI.UpsertSyncedTemplate(ctx, template); err != nil {
-			return 0, err
-		}
+		catalog = append(catalog, template)
 	}
-	if err := s.repos.WhatsAppAPI.DeleteStaleSyncedTemplates(ctx, accountID, device.ID, activeMetaIDs); err != nil {
+	if err := s.cloudSync().StoreCloudCatalog(ctx, device, catalog, refresh); err != nil {
 		return 0, err
 	}
 	return len(templates), nil
@@ -393,16 +414,19 @@ func (s *Server) handleSyncWhatsAppCloudTemplates(c *fiber.Ctx) error {
 	if err != nil {
 		return cloudDeviceError(c, err)
 	}
+	if !cloudLineReady(device) {
+		return cloudChannelNotReady(c)
+	}
 	token, err := s.loadCloudAccessToken(c.Context(), accountID, deviceID)
 	if err != nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "cloud_credential_unavailable"})
+		return cloudCredentialUnavailable(c)
 	}
-	count, err := s.syncCloudTemplates(c.Context(), accountID, device, token)
+	count, err := s.syncCloudTemplates(c.Context(), device, token, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cloudChannelNotReady(c)
+	}
 	if err != nil {
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "template_sync_failed"})
-	}
-	if err := s.repos.WhatsAppAPI.ActivateCloudDevice(c.Context(), accountID, deviceID, "subscribed", true); err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "Las plantillas se sincronizaron, pero no se pudo actualizar el canal"})
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "No se pudo actualizar el catálogo de Meta. Se conservan las plantillas anteriores.", "code": "template_sync_failed"})
 	}
 	return c.JSON(fiber.Map{"success": true, "templates_synced": count})
 }
@@ -419,31 +443,31 @@ func (s *Server) handleRefreshWhatsAppCloudConnection(c *fiber.Ctx) error {
 	}
 	token, err := s.loadCloudAccessToken(c.Context(), accountID, deviceID)
 	if err != nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "cloud_credential_unavailable"})
+		return cloudCredentialUnavailable(c)
 	}
 	client, err := s.cloudClient()
 	if err != nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "La conexión de WhatsApp no está disponible."})
 	}
 	if device.WABAID == nil || device.PhoneNumberID == nil {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "El canal no tiene WABA o phone_number_id"})
 	}
 	if _, err := client.FindCoexistencePhone(c.Context(), token, *device.WABAID, *device.PhoneNumberID); err != nil {
 		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, deviceID, "phone_validation_error")
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "Meta no confirmó la conexión del número."})
 	}
 	if err := client.SubscribeApp(c.Context(), token, *device.WABAID); err != nil {
 		_ = s.repos.WhatsAppAPI.MarkCloudDeviceError(c.Context(), accountID, deviceID, "subscription_error")
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "Meta no confirmó la conexión del número."})
 	}
-	count, templateErr := s.syncCloudTemplates(c.Context(), accountID, device, token)
+	count, templateErr := s.syncCloudTemplates(c.Context(), device, token, false)
 	if err := s.repos.WhatsAppAPI.ActivateCloudDevice(c.Context(), accountID, deviceID, "subscribed", templateErr == nil); err != nil {
 		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo activar el canal"})
 	}
 	device, _ = s.services.Device.GetByID(c.Context(), deviceID)
 	response := fiber.Map{"success": true, "device": device, "templates_synced": count}
 	if templateErr != nil {
-		response["warning"] = templateErr.Error()
+		response["warning"] = "El canal quedó conectado, pero las plantillas todavía no pudieron sincronizarse."
 	}
 	return c.JSON(response)
 }
@@ -463,18 +487,19 @@ func cloudDeviceError(c *fiber.Ctx, err error) error {
 	if fiberError, ok := err.(*fiber.Error); ok {
 		return c.Status(fiberError.Code).JSON(fiber.Map{"success": false, "error": fiberError.Message})
 	}
-	return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+	return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo consultar el canal oficial"})
 }
 
 func (s *Server) handleListChatAPIChannels(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	devices, err := s.services.Device.GetByAccountID(c.Context(), accountID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudieron consultar las líneas de WhatsApp."})
 	}
 	channels := make([]*domain.Device, 0)
 	for _, device := range devices {
 		if getDeviceProvider(device) == domain.DeviceProviderWhatsAppCloudAPI {
+			device.APISendingEnabled = cloudLineReady(device)
 			s.applyDeviceRuntimePolicy(device)
 			channels = append(channels, device)
 		}
@@ -490,9 +515,9 @@ func (s *Server) requireChatAPIConversation(c *fiber.Ctx) error {
 	}
 	chat, err := s.services.Chat.GetByID(c.Context(), chatID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo consultar la conversación."})
 	}
-	if chat == nil || chat.AccountID != accountID || chat.DeviceID == nil {
+	if chat == nil || chat.ID != chatID || chat.AccountID != accountID || chat.DeviceID == nil {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Chat API no encontrado"})
 	}
 	device, err := s.requireCloudDeviceForAccount(c.Context(), accountID, *chat.DeviceID)
@@ -510,16 +535,44 @@ func (s *Server) handleMarkChatAPIRead(c *fiber.Ctx) error {
 	if device == nil || device.PhoneNumberID == nil {
 		return c.Status(404).JSON(fiber.Map{"success": false, "error": "Chat API no encontrado"})
 	}
-	unreadCount, readThrough, err := s.services.Chat.MarkAsRead(c.Context(), accountID, chatID, "")
+	// Older clients sent {} or no body. An explicitly supplied boundary,
+	// including an empty or invalid one, must never mark a newer arrival.
+	var request struct {
+		Through json.RawMessage `json:"through_message_id"`
+	}
+	if len(c.Body()) != 0 && json.Unmarshal(c.Body(), &request) != nil {
+		return mcpFail(c, 400, "Revisa la solicitud de lectura.")
+	}
+	var through string
+	if request.Through != nil {
+		if json.Unmarshal(request.Through, &through) != nil || strings.TrimSpace(through) == "" || len(through) > 255 || strings.ContainsRune(through, 0) {
+			return mcpFail(c, 400, "El identificador del mensaje leído no es válido.")
+		}
+		id, err := s.repos.WhatsAppAPI.CloudReadTarget(c.Context(), device, chatID, through)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(422).JSON(fiber.Map{"success": false, "code": "cloud_read_target_invalid", "error": "El mensaje leído ya no está disponible en esta conversación."})
+		}
+		if err != nil {
+			return mcpFail(c, 500, "No se pudo verificar el mensaje leído.")
+		}
+		through = id.String()
+	}
+	unreadCount, readThrough, err := s.services.Chat.MarkAsRead(c.Context(), accountID, chatID, through)
+	if through != "" && errors.Is(err, pgx.ErrNoRows) {
+		return c.Status(422).JSON(fiber.Map{"success": false, "code": "cloud_read_target_invalid", "error": "El mensaje leído ya no está disponible en esta conversación."})
+	}
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo marcar la conversación como leída."})
 	}
 	s.invalidateChatCaches(accountID, &chatID)
 	if s.hub != nil {
-		s.hub.BroadcastToAccountWithPermission(accountID, domain.PermChats, ws.EventChatUpdate, fiber.Map{"chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough})
+		s.hub.BroadcastToAccountWithPermission(accountID, domain.PermChats, ws.EventChatUpdate, fiber.Map{"chat_id": chatID.String(), "device_id": device.ID, "provider": domain.DeviceProviderWhatsAppCloudAPI, "unread_count": unreadCount, "read_through": readThrough})
 	}
-	messageID, err := s.repos.WhatsAppAPI.LatestInboundCloudMessageID(c.Context(), accountID, device.ID, chatID)
-	if err != nil || messageID == "" {
+	report, err := s.repos.WhatsAppAPI.CanReportCloudRead(c.Context(), device, chatID, readThrough)
+	if err != nil {
+		return c.JSON(fiber.Map{"success": true, "chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough, "warning": "El chat se marcó leído en Clarín, pero no se pudo verificar el recibo de lectura."})
+	}
+	if !report {
 		return c.JSON(fiber.Map{"success": true, "chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough})
 	}
 	token, err := s.loadCloudAccessToken(c.Context(), accountID, device.ID)
@@ -530,7 +583,7 @@ func (s *Server) handleMarkChatAPIRead(c *fiber.Ctx) error {
 	if err != nil {
 		return c.JSON(fiber.Map{"success": true, "chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough, "warning": "El chat se marcó leído en Clarin, pero no se pudo confirmar en Meta"})
 	}
-	if err := client.MarkRead(c.Context(), token, *device.PhoneNumberID, messageID); err != nil {
+	if err := client.MarkRead(c.Context(), token, *device.PhoneNumberID, readThrough); err != nil {
 		return c.JSON(fiber.Map{"success": true, "chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough, "warning": "El chat se marcó leído en Clarin, pero Meta no confirmó el recibo de lectura"})
 	}
 	return c.JSON(fiber.Map{"success": true, "chat_id": chatID.String(), "unread_count": unreadCount, "read_through": readThrough})
@@ -540,7 +593,7 @@ func (s *Server) handleListChatAPITemplates(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	templates, err := s.repos.WhatsAppAPI.ListTemplates(c.Context(), accountID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudieron consultar las plantillas."})
 	}
 	deviceFilter := strings.TrimSpace(c.Query("device_id"))
 	approved := make([]*domain.WhatsAppMessageTemplate, 0)
@@ -557,8 +610,147 @@ func (s *Server) handleListChatAPITemplates(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"success": true, "templates": approved})
 }
 
+func cloudLineReady(d *domain.Device) bool {
+	if d == nil || d.Deletion != nil || d.DeletionOperationID != nil || !d.APISendingEnabled || stringValueOrEmpty(d.Status) != domain.DeviceStatusConnected ||
+		!validMetaObjectID(stringValueOrEmpty(d.WABAID)) || !validMetaObjectID(stringValueOrEmpty(d.PhoneNumberID)) {
+		return false
+	}
+	status := stringValueOrEmpty(d.APIWebhookStatus)
+	return status == "subscribed" || status == "receiving"
+}
+
+func cloudChannelNotReady(c *fiber.Ctx) error {
+	return c.Status(409).JSON(fiber.Map{"success": false, "error": "La línea no está habilitada. Revisa la conexión con Meta.", "code": "cloud_channel_not_ready"})
+}
+
+func cloudCredentialUnavailable(c *fiber.Ctx) error {
+	return c.Status(409).JSON(fiber.Map{"success": false, "error": "No se pudo validar la credencial de Meta. Vuelve a conectar el número.", "code": "cloud_credential_unavailable"})
+}
+
+type cloudSendProblem struct {
+	status        int
+	code, message string
+}
+
+func (p *cloudSendProblem) respond(c *fiber.Ctx) error {
+	return c.Status(p.status).JSON(fiber.Map{"success": false, "error": p.message, "code": p.code})
+}
+
+// A failed reservation precedes the provider call. The same operation ID
+// can be retried after the operator has reviewed the conversation.
+func cloudManualReservationProblem(err error) *cloudSendProblem {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, repository.ErrAIBotSending) {
+		return &cloudSendProblem{409, "ai_bot_sending", repository.ErrAIBotSending.Error()}
+	}
+	log.Printf("[AI bots] manual reservation unavailable (%T)", err)
+	return &cloudSendProblem{409, "ai_bot_reservation_unavailable", "No se pudo confirmar la pausa del asistente. Tu mensaje no se envió. Revisa la conversación antes de volver a intentarlo."}
+}
+
+// Composer headers assert the original session. Only the authenticated user
+// and a current account membership can authorize a provider action.
+func (s *Server) cloudSenderProblem(c *fiber.Ctx) *cloudSendProblem {
+	account, user := messagingAccount(c), messagingUser(c)
+	unauthorized := &cloudSendProblem{401, "session_invalid", "Vuelve a iniciar sesión para enviar."}
+	if account == uuid.Nil || user == uuid.Nil {
+		return unauthorized
+	}
+	if !manualScopeMatches(c, account, user) {
+		return &cloudSendProblem{409, "session_scope_changed", "Cambió la sesión. Revisa la cuenta antes de enviar."}
+	}
+	current := &service.JWTClaims{UserID: user, AccountID: account}
+	claims, _ := c.Locals("claims").(*service.JWTClaims)
+	if claims == nil || claims.AccountID != account || claims.UserID != user {
+		return unauthorized
+	}
+	if claims.SessionID != "" {
+		err := s.services.Auth.ValidateSessionReadOnly(c.Context(), claims.SessionID, user, account)
+		if errors.Is(err, service.ErrAuthSessionUnavailable) {
+			return &cloudSendProblem{503, "authorization_unavailable", "No se pudo comprobar la sesión."}
+		}
+		if err != nil {
+			return unauthorized
+		}
+	}
+	current.Incognito = claims.Incognito
+	err := s.hydrateAccountScopedClaims(c.Context(), current)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return &cloudSendProblem{503, "authorization_unavailable", "No se pudieron comprobar los permisos de envío."}
+	}
+	if err != nil || !hasModulePermission(current.Permissions, domain.PermChats) || domain.ValidateMessageSendAuthorization(c.Context()) != nil {
+		return &cloudSendProblem{403, "chat_send_forbidden", "Ya no tienes permiso para enviar desde esta cuenta."}
+	}
+	return nil
+}
+
+func cloudConversationError(c *fiber.Ctx, err error) error {
+	var closed *repository.CloudWindowClosed
+	switch {
+	case errors.Is(err, repository.ErrCloudMarketingStopped):
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Esta persona desactivó las promociones en WhatsApp.", "code": "whatsapp_marketing_stopped"})
+	case errors.Is(err, repository.ErrCloudMarketingOptInRequired):
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Confirma el consentimiento para recibir publicidad e indica cómo se obtuvo.", "code": "whatsapp_marketing_opt_in_required"})
+	case errors.Is(err, repository.ErrCloudUtilityOptInRequired):
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Confirma el permiso para enviar mensajes de servicio e indica cómo se obtuvo.", "code": "whatsapp_utility_opt_in_required"})
+	case errors.Is(err, repository.ErrCloudOptInRequired):
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": "Se necesita consentimiento vigente para enviar esta plantilla.", "code": "whatsapp_opt_in_required"})
+	case errors.Is(err, repository.ErrCloudPhoneRetired):
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "WhatsApp informó que este contacto cambió de número. Verifica su nuevo número antes de iniciar una conversación.", "code": "cloud_number_changed"})
+	case errors.Is(err, repository.ErrCloudContactSuppressed):
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Este contacto está marcado como No contactar.", "code": "do_not_contact"})
+	case errors.As(err, &closed):
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": "La ventana de atención de 24 horas está cerrada.", "code": "outside_customer_service_window", "window_expires_at": closed.ExpiresAt})
+	case errors.Is(err, repository.ErrChatBindingChanged):
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "La conversación o la línea cambió. Vuelve a abrir el chat.", "code": "chat_binding_changed"})
+	case errors.Is(err, repository.ErrContactIdentityConflict), errors.Is(err, errCloudNoPeer):
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "No se pudo verificar el destinatario en esta línea.", "code": "cloud_recipient_unverified"})
+	default:
+		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo verificar la conversación."})
+	}
+}
+
+func cloudProviderFailure(c *fiber.Ctx, err error, operation string) error {
+	status := fiber.StatusBadGateway
+	result := fiber.Map{"success": false, "code": "meta_send_failed", "error": "Meta no confirmó el envío. Comprueba la conversación antes de volver a intentarlo."}
+	if whatsappcloud.IsDefinitiveRejection(err) {
+		status = fiber.StatusUnprocessableEntity
+		result["code"] = "meta_send_rejected"
+		result["error"] = "Meta rechazó el envío. Revisa el destinatario, el mensaje y la línea."
+	}
+	if operation != "" {
+		result["operation_id"] = operation
+	}
+	return c.Status(status).JSON(result)
+}
+
+func (s *Server) cloudSendDestination(ctx context.Context, device *domain.Device, jid string) (string, error) {
+	to, err := s.cloudDestination(ctx, device, jid)
+	if err != nil || jid == stringValueOrEmpty(device.JID) ||
+		(strings.HasSuffix(jid, "@bsuid") && jid != opaqueCloudJID(device.AccountID, *device.WABAID, to)) {
+		return "", errCloudNoPeer
+	}
+	blocked, err := s.outboundContactBlocked(ctx, device.AccountID, jid)
+	if err != nil {
+		return "", err
+	}
+	if blocked {
+		return "", repository.ErrCloudContactSuppressed
+	}
+	return to, nil
+}
+
 func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
-	accountID := c.Locals("account_id").(uuid.UUID)
+	accountID := messagingAccount(c)
+	send, ok := domain.MessageSendContextFrom(c.Context())
+	if !ok || send.Sender.UserID == nil || send.AccountID != accountID || *send.Sender.UserID != messagingUser(c) {
+		return c.Status(401).JSON(fiber.Map{"success": false, "error": "No se pudo verificar quién envía."})
+	}
+	var operation string
+	if send.OperationID != nil {
+		operation = send.OperationID.String()
+	}
 	var request struct {
 		ChatID             string          `json:"chat_id"`
 		DeviceID           string          `json:"device_id,omitempty"`
@@ -575,12 +767,16 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Solicitud inválida"})
 	}
 	request.Type = strings.ToLower(strings.TrimSpace(request.Type))
-	if request.Type != "text" && request.Type != "template" {
+	attachment, _ := c.Locals(attachmentKey).(*cloudAttachment)
+	if (attachment != nil) != (request.Type == "attachment") || attachment != nil && send.OperationID == nil {
+		return invalidAttachment.respond(c)
+	}
+	if request.Type != "text" && request.Type != "template" && attachment == nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "El tipo debe ser text o template"})
 	}
 	var chat *domain.Chat
 	var device *domain.Device
-	newConversation := false
+	var jid string
 	var err error
 	if strings.TrimSpace(request.ChatID) != "" {
 		chatID, parseErr := uuid.Parse(strings.TrimSpace(request.ChatID))
@@ -589,17 +785,21 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		}
 		chat, err = s.services.Chat.GetByID(c.Context(), chatID)
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+			return cloudConversationError(c, err)
 		}
 		if chat == nil || chat.AccountID != accountID || chat.DeviceID == nil {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Chat API no encontrado"})
 		}
+		if chatID != chat.ID || (send.ChatID != uuid.Nil && send.ChatID != chat.ID) ||
+			(request.DeviceID != "" && request.DeviceID != chat.DeviceID.String()) {
+			return cloudConversationError(c, repository.ErrChatBindingChanged)
+		}
+		jid = chat.JID
 		device, err = s.requireCloudDeviceForAccount(c.Context(), accountID, *chat.DeviceID)
 		if err != nil {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Chat API no encontrado"})
 		}
 	} else {
-		newConversation = true
 		if request.Type != "template" {
 			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"success": false, "error": "Una conversación nueva debe iniciarse con una plantilla aprobada", "code": "template_required"})
 		}
@@ -611,49 +811,25 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		if err != nil {
 			return cloudDeviceError(c, err)
 		}
+		if strings.ContainsAny(request.To, "@.") {
+			return mcpFail(c, 400, "Escribe un número de teléfono internacional.")
+		}
 		phone := normalizeWhatsAppPhone(request.To)
-		if !validWhatsAppPhone(phone) {
+		if phone == "" || cloudPhone(phone) != phone {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "El número debe incluir código de país y tener entre 7 y 15 dígitos"})
 		}
-		request.OptInSource = strings.TrimSpace(request.OptInSource)
-		allowedOptInSources := map[string]bool{
-			"website_form": true, "in_person": true, "phone_call": true,
-			"contract": true, "imported_evidence": true,
-		}
-		if !request.OptInConfirmed || !allowedOptInSources[request.OptInSource] {
-			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
-				"success": false,
-				"error":   "Debes confirmar y registrar el origen del consentimiento antes de iniciar una conversación",
-				"code":    "whatsapp_opt_in_required",
-			})
-		}
-		if len([]rune(request.OptInNote)) > 500 {
-			return c.Status(400).JSON(fiber.Map{"success": false, "error": "La evidencia de consentimiento es demasiado larga"})
-		}
-		chat, err = s.repos.Chat.GetOrCreate(c.Context(), accountID, device.ID, phone+"@s.whatsapp.net", phone)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo preparar la conversación"})
-		}
+		jid = phone + "@s.whatsapp.net"
 	}
-	if device.Status == nil || *device.Status != domain.DeviceStatusConnected || !device.APISendingEnabled || device.PhoneNumberID == nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "El canal oficial no está habilitado para enviar", "code": "cloud_channel_not_ready"})
+	if !cloudLineReady(device) {
+		return cloudChannelNotReady(c)
 	}
-	if err := s.ensureOutboundContactAllowed(c.Context(), accountID, chat.JID); err != nil {
-		if apiError, ok := err.(*fiber.Error); ok {
-			return c.Status(apiError.Code).JSON(fiber.Map{"success": false, "error": apiError.Message, "code": "do_not_contact"})
-		}
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+	to, err := s.cloudSendDestination(c.Context(), device, jid)
+	if err != nil {
+		return cloudConversationError(c, err)
 	}
-	to := normalizeWhatsAppPhone(chat.JID)
-	if newConversation {
-		userID, _ := c.Locals("user_id").(uuid.UUID)
-		var createdBy *uuid.UUID
-		if userID != uuid.Nil {
-			createdBy = &userID
-		}
-		if err := s.repos.WhatsAppAPI.RecordOptIn(c.Context(), accountID, chat.ContactID, to, request.OptInSource, strings.TrimSpace(request.OptInNote), time.Now(), createdBy); err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo registrar la evidencia de consentimiento"})
-		}
+	private := strings.HasSuffix(jid, "@bsuid")
+	if chat != nil && request.To != "" && (private || normalizeWhatsAppPhone(request.To) != to) {
+		return cloudConversationError(c, repository.ErrChatBindingChanged)
 	}
 	var template *domain.WhatsAppMessageTemplate
 	if request.Type == "text" {
@@ -661,33 +837,12 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		if request.Body == "" || len([]rune(request.Body)) > 4096 {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "El mensaje debe tener entre 1 y 4096 caracteres"})
 		}
-		canSend, expiresAt, err := s.repos.WhatsAppAPI.CanSendFreeform(c.Context(), accountID, chat.ID)
-		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
-		}
-		if !canSend {
-			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
-				"success": false, "error": "La ventana de 24 horas está cerrada; usa una plantilla aprobada",
-				"code": "outside_customer_service_window", "window_expires_at": expiresAt,
-			})
-		}
-	} else {
+	} else if attachment == nil {
 		if !device.APITemplatesEnabled {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"success": false,
 				"error":   "Las plantillas de este canal todavía no están sincronizadas con Meta",
 				"code":    "cloud_templates_not_ready",
-			})
-		}
-		activeOptIn, optInErr := s.repos.WhatsAppAPI.HasActiveOptIn(c.Context(), accountID, to)
-		if optInErr != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo verificar el consentimiento"})
-		}
-		if !activeOptIn {
-			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
-				"success": false,
-				"error":   "No existe un opt-in activo para enviar una plantilla a este contacto",
-				"code":    "whatsapp_opt_in_required",
 			})
 		}
 		templateID, parseErr := uuid.Parse(strings.TrimSpace(request.TemplateID))
@@ -696,30 +851,70 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		}
 		template, err = s.repos.WhatsAppAPI.GetTemplateByID(c.Context(), templateID, accountID)
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
+			return cloudConversationError(c, err)
 		}
 		if template == nil || template.DeviceID == nil || *template.DeviceID != device.ID ||
 			template.MetaTemplateID == nil || strings.TrimSpace(*template.MetaTemplateID) == "" ||
+			strings.TrimSpace(template.Name) == "" || strings.TrimSpace(template.Language) == "" ||
 			!strings.EqualFold(template.Status, domain.WhatsAppTemplateStatusApproved) {
 			return c.Status(404).JSON(fiber.Map{"success": false, "error": "Plantilla aprobada no encontrada para este canal"})
+		}
+		if private {
+			if !strings.EqualFold(template.Category, "UTILITY") {
+				return c.Status(422).JSON(fiber.Map{"success": false, "error": "Sin número visible solo se admiten plantillas de utilidad.", "code": "private_template_unsupported"})
+			}
+			if !request.OptInConfirmed {
+				return cloudConversationError(c, repository.ErrCloudOptInRequired)
+			}
 		}
 		if len(request.TemplateComponents) > 32*1024 {
 			return c.Status(400).JSON(fiber.Map{"success": false, "error": "Los parámetros de plantilla son demasiado grandes"})
 		}
 		if len(request.TemplateComponents) > 0 {
-			var components []any
+			var components []struct {
+				Type string `json:"type"`
+			}
 			if err := json.Unmarshal(request.TemplateComponents, &components); err != nil {
 				return c.Status(400).JSON(fiber.Map{"success": false, "error": "Los parámetros de plantilla deben ser una lista JSON válida"})
 			}
+			for _, component := range components {
+				if strings.TrimSpace(component.Type) == "" {
+					return c.Status(400).JSON(fiber.Map{"success": false, "error": "Cada componente de plantilla necesita un tipo."})
+				}
+			}
 		}
+	}
+	if problem := s.cloudSenderProblem(c); problem != nil {
+		return problem.respond(c)
 	}
 	token, err := s.loadCloudAccessToken(c.Context(), accountID, device.ID)
 	if err != nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "cloud_credential_unavailable"})
+		return cloudCredentialUnavailable(c)
+	}
+	recordConsent := chat == nil
+	if chat != nil {
+		err = s.cloudSync().CheckCloudConversation(c.Context(), device, chat, to, template)
+		if errors.Is(err, repository.ErrCloudMarketingOptInRequired) || errors.Is(err, repository.ErrCloudUtilityOptInRequired) {
+			recordConsent = true
+		} else if err != nil {
+			return cloudConversationError(c, err)
+		}
+	}
+	evidence := repository.CloudOptInEvidence{Actor: messagingUser(c), Source: strings.TrimSpace(request.OptInSource), Note: strings.TrimSpace(request.OptInNote)}
+	if recordConsent {
+		if !request.OptInConfirmed || !evidence.Valid() {
+			if chat != nil {
+				return cloudConversationError(c, err)
+			}
+			return c.Status(422).JSON(fiber.Map{"success": false, "code": "whatsapp_opt_in_required", "error": "Confirma y registra el origen del consentimiento antes de iniciar la conversación."})
+		}
+		if len([]rune(request.OptInNote)) > 500 {
+			return c.Status(400).JSON(fiber.Map{"success": false, "error": "La evidencia de consentimiento es demasiado larga."})
+		}
 	}
 	client, err := s.cloudClient()
 	if err != nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "La conexión de WhatsApp no está disponible."})
 	}
 	if err := s.checkAbuseLimits(c, "whatsapp_cloud_send_rate_limited", device.ID.String(), []abuseLimit{
 		{Key: "abuse:whatsapp-cloud:account:second:" + accountID.String(), Max: 10, Window: time.Second},
@@ -727,9 +922,25 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 	}); err != nil {
 		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"success": false, "error": "Demasiados envíos en poco tiempo", "code": "cloud_send_rate_limited"})
 	}
+	if recordConsent {
+		chat, err = s.cloudSync().PrepareCloudTemplate(c.Context(), device, template, chat, to, evidence)
+		if err != nil {
+			return cloudConversationError(c, err)
+		}
+	}
 	cloudRequest := whatsappcloud.SendRequest{To: to, Text: request.Body}
 	body := request.Body
 	var templateName *string
+	if attachment != nil {
+		media, problem := s.uploadCloudAttachment(c, attachment, client, device, chat, token, body)
+		if problem != nil {
+			return problem.respond(c)
+		}
+		if err = s.cloudSync().CheckCloudConversation(c.Context(), device, chat, to, nil); err != nil {
+			return cloudConversationError(c, err)
+		}
+		cloudRequest.Media, cloudRequest.Text = media, ""
+	}
 	if template != nil {
 		cloudRequest.Template = &whatsappcloud.TemplateMessage{
 			Name: template.Name, Language: template.Language, Components: request.TemplateComponents,
@@ -737,16 +948,18 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		body = "[Plantilla: " + template.Name + "]"
 		templateName = &template.Name
 	}
+	// Bots cannot target a masked address.
+	if !private {
+		if problem := cloudManualReservationProblem(s.noteAIBotManualSend(c.Context(), accountID, device.ID, chat.ID)); problem != nil {
+			return problem.respond(c)
+		}
+	}
 	result, err := client.Send(c.Context(), token, *device.PhoneNumberID, cloudRequest)
 	if err != nil {
-		if errors.Is(err, whatsappcloud.ErrSendOutcomeUnknown) {
-			return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{
-				"success": false,
-				"error":   "Meta no confirmó si el mensaje fue enviado. Verifica la conversación antes de volver a intentarlo.",
-				"code":    "meta_send_state_unknown",
-			})
-		}
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "meta_send_failed"})
+		return cloudProviderFailure(c, err, operation)
+	}
+	if send.RecordProviderAttempt != nil {
+		_ = send.RecordProviderAttempt(c.Context(), device.ID, result.MessageID)
 	}
 	now := time.Now()
 	provider := domain.DeviceProviderWhatsAppCloudAPI
@@ -758,31 +971,49 @@ func (s *Server) handleSendWhatsAppCloudMessage(c *fiber.Ctx) error {
 		IsFromMe: true, IsRead: true, Status: &status, Provider: &provider,
 		TemplateName: templateName, Timestamp: now,
 	}
+	preview := body
+	if attachment != nil {
+		size := int64(len(attachment.data))
+		messageType = attachment.format.kind
+		message.MediaMimetype, message.MediaFilename, message.MediaSize = &attachment.format.mime, &attachment.name, &size
+		if preview == "" {
+			preview = attachment.name
+		}
+	}
 	if err := s.repos.Message.Create(c.Context(), message); err != nil {
-		log.Printf("[WHATSAPP_API] Meta sent message but local persistence failed account=%s device=%s message_id=%s: %v", accountID, device.ID, result.MessageID, err)
+		log.Printf("[WHATSAPP_API] local persistence pending after message accepted account=%s device=%s", accountID, device.ID)
 		return c.Status(fiber.StatusAccepted).JSON(fiber.Map{
-			"success": true, "provider_message_id": result.MessageID,
+			"success": true, "provider_message_id": result.MessageID, "operation_id": operation,
 			"warning": "Meta envió el mensaje, pero Clarin no pudo guardarlo todavía. No lo reenvíes.",
 		})
 	}
-	_ = s.repos.Chat.UpdateLastMessage(c.Context(), accountID, chat.ID, body, now, false)
+	response := fiber.Map{"success": true, "message": message, "chat": chat, "operation_id": operation}
+	if attachment != nil {
+		if err := s.cloudSync().LinkMedia(c.Context(), message, cloudRequest.Media.ID); err != nil {
+			response["warning"] = "Meta aceptó el envío, pero la vista previa del archivo no se guardó. No lo reenvíes."
+		} else {
+			message.MediaURL = strPtr("/api/media/cloud/" + chat.ID.String() + "/" + message.ID.String())
+		}
+	}
+	_ = s.repos.Chat.UpdateLastMessage(c.Context(), accountID, chat.ID, preview, now, false)
 	_ = s.repos.WhatsAppAPI.UpdateChatServiceWindow(c.Context(), chat.ID, provider, false, now)
 	s.invalidateChatCaches(accountID, &chat.ID)
 	if s.hub != nil {
 		s.hub.BroadcastToAccountWithPermission(accountID, domain.PermChats, ws.EventNewMessage, map[string]any{"chat_id": chat.ID.String(), "message": message})
 		s.hub.BroadcastToAccountWithPermission(accountID, domain.PermChats, ws.EventChatUpdate, map[string]any{"chat_id": chat.ID.String()})
 	}
-	return c.JSON(fiber.Map{"success": true, "message": message, "chat": chat})
+	return c.JSON(response)
 }
 
 func (s *Server) handleSetWhatsAppCloudReaction(c *fiber.Ctx) error {
-	accountID := c.Locals("account_id").(uuid.UUID)
+	accountID := messagingAccount(c)
 	chatID, err := uuid.Parse(strings.TrimSpace(c.Params("id")))
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Chat inválido", "code": "invalid_chat_id"})
 	}
 	var request struct {
 		Emoji       string `json:"emoji"`
+		DeviceID    string `json:"device_id,omitempty"`
 		OperationID string `json:"operation_id,omitempty"`
 	}
 	if err := c.BodyParser(&request); err != nil {
@@ -796,41 +1027,42 @@ func (s *Server) handleSetWhatsAppCloudReaction(c *fiber.Ctx) error {
 	if err != nil || !chatBelongsToAccount(chat, accountID) || chat.DeviceID == nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "Chat API no encontrado", "code": "chat_not_found"})
 	}
+	if chat.ID != chatID || (request.DeviceID != "" && request.DeviceID != chat.DeviceID.String()) {
+		return cloudConversationError(c, repository.ErrChatBindingChanged)
+	}
 	device, err := s.requireCloudDeviceForAccount(c.Context(), accountID, *chat.DeviceID)
-	if err != nil || device.Status == nil || *device.Status != domain.DeviceStatusConnected || !device.APISendingEnabled || device.PhoneNumberID == nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "El canal oficial no está disponible", "code": "cloud_channel_not_ready"})
+	if err != nil || !cloudLineReady(device) {
+		return cloudChannelNotReady(c)
 	}
 	targetMessageID := strings.TrimSpace(c.Params("messageId"))
 	message, err := s.services.Chat.GetMessageByID(c.Context(), chat.ID, targetMessageID)
 	if err != nil || !messageBelongsToChatAccount(message, chat.ID, accountID) {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "Mensaje no encontrado", "code": "message_not_found"})
 	}
-	if message.DeviceID == nil || *message.DeviceID != device.ID || message.IsRevoked || strings.EqualFold(stringValueOrEmpty(message.MessageType), domain.MessageTypeReaction) {
+	if message.DeviceID == nil || *message.DeviceID != device.ID || stringValueOrEmpty(message.Provider) != domain.DeviceProviderWhatsAppCloudAPI ||
+		message.IsRevoked || strings.EqualFold(stringValueOrEmpty(message.MessageType), domain.MessageTypeReaction) {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": "Este mensaje no admite reacciones", "code": "reaction_target_invalid"})
 	}
 	if time.Since(message.Timestamp) > 30*24*time.Hour {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"success": false, "error": "Meta no admite reacciones a mensajes de más de 30 días", "code": "reaction_too_old"})
 	}
-	canSend, expiresAt, err := s.repos.WhatsAppAPI.CanSendFreeform(c.Context(), accountID, chat.ID)
+	if problem := s.cloudSenderProblem(c); problem != nil {
+		return problem.respond(c)
+	}
+	recipient, err := s.cloudSendDestination(c.Context(), device, chat.JID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo validar la ventana de conversación"})
-	}
-	if !canSend {
-		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"success": false, "error": "La ventana de 24 horas está cerrada", "code": "outside_customer_service_window", "window_expires_at": expiresAt})
-	}
-	if err := s.ensureOutboundContactAllowed(c.Context(), accountID, chat.JID); err != nil {
-		if apiError, ok := err.(*fiber.Error); ok {
-			return c.Status(apiError.Code).JSON(fiber.Map{"success": false, "error": apiError.Message, "code": "do_not_contact"})
-		}
-		return c.Status(500).JSON(fiber.Map{"success": false, "error": "No se pudo validar el contacto"})
+		return cloudConversationError(c, err)
 	}
 	token, err := s.loadCloudAccessToken(c.Context(), accountID, device.ID)
 	if err != nil {
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"success": false, "error": err.Error(), "code": "cloud_credential_unavailable"})
+		return cloudCredentialUnavailable(c)
+	}
+	if err := s.cloudSync().CheckCloudConversation(c.Context(), device, chat, recipient, nil); err != nil {
+		return cloudConversationError(c, err)
 	}
 	client, err := s.cloudClient()
 	if err != nil {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": err.Error()})
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"success": false, "error": "La conexión de WhatsApp no está disponible."})
 	}
 	if err := s.checkAbuseLimits(c, "whatsapp_cloud_reaction_rate_limited", device.ID.String(), []abuseLimit{
 		{Key: "abuse:whatsapp-cloud-reaction:account:second:" + accountID.String(), Max: 12, Window: time.Second},
@@ -838,14 +1070,14 @@ func (s *Server) handleSetWhatsAppCloudReaction(c *fiber.Ctx) error {
 	}); err != nil {
 		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"success": false, "error": "Demasiadas reacciones en poco tiempo", "code": "cloud_reaction_rate_limited"})
 	}
-	result, err := client.Send(c.Context(), token, *device.PhoneNumberID, whatsappcloud.SendRequest{
-		To: normalizeWhatsAppPhone(chat.JID), Reaction: &whatsappcloud.ReactionMessage{MessageID: message.MessageID, Emoji: emoji},
+	_, err = client.Send(c.Context(), token, *device.PhoneNumberID, whatsappcloud.SendRequest{
+		To: recipient, Reaction: &whatsappcloud.ReactionMessage{MessageID: message.MessageID, Emoji: emoji},
 	})
 	if err != nil {
 		if errors.Is(err, whatsappcloud.ErrSendOutcomeUnknown) {
 			return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"success": true, "state": "provider_outcome_unknown", "operation_id": request.OperationID})
 		}
-		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"success": false, "error": "Meta rechazó la reacción", "code": "meta_reaction_failed"})
+		return cloudProviderFailure(c, err, request.OperationID)
 	}
 	now := time.Now().UTC()
 	senderJID := stringValueOrEmpty(device.JID)
@@ -861,7 +1093,7 @@ func (s *Server) handleSetWhatsAppCloudReaction(c *fiber.Ctx) error {
 	}
 	if err != nil {
 		persisted = false
-		log.Printf("[WHATSAPP_API] Meta applied reaction but persistence failed account=%s chat=%s target=%s provider_message=%s: %v", accountID, chat.ID, message.MessageID, result.MessageID, err)
+		log.Printf("[WHATSAPP_API] local persistence pending after reaction accepted account=%s chat=%s", accountID, chat.ID)
 	}
 	s.invalidateMessagesCache(accountID, &chat.ID)
 	removed := emoji == ""

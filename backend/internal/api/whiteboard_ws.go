@@ -57,6 +57,9 @@ func whiteboardPatchRequestPayloadHash(clientBaseSequence int64, elements []json
 	if err != nil {
 		return "", err
 	}
+	if len(payload) > whiteboardcore.MaxRealtimeMessageBytes {
+		return "", errWhiteboardPatchTooLarge
+	}
 	return service.HashWhiteboardOperationPayload(payload)
 }
 
@@ -652,8 +655,8 @@ func (s *Server) handleWhiteboardWebSocket(conn *websocket.Conn) {
 			if incoming.OperationID != nil {
 				operationID = *incoming.OperationID
 			}
-			log.Printf("[WHITEBOARD WRITE] transport=websocket account=%s board=%s operation=%s code=%s err=%v",
-				principal.AccountID, principal.BoardID, operationID, whiteboardWriteFailureCode(handleErr), handleErr)
+			log.Printf("[WHITEBOARD WRITE] transport=websocket account=%s board=%s operation=%s code=%s elements=%d",
+				principal.AccountID, principal.BoardID, operationID, whiteboardWriteFailureCode(handleErr), len(incoming.Elements))
 			s.queueWhiteboardOperationError(client, incoming.OperationID, whiteboardWriteFailureCode(handleErr), "No se pudo aplicar el cambio en tiempo real")
 			continue
 		}
@@ -1144,6 +1147,11 @@ func (s *Server) validateWhiteboardCheckpointAccess(ctx context.Context, princip
 func whiteboardSceneSnapshotMessage(scene *domain.WhiteboardScene) whiteboardcore.OutgoingMessage {
 	if scene == nil {
 		return whiteboardcore.OutgoingMessage{Event: whiteboardcore.EventError, Code: "scene_unavailable", Error: "No se pudo cargar la pizarra"}
+	}
+	// Avoid marshaling a multi-MiB scene only to discard the result. JSONB
+	// whitespace can expand the canonical representation by at most half.
+	if len(scene.Scene) > whiteboardcore.MaxRealtimeSnapshotMessageBytes*3/2 {
+		return whiteboardSceneSyncRequiredMessage(scene.Sequence, "scene_too_large")
 	}
 	message := whiteboardcore.OutgoingMessage{
 		Event:    whiteboardcore.EventSceneSnapshot,

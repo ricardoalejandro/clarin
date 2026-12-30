@@ -57,7 +57,7 @@ func TestContactHistoryIntegrityPaginationAndOldMutation(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT id,updated_at FROM interactions WHERE account_id=$1 ORDER BY created_at ASC LIMIT 1`, f.account).Scan(&oldID, &expected); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := repo.UpdateObservation(ctx, f.account, f.contact, oldID, f.user, false, "Updated oldest note", expected)
+	updated, err := repo.UpdateObservation(ctx, f.account, f.contact, oldID, f.user, false, "Updated oldest note", expected, nil)
 	if err != nil || updated == nil || updated.ID != oldID || updated.Notes == nil || *updated.Notes != "Updated oldest note" {
 		t.Fatalf("oldest note update falsely missing: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestContactHistoryIntegrityPaginationAndOldMutation(t *testing.T) {
 	if total, err := repo.CountPinnedObservations(ctx, f.account, f.contact); err != nil || total != 0 {
 		t.Fatal("zero pinned count missing")
 	}
-	if _, err = repo.UpdateObservation(ctx, uuid.New(), f.contact, oldID, f.user, true, "Wrong account", updated.UpdatedAt); err != ErrContactProfileObservationMissing {
+	if _, err = repo.UpdateObservation(ctx, uuid.New(), f.contact, oldID, f.user, true, "Wrong account", updated.UpdatedAt, nil); err != ErrContactProfileObservationMissing {
 		t.Fatal("cross-account update accepted")
 	}
 	if _, err = repo.PinObservation(ctx, f.account, f.contact, oldID, uuid.New(), false, true); err != ErrContactProfileObservationForbidden {

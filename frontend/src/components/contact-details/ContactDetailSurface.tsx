@@ -1,5 +1,8 @@
 'use client'
 
+import { ObservationEditor } from '@/components/observations/ObservationEditor'
+import { ExpandableObservationText } from '@/components/observations/ExpandableObservationText'
+import { ObservationText } from '@/components/observations/ObservationText'
 import { ContactReference } from '@/components/contact-review/ContactReference'
 import type { ComponentType, ForwardedRef, ReactElement, ReactNode } from 'react'
 import { cloneElement, forwardRef, isValidElement, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -358,6 +361,8 @@ function ContactDetailSurfaceImpl({
   const [quickError, setQuickError] = useState('')
   const historyStarted = useRef('')
   const [newObservation, setNewObservation] = useState('')
+  const [newFormatted, setNewFormatted] = useState(false)
+  const [editFormatted, setEditFormatted] = useState(false)
   const [observationActionError, setObservationActionError] = useState('')
   const [visibleObservations, setVisibleObservations] = useState(5)
   const [editingObservation, setEditingObservation] = useState<Observation | null>(null)
@@ -408,6 +413,8 @@ function ContactDetailSurfaceImpl({
     setHistoryOpen(false)
     setQuickField(null); setQuickValue(''); setQuickError('')
     setNewObservation('')
+    setNewFormatted(false)
+    setEditFormatted(false)
     setObservationActionError('')
     setVisibleObservations(5)
     setEditingObservation(null)
@@ -553,13 +560,14 @@ function ContactDetailSurfaceImpl({
     setCollectionError('')
   }
 
+  const changedNoteFormat = Boolean(editingObservation && editFormatted !== !!editingObservation.formatted)
   const canClose = useCallback(() => {
     if (quickDirty && !window.confirm('¿Descartar el cambio pendiente?')) return false
     if (editMode && contactEditDirty && !window.confirm('Hay cambios del contacto sin guardar. ¿Deseas cerrar y descartarlos?')) return false
-    if (hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)
+    if ((changedNoteFormat || hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined))
       && !window.confirm('Hay una nota sin guardar. ¿Deseas cerrar y descartarla?')) return false
     return true
-  }, [quickDirty, contactEditDirty, editMode, newObservation, editingObservationDraft, editingObservation])
+  }, [quickDirty, contactEditDirty, editMode, newObservation, editingObservationDraft, editingObservation, changedNoteFormat])
 
   const requestClose = useCallback(() => {
     if (!canClose()) return false
@@ -704,11 +712,11 @@ function ContactDetailSurfaceImpl({
   }, [readOnly, surfaceRef])
 
   useEffect(() => {
-    if (!quickDirty && !hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)) return
+    if (!quickDirty && !changedNoteFormat && !hasContactNoteDraft(newObservation, editingObservationDraft, editingObservation ? editingObservation.notes || '' : undefined)) return
     const protectNote = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', protectNote)
     return () => window.removeEventListener('beforeunload', protectNote)
-  }, [quickDirty, newObservation, editingObservationDraft, editingObservation])
+  }, [quickDirty, newObservation, editingObservationDraft, editingObservation, changedNoteFormat])
 
   const focusObservationComposer = () => {
     if (!canWriteObservation()) return
@@ -729,14 +737,17 @@ function ContactDetailSurfaceImpl({
     observationSavingRef.current = true
     setObservationActionError('')
     setObservationFeedback('')
-    const result = await profile.createObservation(submitted)
+    const result = await profile.createObservation(submitted, newFormatted)
     if (!isCurrentSurface(session)) return
     observationSavingRef.current = false
     if (!result.success) {
       setObservationActionError(result.error || 'No se pudo añadir la observación.')
       return
     }
-    if (revision === newObservationRevisionRef.current) setNewObservation(current => clearSubmittedNote(current, submitted))
+    if (revision === newObservationRevisionRef.current) {
+      setNewObservation(current => clearSubmittedNote(current, submitted))
+      setNewFormatted(false)
+    }
     setObservationFeedback('Nota guardada.')
     // Keep the composer open: users often register several observations in sequence.
     setShowObservationComposer(true)
@@ -769,7 +780,7 @@ function ContactDetailSurfaceImpl({
     const session = surfaceLease()
     const revision = editingObservationRevisionRef.current
     setObservationActionError('')
-    const result = await profile.updateObservation(editingObservation, editingObservationDraft)
+    const result = await profile.updateObservation(editingObservation, editingObservationDraft, editFormatted)
     if (!isCurrentSurface(session)) return
     if (!result.success) return setObservationActionError(result.error || 'No se pudo editar la nota.')
     if (revision === editingObservationRevisionRef.current) { setEditingObservation(null); setEditingObservationDraft('') }
@@ -1053,11 +1064,11 @@ function ContactDetailSurfaceImpl({
                         <h4 className="text-sm font-semibold">Observaciones <span className="font-normal text-slate-500">{profile.observationCount}</span></h4>
                         {canManageObservations && <button type="button" aria-label="Añadir nota general" className="flex h-10 w-10 items-center justify-center rounded-full text-emerald-700 hover:bg-emerald-50" aria-expanded={showObservationComposer} onClick={() => {if (showObservationComposer && !newObservation) setShowObservationComposer(false); else focusObservationComposer()}}>{showObservationComposer && !newObservation ? <X className="h-4 w-4"/> : <Plus className="h-4 w-4"/>}</button>}
                       </div>
-                    {showObservationComposer && <div hidden={readOnly} inert={readOnly} style={readOnly ? { display: 'none' } : undefined} className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3"><textarea ref={observationComposerRef} autoFocus aria-label="Nota general del contacto" rows={3} maxLength={4000} value={newObservation} onChange={event => { newObservationRevisionRef.current += 1; setNewObservation(event.target.value); setObservationActionError(''); setObservationFeedback('') }} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && newObservation.trim()) { event.preventDefault(); void addObservation() } }} placeholder="Escribe una observación…" className="w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-100" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void addObservation()} disabled={!newObservation.trim() || profile.savingObservation} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-45">{profile.savingObservation ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}Guardar nota</button></div></div>}
+                    {showObservationComposer && <div hidden={readOnly} inert={readOnly} style={readOnly ? { display: 'none' } : undefined} className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3"><ObservationEditor formatted={newFormatted} onFormatChange={value => { newObservationRevisionRef.current++; setNewFormatted(value) }} ref={observationComposerRef} autoFocus aria-label="Nota general del contacto" rows={3} maxLength={4000} value={newObservation} onTextChange={text => { newObservationRevisionRef.current += 1; setNewObservation(text); setObservationActionError(''); setObservationFeedback('') }} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && newObservation.trim()) { event.preventDefault(); void addObservation() } }} placeholder="Escribe una observación…" className="w-full resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-500 focus:ring-2 focus:ring-slate-100" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void addObservation()} disabled={!newObservation.trim() || profile.savingObservation} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-45">{profile.savingObservation ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}Guardar nota</button></div></div>}
                       {observationActionError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{observationActionError}</span></div>}
                     {observationFeedback && <p role="status" className="text-xs font-semibold text-emerald-700">{observationFeedback}</p>}
                       {profile.observationsError && <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><span className="min-w-0 flex-1">{profile.observationsError}</span><button type="button" disabled={profile.observationsLoading || profile.observationsLoadingMore} onClick={() => void profile.refreshObservations()} className="min-h-10 shrink-0 rounded-lg border border-red-200 bg-white px-2 font-semibold">Reintentar historial</button></div>}
-                      {profile.observationsLoading ? <div className="flex min-h-24 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-slate-500" /></div> : profile.observations.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">Sin observaciones.</p> : <div className="mt-3 space-y-2">{profile.observations.slice(0, historyOpen ? visibleObservations : 2).map(observation => <article key={observation.id} className={`group border-l-2 bg-white py-1.5 pl-3 ${observation.is_pinned ? 'border-amber-200' : 'border-slate-200'}`}>{editingObservation?.id === observation.id && !readOnly ? <><textarea autoFocus aria-label="Editar nota general" rows={3} value={editingObservationDraft} onChange={event => { editingObservationRevisionRef.current += 1; setEditingObservationDraft(event.target.value); setObservationFeedback('') }} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" /><div className="mt-2 flex justify-end gap-2"><button type="button" onClick={() => { if (editingObservationDraft !== (editingObservation?.notes || '') && !window.confirm('¿Descartar los cambios de esta nota?')) return; editingObservationRevisionRef.current += 1; setEditingObservation(null) }} className="min-h-10 px-3 text-xs font-bold text-slate-600">Cancelar</button><button type="button" disabled={readOnly || profile.pendingObservationIds?.has(observation.id)} onClick={() => void saveObservationEdit()} className="min-h-10 rounded-lg bg-slate-900 px-3 text-xs font-bold text-white">Guardar</button></div></> : <div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${observationTypeClass(observation.type)}`}>{observationTypeLabel(observation.type)}</span><time className="text-[10px] text-slate-400">{observationDate(observation.created_at)}</time></div><p className={historyOpen ? "mt-1 whitespace-pre-wrap break-words text-sm leading-5" : "mt-1 line-clamp-3 whitespace-pre-wrap break-words text-sm leading-5"}>{cleanText(observation.notes) || '(sin contenido)'}</p><p className="mt-2 text-[11px] font-semibold text-slate-500">{activityAuthorLabel(observation)}{observation.source_label && <span className="ml-1 font-normal">· {observation.source_label}</span>}</p></div>{observation.type === 'note' && !readOnly && <div className="flex shrink-0 flex-wrap justify-end">{observation.can_pin && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} aria-busy={profile.pendingObservationIds?.has(observation.id)} onClick={() => void toggleObservationPin(observation)} className="h-9 w-8 text-slate-400" aria-label={observation.is_pinned ? 'Desfijar nota' : 'Fijar nota'}><Pin className="mx-auto h-4 w-4" /></button>}{observation.can_edit && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => { editingObservationRevisionRef.current += 1; setEditingObservation(observation); setEditingObservationDraft(observation.notes || ''); setObservationFeedback('') }} className="h-9 w-8 text-slate-400" aria-label="Editar nota"><Edit2 className="mx-auto h-4 w-4" /></button>}{observation.can_delete && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => void removeObservation(observation)} className="h-9 w-8 text-slate-400 hover:text-red-600" aria-label="Eliminar nota"><Trash2 className="mx-auto h-4 w-4" /></button>}</div>}</div>}</article>)}</div>}
+                      {profile.observationsLoading ? <div className="flex min-h-24 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-slate-500" /></div> : profile.observations.length === 0 ? <p className="mt-3 rounded-xl border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">Sin observaciones.</p> : <div className="mt-3 space-y-2">{profile.observations.slice(0, historyOpen ? visibleObservations : 2).map(observation => <article key={observation.id} className={`group border-l-2 bg-white py-1.5 pl-3 ${observation.is_pinned ? 'border-amber-200' : 'border-slate-200'}`}>{editingObservation?.id === observation.id && !readOnly ? <><ObservationEditor formatted={editFormatted} onFormatChange={value => { editingObservationRevisionRef.current++; setEditFormatted(value) }} autoFocus maxLength={4000} aria-label="Editar nota general" rows={3} value={editingObservationDraft} onTextChange={text => { editingObservationRevisionRef.current += 1; setEditingObservationDraft(text); setObservationFeedback('') }} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" /><div className="mt-2 flex justify-end gap-2"><button type="button" onClick={() => { if ((changedNoteFormat || editingObservationDraft !== (editingObservation?.notes || '')) && !window.confirm('¿Descartar los cambios de esta nota?')) return; editingObservationRevisionRef.current += 1; setEditingObservation(null) }} className="min-h-10 px-3 text-xs font-bold text-slate-600">Cancelar</button><button type="button" disabled={readOnly || profile.pendingObservationIds?.has(observation.id)} onClick={() => void saveObservationEdit()} className="min-h-10 rounded-lg bg-slate-900 px-3 text-xs font-bold text-white">Guardar</button></div></> : <div className="flex items-start justify-between gap-3"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${observationTypeClass(observation.type)}`}>{observationTypeLabel(observation.type)}</span><time className="text-[10px] text-slate-400">{observationDate(observation.created_at)}</time></div>{historyOpen ? <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-5"><ObservationText formatted={observation.formatted} text={cleanText(observation.notes) || '(sin contenido)'} /></p> : <ExpandableObservationText formatted={observation.formatted} text={cleanText(observation.notes) || '(sin contenido)'} lines={3} className="mt-1 text-sm leading-5" />}<p className="mt-2 text-[11px] font-semibold text-slate-500">{activityAuthorLabel(observation)}{observation.source_label && <span className="ml-1 font-normal">· {observation.source_label}</span>}</p></div>{observation.type === 'note' && !readOnly && <div className="flex shrink-0 flex-wrap justify-end">{observation.can_pin && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} aria-busy={profile.pendingObservationIds?.has(observation.id)} onClick={() => void toggleObservationPin(observation)} className="h-9 w-8 text-slate-400" aria-label={observation.is_pinned ? 'Desfijar nota' : 'Fijar nota'}><Pin className="mx-auto h-4 w-4" /></button>}{observation.can_edit && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => { editingObservationRevisionRef.current += 1; setEditingObservation(observation); setEditFormatted(!!observation.formatted); setEditingObservationDraft(observation.notes || ''); setObservationFeedback('') }} className="h-9 w-8 text-slate-400" aria-label="Editar nota"><Edit2 className="mx-auto h-4 w-4" /></button>}{observation.can_delete && <button type="button" disabled={profile.pendingObservationIds?.has(observation.id)} onClick={() => void removeObservation(observation)} className="h-9 w-8 text-slate-400 hover:text-red-600" aria-label="Eliminar nota"><Trash2 className="mx-auto h-4 w-4" /></button>}</div>}</div>}</article>)}</div>}
                       {(profile.observationCount > 0 || profile.observations.length > 0 || profile.observationsError) && <button type="button" className="min-h-10 text-[13px] font-medium text-emerald-700 hover:underline" aria-label="Historial general del contacto" aria-expanded={historyOpen} onClick={toggleHistory}>{historyOpen ? 'Ver menos' : 'Ver historial completo'}</button>}
                       {historyOpen && (profile.observations.length > visibleObservations || profile.observationsHasMore) && <button type="button" disabled={profile.observationsLoadingMore} onClick={async () => { const session = surfaceLease(); const target = visibleObservations + 10; if (target > profile.observations.length && profile.observationsHasMore) await profile.loadMoreObservations(); if (isCurrentSurface(session)) setVisibleObservations(target) }} className="mt-2 min-h-10 w-full text-xs font-bold text-slate-600 disabled:opacity-50">{profile.observationsLoadingMore ? 'Cargando…' : 'Mostrar más'}</button>}
                     </section>

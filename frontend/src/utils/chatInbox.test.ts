@@ -42,4 +42,13 @@ describe('CRM attention queue', () => {
     expect(mergeMessageSender({ origin: 'whatsapp_external' }, advisor)).toBe(advisor)
     expect(mergeMessageSender(advisor, { origin: 'whatsapp_external' })).toBe(advisor)
   })
+  it('labels AI replies distinctly and preserves their origin on incoming WhatsApp echoes', () => {
+    const assistant = { origin: 'ai_bot', name: 'Luna' }
+    const human = { origin: 'manual', name: 'Marcela', user_id: 'agent' }
+    expect(messageAuthor({ sender: assistant } as Message)).toEqual({ name: 'Luna', origin: 'Respuesta automática con IA' })
+    expect(mergeMessageSender({ origin: 'whatsapp_external' }, assistant)).toBe(assistant)
+    expect(mergeMessageSender(assistant, { origin: 'history' })).toBe(assistant)
+    expect(mergeMessageSender(assistant, human)).toBe(human)
+    expect(mergeMessageSender(human, assistant)).toBe(human)
+  })
 })

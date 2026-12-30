@@ -3,13 +3,18 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/repository"
+	whiteboardcore "github.com/naperu/clarin/internal/whiteboard"
 )
 
 func TestWhiteboardJSONGuardsRejectCompressedBodiesBeforeHandler(t *testing.T) {
@@ -165,9 +170,123 @@ func TestWhiteboardGuestPatchGuardRatesBeforeParser(t *testing.T) {
 		if attempt == 60 && response.StatusCode != fiber.StatusTooManyRequests {
 			t.Fatalf("guest PATCH rate limit ran after parser: status=%d", response.StatusCode)
 		}
+		if attempt == 60 {
+			assertWhiteboardRetryAfter(t, response.Header.Get(fiber.HeaderRetryAfter), response.Body, 60)
+		}
+		_ = response.Body.Close()
 	}
 	if parsed != 60 {
 		t.Fatalf("rate-limited guest PATCH reached BodyParser: parsed=%d", parsed)
+	}
+}
+
+func assertWhiteboardRetryAfter(t *testing.T, header string, body io.Reader, maxSeconds int) {
+	t.Helper()
+	seconds, err := strconv.Atoi(header)
+	if err != nil || seconds < 1 || seconds > maxSeconds {
+		t.Fatalf("invalid Retry-After: %q", header)
+	}
+	var response struct {
+		Code         string `json:"code"`
+		RetryAfterMS int    `json:"retry_after_ms"`
+	}
+	if err := json.NewDecoder(body).Decode(&response); err != nil ||
+		response.Code != "whiteboard_guest_save_rate_limited" || response.RetryAfterMS != 1000*seconds {
+		t.Fatalf("inconsistent retry hint: seconds=%d response=%+v err=%v", seconds, response, err)
+	}
+}
+
+func TestWhiteboardGuestSnapshotLimitsReportActualRemainingCooldown(t *testing.T) {
+	for _, persistence := range []bool{false, true} {
+		server := &Server{abuseLimiter: newInMemoryAbuseLimiter()}
+		app := fiber.New()
+		account, board, link := uuid.New(), uuid.New(), uuid.New()
+		key := "abuse:whiteboard-guest-snapshot:session:minute:missing"
+		if persistence {
+			key = "abuse:whiteboard-guest-snapshot:board:minute:" + account.String() + ":" + board.String()
+		}
+		server.abuseLimiter.buckets[key] = inMemoryAbuseBucket{Count: 30, ExpiresAt: time.Now().Add(8 * time.Second)}
+		called := false
+		app.Put("/scene", server.guardWhiteboardGuestSnapshotWrite, func(c *fiber.Ctx) error {
+			delay, err := server.checkWhiteboardGuestSnapshotPersistenceBudget(c, account, board)
+			if err != nil {
+				return whiteboardError(c, err)
+			}
+			if delay > 0 {
+				return whiteboardGuestSaveRateLimited(c, delay)
+			}
+			called = true
+			return c.SendStatus(fiber.StatusNoContent)
+		})
+		request := httptest.NewRequest(fiber.MethodPut, "/scene?link_id="+link.String(), nil)
+		response, err := app.Test(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != fiber.StatusTooManyRequests || called {
+			t.Fatalf("persistence=%v status=%d called=%v", persistence, response.StatusCode, called)
+		}
+		assertWhiteboardRetryAfter(t, response.Header.Get(fiber.HeaderRetryAfter), response.Body, 8)
+		_ = response.Body.Close()
+	}
+}
+
+func TestWhiteboardPatchBudgetsAndErrorContracts(t *testing.T) {
+	patch := func(value string) whiteboardSceneWriteRequest {
+		return whiteboardSceneWriteRequest{Patch: json.RawMessage(`{"elements":[{"id":"a","value":"` + value + `"}]}`)}
+	}
+	// The idempotency hash includes the sanitized app state and Go HTML escapes.
+	// Check both the raw REST envelope and the hashed payload budget.
+	const hashOverhead = len(`{"client_base_sequence":0,"elements":[{"id":"a","value":""}],"app_state":{}}`)
+	boundary := strings.Repeat("x", whiteboardcore.MaxRealtimeMessageBytes-hashOverhead)
+	if _, hash, err := parseWhiteboardScenePatch(patch(boundary)); err != nil || len(hash) != 64 {
+		t.Fatalf("valid 1 MiB patch rejected: %v", err)
+	}
+	_, _, hashSizeErr := parseWhiteboardScenePatch(patch(boundary + "x"))
+	_, _, rawSizeErr := parseWhiteboardScenePatch(patch(strings.Repeat("x", whiteboardcore.MaxRealtimeMessageBytes)))
+	_, _, escapedSizeErr := parseWhiteboardScenePatch(patch(strings.Repeat("<", whiteboardcore.MaxRealtimeMessageBytes/5)))
+	_, _, elementsErr := parseWhiteboardScenePatch(whiteboardSceneWriteRequest{
+		Patch: json.RawMessage(`{"elements":[` + strings.Repeat(`{},`, whiteboardcore.MaxElementsPerPatch) + `{}]}`),
+	})
+	if _, _, err := parseWhiteboardScenePatch(patch("small")); err != nil {
+		t.Fatalf("valid small patch rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		err                   error
+		code                  string
+		maxBytes, maxElements int
+	}{
+		{hashSizeErr, "whiteboard_patch_too_large", whiteboardcore.MaxRealtimeMessageBytes, 0},
+		{rawSizeErr, "whiteboard_patch_too_large", whiteboardcore.MaxRealtimeMessageBytes, 0},
+		{escapedSizeErr, "whiteboard_patch_too_large", whiteboardcore.MaxRealtimeMessageBytes, 0},
+		{elementsErr, "whiteboard_patch_too_large", 0, whiteboardcore.MaxElementsPerPatch},
+		{whiteboardMaterializationError(whiteboardcore.ErrSceneTooLarge), "whiteboard_scene_too_large", whiteboardcore.MaxCanonicalSceneBytes, 0},
+	} {
+		if whiteboardWriteFailureCode(tc.err) != tc.code {
+			t.Fatalf("WebSocket failure code for %v: want %s", tc.err, tc.code)
+		}
+		app := fiber.New()
+		app.Patch("/scene", func(c *fiber.Ctx) error {
+			return whiteboardError(c, tc.err)
+		})
+		response, err := app.Test(httptest.NewRequest(fiber.MethodPatch, "/scene", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Code        string `json:"code"`
+			MaxBytes    int    `json:"max_bytes"`
+			MaxElements int    `json:"max_elements"`
+		}
+		err = json.NewDecoder(response.Body).Decode(&result)
+		_ = response.Body.Close()
+		if response.StatusCode != fiber.StatusRequestEntityTooLarge || err != nil ||
+			result.Code != tc.code || result.MaxBytes != tc.maxBytes || result.MaxElements != tc.maxElements {
+			t.Fatalf("unexpected REST response: status=%d result=%+v err=%v", response.StatusCode, result, err)
+		}
+	}
+	if err := whiteboardMaterializationError(whiteboardcore.ErrDuplicateElementID); err != repository.ErrWhiteboardInvalid {
+		t.Fatalf("malformed scene was misclassified: %v", err)
 	}
 }
 

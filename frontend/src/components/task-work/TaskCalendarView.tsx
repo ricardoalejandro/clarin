@@ -321,7 +321,7 @@ function AgendaBlock({ item, lists, compact = false, activeTaskId, onOpen, inter
 	</div>
 }
 
-function CalendarMorePopover({ anchor, returnFocus, items, lists, day, activeTaskId, onOpen, onClose }: { anchor: DOMRect; returnFocus: HTMLButtonElement; items: AgendaItem[]; lists: TaskList[]; day: Date; activeTaskId?: string; onOpen: (item: AgendaItem, anchor: DOMRect, trigger: HTMLButtonElement, returnFocus?: HTMLElement) => void; onClose: () => void }) {
+function CalendarMorePopover({ anchor, returnFocus, items, lists, day, activeTaskId, onOpen, onCreate, onClose }: { anchor: DOMRect; returnFocus: HTMLButtonElement; items: AgendaItem[]; lists: TaskList[]; day: Date; activeTaskId?: string; onOpen: (item: AgendaItem, anchor: DOMRect, trigger: HTMLButtonElement, returnFocus?: HTMLElement) => void; onCreate?: () => void; onClose: () => void }) {
 	const panelRef = useRef<HTMLElement>(null)
 	const [position, setPosition] = useState<CSSProperties>({ opacity: 0 })
 	const close = useCallback((restoreFocus = true) => {
@@ -361,7 +361,36 @@ function CalendarMorePopover({ anchor, returnFocus, items, lists, day, activeTas
 		return () => document.removeEventListener('keydown', dismiss)
 	}, [close])
 	if (typeof document === 'undefined') return null
-	return createPortal(<><button type="button" aria-label="Cerrar eventos del día" onMouseDown={() => close()} className="fixed inset-0 cursor-default" style={{ zIndex: TASK_OVERLAY_LAYERS.workspacePopover - 1 }} /><section ref={panelRef} tabIndex={-1} role="dialog" aria-label={`Agenda del ${day.toLocaleDateString('es', { dateStyle: 'long' })}`} style={{ ...position, zIndex: TASK_OVERLAY_LAYERS.workspacePopover }} className="fixed flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none"><header className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3"><div><p className="text-[10px] font-black uppercase tracking-[.14em] text-emerald-600">{day.toLocaleDateString('es', { weekday: 'long' })}</p><p className="text-sm font-black text-slate-900">{day.toLocaleDateString('es', { day: 'numeric', month: 'long' })}</p></div><button type="button" aria-label="Cerrar agenda del día" onClick={() => close()} className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button></header><div className="min-h-0 space-y-1.5 overflow-y-auto p-3">{items.map(item => <AgendaBlock key={item.key} item={item} lists={lists} activeTaskId={activeTaskId} onOpen={(itemAnchor, trigger) => { close(false); onOpen(item, itemAnchor, trigger, returnFocus) }} />)}</div></section></>, document.body)
+	return createPortal(<>
+		<button type="button" aria-label="Cerrar eventos del día" tabIndex={-1} onMouseDown={() => close()} className="fixed inset-0 cursor-default" style={{ zIndex: TASK_OVERLAY_LAYERS.workspacePopover - 1 }} />
+		<section ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Agenda del ${day.toLocaleDateString('es', { dateStyle: 'long' })}`}
+			style={{ ...position, zIndex: TASK_OVERLAY_LAYERS.workspacePopover }}
+			className="fixed flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none"
+			onKeyDown={event => {
+				if (event.key !== 'Tab') return
+				const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled')
+				if (event.shiftKey && (event.target === buttons[0] || event.target === event.currentTarget)) {
+					event.preventDefault()
+					buttons[buttons.length - 1]?.focus()
+				} else if (!event.shiftKey && event.target === buttons[buttons.length - 1]) {
+					event.preventDefault()
+					buttons[0]?.focus()
+				}
+			}}>
+			<header className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-2">
+				<div>
+					<p className="text-[10px] font-bold uppercase tracking-[.14em] text-emerald-700">{day.toLocaleDateString('es', { weekday: 'long' })}</p>
+					<p className="text-sm font-semibold text-slate-900">{day.toLocaleDateString('es', { day: 'numeric', month: 'long' })}</p>
+				</div>
+				<button type="button" aria-label="Cerrar agenda del día" onClick={() => close()} className="flex size-11 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-emerald-600"><X className="size-4" /></button>
+			</header>
+			<div className="min-h-0 space-y-1.5 overflow-y-auto p-3">
+				{items.map(item => <AgendaBlock key={item.key} item={item} lists={lists} activeTaskId={activeTaskId} onOpen={(itemAnchor, trigger) => { close(false); onOpen(item, itemAnchor, trigger, returnFocus) }} />)}
+				{onCreate && <button type="button" className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-50 px-3 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 focus-visible:ring-2 focus-visible:ring-emerald-600"
+					onClick={() => { close(false); onCreate() }}><Plus aria-hidden className="size-4" />Crear en este día</button>}
+			</div>
+		</section>
+	</>, document.body)
 }
 
 function CalendarSpanLayer({ segments, lists, surface, dayCount, visibleLanes, weekOffset, activeTaskId, top = MONTH_ITEMS_TOP, onOpen, interactionFor }: {
@@ -920,16 +949,31 @@ export default function TaskCalendarView({ lists, folders, statuses, users, curr
 	const allDayHasOverflow = allDaySegments.some(segment => segment.lane >= allDayVisibleLanes)
 	const allDayRowHeight = Math.max(32, 8 + allDayLaneCount * 22 + (allDayHasOverflow ? 20 : 0))
 	const currentTimeTop = (() => { const now = new Date(); return (now.getHours() * 60 + now.getMinutes()) })()
+	const compactMonth = width < 560
+	const moveMonthFocus = (event: ReactKeyboardEvent<HTMLButtonElement>, dayIndex: number) => {
+		if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+		const delta: Record<string, number> = {
+			ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7,
+			Home: -(dayIndex % 7), End: 6 - (dayIndex % 7),
+		}
+		const offset = delta[event.key]
+		if (offset === undefined) return
+		const next = monthRowsRef.current?.querySelectorAll<HTMLButtonElement>('button[data-calendar-month-day]')[dayIndex + offset]
+		if (!next || next.disabled) return
+		event.preventDefault()
+		next.focus()
+	}
 	return <div ref={containerRef} data-task-calendar className="relative flex h-full min-h-0 flex-col overflow-hidden border-y border-slate-200 bg-white">
 		<header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-2 sm:px-4"><button onClick={() => move(-1)} aria-label="Periodo anterior" className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><ChevronLeft className="h-4 w-4" /></button><button onClick={() => { dismissCalendarLayers(); setCursor(new Date()) }} className="min-h-11 rounded-xl border border-slate-200 px-3 text-xs font-bold text-slate-600">Hoy</button><button onClick={() => move(1)} aria-label="Periodo siguiente" className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><ChevronRight className="h-4 w-4" /></button><div className="ml-1 min-w-0"><h3 className="truncate text-sm font-black capitalize text-slate-800">{cursor.toLocaleDateString('es', mode === 'month' ? { month: 'long', year: 'numeric' } : { day: 'numeric', month: 'long', year: 'numeric' })}</h3><p className="hidden text-[10px] font-semibold text-slate-500 sm:block">Tareas, proyectos y eventos</p></div><div className="ml-auto"><CalendarModePicker mode={mode} onBeforeOpen={() => dismissCalendarLayers(false)} onChange={nextMode => { dismissCalendarLayers(false); setMode(nextMode) }} /></div><button type="button" onClick={() => { dismissCalendarLayers(); void loadAgenda() }} aria-label="Actualizar calendario" className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><RefreshCw className={`h-4 w-4 ${phase === 'loading' ? 'animate-spin' : ''}`} /></button></header>
 		{mode === 'week' && effectiveMode === 'day' && <div data-task-calendar-mobile-week className="flex gap-1 overflow-x-auto border-b border-slate-200 px-2 py-2">{weekDays.map(day => <button key={dateKey(day)} onClick={() => { dismissCalendarLayers(); setCursor(day) }} className={`min-w-[58px] rounded-xl px-2 py-2 text-center ${dateKey(day) === dateKey(cursor) ? 'bg-emerald-600 text-white' : 'bg-slate-50 text-slate-600'}`}><span className="block text-[9px] font-black uppercase">{day.toLocaleDateString('es', { weekday: 'short' })}</span><span className="text-sm font-black">{day.getDate()}</span></button>)}</div>}
-		<div ref={scrollRef} data-calendar-scroll className={`relative min-h-0 flex-1 ${mode === 'month' ? 'flex flex-col overflow-x-auto overflow-y-hidden' : 'overflow-auto'}`}>
+		<div ref={scrollRef} data-calendar-scroll className={`relative min-h-0 flex-1 ${mode !== 'month' ? 'overflow-auto' : compactMonth ? 'flex flex-col overflow-auto' : 'flex flex-col overflow-x-auto overflow-y-hidden'}`}>
 			{rangeNotice && <div role="status" className="sticky left-4 top-3 z-30 mx-4 mb-2 shrink-0 max-w-xl rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-semibold text-sky-800">{rangeNotice}</div>}
 			{mutationError && <div role="alert" className="sticky left-4 top-3 z-40 mx-4 flex shrink-0 max-w-xl items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800 shadow-lg"><span className="min-w-0 flex-1">{mutationError}</span>{scheduleConflict && <button type="button" onClick={() => void mutateCalendarSchedule(scheduleConflict.item, scheduleConflict.after, { before: scheduleConflict.before, confirmConflicts: true })} className="shrink-0 rounded-xl bg-amber-500 px-3 py-2 font-black text-white">Guardar de todos modos</button>}<button type="button" aria-label="Cerrar aviso" onClick={() => { setMutationError(''); setScheduleConflict(null) }} className="rounded-lg p-1 hover:bg-amber-100"><X className="h-4 w-4" /></button></div>}
 			{phase === 'loading' && !items.length && <div className="absolute inset-0 z-30 flex items-center justify-center gap-2 bg-white/80 text-sm font-semibold text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-emerald-500" />Preparando agenda…</div>}
 			{phase === 'error' && <div className="absolute inset-x-4 top-4 z-30 flex items-center justify-between rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700"><span>{loadError}</span><button onClick={() => void loadAgenda()} className="rounded-xl bg-white px-3 py-2 font-bold">Reintentar</button></div>}
-			{mode === 'month' && <div data-calendar-month-grid className="flex min-h-0 min-w-[350px] flex-1 flex-col">
-				<div className="sticky top-0 z-20 grid shrink-0 grid-cols-7 bg-white/95 backdrop-blur" style={{ height: MONTH_WEEKDAY_HEIGHT }}>{['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(day => <div key={day} className="flex items-center justify-center border-b border-r border-slate-200 text-[10px] font-black uppercase text-slate-500">{day}</div>)}</div>
+			{mode === 'month' && <div data-calendar-month-grid className="flex min-h-0 min-w-[308px] flex-1 flex-col"
+				style={{ minHeight: compactMonth ? MONTH_WEEKDAY_HEIGHT + weekCount * 44 : undefined }}>
+				<div className="sticky top-0 z-20 grid shrink-0 grid-cols-7 bg-white/95 backdrop-blur" style={{ height: MONTH_WEEKDAY_HEIGHT }}>{['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(day => <div key={day} className="flex items-center justify-center border-b border-r border-slate-200 text-[10px] font-bold uppercase text-slate-600">{day}</div>)}</div>
 				<div ref={monthRowsRef} data-calendar-month-rows className="grid min-h-0 flex-1" style={{ gridTemplateRows: `repeat(${weekCount}, minmax(0, 1fr))` }}>{Array.from({ length: weekCount }, (_, weekIndex) => {
 					const weekOffset = weekIndex * 7
 					const days = monthDays.slice(weekOffset, weekOffset + 7)
@@ -943,9 +987,23 @@ export default function TaskCalendarView({ lists, folders, statuses, users, curr
 							const activeMonth = day.getMonth() === cursor.getMonth()
 							const today = dateKey(day) === dateKey(new Date())
 							const overflow = calendarSpanOverflowCount(segments, weekOffset + dayOffset, visibleLanes)
-							return <div key={dateKey(day)} data-calendar-month-day={dateKey(day)} role={canCreate ? 'button' : undefined} tabIndex={canCreate ? 0 : -1} onClick={event => openComposer(day, undefined, undefined, event.currentTarget)} onKeyDown={event => { if (canCreate && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openComposer(day, undefined, undefined, event.currentTarget) } }} className={`group relative min-h-0 border-b border-r border-slate-200 p-1 text-left transition ${canCreate ? 'cursor-pointer hover:bg-emerald-50/40' : ''} ${activeMonth ? 'bg-white' : 'bg-slate-50/70'}`}>
-								<div className="flex items-center justify-between"><span aria-current={today ? 'date' : undefined} className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${today ? 'bg-emerald-600 text-white' : activeMonth ? 'text-slate-600' : 'text-slate-300'}`}>{day.getDate()}</span>{canCreate && !(inlineOverflow && overflow > 0) && <Plus className="h-3.5 w-3.5 text-emerald-500 opacity-0 transition group-hover:opacity-100" />}</div>
-								{overflow > 0 && <button type="button" onClick={event => { event.stopPropagation(); setMorePopover({ anchor: event.currentTarget.getBoundingClientRect(), returnFocus: event.currentTarget, items: visible, day }) }} onKeyDown={event => event.stopPropagation()} aria-label={`Ver ${visible.length} elemento${visible.length === 1 ? '' : 's'} del ${day.toLocaleDateString('es', { dateStyle: 'long' })}`} className={`${inlineOverflow ? 'absolute right-1.5 top-1.5' : 'absolute bottom-1 left-1.5'} z-10 min-h-6 rounded-lg bg-white/90 ${inlineOverflow && width < 560 ? 'px-0.5' : 'px-1.5'} text-[9px] font-black text-slate-500 shadow-sm hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-400`}>+{overflow}{width >= 560 ? ' más' : ''}</button>}
+							const dateLabel = day.toLocaleDateString('es', { dateStyle: 'long' })
+							const agendaLabel = `Ver ${visible.length} elemento${visible.length === 1 ? '' : 's'} del ${dateLabel}`
+							const agendaDay = compactMonth && overflow > 0
+							const showDay = (button: HTMLButtonElement) => setMorePopover({ anchor: button.getBoundingClientRect(), returnFocus: button, items: visible, day })
+							return <div key={dateKey(day)} className="relative min-h-0 min-w-0">
+								<button type="button" data-calendar-month-day={dateKey(day)} disabled={!canCreate && !agendaDay}
+									aria-label={agendaDay ? agendaLabel : canCreate ? `Crear el ${dateLabel}` : dateLabel}
+									aria-haspopup={agendaDay || canCreate ? 'dialog' : undefined} aria-current={today ? 'date' : undefined}
+									onClick={event => agendaDay ? showDay(event.currentTarget) : openComposer(day, undefined, undefined, event.currentTarget)}
+									onKeyDown={event => moveMonthFocus(event, weekOffset + dayOffset)}
+									className={`group flex size-full min-w-0 border-b border-r border-slate-200 text-left outline-none transition-colors enabled:cursor-pointer enabled:hover:bg-emerald-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-600 ${activeMonth ? 'bg-white' : 'bg-slate-50/70'} ${compactMonth ? 'flex-col items-center justify-center gap-0.5' : 'items-start justify-between p-1'}`}>
+									<span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${today ? 'bg-emerald-700 text-white' : activeMonth ? 'text-slate-800' : 'text-slate-500'}`}>{day.getDate()}</span>
+									{agendaDay && <span className="max-w-full truncate rounded-md bg-emerald-50 px-1 text-[10px] font-bold leading-4 tabular-nums text-emerald-800">+{overflow}</span>}
+									{!compactMonth && canCreate && !(inlineOverflow && overflow > 0) && <Plus aria-hidden className="mt-1 size-3.5 text-emerald-600 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
+								</button>
+								{!compactMonth && overflow > 0 && <button type="button" onClick={event => showDay(event.currentTarget)} aria-haspopup="dialog" aria-label={agendaLabel}
+									className={`${inlineOverflow ? 'right-1.5 top-1.5' : 'bottom-1 left-1.5'} absolute z-10 min-h-6 rounded-lg bg-white/90 px-1.5 text-[10px] font-bold text-slate-700 shadow-sm hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600`}>+{overflow}{inlineOverflow && width < 700 ? '' : ' más'}</button>}
 							</div>
 						})}
 						<CalendarSpanLayer segments={segments} lists={lists} surface="month" dayCount={7} visibleLanes={visibleLanes} weekOffset={weekOffset} activeTaskId={activeTaskId} onOpen={showSummary} interactionFor={interactionFor} />
@@ -980,7 +1038,8 @@ export default function TaskCalendarView({ lists, folders, statuses, users, curr
 		<div className="sr-only" aria-live="polite">{announcement}</div>
 		{interactionPreview && typeof document !== 'undefined' && createPortal(<div data-calendar-drag-preview role="status" style={{ zIndex: TASK_OVERLAY_LAYERS.dragGhost, ...(interactionPreview.point ? { left: Math.max(12, Math.min(interactionPreview.point.x + 14, window.innerWidth - 292)), top: Math.max(12, Math.min(interactionPreview.point.y + 14, window.innerHeight - 82)) } : { right: 16, bottom: 78 }) }} className="pointer-events-none fixed w-[276px] max-w-[calc(100vw-24px)] rounded-2xl border border-emerald-300 bg-white/95 px-3 py-2.5 shadow-2xl shadow-slate-900/20 backdrop-blur motion-reduce:transition-none"><p className="truncate text-xs font-black text-slate-900">{interactionPreview.title}</p><p className="mt-0.5 text-[10px] font-bold text-emerald-700">{interactionPreview.label}</p></div>, document.body)}
 		{undoState && typeof document !== 'undefined' && createPortal(<div data-calendar-undo role="status" style={{ zIndex: TASK_OVERLAY_LAYERS.toast }} className="fixed bottom-[max(16px,env(safe-area-inset-bottom))] left-1/2 flex w-[min(440px,calc(100vw-24px))] -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900 px-4 py-3 text-white shadow-2xl"><span className="min-w-0 flex-1 truncate text-xs font-bold">Horario actualizado</span><button type="button" onClick={undoCalendarMutation} className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 text-xs font-black text-emerald-300 hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-emerald-300"><Undo2 className="h-3.5 w-3.5" />Deshacer</button></div>, document.body)}
-		{morePopover && <CalendarMorePopover {...morePopover} lists={lists} activeTaskId={activeTaskId} onOpen={showSummary} onClose={closeMorePopover} />}
+		{morePopover && <CalendarMorePopover {...morePopover} lists={lists} activeTaskId={activeTaskId} onOpen={showSummary} onClose={closeMorePopover}
+			onCreate={canCreate && mode === 'month' && compactMonth ? () => openComposer(morePopover.day, undefined, undefined, morePopover.returnFocus) : undefined} />}
 		{summary && <CalendarItemSummary item={summary.item} lists={lists} anchor={summary.anchor} anchorElement={summary.anchorElement} onClose={closeSummary} onOpenTaskDetail={onOpenTaskDetail} onEditTask={onEditTask} onEditEvent={editCalendarEvent} />}
 		{composer && <div className="fixed inset-0 z-[145] flex items-center justify-center bg-slate-950/25 p-4 backdrop-blur-[2px]" onMouseDown={event => event.target === event.currentTarget && closeComposer()}>
 			<div role="dialog" aria-modal="true" aria-labelledby="calendar-composer-title" className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">

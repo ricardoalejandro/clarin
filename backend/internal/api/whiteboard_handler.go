@@ -18,6 +18,11 @@ import (
 
 var emptyWhiteboardScene = json.RawMessage(`{"type":"excalidraw","version":2,"source":"clarin","elements":[],"appState":{},"files":{}}`)
 
+var (
+	errWhiteboardPatchTooLarge        = errors.New("whiteboard patch exceeds byte budget")
+	errWhiteboardPatchTooManyElements = errors.New("whiteboard patch exceeds element budget")
+)
+
 func whiteboardError(c *fiber.Ctx, err error) error {
 	if err == nil {
 		return nil
@@ -26,6 +31,16 @@ func whiteboardError(c *fiber.Ctx, err error) error {
 	var trashEligibility *repository.WhiteboardTrashEligibilityError
 	var missingAssets *repository.WhiteboardMissingAssetsError
 	switch {
+	case errors.Is(err, whiteboardcore.ErrSceneTooLarge):
+		return whiteboardRequestTooLarge(c, "whiteboard_scene_too_large", whiteboardcore.MaxCanonicalSceneBytes)
+	case errors.Is(err, errWhiteboardPatchTooLarge):
+		return whiteboardRequestTooLarge(c, "whiteboard_patch_too_large", whiteboardcore.MaxRealtimeMessageBytes)
+	case errors.Is(err, errWhiteboardPatchTooManyElements):
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
+			"success": false, "code": "whiteboard_patch_too_large",
+			"error":        "El cambio contiene demasiados elementos para un guardado parcial.",
+			"max_elements": whiteboardcore.MaxElementsPerPatch,
+		})
 	case errors.As(err, &missingAssets):
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"success": false, "error": "Faltan imágenes por confirmar. Tus cambios siguen en pantalla; reintenta el guardado para prepararlas.", "code": "whiteboard_assets_missing", "missing_file_ids": missingAssets.FileIDs})
 	case errors.As(err, &conflict):
@@ -73,6 +88,10 @@ func whiteboardWriteFailureCode(err error) string {
 	var conflict *repository.WhiteboardConflictError
 	var missingAssets *repository.WhiteboardMissingAssetsError
 	switch {
+	case errors.Is(err, whiteboardcore.ErrSceneTooLarge):
+		return "whiteboard_scene_too_large"
+	case errors.Is(err, errWhiteboardPatchTooLarge), errors.Is(err, errWhiteboardPatchTooManyElements):
+		return "whiteboard_patch_too_large"
 	case errors.As(err, &missingAssets):
 		return "whiteboard_assets_missing"
 	case errors.As(err, &conflict), errors.Is(err, repository.ErrWhiteboardConflict):
@@ -95,8 +114,8 @@ func whiteboardWriteFailureCode(err error) string {
 }
 
 func whiteboardSceneWriteError(c *fiber.Ctx, transport string, accountID, boardID, operationID uuid.UUID, err error) error {
-	log.Printf("[WHITEBOARD WRITE] transport=%s account=%s board=%s operation=%s code=%s err=%v",
-		transport, accountID, boardID, operationID, whiteboardWriteFailureCode(err), err)
+	log.Printf("[WHITEBOARD WRITE] transport=%s account=%s board=%s operation=%s code=%s request_bytes=%d",
+		transport, accountID, boardID, operationID, whiteboardWriteFailureCode(err), len(c.BodyRaw()))
 	return whiteboardError(c, err)
 }
 
@@ -768,6 +787,40 @@ func parseWhiteboardSceneWrite(c *fiber.Ctx) (whiteboardSceneWriteRequest, error
 	return request, nil
 }
 
+// Member and guest REST writes must agree on the patch budget and the
+// idempotency hash. The full scene has its own independent size check.
+func parseWhiteboardScenePatch(request whiteboardSceneWriteRequest) (whiteboardRealtimePatchData, string, error) {
+	var patch whiteboardRealtimePatchData
+	if len(request.Patch) > whiteboardcore.MaxRealtimeMessageBytes {
+		return patch, "", errWhiteboardPatchTooLarge
+	}
+	if err := json.Unmarshal(request.Patch, &patch); err != nil {
+		return patch, "", repository.ErrWhiteboardInvalid
+	}
+	if len(patch.Elements) > whiteboardcore.MaxElementsPerPatch {
+		return patch, "", errWhiteboardPatchTooManyElements
+	}
+	patch.ClientBaseSequence = request.ExpectedSequence
+	var err error
+	patch.AppState, err = whiteboardcore.SanitizePersistedAppState(patch.AppState)
+	if err != nil {
+		return patch, "", repository.ErrWhiteboardInvalid
+	}
+	var persistedAppState map[string]json.RawMessage
+	if err := json.Unmarshal(patch.AppState, &persistedAppState); err != nil || (len(patch.Elements) == 0 && len(persistedAppState) == 0) {
+		return patch, "", repository.ErrWhiteboardInvalid
+	}
+	requestHash, err := whiteboardPatchRequestPayloadHash(request.ExpectedSequence, patch.Elements, patch.AppState)
+	return patch, requestHash, err
+}
+
+func whiteboardMaterializationError(err error) error {
+	if errors.Is(err, whiteboardcore.ErrSceneTooLarge) {
+		return err
+	}
+	return repository.ErrWhiteboardInvalid
+}
+
 func (s *Server) handlePutWhiteboardScene(c *fiber.Ctx) error {
 	accountID, actorID, err := whiteboardActor(c)
 	if err != nil {
@@ -814,23 +867,10 @@ func (s *Server) handlePatchWhiteboardScene(c *fiber.Ctx) error {
 		return whiteboardError(c, err)
 	}
 	request, err := parseWhiteboardSceneWrite(c)
-	if err != nil || len(request.Patch) == 0 || !json.Valid(request.Patch) {
-		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, repository.ErrWhiteboardInvalid)
-	}
-	var patch whiteboardRealtimePatchData
-	if err := json.Unmarshal(request.Patch, &patch); err != nil || len(patch.Elements) > whiteboardcore.MaxElementsPerPatch {
-		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, repository.ErrWhiteboardInvalid)
-	}
-	patch.ClientBaseSequence = request.ExpectedSequence
-	patch.AppState, err = whiteboardcore.SanitizePersistedAppState(patch.AppState)
 	if err != nil {
-		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, repository.ErrWhiteboardInvalid)
+		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, err)
 	}
-	var persistedAppState map[string]json.RawMessage
-	if err := json.Unmarshal(patch.AppState, &persistedAppState); err != nil || (len(patch.Elements) == 0 && len(persistedAppState) == 0) {
-		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, repository.ErrWhiteboardInvalid)
-	}
-	requestHash, err := whiteboardPatchRequestPayloadHash(request.ExpectedSequence, patch.Elements, patch.AppState)
+	patch, requestHash, err := parseWhiteboardScenePatch(request)
 	if err != nil {
 		return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, err)
 	}
@@ -860,7 +900,7 @@ func (s *Server) handlePatchWhiteboardScene(c *fiber.Ctx) error {
 		patch.BaseSequence = current.Sequence
 		materialized, _, materializeErr := whiteboardcore.MaterializeScenePatch(current.Scene, patch.Elements, patch.AppState)
 		if materializeErr != nil {
-			return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, repository.ErrWhiteboardInvalid)
+			return whiteboardSceneWriteError(c, "rest.patch", accountID, boardID, request.OperationID, whiteboardMaterializationError(materializeErr))
 		}
 		materialized, sceneHash, validateErr := service.ValidateAndHashWhiteboardScene(materialized)
 		if validateErr != nil {

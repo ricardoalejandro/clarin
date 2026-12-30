@@ -10,6 +10,7 @@ describe('TaskListTitleButton', () => {
     const onSelect = vi.fn()
     render(<TaskListTitleButton title="Una tarea con título largo" metadata="Propaganda · Sin responsable" done={false} editable selectionMode={false} onOpen={onOpen} onSelect={onSelect} />)
     const button = screen.getByRole('button', { name: 'Abrir tarea Una tarea con título largo' })
+    expect(button).toHaveAccessibleDescription('Propaganda · Sin responsable')
     expect(button).toHaveClass('cursor-pointer')
     expect(button.querySelector('[data-task-title-text]')).toHaveClass('group-hover/title:text-emerald-700', 'group-hover/title:underline')
     fireEvent.click(button)
@@ -37,7 +38,7 @@ describe('TaskListTitleButton', () => {
   it('does not reserve a second line when the active context leaves no metadata', () => {
     render(<TaskListTitleButton title="Una sola línea" metadata="" done={false} editable selectionMode={false} onOpen={() => {}} onSelect={() => {}} />)
 
-    expect(screen.getByRole('button', { name: 'Abrir tarea Una sola línea' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abrir tarea Una sola línea' })).not.toHaveAttribute('aria-describedby')
     expect(document.querySelector('[data-task-title-metadata]')).not.toBeInTheDocument()
   })
 })

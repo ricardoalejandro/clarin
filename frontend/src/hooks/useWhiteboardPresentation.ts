@@ -6,8 +6,8 @@ import {
   getVisibleSceneBounds,
   zoomToFitBounds,
 } from '@excalidraw/excalidraw'
-import type { AppState, ExcalidrawImperativeAPI, UserToFollow } from '@excalidraw/excalidraw/types'
-import type { WhiteboardRealtimeEvent, WhiteboardRealtimeActor } from '@/lib/whiteboards'
+import type { AppState, ExcalidrawImperativeAPI, SocketId, UserToFollow } from '@excalidraw/excalidraw/types'
+import type { WhiteboardPresentation, WhiteboardRealtimeEvent, WhiteboardRealtimeActor } from '@/lib/whiteboards'
 import type { WhiteboardRealtimeRoom, WhiteboardRoomConnectionState } from '@/lib/whiteboardsApi'
 import {
   initialWhiteboardPresentationState,
@@ -36,15 +36,50 @@ export function useWhiteboardPresentation({
   const [state, dispatch] = useReducer(whiteboardPresentationReducer, initialWhiteboardPresentationState)
   const stateRef = useRef(state)
   const selfActorIDRef = useRef<string | null>(null)
+  // Excalidraw batches updateScene. Keep the recipients of consecutive socket
+  // events synchronously, including avatar followers outside a presentation.
+  const followersRef = useRef(new Map<SocketId, string | null>())
+  const ownPresentationIDRef = useRef<string | null>(null)
   const skipFollowBroadcastRef = useRef<{ actorID: string; action: 'FOLLOW' | 'UNFOLLOW' } | null>(null)
 
   useEffect(() => { stateRef.current = state }, [state])
 
   const sendCurrentViewport = useCallback(() => {
     const api = editorAPI
-    if (!api || api.getAppState().followedBy.size === 0) return false
+    if (!api || followersRef.current.size === 0) return false
     return roomRef.current?.sendViewport(getVisibleSceneBounds(api.getAppState())) || false
   }, [editorAPI, roomRef])
+
+  const syncEditorFollowers = useCallback(() => {
+    if (!editorAPI) return
+    const followedBy = new Set(followersRef.current.keys())
+    runWithTransientSceneSuppressed(() => {
+      editorAPI.updateScene({ appState: { followedBy }, captureUpdate: CaptureUpdateAction.NEVER })
+    })
+  }, [editorAPI, runWithTransientSceneSuppressed])
+
+  const trackPresentation = useCallback((presentation: WhiteboardPresentation | null) => {
+    const nextID = presentation && presentation.actor.id === selfActorIDRef.current ? presentation.presentation_id : null
+    const previousID = ownPresentationIDRef.current
+    if (previousID === nextID) return
+    ownPresentationIDRef.current = nextID
+    if (!previousID) return
+    // A stopped invitation suppresses the viewer's UNFOLLOW. Only remove
+    // followers acquired in that session, keeping earlier avatar follows.
+    const followers = followersRef.current
+    const previousSize = followers.size
+    for (const [actorID, sessionID] of followers) {
+      if (sessionID === previousID) followers.delete(actorID)
+    }
+    if (followers.size !== previousSize) syncEditorFollowers()
+  }, [syncEditorFollowers])
+
+  const presentationStarted = useCallback((presentation: WhiteboardPresentation) => {
+    // The start ACK and broadcast can straddle the first FOLLOW.
+    if (ownPresentationIDRef.current === presentation.presentation_id) return
+    trackPresentation(presentation)
+    dispatch({ type: 'presentation.started', presentation })
+  }, [trackPresentation])
 
   const setEditorFollowing = useCallback((actor: WhiteboardRealtimeActor | null, broadcast = true, preserveAcceptance = false) => {
     if (!editorAPI) return
@@ -64,7 +99,11 @@ export function useWhiteboardPresentation({
   }, [editorAPI, runWithTransientSceneSuppressed])
 
   const handleConnectionChange = useCallback((connection: WhiteboardRoomConnectionState) => {
-    if (connection !== 'open') selfActorIDRef.current = null
+    if (connection !== 'open') {
+      selfActorIDRef.current = null
+      ownPresentationIDRef.current = null
+      followersRef.current.clear()
+    }
     if (connection !== 'open' && editorAPI) {
       const current = editorAPI.getAppState().userToFollow
       if (current) skipFollowBroadcastRef.current = { actorID: current.socketId, action: 'UNFOLLOW' }
@@ -93,6 +132,7 @@ export function useWhiteboardPresentation({
     if (event.event === 'presentation.snapshot') {
       const previous = stateRef.current.active
       const presentation = whiteboardPresentationFromEvent(event)
+      trackPresentation(presentation)
       if (!presentation && previous && stateRef.current.followingActorID === previous.actor.id) {
         setEditorFollowing(null, false)
       }
@@ -105,10 +145,11 @@ export function useWhiteboardPresentation({
         : {}
       if (data.status === 'started') {
         const presentation = whiteboardPresentationFromEvent(event)
-        if (presentation) dispatch({ type: 'presentation.started', presentation })
+        if (presentation) presentationStarted(presentation)
       } else if (data.status === 'stopped') {
         const presentationID = whiteboardPresentationStoppedID(event)
         const active = stateRef.current.active
+        if (presentationID && presentationID === ownPresentationIDRef.current) trackPresentation(null)
         if (presentationID && active?.presentation_id === presentationID && stateRef.current.followingActorID === active.actor.id) {
           setEditorFollowing(null, false)
         }
@@ -118,19 +159,18 @@ export function useWhiteboardPresentation({
     }
     if (event.event === 'follow.change') {
       const change = whiteboardFollowChangeFromEvent(event)
-      const selfActorID = stateRef.current.selfActorID
+      const selfActorID = selfActorIDRef.current
       if (!change || !selfActorID || change.targetActorID !== selfActorID || !editorAPI) return true
-      const followedBy = new Set(editorAPI.getAppState().followedBy)
-      if (change.action === 'FOLLOW') followedBy.add(change.sourceActorID as never)
-      else followedBy.delete(change.sourceActorID as never)
-      runWithTransientSceneSuppressed(() => {
-        editorAPI.updateScene({
-          appState: { followedBy } as AppState,
-          captureUpdate: CaptureUpdateAction.NEVER,
-        })
-      })
+      const actorID = change.sourceActorID as SocketId
+      const followers = followersRef.current
+      if (change.action === 'FOLLOW') {
+        if (!followers.has(actorID)) followers.set(actorID, ownPresentationIDRef.current)
+        sendCurrentViewport()
+      } else {
+        followers.delete(actorID)
+      }
+      syncEditorFollowers()
       dispatch({ type: 'follow.remote', actorID: change.sourceActorID, action: change.action })
-      if (change.action === 'FOLLOW') requestAnimationFrame(() => { sendCurrentViewport() })
       return true
     }
     if (event.event === 'viewport.update') {
@@ -138,7 +178,7 @@ export function useWhiteboardPresentation({
       const sourceActorID = event.actor?.id
       if (!bounds || !sourceActorID || !editorAPI) return true
       const appState = editorAPI.getAppState()
-      if (appState.userToFollow?.socketId !== sourceActorID || appState.followedBy.has(sourceActorID as never)) return true
+      if (appState.userToFollow?.socketId !== sourceActorID || followersRef.current.has(sourceActorID as SocketId)) return true
       const next = zoomToFitBounds({ bounds, appState, fitToViewport: true, viewportZoomFactor: 1 }).appState
       runWithTransientSceneSuppressed(() => {
         editorAPI.updateScene({ appState: next, captureUpdate: CaptureUpdateAction.NEVER })
@@ -150,31 +190,30 @@ export function useWhiteboardPresentation({
         ? event.data as Record<string, unknown>
         : {}
       if (data.status === 'left') {
+        if (followersRef.current.delete(event.actor.id as SocketId)) syncEditorFollowers()
         if (stateRef.current.followingActorID === event.actor.id) setEditorFollowing(null, false)
         dispatch({ type: 'actor.left', actorID: event.actor.id })
       }
       return false
     }
-	if (event.event === 'presence.snapshot') {
-	  const presentActorIDs = new Set(Array.isArray(event.data)
-		? event.data.flatMap(value => value && typeof value === 'object' && !Array.isArray(value) && typeof (value as Record<string, unknown>).id === 'string'
-		  ? [String((value as Record<string, unknown>).id)]
-		  : [])
-		: [])
-	  const activeActorID = stateRef.current.active?.actor.id
-	  if (activeActorID && !presentActorIDs.has(activeActorID)) {
-		if (stateRef.current.followingActorID === activeActorID) setEditorFollowing(null, false)
-		dispatch({ type: 'actor.left', actorID: activeActorID })
-	  }
-	  return false
-	}
+    if (event.event === 'presence.snapshot') {
+      // A snapshot can predate a FOLLOW. Prune recipients on explicit departures
+      // and disconnection, and only infer a missing remote presenter here.
+      const activeActorID = stateRef.current.active?.actor.id
+      if (activeActorID && activeActorID !== selfActorIDRef.current && Array.isArray(event.data)
+        && !event.data.some(actor => actor?.id === activeActorID)) {
+        if (stateRef.current.followingActorID === activeActorID) setEditorFollowing(null, false)
+        dispatch({ type: 'actor.left', actorID: activeActorID })
+      }
+      return false
+    }
 	if (event.event === 'error' && event.code === 'follow_target_unavailable') return true
     if (event.event === 'error' && event.code?.startsWith('presentation_')) {
       dispatch({ type: 'failure', message: event.error || 'No se pudo actualizar la presentación.' })
       return true
     }
     return false
-  }, [editorAPI, runWithTransientSceneSuppressed, sendCurrentViewport, setEditorFollowing])
+  }, [editorAPI, presentationStarted, runWithTransientSceneSuppressed, sendCurrentViewport, setEditorFollowing, syncEditorFollowers, trackPresentation])
 
   useEffect(() => {
     if (!editorAPI) return
@@ -229,11 +268,11 @@ export function useWhiteboardPresentation({
       const acknowledgement = await pending
       const presentation = whiteboardPresentationFromEvent(acknowledgement)
       if (!presentation) throw new Error('Clarin devolvió una confirmación de presentación incompleta.')
-      dispatch({ type: 'presentation.started', presentation })
+      presentationStarted(presentation)
     } catch (startError) {
       dispatch({ type: 'failure', message: startError instanceof Error ? startError.message : 'No se pudo iniciar la presentación.' })
     }
-  }, [canPresent, editorAPI, roomRef, setEditorFollowing])
+  }, [canPresent, editorAPI, presentationStarted, roomRef, setEditorFollowing])
 
   const stop = useCallback(async () => {
     const presentation = stateRef.current.active
@@ -244,11 +283,12 @@ export function useWhiteboardPresentation({
       const pending = room?.stopPresentation(presentation.presentation_id)
       if (!pending) throw new Error('La sala de colaboración está desconectada.')
       await pending
+      if (ownPresentationIDRef.current === presentation.presentation_id) trackPresentation(null)
       dispatch({ type: 'presentation.stopped', presentationID: presentation.presentation_id })
     } catch (stopError) {
       dispatch({ type: 'failure', message: stopError instanceof Error ? stopError.message : 'No se pudo finalizar la presentación.' })
     }
-  }, [roomRef])
+  }, [roomRef, trackPresentation])
 
   const acceptInvitation = useCallback(() => {
     const presentation = stateRef.current.active

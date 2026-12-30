@@ -8,6 +8,30 @@ import (
 	"github.com/naperu/clarin/internal/domain"
 )
 
+func TestTaskRemovalPreservedFolderKeepsOnlyPreviousTrash(t *testing.T) {
+	oldTrash := uuid.New()
+	s := taskRemovalScope{trashedListIDs: []uuid.UUID{oldTrash}}
+	if err := s.validateFolderRemainder([]uuid.UUID{oldTrash}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		ids  []uuid.UUID
+		live bool
+	}{
+		{"restored child", []uuid.UUID{oldTrash}, true},
+		{"missing trash", nil, false},
+		{"different child despite same count", []uuid.UUID{uuid.New()}, false},
+		{"unexpected extra child", []uuid.UUID{oldTrash, uuid.New()}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !errors.Is(s.validateFolderRemainder(tc.ids, tc.live), ErrTaskRemovalPreviewChanged) {
+				t.Fatal("changed folder contents would have been committed")
+			}
+		})
+	}
+}
+
 func TestTaskRemovalConfirmationRejectsUnreviewedOrChangedDecision(t *testing.T) {
 	p := &domain.TaskContainerRemovalPreview{Name: "Lista de prueba", PreviewToken: "canonical", RequiresName: true, RequiresEventCancellation: true, RequiresAccessConfirmation: true, CanExecute: true}
 	req := domain.TaskContainerRemovalRequest{Mode: "trash_all", PreviewToken: "canonical", ConfirmationName: p.Name, CancelFutureEvents: true, ConfirmAccessChanges: true}

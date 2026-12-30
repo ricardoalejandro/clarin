@@ -1,5 +1,6 @@
 'use client'
 
+import { ExpandableObservationText } from '@/components/observations/ExpandableObservationText'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Briefcase, Building2, Cake, CreditCard, FileText, Loader2, Mail, MapPin, MessageCircle, NotebookPen, Phone, Plus, RefreshCw, Tags, UserRound } from 'lucide-react'
 import ContactPhotoPreview from '@/components/ContactPhotoPreview'
@@ -169,7 +170,7 @@ export default function ProgramParticipantMobileDetail({
           {historyLoading ? <div className="mt-3 space-y-2" aria-label="Cargando observaciones"><div className="h-14 animate-pulse rounded-xl bg-slate-100" /><div className="h-14 animate-pulse rounded-xl bg-slate-100" /></div>
           : historyError ? <div className="mt-3 rounded-xl border border-red-100 bg-red-50 p-3"><p className="text-sm text-red-700">{historyError}</p><button type="button" onClick={() => void loadHistory()} className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-xs font-semibold text-red-700 hover:bg-red-100"><RefreshCw className="h-3.5 w-3.5" /> Reintentar</button></div>
           : observations.length === 0 ? <p className="mt-3 rounded-xl bg-slate-50 px-3 py-4 text-center text-sm text-slate-400">Sin observaciones todavía.</p>
-          : <div className="mt-3 space-y-2">{observations.slice(0, 3).map(observation => <div key={observation.id} className="rounded-xl bg-slate-50 px-3 py-2.5"><div className="flex items-center justify-between gap-2"><span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">{observationTypeLabel(observation.type)}</span><span className="text-[10px] text-slate-400">{new Date(observation.created_at).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}</span></div><p className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700">{observation.notes || '(sin contenido)'}</p></div>)}</div>}
+          : <div className="mt-3 space-y-2">{observations.slice(0, 3).map(observation => <div key={observation.id} className="rounded-xl bg-slate-50 px-3 py-2.5"><div className="flex items-center justify-between gap-2"><span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">{observationTypeLabel(observation.type)}</span><span className="text-[10px] text-slate-400">{new Date(observation.created_at).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}</span></div><ExpandableObservationText lines={3} className="mt-1 text-sm leading-5 text-slate-700" formatted={observation.formatted} text={observation.notes || '(sin contenido)'} /></div>)}</div>}
 
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button type="button" onClick={() => openHistory(false)} className="min-h-11 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-600 hover:bg-slate-50">Ver historial</button>

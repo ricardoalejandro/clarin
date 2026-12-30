@@ -69,6 +69,7 @@ import {
   Workflow,
   CalendarCheck,
   Megaphone,
+  Infinity as MetaIcon,
   ClipboardPenLine,
   ListTodo,
   Gamepad2,
@@ -150,7 +151,10 @@ function OnlineSessionBlock({ checking }: { checking: boolean }) {
   return <dialog ref={dialog} onCancel={event => event.preventDefault()} aria-labelledby="online-session-check-title" className="m-auto w-[calc(100%_-_2rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-sm backdrop:bg-slate-50">
     <h1 id="online-session-check-title" className="text-base font-semibold">{checking ? 'Verificando tu sesión' : 'Sesión en pausa'}</h1>
     <p role="status" className="mt-3 text-sm text-slate-600">{checking ? 'Un momento mientras Clarin confirma el estado de tu sesión.' : 'Clarin no pudo comprobar tu sesión. Revisa tu conexión y vuelve a intentarlo.'}</p>
-    {!checking && <button ref={retry} type="button" onClick={() => void retryOnlineSession()} className="mt-3 min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Reintentar</button>}
+    {!checking && <div className="mt-3 flex flex-wrap items-center gap-2">
+      <button ref={retry} type="button" onClick={() => void retryOnlineSession()} className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Reintentar</button>
+      <a href="/dashboard" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center px-2 text-sm font-semibold text-emerald-800 hover:underline">Abrir en otra pestaña</a>
+    </div>}
   </dialog>
 }
 
@@ -187,7 +191,9 @@ function DashboardLayoutContent({
   const chatOwner = useMemo(() => identity && ({
     id: identity.user.id, account_id: identity.user.account_id,
     scope: identity.scope, sessionScope: identity.sessionScope,
-  }), [identity])
+    canManageAIAgents: !isOffline && !sessionBlocked && identity.user.subscription_active !== false &&
+      (identity.user.role === 'admin' || identity.user.role === 'super_admin'),
+  }), [identity, isOffline, sessionBlocked])
   const leadPolicy = useAccountLeadPolicy(user?.account_id, isOffline)
   const [accountCount, setAccountCount] = useState(1)
   const [startup, setStartup] = useState<'checking' | 'ready' | 'unavailable'>('checking')
@@ -606,6 +612,7 @@ function DashboardLayoutContent({
     '/dashboard/devices': 'devices',
     '/dashboard/leads': 'leads',
     '/dashboard/events': 'events',
+    '/dashboard/meta': 'meta',
     '/dashboard/broadcasts': 'broadcasts',
     '/dashboard/surveys': 'surveys',
     '/dashboard/dynamics': 'dynamics',
@@ -637,10 +644,11 @@ function DashboardLayoutContent({
     { href: '/dashboard/contacts', icon: NotebookTabs, label: 'Contactos', desc: 'Directorio de contactos' },
     { href: '/dashboard/programs', icon: GraduationCap, label: 'Programas', desc: 'Programas educativos' },
     { href: '/dashboard/automations', icon: Workflow, label: 'Automatizaciones', desc: 'Flujos automáticos' },
-    { href: '/dashboard/bots', icon: Bot, label: 'Bots', desc: 'Respuestas conversacionales' },
+    { href: '/dashboard/bots', icon: Bot, label: 'Agentes IA', desc: 'Atención en WhatsApp y flujos clásicos' },
     { href: '/dashboard/devices', icon: Smartphone, label: 'Dispositivos', desc: 'Canales WhatsApp' },
     { href: '/dashboard/leads', icon: Kanban, label: 'Leads', desc: 'Prospectos y oportunidades' },
     { href: '/dashboard/events', icon: CalendarCheck, label: 'Eventos', desc: 'Gestión de eventos' },
+    { href: '/dashboard/meta', icon: MetaIcon, label: 'Estudio Meta', desc: 'Publicaciones y publicidad' },
     { href: '/dashboard/broadcasts', icon: Megaphone, label: 'Difusión', desc: 'Mensajes masivos' },
     { href: '/dashboard/surveys', icon: ClipboardPenLine, label: 'Encuestas', desc: 'Formularios y encuestas' },
     { href: '/dashboard/tasks', icon: ListTodo, label: 'Tareas', desc: 'Pendientes y seguimiento' },
@@ -827,23 +835,19 @@ function DashboardLayoutContent({
         {!isOffline && <PwaInstallMenuAction compact={isCollapsed} onInvoked={() => setSidebarOpen(false)} />}
 
         {/* Eros launcher stays visible without exposing the mascot while closed. */}
-        {!isOffline && erosAvailable && <div className={`shrink-0 border-t border-slate-700/50 ${isCollapsed ? 'p-2' : 'px-2.5 py-2'}`}>
+        {!isOffline && erosAvailable && <div className={`relative shrink-0 border-t border-slate-700/50 ${isCollapsed ? 'p-2' : 'px-2.5 py-2'}`}>
           <button
             type="button"
             onClick={() => { if (requireOnline('Abrir Eros')) setIsErosOpen(true) }}
             aria-label="Abrir Eros"
             aria-keyshortcuts="Control+I Meta+I"
-            className={`w-full min-h-11 lg:min-h-0 flex items-center ${isCollapsed ? 'justify-center p-2' : 'gap-2.5 px-3 py-2'} rounded-lg border border-emerald-500/20 bg-emerald-500/10 text-emerald-300 transition-all hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60`}
+            className={`w-full min-h-11 lg:min-h-0 flex items-center ${isCollapsed ? 'justify-center p-2' : 'gap-2.5 pl-3 pr-16 py-2'} rounded-lg border border-emerald-500/20 bg-emerald-500/10 text-emerald-300 transition-all hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60`}
             title={isOffline ? 'Eros necesita conexión' : isCollapsed ? 'Abrir Eros (Ctrl+I)' : undefined}
           >
             <Sparkles className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
-            {!isCollapsed && (
-              <>
-                <span className="flex-1 text-left text-[13px] font-semibold">Eros</span>
-                <span className="text-[10px] text-emerald-400/70">Ctrl+I</span>
-              </>
-            )}
+            {!isCollapsed && <span className="flex-1 text-left text-[13px] font-semibold">Eros</span>}
           </button>
+          {!isCollapsed && <kbd aria-hidden="true" className="pointer-events-none absolute right-6 top-1/2 -translate-y-1/2 font-sans text-[11px] text-emerald-300">Ctrl+I</kbd>}
         </div>}
 
         {/* Account name / switcher */}
@@ -879,7 +883,7 @@ function DashboardLayoutContent({
                 <p className="font-medium text-slate-200 truncate text-sm leading-tight">
                   {user.display_name || user.username}
                 </p>
-                <p className="text-[11px] text-slate-500 truncate">
+                <p className="text-[11px] text-slate-400 truncate">
                   {user.is_super_admin ? 'Super Admin' : user.is_admin ? 'Admin' : user.role || 'Usuario'}
                 </p>
               </div>
@@ -900,7 +904,7 @@ function DashboardLayoutContent({
             onClick={openChangelog}
             title={isCollapsed ? `Novedades · v${productVersion}` : 'Ver novedades'}
             data-build-version={clientVersion}
-            aria-label={`Novedades de Clarín, versión ${productVersion}`}
+            aria-label={isCollapsed ? `Novedades de Clarín, versión ${productVersion}` : undefined}
             className={`flex min-h-11 w-full items-center rounded-xl text-slate-300 transition-colors hover:bg-slate-700/60 hover:text-white focus-visible:outline-emerald-300 lg:min-h-9 ${isCollapsed ? 'justify-center' : 'gap-2 px-3'}`}
           >
             <Newspaper aria-hidden="true" className={isCollapsed ? 'h-5 w-5' : 'h-4 w-4'} />
@@ -990,7 +994,7 @@ function DashboardLayoutContent({
 
         {/* Page content */}
         <main className={`flex-1 flex flex-col overflow-hidden min-h-0 ${
-          mobileNoModules || mobilePathUnavailable || pathname === '/dashboard/chats' || pathname === '/dashboard/chat-api' || pathname === '/dashboard/tasks' || isUtilitiesPath(pathname) || pathname?.startsWith('/dashboard/documents') || pathname?.startsWith('/dashboard/whiteboards') ? 'p-0' : mobileAppMode ? 'p-3 sm:p-4 lg:p-5' : 'p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 lg:p-5'
+          mobileNoModules || mobilePathUnavailable || pathname === '/dashboard/chats' || pathname === '/dashboard/chat-api' || pathname === '/dashboard/meta' || pathname === '/dashboard/tasks' || isUtilitiesPath(pathname) || pathname?.startsWith('/dashboard/documents') || pathname?.startsWith('/dashboard/whiteboards') ? 'p-0' : mobileAppMode ? 'p-3 sm:p-4 lg:p-5' : 'p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 lg:p-5'
         } ${(chatComposerKeyboardOpen || chatComposerAccessoryOpen) && !updateAvailable ? 'pt-[env(safe-area-inset-top)]' : ''}`}>
           {mobileNoModules ? (
             <MobileUnavailableSurface returnHref="" noModules />

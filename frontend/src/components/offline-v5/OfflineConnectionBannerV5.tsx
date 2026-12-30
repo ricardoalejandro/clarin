@@ -9,7 +9,7 @@ import {
   refreshOfflineV5FallbackOffer,
 } from '@/lib/offlineV5Runtime'
 import { useClarinRuntime } from './ClarinRuntimeProvider'
-import { offlineAvailabilityV5, offlineV5FailureAllowsFallback } from './online'
+import { OfflineAPIErrorV5, offlineAvailabilityV5, offlineV5FailureAllowsFallback } from './online'
 
 export interface OfflineConnectionBannerV5Props {
   userId: string
@@ -42,9 +42,11 @@ export default function OfflineConnectionBannerV5({ userId, accountId, username 
     setBusy(false)
     let probeInFlight = false
     let activeProbe: AbortController | null = null
+    let accessRetryAt = 0
+    let accessDelay = 0
 
     const probe = async () => {
-      if (probeInFlight) return
+      if (probeInFlight || Date.now() < accessRetryAt) return
       probeInFlight = true
       const controller = new AbortController()
       activeProbe = controller
@@ -57,7 +59,18 @@ export default function OfflineConnectionBannerV5({ userId, accountId, username 
         const [prepared, offeredByRuntime, apiUnavailable] = await Promise.all([
           hasPreparedOfflineV5Copy(userId, accountId),
           refreshOfflineV5FallbackOffer(),
-          offlineAvailabilityV5(controller.signal).then(() => false).catch(error => timedOut || offlineV5FailureAllowsFallback(error)),
+          offlineAvailabilityV5(controller.signal).then(() => {
+            accessDelay = 0
+            return false
+          }).catch(error => {
+            // A sign-in page at the private gateway cannot be fixed by polling
+            // every five seconds. Keep the offline choice and recheck on return.
+            if (error instanceof OfflineAPIErrorV5 && error.code === 'untrusted_response' && [401, 403].includes(error.status)) {
+              accessDelay = Math.min(60_000, accessDelay ? accessDelay * 2 : 10_000)
+              accessRetryAt = Date.now() + accessDelay
+            } else accessDelay = 0
+            return timedOut || offlineV5FailureAllowsFallback(error)
+          }),
         ])
         if (generation.current !== epoch) return
         const outageDetected = offeredByRuntime || apiUnavailable || navigator.onLine === false
@@ -78,13 +91,16 @@ export default function OfflineConnectionBannerV5({ userId, accountId, username 
 
     void probe()
     const timer = window.setInterval(() => { void probe() }, 5_000)
-    const onConnectivityChange = () => { void probe() }
+    const onConnectivityChange = () => { accessRetryAt = 0; void probe() }
+    const onReturn = () => { if (accessDelay) onConnectivityChange() }
+    window.addEventListener('focus', onReturn)
     window.addEventListener('online', onConnectivityChange)
     window.addEventListener('offline', onConnectivityChange)
     return () => {
       ++generation.current
       activeProbe?.abort()
       window.clearInterval(timer)
+      window.removeEventListener('focus', onReturn)
       window.removeEventListener('online', onConnectivityChange)
       window.removeEventListener('offline', onConnectivityChange)
     }

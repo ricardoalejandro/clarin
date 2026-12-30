@@ -87,11 +87,33 @@ describe('visible atomic task dates', () => {
     expect(onApply).toHaveBeenCalledExactlyOnceWith({ startAt: '2026-08-27T00:00', endAt: '2026-08-30T23:59', isAllDay: true })
   })
   it('removes optional start atomically without manufacturing delivery', () => {
-    const onApply = vi.fn()
-    render(<TaskDateRangePicker label="Entrega" startValue="2026-08-25T09:00" endValue="" allDay={false} onApply={onApply} />)
+    const onApply = vi.fn(), onStartDraftStateChange = vi.fn()
+    render(<TaskDateRangePicker label="Entrega" startValue="2026-08-25T09:00" endValue="" allDay={false} onApply={onApply} onStartDraftStateChange={onStartDraftStateChange} />)
     fireEvent.click(screen.getByRole('button', { name: 'Quitar inicio' }))
     expect(onApply).toHaveBeenCalledExactlyOnceWith({ startAt: '', endAt: '', isAllDay: false })
     expect(screen.queryByRole('textbox', { name: 'Inicio opcional' })).not.toBeInTheDocument()
+    expect(onStartDraftStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ value: '', valid: true, dirty: true }))
+  })
+  it('keeps a cleared start in the parent draft while a malformed delivery is corrected', () => {
+    const onApply = vi.fn(), saved = vi.fn()
+    const start = '2026-08-25T00:00'
+    function Form() {
+      const fields = useOperationalDateFields()
+      return <>
+        <TaskDateRangePicker label="Entrega" startValue={start} endValue="" allDay onApply={onApply}
+          onStartDraftStateChange={fields.track('start')} onEndDraftStateChange={fields.track('end')} />
+        <button type="button" disabled={!fields.valid} onClick={() => saved(fields.value('start', start), fields.value('end', ''))}>Guardar</button>
+      </>
+    }
+    render(<Form />)
+    write('Entrega', '31/04/2026')
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar inicio' }))
+    const save = screen.getByRole('button', { name: 'Guardar' })
+    expect(save).toBeDisabled()
+    expect(onApply).not.toHaveBeenCalled()
+    write('Entrega', '30/04/2026')
+    fireEvent.click(save)
+    expect(saved).toHaveBeenCalledExactlyOnceWith('', '2026-04-30T23:59')
   })
   it('adds hours only on demand and disables pending fields', () => {
     const onApply = vi.fn()

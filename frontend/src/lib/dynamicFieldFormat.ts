@@ -47,16 +47,31 @@ export interface FieldFormat {
 
 export const DEFAULT_FIELD_FORMAT: FieldFormat = { type: 'general' }
 
+const LONG_DATE = "d 'de' MMMM 'de' yyyy"
+const SHORT_DATETIME = 'dd/MM/yyyy HH:mm'
+
 export const DATE_PRESETS: { value: string; label: string }[] = [
   { value: 'dd/MM/yyyy', label: '21/04/2026' },
   { value: 'd/M/yyyy', label: '21/4/2026' },
   { value: 'yyyy-MM-dd', label: '2026-04-21' },
-  { value: "d 'de' MMMM 'de' yyyy", label: '21 de abril de 2026' },
+  { value: LONG_DATE, label: '21 de abril de 2026' },
   { value: 'dd MMM yyyy', label: '21 abr 2026' },
   { value: 'dddd, d MMMM yyyy', label: 'martes, 21 abril 2026' },
-  { value: 'dd/MM/yyyy HH:mm', label: '21/04/2026 14:30' },
+  { value: SHORT_DATETIME, label: '21/04/2026 14:30' },
   { value: 'dd/MM/yyyy hh:mm tt', label: '21/04/2026 02:30 PM' },
 ]
+
+/** Share the displayed pattern between the inspector, live preview and export. */
+export function resolveDatePreset(type: 'date' | 'datetime', format: FieldFormat): string {
+  const preset = format.datePreset
+  // Older inspectors saved internal names and could carry them between types.
+  // A deliberate type change must also show or hide the time immediately.
+  if (format.type !== type || preset === 'date_long_es' || preset === 'datetime_short') {
+    return type === 'datetime' ? SHORT_DATETIME : LONG_DATE
+  }
+  // Existing templates without any preset have always used the numeric date.
+  return preset || (type === 'datetime' ? SHORT_DATETIME : 'dd/MM/yyyy')
+}
 
 const MONTH_NAMES_LONG = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre']
 const MONTH_NAMES_SHORT = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic']
@@ -289,14 +304,10 @@ export function formatFieldValue(raw: unknown, fmt?: FieldFormat): string {
       body = n == null ? str() : formatNumber(n, f.decimals ?? 0, f.thousandsSep ?? false) + '%'
       break
     }
-    case 'date': {
-      const d = coerceDate(raw)
-      body = d ? formatDateWithPattern(d, f.datePreset || 'dd/MM/yyyy') : str()
-      break
-    }
+    case 'date':
     case 'datetime': {
       const d = coerceDate(raw)
-      body = d ? formatDateWithPattern(d, f.datePreset || 'dd/MM/yyyy HH:mm') : str()
+      body = d ? formatDateWithPattern(d, resolveDatePreset(f.type, f)) : str()
       break
     }
     case 'custom': {

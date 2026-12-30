@@ -45,6 +45,7 @@ func TestScanProgramAttendanceHistorySessionHydratesTopicsAndObservation(t *test
 		*dest[16].(*bool) = false
 		*dest[17].(*string) = start
 		*dest[18].(*time.Time) = createdAt
+		*dest[19].(*bool) = true
 		return nil
 	}})
 	if err != nil {
@@ -56,7 +57,7 @@ func TestScanProgramAttendanceHistorySessionHydratesTopicsAndObservation(t *test
 	if len(row.Topics) != 1 || row.Topics[0].TopicTitleSnapshot != "Ética aplicada" {
 		t.Fatalf("unexpected topics: %#v", row.Topics)
 	}
-	if row.ObservationCount != 2 || row.ObservationPreview == nil || row.ObservationPreview.ID != observationID || row.ObservationPreview.Notes != notes {
+	if row.ObservationCount != 2 || row.ObservationPreview == nil || !row.ObservationPreview.Formatted || row.ObservationPreview.ID != observationID || row.ObservationPreview.Notes != notes {
 		t.Fatalf("unexpected observation: %#v", row.ObservationPreview)
 	}
 	if row.CursorStartTime != start || !row.CursorCreatedAt.Equal(createdAt) {

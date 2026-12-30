@@ -1,4 +1,4 @@
-import { ActiveSelection, Group, Point, FabricObject, type Canvas, util } from './runtime'
+import { ActiveSelection, Group, IText, Point, FabricObject, type Canvas, util } from './runtime'
 import { CUSTOM_PROPS } from './constants'
 import {preflightDocumentImages} from './imageBudget'
 
@@ -13,13 +13,32 @@ export function editorSelection(canvas: Canvas): FabricObject[] {
   return !active ? [] : active instanceof ActiveSelection ? active.getObjects() : [active]
 }
 export function applyObjectLock(object: FabricObject, locked: boolean) {
-  if(locked&&object instanceof Group)object.set({interactive:false})
+  if (locked && object instanceof Group) object.set({ interactive: false })
+  if (object instanceof IText) {
+    if (object.isEditing) object.exitEditing()
+    object.set('editable', !locked)
+  }
+  const layer = object as FabricObject & { editorLocked?: boolean }
+  if (locked) layer.editorLocked = true
+  else delete layer.editorLocked
   object.set({ lockMovementX: locked, lockMovementY: locked, lockScalingX: locked, lockScalingY: locked, lockRotation: locked, hasControls: !locked })
 }
-export function ensureObjectIds(objects: FabricObject[], renew = false) {
+export function restoreEditorLocks(objects: FabricObject[]) {
   for (const object of objects) {
-    if (renew || !(object as any).objectId) (object as any).objectId = crypto.randomUUID()
-    if (object instanceof Group) ensureObjectIds(object.getObjects(), renew)
+    const layer = object as FabricObject & { editorLocked?: boolean }
+    if (layer.editorLocked === true || object.lockMovementX) applyObjectLock(object, true)
+    if (object instanceof Group) restoreEditorLocks(object.getObjects())
+  }
+}
+
+export function ensureObjectIds(objects: FabricObject[], renew = false, used = new Set<string>()) {
+  for (const object of objects) {
+    const layer = object as FabricObject & { objectId?: string }
+    if (renew || typeof layer.objectId !== 'string' || !layer.objectId || used.has(layer.objectId)) {
+      layer.objectId = crypto.randomUUID()
+    }
+    used.add(layer.objectId)
+    if (object instanceof Group) ensureObjectIds(object.getObjects(), renew, used)
   }
 }
 export function groupEditorSelection(canvas: Canvas): Group | null {
@@ -74,6 +93,7 @@ export async function pasteWorldObjects(canvas: Canvas, serialized: Record<strin
   await preflightDocumentImages({existing:canvas.toObject(CUSTOM_PROPS),incoming:serialized},signal)
   const objects = await util.enlivenObjects<FabricObject>(serialized,{signal})
   signal?.throwIfAborted()
+  restoreEditorLocks(objects)
   ensureObjectIds(objects, true)
   if (!objects.length) return []
   const bounds = unionBounds(objects)

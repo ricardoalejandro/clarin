@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import DocumentsPage from './page'
+import { buildDocumentDesign, DOCUMENT_DESIGNS } from '@/lib/documents/designs'
 import { api } from '@/lib/api'
 const state=vi.hoisted(()=>({scope:'active:a',listeners:new Set<()=>void>(),push:vi.fn()}))
 vi.mock('next/navigation',()=>({useRouter:()=>({push:state.push})}))
@@ -120,4 +121,83 @@ it('bounds library loading and creation without accepting late results or losing
  fireEvent.click(screen.getByRole('button', { name: 'Nueva plantilla' })); fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Borrador seguro' } }); fireEvent.click(screen.getByRole('button', { name: 'Crear y diseñar' }))
  await act(async () => vi.advanceTimersByTimeAsync(30_000)); expect(screen.getByText(/No se pudo confirmar la operación en 30 segundos/)).toBeInTheDocument(); expect(screen.getByLabelText('Nombre')).toHaveValue('Borrador seguro')
  await act(async () => finishCreate({ success: true, data: { template: { id: 'late' } } })); expect(state.push).not.toHaveBeenCalled()
+})
+
+it('presenta los diseños por su nombre, con formato y medidas separados del texto de muestra', async () => {
+  render(<DocumentsPage />)
+  expect(screen.getAllByRole('button', { name: /^Diseñar con / }).slice(0, 2).map(item => item.getAttribute('aria-label')))
+    .toEqual(['Diseñar con Certificado de participación', 'Diseñar con Taller de cerámica'])
+  await screen.findByText('Ficha original')
+  expect(screen.getByRole('button', { name: 'Nueva plantilla' })).toHaveClass('bg-emerald-700', 'text-white', 'hover:bg-emerald-800')
+  for (const design of Object.values(DOCUMENT_DESIGNS)) {
+    const button = screen.getByRole('button', { name: 'Diseñar con ' + design.name })
+    const dimensions = 'output' in design
+      ? { square: '1080 × 1080 px', portrait: '1080 × 1350 px', story: '1080 × 1920 px' }[design.output]
+      : design.width + ' × ' + design.height + ' mm'
+    expect(button).toHaveAccessibleDescription(design.format + ' · ' + dimensions)
+    expect(button.querySelector('svg')).toBeNull()
+    expect(button.parentElement?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  }
+})
+
+it('prepares a starter design locally, keeps the palette across a failed submission and saves only on confirmation', async () => {
+  let writes = 0
+  vi.mocked(api).mockImplementation(async (_, options) => {
+    if (options?.method !== 'POST') return page as any
+    writes++
+    return writes === 1 ? { success: false, status: 503, error: 'Servicio temporalmente no disponible.' } as any
+      : { success: true, data: { template: { id: 'new-certificate' } } } as any
+  })
+  render(<DocumentsPage />)
+  await screen.findByText('Ficha original')
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  click('Diseñar con Certificado de participación')
+  expect(screen.getByRole('button', { name: 'Crear y diseñar' })).toHaveClass('bg-emerald-700', 'text-white')
+  click('Jade')
+  fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Acto de clausura' } })
+  click('Cancelar')
+  expect(screen.getByRole('dialog', { name: 'Descartar nueva plantilla' })).toBeVisible()
+  click('Seguir editando')
+  expect(writes).toBe(0)
+  click('Crear y diseñar')
+  await screen.findByText('Servicio temporalmente no disponible.')
+  expect(screen.getByLabelText('Nombre')).toHaveValue('Acto de clausura')
+  expect(screen.getByRole('button', { name: 'Jade' })).toHaveAttribute('aria-pressed', 'true')
+  expect(state.push).not.toHaveBeenCalled()
+  click('Crear y diseñar')
+  await waitFor(() => expect(state.push).toHaveBeenCalledWith('/dashboard/documents/new-certificate'))
+  const payload = vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'POST')
+  expect(payload).toHaveLength(2)
+  for (const [url, options] of payload) {
+    expect(url).toBe('/api/document-templates')
+    expect(JSON.parse(options?.body as string)).toEqual({
+      name: 'Acto de clausura', description: '', ...buildDocumentDesign({ id: 'certificate', palette: 'jade' }),
+    })
+  }
+})
+
+it('dismisses a pristine design without writing and resets the blank form', async () => {
+  render(<DocumentsPage />)
+  await screen.findByText('Ficha original')
+  fireEvent.click(screen.getByRole('button', { name: 'Diseñar con Credencial de acceso' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Crear en blanco' }))
+  expect(screen.getByLabelText('Nombre')).toHaveValue('')
+  expect(screen.queryByRole('button', { name: 'Violeta' })).toBeNull()
+  expect(vi.mocked(api).mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
+})
+
+it('keeps the page format, field count and edit action when a saved thumbnail cannot be loaded', async () => {
+  const item = { ...row, thumbnail_url: '/api/media/file/test/preview.jpg', fields_used: ['nombre_completo', 'dni'] }
+  vi.mocked(api).mockResolvedValue({ success: true, data: { templates: [item], total: 1, next_cursor: '' } } as any)
+  render(<DocumentsPage />)
+  const link = await screen.findByRole('link', { name: 'Editar Ficha original' })
+  expect(screen.getByText(/2 campos/)).toBeVisible()
+  fireEvent.error(link.querySelector('img')!)
+  expect(link.querySelector('img')).toBeNull()
+  expect(link.querySelector('[aria-hidden]')).toBeVisible()
+  expect(link).toHaveAttribute('href', '/dashboard/documents/a')
+  fireEvent.click(screen.getByRole('button', { name: 'Vista de lista' }))
+  expect(screen.getByRole('link', { name: 'Editar' })).toBeVisible()
 })

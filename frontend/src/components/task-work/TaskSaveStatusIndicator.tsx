@@ -18,15 +18,15 @@ interface Props {
 }
 
 const presentation = {
-  saved: { icon: Cloud, className: 'text-emerald-600' },
-  readonly: { icon: Cloud, className: 'text-slate-400' },
-  dirty: { icon: Clock3, className: 'text-amber-600' },
-  saving: { icon: Loader2, className: 'text-emerald-600' },
-  error: { icon: CloudOff, className: 'text-rose-600' },
+  saved: { icon: Cloud, className: 'text-emerald-700' },
+  readonly: { icon: Cloud, className: 'text-slate-600' },
+  dirty: { icon: Clock3, className: 'text-amber-700' },
+  saving: { icon: Loader2, className: 'text-emerald-700' },
+  error: { icon: CloudOff, className: 'text-rose-700' },
   conflict: { icon: ShieldAlert, className: 'text-amber-700' },
-  'comment-dirty': { icon: Clock3, className: 'text-amber-600' },
-  'comment-publishing': { icon: Loader2, className: 'text-emerald-600' },
-  'comment-error': { icon: CloudOff, className: 'text-rose-600' },
+  'comment-dirty': { icon: Clock3, className: 'text-amber-700' },
+  'comment-publishing': { icon: Loader2, className: 'text-emerald-700' },
+  'comment-error': { icon: CloudOff, className: 'text-rose-700' },
 } satisfies Record<TaskSaveStatusModel['phase'], { icon: typeof Cloud; className: string }>
 
 export default function TaskSaveStatusIndicator({ model, compact = false, onAction, announce = true }: Props) {

@@ -1,3 +1,41 @@
+## 2026-12-29 · v1.0.82
+
+### Estudio Meta
+- Prepara publicaciones de Facebook e Instagram, revisa cómo quedarán y prográmalas en la agenda. Puedes guardar diseños de Plantillas en tu biblioteca privada.
+- En Actividad → Campañas puedes reunir publicaciones y anuncios por objetivo y ver cuáles requieren tu atención.
+- Consulta resultados y crea campañas, conjuntos de anuncios y anuncios en pausa. La activación requiere una confirmación aparte. Las opciones disponibles dependen de los permisos de Meta.
+
+### Clarín Agents
+- El agente interpreta en contexto si quieres hablar con una persona, seguir conversando o aclarar una duda. Si no puede procesar tu confirmación, te avisa y el chat sigue abierto.
+- En Límites puedes ajustar las consultas diarias de cada agente, el total compartido de la cuenta, las pruebas privadas y la frecuencia de respuesta. Conservas la línea, los destinatarios y el consumo del día. En Prueba privada ves cuántas consultas quedan.
+- En Prueba privada puedes ver cómo interpretó el agente tu pregunta. Guarda un caso, indica qué esperabas y vuelve a probarlo al cambiar las instrucciones.
+- Preguntar si hace falta un asesor para inscribirse ya no activa un pase por mencionar al asesor. Si alguien contesta «ok» a una oferta de atención humana, el agente vuelve a preguntar.
+- El agente pide confirmación con el texto que configuraste antes de pasar la conversación al equipo. Las preguntas ajenas al negocio reciben una orientación y el chat sigue disponible.
+- En WhatsApp → Excepciones puedes indicar qué números dejar para atención manual. En Conversaciones puedes buscar por nombre o teléfono, ver quién atiende y reanudar un chat.
+- En Conocimiento puedes subir imágenes, revisar su contenido con IA y elegir cuándo compartirlas. Prueba la respuesta con su imagen antes de publicarla.
+- Elige entre nueve avatares animados, prepara ejemplos por separado y personaliza la pregunta y el aviso de atención humana.
+- Vincula eventos o añade fichas con fecha de vigencia. En Memoria puedes activar las preferencias por conversación y consultarlas, corregirlas u olvidarlas sin borrar Chats.
+- Si administras agentes, elige «Mi respuesta» o «Agente IA» desde el chat para decidir quién atiende esa conversación. Al volver al agente solo responderá a mensajes nuevos. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
+
+### WhatsApp Business y asistentes
+- Al adjuntar una foto, un vídeo o un documento, escribe / en el pie para insertar el texto de una respuesta rápida. Puedes editarlo antes de enviar. Cada foto conserva su propio texto.
+- En Configuración → WhatsApp API puedes conectar un número compatible de WhatsApp Business y seguir usándolo en el móvil. Tú decides si quieres traer los contactos y el historial disponibles.
+- En Chat API puedes adjuntar fotos, vídeos, PDF y MP3 al responder. También puedes consultar cuándo termina la ventana de atención y qué permiso necesitas para una plantilla.
+- En Agentes IA puedes configurar tu agente por chat o a mano y revisar los cambios antes de guardarlos. La cuenta comparte una clave de OpenAI y cada asistente puede usar su propio modelo.
+- En Instrucciones puedes editar o pausar cada regla por separado. El chat propone qué reglas añadir o corregir, te muestra qué cambiaría y te deja elegir qué aplicar al borrador.
+- Prueba las respuestas en privado y vincula tu número de WhatsApp por QR o API. Con «Solo pruebas» eliges qué teléfonos pueden recibir respuestas reales antes de abrir la atención a todos. Puedes retomar el chat en cualquier momento. Los flujos clásicos siguen disponibles.
+
+### Observaciones
+- En Eventos, Leads, Programas y la ficha de contacto, usa «Ver más» para leer una observación larga y «Ver menos» para volver a la vista compacta.
+- Cada observación nueva empieza en texto simple. Activa «Formato» para destacar palabras, añadir listas o citas y revisar cómo quedará antes de guardar.
+
+### Tareas, Plantillas y Pizarras
+- En Tareas puedes editar desde la lista, el tablero o el calendario y conservar tu borrador al cambiar de lista. Al abrir una tarea vencida desde el Dashboard se selecciona el entorno correspondiente.
+- Plantillas ofrece ocho diseños editables para impresión y redes. Puedes cambiar la paleta, ordenar capas y descargar piezas cuadradas, verticales o para historias en PNG y JPEG.
+- En Propiedades puedes cambiar un campo o combinar varios en una frase. La vista previa te lleva a la capa si un nombre largo ocupa más líneas o sale de la página.
+- Al generar varios documentos, las personas con el mismo nombre conservan archivos separados. Si falla la consulta de campos personalizados, puedes reintentar los pendientes.
+- En Pizarras, los avisos de colaboración dejan el lienzo en su sitio mientras dibujas. Si haces muchos cambios seguidos, puedes seguir editando y Clarín reintenta guardar al terminar la espera.
+
 ## 2026-12-28 · v1.0.81
 
 ### Contactos desde ChatGPT sin WhatsApp

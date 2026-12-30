@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import { X, FileText, Download, Loader2, Package, CheckSquare, Square } from 'lucide-react'
 import { api } from '@/lib/api'
-import { getAuthScope } from '@/lib/authScope'
+import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
+import { prepareDocumentRecipients, type DocumentFieldIssue } from '@/lib/documents/prepareDocumentRecipients'
 import { useDocumentLibrary } from '@/lib/documents/useDocumentLibrary'
 import type { DocumentTemplate } from '@/types/document'
 import type { Lead } from '@/types/contact'
@@ -22,7 +23,30 @@ interface Props {
   onClose: () => void
 }
 
-export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
+const BATCH_LIMIT = 50
+
+// A live page can briefly include the same opportunity twice. Distinct
+// opportunities for a shared contact still need their own copies.
+function batchRows(leads: Lead[]) {
+  const rows = new Map<string, Lead>()
+  for (const lead of leads) {
+    if (!rows.has(lead.id)) rows.set(lead.id, lead)
+    if (rows.size === BATCH_LIMIT) break
+  }
+  return Array.from(rows.values())
+}
+
+function batchSelection(rows: Lead[]) {
+  return new Map(rows.map(lead => [lead.id, lead.contact_id] as const))
+}
+
+export default function BulkGenerateDocumentModal(props: Props) {
+  const scope = useSyncExternalStore(subscribeAuthScope, getAuthScope, () => 'server')
+  if (isAuthIdentityChanging(scope)) return null
+  return <DocumentBatch key={scope} {...props} />
+}
+
+function DocumentBatch({ leads, onClose }: Props) {
   const library = useDocumentLibrary()
   const { templates, loading } = library
   const generation = useRef<AbortController | null>(null)
@@ -46,43 +70,46 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
   // Options — PNG HD is fixed; only the output packaging is configurable.
   const [outputMode] = useState<OutputMode>('zip-individual')
 
-  // Lead selection (subset from passed leads, max 50)
-  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(() => {
-    const ids = new Set<string>()
-    leads.slice(0, 50).forEach(l => ids.add(l.id))
-    return ids
-  })
+  const rows = batchRows(leads)
+  const [selection, setSelection] = useState(() => batchSelection(rows))
+  const [selectionChanged, setSelectionChanged] = useState(false)
+  const isSelected = (lead: Lead) => selection.has(lead.id) && selection.get(lead.id) === lead.contact_id
+  const selectedLeads = rows.filter(isSelected)
+  const allSelected = rows.length > 0 && selectedLeads.length === rows.length
 
   // Progress
   const [progress, setProgress] = useState<BulkProgress | null>(null)
   const [error, setError] = useState('')
-  const cancelledRef = useRef(false)
+  const [issue, setIssue] = useState<DocumentFieldIssue | null>(null)
 
+  // Never generate for a row that has disappeared, moved beyond the visible
+  // limit, or been reassigned to another contact while the modal was open.
+  useLayoutEffect(() => {
+    if (selectedLeads.length === selection.size) return
+    generation.current?.abort()
+    setSelection(batchSelection(selectedLeads))
+    setSelectionChanged(true)
+    setIssue(null)
+    setError('')
+    setProgress(null)
+    setStep(current => current === 'generating' ? 'options' : current)
+  }, [selectedLeads, selection.size])
 
-
-  const toggleLead = (id: string) => {
-    setSelectedLeadIds(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) {
-        next.delete(id)
-      } else if (next.size < 50) {
-        next.add(id)
-      }
+  const toggleLead = (lead: Lead) => {
+    setSelection(prev => {
+      const next = new Map(prev)
+      if (next.has(lead.id)) next.delete(lead.id)
+      else next.set(lead.id, lead.contact_id)
       return next
     })
   }
 
   const toggleAll = () => {
-    if (selectedLeadIds.size === Math.min(leads.length, 50)) {
-      setSelectedLeadIds(new Set())
-    } else {
-      const ids = new Set<string>()
-      leads.slice(0, 50).forEach(l => ids.add(l.id))
-      setSelectedLeadIds(ids)
-    }
+    setSelection(batchSelection(allSelected ? [] : rows))
   }
 
-  const selectedLeads = leads.filter(l => selectedLeadIds.has(l.id))
+  const failed = selectedLeads.filter(lead => issue?.failures.has(lead.id))
+  const available = selectedLeads.filter(lead => lead.contact_id && issue?.values.has(lead.contact_id))
 
   const handleGenerate = useCallback(async () => {
     if (!selectedTemplate || selectedLeads.length === 0) return
@@ -91,6 +118,10 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
     const controller = new AbortController(); generation.current = controller
     const identity = getAuthScope()
     const current = () => !controller.signal.aborted && generation.current === controller && identity === getAuthScope()
+    setSelectionChanged(false)
+    setProgress(null)
+    setError('')
+    setStep('generating')
     // Fetch full template with canvas_json (List endpoint omits it)
     let fullTemplate: typeof selectedTemplate
     try {
@@ -98,31 +129,27 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
       if (!current()) return
       if (!fullRes.success || !fullRes.data?.template) {
         setError('Error al cargar la plantilla completa')
+        setStep('options')
         return
       }
       fullTemplate = fullRes.data.template
     } catch {
+      if (!current()) return
       setError('Error al cargar la plantilla completa')
+      setStep('options')
       return
     }
 
-    setStep('generating')
-    setError('')
-    cancelledRef.current = false
-
     try {
-      // Enrich leads with custom field values for document substitution
-      const enrichedLeads = await Promise.all(selectedLeads.map(async (lead) => {
-        if (lead.contact_id && (!lead.custom_field_values || lead.custom_field_values.length === 0)) {
-          try {
-            const cfRes = await api<{ values: any[] }>(`/api/contacts/${lead.contact_id}/custom-fields`, { signal: controller.signal })
-            if (cfRes.success && Array.isArray(cfRes.data?.values)) {
-              return { ...lead, custom_field_values: cfRes.data.values }
-            }
-          } catch { /* non-critical */ }
-        }
-        return lead
-      }))
+      const prepared = await prepareDocumentRecipients(fullTemplate, selectedLeads, controller.signal, issue)
+      if (!current()) return
+      setIssue(prepared.issue)
+      // Never silently download a partial ZIP. Let the user retry the failed
+      // contacts or explicitly narrow the selection to complete documents.
+      if (prepared.issue) {
+        setStep('options')
+        return
+      }
 
       const opts: RenderOptions = {
         format: 'png',
@@ -131,13 +158,13 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
       }
 
       const onProgress = (p: BulkProgress) => {
-        if (cancelledRef.current) throw new Error('Cancelled')
+        if (!current()) throw new DOMException('Solicitud cancelada', 'AbortError')
         setProgress(p)
       }
 
       const templateName = fullTemplate.name.replace(/[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\s_-]/g, '').replace(/\s+/g, '_')
 
-      const results = await generateBulk(fullTemplate, enrichedLeads, opts, onProgress)
+      const results = await generateBulk(fullTemplate, prepared.recipients, opts, onProgress)
       if (!current()) return
       if (results.length === 1) {
         downloadBlob(results[0].blob, results[0].filename)
@@ -148,17 +175,16 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
       }
 
       onClose()
-    } catch (err: any) {
-      if (!current() || err?.message === 'Cancelled') return
+    } catch (err) {
+      if (!current()) return
       console.error('Bulk generation error:', err)
       setError('Error al generar documentos')
       setStep('options')
     }
-  }, [selectedTemplate, selectedLeads, onClose])
+  }, [selectedTemplate, selectedLeads, onClose, issue])
 
   const handleCancel = () => {
     generation.current?.abort()
-    cancelledRef.current = true
     setStep('options')
     setProgress(null)
   }
@@ -180,20 +206,20 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
               <p className="text-xs text-slate-500">{leads.length} lead{leads.length !== 1 ? 's' : ''} disponible{leads.length !== 1 ? 's' : ''}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 hover:bg-slate-100 rounded-lg transition">
+          <button onClick={onClose} aria-label="Cerrar" className="p-1.5 hover:bg-slate-100 rounded-lg transition">
             <X className="w-4 h-4 text-slate-400" />
           </button>
         </div>
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          <div className="space-y-2">
+          {step === 'template' && <div className="space-y-2">
             <input aria-label="Buscar plantillas" value={library.query} maxLength={256} onChange={e => library.setQuery(e.target.value)} placeholder="Buscar plantillas" className="min-h-11 w-full rounded-xl border border-slate-200 px-3 text-sm" />
             {library.pending && <p role="status" className="text-xs text-slate-500">Buscando…</p>}
             {library.error && <div role="alert" className="text-sm text-rose-700">{library.error}<button onClick={() => void library.retry()} className="ml-2 min-h-11 underline">Reintentar</button></div>}
             {library.cursor && <button disabled={loading} onClick={() => void library.loadMore()} className="min-h-11 rounded-xl border border-slate-200 px-3 text-sm disabled:opacity-40">Cargar más plantillas</button>}
-          </div>
-          {loading && !templates.length ? (
+          </div>}
+          {step === 'template' && loading && !templates.length ? (
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-6 h-6 text-emerald-500 animate-spin" />
             </div>
@@ -239,7 +265,7 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
                     {templates.map(t => (
                       <button
                         key={t.id}
-                        onClick={() => setSelectedTemplate(t)}
+                        onClick={() => { setSelectedTemplate(t); setError('') }}
                         className={`flex flex-col items-start p-3 rounded-xl border-2 transition text-left ${
                           selectedTemplate?.id === t.id
                             ? 'border-emerald-500 bg-emerald-50'
@@ -276,37 +302,58 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-xs font-medium text-slate-600">
-                    Leads seleccionados ({selectedLeadIds.size}/{Math.min(leads.length, 50)})
+                    Leads seleccionados ({selectedLeads.length}/{rows.length})
                   </label>
                   <button
+                    disabled={!rows.length}
                     onClick={toggleAll}
                     className="text-xs text-emerald-600 hover:text-emerald-700 font-medium"
                   >
-                    {selectedLeadIds.size === Math.min(leads.length, 50) ? 'Deseleccionar todos' : 'Seleccionar todos'}
+                    {allSelected ? 'Deseleccionar todos' : 'Seleccionar todos'}
                   </button>
                 </div>
                 <div className="border border-slate-200 rounded-xl max-h-40 overflow-y-auto">
-                  {leads.slice(0, 50).map(l => (
+                  {!rows.length && <p role="status" className="p-3 text-sm text-slate-600">Ya no hay destinatarios disponibles.</p>}
+                  {rows.map(l => (
                     <button
                       key={l.id}
-                      onClick={() => toggleLead(l.id)}
+                      aria-pressed={isSelected(l)}
+                      onClick={() => toggleLead(l)}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-slate-50 transition text-sm border-b border-slate-50 last:border-b-0"
                     >
-                      {selectedLeadIds.has(l.id) ? (
+                      {isSelected(l) ? (
                         <CheckSquare className="w-4 h-4 text-emerald-500 flex-shrink-0" />
                       ) : (
                         <Square className="w-4 h-4 text-slate-300 flex-shrink-0" />
                       )}
                       <span className="text-slate-700 truncate">{l.name} {l.last_name || ''}</span>
+                      {issue?.failures.has(l.id) && <span className="text-xs text-amber-800" title={issue.failures.get(l.id)}>Pendiente</span>}
                       {l.phone && <span className="text-slate-400 text-xs ml-auto flex-shrink-0">{l.phone}</span>}
                     </button>
                   ))}
                 </div>
-                {leads.length > 50 && (
-                  <p className="text-[10px] text-amber-600 mt-1">Máximo 50 leads por lote. Mostrando los primeros 50.</p>
+                {leads.length > BATCH_LIMIT && (
+                  <p className="text-[10px] text-amber-600 mt-1">Máximo {BATCH_LIMIT} leads por lote. Mostrando los primeros {BATCH_LIMIT}.</p>
+                )}
+                {selectionChanged && rows.length > 0 && (
+                  <p role="alert" className="mt-2 text-sm text-amber-900">Cambió la lista de destinatarios. Revisa la selección antes de generar los documentos.</p>
                 )}
               </div>
 
+              {failed.length > 0 && !error && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+                  <div role="alert">
+                    <p className="font-medium">{failed.length === 1 ? '1 documento pendiente' : `${failed.length} documentos pendientes`}</p>
+                    <p>{Array.from(new Set(failed.map(lead => issue?.failures.get(lead.id)))).join(' ')}</p>
+                  </div>
+                  {available.length > 0 && (
+                    <button type="button" className="mt-1 min-h-11 text-left font-medium underline underline-offset-2"
+                      onClick={() => setSelection(batchSelection(available))}>
+                      {available.length === 1 ? 'Seleccionar solo el disponible' : `Seleccionar solo los ${available.length} disponibles`}
+                    </button>
+                  )}
+                </div>
+              )}
               {/* Format & Quality — fixed to PNG HD, ZIP output */}
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
                 Los documentos se generarán como <span className="font-medium text-slate-800">PNG en alta calidad</span> y se entregarán
@@ -316,7 +363,7 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
           )}
 
           {error && (
-            <p className="text-xs text-red-500 bg-red-50 px-3 py-2 rounded-lg">{error}</p>
+            <p role="alert" className="text-sm text-rose-800 bg-rose-50 px-3 py-2 rounded-lg">{error}</p>
           )}
         </div>
 
@@ -325,7 +372,7 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
           <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between">
             {step === 'options' ? (
               <button
-                onClick={() => setStep('template')}
+                onClick={() => { setIssue(null); setError(''); setStep('template') }}
                 className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg transition"
               >
                 ← Volver
@@ -351,11 +398,11 @@ export default function BulkGenerateDocumentModal({ leads, onClose }: Props) {
               ) : (
                 <button
                   onClick={handleGenerate}
-                  disabled={selectedLeadIds.size === 0}
+                  disabled={selectedLeads.length === 0}
                   className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Download className="w-4 h-4" />
-                  Generar {selectedLeadIds.size} documento{selectedLeadIds.size !== 1 ? 's' : ''}
+                  {failed.length || error ? 'Reintentar' : `Generar ${selectedLeads.length} documento${selectedLeads.length !== 1 ? 's' : ''}`}
                 </button>
               )}
             </div>
