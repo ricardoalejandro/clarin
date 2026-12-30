@@ -31,7 +31,7 @@ function fixture(empty: boolean): Snapshot {
   }
   return {
     account_id: account, model: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
-    encryption_ready: true, max_bots: 20, trial_limit: 50, account_limit: 1000,
+    encryption_ready: true, max_bots: 20, trial_limit: 1000, account_limit: 1000,
     state: {
       configured: !empty, key_revision: empty ? 0 : 1, requests: empty ? 0 : 31, trials: empty ? 0 : 4,
       lines: [{ ...line, active_bot_id: empty ? '' : 'luna' }, qr],
@@ -141,23 +141,27 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
           questions.push({ question: body.question, history: body.history })
           const request = body.question === 'Quiero hablar con un asesor'
           const pending = body.awaiting_confirmation && body.confirmation_token === 'synthetic-trial-token'
+          const ambiguous = !!pending && body.question === 'ok'
           const accepted = !!pending && ['Sí', 'Sí, por favor'].includes(body.question)
           const declined = !!pending && body.question === 'No, gracias'
           const policy = body.question === 'Solicito un reembolso'
-          const local = request || accepted || declined
-          const missing = !local && !policy && bot.profile.knowledge === 'test' && body.question === '¿En qué horario atienden?'
-          const prompt = request || policy || missing
+          const local = body.question === 'STOP'
+          const missing = bot.profile.knowledge === 'test' && body.question === '¿En qué horario atienden?'
+          const prompt = request || ambiguous || policy || missing
+          const clarify = !pending && body.question === 'Sí'
+          const outcome = local ? 'opt_out' : accepted ? 'accepted' : declined ? 'declined' : prompt ? 'offer' : clarify ? 'clarify' : 'answer'
           if (!local) {
             data.requests++
             data.trials++
           }
-          if (!local && !policy) bot.tested = true
+          if (outcome === 'answer' || outcome === 'clarify') bot.tested = true
           const answer = '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
-          const text = missing ? missingHours : prompt ? bot.profile.handoff_prompt || defaultPrompt :
-            declined ? 'Seguimos por aquí.' : accepted ? bot.profile.handoff_notice || defaultNotice : answer
-          const handoff_reason = accepted ? 'accepted' : declined ? 'declined' : request ? 'requested' : policy ? 'policy' : undefined
-          result = { local, knowledge_version: local ? undefined : 'f'.repeat(64), confirmation_token: prompt ? 'synthetic-trial-token' : undefined,
-            reply: { text, handoff: accepted, awaiting_confirmation: prompt || undefined, handoff_reason } }
+          const text = local ? '' : missing ? missingHours : prompt ? bot.profile.handoff_prompt || defaultPrompt :
+            declined ? 'Entendido, seguimos por aquí. ¿En qué puedo ayudarte?' : accepted ? bot.profile.handoff_notice || defaultNotice :
+              clarify ? '¿A qué te refieres?' : answer
+          const handoff_reason = local || accepted || declined ? outcome : request || ambiguous ? 'requested' : policy ? 'policy' : undefined
+          result = { local, outcome, knowledge_version: local ? undefined : 'f'.repeat(64), confirmation_token: prompt ? 'synthetic-trial-token' : undefined,
+            reply: { text, handoff: accepted || local, awaiting_confirmation: prompt || undefined, handoff_reason } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
           expect(body.settings.confirmed).toBe(true)
@@ -306,7 +310,7 @@ for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat
   await capture(page, 'sin-linea-' + width)
   await nav(page, /Perfil/).click()
   await page.getByRole('radio', { name: /Sol/ }).locator('..').click()
-  await button(page, /^Guardar/).click()
+  await button(page, /^Guardar( borrador)?$/).click()
   await expect(trial).toContainText('GPT-6.2 Sol')
   await expect(trial.getByRole('log')).not.toContainText('Miraflores')
   expect(bot.tested).toBe(false)
@@ -558,6 +562,8 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   await expect(input).toHaveValue(hours)
   await input.press('Enter')
   await expect(log).toContainText(missingHours)
+  await expect(log).toContainText('Ofrece atención humana')
+  expect(app.data.bots[0].tested).toBe(false)
   await expect(handoff).toHaveCount(0)
   await expect(input).toBeFocused()
   await expect(input).toHaveValue('')
@@ -570,10 +576,11 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   await input.fill('Sí')
   await input.press('Enter')
   await expect(handoff).toBeVisible()
-  await expect(log).toContainText('Sin consumo de OpenAI')
+  await expect(log).not.toContainText('Sin consumo de OpenAI')
+  await expect(log).toContainText('Acepta el pase')
   await expect(log).toContainText(defaultNotice)
   expect(app.questions.at(-1)).toEqual({ question: 'Sí', history: [] })
-  expect(app.data.trials).toBe(6)
+  expect(app.data).toMatchObject({ trials: 7, requests: 34 })
   await input.fill('Quiero hablar con un asesor')
   await input.press('Enter')
   await expect(button(page, 'Sí, por favor')).toBeVisible()
@@ -582,7 +589,8 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   await input.press('Enter')
   await expect(handoff).toHaveCount(2)
   expect(app.questions.at(-1)?.history).toEqual([])
-  expect(app.data.trials).toBe(6)
+  expect(app.data).toMatchObject({ trials: 9, requests: 36 })
+  expect(app.data.bots[0].tested).toBe(false)
   await expect(button(page, hours)).toBeInViewport()
   await capture(page, 'derivacion-privada-' + width)
   await button(page, hours).click()
@@ -938,7 +946,7 @@ for (const [width, kind] of [
   await expect(input).toHaveValue(question)
   for (const control of [alert, input, submit]) await expect(control).toBeInViewport({ ratio: 0.99 })
   if (width === 1440 || await page.getByRole('progressbar', { name: 'Cupo diario de la cuenta' }).isVisible()) {
-    await expect(page.getByText('Privadas 5/50')).toBeVisible()
+    await expect(page.getByText('Privadas 5/1000')).toBeVisible()
   }
   await capture(page, 'prueba-fallida-' + width)
   expect(app.actions).toEqual(['failed-test'])
@@ -950,12 +958,34 @@ for (const [width, kind] of [
   app.verify()
 })
 
+test('Agentes · el uso de la cuenta también limita las consultas privadas', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const trial = page.getByRole('region', { name: 'Prueba privada' })
+  const input = trial.getByRole('textbox', { name: 'Pregunta de prueba' })
+  app.data.requests = 999
+  await button(page, 'Actualizar agentes').click()
+  await expect(trial).toContainText('Queda 1 consulta privada hoy')
+  await input.fill('Quiero hablar con un asesor')
+  await input.press('Enter')
+  await expect(trial).toContainText(defaultPrompt)
+  await expect(page.getByText('Privadas 5/1000')).toBeVisible()
+  await expect(trial.getByText('Se agotó el cupo diario de pruebas.')).toBeVisible()
+  await input.fill('Sí')
+  await expect(button(page, 'Enviar prueba a OpenAI')).toBeDisabled()
+  await input.press('Enter')
+  await expect(input).toHaveValue('Sí')
+  await expect(trial.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  expect(app.data).toMatchObject({ trials: 5, requests: 1000 })
+  expect(app.actions).toEqual(['test'])
+  app.verify()
+})
+
 test('Agentes · mantiene el error de clave al consumir la última prueba privada', async ({ page }) => {
   const app = await openStudio(page, 1440, 'private')
-  app.data.trials = 49
-  app.data.requests = 49
+  app.data.trials = 999
+  app.data.requests = 999
   await button(page, 'Actualizar agentes').click()
-  await expect(page.getByText('Privadas 49/50')).toBeVisible()
+  await expect(page.getByText('Privadas 999/1000')).toBeVisible()
   const reason = 'OpenAI rechazó la clave. Revisa sus permisos para usar el modelo.'
   await page.route('**/api/ai-bots/luna/test', route => {
     app.actions.push('failed-test')
@@ -968,7 +998,7 @@ test('Agentes · mantiene el error de clave al consumir la última prueba privad
   const question = '¿En qué horario atienden?'
   await input.fill(question)
   await input.press('Enter')
-  await expect(page.getByText('Privadas 50/50')).toBeVisible()
+  await expect(page.getByText('Privadas 1000/1000')).toBeVisible()
   await expect(trial.getByRole('alert')).toHaveText(reason)
   await expect(trial.getByText('Se agotó el cupo diario de pruebas.')).toBeVisible()
   await expect(trial.getByText(/Derivación simulada/)).toHaveCount(0)
@@ -1127,8 +1157,64 @@ test('Agentes · el modo antiguo directo pide consentimiento y conserva el aviso
   await input.press('Enter')
   await expect(log).toContainText(original.profile.handoff_notice!)
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
+  await expect(log).not.toContainText('Sin consumo de OpenAI')
+  expect(app.data).toMatchObject({ trials: 6, requests: 33 })
   expect(app.data.bots[0]).toEqual(original)
   expect(app.actions).toEqual(['test', 'test'])
+  app.verify()
+})
+
+test('Agentes · un «ok» vuelve a preguntar y un cambio de tema deja sin efecto la oferta', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const log = page.getByRole('log', { name: 'Mensajes de prueba' })
+  const input = page.getByLabel('Pregunta de prueba')
+  const ask = async (text: string, pending: boolean) => {
+    const posted = page.waitForRequest(req => req.url().endsWith('/api/ai-bots/luna/test'))
+    await input.fill(text)
+    await input.press('Enter')
+    const body = (await posted).postDataJSON()
+    expect(!!body.awaiting_confirmation).toBe(pending)
+    expect(body.confirmation_token).toBe(pending ? 'synthetic-trial-token' : undefined)
+    await expect(input).toHaveValue('')
+  }
+  await ask('Quiero hablar con un asesor', false)
+  await ask('ok', true)
+  await expect(log.getByText(defaultPrompt, { exact: true })).toHaveCount(2)
+  await expect(button(page, 'Sí, por favor')).toBeVisible()
+  await ask('¿En qué horario atienden?', true)
+  await expect(log).toContainText('Miraflores')
+  await expect(button(page, 'Sí, por favor')).toHaveCount(0)
+  await ask('Sí', false)
+  await expect(log).toContainText('Pide una aclaración')
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  await expect(log).not.toContainText(defaultNotice)
+  expect(app.questions.at(-1)?.history).toEqual([{ question: '¿En qué horario atienden?', answer: expect.stringContaining('Miraflores') }])
+  expect(app.data).toMatchObject({ trials: 8, requests: 35 })
+  expect(app.actions).toEqual(['test', 'test', 'test', 'test'])
+  app.verify()
+})
+
+test('Agentes · STOP y la validación local de credenciales no consumen consultas ni certifican el borrador', async ({ page }) => {
+  const app = await openStudio(page, 1440, 'private')
+  const trial = page.getByRole('region', { name: 'Prueba privada' })
+  const log = trial.getByRole('log')
+  const input = trial.getByLabel('Pregunta de prueba')
+  await input.fill('STOP')
+  await input.press('Enter')
+  await expect(log).toContainText('Solicita la baja')
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  const reason = 'Indica una pregunta de hasta 2000 caracteres sin incluir claves.'
+  await page.route('**/api/ai-bots/luna/test', route => {
+    expect(route.request().postDataJSON().history).toEqual([])
+    return route.fulfill({ status: 400, json: { success: false, error: reason } })
+  }, { times: 1 })
+  const fake = 'sk-' + 'x'.repeat(24)
+  await input.fill(fake)
+  await input.press('Enter')
+  await expect(trial.getByRole('alert')).toHaveText(reason)
+  await expect(log).not.toContainText(fake)
+  expect(app.data).toMatchObject({ trials: 4, requests: 31 })
+  expect(app.data.bots[0].tested).toBe(false)
   app.verify()
 })
 
@@ -1137,6 +1223,7 @@ test('Agentes · prepara la confirmación, espera una respuesta y muestra el avi
   const bot = app.data.bots[0]
   const publication = structuredClone(bot.publication)
   const initialTrials = app.data.trials
+  const initialRequests = app.data.requests
   const prompt = 'Una persona puede tardar unos minutos. ¿Quieres continuar?'
   const notice = 'Avisamos al equipo. Te responderán por aquí en unos minutos.'
   const request = 'Quiero hablar con un asesor'
@@ -1184,7 +1271,8 @@ test('Agentes · prepara la confirmación, espera una respuesta y muestra el avi
   await expect(log.getByText(prompt)).toBeVisible()
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
   await ask('No, gracias', true)
-  await expect(log.getByText('Seguimos por aquí.')).toBeVisible()
+  await expect(log.getByText('Entendido, seguimos por aquí. ¿En qué puedo ayudarte?')).toBeVisible()
+  await expect(log.getByText('Rechaza el pase')).toBeVisible()
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
   await ask(request, false)
   await ask('Sí, por favor', true)
@@ -1206,7 +1294,7 @@ test('Agentes · prepara la confirmación, espera una respuesta y muestra el avi
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
   expect(bot.tested).toBe(false)
   expect(bot.publication).toEqual(publication)
-  expect(app.data.trials).toBe(initialTrials)
+  expect(app.data).toMatchObject({ trials: initialTrials + 6, requests: initialRequests + 6 })
   expect(app.actions).toEqual(['save', 'test', 'test', 'test', 'test', 'save', 'test', 'test'])
   app.verify()
 })
@@ -1355,6 +1443,8 @@ for (const width of [375, 1440]) test('Agentes · revisa una imagen y responde c
       expect(req.method()).toBe('POST')
       expect(req.postDataJSON()).toMatchObject({ confirmed: true, key_revision: app.data.key_revision })
       reads++
+      app.data.requests++
+      app.data.trials++
       return route.fulfill({ json: { account_id: account, id: image.id, text: description } })
     }
     if (suffix === '/' + image.id) {
@@ -1372,7 +1462,11 @@ for (const width of [375, 1440]) test('Agentes · revisa una imagen y responde c
   })
   await page.route('**/api/ai-bots/luna/test', route => {
     expect(route.request().postDataJSON().question).toBe('¿Me envías el afiche de Faro?')
-    return route.fulfill({ json: { reply: { text: description, handoff: false, image_id: image.id } } })
+    app.data.requests++
+    app.data.trials++
+    app.data.bots[0].tested = true
+    return route.fulfill({ json: { local: false, outcome: 'image', knowledge_version: 'f'.repeat(64),
+      reply: { text: description, handoff: false, image_id: image.id } } })
   })
   await button(page, 'Ajolote').click()
   await nav(page, /Conocimiento/).click()
@@ -1389,6 +1483,8 @@ for (const width of [375, 1440]) test('Agentes · revisa una imagen y responde c
   expect(reads).toBe(0)
   await button(page, 'Enviar a OpenAI').click()
   await expect(page.getByLabel('Texto sugerido')).toHaveValue(description)
+  expect(app.data).toMatchObject({ trials: 5, requests: 32 })
+  expect(app.data.bots[0].tested).toBe(false)
   await button(page, 'Aplicar a la ficha').click()
   await page.getByLabel(/^Cuándo enviar la imagen/).fill(rule)
   await button(page, /^Guardar/).click()
@@ -1402,6 +1498,8 @@ for (const width of [375, 1440]) test('Agentes · revisa una imagen y responde c
   await button(page, 'Enviar prueba a OpenAI').click()
   const log = page.getByRole('log', { name: 'Mensajes de prueba' })
   await expect(log).toContainText(description)
+  await expect(log).toContainText('Adjunta una imagen')
+  expect(app.data).toMatchObject({ trials: 6, requests: 33 })
   const preview = log.getByRole('button', { name: 'Ampliar ' + image.name })
   await expect(preview.locator('img')).toHaveJSProperty('naturalWidth', 640)
   await preview.click()

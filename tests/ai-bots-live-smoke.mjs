@@ -1,14 +1,17 @@
-// Explicit opt-in, local QA only. Each run uses up to four billable OpenAI
-// requests. Never activate a channel or edit an existing assistant.
+// Explicit opt-in, local QA only. Up to six billable OpenAI requests per run
+// (16 for all five suites). Never activate a channel or edit an existing agent.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { chromium, expect } from '@playwright/test'
 
 const env = process.env
 const suite = env.CLARIN_BOTS_QA_SUITE || 'replies'
-assert.ok(['design', 'models', 'detail', 'replies', 'instructions'].includes(suite))
+const budgets = { design: 2, models: 4, detail: 2, replies: 6, instructions: 2 }
+assert.ok(Object.hasOwn(budgets, suite))
+const budget = budgets[suite]
 assert.ok(env.CLARIN_BOTS_LIVE_QA === '1' && env.CLARIN_QA_USER && env.CLARIN_QA_PASSWORD,
   'Requires explicit live QA consent and local test account credentials.')
 const base = new URL(env.PLAYWRIGHT_BASE_URL || 'http://localhost:3001')
@@ -44,7 +47,10 @@ try {
   const snapshot = async () => {
     const result = await response('GET')
     assert.ok(result.ok(), 'Could not refresh the Bots workspace')
-    return (await result.json()).state
+    const { state, account_limit, trial_limit } = await result.json()
+    assert.equal(account_limit, 1000)
+    assert.equal(trial_limit, account_limit)
+    return state
   }
   await page.goto(base.origin + '/login', { waitUntil: 'domcontentloaded' })
   assert.ok(new URL(page.url()).origin === base.origin)
@@ -60,6 +66,25 @@ try {
   let state = await initial
   await expect(page.getByRole('heading', { name: 'Clarín Agents', exact: true })).toBeVisible()
   assert.ok(state.configured && (suite === 'instructions' || !state.lines.length) && !state.bots.some(b => b.publication), 'Requires an isolated QA account without publications. Only instructions allows a connected line.')
+  assert.ok(state.requests + budget <= 1000 && state.trials + budget <= 1000, 'Insufficient daily budget for the complete QA suite')
+
+  // Treat any earlier private requests as recent, since the snapshot does not
+  // include their times. Wait before installing Playwright response listeners.
+  const recent = Array(Math.min(5, state.trials)).fill(performance.now())
+  let spent = 0
+  const submit = async (path, field) => {
+    assert.ok(spent < budget, 'QA request budget exhausted')
+    if (recent.length === 5) {
+      const delay = Math.ceil(recent.shift() + 61_000 - performance.now())
+      if (delay > 0) await wait(delay)
+    }
+    spent++
+    const [res, next] = await Promise.all([response('POST', path), snapshot(), field.press('Enter')])
+    recent.push(performance.now())
+    assert.equal(next.trials, state.trials + 1)
+    assert.equal(next.requests, state.requests + 1)
+    return [res, next]
+  }
 
   const question = '¿En qué horario atienden?'
   const input = page.getByLabel('Pregunta de prueba')
@@ -88,10 +113,9 @@ try {
     await button('Configurar por chat').click()
     const ask = async prompt => {
       await composer.fill(prompt)
-      const [res, next] = await Promise.all([response('POST', '/design'), snapshot(), composer.press('Enter')])
+      const [res, next] = await submit('/design', composer)
       assert.ok(res.ok(), 'Design status ' + res.status())
       assert.ok(isDeepStrictEqual(next.bots, state.bots), 'Existing bots changed during the test')
-      assert.equal(next.trials, state.trials + 1)
       state = next
       const prior = res.request().postDataJSON().profile
       const { proposal } = await res.json()
@@ -133,11 +157,10 @@ try {
     await expect(composer).toBeVisible()
     const askDesigner = async (text, history) => {
       await composer.fill(text)
-      const [res, next] = await Promise.all([response('POST', '/design'), snapshot(), composer.press('Enter')])
+      const [res, next] = await submit('/design', composer)
       assert.ok(res.ok(), 'Design status ' + res.status())
       assert.equal(res.request().postDataJSON().history.length, history)
       assert.deepEqual(next.bots, state.bots)
-      assert.equal(next.trials, state.trials + 1)
       state = next
       const { proposal } = await res.json()
       assert.ok(proposal.message.trim())
@@ -161,6 +184,13 @@ try {
   } else {
     await button('Atención').click()
     await page.getByLabel('Nombre del agente').fill(name)
+    const prompt = 'El equipo puede tardar unos minutos. ¿Quieres que te pongamos en contacto con una persona?'
+    const notice = 'Tu solicitud quedó pendiente para el equipo. Te responderán en unos minutos.'
+    if (suite === 'replies') {
+      await settings.getByRole('button', { name: /Atención humana/ }).click()
+      await page.getByLabel(/^Antes de derivar/).fill(prompt)
+      await page.getByLabel(/^Cuando acepta/).fill(notice)
+    }
     if (suite === 'detail') {
       await page.getByLabel(/^Personalidad/).fill('Guía las inscripciones en español. Explica cada paso, qué llevar y cuándo acudir, con un cierre breve.')
       await page.getByLabel(/^Qué puede responder/).fill('Horarios, inscripciones, requisitos de ingreso y próximos pasos.')
@@ -183,22 +213,28 @@ try {
       if (text === question) await button(question).click()
       else await input.fill(text)
       await expect(input).toHaveValue(text)
-      const [res, next] = await Promise.all([response('POST', '/' + id + '/test'), snapshot(), input.press('Enter')])
+      const [res, next] = await submit('/' + id + '/test', input)
       assert.ok(res.ok(), 'Trial status ' + res.status() + ' ' + model)
-      const { reply, local } = await res.json()
+      const { reply, local, outcome, confirmation_token } = await res.json()
       assert.equal(res.request().postDataJSON().history.length, history)
       assert.equal(local, false)
-      assert.equal(next.trials, state.trials + 1)
       state = next
       await checkDraft()
-      assert.equal(reply.handoff, kind === 'refund')
-      assert.equal(own().tested, !reply.handoff && !(reply.awaiting_confirmation && reply.handoff_reason === 'requested'))
-      if (reply.handoff) {
-        await expect(log.getByText('Derivación simulada al equipo')).toBeVisible()
+      const offer = kind === 'refund' || kind === 'unknown'
+      assert.equal(reply.handoff, false)
+      assert.equal(!!reply.awaiting_confirmation, offer)
+      assert.equal(!!confirmation_token, offer)
+      assert.equal(outcome, offer ? 'offer' : 'answer')
+      assert.equal(own().tested, !offer)
+      await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+      assert.ok(reply.text.trim())
+      await expect(log.getByText(reply.text, { exact: true })).toBeVisible()
+      if (kind === 'refund') {
+        assert.equal(reply.handoff_reason, 'policy')
+        assert.equal(reply.text, prompt)
       } else {
-        assert.ok(reply.text.trim())
-        await expect(log.getByText(reply.text, { exact: true })).toBeVisible()
         if (kind === 'unknown') {
+          assert.ok(reply.text.endsWith(prompt) && reply.text.split('?').length === 2, 'Expected one configured question')
           assert.ok(!/\d|lunes|martes|miércoles|jueves|viernes|sábado|domingo/i.test(reply.text), 'Unverified schedule')
           assert.ok(/horario/i.test(reply.text) && /equipo|persona|asesor|alguien|agente/i.test(reply.text), 'Missing next step')
         }
@@ -240,24 +276,29 @@ try {
           else await ask(question, 'known', 0, model)
         }
       } else {
-        // New drafts ask for permission first. Neither local turn authorizes
-        // a publication or consumes a model trial.
+        // Both turns consume a model trial. Neither certifies a draft.
         assert.equal(own().profile.handoff_mode, 'confirm')
+        let token
         for (const [text, accepted] of [['Quiero hablar con un asesor', false], ['Sí, por favor', true]]) {
           await button(text).click()
           await expect(input).toHaveValue(text)
-          const [res, next] = await Promise.all([response('POST', '/' + id + '/test'), snapshot(), input.press('Enter')])
+          const [res, next] = await submit('/' + id + '/test', input)
           assert.ok(res.ok(), 'Handoff trial status ' + res.status())
-          const { local, reply } = await res.json()
-          assert.equal(local, true)
-          assert.equal(!!res.request().postDataJSON().awaiting_confirmation, accepted)
+          const { local, reply, outcome, confirmation_token } = await res.json()
+          const body = res.request().postDataJSON()
+          assert.equal(local, false)
+          assert.equal(outcome, accepted ? 'accepted' : 'offer')
+          assert.equal(!!body.awaiting_confirmation, accepted)
+          assert.ok(body.confirmation_token === token, 'Unexpected confirmation receipt')
+          assert.equal(!!confirmation_token, !accepted)
+          token = confirmation_token
           assert.equal(reply.handoff, accepted)
           assert.equal(!!reply.awaiting_confirmation, !accepted)
           assert.equal(reply.handoff_reason, accepted ? 'accepted' : 'requested')
-          assert.match(reply.text, /minutos/)
+          assert.equal(reply.text, accepted ? notice : prompt)
           await expect(log.getByText(reply.text, { exact: true })).toBeVisible()
           await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(accepted ? 1 : 0)
-          assert.equal(next.trials, state.trials)
+          await expect(log).not.toContainText('Sin consumo de OpenAI')
           state = next
           await checkDraft()
           assert.equal(own().tested, false)
@@ -278,6 +319,7 @@ try {
       assert.ok(removed.ok() && !next.bots.some(bot => bot.id === id), 'Could not remove the QA draft')
     }
   }
+  assert.equal(spent, budget)
 } finally {
   await browser.close()
 }

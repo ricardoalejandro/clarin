@@ -1,6 +1,6 @@
 # Plan manual de publicación de Estudio Meta, Coexistencia y Clarín Agents
 
-La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json), [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json), [atención e imágenes de agentes](../../deploy/portainer/changes/20270103-agentes-atencion.json) y [contexto y pruebas privadas](../../deploy/portainer/changes/20270104-agentes-contexto.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
+La rama parte de `367ee36`. Este documento prepara una revisión. No acredita el estado instalado ni autoriza la publicación o la reversión. La entrega incluye los manifiestos de [Estudio Meta](../../deploy/portainer/changes/20270101-estudio-meta.json), [Clarín Agents](../../deploy/portainer/changes/20270102-clarin-agents.json), [atención e imágenes de agentes](../../deploy/portainer/changes/20270103-agentes-atencion.json), [contexto y pruebas privadas](../../deploy/portainer/changes/20270104-agentes-contexto.json) y [consentimiento y cupo privado](../../deploy/portainer/changes/20270105-agentes-intencion.json), las [comprobaciones del laboratorio](estudio-meta-qa.md) y las reglas de [operación de Clarín](../../deploy/portainer/OPERATIONS.md).
 
 ## Por qué se requiere una revisión aparte
 
@@ -51,6 +51,8 @@ La comprobación cruzada del inventario público de dependencias de Pizarras en 
 | `202701040001_ai_agent_quality_cases` | Tabla adicional por cuenta y agente para preguntas ficticias. Verificar el índice de duplicados, permisos y eliminación con el agente. Comprobar que una comparación no certifica el borrador ni altera el piloto. |
 
 No se requiere ejecutar una carga manual de datos de clientes ni un proceso independiente de inicialización. Comprobar el registro Goose y cada postcondición. Los permisos de uso y de publicación deben revisarse en los roles de cada cuenta.
+
+La actualización de consentimiento y cupo no añade migraciones. Verificar la misma revisión en toda la flota antes de admitir nuevos mensajes. En una prueba privada, revisar que el pase use los textos guardados, que una corrección cancele la aceptación y que cada turno interpretado reserve una única consulta. Confirmar el límite privado de 1000 dentro del total diario de la cuenta y la protección de 5 por minuto. Revisar los presupuestos de OpenAI antes de ampliar el uso.
 
 ## Si hay que detener el pase
 

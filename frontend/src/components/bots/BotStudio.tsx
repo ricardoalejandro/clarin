@@ -41,14 +41,21 @@ const pages = [
 
 function Consumption({ data }: { data: Snapshot }) {
   return <div className="space-y-2">
-    <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
-      <Gauge aria-hidden size={15} />Consultas de hoy
-      <span className="ml-auto text-[11px] font-normal text-slate-500">UTC</span>
-    </div>
+    <details className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-1 text-xs font-medium text-slate-700 hover:text-emerald-800 focus-visible:outline-emerald-700">
+        <Gauge aria-hidden size={15} />Consultas de hoy
+        <span className="ml-auto text-[11px] font-normal text-slate-500">UTC</span>
+        <ChevronDown size={14} aria-hidden className="motion-safe:transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="space-y-1 py-2 text-xs leading-4 text-slate-600">
+        <p>WhatsApp comparte el cupo diario con las pruebas, la configuración por chat y la lectura de imágenes.</p>
+        <p>Hasta 5 consultas privadas por minuto. El cupo se renueva a las 00:00 UTC.</p>
+      </div>
+    </details>
     <progress aria-label="Cupo diario de la cuenta" className="block h-1.5 w-full overflow-hidden rounded-full accent-emerald-600 [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-emerald-600" max={data.account_limit} value={data.state.requests} />
     <div className="flex flex-wrap justify-between gap-1 text-[11px] tabular-nums text-slate-500">
       <span>{data.state.requests} de {data.account_limit}</span>
-      <span title="Configuración por chat y pruebas privadas">Privadas {data.state.trials}/{data.trial_limit}</span>
+      <span title="Pruebas, configuración por chat y lectura de imágenes">Privadas {data.state.trials}/{data.trial_limit}</span>
     </div>
   </div>
 }

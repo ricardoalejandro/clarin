@@ -279,6 +279,12 @@ export function trialFailure(data?: unknown, status?: number) {
   return 'No se pudo confirmar la respuesta de OpenAI. Puedes reenviar la pregunta en unos instantes.'
 }
 
+// Private requests are part of the account total. Never imply a second
+// independent allowance or show more trials than the server can reserve.
+export function privateRemaining({ state, trial_limit, account_limit }: Snapshot) {
+  return Math.max(0, Math.min(trial_limit - state.trials, account_limit - state.requests))
+}
+
 export function trialHistory(turns: TrialTurn[]) {
   const trim = (value: string) => Array.from(value).slice(0, 600).join('')
   return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1)

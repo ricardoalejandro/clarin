@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, matchesActivation, modelChoices, parsePilot, prepareActivation,
-  profileComplete, recoverAsNewDraft, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
+  profileComplete, privateRemaining, recoverAsNewDraft, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
 } from './botStudio'
 
 const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
@@ -17,6 +17,17 @@ const initial: Snapshot = {
 const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }
 
 describe('Configuración de asistentes de WhatsApp', () => {
+  it('cuenta las consultas privadas dentro del cupo común y respeta el límite de la cuenta', () => {
+    const count = (trials: number, requests: number) =>
+      privateRemaining({ ...initial, trial_limit: 1000, state: { ...initial.state, trials, requests } })
+    expect(count(0, 0)).toBe(1000)
+    expect(count(40, 48)).toBe(952)
+    expect(count(50, 50)).toBe(950)
+    expect(count(999, 999)).toBe(1)
+    expect(count(1, 1000)).toBe(0)
+    expect(count(1001, 1001)).toBe(0)
+    expect(privateRemaining(initial)).toBe(49)
+  })
   it('respeta los modelos del servidor y compara el modelo anterior como Luna', () => {
     expect(modelChoices(initial).map(item => item.name)).toEqual(['GPT-6 Luna'])
     const models = [initial.model, 'gpt-6.2-sol']

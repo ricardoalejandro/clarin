@@ -175,7 +175,7 @@ func (s *Server) describeAIImage(read aiImageReader) fiber.Handler {
 		var text string
 		if err == nil {
 			text, err = read(ctx, key, in.Model, a.MIME(), data)
-			if err == nil && (strings.TrimSpace(text) == "" || !domain.SafeAIBotText(text, 2400) || strings.Contains(text, key) || domain.AIBotUnsafeImageText(text)) {
+			if err == nil && (strings.TrimSpace(text) == "" || !domain.SafeAIBotText(text, 2400) || strings.Contains(text, key)) {
 				err = aibot.ErrUnsafe
 			}
 		}

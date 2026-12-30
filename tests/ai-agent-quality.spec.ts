@@ -16,7 +16,7 @@ const get = (parent: Page | Locator, name: string) => parent.getByRole('button',
 
 async function fixture(page: Page, rows: QualityCase[] = []) {
   const snapshot: Snapshot = {
-    account_id: account, model: 'gpt-6.1-terra', encryption_ready: true, account_limit: 1000, trial_limit: 50, max_bots: 20,
+    account_id: account, model: 'gpt-6.1-terra', encryption_ready: true, account_limit: 1000, trial_limit: 1000, max_bots: 20,
     state: {
       configured: true, key_revision: 1, requests: 0, trials: 0, lines: [],
       bots: [{
@@ -72,23 +72,25 @@ async function fixture(page: Page, rows: QualityCase[] = []) {
     }
     if (path === form + '/test') {
       const body = req.postDataJSON()
+      snapshot.state.requests++
+      snapshot.state.trials++
       if (body.quality_case) {
         writes.push('compare')
         expect(body).toEqual({ revision: 1, key_revision: 1, publication_id: null, question: edited, history: [], quality_case: true })
-        snapshot.state.requests++
-        snapshot.state.trials++
-        if (++comparisons === 1) return result({ outcome: 'clarify', reply: { text: '¿En qué sede te interesa?', handoff: false } })
-        return result({ outcome: 'answer', reply: { text: 'Puedes inscribirte por correo.', handoff: false } })
+        if (++comparisons === 1) return result({ local: false, outcome: 'clarify', reply: { text: '¿En qué sede te interesa?', handoff: false } })
+        return result({ local: false, outcome: 'answer', reply: { text: 'Puedes inscribirte por correo.', handoff: false } })
       }
       if (body.question === question) {
         writes.push('trial')
-        return result({ outcome: 'offer', knowledge_version: 'v1', confirmation_token: 'synthetic-consent',
+        expect(body).toEqual({ revision: 1, key_revision: 1, publication_id: null, question, history: [] })
+        // Recreate a misclassified question so the operator can save the desired outcome.
+        return result({ local: false, outcome: 'offer', knowledge_version: 'v1', confirmation_token: 'synthetic-consent',
           reply: { text: '¿Quieres hablar con alguien?', awaiting_confirmation: true, handoff: false } })
       }
       writes.push('confirm')
       expect(body).toEqual({ revision: 1, key_revision: 1, publication_id: null, question: 'Sí, confirmo.', history: [],
         confirmation_token: 'synthetic-consent', knowledge_version: 'v1', awaiting_confirmation: true })
-      return result({ outcome: 'accepted', local: true, reply: { text: 'Te responderán en unos minutos.', handoff_reason: 'accepted', handoff: true } })
+      return result({ outcome: 'accepted', local: false, knowledge_version: 'v1', reply: { text: 'Te responderán en unos minutos.', handoff_reason: 'accepted', handoff: true } })
     }
     errors.push(path)
     return route.abort()
@@ -107,7 +109,7 @@ async function fixture(page: Page, rows: QualityCase[] = []) {
     await expect(get(page, 'Casos de prueba')).toBeVisible()
   }
   await load()
-  return { load, writes, reads: () => reads, interrupt: () => { interrupt = true }, check: () => expect(errors).toEqual([]) }
+  return { load, writes, state: snapshot.state, reads: () => reads, interrupt: () => { interrupt = true }, check: () => expect(errors).toEqual([]) }
 }
 
 async function layout(page: Page, scope: Locator, label: string) {
@@ -171,6 +173,9 @@ for (const width of [320, 375, 768, 1024, 1280, 1440]) test.describe('Casos a ' 
     await expect(trial.getByText('¿En qué sede te interesa?')).toHaveCount(0)
     await send.click()
     await expect(trial.getByText('Te responderán en unos minutos.')).toBeVisible()
+    await expect(trial.getByText('Acepta el pase')).toBeVisible()
+    await expect(trial).not.toContainText('Sin consumo de OpenAI')
+    expect(app.state).toMatchObject({ requests: 3, trials: 3 })
     await app.load()
     await get(page, 'Casos de prueba').click()
     await expect(dialog.getByText(edited)).toBeVisible()
@@ -182,6 +187,8 @@ for (const width of [320, 375, 768, 1024, 1280, 1440]) test.describe('Casos a ' 
     await get(dialog, 'Eliminar caso').click()
     await expect(dialog.getByText('0 de 30')).toBeVisible()
     expect(app.writes).toEqual(['trial', 'add', 'compare', 'confirm', 'compare', 'delete'])
+    expect(app.state).toMatchObject({ requests: 4, trials: 4 })
+    expect(app.state.bots[0].tested).toBe(false)
     expect(await page.evaluate(q => JSON.stringify([localStorage, sessionStorage]).includes(q), edited)).toBe(false)
     app.check()
   })

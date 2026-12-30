@@ -85,6 +85,7 @@ type AIRun struct{ Account, ID uuid.UUID }
 
 type AIDelivery struct {
 	aiMemoryRuntime
+	consent             *aiHandoffConsent
 	IncomingIDs         []uuid.UUID
 	LocalReply          *domain.AIBotReply
 	PendingOffer        uuid.UUID
@@ -99,6 +100,42 @@ type AIDelivery struct {
 	JID, Question       string
 	History             []domain.AIBotTurn
 	DailyLimit          int
+}
+
+// Kept only for this in-flight delivery. A writable Decision, even an exact
+// copy of the configured notice, is not evidence of the customer's consent.
+type aiHandoffConsent struct {
+	run      AIRun
+	offer    uuid.UUID
+	inputs   []uuid.UUID
+	evidence string
+	notice   domain.AIBotReply
+}
+
+// ApplyModelReply resolves a model proposal against the current publication.
+// A newer proposal always supersedes any evidence from an earlier one.
+func (j *AIDelivery) ApplyModelReply(generated domain.AIBotReply) domain.AIBotReply {
+	j.consent = nil
+	decision := j.Profile.ModelHandoff(generated, j.PendingOffer != uuid.Nil, j.Question)
+	decision = j.Profile.AttachReplyImage(decision)
+	if generated.Consent == "accept" && generated.Evidence != "" && generated.Evidence == j.Question &&
+		j.PendingOffer != uuid.Nil && j.LocalReply == nil && decision == j.Profile.HandoffReply("accepted") {
+		j.consent = &aiHandoffConsent{
+			run: j.Run, offer: j.PendingOffer, inputs: slices.Clone(j.IncomingIDs),
+			evidence: generated.Evidence, notice: decision,
+		}
+	}
+	return decision
+}
+
+// Compare the model's literal evidence with the freshly reconstructed turn.
+// classifyTurn has checked the prompt, its expiry and every quoted message.
+func (j *AIDelivery) verifiesConsent(expected *AIDelivery) bool {
+	proof := expected.consent
+	return proof != nil && j.LocalReply == nil && j.PendingOffer != uuid.Nil &&
+		proof.run == j.Run && proof.offer == j.PendingOffer && proof.evidence == j.Question &&
+		slices.Equal(proof.inputs, j.IncomingIDs) && proof.notice == expected.Decision &&
+		expected.Decision == j.Profile.HandoffReply("accepted")
 }
 
 // Reserve one conversation. SKIP LOCKED and the partial unique index also
@@ -254,18 +291,22 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 		if err = j.loadHistory(ctx, tx); err != nil {
 			return nil, err
 		}
-		if domain.AIBotReflected(j.Question, j.History) {
-			return nil, ErrAIBotLoop
-		}
-		if domain.AIBotLoop(j.Question, j.History) {
-			offer := j.Profile.HandoffReply("loop")
-			j.LocalReply = &offer
+		// History deliberately omits invitations. During a pending offer
+		// classifyTurn already checked for an echo of the actual last
+		// message. An older answer cannot silence the new confirmation.
+		if j.PendingOffer == uuid.Nil {
+			if domain.AIBotReflected(j.Question, j.History) {
+				return nil, ErrAIBotLoop
+			}
+			if domain.AIBotLoop(j.Question, j.History) {
+				offer := j.Profile.HandoffReply("loop")
+				j.LocalReply = &offer
+			}
 		}
 	}
 	if expected != nil {
 		if expected.Decision.ReplyFallback == "model" {
-			fallback := j.Profile.HandoffReply("policy")
-			fallback.ReplyFallback = "model"
+			fallback := j.Profile.ModelFailure(j.PendingOffer != uuid.Nil)
 			if j.LocalReply != nil || expected.Decision != fallback {
 				return nil, ErrAIBotConflict
 			}
@@ -278,11 +319,8 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 				return nil, err
 			}
 		}
-		// Re-authorize the exact local notice at the physical send boundary.
-		// A generated decision or a stale offer cannot manufacture consent.
-		if (expected.Decision.Handoff || expected.Decision.HandoffReason == "accepted") &&
-			(j.PendingOffer == uuid.Nil || j.LocalReply == nil || !j.LocalReply.Handoff ||
-				j.LocalReply.HandoffReason != "accepted" || *j.LocalReply != expected.Decision) {
+		if (expected.consent != nil || expected.Decision.Handoff || expected.Decision.HandoffReason == "accepted") &&
+			!j.verifiesConsent(expected) {
 			return nil, ErrAIBotConflict
 		}
 		if expected.Decision.HandoffReason == "loop" {
@@ -301,14 +339,16 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 				return nil, ErrAIBotLoop
 			}
 		}
-		if !slices.Equal(expected.IncomingIDs, j.IncomingIDs) || j.PendingOffer != expected.PendingOffer ||
+		if expected.Bot != j.Bot || !slices.Equal(expected.IncomingIDs, j.IncomingIDs) || j.PendingOffer != expected.PendingOffer ||
 			(j.LocalReply == nil) != (expected.LocalReply == nil) || j.LocalReply != nil && *expected.LocalReply != *j.LocalReply ||
 			expected.JID != j.JID || expected.Question != j.Question || expected.Incoming != j.Incoming ||
 			expected.Chat != j.Chat || expected.BindingRevision != j.BindingRevision || expected.Line != j.Line ||
 			!expected.Profile.Equal(j.Profile) {
 			return nil, ErrAIBotConflict
 		}
-		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending',handoff_reason=$3,handoff_action=$4,reply_fallback=$5 WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID, expected.Decision.HandoffReason, handoffAction(expected.Decision), expected.Decision.ReplyFallback))
+		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending',handoff_reason=$3,handoff_action=$4,reply_fallback=$5
+            WHERE account_id=$1 AND id=$2 AND state='generating' AND ($4::text<>'notice' OR requested_at IS NOT NULL)`,
+			run.Account, run.ID, expected.Decision.HandoffReason, handoffAction(expected.Decision), expected.Decision.ReplyFallback))
 	} else {
 		if j.LocalReply != nil {
 			j.Decision = *j.LocalReply
@@ -336,9 +376,8 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 	return j, nil
 }
 
-// The limit is for model calls. Offer a human once instead of leaving
-// a legitimate customer waiting. The same binding can accept or decline
-// locally even with no model budget. Never replenish, retry or bypass it.
+// The limit applies to all model calls, including consent decisions.
+// A local fallback may never authorize a transfer or bypass the budget.
 func (j *AIDelivery) checkAIBudget(ctx context.Context, tx pgx.Tx, expected *AIDelivery) error {
 	if expected == nil {
 		err := aiBudget(ctx, tx, j.Run.Account, j.Bot, &j.Chat, j.DailyLimit)
@@ -367,7 +406,7 @@ func (j *AIDelivery) checkAIBudget(ctx context.Context, tx pgx.Tx, expected *AID
 			return ErrAIBotConflict
 		}
 	}
-	reply := j.Profile.HandoffReply("policy")
+	reply := j.Profile.HandoffReply("limit")
 	reply.ReplyFallback = "limit"
 	if expected != nil && expected.Decision != reply {
 		return ErrAIBotConflict
@@ -413,6 +452,7 @@ func (j *AIDelivery) loadHistory(ctx context.Context, tx pgx.Tx) error {
           AND NOT q.is_view_once AND NOT a.is_view_once AND q.mcp_hide_after IS NULL AND a.mcp_hide_after IS NULL
           AND a.status<>'failed' AND ($6::timestamptz IS NULL OR r.created_at>$6)
           AND r.knowledge_version=$7 AND r.handoff_action='' AND r.handoff_reason=''
+          AND r.reply_fallback NOT IN ('limit','model')
         ORDER BY r.created_at DESC LIMIT $4`, j.Run.Account, j.Run.ID, aibot.MaxTurnLength, aibot.MaxTurns, j.JID, j.contextAfter(), j.knowledgeVersion)
 	if err != nil {
 		return err

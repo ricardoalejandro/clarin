@@ -84,7 +84,10 @@ func aiFailure(c *fiber.Ctx, err error) error {
 		return aiBad(c, 403, err.Error())
 	case repository.ErrAIImage, repository.ErrAIImageUsed, repository.ErrAIImageFull, repository.ErrAIImagePending, repository.ErrAIBotConflict, repository.ErrAIBotLine, repository.ErrAIBotCount, repository.ErrAIBotTest, repository.ErrAIBotControl:
 		return aiBad(c, 409, err.Error())
-	case repository.ErrAIBotLimit, aibot.ErrQuota:
+	case repository.ErrAIPrivateRate:
+		c.Set("Retry-After", "60")
+		return aiBad(c, 429, err.Error())
+	case repository.ErrAIPrivateDaily, repository.ErrAIBotLimit, aibot.ErrQuota:
 		return aiBad(c, 429, err.Error())
 	case aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrModel, aibot.ErrUnsafe:
 		// Keep a specific dependency failure distinct from a gateway's
@@ -343,7 +346,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		actor := aiActor(c)
 		scope := aiTrialScope(actor, change)
 		pending := in.AwaitingConfirmation && validTrialConfirmation(cipher, scope, in.ConfirmationToken, time.Now())
-		if in.AwaitingConfirmation || domain.AIBotHandoffNeeded(in.Question) {
+		if domain.AIBotHandoffNeeded(in.Question) {
 			profile, err := s.repos.Bot.AITrialHandoffProfile(c.Context(), actor, change)
 			if err != nil {
 				return aiFailure(c, err)
@@ -351,9 +354,6 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			if local, ok := profile.LocalHandoff(in.Question, in.AwaitingConfirmation); ok {
 				// Trial-only state is never passed to live chat, charged against
 				// the OpenAI budget or counted as a successful model test.
-				if local.HandoffReason == "accepted" && !pending {
-					local = profile.HandoffReply("requested")
-				}
 				return aiTrialResponse(c, cipher, scope, local, true, "", in.QualityCase)
 			}
 		}
@@ -371,12 +371,12 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			trial.Profile.RuntimeOfferPending = pending
 			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
 			cancel()
-			if err == nil && ((!answer.Handoff && !answer.AwaitingConfirmation && strings.TrimSpace(answer.Text) == "") ||
+			if err == nil && ((!answer.Handoff && !answer.AwaitingConfirmation && answer.Consent == "" && strings.TrimSpace(answer.Text) == "") ||
 				!domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) || strings.Contains(answer.Text, key)) {
 				err = aibot.ErrUnsafe
 			}
 			if err == nil {
-				answer = trial.Profile.ModelHandoff(answer, pending)
+				answer = trial.Profile.ModelHandoff(answer, pending, in.Question)
 				answer = trial.Profile.AttachReplyImage(answer)
 			}
 		} else {

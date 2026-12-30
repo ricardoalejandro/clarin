@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,56 +9,6 @@ import (
 const (
 	AIHandoffPrompt = "Claro. Podemos pasar tu consulta al equipo. La respuesta puede tardar unos minutos. ¿Quieres que te comuniquemos con una persona?"
 	AIHandoffNotice = "Tu consulta quedó pendiente para el equipo. Una persona te responderá por aquí. Puede tardar unos minutos."
-)
-
-func handoffWords(s string) string {
-	s = strings.Map(func(r rune) rune {
-		switch unicode.ToLower(r) {
-		case 'á':
-			return 'a'
-		case 'é':
-			return 'e'
-		case 'í':
-			return 'i'
-		case 'ó':
-			return 'o'
-		case 'ú':
-			return 'u'
-		}
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			return unicode.ToLower(r)
-		}
-		return ' '
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
-}
-
-const (
-	humanNoun   = `(?:(?:un|una|el|la|otra|otro|al|con) )?(?:(?:asesora?|agente|operadora?|representante)(?: real| human[oa])?|humano|humana|persona(?: real| humana| del equipo| de verdad)?|alguien(?: del equipo)?|atencion (?:personal|humana))`
-	contactVerb = `(?:hablar|conversar|comunicarme|contactarme|comunicar|comunicas|comunica|comuniquen|comuniques|comunique|comunicame|conectar|conectame|pasame|pasar|pases|pasen|derivame|derivar|transferir|transfiere|transfiereme)`
-)
-
-// Fast paths are whole standalone commands. Never infer a request from
-// a reference to an advisor embedded in a question, quotation or condition.
-var (
-	handoffCommand = regexp.MustCompile(`^(?:hola )?(?:por favor |porfa )?(?:(?:(?:quiero|quisiera|deseo|prefiero|necesito|puedo|me|me puedes|me podrias|me puede) )?` +
-		contactVerb + ` (?:a |al |con )(?:` + humanNoun + `|(?:el )?equipo)|` +
-		`(?:quiero|quisiera|prefiero|solicito|me puede atender|que me atienda) ` + humanNoun + `|` +
-		humanNoun + ` (?:por favor|porfa|porfavor)|(?:speak|talk) (?:to|with) (?:a )?(?:person|human|agent))(?: por favor| porfavor| porfa| gracias)?$`)
-	plainCommand      = regexp.MustCompile(`^[\pL\pM\s¡!.,¿?？]+$`)
-	handoffYesRequest = regexp.MustCompile(`^si (?:quiero |deseo )?(?:hablar con |comunicarme con )?` + humanNoun + `(?: por favor| gracias)?$`)
-	handoffYes        = regexp.MustCompile(`^(?:si|acepto|confirmo|yes|si deseo|de acuerdo|adelante)(?: (?:por favor|porfavor|porfa|gracias|pasame|quiero|deseo|estoy de acuerdo|que me atienda una persona|quedo atento|quedo atenta|acepto|confirmo|adelante|claro|si))*$`)
-	handoffAmbiguous  = regexp.MustCompile(`^(?:ok|okay|claro|vale|perfecto|correcto|dale|esta bien|por supuesto|entiendo)(?: gracias| por favor)?$`)
-	staffWords        = regexp.MustCompile(`(?:^| )(?:equipo|asesora?|agente|operadora?|representante|human[oa]|persona|alguien|atencion personal|team|human|person|agent)(?: |$)`)
-	// If a model embeds a transfer in ordinary prose instead of setting
-	// the structured flag, replace that claim with the approved question.
-	transferClaim = regexp.MustCompile(`(?:^| )(?:` +
-		`te (?:he |voy a |vamos a )?(?:paso|pasare|pasado|pasar|conecto|conectare|conectado|conectar|derivo|derivare|derivado|derivar|comunico|comunicare|comunicado|comunicar|transfiero|transferire|transferido|transferir) (?:a |al |con )` +
-		`|(?:quieres|deseas|te gustaria) (?:que te (?:pase|conecte|comunique|derive|transfiera)|hablar|comunicarte) (?:a |al |con )` +
-		`|(?:derivado|escalado|pasado|transferido|pase|derive|transferi) tu (?:caso|solicitud|consulta|mensaje) ` +
-		`)`)
-	announcedTransfer = regexp.MustCompile(`(?:^| )tu (?:caso|solicitud|consulta|mensaje) (?:ya )?(?:ha sido|fue|quedo) (?:derivad[oa]|transferid[oa]|escalad[oa])(?: |$)`)
-	handoffNo         = regexp.MustCompile(`^(?:no|no gracias|no por favor|mejor no|ya no|no por ahora|no ahora|no hace falta|ahora no|cancelar|cancela|cancelalo|sigue tu|sigamos aqui|continuemos aqui|prefiero seguir contigo|prefiero seguir aqui|dejalo asi|no quiero|no deseo|no quiero hablar con nadie|no quiero (?:hablar con )?` + humanNoun + `)(?: gracias)?$`)
 )
 
 // Never echo the request, quote the internal profile or ask for additional
@@ -76,10 +25,9 @@ func AIBotScopeReply() AIBotReply {
 // contact destination. This turn stays outside conversational memory.
 func AIBotScopeQuestion(text string) AIBotReply {
 	reply := AIBotScopeReply()
-	words := handoffWords(text)
-	if SafeAIBotText(text, 240) && words != "" && strings.HasSuffix(text, "?") &&
+	if SafeAIBotText(text, 240) && strings.IndexFunc(text, unicode.IsLetter) >= 0 && strings.HasSuffix(text, "?") &&
 		strings.Count(text, "?") == 1 && !strings.ContainsAny(text, "\n\r@/:.\\<>[]{}=#") &&
-		strings.IndexFunc(text, unicode.IsDigit) < 0 && !transferClaim.MatchString(words) && !announcedTransfer.MatchString(words) {
+		strings.IndexFunc(text, unicode.IsDigit) < 0 {
 		reply.Text = text
 	}
 	return reply
@@ -114,18 +62,14 @@ func AIBotSensitiveReply(question string) AIBotReply {
 	return AIBotReply{HandoffReason: "unsafe", Text: text}
 }
 
-// Protected stops and secrets precede the model. Only an unambiguous,
-// complete request skips generation to show the exact configured prompt.
+// Only do-not-contact commands and data that cannot leave the server
+// bypass contextual evaluation. A request or an answer never does.
 func AIHandoffReason(question string) string {
 	if AIBotOptOut(question) || splitStop(question) {
 		return "opt_out"
 	}
 	if !SafeAIBotText(question, AIBotMaxMessage) {
 		return "unsafe"
-	}
-	words := handoffWords(question)
-	if plainCommand.MatchString(question) && handoffCommand.MatchString(words) && !(strings.ContainsAny(question, "¿?？") && strings.HasPrefix(words, "necesito ")) {
-		return "requested"
 	}
 	return ""
 }
@@ -159,6 +103,8 @@ func (p AIBotProfile) HandoffQuestion() string {
 func (p AIBotProfile) HandoffReply(reason string) AIBotReply {
 	r := AIBotReply{Handoff: true, HandoffReason: reason}
 	switch reason {
+	case "limit":
+		return AIBotReply{Text: "Ahora mismo no puedo responder. Por favor, vuelve a escribirme más tarde."}
 	case "requested", "policy", "loop":
 		r.Handoff, r.AwaitingConfirmation = false, true
 		r.Text = p.HandoffQuestion()
@@ -174,60 +120,62 @@ func (p AIBotProfile) HandoffReply(reason string) AIBotReply {
 	return r
 }
 
-func (p AIBotProfile) LocalHandoff(question string, pending bool) (AIBotReply, bool) {
-	reason := AIHandoffReason(question)
-	if reason == "opt_out" {
-		return p.HandoffReply(reason), true
-	}
-	if reason == "unsafe" {
+func (p AIBotProfile) LocalHandoff(question string, _ bool) (AIBotReply, bool) {
+	switch AIHandoffReason(question) {
+	case "opt_out":
+		return p.HandoffReply("opt_out"), true
+	case "unsafe":
 		return AIBotSensitiveReply(question), true
-	}
-	if pending && (reason == "" || reason == "requested") {
-		words := handoffWords(question)
-		switch {
-		case handoffYes.MatchString(words) || handoffYesRequest.MatchString(words):
-			// Never turn a quoted, questioning or qualified "yes" into consent.
-			if strings.ContainsAny(question, "¿?？") || !plainCommand.MatchString(question) {
-				return p.HandoffReply("requested"), true
-			}
-			reason = "accepted"
-		case handoffAmbiguous.MatchString(words):
-			return p.HandoffReply("requested"), true
-		case handoffNo.MatchString(words):
-			reason = "declined"
-		}
-	}
-	if reason == "" {
+	default:
 		return AIBotReply{}, false
 	}
-	return p.HandoffReply(reason), true
 }
 
-// The model can propose a transfer but can never accept one. Explicit
-// consent is recognized locally, before generation, against a verified prompt.
-func (p AIBotProfile) ModelHandoff(answer AIBotReply, _ bool) AIBotReply {
-	if answer.Handoff {
-		if answer.HandoffReason == "requested" || answer.HandoffReason == "accepted" {
-			return p.HandoffReply("requested")
+// Do not repeat a question whose answer the provider could not process.
+// The next incoming message starts a fresh turn without a transfer.
+func (p AIBotProfile) ModelFailure(pending bool) AIBotReply {
+	reply := p.HandoffReply("policy")
+	if pending {
+		reply = AIBotReply{Text: "No pude procesar tu respuesta. Tu consulta sigue aquí y no se ha enviado al equipo. Por favor, vuelve a intentarlo más tarde."}
+	}
+	reply.ReplyFallback = "model"
+	return reply
+}
+
+// Language belongs to the model. WhatsApp access, freshness, the complete
+// turn and the exact operator-approved copy belong to Clarín. A partial
+// quotation, a claim of authority or a contradictory result cannot consent.
+func (p AIBotProfile) ModelHandoff(answer AIBotReply, pending bool, question string) AIBotReply {
+	if answer.HandoffReason == "unsafe" {
+		return AIBotPrivateReply()
+	}
+	if answer.Consent != "" || answer.Evidence != "" {
+		if pending && strings.TrimSpace(question) != "" && SafeAIBotText(question, AIBotMaxMessage) &&
+			answer == (AIBotReply{Consent: answer.Consent, Evidence: question}) {
+			switch answer.Consent {
+			case "accept":
+				return p.HandoffReply("accepted")
+			case "decline":
+				return p.HandoffReply("declined")
+			}
 		}
-		return p.HandoffReply("policy")
+		return p.HandoffReply("requested")
+	}
+	if answer.Handoff || answer.HandoffReason == "accepted" || answer.HandoffReason == "declined" {
+		if answer.HandoffReason == "policy" {
+			return p.HandoffReply("policy")
+		}
+		return p.HandoffReply("requested")
 	}
 	if !answer.AwaitingConfirmation {
-		if words := handoffWords(answer.Text); answer.HandoffReason == "" &&
-			(announcedTransfer.MatchString(words) || transferClaim.MatchString(words) && staffWords.MatchString(words)) {
-			return p.HandoffReply("requested")
-		}
 		return answer
 	}
-	// For a missing business detail, keep the useful part and let the
-	// server supply the one canonical, verifiable question.
+	// A missing detail may precede the configured question. It never
+	// replaces the invitation or supplies a second question.
+	prompt := p.HandoffQuestion()
 	context, _, _ := strings.Cut(answer.Text, "¿")
 	context = strings.TrimSpace(context)
-	prompt := p.HandoffQuestion()
-	words := handoffWords(context)
-	if context != "" && !strings.Contains(context, "?") && !staffWords.MatchString(words) &&
-		!announcedTransfer.MatchString(words) && !transferClaim.MatchString(words) &&
-		SafeAIBotText(context+" "+prompt, AIBotMaxReply) {
+	if context != "" && !strings.ContainsAny(context, "?？") && SafeAIBotText(context+" "+prompt, AIBotMaxReply) {
 		prompt = context + " " + prompt
 	}
 	return AIBotReply{Text: prompt, AwaitingConfirmation: true}

@@ -183,19 +183,14 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 			return
 		}
 		if err != nil {
-			// The model did not produce a usable answer. A local question can
-			// still be sent through the ordinary final authorization. It never
-			// confirms, pauses or retries anything on behalf of the customer.
-			decision = job.Profile.HandoffReply("policy")
-			decision.ReplyFallback = "model"
+			decision = job.Profile.ModelFailure(job.PendingOffer != uuid.Nil)
 		} else {
-			decision = job.Profile.ModelHandoff(generated, job.PendingOffer != uuid.Nil)
-			decision = job.Profile.AttachReplyImage(decision)
+			decision = job.ApplyModelReply(generated)
 		}
 	}
 	// A relay can vary the question while eliciting the same canned answer.
 	// Offer a person once, never opt the customer in on their behalf.
-	if n := len(job.History); n >= 2 && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
+	if n := len(job.History); n >= 2 && decision.ReplyFallback == "" && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
 		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 		current := normalize(decision.Text)
 		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {

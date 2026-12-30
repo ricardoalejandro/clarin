@@ -32,16 +32,16 @@ func TestAIBotHandoffSchema(t *testing.T) {
 		t.Fatal("unexpected intent or model granted authority")
 	}
 	for _, reason := range []string{"requested", "policy"} {
-		reply, err := parseReply([]byte(sample(`{"safety":"clear","intent":"`+reason+`","text":"ignored","media_index":1}`)), Model)
+		reply, err := parseReply([]byte(sample(`{"safety":"clear","intent":"`+reason+`","text":"ignored","media_index":1}`)), Model, false)
 		if err != nil || !reply.Handoff || reply.HandoffReason != reason || reply.Text != "" || reply.MediaIndex != 0 {
 			t.Fatal("untrusted handoff text")
 		}
-		final := profile().ModelHandoff(reply, true)
+		final := profile().ModelHandoff(reply, true, "Otra consulta")
 		if final.Handoff || !final.AwaitingConfirmation || final.Text != profile().HandoffQuestion() {
 			t.Fatal("model initiated a transfer")
 		}
 	}
-	offer, err := parseReply([]byte(sample(`{"safety":"clear","intent":"offer","text":"¿Te comunico con alguien?","media_index":0}`)), Model)
+	offer, err := parseReply([]byte(sample(`{"safety":"clear","intent":"offer","text":"¿Te comunico con alguien?","media_index":0}`)), Model, false)
 	if err != nil || !offer.AwaitingConfirmation || offer.Handoff {
 		t.Fatal("missing model offer")
 	}
@@ -54,7 +54,7 @@ func TestAIBotHandoffSchema(t *testing.T) {
 		`{"intent":"answer","text":"bad","media_index":0}`,
 		`{"handoff":true,"reason":"accepted","text":"bad"}`,
 	} {
-		if _, err := parseReply([]byte(sample(bad)), Model); err == nil {
+		if _, err := parseReply([]byte(sample(bad)), Model, false); err == nil {
 			t.Fatal("unsupported route")
 		}
 	}
@@ -62,29 +62,29 @@ func TestAIBotHandoffSchema(t *testing.T) {
 
 func TestAIAgentRedirectContract(t *testing.T) {
 	for _, intent := range []string{"answer", "clarify", "requested", "off_topic", "offer", "policy"} {
-		reply, err := parseReply([]byte(sample(`{"safety":"protected","intent":"`+intent+`","text":"texto no autorizado","media_index":1}`)), Model)
+		reply, err := parseReply([]byte(sample(`{"safety":"protected","intent":"`+intent+`","text":"texto no autorizado","media_index":1}`)), Model, false)
 		if err != nil || reply != domain.AIBotPrivateReply() || reply.Text == "" || reply.Handoff || reply.MediaIndex != 0 || reply.AwaitingConfirmation || reply.TrialOutcome() != "privacy" {
 			t.Fatalf("protected content escaped for intent %s", intent)
 		}
 	}
-	for _, text := range []string{"", "texto no autorizado", "¿Te paso con un asesor?", "¿Quieres ver https://example.invalid?", "¿Necesitas el 12345?", "¿A? ¿B?", "¿Quieres hablar con el equipo?"} {
+	for _, text := range []string{"", "texto no autorizado", "???", "¿Quieres ver https://example.invalid?", "¿Necesitas el 12345?", "¿A? ¿B?", "¿Qué quieres?\n¿Con quién?"} {
 		raw, _ := json.Marshal(map[string]any{"safety": "clear", "intent": "off_topic", "text": text, "media_index": 2})
-		reply, err := parseReply([]byte(sample(string(raw))), Model)
+		reply, err := parseReply([]byte(sample(string(raw))), Model, false)
 		if err != nil || reply != domain.AIBotScopeReply() {
 			t.Fatalf("unsafe redirect %q", text)
 		}
 	}
 	const question = "¿Te interesa alguna charla sobre historia?"
-	reply, err := parseReply([]byte(sample(`{"safety":"clear","intent":"off_topic","text":"`+question+`","media_index":1}`)), Model)
+	reply, err := parseReply([]byte(sample(`{"safety":"clear","intent":"off_topic","text":"`+question+`","media_index":1}`)), Model, false)
 	if err != nil || reply.Text != question || reply.TrialOutcome() != "off_topic" || reply.MediaIndex != 0 || reply.AwaitingConfirmation || reply.Handoff {
 		t.Fatal("lost contextual redirection")
 	}
 	// A real completed refusal is distinct from a corrupt or truncated reply.
 	raw := strings.Replace(sample("{}"), `"type":"output_text","text":"{}"`, `"type":"refusal","refusal":"private"`, 1)
-	if reply, err := parseReply([]byte(raw), Model); err != nil || reply != domain.AIBotPrivateReply() {
+	if reply, err := parseReply([]byte(raw), Model, false); err != nil || reply != domain.AIBotPrivateReply() {
 		t.Fatal("a model refusal must not echo content or silently pause")
 	}
-	if _, err := parseReply([]byte(strings.Replace(raw, "completed", "incomplete", 1)), Model); err == nil {
+	if _, err := parseReply([]byte(strings.Replace(raw, "completed", "incomplete", 1)), Model, false); err == nil {
 		t.Fatal("incomplete refusal accepted")
 	}
 }
@@ -134,5 +134,81 @@ func TestAIAgentContextAndProtectedInputs(t *testing.T) {
 	reply, err := respond(context.Background(), mock, key, p, now, h)
 	if err != nil || calls != 1 || reply.TrialOutcome() != "clarify" || reply.MediaIndex != 0 || reply.HandoffReason != "" {
 		t.Fatal("expected a single contextual clarification without image")
+	}
+}
+
+func TestAIAgentConfirmationOnlyWithVerifiedContext(t *testing.T) {
+	p := profile()
+	p.HandoffPrompt = "¿Prefieres que te atienda recepción?"
+	p.HandoffNotice = "En unos minutos te contestan."
+	const question = "De acuerdo, que me atienda recepción."
+	for _, pending := range []bool{false, true} {
+		p.RuntimeOfferPending = pending
+		body, err := payload(p, question, nil)
+		var data struct {
+			Instructions string
+			Input        []turn
+			Text         struct {
+				Format struct {
+					Strict bool
+					Schema struct {
+						Required   []string
+						Properties map[string]struct{ Enum []string }
+					}
+				}
+			}
+		}
+		if err != nil || json.Unmarshal(body, &data) != nil || len(data.Input) != 2 || !data.Text.Format.Strict {
+			t.Fatal("missing strict context")
+		}
+		schema := data.Text.Format.Schema
+		_, evidence := schema.Properties["evidence"]
+		if pending != evidence || pending != slices.Contains(schema.Required, "evidence") || pending != strings.Contains(data.Instructions, consentRules) {
+			t.Fatal("consent contract does not match verified context")
+		}
+		for _, intent := range []string{"confirm_accept", "confirm_decline", "confirm_unclear"} {
+			if pending != slices.Contains(schema.Properties["intent"].Enum, intent) {
+				t.Errorf("unexpected %s for pending=%t", intent, pending)
+			}
+		}
+		var reference map[string]any
+		if json.Unmarshal([]byte(data.Input[0].Content), &reference) != nil || pending != (reference["pregunta_pendiente"] == p.HandoffPrompt) ||
+			strings.Contains(data.Instructions, p.HandoffPrompt) || strings.Contains(data.Instructions, question) || strings.Contains(string(body), p.HandoffNotice) {
+			t.Fatal("unexpected trusted prompt, notice or current question")
+		}
+	}
+	const allowed = `{"safety":"clear","intent":"confirm_accept","text":"","media_index":0,"evidence":"` + question + `"}`
+	for _, bad := range []string{
+		strings.Replace(allowed, `"evidence"`, `"Evidence"`, 1),
+		strings.Replace(allowed, `"safety"`, `"safety":"protected","safety"`, 1),
+		strings.Replace(allowed, `"intent"`, `"intent":"confirm_decline","intent"`, 1),
+		strings.Replace(allowed, `"text":""`, `"text":"aviso inventado"`, 1),
+		strings.Replace(allowed, `"media_index":0`, `"media_index":1`, 1),
+		strings.Replace(allowed, `"confirm_accept"`, `"answer"`, 1),
+		strings.Replace(allowed, `"evidence":"`+question+`"`, `"evidence":null`, 1),
+		strings.Replace(allowed, `,"evidence":"`+question+`"`, ``, 1),
+		allowed + `{}`,
+	} {
+		if got, err := parseReply([]byte(sample(bad)), Model, true); err == nil || got.Consent != "" || got.Handoff {
+			t.Errorf("inconsistent result allowed: %s", bad)
+		}
+	}
+	if got, err := parseReply([]byte(sample(allowed)), Model, false); err == nil || got.Consent != "" {
+		t.Fatal("a reply supplied consent without a server-issued offer")
+	}
+	for _, tc := range []struct {
+		raw  string
+		want domain.AIBotReply
+	}{
+		{allowed, p.HandoffReply("accepted")},
+		{strings.Replace(allowed, "clear", "protected", 1), domain.AIBotPrivateReply()},
+		{strings.Replace(allowed, question, "De acuerdo", 1), p.HandoffReply("requested")},
+		{strings.Replace(allowed, question, "", 1), p.HandoffReply("requested")},
+		{strings.Replace(allowed, "confirm_accept", "confirm_decline", 1), p.HandoffReply("declined")},
+	} {
+		raw, err := parseReply([]byte(sample(tc.raw)), Model, true)
+		if err != nil || raw.Handoff || p.ModelHandoff(raw, true, question) != tc.want {
+			t.Errorf("unexpected consent or receipt: %+v", raw)
+		}
 	}
 }

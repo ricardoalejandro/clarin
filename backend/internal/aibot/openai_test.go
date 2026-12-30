@@ -37,7 +37,7 @@ func TestAIBotReplyUsesOnlyActiveInstructionText(t *testing.T) {
 		t.Fatal("missing protected response instructions")
 	}
 	var input struct{ Instructions []string }
-	if json.Unmarshal([]byte(strings.TrimPrefix(request.Instructions, rules)), &input) != nil ||
+	if json.Unmarshal([]byte(strings.TrimPrefix(request.Instructions, rules+"Perfil de la cuenta en JSON:\n")), &input) != nil ||
 		!slices.Equal(input.Instructions, []string{p.Instructions[0].Text, p.Instructions[2].Text}) ||
 		strings.Contains(request.Instructions, p.Instructions[1].Text) || strings.Contains(request.Instructions, p.Model) ||
 		!p.Equal(original) {
@@ -54,11 +54,8 @@ func TestAIBotReplyUsesOnlyActiveInstructionText(t *testing.T) {
 		return nil, nil
 	})
 	key := "sk-" + strings.Repeat("x", 28)
-	for _, question := range []string{"Hablar con una persona", "No me escribas."} {
-		answer, err := respond(context.Background(), blocked, key, p, question, nil)
-		if err != nil || (question == "No me escribas." && (!answer.Handoff || answer.Text != "")) || (question == "Hablar con una persona" && (answer.Handoff || answer.Text != domain.AIHandoffPrompt || !answer.AwaitingConfirmation)) {
-			t.Fatal("a custom instruction overrode a local stop")
-		}
+	if answer, err := respond(context.Background(), blocked, key, p, "No me escribas.", nil); err != nil || !answer.Handoff || answer.HandoffReason != "opt_out" || answer.Text != "" {
+		t.Fatal("a custom instruction overrode a local stop")
 	}
 	p.Instructions[1].Text = key
 	if _, err := respond(context.Background(), blocked, key, p, "Hola", nil); !errors.Is(err, ErrUnsafe) {
@@ -142,16 +139,23 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 			t.Fatal("unsafe output or transport retry")
 		}
 	}
-	reply, err := parseReply([]byte(sample(`{"text":"", "safety":"clear","intent":"requested","media_index":0}`)), Model)
+	reply, err := parseReply([]byte(sample(`{"text":"", "safety":"clear","intent":"requested","media_index":0}`)), Model, false)
 	if err != nil || !reply.Handoff || reply.Text != "" {
 		t.Fatal("model handoff not respected")
 	}
-	reply, err = respond(context.Background(), testTransport(func(*http.Request) (*http.Response, error) {
-		t.Fatal("local handoff contacted OpenAI")
-		return nil, nil
-	}), key, profile(), "Quiero hablar con una persona", nil)
-	if err != nil || reply.Handoff || !reply.AwaitingConfirmation || reply.Text != domain.AIHandoffPrompt {
-		t.Fatal("missing local consent prompt")
+	calls := 0
+	const question = "Quiero hablar con una persona"
+	reply, err = respond(context.Background(), testTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		var request struct{ Input []turn }
+		if json.NewDecoder(req.Body).Decode(&request) != nil || len(request.Input) != 2 || request.Input[1] != (turn{"user", question}) {
+			t.Fatal("direct request did not reach the model")
+		}
+		raw := sample(`{"text":"", "safety":"clear","intent":"requested","media_index":0}`)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+	}), key, profile(), question, nil)
+	if err != nil || calls != 1 || profile().ModelHandoff(reply, false, question) != profile().HandoffReply("requested") {
+		t.Fatal("missing contextual consent prompt")
 	}
 }
 
@@ -185,7 +189,7 @@ func TestAIBotOpenAIOnlyDeliversOneFinalMessage(t *testing.T) {
 	prefix := func(item string) []byte {
 		return []byte(strings.Replace(final, `"output":[`, `"output":[`+item+",", 1))
 	}
-	reply, err := parseReply(prefix(`{"type":"reasoning","summary":[]}`), Model)
+	reply, err := parseReply(prefix(`{"type":"reasoning","summary":[]}`), Model, false)
 	if err != nil || reply.Text != "Te esperamos." || reply.Handoff {
 		t.Fatal("final response with metadata discarded")
 	}
@@ -197,7 +201,7 @@ func TestAIBotOpenAIOnlyDeliversOneFinalMessage(t *testing.T) {
 		[]byte(strings.Replace(final, Model, "gpt-4.1-mini", 1)),
 		[]byte(`{"status":"completed","model":"gpt-6-luna","output":[]}`),
 	} {
-		if reply, err := parseReply(body, Model); !errors.Is(err, ErrUnsafe) || reply.Text != "" {
+		if reply, err := parseReply(body, Model, false); !errors.Is(err, ErrUnsafe) || reply.Text != "" {
 			t.Fatal("a non-final or incompatible response must be withheld")
 		}
 	}

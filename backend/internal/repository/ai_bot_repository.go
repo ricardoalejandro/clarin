@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -13,12 +14,14 @@ import (
 )
 
 var (
-	ErrAIBotDenied   = errors.New("Solo los administradores activos de esta cuenta pueden gestionar asistentes.")
-	ErrAIBotConflict = errors.New("Cambió el asistente, la línea o la clave. Actualiza los datos antes de continuar.")
-	ErrAIBotLine     = errors.New("La línea no está disponible o ya tiene otro asistente activo.")
-	ErrAIBotTest     = errors.New("Guarda un perfil completo y prueba esta versión con la clave actual.")
-	ErrAIBotLimit    = errors.New("Se alcanzó el límite de solicitudes. Inténtalo más tarde.")
-	ErrAIBotCount    = errors.New("Puedes guardar hasta 20 asistentes por cuenta.")
+	ErrAIBotDenied    = errors.New("Solo los administradores activos de esta cuenta pueden gestionar asistentes.")
+	ErrAIBotConflict  = errors.New("Cambió el asistente, la línea o la clave. Actualiza los datos antes de continuar.")
+	ErrAIBotLine      = errors.New("La línea no está disponible o ya tiene otro asistente activo.")
+	ErrAIBotTest      = errors.New("Guarda un perfil completo y prueba esta versión con la clave actual.")
+	ErrAIBotLimit     = errors.New("Se alcanzó el límite de consultas de Clarín.")
+	ErrAIPrivateDaily = fmt.Errorf("%w El cupo diario se renueva a las 00:00 UTC. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
+	ErrAIPrivateRate  = fmt.Errorf("%w Espera un minuto y vuelve a probar. Se admiten hasta 5 consultas privadas por minuto. Esta consulta no se envió a OpenAI.", ErrAIBotLimit)
+	ErrAIBotCount     = errors.New("Puedes guardar hasta 20 asistentes por cuenta.")
 )
 
 type AIBotActor struct{ Account, User uuid.UUID }
@@ -357,23 +360,32 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 // Count attempts rather than successful completions, including ambiguous
 // outcomes. The key-row lock serializes reservations across replicas.
 func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid.UUID, daily int) error {
-	var allowed bool
+	var dailyOK, rateOK bool
 	err := tx.QueryRow(ctx, `SELECT
         count(*) FILTER(WHERE requested_at>=`+aiBotToday+`)<$3
-        AND count(*) FILTER(WHERE requested_at>=now()-interval '1 minute')<20
         AND CASE WHEN $4::uuid IS NULL THEN
             count(*) FILTER(WHERE publication_id IS NULL AND requested_at>=`+aiBotToday+`)<$5
-            AND count(*) FILTER(WHERE publication_id IS NULL AND requested_at>=now()-interval '1 minute')<5
         ELSE
             count(*) FILTER(WHERE bot_id=$2 AND publication_id IS NOT NULL AND requested_at>=`+aiBotToday+`)<$6
-            AND count(*) FILTER(WHERE chat_id=$4::uuid AND requested_at>=now()-interval '10 minutes')<8
+        END,
+        count(*) FILTER(WHERE requested_at>=now()-interval '1 minute')<20
+        AND CASE WHEN $4::uuid IS NULL THEN
+            count(*) FILTER(WHERE publication_id IS NULL AND requested_at>=now()-interval '1 minute')<5
+        ELSE
+            count(*) FILTER(WHERE chat_id=$4::uuid AND requested_at>=now()-interval '10 minutes')<8
         END
         FROM ai_bot_runs WHERE account_id=$1 AND requested_at>=least(`+aiBotToday+`,now()-interval '10 minutes')`,
-		account, bot, domain.AIBotAccountDaily, chat, domain.AIBotTrialsDaily, daily).Scan(&allowed)
+		account, bot, domain.AIBotAccountDaily, chat, domain.AIBotTrialsDaily, daily).Scan(&dailyOK, &rateOK)
 	if err != nil {
 		return err
 	}
-	if !allowed {
+	if chat == nil && !dailyOK {
+		return ErrAIPrivateDaily
+	}
+	if chat == nil && !rateOK {
+		return ErrAIPrivateRate
+	}
+	if !dailyOK || !rateOK {
 		return ErrAIBotLimit
 	}
 	return nil

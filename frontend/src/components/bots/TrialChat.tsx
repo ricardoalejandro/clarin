@@ -9,7 +9,9 @@ import { QualityCasesDialog } from './QualityCasesDialog'
 import { isExpectation, isOutcome, outcomeLabel, type CaseSeed, type Outcome } from './trialQuality'
 import type { CaseScope } from './useQualityCases'
 import type { Result } from './useBotWorkspace'
-import { botModelName, hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import { botModelName, hasAvailableLine, privateRemaining, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+
+const confirmationWindow = 10 * 60 * 1000
 
 type Props = {
   account?:string
@@ -48,11 +50,19 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
   const { state } = snapshot
   const samples = trialQuestions(profile.topics)
   const lastTurn = turns[turns.length - 1]
+  useEffect(() => {
+    if (!lastTurn?.awaiting_confirmation || !lastTurn.confirmation_token) return
+    const timer = window.setTimeout(() => {
+      setTurns(current => current.map(turn => turn === lastTurn ? { ...turn, confirmation_token: undefined } : turn))
+    }, Math.max(0, lastTurn.at + confirmationWindow - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [lastTurn])
+  const remaining = privateRemaining(snapshot)
   const reason = !snapshot.encryption_ready ? 'Falta habilitar el cifrado de credenciales en el servidor.' :
     !state.configured ? 'Conecta OpenAI para probar tus respuestas.' :
     !profileComplete(profile) ? 'Completa el perfil y los conocimientos.' :
     !bot || dirty ? 'Guarda el borrador antes de probarlo.' :
-    state.trials >= snapshot.trial_limit || state.requests >= snapshot.account_limit ? 'Se agotó el cupo diario de pruebas.' : ''
+    !remaining ? 'Se agotó el cupo diario de pruebas.' : ''
 
   useEffect(() => {
     if (visible && transcript.current) transcript.current.scrollTop = turns.length || sending ? transcript.current.scrollHeight : 0
@@ -88,7 +98,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
     // invalidated the first request following a date or event change.
     const different = turns.map(turn => (turn.knowledge_version || '') !== (lastTurn?.knowledge_version || '')).lastIndexOf(true)
     const recent = turns.slice(different+1).filter(turn => Date.now()-turn.at < 30*60*1000)
-    const pending = lastTurn?.awaiting_confirmation && Date.now()-lastTurn.at < 10*60*1000
+    const pending = lastTurn?.awaiting_confirmation && lastTurn.confirmation_token && Date.now()-lastTurn.at < confirmationWindow
     const context = { ...(pending ? { awaiting_confirmation:true, confirmation_token:lastTurn.confirmation_token } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
     const result = Object.keys(context).length ?
       await onAsk(question.trim(), trialHistory(recent),context) : await onAsk(question.trim(), trialHistory(recent))
@@ -155,7 +165,9 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
             <BookmarkPlus size={15} aria-hidden />Guardar caso
           </button>}
         </div>}
-        {turn.awaiting_confirmation && i===turns.length-1 && !busy && !question && <div className="flex justify-end gap-2">
+        {turn.awaiting_confirmation && i === turns.length - 1 && !busy && !turn.confirmation_token &&
+          <p className="self-center rounded-xl bg-white/90 px-3 py-2 text-xs text-slate-700">El pase ya no está pendiente. Puedes volver a pedirlo.</p>}
+        {turn.awaiting_confirmation && turn.confirmation_token && i === turns.length - 1 && !busy && !question && !reason && !stale && <div className="flex justify-end gap-2">
           {['Sí, por favor','No, gracias'].map(text=><button type="button" key={text} className={button+' bg-white text-xs text-emerald-800 shadow-sm'} onClick={()=>chooseSample(text)}>{text}</button>)}
         </div>}
         {turn.handoff && turn.outcome !== 'opt_out' &&
@@ -195,7 +207,12 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
           {sending ? <Loader2 size={18} className="motion-safe:animate-spin" /> : <ArrowUp size={20} />}
         </button>
       </div>
-      <p className="text-center text-[11px] leading-4 text-slate-500">Las consultas consumen saldo de OpenAI. Usa datos ficticios.</p>
+      <div className="text-center text-[11px] leading-4 text-slate-500">
+        {state.configured && remaining > 0 && <p className="font-medium tabular-nums text-slate-700" title="Pruebas, configuración por chat y lectura de imágenes. Máximo 5 por minuto.">
+          {remaining === 1 ? 'Queda 1 consulta privada hoy' : `Quedan ${remaining} consultas privadas hoy`} · Cupo compartido
+        </p>}
+        <p>Las consultas consumen saldo de OpenAI. Usa datos ficticios.</p>
+      </div>
     </div>
     {cases && hasCases && <QualityCasesDialog suspended={stale} account={account} user={user} bot={bot.id}
       onPending={onCasePending} suspendDialog={suspendDialog}

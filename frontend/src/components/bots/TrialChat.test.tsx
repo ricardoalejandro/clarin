@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TrialChat } from './TrialChat'
 import { blankProfile, starterProfiles, type Assistant, type Line, type Snapshot } from './botStudio'
@@ -16,7 +16,7 @@ function trial(local: boolean, tested = false, firstResult?: Result, lines: Line
     usage: { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null },
   }
   const snapshot: Snapshot = {
-    account_id: 'account', model: 'gpt-6-luna', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 50,
+    account_id: 'account', model: 'gpt-6-luna', encryption_ready: true, account_limit: 1000, max_bots: 20, trial_limit: 1000,
     state: { key_revision: 1, configured: true, requests: 0, trials: 0, lines, bots: [bot] },
   }
   const ask = vi.fn<() => Promise<Result>>()
@@ -51,14 +51,33 @@ describe('Derivación en la prueba privada', () => {
 
   it('espera confirmación y muestra el aviso que recibirá el cliente', async () => {
     const {ask,submit}=trial(true,false,{result:{reply:{text:'¿Confirmas la espera?',handoff:false,awaiting_confirmation:true},knowledge_version:'agenda',confirmation_token:'synthetic'}})
-    ask.mockReset().mockResolvedValueOnce({result:{reply:{text:'El equipo puede tardar unos minutos.',handoff:true,handoff_reason:'accepted'},local:true}})
+    ask.mockReset().mockResolvedValueOnce({result:{reply:{text:'El equipo puede tardar unos minutos.',handoff:true,handoff_reason:'accepted'},local:false}})
     await screen.findByText('¿Confirmas la espera?')
     expect(screen.queryByText('Derivación simulada al equipo')).toBeNull()
     fireEvent.click(screen.getByRole('button',{name:'Sí, por favor'}))
     fireEvent.click(submit)
     await screen.findByText('El equipo puede tardar unos minutos.')
     expect(screen.getByText('Derivación simulada al equipo')).toBeVisible()
+    expect(screen.queryByText(/Sin consumo/)).toBeNull()
+    expect(screen.getByText(/Quedan 1000 consultas privadas hoy/)).toBeVisible()
     expect(ask).toHaveBeenLastCalledWith('Sí, por favor',expect.any(Array),{awaiting_confirmation:true,knowledge_version:'agenda',confirmation_token:'synthetic'})
+  })
+  it('retira los atajos y el comprobante cuando vence la oferta', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ask, submit } = trial(true, false, { result: { local: false, confirmation_token: 'signed',
+        reply: { text: '¿Te comunico con el equipo?', handoff: false, awaiting_confirmation: true } } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(screen.getByRole('button', { name: 'Sí, por favor' })).toBeVisible()
+      await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+      expect(screen.queryByRole('button', { name: 'Sí, por favor' })).toBeNull()
+      expect(screen.getByText(/El pase ya no está pendiente/)).toBeVisible()
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Sí' } })
+      await act(async () => { fireEvent.click(submit) })
+      expect(ask).toHaveBeenLastCalledWith('Sí', [])
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('olvida la confirmación al cambiar de tema y no reenvía el intento al modelo', async () => {
     const {ask,submit}=trial(true,false,{result:{reply:{text:'¿Deseas continuar?',handoff:false,awaiting_confirmation:true},confirmation_token:'synthetic'}})

@@ -105,7 +105,7 @@ func TestAIBotInstructionValidation(t *testing.T) {
 }
 
 func TestAIBotLimitsAndEscalation(t *testing.T) {
-	for _, question := range []string{"¿Un asesor, por favor?", "asesora, por favor", "Quiero hablar con una persona", "No me escriban", "No quiero más mensajes", "Quiero hablar con alguien", "Quiero una persona", "STOP", "operadora por favor", "Quisiera un agente", "sk-" + strings.Repeat("a", 20), strings.Repeat("ñ", AIBotMaxMessage+1)} {
+	for _, question := range []string{"No me escriban", "No quiero más mensajes", "STOP", "sk-" + strings.Repeat("a", 20), strings.Repeat("ñ", AIBotMaxMessage+1)} {
 		if !AIBotHandoffNeeded(question) {
 			t.Fatal("expected handoff")
 		}
@@ -161,7 +161,7 @@ func TestAIBotLoopAndOptOut(t *testing.T) {
 	if !AIBotLoop(" DE 9 a   17. ", history) || !AIBotLoop("Horario", history) || AIBotLoop("¿El martes?", history) || AIBotLoop("Horario", nil) {
 		t.Fatal("echo or repetitive relay guard")
 	}
-	if !AIBotOptOut("¡No me escriban!") || AIBotOptOut("Quisiera hablar con una asesora") || !AIBotHandoffNeeded("Una asesora, por favor") {
+	if !AIBotOptOut("¡No me escriban!") || AIBotOptOut("Quisiera hablar con una asesora") || AIBotHandoffNeeded("Una asesora, por favor") {
 		t.Fatal("opt-out must remain distinct from ordinary handoff")
 	}
 }

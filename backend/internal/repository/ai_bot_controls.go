@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var ErrAIBotLoop = errors.New("El bot detectó una conversación repetitiva y la derivó al equipo.")
+var ErrAIBotLoop = errors.New("El agente detectó una repetición y omitió la respuesta.")
 var ErrAIBotControl = errors.New("La conversación ha cambiado. Actualiza la lista antes de continuar.")
 var ErrAIBotSending = errors.New("El asistente ya está respondiendo. Revisa la conversación antes de enviar otro mensaje.")
 

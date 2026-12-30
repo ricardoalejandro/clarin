@@ -19,7 +19,7 @@ const (
 	AIBotMaxReply           = 1200
 	AIBotMaxDaily           = 500
 	AIBotAccountDaily       = 1000
-	AIBotTrialsDaily        = 50
+	AIBotTrialsDaily        = 1000
 	AIBotMaxBots            = 20
 	AIBotMaxInstructions    = 20
 	AIBotMaxInstructionText = 1000
@@ -187,6 +187,10 @@ type AIBotTurn struct {
 }
 
 type AIBotReply struct {
+	// Ephemeral, structured observations. Only a verified pending offer can
+	// make them actionable. Never persist or return the echoed customer text.
+	Consent              string `json:"-"`
+	Evidence             string `json:"-"`
 	Clarification        bool   `json:"-"`
 	ReplyFallback        string `json:"-"`
 	MediaIndex           int    `json:"-"`

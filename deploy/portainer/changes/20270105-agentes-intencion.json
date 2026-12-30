@@ -1,0 +1,17 @@
+{
+  "summary": "El modelo interpreta peticiones de atención y respuestas a la pregunta de pase. Clarín comprueba la oferta vigente antes del envío. Las pruebas privadas admiten hasta 1000 consultas dentro del cupo diario compartido y muestran cuántas quedan. La lectura de afiches requiere una clasificación del material antes de presentar el texto para revisión.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Confirmar que no quedan trabajos de agentes en curso. Desplegar servidores y trabajadores juntos antes de renovar la web. Revisar los límites del proyecto de OpenAI.",
+    "Ensayar en privado la oferta, una duda, el rechazo, el cambio de tema y la confirmación explícita con los textos guardados. Verificar una reserva por turno interpretado.",
+    "Comprobar el cupo de 1000 consultas privadas dentro del total de la cuenta y la protección por minuto. Verificar con datos sintéticos que una caída del modelo durante la confirmación no pausa el chat.",
+    "Probar la extracción de un afiche ficticio con texto público. Confirmar que la revisión y la aplicación manual siguen separadas.",
+    "En un piloto autorizado, revisar que una respuesta citada a otra pregunta o una oferta vencida nunca desencadenen el pase."
+  ],
+  "compatible": true,
+  "recovery": "No hay cambios de esquema en este ajuste. Si hay incidencias, pausar el agente afectado, conciliar envíos pendientes y restaurar juntos los servidores y la web de la versión compatible anterior. No repetir envíos."
+}

@@ -63,7 +63,9 @@ function Status({ row, now }: { row: Conversation; now: number }) {
       {row.reply_fallback && (
         <p className="text-xs leading-4 text-amber-800">
           {row.reply_fallback === 'model'
-            ? 'OpenAI no pudo responder. Se usó la pregunta de atención humana.'
+            ? row.handoff_status
+              ? 'OpenAI no pudo responder. Se usó la pregunta de atención humana.'
+              : 'No se pudo interpretar la respuesta. El chat sigue con el agente.'
             : row.reply_fallback === 'limit'
               ? 'El agente alcanzó su límite de consultas. Puedes atender el chat aquí.'
               : 'La imagen no estaba disponible. Se preparó una respuesta de texto.'}

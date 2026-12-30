@@ -38,6 +38,64 @@ func TestAIBotTrialState(t *testing.T) {
 	}
 }
 
+func TestAIBotConsentRequiresCurrentModelEvidence(t *testing.T) {
+	job := AIDelivery{
+		Run: AIRun{Account: uuid.New(), ID: uuid.New()}, PendingOffer: uuid.New(),
+		IncomingIDs: []uuid.UUID{uuid.New(), uuid.New()}, Question: "Sí,\ncon el equipo, por favor.",
+		Profile: domain.AIBotProfile{HandoffNotice: "Te atenderá el equipo en unos minutos."},
+	}
+	accept := domain.AIBotReply{Consent: "accept", Evidence: job.Question}
+	notice := job.Profile.HandoffReply("accepted")
+	job.Decision = job.ApplyModelReply(accept)
+	if job.Decision != notice || !job.verifiesConsent(&job) {
+		t.Fatal("the model's literal evidence did not authorize the configured notice")
+	}
+	for _, invalid := range []domain.AIBotReply{
+		notice,
+		{Handoff: true, HandoffReason: "accepted", Evidence: job.Question},
+		{Handoff: true, HandoffReason: "accepted", Consent: "accept", Evidence: job.Question},
+		{Consent: "accept"},
+		{Consent: "accept", Evidence: "Sí,"},
+		{Consent: "accept", Evidence: strings.ReplaceAll(job.Question, "\n", " ")},
+		{Consent: "accept", Evidence: job.Question + " "},
+		{Consent: "decline", Evidence: job.Question},
+		{Consent: "unclear"},
+	} {
+		next := job
+		if decision := next.ApplyModelReply(invalid); decision.Handoff || next.verifiesConsent(&next) {
+			t.Fatal("invalid or superseded evidence authorized a handoff")
+		}
+	}
+	noOffer := job
+	noOffer.PendingOffer = uuid.Nil
+	if decision := noOffer.ApplyModelReply(accept); decision.Handoff || noOffer.consent != nil {
+		t.Fatal("consent without a pending offer authorized transfer")
+	}
+	local := job
+	local.LocalReply = &domain.AIBotReply{Text: "Aviso local"}
+	local.ApplyModelReply(accept)
+	if local.consent != nil {
+		t.Fatal("a local turn acquired model consent")
+	}
+	for name, mutate := range map[string]func(*AIDelivery){
+		"account":  func(j *AIDelivery) { j.Run.Account = uuid.New() },
+		"run":      func(j *AIDelivery) { j.Run.ID = uuid.New() },
+		"offer":    func(j *AIDelivery) { j.PendingOffer = uuid.New() },
+		"question": func(j *AIDelivery) { j.Question += " Espera." },
+		"profile":  func(j *AIDelivery) { j.Profile.HandoffNotice += " Editado" },
+	} {
+		fresh := job
+		mutate(&fresh)
+		if fresh.verifiesConsent(&job) {
+			t.Fatalf("consent survived a change of %s", name)
+		}
+	}
+	job.IncomingIDs[0] = uuid.New()
+	if job.verifiesConsent(&job) {
+		t.Fatal("an in-place fragment replacement rewrote the evidence")
+	}
+}
+
 func TestAIBotDeliveryPostgres(t *testing.T) {
 	raw := os.Getenv("CLARIN_BOTS_TEST_DATABASE_URL")
 	if raw == "" {
@@ -165,6 +223,44 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	}
 	published := profile.Clone()
 	first := draft()
+	t.Run("daily_private_allowance", func(t *testing.T) {
+		if domain.AIBotTrialsDaily != 1000 || domain.AIBotAccountDaily != 1000 {
+			t.Fatal("unexpected private or account daily limit")
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		// During the first UTC minute the burst limit always takes precedence.
+		var firstMinute bool
+		if err := tx.QueryRow(ctx, `SELECT now() - `+aiBotToday+` < interval '1 minute'`).Scan(&firstMinute); err != nil {
+			t.Fatal(err)
+		}
+		if firstMinute {
+			t.Skip("daily window is still inside the first burst window")
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO ai_bot_runs(account_id,bot_id,actor_id,requested_at,state)
+			SELECT $1,$2,$3,`+aiBotToday+` - CASE WHEN i=0 THEN interval '1 day' ELSE interval '0' END,'generating'
+			FROM generate_series(0,999) i`, account, first.ID, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := aiBudget(ctx, tx, account, first.ID, nil, 0); err != nil {
+			t.Fatalf("the 1000th private request should still fit: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_bot_runs(account_id,bot_id,actor_id,requested_at,state)
+			VALUES($1,$2,$3,now(),'generating')`, account, first.ID, admin); err != nil {
+			t.Fatal(err)
+		}
+		if aiBudget(ctx, tx, account, first.ID, nil, 0) != ErrAIPrivateDaily ||
+			!errors.Is(aiBudget(ctx, tx, account, first.ID, &web, 100), ErrAIBotLimit) {
+			t.Fatal("a private or published agent exceeded the shared daily account limit")
+		}
+		if err := aiBudget(ctx, tx, other, first.ID, nil, 0); err != nil {
+			t.Fatal("another account was charged")
+		}
+	})
 	answer := domain.AIBotReply{Text: "De lunes a viernes."}
 	handoff := domain.AIBotReply{Handoff: true}
 	redirected := try(first, handoff)
@@ -571,8 +667,45 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	// This is a separate request, outside the six-second burst. A question
 	// followed immediately by another sentence needs the contextual model.
 	exec(`UPDATE messages SET timestamp=now()-interval '10 seconds' WHERE account_id=$1 AND id=$2`, account, previousTopic.ID)
+	sendCloud := func(job *AIDelivery, source *domain.Message) *domain.Message {
+		t.Helper()
+		check(bots.BeginAISend(ctx, job))
+		msg := &domain.Message{AccountID: account, DeviceID: &cloud, ChatID: source.ChatID, MessageID: uuid.NewString(),
+			IsFromMe: true, MessageType: source.MessageType, Body: &job.Decision.Text, Status: &sent, Timestamp: time.Now(),
+			Provider: &api.Provider, Sender: &domain.MessageSender{Origin: "ai_bot", Name: profile.Name}}
+		check(repos.Message.Create(ctx, msg))
+		check(bots.FinishAIDecision(ctx, job.Run, "sent", &msg.ID, job.Decision))
+		return msg
+	}
+	// Simulate the same attempts in one shift. An exhausted quota cannot
+	// offer a transfer it has no budget to confirm, nor pause the chat.
+	exec(`UPDATE ai_bot_runs SET requested_at=now() WHERE account_id=$1 AND chat_id=$2 AND requested_at IS NOT NULL`, account, oldLine.Chat)
+	quotaRequest := enqueue(api, "¿Podrían atenderme?")
+	limited := reserve()
+	if limited.LocalReply == nil || limited.Decision.ReplyFallback != "limit" || limited.Decision.Text == "" ||
+		limited.Decision.Handoff || limited.Decision.AwaitingConfirmation || handoffAction(limited.Decision) != "" {
+		t.Fatal("an unavailable model promised a transfer")
+	}
+	sendCloud(limited, quotaRequest)
+	exec(`UPDATE ai_bot_runs SET requested_at=now()-interval '11 minutes'
+		WHERE account_id=$1 AND chat_id=$2 AND requested_at IS NOT NULL`, account, oldLine.Chat)
+	// The model's short history omits offers. An older answer can therefore
+	// look like an immediate echo even when the customer just responded to
+	// the real, more recent confirmation question.
+	const confirmation = "Sí, por favor\ncomunícame con el equipo"
+	source := enqueue(api, "¿Cómo puedo pedir que me atienda el equipo?")
+	example := reserve()
+	if len(example.History) != 0 || example.LocalReply != nil {
+		t.Fatal("the limit notification must stay out of the model history")
+	}
+	example.Decision = example.ApplyModelReply(domain.AIBotReply{Text: confirmation})
+	sendCloud(example, source)
 	humanRequest := enqueue(api, "Quiero hablar con un asesor")
 	offer := reserve()
+	if offer.LocalReply != nil || offer.PendingOffer != uuid.Nil || len(offer.History) != 1 {
+		t.Fatal("the initial request should reach the contextual model")
+	}
+	offer.Decision = offer.ApplyModelReply(domain.AIBotReply{Handoff: true, HandoffReason: "requested"})
 	if offer.Decision.Handoff || !offer.Decision.AwaitingConfirmation || offer.Decision.Text != domain.AIHandoffPrompt {
 		t.Fatalf("legacy publication bypassed confirmation for synthetic %q: %+v", offer.Question, offer.Decision)
 	}
@@ -584,27 +717,57 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	if !errors.Is(bots.BeginAISend(ctx, &forged), ErrAIBotConflict) {
 		t.Fatal("a worker decision manufactured consent")
 	}
-	check(bots.BeginAISend(ctx, offer))
-	prompt := &domain.Message{AccountID: account, DeviceID: &cloud, ChatID: humanRequest.ChatID, MessageID: uuid.NewString(),
-		IsFromMe: true, MessageType: humanRequest.MessageType, Body: &offer.Decision.Text, Status: &sent, Timestamp: time.Now(),
-		Provider: &api.Provider, Sender: &domain.MessageSender{Origin: "ai_bot", Name: profile.Name}}
-	check(repos.Message.Create(ctx, prompt))
-	check(bots.FinishAIDecision(ctx, offer.Run, "sent", &prompt.ID, offer.Decision))
+	prompt := sendCloud(offer, humanRequest)
 	positive := enqueue(api, "Sí, por favor")
+	enqueue(api, "comunícame con el equipo")
 	setQuote := func(id string) {
 		exec(`UPDATE messages SET quoted_message_id=$3 WHERE account_id=$1 AND id=$2`, account, positive.ID, id)
 	}
 	setQuote(prompt.MessageID)
 	consent := reserve()
+	if consent.LocalReply != nil || consent.PendingOffer != offer.Run.ID ||
+		consent.Question != confirmation || !domain.AIBotReflected(consent.Question, consent.History) {
+		t.Fatal("the full confirmation turn did not reach the contextual model")
+	}
+	var charged int
+	check(pool.QueryRow(ctx, `SELECT count(*) FROM ai_bot_runs WHERE account_id=$1 AND id IN ($2,$3)
+		AND requested_at IS NOT NULL`, account, offer.Run.ID, consent.Run.ID).Scan(&charged))
+	if charged != 2 {
+		t.Fatal("handoff turns were not accounted for as model calls")
+	}
+	rejectConsent := func(job *AIDelivery, reason string) {
+		t.Helper()
+		if err := bots.BeginAISend(ctx, job); !errors.Is(err, ErrAIBotConflict) {
+			t.Fatalf("handoff with %s: expected a conflict, got %v", reason, err)
+		}
+	}
+	forged = *consent
+	forged.Decision = consent.Profile.HandoffReply("accepted")
+	rejectConsent(&forged, "only a forged notice")
+	forged.ApplyModelReply(domain.AIBotReply{Handoff: true, HandoffReason: "accepted"})
+	rejectConsent(&forged, "an unsupported acceptance claim")
+	forged.Decision = consent.Profile.ModelFailure(false)
+	rejectConsent(&forged, "a repeated offer after a model failure during confirmation")
+	consent.Decision = consent.ApplyModelReply(domain.AIBotReply{Consent: "accept", Evidence: consent.Question})
 	if !consent.Decision.Handoff || consent.Decision.HandoffReason != "accepted" || consent.Decision.Text != domain.AIHandoffNotice {
 		t.Fatal("legacy publication did not respect explicit consent")
 	}
+	forged = *consent
+	forged.Decision.Text += " Otro aviso"
+	rejectConsent(&forged, "an altered notice")
+	exec(`UPDATE ai_bot_runs SET requested_at=NULL WHERE account_id=$1 AND id=$2`, account, consent.Run.ID)
+	rejectConsent(consent, "no model reservation")
+	exec(`UPDATE ai_bot_runs SET requested_at=now() WHERE account_id=$1 AND id=$2`, account, consent.Run.ID)
+	exec(`UPDATE ai_bot_runs SET confirmation_expires_at=now()-interval '1 second' WHERE account_id=$1 AND id=$2`, account, offer.Run.ID)
+	rejectConsent(consent, "an expired offer")
+	exec(`UPDATE ai_bot_runs SET confirmation_expires_at=now()+interval '10 minutes' WHERE account_id=$1 AND id=$2`, account, offer.Run.ID)
+	exec(`UPDATE messages SET is_revoked=true WHERE account_id=$1 AND id=$2`, account, prompt.ID)
+	rejectConsent(consent, "a revoked offer")
+	exec(`UPDATE messages SET is_revoked=false WHERE account_id=$1 AND id=$2`, account, prompt.ID)
 	// A reply to another message, even in this same chat, is not an
 	// answer to the offer. Recheck at the last step before WhatsApp.
 	setQuote(previousTopic.MessageID)
-	if !errors.Is(bots.BeginAISend(ctx, consent), ErrAIBotConflict) {
-		t.Fatal("a yes quoting an unrelated message authorized transfer")
-	}
+	rejectConsent(consent, "a fragment quoting an unrelated message")
 	setQuote(prompt.MessageID)
 	check(bots.BeginAISend(ctx, consent))
 	check(bots.FinishAIDecision(ctx, consent.Run, "provider_error", nil, consent.Decision))
@@ -664,10 +827,10 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	// the provider's project while a previous request is still running.
 	exec(`INSERT INTO ai_bot_runs(account_id,bot_id,actor_id,requested_at,state)
 	      SELECT $1,$2,$3,clock_timestamp(),'generating' FROM generate_series(1,5)`, account, second.ID, admin)
-	if _, err = bots.ReserveAITrial(ctx, actor, second); !errors.Is(err, ErrAIBotLimit) {
+	if _, err = bots.ReserveAITrial(ctx, actor, second); err != ErrAIPrivateRate || !errors.Is(err, ErrAIBotLimit) {
 		t.Fatal("allowed trial burst")
 	}
-	if _, err = bots.ReserveAIDesign(ctx, actor, 1); !errors.Is(err, ErrAIBotLimit) {
+	if _, err = bots.ReserveAIDesign(ctx, actor, 1); err != ErrAIPrivateRate || !errors.Is(err, ErrAIBotLimit) {
 		t.Fatal("designer bypassed the shared quota")
 	}
 	check(bots.ReplaceAIKey(ctx, actor, 1, nil))

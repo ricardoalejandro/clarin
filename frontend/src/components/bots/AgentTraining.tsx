@@ -27,7 +27,7 @@ export function HandoffPanel({ profile, onChange }: ProfilePanel) {
           <h3 className="text-sm font-semibold">Siempre pide confirmación</h3>
           <p className="mt-1 text-xs leading-5">
             Si el cliente pide hablar con una persona o el agente necesita ayuda del equipo, primero hará esta pregunta.
-            Solo pasará el chat si el cliente acepta.
+            La IA interpreta la respuesta en contexto. Si hay dudas, vuelve a preguntar. Solo pasará el chat si el cliente acepta.
           </p>
         </div>
       </div>
