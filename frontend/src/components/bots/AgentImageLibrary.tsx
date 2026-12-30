@@ -20,11 +20,21 @@ import { botModelName } from './botStudio'
 import { primary, quiet, secondary } from './BotFields'
 
 type ScopeProps = ImageScope & { image: AgentImage }
-function FullImage({ account, user, image }: ScopeProps) {
+// Show the small cached preview immediately. Only the latest visible trial
+// and an explicitly opened viewer need the original. Share the same object
+// URL between them and release it on close, scope change or a new turn.
+function useOriginal({ account, user, image }: ScopeProps, enabled: boolean) {
   const [src, setSrc] = useState('')
   const [failed, setFailed] = useState(false)
   useEffect(() => {
+    setSrc('')
+    setFailed(false)
+    if (!enabled) return
     const abort = new AbortController()
+    const timer = window.setTimeout(() => {
+      abort.abort()
+      setFailed(true)
+    }, 15000)
     let url = ''
     void apiBlob(libraryPath + '/' + image.id, {
       signal: abort.signal,
@@ -46,18 +56,25 @@ function FullImage({ account, user, image }: ScopeProps) {
       .catch(() => {
         if (!abort.signal.aborted) setFailed(true)
       })
+      .finally(() => window.clearTimeout(timer))
     return () => {
+      window.clearTimeout(timer)
       abort.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [account, user, image.id, image.size])
+  }, [account, user, image.id, image.size, enabled])
+  return { src: (enabled && src) || 'data:image/jpeg;base64,' + image.thumbnail, failed }
+}
+
+function FullImage(props: ScopeProps) {
+  const preview = useOriginal(props, true)
+  return <OriginalPreview {...preview} name={props.image.name} />
+}
+
+function OriginalPreview({ src, failed, name }: { src: string; failed: boolean; name: string }) {
   return (
     <div className="flex min-h-32 flex-col items-center justify-center rounded-xl bg-slate-50 p-2">
-      <img
-        src={src || 'data:image/jpeg;base64,' + image.thumbnail}
-        alt={image.name}
-        className="max-h-[52dvh] w-full rounded-lg object-contain"
-      />
+      <img src={src} alt={name} className="max-h-[52dvh] w-full rounded-lg object-contain" />
       {failed && (
         <span className="mt-2 text-xs text-amber-800" role="status">
           Solo se pudo cargar la miniatura.
@@ -67,8 +84,16 @@ function FullImage({ account, user, image }: ScopeProps) {
   )
 }
 
-export function ImageThumb({ account, user, image, large = false }: ScopeProps & { large?: boolean }) {
+type ThumbProps = ScopeProps & { large?: boolean; latest?: boolean }
+
+export function ImageThumb(props: ThumbProps) {
+  const { account, user, image } = props
+  return <ScopedThumb key={account + '/' + user + '/' + image.id} {...props} />
+}
+
+function ScopedThumb({ account, user, image, large = false, latest = false }: ThumbProps) {
   const [show, setShow] = useState(false)
+  const { src, failed } = useOriginal({ account, user, image }, show || (large && latest))
   return (
     <>
       <button
@@ -81,7 +106,7 @@ export function ImageThumb({ account, user, image, large = false }: ScopeProps &
         }
       >
         <img
-          src={'data:image/jpeg;base64,' + image.thumbnail}
+          src={src}
           className={large ? 'mx-auto max-h-52 w-full object-contain' : 'h-full w-full object-cover'}
           alt={image.name}
         />
@@ -107,7 +132,7 @@ export function ImageThumb({ account, user, image, large = false }: ScopeProps &
             </button>
           }
         >
-          <FullImage image={image} account={account} user={user} />
+          <OriginalPreview src={src} failed={failed} name={image.name} />
         </AdminFormDialog>
       )}
     </>
@@ -430,7 +455,7 @@ export function ReadAgentImage({
     >
       <div className="space-y-3">
         {review === undefined ? (
-          <FullImage {...scope} image={image} />
+          <FullImage key={scope.account + '/' + scope.user + '/' + image.id} {...scope} image={image} />
         ) : (
           <>
             <div className="flex items-center gap-3">

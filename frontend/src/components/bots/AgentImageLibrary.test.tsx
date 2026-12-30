@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, apiBlob } from '@/lib/api'
 import { AgentArticles } from './AgentAgenda'
+import { ImageThumb } from './AgentImageLibrary'
 import { libraryPath, uploadProblem } from './agentImages'
 import { blankProfile, profileDiffers, sameAgenda, type Profile } from './botStudio'
 import { validProposal } from './designProposal'
@@ -36,6 +37,7 @@ function Editor({ accountID = account, profile = initial as Profile, compact = t
 afterEach(() => {
   cleanup()
   vi.resetAllMocks()
+  vi.restoreAllMocks()
 })
 describe('Imágenes de agentes', () => {
   it('carga solo al abrir, reutiliza una imagen y guarda la indicación en la ficha sin tocar el texto permanente', async () => {
@@ -106,6 +108,45 @@ describe('Imágenes de agentes', () => {
     expect(screen.getByTestId('saved')).toHaveTextContent('Texto vigente')
     expect(screen.getByTestId('saved')).not.toHaveTextContent('image_id')
     expect(screen.getByText('0/8')).toBeVisible()
+  })
+  it('carga un solo original en la última respuesta y lo libera al cambiar la conversación', async () => {
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:latest')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    blob.mockResolvedValueOnce({ success: true, blob: new Blob([new Uint8Array(image.size)], { type: 'image/png' }) })
+    const props = { account, user, image, large: true }
+    const view = render(<ImageThumb {...props} />)
+    expect(blob).not.toHaveBeenCalled()
+    view.rerender(<ImageThumb {...props} latest />)
+    await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:latest'))
+    fireEvent.click(button(/Ampliar/))
+    expect(screen.getAllByRole('img', { hidden: true }).every((img) => img.getAttribute('src') === 'blob:latest')).toBe(
+      true
+    )
+    fireEvent.click(button('Cerrar'))
+    expect(blob).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(revoke).not.toHaveBeenCalled()
+    view.rerender(<ImageThumb {...props} />)
+    expect(revoke).toHaveBeenCalledWith('blob:latest')
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/jpeg;base64,' + image.thumbnail)
+  })
+  it('cancela la descarga si cambia la cuenta y no muestra un original tardío', async () => {
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stale')
+    let finish!: (r: { success: boolean; blob: Blob }) => void
+    blob.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const view = render(<ImageThumb account={account} user={user} image={image} large latest />)
+    const signal = blob.mock.calls[0][1]?.signal
+    view.rerender(<ImageThumb account="different" user={user} image={image} large />)
+    expect(signal?.aborted).toBe(true)
+    await act(async () =>
+      finish({ success: true, blob: new Blob([new Uint8Array(image.size)], { type: 'image/png' }) })
+    )
+    expect(create).not.toHaveBeenCalled()
   })
   it('ignora otra cuenta y cancela lecturas al salir', async () => {
     let resolve!: (value: ReturnType<typeof reply>) => void

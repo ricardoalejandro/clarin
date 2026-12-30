@@ -125,7 +125,8 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
           <Avatar name={profile.name} avatar={profile.avatar} small />
           <Bubble>{turn.image_id && (() => {
              const image=library.images.find(row=>row.id===turn.image_id)
-             return image?<ImageThumb account={account} user={user} image={image} large/>:<span className="mb-1 block text-xs text-slate-500">{library.error||'Imagen adjunta'}</span>
+             return image ? <ImageThumb account={account} user={user} image={image} large latest={visible && i === turns.length - 1} /> :
+               <span className="mb-1 block text-xs text-slate-500">{library.error || 'Imagen adjunta'}</span>
           })()}{turn.answer}</Bubble>
         </div>}
         {turn.awaiting_confirmation && i===turns.length-1 && !busy && !question && <div className="flex justify-end gap-2">
