@@ -5,10 +5,10 @@ import DocumentEditorPage from './page'
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(), upload: vi.fn(), load: vi.fn(), fonts: vi.fn(), createCanvas: vi.fn(), saveHistory: vi.fn(),
-  push: vi.fn(), scope: 'active:qa', id: 'fixture-a', listeners: new Set<() => void>(),
+  push: vi.fn(), replace: vi.fn(), snapshot: vi.fn(), scope: 'active:qa', id: 'fixture-a', listeners: new Set<() => void>(),
 }))
 
-vi.mock('next/navigation', () => ({ useParams: () => ({ id: mocks.id }), useRouter: () => ({ push: mocks.push }) }))
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: mocks.id }), useRouter: () => ({ push: mocks.push, replace: mocks.replace }) }))
 vi.mock('@/lib/api', () => ({ api: mocks.api, apiUpload: mocks.upload }))
 vi.mock('@/lib/authScope', () => ({
   getAuthScope: () => mocks.scope,
@@ -18,12 +18,20 @@ vi.mock('@/lib/authScope', () => ({
 
 // This test owns the page lifecycle and command availability. Real Fabric
 // decoding, image budgets and canvas pixels are covered at the adapter/browser layers.
+vi.mock('@/lib/fabric/runtime', async original => ({
+  ...await original<typeof import('@/lib/fabric/runtime')>(),
+  StaticCanvas: class { dispose() {} },
+}))
+vi.mock('@/lib/fabric/editorThumbnail', () => ({
+  createDocumentThumbnail: async () => new Blob(['preview'], { type: 'image/jpeg' }),
+}))
 vi.mock('@/lib/fabric', () => ({
   createEditorCanvas: mocks.createCanvas,
   ensureFontsLoaded: mocks.fonts,
   loadTemplateToCanvas: mocks.load,
   ensurePageAtBottom: vi.fn(),
-  canvasToTemplateJson: () => ({ version: 3, fabricJson: { objects: [] } }),
+  canvasToTemplateJson: mocks.snapshot,
+  extractFieldsUsed: () => [],
   applyDocumentBackground: vi.fn(async () => undefined),
   zoomToFit: () => 1,
   resizeCanvas: vi.fn(),
@@ -40,7 +48,7 @@ vi.mock('@/lib/fabric', () => ({
 }))
 
 const fixture = (id: string) => ({
-  id, name: `Ficha ${id}`, revision: 1, page_width: 210, page_height: 297,
+  id, account_id: 'account-a', name: `Ficha ${id}`, revision: 1, page_width: 210, page_height: 297,
   page_orientation: 'portrait', fields_used: [],
   canvas_json: { version: 3, fabricJson: { objects: [] }, background: { color: '#ffffff' } },
 })
@@ -62,7 +70,8 @@ beforeEach(() => {
   mocks.api.mockReset().mockImplementation(async (path: string) => path.startsWith('/api/document-templates/')
     ? { success: true, data: { template: fixture(path.split('/').at(-1)!) } }
     : { success: true, data: { fields: [] } })
-  mocks.upload.mockReset(); mocks.push.mockReset(); mocks.saveHistory.mockReset()
+  mocks.upload.mockReset(); mocks.push.mockReset(); mocks.replace.mockReset(); mocks.saveHistory.mockReset()
+  mocks.snapshot.mockReset().mockImplementation(() => ({ version: 3, fabricJson: { objects: [] } }))
   mocks.load.mockReset().mockResolvedValue({ color: '#ffffff' })
   mocks.fonts.mockReset().mockResolvedValue(undefined)
   mocks.createCanvas.mockReset().mockImplementation(() => ({
@@ -115,6 +124,119 @@ describe('template title editing', () => {
     expect(screen.getByLabelText('Nombre de la plantilla')).toHaveValue('Certificado de edición')
     expect(wouldLeave()).toBe(false)
     expect(writes()).toHaveLength(0)
+  })
+})
+
+describe('Guardar y continuar', () => {
+  beforeEach(() => {
+    mocks.upload.mockResolvedValue({ success: true, data: { proxy_url: '/api/media/file/test/thumbnail.jpg' } })
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false } },
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+  })
+
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  const title = () => screen.getByLabelText('Nombre de la plantilla')
+  const rename = (value: string) => {
+    fireEvent.change(title(), { target: { value } })
+    fireEvent.blur(title())
+  }
+  async function saveWhileLeaving() {
+    render(<DocumentEditorPage />)
+    await waitFor(() => expect(title()).toBeEnabled(), { timeout: 5000 })
+    const pending = deferred<unknown>()
+    mocks.api.mockReturnValueOnce(pending.promise)
+    rename('Primera versión')
+    click('Volver a plantillas')
+    click('Guardar y continuar')
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    expect(JSON.parse(writes()[0][1].body)).toMatchObject({ name: 'Primera versión', expected_revision: 1 })
+    expect(mocks.push).not.toHaveBeenCalled()
+    return async (changes = {}, status = 200) => {
+      const template = { ...fixture(mocks.id), name: 'Primera versión', revision: 2, ...changes }
+      await act(async () => pending.resolve({ success: status === 200, status, data: { template } }))
+    }
+  }
+
+  it('espera la respuesta canónica y continúa una sola vez', async () => {
+    const complete = await saveWhileLeaving()
+    await complete()
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/dashboard/documents')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('al seguir editando conserva la segunda versión y la revisión confirmada para el siguiente guardado', async () => {
+    const complete = await saveWhileLeaving()
+    click('Seguir editando')
+    rename('Segunda versión')
+    await complete()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(title()).toHaveValue('Segunda versión')
+    expect(screen.getByText('Cambios sin guardar')).toBeVisible()
+    mocks.api.mockResolvedValueOnce({ success: true, data: { template: { ...fixture(mocks.id), name: 'Segunda versión', revision: 3 } } })
+    click('Guardar')
+    await waitFor(() => expect(writes()).toHaveLength(2))
+    expect(JSON.parse(writes()[1][1].body)).toMatchObject({ name: 'Segunda versión', expected_revision: 2 })
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('Esc invalida la salida aunque vuelva a abrirse el mismo destino sin cambiar el título', async () => {
+    const complete = await saveWhileLeaving()
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    click('Volver a plantillas')
+    await complete()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Tienes cambios sin guardar' })).toBeVisible()
+  })
+
+  it('no sale si el lienzo cambió después de capturar la plantilla', async () => {
+    const complete = await saveWhileLeaving()
+    mocks.snapshot.mockReturnValue({ version: 3, fabricJson: { objects: [{ type: 'Rect' }] } })
+    await complete()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('Cambios sin guardar')).toBeVisible()
+  })
+
+  it('ignora la respuesta de una sesión interrumpida', async () => {
+    const complete = await saveWhileLeaving()
+    const signal = writes()[0][1].signal as AbortSignal
+    act(() => { mocks.scope = 'changing:other'; mocks.listeners.forEach(listener => listener()) })
+    expect(signal.aborted).toBe(true)
+    await complete()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByLabelText('Nombre de la plantilla')).toBeNull()
+  })
+
+  it('ante un conflicto sigue en el editor y permite guardar el borrador como otra plantilla', async () => {
+    const complete = await saveWhileLeaving()
+    await complete({ name: 'Cambio de otra sesión' }, 409)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(title()).toHaveValue('Primera versión')
+    expect(screen.getByText('Cambios sin guardar')).toBeVisible()
+    mocks.api.mockResolvedValueOnce({ success: true, data: { template: fixture('copia') } })
+    click('Guardar como copia')
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/dashboard/documents/copia'))
+    expect(writes()[1][1].method).toBe('POST')
+    expect(JSON.parse(writes()[1][1].body)).toMatchObject({ name: 'Primera versión (copia)', source_template_id: mocks.id })
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it.each([{ revision: 1 }, { id: 'otra' }, { account_id: 'otra-cuenta' }, { name: 'Otro nombre' }])('conserva el borrador ante una confirmación incorrecta %o', async changes => {
+    const complete = await saveWhileLeaving()
+    await complete(changes)
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(title()).toHaveValue('Primera versión')
+    expect(screen.getByText('Cambios sin guardar')).toBeVisible()
+    expect(screen.getByText(/El servidor no confirmó/)).toBeVisible()
   })
 })
 

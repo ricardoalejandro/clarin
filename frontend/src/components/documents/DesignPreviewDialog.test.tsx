@@ -35,6 +35,22 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('keeps the preview of a static design focused on the image and download', async () => {
+  const design = { ...template, name: 'Feria del libro', ...buildDocumentDesign(chooseDesign('bookfair')) }
+  const onClose = vi.fn()
+  const { unmount } = render(<DesignPreviewDialog template={design} onClose={onClose} />)
+  await act(async () => complete(new Blob()))
+  expect(await screen.findByRole('img', { name: 'Vista previa · Feria del libro' })).toHaveAttribute('src', 'blob:proof')
+  expect(screen.queryByRole('button', { name: /Datos de ejemplo|Nombre largo|Marcadores/ })).toBeNull()
+  expect(screen.getByText(/pulsa Exportar/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Ampliar vista previa' }))
+  expect(screen.getByRole('button', { name: 'Ajustar vista previa' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Volver al editor' }))
+  expect(onClose).toHaveBeenCalledOnce()
+  unmount()
+  expect(revoke).toHaveBeenCalledWith('blob:proof')
+})
+
 it('ignores late results, keeps the marker version available and revokes each preview URL', async () => {
   const before = JSON.stringify(template)
   const { unmount } = render(<DesignPreviewDialog template={template} onClose={vi.fn()} />)

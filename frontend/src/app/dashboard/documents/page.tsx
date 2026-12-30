@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { api } from '@/lib/api'
 import { getAuthScope, subscribeAuthScope, isAuthIdentityChanging } from '@/lib/authScope'
 import { DesignGallery, DesignOptions } from '@/components/documents/DesignGallery'
-import { buildDocumentDesign, chooseDesign, DOCUMENT_DESIGNS, type DesignChoice, type DocumentDesign } from '@/lib/documents/designs'
+import { buildDocumentDesign, chooseDesign, DOCUMENT_DESIGNS, socialDesignSize, type DesignChoice, type DocumentDesign } from '@/lib/documents/designs'
 import type { DocumentTemplate } from '@/types/document'
 import { useDebouncedValue } from '@/lib/useDebouncedValue'
 import { documentLibraryPath, mergeDocumentPage, safeDocumentFilename, usableDocumentPage, type DocumentLibraryPage } from '@/lib/documents/documentLibrary'
@@ -268,7 +268,9 @@ function DocumentsLibrary() {
       {draftError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{draftError}</p>}
       <label className="block text-sm font-medium">Nombre<input ref={nameRef} maxLength={200} required value={draft.name} onChange={e => setDraft(v => ({ ...v, name: e.target.value }))} className={`${control} mt-2 w-full`} placeholder="Por ejemplo, ficha de inscripción" /></label>
       <label className="block text-sm font-medium">Descripción opcional<textarea rows={2} maxLength={2000} value={draft.description} onChange={e => setDraft(v => ({ ...v, description: e.target.value }))} className={`${control} mt-2 w-full resize-y`} /></label>
-      {choice ? <p className="text-sm leading-relaxed text-slate-600">Se creará una plantilla nueva con campos dinámicos. Podrás probarla con datos de ejemplo en el editor.</p> : <>
+      {choice ? <p className="text-sm leading-relaxed text-slate-600">{socialDesignSize(choice.id)
+        ? 'Edita el texto y las capas antes de exportar la imagen en PNG o JPEG.'
+        : 'Prueba los campos dinámicos con datos de ejemplo antes de imprimir.'}</p> : <>
       <fieldset><legend className="mb-2 text-sm font-medium">Formato</legend><div className="flex flex-wrap gap-2">{presets.map(preset => <button key={preset.name} type="button" className={`${control} ${draft.page_width === preset.w && draft.page_height === preset.h ? 'border-emerald-400 bg-emerald-50 text-emerald-800' : ''}`} onClick={() => changeDimensions(preset.w, preset.h)}>{preset.name}</button>)}</div></fieldset>
       <div className="grid grid-cols-2 gap-3"><label className="text-sm font-medium">Ancho (mm)<input type="number" min={10} max={2000} step="0.1" required className={`${control} mt-2 w-full`} value={draft.page_width} onChange={e => changeDimensions(Number(e.target.value), draft.page_height)} /></label><label className="text-sm font-medium">Alto (mm)<input type="number" min={10} max={2000} step="0.1" required className={`${control} mt-2 w-full`} value={draft.page_height} onChange={e => changeDimensions(draft.page_width, Number(e.target.value))} /></label></div><button type="button" className={control} onClick={() => changeDimensions(draft.page_height, draft.page_width)}>Cambiar orientación</button>
       </>}

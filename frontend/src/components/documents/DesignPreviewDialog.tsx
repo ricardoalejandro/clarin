@@ -73,7 +73,9 @@ function FieldReview({ notices, onSelectLayer }: { notices: FieldNotice[]; onSel
 export default function DesignPreviewDialog({ template, onClose, onSelectLayer }: {
   template: DocumentTemplate; onClose: () => void; onSelectLayer?: SelectLayer
 }) {
-  const [mode, setMode] = useState<PreviewMode>(template.fields_used.length ? 'example' : 'markers')
+  const hasFields = template.fields_used.length > 0
+  const [fieldMode, setMode] = useState<PreviewMode>('example')
+  const mode = hasFields ? fieldMode : 'markers'
   const [enlarged, setEnlarged] = useState(false)
   const [retry, setRetry] = useState(0)
   const [rendered, setPicture] = useState<{
@@ -194,11 +196,13 @@ export default function DesignPreviewDialog({ template, onClose, onSelectLayer }
   return <DocumentDialog title="Vista previa" wide initialFocusRef={close} onClose={onClose}
     description={template.name + ' · ' + template.page_width + ' × ' + template.page_height + ' mm'}
     footer={<>
-      <p className="mr-auto max-w-md text-xs leading-relaxed text-slate-600">Los datos de ejemplo solo se muestran aquí. La plantilla y su exportación conservan los marcadores.</p>
+      <p className="mr-auto max-w-md text-xs leading-relaxed text-slate-600">{hasFields
+        ? 'Los datos de ejemplo solo se muestran aquí. La plantilla y su exportación conservan los marcadores.'
+        : 'Para descargar el diseño, vuelve al editor y pulsa Exportar.'}</p>
       <button ref={close} onClick={onClose} className="min-h-11 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Volver al editor</button>
     </>}>
     <div className="mb-3 flex flex-wrap items-center gap-1">
-      {(Object.keys(modes) as PreviewMode[]).map(option =>
+      {hasFields && (Object.keys(modes) as PreviewMode[]).map(option =>
         <button key={option} type="button" aria-pressed={mode === option} onClick={() => setMode(option)}
           className={`min-h-11 rounded-xl px-3 text-xs font-medium ${mode === option ? 'bg-emerald-50 text-emerald-800' : 'text-slate-600 hover:bg-slate-100'}`}>
           {modes[option]}
@@ -222,7 +226,7 @@ export default function DesignPreviewDialog({ template, onClose, onSelectLayer }
       {error ? <div role="alert" className="m-auto text-center text-sm text-rose-800">
         <p>{error}</p><button type="button" className="mt-2 min-h-11 rounded-xl border border-rose-200 px-4" onClick={() => setRetry(n => n + 1)}>Reintentar</button>
       </div> : picture
-        ? <img src={picture.url} alt={'Vista previa · ' + modes[mode]} className={enlarged ? 'm-auto max-w-none shrink-0 shadow' : 'm-auto max-h-[55dvh] max-w-full object-contain shadow'} />
+        ? <img src={picture.url} alt={'Vista previa · ' + (hasFields ? modes[mode] : template.name)} className={enlarged ? 'm-auto max-w-none shrink-0 shadow' : 'm-auto max-h-[55dvh] max-w-full object-contain shadow'} />
         : <p role="status" className="m-auto flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />Preparando vista previa…</p>}
     </div>
   </DocumentDialog>

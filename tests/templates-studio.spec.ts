@@ -198,6 +198,8 @@ test.describe('Plantillas · estudio con API local simulada', () => {
         await button(gallery, 'Diseñar con Ciclo de charlas').click()
         const chooser = page.getByRole('dialog', { name: 'Nueva plantilla' })
         await expect(chooser).toContainText('1080 × 1080 px')
+        await expect(chooser).toContainText('PNG o JPEG')
+        await expect(chooser).not.toContainText('campos dinámicos')
         await expect(button(chooser, 'Crear y diseñar')).toBeInViewport()
         await button(chooser, 'Cancelar').click()
       }
@@ -211,6 +213,7 @@ test.describe('Plantillas · estudio con API local simulada', () => {
     await button(gallery, 'Impresión').click()
     await capture(page, 'impresion')
     await button(gallery, 'Diseñar con Diploma de mérito').click()
+    await expect(page.getByRole('dialog', { name: 'Nueva plantilla' })).toContainText('campos dinámicos')
     await button(page, 'Crear y diseñar').click()
     await ready(page)
     expect(writes).toHaveLength(1)
@@ -231,10 +234,16 @@ test.describe('Plantillas · estudio con API local simulada', () => {
       await button(gallery, 'Redes').click()
       if (height === 1080) await capture(page, 'redes')
       await button(gallery, 'Diseñar con ' + title).click()
+      await expect(page.getByRole('dialog', { name: 'Nueva plantilla' })).toContainText('PNG o JPEG')
       await button(page, 'Crear y diseñar').click()
       await ready(page)
       expect(writes[0].fields_used).toEqual([])
       await capture(page, 'redes-' + height)
+      await button(page, 'Vista previa').click()
+      const proof = page.getByRole('dialog', { name: 'Vista previa' })
+      await expect(proof.getByRole('img', { name: 'Vista previa · ' + title })).toBeVisible()
+      await expect(proof.getByRole('button', { name: /Nombre largo|Datos de ejemplo|Marcadores/ })).toHaveCount(0)
+      await button(proof, 'Volver al editor').click()
       await button(page, 'Exportar').click()
       const dialog = page.getByRole('dialog', { name: 'Exportar documento' })
       const dimensions = '1080 × ' + height + ' px'
@@ -714,6 +723,50 @@ test.describe('Plantillas · estudio con API local simulada', () => {
     await page.reload()
     await ready(page)
     await expect(title).toHaveValue('Edición durante el guardado')
+  })
+
+  test('Guardar y continuar permite cancelar la salida, conserva la segunda edición y espera su confirmación para salir', async ({ page }) => {
+    const { writes } = await mockDocuments(page)
+    await createCertificate(page)
+    const title = page.getByLabel('Nombre de la plantilla')
+    const dialog = page.getByRole('dialog', { name: 'Tienes cambios sin guardar' })
+    let pending: Promise<void>
+    await page.route('**/api/document-templates/studio-test', async route => {
+      if (route.request().method() === 'PUT') await pending
+      await route.fallback()
+    })
+    const saveAndLeave = async (name: string, revision: number, cancel: boolean) => {
+      let release!: () => void
+      pending = new Promise<void>(resolve => { release = resolve })
+      const sent = page.waitForRequest(req => req.method() === 'PUT' && req.url().endsWith('/api/document-templates/studio-test'))
+      try {
+        await button(page, 'Volver a plantillas').click()
+        await button(dialog, 'Guardar y continuar').click()
+        expect((await sent).postDataJSON()).toMatchObject({ name, expected_revision: revision })
+        await expect(page).toHaveURL(base + editor)
+        await expect(button(dialog, 'Guardar y continuar')).toBeDisabled()
+        await expect(button(dialog, 'Descartar cambios')).toBeDisabled()
+        if (cancel) {
+          await button(dialog, 'Seguir editando').click()
+          await expect(dialog).toHaveCount(0)
+          await title.fill('Segunda versión')
+          await title.press('Tab')
+        }
+      } finally {
+        release()
+      }
+    }
+    await title.fill('Primera versión')
+    await saveAndLeave('Primera versión', 2, true)
+    await expect(button(page, 'Guardar')).toBeEnabled()
+    await expect(page).toHaveURL(base + editor)
+    await expect(title).toHaveValue('Segunda versión')
+    await expect(page.getByText('Cambios sin guardar', { exact: true })).toBeVisible()
+    expect(writes.map(row => row.name)).toEqual([starterName, 'Primera versión'])
+    await saveAndLeave('Segunda versión', 3, false)
+    await page.waitForURL(base + library, { timeout: 90_000 })
+    await expect(page.getByRole('article')).toContainText('Segunda versión')
+    expect(writes.map(row => row.name)).toEqual([starterName, 'Primera versión', 'Segunda versión'])
   })
 
   test('fits six widths and preserves manual zoom while the sidebar, editor and Eros resize', async ({ page }) => {

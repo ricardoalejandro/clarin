@@ -64,6 +64,8 @@ import {createDocumentThumbnail} from '@/lib/fabric/editorThumbnail'
 
 // ─── Page Component ───────────────────────────────────────────────────────────
 
+type EditorLeaveRequest = { target: string; resume?: () => void }
+
 export default function DocumentEditorPage() {
   const params = useParams()
   const scope=useSyncExternalStore(subscribeAuthScope,getAuthScope,()=> 'server')
@@ -155,7 +157,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const [saveMessage, setSaveMessage] = useState('')
   const [conflict, setConflict] = useState<DocumentTemplate | null>(null)
   const [loadNonce, setLoadNonce] = useState(0)
-  const [leaveTarget, setLeaveTarget] = useState<string | null>(null)
+  const [leaveRequest, setLeaveRequest] = useState<EditorLeaveRequest | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
   const [dockedOpen, setDockedOpen] = useState(true)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -185,7 +187,7 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   const [restoring,setRestoring]=useState(false)
   const [commandPending,setCommandPending]=useState(false)
   const commandBusyRef=useRef(false)
-  const pendingNavigationRef=useRef<(()=>void)|null>(null)
+  const pendingNavigationRef = useRef<EditorLeaveRequest | null>(null)
   const dirtyRef = useRef(false)
   const documentSettingsRef = useRef<any>({})
   documentSettingsRef.current = {name:templateName,pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides}
@@ -198,8 +200,10 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
   }
   const reconcileDirty = () => {
     const next=JSON.stringify(captureDocument())
-    setDirty(!!savedSnapshotRef.current&&next!==savedSnapshotRef.current)
+    const changed = !!savedSnapshotRef.current && next !== savedSnapshotRef.current
+    setDirty(changed)
     setCanUndo(historyRef.current?.canUndo??false);setCanRedo(historyRef.current?.canRedo??false)
+    return !changed && !titlePending.current
   }
   const trackTitle = (pending: boolean) => {
     if (titlePending.current === pending) return
@@ -218,20 +222,28 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
     dirtyRef.current = true
     historyRef.current?.save()
   }
+  // A delayed save can only resume the specific request that started it.
+  // Cancelling and reopening the same destination creates a new request.
+  const setLeaveTarget = useCallback((target: string | null, resume?: () => void) => {
+    const request = target ? { target, resume } : null
+    pendingNavigationRef.current = request
+    setLeaveRequest(request)
+  }, [])
   const requestLeave = (href:string) => {if(dirtyRef.current)setLeaveTarget(href);else router.push(href)}
-  const continueLeave=(target:string)=>{
+  const continueLeave = (request: EditorLeaveRequest) => {
+    if (pendingNavigationRef.current !== request) return
     dirtyRef.current=false;setDirty(false);setLeaveTarget(null)
-    if(target==='history'){const resume=pendingNavigationRef.current;pendingNavigationRef.current=null;resume?.()}
-    else if(target==='reload')setLoadNonce(n=>n+1)
-    else router.push(target)
+    if (request.target === 'history') request.resume?.()
+    else if (request.target === 'reload') setLoadNonce(n => n + 1)
+    else router.push(request.target)
   }
-  useEffect(()=>installEditorNavigationGuard(window,()=>dirtyRef.current,resume=>{pendingNavigationRef.current=resume;setLeaveTarget('history')}),[])
+  useEffect(() => installEditorNavigationGuard(window, () => dirtyRef.current, resume => setLeaveTarget('history', resume)), [setLeaveTarget])
   useEffect(()=>{
     const before=(e:BeforeUnloadEvent)=>{if(dirtyRef.current){e.preventDefault();e.returnValue=''}}
     const links=(e:MouseEvent)=>{const a=(e.target as HTMLElement)?.closest<HTMLAnchorElement>('a[href]');if(!dirtyRef.current||!a||a.target==='_blank'||e.ctrlKey||e.metaKey||a.download)return;const next=new URL(a.href,location.href);if(next.href===location.href)return;e.preventDefault();e.stopPropagation();setLeaveTarget(next.href)}
     window.addEventListener('beforeunload',before);document.addEventListener('click',links,true)
     return()=>{window.removeEventListener('beforeunload',before);document.removeEventListener('click',links,true);uploadAbortRef.current?.abort()}
-  },[])
+  },[setLeaveTarget])
   useEffect(()=>{const el=surfaceRef.current;if(!el)return;const observer=new ResizeObserver(entries=>setSurfaceWidth(entries[0].contentRect.width));observer.observe(el);return()=>observer.disconnect()},[loading])
   useEffect(()=>{if(fabricReady){historyRef.current?.save();reconcileDirty()}},[pageWidth,pageHeight,background,showGrid,gridSize,showRulers,showMargins,marginSize,pasteboardColor,userGuides,fabricReady])
 
@@ -810,8 +822,15 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
         }
         setEditorError(result.error||'No se guardó la plantilla. Tus cambios siguen aquí.');return false
       }
-      if(!result.data?.template){setEditorError('El servidor no confirmó la versión guardada. Reintenta.');return false}
-      const canonical=result.data.template
+      const canonical = result.data?.template
+      if (!canonical || (!asCopy && (
+        canonical.id !== current.id || canonical.account_id !== current.account_id ||
+        canonical.revision !== current.revision + 1 ||
+        typeof canonical.name !== 'string' || canonical.name.trim() !== captured.name.trim()
+      ))) {
+        setEditorError('El servidor no confirmó la versión guardada. Reintenta.')
+        return false
+      }
       if(asCopy){
         if(titlePending.current || JSON.stringify(captureDocument())!==JSON.stringify(captured)){setSaveMessage('Copia guardada. Hay cambios posteriores sin guardar.');setEditorError('La copia se guardó. Tus cambios más recientes siguen en esta plantilla para que puedas guardarlos también.');return true}
         dirtyRef.current=false;setDirty(false);router.replace('/dashboard/documents/'+canonical.id);return true
@@ -819,11 +838,19 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       templateRef.current=canonical;setTemplate(canonical);setConflict(null)
       const canonicalSnapshot={...captured,name:canonical.name}
       if(!titlePending.current && documentSettingsRef.current.name===captured.name){documentSettingsRef.current.name=canonical.name;setTemplateName(canonical.name)}
-      savedSnapshotRef.current=JSON.stringify(canonicalSnapshot);reconcileDirty();setSaveMessage(thumbnailFailed?'Cambios guardados. La miniatura se actualizará al volver a guardar.':'Guardado')
-      return true
+      savedSnapshotRef.current = JSON.stringify(canonicalSnapshot)
+      setSaveMessage(thumbnailFailed?'Cambios guardados. La miniatura se actualizará al volver a guardar.':'Guardado')
+      return reconcileDirty()
     } catch {setEditorError('No se pudo confirmar el guardado. Tu borrador se conserva. Comprueba la versión actual antes de volver a intentarlo.');return false}
     finally {clearTimeout(timeout);if(saveAbortRef.current===controller)saveAbortRef.current=null;saveLockRef.current=false;if(generation===sessionRef.current)setSaving(false)}
   },[])
+
+  const saveAndContinue = async (request: EditorLeaveRequest) => {
+    const allChangesSaved = await handleSave()
+    if (pendingNavigationRef.current !== request) return
+    if (allChangesSaved) continueLeave(request)
+    else setLeaveTarget(null)
+  }
 
   const handleDeleteTemplate=useCallback(async()=>{
     const current=templateRef.current;if(!current||deleteAbortRef.current)return
@@ -2206,7 +2233,13 @@ function DocumentEditorWorkspace({ templateId }: { templateId: string }) {
       {contextMenu&&<EditorCommandMenu state={commandState} point={contextMenu} documentActions={!!contextMenu.documentActions} onClose={()=>setContextMenu(null)} onCommand={id=>{void runCommand(id,{point:contextMenu.scene||visibleCenter()})}}/>}
       {imageEditorTarget&&<ImageDraft image={imageEditorTarget.image} frame={imageEditorTarget.frame} canvas={fabricRef.current} anchor={null} point={imageEditorTarget.point} onClose={()=>setImageEditorTarget(null)} onCommit={pushHistory}/>}
       {showExportMenu&&fabricRef.current&&<DocumentExportDialog canvas={fabricRef.current} templateName={templateName} pageWidth={pageWidth} pageHeight={pageHeight} onClose={()=>setShowExportMenu(false)}/>}
-      {leaveTarget&&<EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>{pendingNavigationRef.current=null;setLeaveTarget(null)}}>Seguir editando</button><button className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700" onClick={()=>{const target=leaveTarget;continueLeave(target)}}>Descartar cambios</button><button disabled={saving} className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" onClick={async()=>{if(await handleSave()){const target=leaveTarget;continueLeave(target)}}}>Guardar y continuar</button></>}>Guarda esta versión antes de salir o descarta tus cambios para continuar.</EditorConfirmDialog>}
+      {leaveRequest && <EditorConfirmDialog title="Tienes cambios sin guardar" onCancel={() => setLeaveTarget(null)} actions={<>
+        <button className="min-h-11 rounded-xl border px-3" onClick={() => setLeaveTarget(null)}>Seguir editando</button>
+        <button disabled={saving} className="min-h-11 rounded-xl border border-rose-200 px-3 text-rose-700 disabled:opacity-50" onClick={() => continueLeave(leaveRequest)}>Descartar cambios</button>
+        <button disabled={saving} className="min-h-11 rounded-xl bg-emerald-700 px-3 text-white disabled:opacity-50" onClick={() => void saveAndContinue(leaveRequest)}>Guardar y continuar</button>
+      </>}>
+        {saving ? 'Guardando la plantilla… Puedes seguir editando para cancelar la salida.' : 'Guarda esta versión antes de salir o descarta tus cambios para continuar.'}
+      </EditorConfirmDialog>}
       {deleteConfirm&&<EditorConfirmDialog title="Eliminar esta plantilla" onCancel={()=>setDeleteConfirm(false)} actions={<><button className="min-h-11 rounded-xl border px-3" onClick={()=>setDeleteConfirm(false)}>Cancelar</button><button disabled={deleting} className="min-h-11 rounded-xl bg-rose-600 px-3 text-white disabled:opacity-50" onClick={()=>void handleDeleteTemplate()}>{deleting?'Eliminando…':'Eliminar plantilla'}</button></>}>La plantilla se eliminará de la biblioteca. Los documentos que ya exportaste se conservan.</EditorConfirmDialog>}
       {(restoring||commandPending)&&<div role="status" className="absolute inset-0 z-50 flex items-center justify-center bg-white/70 text-sm text-slate-600">{restoring?'Restaurando cambios…':'Preparando elementos…'}</div>}
       {uploading&&<div role="status" className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border bg-white px-4 py-2 text-sm shadow-lg">Preparando imagen…<button className="min-h-11 text-emerald-700" onClick={()=>{uploadAbortRef.current?.abort();setUploading(false)}}>Cancelar</button></div>}
