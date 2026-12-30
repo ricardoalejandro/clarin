@@ -100,7 +100,7 @@ En la primera fase pasaron las 167 pruebas de 22 archivos y la comprobación de 
 
 ### Pruebas con el servidor y almacenamiento real de laboratorio
 
-En una instancia desechable y local con Go, PostgreSQL, Redis y MinIO, configura el servidor de Estudio Meta con una clave única de pruebas, URL pública HTTPS de ejemplo y valores sintéticos de aplicación. No conectes ninguna cuenta externa. Usa el manifiesto privado de pruebas de Almacenamiento con el actor `admin_a`. El escenario crea una plantilla y tres objetos de prueba. Elimina el laboratorio completo al terminar.
+En una instancia desechable y local con Go, PostgreSQL, Redis y MinIO, configura el servidor de Estudio Meta con una clave única de pruebas, URL pública HTTPS de ejemplo y valores sintéticos de aplicación. No conectes ninguna cuenta externa. Usa el manifiesto privado de pruebas de Almacenamiento con el actor `admin_a`. El ensayo de la biblioteca crea una plantilla y tres objetos de prueba. Elimina el laboratorio completo al terminar.
 
 ```sh
 CLARIN_TEMPLATES_BROWSER_QA=1 CLARIN_TEMPLATES_META_QA=1 \
@@ -112,3 +112,14 @@ CLARIN_TEMPLATES_BROWSER_QA=1 CLARIN_TEMPLATES_META_QA=1 \
 ```
 
 Las ocho pruebas de interacción y calidad usan la pantalla de acceso y verifican las modificaciones persistidas. La novena crea un certificado y guarda tres copias en la biblioteca, de 1080 × 1080, 1080 × 1350 y 1080 × 1920 píxeles. Comprueba listados, dimensiones, longitud y coincidencia del resumen SHA-256 del JPEG aprobado con la descarga posterior. Un segundo navegador sin sesión debe recibir un rechazo. La comprobación no publica las imágenes.
+
+Para verificar el intercambio de archivos, usa el mismo entorno con el permiso de Plantillas. La prueba admite un usuario de laboratorio llamado `designer` en el manifiesto. Si no figura, usa `admin_a`.
+
+```sh
+CLARIN_TEMPLATES_IMPORT_QA=1 \
+  CLARIN_STORAGE_UI_QA_MANIFEST=/ruta/privada/fixture.private.json \
+  PLAYWRIGHT_BASE_URL=http://127.0.0.1:18182 \
+  npx playwright test tests/templates-exchange-live.spec.ts --project=chromium --workers=1
+```
+
+En la comprobación se usó un usuario con el único permiso `documents`. Para cada uno de los ocho diseños de la galería se creó y descargó el original, se importó una copia con otro nombre y se recargó la biblioteca. La descarga de la copia coincidió con el JSON importado completo y se abrió en el editor con un identificador distinto. Los ocho ejemplos entregados por separado también se importaron con el selector de archivos. Se conservaron las dimensiones y las 186 capas en total.
