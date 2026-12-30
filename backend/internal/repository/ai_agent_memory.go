@@ -50,12 +50,13 @@ func (j *AIDelivery) resolveMemoryBoundary(ctx context.Context, tx pgx.Tx) error
 	m.Enabled = j.Profile.MemoryEnabled
 	var fresh bool
 	err := tx.QueryRow(ctx, `SELECT k.scope_digest,coalesce(m.version,'00000000-0000-0000-0000-000000000000'::uuid),
-        m.context_after,coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
+        greatest(m.context_after,x.changed_at),coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
         coalesce(m.event_id::text,''),coalesce(m.source,''),m.updated_at,m.expires_at,coalesce(m.expires_at>clock_timestamp(),false)
         FROM ai_bot_publications p
         JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$3 AND c.binding_revision=$4 AND c.jid=$5
         CROSS JOIN LATERAL (SELECT `+aiAgentScopeSQL+` AS scope_digest) k
         LEFT JOIN ai_agent_memory m ON m.account_id=p.account_id AND m.bot_id=p.bot_id AND m.scope_digest=k.scope_digest
+        LEFT JOIN ai_agent_exclusions x ON x.account_id=p.account_id AND x.bot_id=p.bot_id AND x.phone=split_part(c.jid,'@',1)
         WHERE p.account_id=$1 AND p.bot_id=$2 AND p.active AND c.contact_id IS NOT NULL
             AND ($6::uuid IS NULL OR EXISTS (SELECT FROM ai_bot_runs r WHERE r.account_id=p.account_id AND r.id=$6
                 AND r.publication_id=p.id AND r.chat_id=c.id AND r.contact_id=c.contact_id AND r.binding_revision=c.binding_revision
@@ -117,7 +118,7 @@ func (j *AIDelivery) resolveAgentContext(ctx context.Context, tx pgx.Tx, expecte
 	}
 	// Store only after the second authorization, never during a trial,
 	// dashboard preview, failed generation or superseded customer turn.
-	if next != m.Preferences && !expected.Decision.Handoff && expected.Decision.HandoffReason != "requested" {
+	if next != m.Preferences && !expected.Decision.Handoff && expected.Decision.HandoffReason == "" {
 		return j.writeMemory(ctx, tx, next, "customer", false)
 	}
 	return nil

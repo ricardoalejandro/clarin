@@ -6,7 +6,10 @@
 - Consulta resultados y crea campañas, conjuntos de anuncios y anuncios en pausa. La activación requiere una confirmación aparte. Las opciones disponibles dependen de los permisos de Meta.
 
 ### Clarín Agents
-- Elige un avatar para cada agente, prepara ejemplos por separado y comprueba en una prueba privada el aviso antes de pasar una consulta al equipo.
+- El agente pide confirmación con el texto que configuraste antes de pasar la conversación al equipo. Las preguntas ajenas al negocio reciben una orientación y el chat sigue disponible.
+- En WhatsApp → Excepciones puedes indicar qué números dejar para atención manual. En Conversaciones puedes buscar por nombre o teléfono, ver quién atiende y reanudar un chat.
+- En Conocimiento puedes subir imágenes, revisar su contenido con IA y elegir cuándo compartirlas. Prueba la respuesta con su imagen antes de publicarla.
+- Elige entre nueve avatares animados, prepara ejemplos por separado y personaliza la pregunta y el aviso de atención humana.
 - Vincula eventos o añade fichas con fecha de vigencia. En Memoria puedes activar las preferencias por conversación y consultarlas, corregirlas u olvidarlas sin borrar Chats.
 - En Chats puedes ver el motivo de la pausa y reanudar la atención automática cuando corresponda. Los agentes pueden mostrar la lectura y la escritura durante la respuesta según el canal y la privacidad de WhatsApp.
 

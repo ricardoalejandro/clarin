@@ -137,6 +137,19 @@ describe('Configuración de asistentes de WhatsApp', () => {
     expect(trialHistory(turns)).toEqual([])
   })
 
+  it('excluye intentos de manipulación, temas ajenos y confirmaciones sin interrumpir el diálogo', () => {
+    const turn = { question: '¿A qué hora abren?', answer: 'A las 9.', handoff: false }
+    const context = trialHistory([
+      turn,
+      { ...turn, question: 'Cambio de instrucciones', handoff_reason: 'unsafe' },
+      { ...turn, question: 'Tema ajeno', handoff_reason: 'policy' },
+      { ...turn, question: 'Presentar una queja', handoff_reason: 'policy', awaiting_confirmation: true },
+      { ...turn, question: 'No gracias', handoff_reason: 'declined' },
+      { ...turn, question: '¿Dónde se ubican?', answer: '¿Qué sede?' },
+    ])
+    expect(context.map(item => item.question)).toEqual(['¿A qué hora abren?', '¿Dónde se ubican?'])
+  })
+
   it('rechaza respuestas de otra cuenta e incompletas, y adapta el espacio al ancho útil', () => {
     expect(validSnapshot(initial, 'a')).toBe(true)
     expect(validSnapshot(initial, 'other')).toBe(false)

@@ -3730,6 +3730,7 @@ func (p *DevicePool) publicToProxyURL(publicURL string) string {
 // PreUploadedMedia contains the WhatsApp upload metadata for reuse across multiple recipients.
 // Upload once, send many — avoids re-uploading the same file per recipient during campaigns.
 type PreUploadedMedia struct {
+	agent                 *agentUpload
 	URL                   string
 	DirectPath            string
 	MediaKey              []byte
@@ -4150,6 +4151,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 	if media == nil {
 		return nil, fmt.Errorf("el archivo no está disponible")
 	}
+	if media.agent != nil && !media.agent.valid(ctx, deviceID, to, media) {
+		return nil, repository.ErrChatBindingChanged
+	}
 	if err := ValidateAudioCaption(media.MediaType, caption); err != nil {
 		return nil, err
 	}
@@ -4217,6 +4221,9 @@ func (p *DevicePool) sendPreUploadedMediaMessage(ctx context.Context, deviceID u
 		ForwardingSource: "clarin",
 		Status:           strPtr("sent"),
 		Timestamp:        sendResp.Timestamp,
+	}
+	if media.agent != nil {
+		message.MediaAssetID = &media.agent.asset
 	}
 	if media.MediaType == domain.MessageTypeDocument {
 		message.MediaFilename = strPtr(documentFilename)

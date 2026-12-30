@@ -43,8 +43,11 @@ La comprobación cruzada del inventario público de dependencias de Pizarras en 
 | `202701010004_meta_assets` | Objetos de la biblioteca y seguimiento en el inventario. Los archivos se crean bajo demanda con su propietario y cuota. |
 | `202701010005_cloud_marketing` | Evidencias y preferencias comerciales sin inferir nuevos permisos de contactos anteriores. |
 | `202701010006_meta_plans` | Agrupaciones privadas de actividad y referencia opcional. Las operaciones anteriores conservan su estado y quedan sin agrupar. |
-| `202701020001_ai_handoff` | Añade metadatos a los intentos para agrupar mensajes y verificar el aviso al transferir. Comprueba el bloqueo sobre la tabla de intentos antes del pase. El modo de las publicaciones previas se mantiene hasta su actualización explícita. |
+| `202701020001_ai_handoff` | Añade metadatos a los intentos para agrupar mensajes y verificar el aviso al transferir. Comprueba el bloqueo sobre la tabla de intentos antes del pase. El servidor pide confirmación incluso en publicaciones previas y conserva sus mensajes configurados. |
 | `202701020002_ai_agent_memory` | Añade la versión del conocimiento y el almacenamiento acotado de preferencias por conversación. Verifica caducidad, permisos, aislamiento y borrado sin alterar el chat ni la pausa. La memoria de preferencias requiere activación. |
+| `202701030001_ai_agent_exclusions` | Incorpora excepciones por cuenta y agente. Desplegar todos los trabajadores antes de usar las listas. Verificar que quitar una excepción no recupera mensajes anteriores. |
+| `202701030002_ai_agent_images` | Biblioteca de imágenes por cuenta con referencia al inventario. Comprobar propiedad, cupo, carga fallida, eliminación de fichas y conservación de archivos de Chats. |
+| `202701030003_ai_agent_reply_fallback` | Añade el motivo operativo de una respuesta alternativa. Verificar cupos, caída de OpenAI y envío de texto si el adjunto falla antes de enviar. |
 
 No se requiere ejecutar una carga manual de datos de clientes ni un proceso independiente de inicialización. Comprobar el registro Goose y cada postcondición. Los permisos de uso y de publicación deben revisarse en los roles de cada cuenta.
 

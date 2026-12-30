@@ -14,9 +14,10 @@ import {
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
 import { HandoffPanel, ExamplesPanel } from './AgentTraining'
-import { AgentAgenda } from './AgentAgenda'
+import { AgentAgenda, AgentArticles } from './AgentAgenda'
 import { MemorySettings } from './AgentMemory'
 import { BotConversations } from './BotConversations'
+import { AgentExclusionSection } from './AgentExclusions'
 import { BotAccessRecovery } from './BotAccessRecovery'
 import { InstructionFields } from './InstructionFields'
 import { TrialChat } from './TrialChat'
@@ -265,7 +266,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     const saved = response.snapshot.state.bots.find(item => item.id === response.result.bot_id)
     if (!saved) { setError('El agente no figura en los datos actualizados. Vuelve a cargar la lista.'); return }
     setEditing({ ...editorFor(saved), channel: editor.channel })
-    setNotice(saved.publication?.active ? 'Borrador guardado. La versión activa no cambió.' : 'Borrador guardado.')
+    setNotice(saved.publication?.active ? 'Borrador guardado. WhatsApp sigue con la configuración anterior.' : 'Borrador guardado.')
     if (!saved.profile.knowledge && saved.profile.topics && saved.profile.boundaries && saved.profile.personality) setSection('knowledge')
     else if (complete && !designPending) openChat('test')
   }
@@ -357,7 +358,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               <Badge bot={bot} />
             </>}
             {!layout.library && <span className="min-w-0 text-xs text-slate-500">
-              {live?.active ? <><strong className="block truncate font-semibold text-slate-800">{live.name} · v{live.revision}</strong>{providerName(live.provider)} · +{live.phone}</> : 'Borrador v' + editor.revision}
+              {live?.active ? <><strong className="block truncate font-semibold text-slate-800">{live.name}</strong>{providerName(live.provider)} · +{live.phone}</> : 'Borrador'}
             </span>}
             <div className="ml-auto flex shrink-0 items-center gap-1">
               {live?.active && live.ready && <button type="button" disabled={blocked} className={secondary + ' !px-2 text-xs'}
@@ -380,23 +381,22 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
             <fieldset disabled={saving} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
               {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready || !!hasChanges}>
-                {!hasChanges && layout.library && <><strong>{live.name} · v{live.revision}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
+                {!hasChanges && layout.library && <><strong>{live.name}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
                 {!live.ready && ' Revisa la conexión y los permisos de la línea.'}
-                {hasChanges && <span className="block font-medium">WhatsApp usa v{live.revision} · Borrador v{editor.revision}. {activePage!=='channel' && <button type="button" onClick={()=>setSection('channel')} className="font-semibold underline">Revisar publicación</button>}</span>}
+                {hasChanges && <span className="block font-medium">Tus cambios todavía no se aplican en WhatsApp. {activePage!=='channel' && <button type="button" onClick={()=>setSection('channel')} className="font-semibold underline">Revisar publicación</button>}</span>}
               </Note>}
-              {activePage === 'profile' && bot && !draft.handoff_mode && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">
-                <div className="min-w-0 flex-1 basis-44"><h3 className="font-semibold text-slate-900">Aviso antes de derivar</h3>
-                  <p className="mt-0.5 text-xs leading-5 text-slate-600">Este borrador aún deriva en silencio. Prepara la nueva confirmación y pruébala antes de publicar.</p></div>
-                <button type="button" className={secondary} onClick={()=>{setEditing({...editor,profile:{...draft,handoff_mode:'confirm'}});setSection('handoff')}}>Preparar aviso</button>
-              </div>}
               {activePage === 'profile' && <ProfileFields profile={draft} snapshot={snapshot} wide={width >= 1300 || (!layout.chat && width >= 620)}
                 onDesign={layout.chat ? undefined : () => openChat('design')} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
               {activePage === 'instructions' && !interrupted && <InstructionFields key={editor.id} instructions={draft.instructions || []}
                 onPending={setInstructionPending} suspendDialog={exit.confirming}
                 disabled={blocked} onDesign={() => openChat('design')}
                 onChange={instructions => setEditing({ ...editor, profile: { ...draft, instructions } })} />}
-              {activePage === 'knowledge' && <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
-              {activePage === 'agenda' && <AgentAgenda key={editor.id} account={account} user={user} profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
+              {activePage === 'knowledge' && <>
+                <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />
+                <AgentArticles imagesOnly key={editor.id} account={account} user={user} keyRevision={keyAvailable ? data.key_revision : undefined}
+                  profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />
+              </>}
+              {activePage === 'agenda' && <AgentAgenda key={editor.id} keyRevision={keyAvailable ? data.key_revision : undefined} account={account} user={user} profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
               {activePage === 'handoff' && <HandoffPanel profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
               {activePage === 'examples' && <ExamplesPanel profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} onTry={question => {
                 if (dirty.profile || !bot) {setError('Guarda los cambios antes de probar el ejemplo.');return}
@@ -404,7 +404,9 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               }} />}
               {activePage === 'memory' && <MemorySettings profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})}
                 onManage={live?.active && live.ready ? ()=>show('conversations') : undefined}/>}
-              {activePage === 'channel' && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel}
+              {activePage === 'channel' && !interrupted && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel}
+                exclusions={<AgentExclusionSection key={[account, user, editor.id].join(':')} account={account} user={user} bot={bot?.id || ''} name={bot?.profile.name}
+                  pilot={editor.channel.audience === 'pilot' ? editor.channel.recipients : ''} onAccessFailure={accessFailure} />}
                 onDevices={() => { returningFromDevices.current = true }} onRefresh={() => { returningFromDevices.current = false; void load() }}
                 onChange={patch => setEditing({ ...editor, channel: { ...editor.channel, ...patch } })} />}
             </fieldset>
@@ -419,7 +421,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               {dirty.profile && !draft.name.trim() && activePage !== 'profile'
                 ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-emerald-700 hover:underline"
                   onClick={() => setSection('profile')}>Añade un nombre en Perfil para guardar</button>
-                : <span className="min-w-[76px] flex-1 text-xs leading-4 text-slate-500">{dirty.profile ? 'Sin guardar' : bot ? 'Borrador v' + bot.revision + (bot.tested ? ' · Probado' : '') : 'Borrador'}</span>}
+                : <span className="min-w-[76px] flex-1 text-xs leading-4 text-slate-500">{dirty.profile ? 'Sin guardar' : bot ? bot.tested ? 'Prueba completada' : 'Borrador guardado' : 'Borrador'}</span>}
               {(!dirty.profile && bot) ? <button type="button" className={primary} disabled={blocked} onClick={() => {
                 if (!complete) {
                   setSection(draft.knowledge.trim() ? 'profile' : 'knowledge')
@@ -452,7 +454,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               setSection(proposalSection(profile, draft))
               if (fields.current) fields.current.scrollTop = 0
             }} />
-          <TrialChat key={editor.id + ':' + editor.revision + ':' + data.key_revision + ':' + (draft.model || snapshot.model)} visible={chat === 'test'} bot={bot} profile={draft}
+          <TrialChat account={account} user={user} key={editor.id + ':' + editor.revision + ':' + data.key_revision + ':' + (draft.model || snapshot.model)} visible={chat === 'test'} bot={bot} profile={draft}
             busy={saving} stale={stale} sending={busy === 'test'} dirty={dirty.profile || editor.revision !== bot?.revision} snapshot={snapshot} onKey={() => show('openai')}
             example={example} onExampleUsed={()=>setExample(undefined)}
             onAsk={(question, history, context) => mutate({ action: 'test', method: 'POST', path: '/' + editor.id + '/test', data: { ...version, question, history, ...context } })}
@@ -494,8 +496,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           <p>El perfil, la información vigente, la pregunta y hasta tres intercambios recientes se enviarán a OpenAI.{draft.memory_enabled && ' Se guardarán y enviarán preferencias explícitas durante 30 días.'} Los grupos y los archivos quedan excluidos.</p>
           <p>OpenAI cobra por el uso de <strong>{botModelName(draft.model || snapshot.model)}</strong>. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este agente. Revisa posibles errores de la IA en Chats.</p>
           {live?.active && !draft.memory_enabled && <Note icon={Brain} warn>Al publicar sin memoria se eliminarán las preferencias que este agente haya guardado.</Note>}
-          <p>Vas a publicar v{editor.revision}. {draft.handoff_mode === 'confirm' ? 'El agente pedirá confirmación antes de derivar.' : draft.handoff_mode === 'direct' ? 'El agente avisará al derivar.' : 'Versión anterior sin aviso de derivación.'}</p>
-          {live?.active && <p>La nueva publicación sustituirá a la versión activa en +{live.phone}.</p>}
+          <p>El agente siempre pedirá confirmación antes de pasar el chat al equipo.</p>
+          {live?.active && <p>Los cambios se aplicarán en WhatsApp al +{live.phone}.</p>}
         </div>}
         {dialog === 'pause' && <p className="text-sm leading-6">Dejará de responder en +{live?.phone}. Se conservarán el perfil, el canal y los chats. Los envíos ya entregados al proveedor no se pueden cancelar.</p>}
         {dialog === 'delete' && <p className="text-sm leading-6">Se eliminarán el perfil y su configuración de canal. Se conservarán la clave de la cuenta y las conversaciones. Esta acción no se puede deshacer.</p>}

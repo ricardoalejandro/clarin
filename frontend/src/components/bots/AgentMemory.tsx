@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { ArrowLeft, Brain, Check, Clock3, MessagesSquare, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { botOptions } from './useBotWorkspace'
@@ -108,11 +108,12 @@ type Props = {
   chat: string
   name: string
   back: () => void
+  backRef?: RefObject<HTMLButtonElement | null>
   onLock: (v: boolean) => void
   onFailure: (response: { status?: number; accessInterrupted?: boolean; error?: string }) => boolean
 }
 
-export function ChatMemory({ account, user, bot, publication, chat, name, back, onLock, onFailure }: Props) {
+export function ChatMemory({ account, user, bot, publication, chat, name, back, backRef, onLock, onFailure }: Props) {
   const [memory, setMemory] = useState<Memory>()
   const [draft, setDraft] = useState<Preferences>({})
   const [busy, setBusy] = useState(false)
@@ -201,10 +202,15 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
       <div className="flex items-center gap-3">
         <button
           type="button"
-          disabled={busy}
+          disabled={busy && !!memory}
           className={quiet + ' !px-2'}
+          ref={backRef}
           aria-label="Volver a conversaciones"
-          onClick={() => (dirty ? setConfirm('leave') : back())}
+          onClick={() => {
+            if (confirm) setConfirm(undefined)
+            else if (dirty) setConfirm('leave')
+            else back()
+          }}
         >
           <ArrowLeft size={16} />
         </button>

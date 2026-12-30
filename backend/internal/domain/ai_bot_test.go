@@ -155,6 +155,9 @@ func TestAIBotScopeIsExplicit(t *testing.T) {
 
 func TestAIBotLoopAndOptOut(t *testing.T) {
 	history := []AIBotTurn{{Question: "Horario", Answer: "De 9 a 17."}, {Question: "horario", Answer: "De 9 a 17."}}
+	if !AIBotReflected(" DE 9 a   17. ", history) || AIBotReflected("Horario", history) || AIBotReflected("", nil) {
+		t.Fatal("a repeated question is not an echo")
+	}
 	if !AIBotLoop(" DE 9 a   17. ", history) || !AIBotLoop("Horario", history) || AIBotLoop("¿El martes?", history) || AIBotLoop("Horario", nil) {
 		t.Fatal("echo or repetitive relay guard")
 	}

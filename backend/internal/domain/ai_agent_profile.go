@@ -14,6 +14,8 @@ type AIAgentArticle struct {
 	ID       string `json:"id"`
 	Title    string `json:"title"`
 	Text     string `json:"text"`
+	ImageID  string `json:"image_id,omitempty"`
+	SendWhen string `json:"send_when,omitempty"`
 	From     string `json:"from,omitempty"`
 	Until    string `json:"until,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
@@ -28,7 +30,7 @@ type AIAgentDialogue struct {
 
 func (p *AIBotProfile) validateAgentFields() error {
 	switch p.Avatar {
-	case "", "initials", "fox", "panda", "penguin", "cat", "owl", "robot":
+	case "", "initials", "fox", "panda", "penguin", "cat", "owl", "robot", "bunny", "axolotl", "dragon":
 	default:
 		return errors.New("Elige un avatar de la galería.")
 	}
@@ -51,10 +53,20 @@ func (p *AIBotProfile) validateAgentFields() error {
 	}
 	articles := slices.Clone(p.Articles)
 	total := 0
+	imageCount := 0
 	for i := range articles {
 		a := &articles[i]
 		a.Title = strings.TrimSpace(a.Title)
 		a.Text = strings.TrimSpace(a.Text)
+		a.SendWhen = strings.TrimSpace(a.SendWhen)
+		if a.ImageID != "" {
+			imageCount++
+			if imageCount > AIAgentMaxImages || !unique(a.ImageID) || !SafeAIBotText(a.SendWhen, 300) {
+				return errors.New("Usa hasta 8 imágenes distintas por agente. Cada condición de envío admite 300 caracteres.")
+			}
+		} else if a.SendWhen != "" {
+			return errors.New("Elige una imagen antes de definir cuándo enviarla.")
+		}
 		total += utf8.RuneCountInString(a.Title) + utf8.RuneCountInString(a.Text)
 		if !unique(a.ID) || a.Title == "" || a.Text == "" || !SafeAIBotText(a.Title, 100) || !SafeAIBotText(a.Text, 3000) || strings.ContainsAny(a.Title, "\r\n\t") || total > 6000 {
 			return errors.New("Completa cada ficha y revisa sus datos. Los títulos y textos juntos admiten hasta 6000 caracteres.")

@@ -17,7 +17,9 @@ const profile: Assistant['profile'] = {
   examples: 'Cliente — ¿Abren los sábados?\nLuna — Los sábados descansamos. ¿Te vendría bien venir entre semana?',
 }
 const emptyUsage: Assistant['usage'] = { requests: 0, sent: 0, handoffs: 0, incidents: 0, last_state: '', last_at: null }
-const missingHours = 'No tengo el horario confirmado. ¿Quieres que te atienda alguien del equipo?'
+const defaultPrompt = 'Claro. Podemos pasar tu consulta al equipo. La respuesta puede tardar unos minutos. ¿Quieres que te comuniquemos con una persona?'
+const missingHours = 'No tengo el horario confirmado. ' + defaultPrompt
+const defaultNotice = 'Tu consulta quedó pendiente para el equipo. Una persona te responderá por aquí. Puede tardar unos minutos.'
 
 function fixture(empty: boolean): Snapshot {
   const line = { name: 'Sede Miraflores', phone: '51900000001', provider: 'whatsapp_cloud_api' as const, ready: true, device_id: 'api' }
@@ -42,10 +44,11 @@ function fixture(empty: boolean): Snapshot {
   }
 }
 
-async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' | 'private' = 'ready') {
+async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' | 'private' | 'legacy' = 'ready') {
   await page.setViewportSize({ width, height: width >= 1024 ? 960 : width === 320 ? 640 : 844 })
   const payload = fixture(mode === 'empty')
   const data = payload.state
+  if (mode === 'legacy') data.bots[0].profile = { ...profile, handoff_mode: 'direct', handoff_notice: 'Te responderemos por aquí en unos minutos.' }
   if (mode === 'private') {
     data.lines = []
     data.bots = [{
@@ -55,11 +58,14 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
   }
   const questions: { question: string; history: { question: string; answer: string }[] }[] = []
   const designs: { profile: Assistant['profile']; question: string; history: { question: string; answer: string }[] }[] = []
+  const server = '2026-12-30T16:11:00Z'
+  const pause = { changed_at: '2026-12-30T07:12:47Z', pause_until: '2026-12-31T07:12:47Z' }
   const controls = [
     { id: 'ana', name: 'Ana Torres', phone: '51900000009', state: 'automatic', version: 'a'.repeat(64) },
-    { id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64), handoff_reason: 'accepted', handoff_status: 'notified' },
-    { id: 'carla', name: 'Carla Mendoza', phone: '51900000011', state: 'human', version: 'c'.repeat(64) },
+    { ...pause, id: 'leo', name: 'Leonardo Núñez', phone: '51900000010', state: 'handoff', version: 'b'.repeat(64), handoff_reason: 'accepted', handoff_status: 'notified' },
+    { ...pause, id: 'carla', name: 'Carla Mendoza', phone: '51900000011', state: 'human', version: 'c'.repeat(64) },
     { id: 'pedro', name: 'Pedro Marín', phone: '51900000012', state: 'protected', version: 'd'.repeat(64) },
+    { id: 'eva', name: 'Eva Vidal', phone: '51900000013', state: 'excluded', version: 'f'.repeat(64) },
   ]
   if (data.bots[0]?.publication) data.bots[0].publication.pilot_phones = controls.map(item => item.phone)
   const actions: string[] = []
@@ -93,7 +99,10 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
         const body = req.postDataJSON()
         const [, , , id, action] = path.split('/')
         const bot = data.bots.find(b => b.id === id)
-        if (action === 'conversations') {
+        if (action === 'exclusions') {
+          expect(body).toEqual({ action: 'view' })
+          result = { account_id: account, bot_id: id, phones: ['51900000013'], limit: 500, version: 'a'.repeat(64) }
+        } else if (action === 'conversations') {
           const chat = path.split('/')[5]
           expect(body.publication_id).toBe('live')
           if (chat) {
@@ -104,7 +113,15 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
             row.state = body.action === 'takeover' ? 'paused' : 'automatic'
             row.version = 'e'.repeat(64)
           }
-          result = { account_id: account, publication_id: 'live', conversations: controls.filter(row => !body.phone || row.phone === body.phone) }
+          const term = (body.search || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          const number = term.replace(/[^0-9]/g, '')
+          const conversations = controls.filter(row => {
+            const attention = ['handoff', 'human', 'paused'].includes(row.state) ? 'team' : row.state === 'protected' ? 'review' : row.state
+            const matches = row.name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(term) ||
+              (number.length > 0 && row.phone.includes(number))
+            return matches && (!body.filter || body.filter === attention) && (!body.phone || row.phone === body.phone)
+          }).map(row => ({ ...row, last_at: '2026-12-30T15:45:00Z' }))
+          result = { account_id: account, publication_id: 'live', conversations, server_time: server }
         } else if (id === 'openai') {
           actions.push('key')
           data.configured = !!body.key
@@ -123,22 +140,24 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
           actions.push('test')
           questions.push({ question: body.question, history: body.history })
           const request = body.question === 'Quiero hablar con un asesor'
-          const accepted = body.awaiting_confirmation && body.question === 'Sí, por favor'
-          const declined = body.awaiting_confirmation && body.question === 'No, gracias'
-          const local = !!(request || accepted || declined)
-          const prompt = request && bot.profile.handoff_mode === 'confirm'
-          const handoff = !prompt && !declined && (local || body.question === 'Sí' || body.question === 'Solicito un reembolso')
+          const pending = body.awaiting_confirmation && body.confirmation_token === 'synthetic-trial-token'
+          const accepted = !!pending && ['Sí', 'Sí, por favor'].includes(body.question)
+          const declined = !!pending && body.question === 'No, gracias'
+          const policy = body.question === 'Solicito un reembolso'
+          const local = request || accepted || declined
+          const missing = !local && !policy && bot.profile.knowledge === 'test' && body.question === '¿En qué horario atienden?'
+          const prompt = request || policy || missing
           if (!local) {
             data.requests++
             data.trials++
           }
-          if (!local && !handoff) bot.tested = true
-          const answer = bot.profile.knowledge === 'test' ? missingHours : '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
-          const text = prompt ? bot.profile.handoff_prompt || 'Podría tardar unos minutos. ¿Confirmas el pase?' :
-            declined ? 'Seguimos por aquí.' : local ? bot.profile.handoff_notice || '' : handoff ? '' : answer
-          const handoff_reason = accepted ? 'accepted' : declined ? 'declined' : request ? 'requested' : handoff ? 'policy' : undefined
-          result = { local, knowledge_version: local ? undefined : 'f'.repeat(64),
-            reply: { text, handoff, awaiting_confirmation: prompt || undefined, handoff_reason } }
+          if (!local && !policy) bot.tested = true
+          const answer = '¡Hola! Te atendemos de lunes a viernes, de 9 a 18 h, en la sede de Miraflores. ¿Qué día te gustaría venir?'
+          const text = missing ? missingHours : prompt ? bot.profile.handoff_prompt || defaultPrompt :
+            declined ? 'Seguimos por aquí.' : accepted ? bot.profile.handoff_notice || defaultNotice : answer
+          const handoff_reason = accepted ? 'accepted' : declined ? 'declined' : request ? 'requested' : policy ? 'policy' : undefined
+          result = { local, knowledge_version: local ? undefined : 'f'.repeat(64), confirmation_token: prompt ? 'synthetic-trial-token' : undefined,
+            reply: { text, handoff: accepted, awaiting_confirmation: prompt || undefined, handoff_reason } }
         } else if (action === 'activate' && bot) {
           actions.push('activate')
           expect(body.settings.confirmed).toBe(true)
@@ -378,16 +397,38 @@ for (const width of [1440, 375, 320]) test('Control humano por conversación a '
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Ana Torres')
   await expect(dialog).toContainText('Pausa de seguridad')
-  const person = (name: string) => dialog.getByRole('listitem').filter({ hasText: name })
+  const person = (name: string) => dialog.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Abrir chat de ' + name }) })
   await expect(person('Pedro').getByRole('button', { name: /Reanudar|Tomar control|Mantener pausa/ })).toHaveCount(0)
   await expect(person('Pedro').getByRole('button', { name: 'Memoria' })).toBeVisible()
-  await expect(person('Leonardo')).toContainText('Aceptó el pase al equipo · Aviso enviado')
+  await expect(person('Leonardo')).toContainText('El cliente aceptó el pase al equipo')
+  await expect(person('Leonardo')).toContainText('Aviso enviado')
+  await expect(person('Leonardo')).toContainText('Hasta mañana, 02:12')
+  await expect(person('Leonardo')).toContainText('Último mensaje hoy, 10:45')
   await expect(person('Pedro').getByRole('link')).toHaveAttribute('href', '/dashboard/chat-api?open=pedro&device=api')
-  await expect(person('Carla').getByRole('button', { name: 'Mantener pausa' })).toBeVisible()
+  await expect(person('Carla').getByRole('button', { name: 'Mantener pausa' })).toHaveCount(0)
+  const filters = dialog.getByRole('group', { name: 'Filtrar conversaciones' })
+  await filters.getByRole('button', { name: 'Excluidas' }).click()
+  await expect(dialog.getByRole('listitem')).toHaveCount(1)
+  await expect(person('Eva').getByRole('button', { name: 'Ver excepción' })).toBeVisible()
+  await expect(person('Eva').getByRole('button', { name: /Reanudar|Tomar control|Mantener pausa/ })).toHaveCount(0)
+  await person('Eva').getByRole('button', { name: 'Ver excepción' }).click()
+  await expect(dialog).toContainText('¿Quitar +51900000013 de las excepciones?')
+  await dialog.getByRole('button', { name: 'Cancelar' }).click()
+  await page.keyboard.press('Escape')
+  await expect(person('Eva')).toBeVisible()
+  await filters.getByRole('button', { name: 'Equipo' }).click()
+  await expect(dialog.getByRole('listitem')).toHaveCount(2)
+  await person('Carla').getByRole('button', { name: 'Opciones de Carla Mendoza' }).click()
+  await expect(person('Carla')).toContainText('Desde hoy, 02:12')
+  await person('Carla').getByRole('button', { name: 'Mantener pausa' }).click()
+  await expect(dialog).toContainText('hasta que un administrador')
+  await page.keyboard.press('Escape')
+  await filters.getByRole('button', { name: 'Todas' }).click()
+  await expect(dialog.getByRole('listitem')).toHaveCount(5)
   expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1)
   await capture(page, 'control-' + width)
   await person('Ana').getByRole('button', { name: 'Tomar control' }).click()
-  await expect(dialog.getByRole('link', { name: 'Abrir en Chat API' })).toHaveAttribute('href', '/dashboard/chat-api?open=ana&device=api')
+  await expect(dialog.getByRole('link', { name: /Abrir chat de Ana/ })).toHaveAttribute('href', '/dashboard/chat-api?open=ana&device=api')
   await expect(dialog).toContainText('hasta que un administrador')
   await capture(page, 'control-confirmar-' + width)
   expect(app.actions).toEqual([])
@@ -395,14 +436,18 @@ for (const width of [1440, 375, 320]) test('Control humano por conversación a '
   await expect(person('Ana')).toContainText('Pausa manual')
   await person('Ana').getByRole('button', { name: 'Reanudar' }).click()
   await expect(dialog).toContainText('solo responderá a mensajes nuevos')
-  await button(page, 'Reanudar asistente').click()
-  await expect(person('Ana')).toContainText('Asistente')
-  await dialog.getByLabel('Número de WhatsApp').fill('+51 900 000 010')
-  await button(page, 'Buscar número').click()
+  await button(page, 'Reanudar agente').click()
+  await expect(person('Ana')).toContainText('Atención automática activa')
+  const search = dialog.getByLabel('Buscar por nombre o teléfono')
+  await search.fill('nunez')
+  await expect(dialog.getByRole('listitem')).toHaveCount(1)
+  await expect(person('Leonardo')).toBeVisible()
+  await search.fill('+51 900 000 012')
+  await expect(person('Pedro')).toBeVisible()
+  await search.fill('+51 900 000 010')
   await expect(dialog.getByRole('listitem')).toHaveCount(1)
   await expect(dialog).toContainText('Leonardo')
-  await dialog.getByLabel('Número de WhatsApp').fill('51911111111')
-  await button(page, 'Buscar número').click()
+  await search.fill('51911111111')
   await expect(dialog).toContainText('No hay coincidencias')
   await button(page, 'Limpiar búsqueda').click()
   await expect(person('Carla')).toBeVisible()
@@ -502,8 +547,9 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   else await nav(page, /WhatsApp/).click()
   await input.fill('Solicito un reembolso')
   await input.press('Enter')
-  await expect(handoff).toBeVisible()
-  await expect(log).not.toContainText('Sin consumo de OpenAI')
+  await expect(log).toContainText(defaultPrompt)
+  await expect(handoff).toHaveCount(0)
+  await expect(button(page, 'Sí, por favor')).toBeVisible()
   await expect(log).not.toContainText('24 h')
   await expect(button(page, /Elegir línea/)).toHaveCount(0)
   expect(app.data.bots[0].tested).toBe(false)
@@ -524,21 +570,25 @@ for (const width of [1900, 375]) test('Prueba sin datos de horarios ni líneas a
   await input.fill('Sí')
   await input.press('Enter')
   await expect(handoff).toBeVisible()
-  await expect(log).not.toContainText('Sin consumo de OpenAI')
-  expect(app.questions.at(-1)).toEqual({ question: 'Sí', history: [{ question: hours, answer: missingHours }] })
-  expect(app.data.trials).toBe(7)
+  await expect(log).toContainText('Sin consumo de OpenAI')
+  await expect(log).toContainText(defaultNotice)
+  expect(app.questions.at(-1)).toEqual({ question: 'Sí', history: [] })
+  expect(app.data.trials).toBe(6)
   await input.fill('Quiero hablar con un asesor')
   await input.press('Enter')
-  await expect(log).toContainText('Sin consumo de OpenAI')
+  await expect(button(page, 'Sí, por favor')).toBeVisible()
+  await expect(handoff).toHaveCount(1)
+  await button(page, 'Sí, por favor').click()
+  await input.press('Enter')
   await expect(handoff).toHaveCount(2)
   expect(app.questions.at(-1)?.history).toEqual([])
-  expect(app.data.trials).toBe(7)
+  expect(app.data.trials).toBe(6)
   await expect(button(page, hours)).toBeInViewport()
   await capture(page, 'derivacion-privada-' + width)
   await button(page, hours).click()
   await expect(input).toHaveValue(hours)
   await expect(input).toBeFocused()
-  expect(app.actions).toEqual(['test', 'test', 'test', 'test'])
+  expect(app.actions).toEqual(['test', 'test', 'test', 'test', 'test'])
   app.verify()
 })
 
@@ -575,7 +625,11 @@ test.describe('Recuperación', () => {
 
     const calls: string[] = []
     page.on('request', request => {
-      if (new URL(request.url()).pathname.startsWith('/api/ai-bots')) calls.push(request.method())
+      const path = new URL(request.url()).pathname
+      // Al volver a WhatsApp se consulta la lista de exclusiones. Es una lectura
+      // autenticada por POST y el mock exige exactamente { action: 'view' }.
+      if (path === '/api/ai-bots/luna/exclusions' && request.method() === 'POST' && request.postDataJSON().action === 'view') return
+      if (path.startsWith('/api/ai-bots')) calls.push(request.method())
     })
     const path = stage === 'activate' ? '/luna/activate' : ''
     await page.route('**/api/ai-bots' + path, route => route.fulfill(portal), { times: 1 })
@@ -649,7 +703,8 @@ test.describe('Recuperación', () => {
     await button(page, 'Actualizar').click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toContainText('Solo responderá a +51900000004, +51900000005')
-    await expect(dialog).toContainText('sustituirá a la versión activa en +51900000001')
+    await expect(dialog).toContainText('Los cambios se aplicarán en WhatsApp al +51900000001')
+    await expect(dialog).toContainText('siempre pedirá confirmación')
     await dialog.getByRole('button', { name: 'Cancelar' }).click()
     expect(calls).toEqual(['POST', 'GET'])
     expect(app.actions).toEqual(['pause'])
@@ -752,10 +807,13 @@ test.describe('Recuperación', () => {
     await expect(recovery(page)).toBeVisible()
     await button(page, 'Comprobar acceso').click()
     await expect(page.getByLabel('Nombre del agente')).toHaveValue(name)
-    await expect(page.getByText('Borrador v4', { exact: true })).toBeVisible()
-    // Renaming an older agent must not enroll it in a new handoff policy.
-    expect(bot.profile.handoff_mode).toBeUndefined()
-    await expect(button(page, 'Preparar aviso')).toBeVisible()
+    await expect(page.getByText('Borrador guardado', { exact: true })).toBeVisible()
+    await expect(button(page, 'Revisar publicación')).toBeVisible()
+    expect(bot.revision).toBe(4)
+    // Old profiles request confirmation even without an explicit saved mode.
+    await nav(page, /Atención humana/).click()
+    await expect(page.getByRole('heading', { name: 'Siempre pide confirmación' })).toBeVisible()
+    await expect(button(page, /Avisar y derivar|Preparar aviso/)).toHaveCount(0)
     await page.getByLabel('Pregunta de prueba').fill('Hola')
     await expect(button(page, 'Enviar prueba a OpenAI')).toBeEnabled()
     expect(writes).toBe(1)
@@ -1002,7 +1060,7 @@ for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y
   await capture(page, 'reglas-lista-' + width)
   const oldPublication = app.data.bots[0].publication
   await button(page, /^Guardar/).click()
-  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
   const current = app.data.bots[0].profile
   expect(current.instructions?.map(row => row.text)).toEqual([rules[0], 'Pregunta qué sede de atención le queda más cerca.', rules[2]])
   expect(current.instructions?.[1].disabled).toBe(true)
@@ -1040,7 +1098,7 @@ for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y
   await expect(rows.getByRole('listitem')).toHaveCount(3)
   expect(app.data.bots[0].profile).toEqual(current)
   await button(page, /^Guardar/).click()
-  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
   expect(app.data.bots[0].profile.instructions).toEqual([{ ...current.instructions![0], text: corrected }, ...current.instructions!.slice(1)])
   expect(app.data.bots[0].publication).toEqual(oldPublication)
   await instructions.click()
@@ -1048,6 +1106,29 @@ for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y
   await dialog.getByRole('button', { name: 'Eliminar', exact: true }).click()
   await expect(rows.getByRole('listitem')).toHaveCount(2)
   expect(app.actions).toEqual(['save', 'save'])
+  app.verify()
+})
+
+test('Agentes · el modo antiguo directo pide consentimiento y conserva el aviso configurado', async ({ page }) => {
+  const app = await openStudio(page, 1440, 'legacy')
+  const original = structuredClone(app.data.bots[0])
+  const input = page.getByLabel('Pregunta de prueba')
+  const log = page.getByRole('log', { name: 'Mensajes de prueba' })
+  await nav(page, /Atención humana/).click()
+  await expect(page.getByRole('heading', { name: 'Siempre pide confirmación' })).toBeVisible()
+  await expect(button(page, /Avisar y derivar|Preparar aviso/)).toHaveCount(0)
+  await expect(page.getByLabel(/^Cuando acepta/)).toHaveValue(original.profile.handoff_notice!)
+  await input.fill('Quiero hablar con un asesor')
+  await input.press('Enter')
+  await expect(log).toContainText(defaultPrompt)
+  await expect(log).not.toContainText(original.profile.handoff_notice!)
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  await button(page, 'Sí, por favor').click()
+  await input.press('Enter')
+  await expect(log).toContainText(original.profile.handoff_notice!)
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
+  expect(app.data.bots[0]).toEqual(original)
+  expect(app.actions).toEqual(['test', 'test'])
   app.verify()
 })
 
@@ -1077,15 +1158,17 @@ test('Agentes · prepara la confirmación, espera una respuesta y muestra el avi
     await input.press('Enter')
     const body = (await posted).postDataJSON()
     expect(!!body.awaiting_confirmation).toBe(pending)
+    expect(body.confirmation_token).toBe(pending ? 'synthetic-trial-token' : undefined)
     expect(body.history).toEqual([])
     await expect(input).toHaveValue('')
   }
-  await button(page, 'Preparar aviso').click()
-  await expect(button(page, /Pedir confirmación/)).toHaveAttribute('aria-pressed', 'true')
+  await nav(page, /Atención humana/).click()
+  await expect(page.getByRole('heading', { name: 'Siempre pide confirmación' })).toBeVisible()
+  await expect(button(page, /Avisar y derivar/)).toHaveCount(0)
   await page.getByLabel(/^Antes de derivar/).fill(prompt)
   await page.getByLabel(/^Cuando acepta/).fill(notice)
   await button(page, 'Guardar borrador').click()
-  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
   expect(bot.profile).toMatchObject({ handoff_mode: 'confirm', handoff_prompt: prompt, handoff_notice: notice })
   const first = ask(request, false)
   const typing = log.getByRole('status', { name: 'Escribiendo' })
@@ -1109,18 +1192,22 @@ test('Agentes · prepara la confirmación, espera una respuesta y muestra el avi
   await expect(log).toContainText('El cliente aceptó el pase.')
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
   await nav(page, /Atención humana/).click()
-  await button(page, /Avisar y derivar/).click()
-  await expect(page.getByLabel(/^Mensaje al derivar/)).toHaveValue(notice)
+  await expect(page.getByLabel(/^Cuando acepta/)).toHaveValue(notice)
+  const nextPrompt = '¿Quieres que te pase con el equipo? Puede tardar unos minutos.'
+  await page.getByLabel(/^Antes de derivar/).fill(nextPrompt)
   await button(page, 'Guardar borrador').click()
   await expect(log.getByText(notice)).toHaveCount(0)
   await ask(request, false)
-  await expect(log.getByText(notice)).toBeVisible()
+  await expect(log.getByText(nextPrompt)).toBeVisible()
   await expect(log.getByText(prompt)).toHaveCount(0)
+  await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(0)
+  await ask('Sí, por favor', true)
+  await expect(log.getByText(notice)).toBeVisible()
   await expect(log.getByText('Derivación simulada al equipo')).toHaveCount(1)
   expect(bot.tested).toBe(false)
   expect(bot.publication).toEqual(publication)
   expect(app.data.trials).toBe(initialTrials)
-  expect(app.actions).toEqual(['save', 'test', 'test', 'test', 'test', 'save', 'test'])
+  expect(app.actions).toEqual(['save', 'test', 'test', 'test', 'test', 'save', 'test', 'test'])
   app.verify()
 })
 
@@ -1166,7 +1253,7 @@ for (const width of [375, 1440]) test('Agentes · avatar, ejemplos, agenda y mem
   await toggle.click()
   await expect(toggle).toBeChecked()
   await button(page, /^Guardar/).click()
-  await expect(page.getByText(/Borrador guardado/)).toBeVisible()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
   const saved = app.data.bots[0]
   expect(saved.profile).toMatchObject({
     avatar: 'panda', memory_enabled: true, event_ids: [event.id], examples: profile.examples,

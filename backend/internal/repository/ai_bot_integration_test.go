@@ -565,7 +565,32 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	enqueue(api, "¿También el jueves?")
 	assertBlocked(*claim())
 	exec(`UPDATE messages SET timestamp=now()-interval '25 hours' WHERE account_id=$1 AND id=$2`, account, shadow.ID)
-	enqueue(api, "Quiero hablar con un asesor")
+	humanRequest := enqueue(api, "Quiero hablar con un asesor")
+	offer := reserve()
+	if offer.Decision.Handoff || !offer.Decision.AwaitingConfirmation || offer.Decision.Text != domain.AIHandoffPrompt {
+		t.Fatal("legacy publication bypassed confirmation")
+	}
+	forged := *offer
+	forged.Decision = offer.Profile.HandoffReply("accepted")
+	if !errors.Is(bots.FinishAI(ctx, offer.Run, "handoff", nil), ErrAIBotConflict) {
+		t.Fatal("direct settlement manufactured a silent handoff")
+	}
+	if !errors.Is(bots.BeginAISend(ctx, &forged), ErrAIBotConflict) {
+		t.Fatal("a worker decision manufactured consent")
+	}
+	check(bots.BeginAISend(ctx, offer))
+	prompt := &domain.Message{AccountID: account, DeviceID: &cloud, ChatID: humanRequest.ChatID, MessageID: uuid.NewString(),
+		IsFromMe: true, MessageType: humanRequest.MessageType, Body: &offer.Decision.Text, Status: &sent, Timestamp: time.Now(),
+		Provider: &api.Provider, Sender: &domain.MessageSender{Origin: "ai_bot", Name: profile.Name}}
+	check(repos.Message.Create(ctx, prompt))
+	check(bots.FinishAIDecision(ctx, offer.Run, "sent", &prompt.ID, offer.Decision))
+	enqueue(api, "Sí, por favor")
+	consent := reserve()
+	if !consent.Decision.Handoff || consent.Decision.HandoffReason != "accepted" || consent.Decision.Text != domain.AIHandoffNotice {
+		t.Fatal("legacy publication did not respect explicit consent")
+	}
+	check(bots.BeginAISend(ctx, consent))
+	check(bots.FinishAIDecision(ctx, consent.Run, "provider_error", nil, consent.Decision))
 	assertEmpty()
 	enqueue(api, "¿Mañana?")
 	assertBlocked(*claim())
@@ -575,6 +600,7 @@ func TestAIBotDeliveryPostgres(t *testing.T) {
 	if len(controls) != 1 || controls[0].State != "handoff" {
 		t.Fatal("handoff missing")
 	}
+	verifyAgentConversationPages(t, actor, bots, controls[0], cloud)
 	// A takeover dialog may stay open while the profile changes. Keep the
 	// old thread readable but never resume automation for that generation.
 	exec(`UPDATE chats SET cloud_address_retired_at=now() WHERE account_id=$1 AND id=$2`, account, controls[0].ID)

@@ -50,7 +50,7 @@ func TestAgentDesignerExamples(t *testing.T) {
 	if err != nil || len(d.Profile.Dialogues) != 2 || d.Profile.Dialogues[0].ID != base.Dialogues[0].ID || !d.Profile.Dialogues[0].Disabled || base.Dialogues[0].Answer != "Saludos" || d.Profile.HandoffMode != "confirm" || base.Equal(d.Profile) {
 		t.Fatal("proposal lost identity or changed original")
 	}
-	for _, bad := range []string{strings.Replace(text, "¿Hay turnos?", " hola ", 1), strings.Replace(text, "confirm", "bad", 1), strings.Replace(text, "handoff_prompt", "memory_enabled", 1), strings.Replace(text, "number\":1", "number\":2", 1)} {
+	for _, bad := range []string{strings.Replace(text, "¿Hay turnos?", " hola ", 1), strings.Replace(text, "confirm", "bad", 1), strings.Replace(text, "confirm", "direct", 1), strings.Replace(text, "handoff_prompt", "memory_enabled", 1), strings.Replace(text, "number\":1", "number\":2", 1)} {
 		if _, err = parseDesign(bad, base); err == nil {
 			t.Fatal("invalid proposal accepted")
 		}

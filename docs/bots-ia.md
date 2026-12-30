@@ -16,15 +16,32 @@ En **Agentes IA** se gestionan agentes por cuenta. Los **Flujos clásicos** sigu
 
 Cada consulta de configuración envía a OpenAI el borrador o la propuesta en revisión, tus indicaciones y hasta tres intercambios recientes de ese chat. El configurador puede proponer cambios de nombre, tono, personalidad, temas, límites, datos verificados, ejemplos, atención humana e instrucciones. La conversación se mantiene en memoria y no se utiliza al hablar con clientes. El modelo no se entrena con el historial de la cuenta.
 
-### Avisar antes de pasar al equipo
+### Confirmar antes de pasar al equipo
 
-Los agentes nuevos piden confirmación. Las versiones previas mantienen su comportamiento. Para actualizar una, usa **Perfil → Preparar aviso** o cambia el modo en **Atención humana**. En pantallas pequeñas busca **Equipo**.
+1. En **Atención humana** (o **Equipo**), edita **Antes de derivar** y **Cuando acepta**. Todos los agentes, incluidos los publicados anteriormente, preguntan antes de transferir. Se respeta tu redacción. Si el primer texto carece de una pregunta, Clarín añade una al final. Los campos vacíos usan el texto sugerido. Incluye el tiempo de espera previsto en tu pregunta.
+2. En **Prueba privada**, escribe «Quiero hablar con una persona». Elige «No, gracias» y comprueba que la atención continúa. Repite la solicitud y responde «Sí, por favor». Solo ahora verás el segundo mensaje y la derivación simulada.
+3. El consentimiento vale para esa pregunta, esa conversación y esa línea durante 10 minutos. Si la persona cambia de tema, un «sí» posterior no confirma la invitación anterior. Ni el modelo ni un historial escrito por el cliente pueden aprobar el pase. Si la pregunta fue rechazada, revocada o editada, el agente no transfiere.
+4. Guarda el borrador y prueba también una consulta real del negocio. Publica en **WhatsApp** cuando desees aplicar los cambios en la línea. Los mensajes locales, las derivaciones y las respuestas a intentos de manipulación no validan el modelo.
 
-1. Elige **Pedir confirmación**. La pregunta previa avisa que una persona puede tardar unos minutos. Puedes editar la pregunta y el mensaje que se enviará cuando el cliente acepte. Un campo vacío usa el texto sugerido.
-2. Guarda el borrador. En **Prueba privada**, escribe «Quiero hablar con una persona». Prueba «No, gracias» y repite la solicitud con «Sí, por favor». El primer caso mantiene la conversación. En el segundo, el cliente recibe el aviso y el equipo ve el chat pendiente. La confirmación vence a los 10 minutos. **Avisar y derivar** omite la pregunta y usa solo el aviso.
-3. Haz además una pregunta que requiera consultar OpenAI. Una respuesta local no valida el modelo ni consume una consulta del proveedor. Comprueba la versión y publica en **WhatsApp** cuando quieras cambiar el comportamiento de la línea. Guardar o probar deja intacta la versión publicada.
+Una pregunta ajena al negocio recibe una orientación breve. Ante intentos de cambiar las reglas o extraer información privada, el agente redirige la conversación sin repetir el contenido sensible. El intento y la respuesta quedan fuera del contexto enviado al modelo en el siguiente turno. Los casos que requieren intervención del equipo reciben la pregunta configurada.
 
-Las bajas, los bloqueos de seguridad y los casos de envío incierto conservan sus protecciones. Si hay una incidencia, revisa el chat antes de intervenir. El agente no repite el envío automáticamente.
+La regla se aplica a las derivaciones automáticas. Se conservan las solicitudes de baja, las pausas existentes, los controles del equipo y las protecciones de los envíos inciertos. Para atender un chat que quedó pausado previamente, abre **Conversaciones** y revisa **Reanudar**.
+
+### Excluir números
+
+En **WhatsApp → Excepciones → Gestionar excepciones**, agrega hasta 500 números internacionales por agente, con código de país. Puedes hacerlo después de guardar el agente, antes de vincular la línea. El cambio rige al guardarlo, incluso en **Solo pruebas**. También puedes acceder desde **Conversaciones**.
+
+La excepción impide las respuestas automáticas y las señales de lectura y escritura del agente. La persona sigue disponible para atención manual. Un envío ya entregado a WhatsApp podría llegar. Si retiras una excepción se mantienen las demás pausas y solo se evalúan entradas nuevas.
+
+### Responder con imágenes
+
+1. Ve a **Conocimiento → Imágenes para respuestas → Añadir imagen**. Sube un JPG o PNG de hasta 5 MiB y 16 megapíxeles, o reutiliza uno de la biblioteca de la cuenta. Las imágenes deben ser aptas para compartir con clientes. Puedes guardar 40 imágenes por cuenta y vincular hasta ocho imágenes distintas por agente.
+2. Elige **Usar imagen**. Incluye un título y los datos verificados en **Contenido**. Si usas **Leer con IA**, confirma el envío del archivo a OpenAI y revisa el texto antes de aplicarlo. Esta consulta usa saldo. En las conversaciones se comparte con el modelo la información de la ficha, sin volver a enviar el archivo.
+3. Escribe **Cuándo enviar la imagen**, por ejemplo «Cuando pregunten por los turnos del taller de enero». Si dejas el campo vacío, el agente espera a que el cliente pida la imagen. Puedes definir fechas de vigencia en horario de Lima y pausar una ficha. La misma ficha se edita en **Agenda**.
+4. Guarda y comprueba en **Prueba privada** la imagen y el texto juntos antes de publicar. La respuesta puede incluir una sola imagen de una ficha vigente. Si el archivo no se prepara a tiempo, se envía una respuesta de texto. Un envío que WhatsApp pudo recibir nunca se repite automáticamente.
+5. **Desvincular** conserva el texto de la ficha en Agenda. Para dejar de usar también la información, pausa o elimina la ficha y aplica el cambio en la línea. Quitar una imagen de la biblioteca requiere que ningún borrador ni publicación activa la use. Se conservan los adjuntos de chats anteriores.
+
+En **Perfil** puedes escoger tus iniciales o uno de nueve personajes animados. Se muestran en Clarín y respetan el ajuste de movimiento reducido del dispositivo. La foto de la línea de WhatsApp sigue intacta.
 
 ### Mantener la información al día
 
@@ -63,13 +80,13 @@ También se admite **Chat API**. En ese canal se comprueban la cuenta de WhatsAp
 
 El indicador de OpenAI muestra que se guardó una clave. En el perfil **Atención**, prueba «¿En qué horario atienden?». El asistente usa el horario de **Información verificada**. Si falta, lo indica y ofrece hablar con el equipo. Puedes seguir preguntando o aceptar la oferta. Los ejemplos de conversación orientan el estilo. Para que el asistente use un dato del negocio, guárdalo en **Información verificada**.
 
-Una **Derivación simulada al equipo** muestra qué pasaría si el cliente pide asistencia o la consulta supera los límites del perfil. Puedes seguir probando con un contexto nuevo. La simulación no envía mensajes ni pausa chats reales. Por sí sola tampoco habilita la publicación. Si escribes «Quiero hablar con un asesor», Clarín reconoce esa petición localmente, sin consultar a OpenAI ni consumir saldo.
+La **Derivación simulada al equipo** muestra qué sucede una vez que la persona acepta. Puedes seguir probando con un contexto nuevo. La simulación no envía mensajes ni pausa chats reales. Por sí sola tampoco habilita la publicación. Si escribes «Quiero hablar con un asesor», Clarín reconoce esa petición localmente, sin consultar a OpenAI ni consumir saldo.
 
 Si falla la consulta, la pregunta se conserva. Revisa el aviso antes de enviarla de nuevo. El intento puede contar para el límite diario de Clarín. Ante una respuesta incompleta, el consumo en OpenAI puede haberse producido aunque no veas el mensaje. Clarín no repite la consulta automáticamente.
 
 ## Tomar el control de una conversación
 
-1. Abre **Conversaciones** en la publicación activa. En el móvil se identifica con dos globos de chat. Se muestran hasta 25 chats privados recientes dentro del alcance de la línea. Busca un número completo con el código de país para localizar otro. La lista muestra el nombre, el teléfono y el estado de atención. Para leer mensajes usa **Abrir en Chats**.
+1. Abre **Conversaciones** en la publicación activa. En el móvil se identifica con dos globos de chat. Se muestran 25 chats por página dentro del alcance de la línea. Busca por nombre o parte del número, o filtra por estado. Puedes consultar el motivo de una pausa y cuándo termina. Para leer mensajes usa **Abrir en Chats**.
 2. Elige **Tomar control** y confirma. La pausa se conserva hasta que un administrador la retire, incluso si la misma línea cambia entre QR y Chat API. Para prolongar una derivación temporal usa **Mantener pausa**. La orden no puede retirar mensajes que WhatsApp ya haya empezado a enviar.
 3. Comprueba el chat y elige **Reanudar** solo cuando corresponda. El asistente atenderá el siguiente mensaje nuevo. No recuperará preguntas pendientes ni usará intercambios anteriores a esa decisión. Si otra persona ha intervenido, actualiza la lista antes de confirmar.
 
@@ -80,10 +97,12 @@ Las bajas detectadas, por ejemplo «BAJA» o «No me escribas», y las entregas 
 ## Comportamiento y límites
 
 - Se admiten mensajes nuevos de texto, privados, de hasta 2000 caracteres y con una identidad verificable. Se excluyen grupos, estados, ecos, ediciones, mensajes reenviados detectados, contenido temporal detectado, adjuntos, importaciones, contactos bloqueados y destinatarios con identidad ambigua o sin teléfono visible. En Chat API también se verifica la ventana de servicio de 24 horas.
-- Las solicitudes humanas siguen el modo publicado. El agente puede detenerse si detecta un bucle. Revisa los pendientes en Chats. Allí las respuestas automáticas muestran el nombre del asistente y su origen de IA. Las indicaciones de tema y tono dependen del modelo y pueden producir errores.
+- Un eco exacto se descarta. Si se repite por tercera vez la misma pregunta o la misma respuesta, se ofrece hablar con el equipo una sola vez en 30 minutos. El chat solo se transfiere con confirmación. Revisa los pendientes en Chats. Allí las respuestas automáticas muestran el nombre del asistente y su origen de IA. Las indicaciones de tema y tono dependen del modelo y pueden producir errores.
 - Se envían a OpenAI las instrucciones del perfil, la pregunta y hasta tres intercambios recientes de esa publicación en el mismo chat y vinculación. El contexto automático abarca 30 minutos y usa hasta 600 caracteres por mensaje previo. Se llama a `/v1/responses` con `store: false`, sin herramientas y con un máximo de 1200 caracteres en la respuesta de WhatsApp. La opción de almacenamiento no sustituye la política de tratamiento o retención del proveedor. Evita incluir datos sensibles en perfiles y ejemplos.
-- El máximo por cuenta es de 20 asistentes, 1000 consultas diarias y 20 por minuto. La configuración por chat y las pruebas privadas comparten un cupo de 50 consultas diarias y 5 por minuto dentro de ese total. Cada asistente admite entre 1 y 500 consultas automáticas diarias. En una conversación se permiten hasta 8 por cada 10 minutos. El día cambia a las 00:00 UTC. Se cuentan las reservas de consulta, incluidos los intentos fallidos. El precio depende del consumo real de tokens y de las tarifas del proveedor.
+- El máximo por cuenta es de 20 asistentes, 1000 consultas diarias y 20 por minuto. La lectura de imágenes, la configuración por chat y las pruebas privadas comparten un cupo de 50 consultas diarias y 5 por minuto dentro de ese total. Cada asistente admite entre 1 y 500 consultas automáticas diarias. En una conversación se permiten hasta 8 por cada 10 minutos. El día cambia a las 00:00 UTC. Se cuentan las reservas de consulta, incluidos los intentos fallidos. El precio depende del consumo real de tokens y de las tarifas del proveedor.
 - El procesamiento es asíncrono. Tras una breve espera de 1,2 segundos se agrupan hasta seis textos seguidos dentro de seis segundos y 2000 caracteres. Al atenderlos se solicita a WhatsApp marcar la lectura e indicar la escritura. La visibilidad depende del canal y de la privacidad del destinatario. La cola no recupera consultas antiguas ni reintenta un envío incierto. Cuando falla una comprobación, se conserva el chat para revisión. Los registros operativos de intentos conservan referencias, horas y estado sin copiar textos ni credenciales. La limpieza retira por lotes registros de más de siete días, sin borrar conversaciones.
+
+Si OpenAI se demora demasiado o la respuesta se descarta, el agente puede enviar la pregunta de atención humana guardada. Al agotarse el cupo, puede ofrecer esa alternativa una vez por chat en diez minutos sin consumir otra consulta. La confirmación y el rechazo se procesan localmente. En Conversaciones aparece el motivo. La prueba privada muestra el error de OpenAI para que puedas corregirlo. Las claves rechazadas, los problemas de autenticación, la desconexión y las restricciones del canal requieren revisión del administrador.
 
 ## Operación del servidor
 

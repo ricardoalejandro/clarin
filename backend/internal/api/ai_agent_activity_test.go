@@ -29,6 +29,7 @@ func TestAgentWebSignals(t *testing.T) {
 				target := repository.AIAgentSignals{PresenceJID: lid, MessageIDs: []string{"a", "b", "c"}}
 				var denied bool
 				a := aiAgentActivity{
+					check: func(context.Context, *repository.AIDelivery) error { return nil },
 					target: func(context.Context, *repository.AIDelivery) (repository.AIAgentSignals, error) {
 						if denied {
 							return repository.AIAgentSignals{}, repository.ErrAIBotDenied
@@ -140,7 +141,7 @@ func TestAgentCloudSignals(t *testing.T) {
 				return repository.AIAgentSignals{PresenceJID: j.JID, MessageIDs: []string{"a", "b", "c"}}, nil
 			},
 			cloud: func(ctx context.Context, job *repository.AIDelivery, ids []string) error {
-				return sendAIAgentCloudSignals(ctx, client, "test", job.Line.Binding, ids)
+				return sendAIAgentCloudSignals(ctx, client, "test", job.Line.Binding, ids, func() error { return nil })
 			},
 			web: func(context.Context, uuid.UUID, uuid.UUID, string, string, string, bool) error {
 				t.Error("Cloud used the linked QR client")
@@ -152,6 +153,51 @@ func TestAgentCloudSignals(t *testing.T) {
 		stop()
 		if !slices.Equal(got, []string{"c", "b", "a"}) {
 			t.Fatalf("unexpected Cloud signals: %v", got)
+		}
+	})
+}
+
+func TestAgentExclusionStopsSignalBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var sent []string
+		check := func() error {
+			if slices.Contains(sent, "read") {
+				return repository.ErrAIBotConflict
+			}
+			return nil
+		}
+		job := &repository.AIDelivery{Line: domain.AIBotLine{Provider: domain.DeviceProviderWhatsAppWeb, Session: "test"}}
+		signals := repository.AIAgentSignals{PresenceJID: "51900000001@s.whatsapp.net", MessageIDs: []string{"a", "b", "c"}}
+		activity := aiAgentActivity{
+			check:  func(context.Context, *repository.AIDelivery) error { return check() },
+			target: func(context.Context, *repository.AIDelivery) (repository.AIAgentSignals, error) { return signals, nil },
+			web: func(_ context.Context, _, _ uuid.UUID, _, _, id string, composing bool) error {
+				switch {
+				case composing:
+					sent = append(sent, "start")
+				case id != "":
+					sent = append(sent, "read")
+				default:
+					sent = append(sent, "pause")
+				}
+				return nil
+			},
+		}
+		stop := activity.start(t.Context(), job)
+		synctest.Wait()
+		stop()
+		if !slices.Equal(sent, []string{"start", "read", "pause"}) {
+			t.Fatalf("QR signaled after exclusion: %v", sent)
+		}
+		sent = nil
+		transport := agentSignalTransport(func(*http.Request) (*http.Response, error) {
+			sent = append(sent, "read")
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"success":true}`))}, nil
+		})
+		client := whatsappcloud.NewClient("https://graph.example", "v27.0", "", "", &http.Client{Transport: transport})
+		err := sendAIAgentCloudSignals(t.Context(), client, "test", "12345", signals.MessageIDs, check)
+		if !errors.Is(err, repository.ErrAIBotConflict) || len(sent) != 1 {
+			t.Fatalf("Cloud signaled after exclusion: %v (%v)", sent, err)
 		}
 	})
 }

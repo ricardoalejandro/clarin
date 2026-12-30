@@ -113,6 +113,56 @@ func TestVersionedAIBotsUpgrade(t *testing.T) {
 		t.Fatal("arbitrary memory accepted")
 	}
 	exec("ROLLBACK TO before_memory_drift")
+	exclusions, err := migrationFiles.ReadFile("migrations/202701030001_ai_agent_exclusions.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(exclusions))
+	valid(aiAgentExclusionsMigrationCheck, true)
+	valid(aiAgentMemoryMigrationCheck, true)
+	valid(aiBotsMigrationCheck, true)
+	valid(`SELECT NOT EXISTS(SELECT FROM ai_agent_exclusions) AND NOT EXISTS(SELECT FROM ai_bots WHERE exclusion_version IS NOT NULL)`, true)
+	exec("SAVEPOINT before_exclusions_drift; ALTER TABLE ai_agent_exclusions DROP CONSTRAINT ai_agent_exclusions_phone_check")
+	valid(aiAgentExclusionsMigrationCheck, false)
+	exec("ROLLBACK TO before_exclusions_drift; DROP INDEX ai_agent_exclusion_expiry; CREATE INDEX ai_agent_exclusion_expiry ON ai_agent_exclusions(changed_at)")
+	valid(aiAgentExclusionsMigrationCheck, false)
+	exec("ROLLBACK TO before_exclusions_drift")
+	if _, err = tx.Exec(ctx, `INSERT INTO ai_agent_exclusions(account_id,bot_id,phone,blocked)
+        SELECT a.id,b.id,'51900000001',true FROM accounts a JOIN ai_bots b ON b.account_id<>a.id LIMIT 1`); err == nil {
+		t.Fatal("foreign exclusion accepted")
+	}
+	exec("ROLLBACK TO before_exclusions_drift")
+	images, err := migrationFiles.ReadFile("migrations/202701030002_ai_agent_images.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`CREATE TABLE media_assets(account_id uuid,id uuid,UNIQUE(account_id,id));
+   INSERT INTO media_assets SELECT id,gen_random_uuid() FROM accounts;
+   CREATE FUNCTION clarin_storage_inventory_source_change() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NULL; END$$;`)
+	exec(string(images))
+	fallback, err := migrationFiles.ReadFile("migrations/202701030003_ai_agent_reply_fallback.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(string(fallback))
+	valid(aiAgentReplyFallbackMigrationCheck, true)
+	exec("SAVEPOINT before_fallback_drift; ALTER TABLE ai_bot_runs DROP CONSTRAINT ai_run_reply_fallback")
+	valid(aiAgentReplyFallbackMigrationCheck, false)
+	exec("ROLLBACK TO before_fallback_drift")
+	valid(aiAgentImagesMigrationCheck, true)
+	exec("SAVEPOINT before_image_drift; DROP TRIGGER clarin_storage_inventory_change ON ai_agent_images")
+	valid(aiAgentImagesMigrationCheck, false)
+	exec("ROLLBACK TO before_image_drift; ALTER TABLE ai_agent_images DROP CONSTRAINT ai_image_lifecycle")
+	valid(aiAgentImagesMigrationCheck, false)
+	exec("ROLLBACK TO before_image_drift; DROP INDEX ai_image_cleanup")
+	valid(aiAgentImagesMigrationCheck, false)
+	exec("ROLLBACK TO before_image_drift")
+	if _, err = tx.Exec(ctx, `INSERT INTO ai_agent_images(id,account_id,user_id,media_asset_id,filename,extension,digest,thumbnail)
+   SELECT gen_random_uuid(),a.id,gen_random_uuid(),ma.id,'demo.png','.png',sha256('fixture'::bytea),sha256('thumb'::bytea)
+   FROM accounts a JOIN media_assets ma ON ma.account_id<>a.id LIMIT 1`); err == nil {
+		t.Fatal("foreign library asset accepted")
+	}
+	exec("ROLLBACK TO before_image_drift")
 	if _, err = tx.Exec(ctx, `INSERT INTO ai_bot_publications(account_id,bot_id,profile,revision,key_revision,device_id,provider,
         line_phone,line_binding,pilot_phones,daily_limit,activated_by,line_generation,model)
         SELECT b.account_id,b.id,'{}',1,1,d.id,'whatsapp_web','51900000001','fixture',ARRAY['51900000002'],10,gen_random_uuid(),'fixture','model'

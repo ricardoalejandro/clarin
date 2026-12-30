@@ -1,14 +1,27 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { CalendarDays, Check, ChevronDown, Plus, Search, X } from 'lucide-react'
+import {
+  CalendarDays,
+  Check,
+  ChevronDown,
+  Plus,
+  Search,
+  X,
+  ImagePlus,
+  Image as Picture,
+  Sparkles,
+  RefreshCw,
+} from 'lucide-react'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { api } from '@/lib/api'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
 import { botOptions } from './useBotWorkspace'
 import { RowActions, type ProfilePanel } from './AgentTraining'
-import { input, Note, secondary, TextField } from './BotFields'
-import type { AgentArticle } from './botStudio'
+import { input, Note, quiet, secondary, TextField } from './BotFields'
+import { defaultBotModel, type AgentArticle } from './botStudio'
+import { AgentImagePicker, ImageThumb, ReadAgentImage } from './AgentImageLibrary'
+import { useAgentImages, maxImages, imageTitle, type ImageScope, type AgentImage } from './agentImages'
 import { newInstructionId } from './instructions'
 
 export type ListedEvent = { id: string; name: string; event_date: string; location?: string }
@@ -103,21 +116,14 @@ export function articleStatus(article: AgentArticle, today: string) {
   return 'Vigente'
 }
 
-export function AgentAgenda({ account, user, profile, onChange }: ProfilePanel & { account: string; user: string }) {
+type ArticleProps = ProfilePanel & ImageScope & { keyRevision?: number; imagesOnly?: boolean }
+
+export function AgentAgenda({ account, user, profile, onChange, keyRevision }: ArticleProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const ids = profile.event_ids || []
   const linked = useEvents(account, user, ids.join(','), '', ids.length > 0)
   const available = useEvents(account, user, '', query, open)
-  const articles = profile.articles || []
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(new Date())
-  const patch = (id: string, fields: Partial<AgentArticle>) =>
-    onChange({ articles: articles.map((a) => (a.id === id ? { ...a, ...fields } : a)) })
-  function add() {
-    const id = newInstructionId()
-    onChange({ articles: [...articles, { id, title: '', text: '' }] })
-    requestAnimationFrame(() => document.getElementById('article-' + id)?.focus())
-  }
   return (
     <>
       <Note icon={CalendarDays}>
@@ -208,73 +214,290 @@ export function AgentAgenda({ account, user, profile, onChange }: ProfilePanel &
             )
           })}
       </div>
+      <AgentArticles account={account} user={user} keyRevision={keyRevision} profile={profile} onChange={onChange} />
+    </>
+  )
+}
+
+export function AgentArticles({ account, user, keyRevision, profile, onChange, imagesOnly = false }: ArticleProps) {
+  const articles = profile.articles || []
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(new Date())
+  const patch = (id: string, fields: Partial<AgentArticle>) =>
+    onChange({ articles: articles.map((a) => (a.id === id ? { ...a, ...fields } : a)) })
+  function add() {
+    const id = newInstructionId()
+    onChange({ articles: [...articles, { id, title: '', text: '' }] })
+    requestAnimationFrame(() => document.getElementById('article-' + id)?.focus())
+  }
+
+  const [picker, setPicker] = useState<string>()
+  const [reading, setReading] = useState<string>()
+  const linked = articles.filter((a) => a.image_id)
+  // Keep the card editable after removing its last image. A draft still
+  // needs its title and contents, even when accessed through Conocimiento.
+  const [detached, setDetached] = useState<string[]>([])
+  const visible = imagesOnly ? articles.filter((a) => a.image_id || detached.includes(a.id)) : articles
+  const scope = { account, user }
+  const library = useAgentImages(scope, !!picker || linked.length > 0)
+  const chosen = articles.find((a) => a.id === picker)
+  const readingArticle = articles.find((a) => a.id === reading)
+  const readingImage = library.images.find((image) => image.id === readingArticle?.image_id)
+  const used = linked.flatMap((a) => (a.id === picker ? [] : [a.image_id!]))
+  const available = linked.length < maxImages
+  const total = articles.reduce((n, a) => n + Array.from(a.title + a.text).length, 0)
+  const openPicker = (id: string) => {
+    library.clearError()
+    setPicker(id)
+  }
+  function chooseImage(image: AgentImage) {
+    const title = imageTitle(image.name)
+    if (chosen) {
+      patch(chosen.id, { image_id: image.id, title: chosen.title || title })
+    } else if (picker === 'create' && articles.length < 12 && available) {
+      const id = newInstructionId()
+      onChange({ articles: [...articles, { id, title, text: '', image_id: image.id }] })
+      requestAnimationFrame(() => document.getElementById('article-' + id)?.focus())
+    }
+    setPicker(undefined)
+  }
+  return (
+    <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4">
-        <div>
-          <h3 className="font-semibold text-slate-900">Fichas de conocimiento</h3>
-          <p className="mt-1 text-xs text-slate-500">Con o sin fecha de vigencia</p>
+        <div className="min-w-0 flex-1 basis-40">
+          <h3 className="text-[13px] font-semibold text-slate-900">
+            {imagesOnly ? 'Imágenes para respuestas' : 'Fichas de conocimiento'}{' '}
+            <span className="ml-1 text-xs font-normal text-slate-500">
+              {imagesOnly ? linked.length : articles.length}/{imagesOnly ? maxImages : 12}
+            </span>
+          </h3>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            {imagesOnly
+              ? 'El agente puede enviar un afiche, horario o foto junto con su respuesta.'
+              : 'Puedes añadir una imagen y fechas de vigencia a cada ficha.'}
+          </p>
         </div>
-        <button type="button" className={secondary} onClick={add} disabled={articles.length >= 12}>
-          <Plus size={16} />
-          Añadir ficha
-        </button>
+        {imagesOnly ? (
+          <button
+            type="button"
+            className={secondary}
+            onClick={() => openPicker('create')}
+            disabled={articles.length >= 12 || !available}
+          >
+            <ImagePlus size={16} />
+            Añadir imagen
+          </button>
+        ) : (
+          <button type="button" className={secondary} onClick={add} disabled={articles.length >= 12}>
+            <Plus size={16} />
+            Añadir ficha
+          </button>
+        )}
       </div>
-      {articles.map((a, i) => (
-        <div key={a.id} className="space-y-3 rounded-2xl border border-slate-200 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-x-2">
-            <span className="text-xs font-medium text-slate-600">{articleStatus(a, today)}</span>
-            <RowActions
-              label={'ficha ' + (i + 1)}
-              disabled={a.disabled}
-              toggle={() => patch(a.id, { disabled: !a.disabled })}
-              remove={() => onChange({ articles: articles.filter((v) => v.id !== a.id) })}
-            />
-          </div>
-          <input
-            id={'article-' + a.id}
-            value={a.title}
-            onChange={(e) => patch(a.id, { title: e.target.value })}
-            className={input}
-            maxLength={100}
-            aria-label="Título de la ficha"
-            placeholder="Título de la ficha"
-          />
-          <TextField
-            label="Contenido"
-            hint="Información que el agente puede compartir"
-            rows={3}
-            max={3000}
-            value={a.text}
-            onChange={(text) => patch(a.id, { text })}
-          />
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,165px),1fr))] gap-2">
-            <OperationalDatePicker
-              compact
-              mode="date"
-              label="Desde"
-              value={a.from || ''}
-              showQuickValues={false}
-              onChange={(from) => patch(a.id, { from })}
-            />
-            <OperationalDatePicker
-              compact
-              mode="date"
-              label="Hasta inclusive"
-              value={a.until || ''}
-              showQuickValues={false}
-              onChange={(until) => patch(a.id, { until })}
-            />
-          </div>
-          {a.from && a.until && a.from > a.until && (
-            <p className="text-xs text-rose-700" role="alert">
-              El fin debe ser igual o posterior al inicio.
-            </p>
-          )}
-        </div>
-      ))}
-      {articles.length > 0 && (
-        <p className="text-right text-xs text-slate-500">
-          {articles.reduce((n, a) => n + Array.from(a.title + a.text).length, 0)}/6000 caracteres
+      {imagesOnly && articles.length >= 12 && (
+        <p className="text-xs text-amber-800">
+          Ya tienes 12 fichas. En Agenda puedes añadir una imagen a una ficha existente.
         </p>
+      )}
+      {imagesOnly && !visible.length && articles.length < 12 && (
+        <button
+          type="button"
+          onClick={() => openPicker('create')}
+          className="flex w-full items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-3 text-left transition-colors hover:border-emerald-500 hover:bg-emerald-50"
+        >
+          <span
+            aria-hidden
+            className="grid h-12 w-12 shrink-0 -rotate-6 place-items-center rounded-xl border border-emerald-100 bg-white text-emerald-700 shadow-sm"
+          >
+            <Picture size={23} />
+          </span>
+          <span className="text-xs leading-5 text-slate-600">
+            <strong className="block font-semibold text-slate-800">Abrir biblioteca</strong>Elige una imagen y explica
+            cuándo debe enviarla. También puedes indicar hasta qué día es válida.
+          </span>
+        </button>
+      )}
+      {!picker && !reading && library.error && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-rose-700">
+          {library.error}
+          <button type="button" className={quiet} onClick={() => void library.refresh()}>
+            <RefreshCw size={14} />
+            Reintentar
+          </button>
+        </div>
+      )}
+      {picker && (
+        <AgentImagePicker
+          {...scope}
+          library={library}
+          used={used}
+          initial={chosen?.image_id}
+          onClose={() => {
+            setPicker(undefined)
+            library.clearError()
+          }}
+          onChoose={chooseImage}
+        />
+      )}
+      {readingArticle && readingImage && keyRevision && (
+        <ReadAgentImage
+          {...scope}
+          image={readingImage}
+          keyRevision={keyRevision}
+          model={profile.model || defaultBotModel}
+          library={library}
+          text={readingArticle.text}
+          remaining={Math.max(0, Math.min(3000, 6000 - total + Array.from(readingArticle.text).length))}
+          onClose={() => {
+            setReading(undefined)
+            library.clearError()
+          }}
+          onApply={(text) => {
+            patch(readingArticle.id, { text })
+            setReading(undefined)
+          }}
+        />
+      )}
+      {visible.map((a, i) => {
+        const image = library.images.find((item) => item.id === a.image_id)
+        return (
+          <div key={a.id} className="space-y-3 rounded-2xl border border-slate-200 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              <span className="text-xs font-medium text-slate-600">{articleStatus(a, today)}</span>
+              <RowActions
+                label={'ficha ' + (i + 1)}
+                disabled={a.disabled}
+                toggle={() => patch(a.id, { disabled: !a.disabled })}
+                remove={() => onChange({ articles: articles.filter((v) => v.id !== a.id) })}
+              />
+            </div>
+            {a.image_id ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-100 bg-slate-50 p-2.5">
+                {image ? (
+                  <ImageThumb {...scope} image={image} />
+                ) : (
+                  <div className="grid h-16 w-16 place-items-center rounded-xl bg-slate-100 text-slate-500">
+                    <Picture size={22} />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 basis-32">
+                  <div className="truncate text-xs font-semibold text-slate-800">
+                    {image?.name || (library.action ? 'Cargando imagen…' : 'Imagen no disponible')}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 text-xs">
+                    <button
+                      type="button"
+                      className="min-h-10 font-medium text-emerald-700 hover:underline"
+                      onClick={() => openPicker(a.id)}
+                    >
+                      Cambiar
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-10 text-slate-600 hover:underline"
+                      onClick={() => {
+                        if (imagesOnly) setDetached((current) => current.includes(a.id) ? current : [...current, a.id])
+                        patch(a.id, { image_id: undefined, send_when: undefined })
+                      }}
+                    >
+                      Desvincular
+                    </button>
+                  </div>
+                </div>
+                {image && !!keyRevision && (
+                  <button
+                    type="button"
+                    className={secondary + ' !px-3 text-xs'}
+                    onClick={() => {
+                      library.clearError()
+                      setReading(a.id)
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    Leer con IA
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className={secondary} disabled={!available} onClick={() => openPicker(a.id)}>
+                  <ImagePlus size={15} />
+                  Adjuntar imagen
+                </button>
+                {imagesOnly && (
+                  <p role="status" className="min-w-0 flex-1 basis-48 text-xs leading-5 text-slate-600">
+                    Imagen desvinculada. Podrás seguir editando la ficha en Agenda.
+                  </p>
+                )}
+              </div>
+            )}
+            <input
+              id={'article-' + a.id}
+              value={a.title}
+              onChange={(e) => patch(a.id, { title: e.target.value })}
+              className={input}
+              maxLength={100}
+              aria-label="Título de la ficha"
+              placeholder="Título de la ficha"
+            />
+            <TextField
+              label="Contenido"
+              hint={
+                a.image_id
+                  ? 'Describe la imagen e incluye solo los datos verificados que puede compartir.'
+                  : 'Información que el agente puede compartir'
+              }
+              rows={3}
+              max={3000}
+              value={a.text}
+              onChange={(text) => patch(a.id, { text })}
+            />
+            {a.image_id && (
+              <div className="space-y-1.5">
+                <TextField
+                  label="Cuándo enviar la imagen"
+                  optional
+                  max={300}
+                  rows={2}
+                  value={a.send_when || ''}
+                  hint="Ej. Cuando pregunten por el horario del taller de enero."
+                  onChange={(send_when) => patch(a.id, { send_when })}
+                />
+                <p className="text-xs leading-5 text-slate-600">
+                  {a.send_when?.trim()
+                    ? 'Se enviará si el cliente la pide o su consulta coincide con esta indicación.'
+                    : 'Si lo dejas vacío, solo se enviará cuando el cliente la pida.'}{' '}
+                  Horario de Lima.
+                </p>
+              </div>
+            )}
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,165px),1fr))] gap-2">
+              <OperationalDatePicker
+                compact
+                mode="date"
+                label="Desde"
+                value={a.from || ''}
+                showQuickValues={false}
+                onChange={(from) => patch(a.id, { from })}
+              />
+              <OperationalDatePicker
+                compact
+                mode="date"
+                label="Hasta inclusive"
+                value={a.until || ''}
+                showQuickValues={false}
+                onChange={(until) => patch(a.id, { until })}
+              />
+            </div>
+            {a.from && a.until && a.from > a.until && (
+              <p className="text-xs text-rose-700" role="alert">
+                El fin debe ser igual o posterior al inicio.
+              </p>
+            )}
+          </div>
+        )
+      })}
+      {visible.length > 0 && (
+        <p className="text-right text-xs text-slate-500">{total}/6000 caracteres en todas las fichas</p>
       )}
     </>
   )

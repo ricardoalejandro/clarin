@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,9 @@ import (
 )
 
 type AIBotConversation struct {
+	ReplyFallback         string     `json:"reply_fallback,omitempty"`
+	PauseUntil            *time.Time `json:"pause_until,omitempty"`
+	ChangedAt             *time.Time `json:"changed_at,omitempty"`
 	Processing            bool       `json:"processing"`
 	BotID                 uuid.UUID  `json:"bot_id"`
 	PublicationID         uuid.UUID  `json:"publication_id"`
@@ -32,21 +36,95 @@ type aiBotControlQuery interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// Bound the candidate set before inspecting the most recent activity. No
-// snippets, text bodies, provider identifiers or sender details leave SQL.
+// LastAt can be null on chats with no history. Keep full server precision
+// and use the ID to break ties instead of shifting pages as activity changes.
+type AgentConversationCursor struct {
+	ID     uuid.UUID  `json:"id"`
+	LastAt *time.Time `json:"last_at"`
+}
+
+type AgentConversationFilter struct {
+	Search string                   `json:"search"`
+	Filter string                   `json:"filter"`
+	Cursor *AgentConversationCursor `json:"cursor"`
+}
+
+func (f AgentConversationFilter) Valid() bool {
+	if !domain.SafeAIBotText(f.Search, 100) || f.Cursor != nil && f.Cursor.ID == uuid.Nil {
+		return false
+	}
+	switch f.Filter {
+	case "", "automatic", "team", "review", "excluded":
+		return true
+	}
+	return false
+}
+
+const conversationPageSize = 25
+
+var conversationNumber = strings.NewReplacer("+", "", " ", "", "-", "", "(", "", ")", "", ".", "")
+
+func (r *BotRepository) SearchAIConversations(ctx context.Context, actor AIBotActor, bot, publication uuid.UUID, phone string, filter AgentConversationFilter) ([]AIBotConversation, *AgentConversationCursor, error) {
+	if bot == uuid.Nil || publication == uuid.Nil || !filter.Valid() {
+		return nil, nil, ErrAIBotControl
+	}
+	rows, err := agentConversationRows(ctx, r.db, actor, bot, publication, phone, nil, filter)
+	if err != nil || len(rows) <= conversationPageSize {
+		return rows, nil, err
+	}
+	last := rows[conversationPageSize-1]
+	return rows[:conversationPageSize], &AgentConversationCursor{ID: last.ID, LastAt: last.LastAt}, nil
+}
+
 func aiConversations(ctx context.Context, q aiBotControlQuery, actor AIBotActor, bot, publication uuid.UUID, phone string, chat *uuid.UUID) ([]AIBotConversation, error) {
+	rows, err := agentConversationRows(ctx, q, actor, bot, publication, phone, chat, AgentConversationFilter{})
+	if len(rows) > conversationPageSize {
+		rows = rows[:conversationPageSize]
+	}
+	return rows, err
+}
+
+// When filtering on live status, there may be many candidates before the
+// first page is filled. Build the same set of sibling IDs once per line
+// instead of scanning every device for every chat. All checks are shared.
+const aiBotFilteredScopeSQL = ` LEFT JOIN LATERAL (
+        SELECT peer.jid, array_agg(peer.id) AS ids FROM chats peer
+        JOIN devices sibling ON sibling.account_id=peer.account_id AND sibling.id=peer.device_id
+        WHERE peer.account_id=p.account_id
+          AND ` + aiBotPeerLineSQL + `
+        GROUP BY peer.jid
+    ) pair ON pair.jid=c.jid ` + aiBotControlChecksSQL
+
+// Apply the search before the page boundary. For a specific state we must
+// evaluate the exact same live gate as the worker, not a client-side guess
+// restricted to the first 25 chats. No message bodies leave the database.
+func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBotActor, bot, publication uuid.UUID, phone string, chat *uuid.UUID, filter AgentConversationFilter) ([]AIBotConversation, error) {
+	search := strings.TrimSpace(filter.Search)
+	number := conversationNumber.Replace(search)
+	if strings.Trim(number, "0123456789") != "" {
+		number = ""
+	}
+	var before *uuid.UUID
+	var stamp *time.Time
+	if filter.Cursor != nil {
+		before, stamp = &filter.Cursor.ID, filter.Cursor.LastAt
+	}
+	scope := aiBotControlScopeSQL
+	if filter.Filter != "" {
+		scope = aiBotFilteredScopeSQL
+	}
 	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,split_part(c.jid,'@',1),gate.mode,c.last_message_at,
        encode(sha256(convert_to(concat_ws(':',p.id,c.id,c.contact_id,c.binding_revision,c.state_version,
-          gate.mode,h.revision,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight),'UTF8')),'hex'),
+          gate.mode,h.revision,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight,agent_exclusion.changed_at),'UTF8')),'hex'),
        `+aiBotPeerSQL+`,c.contact_id,c.binding_revision,coalesce(h.revision,0),
-       p.bot_id,p.id,coalesce(p.profile->>'name',''),coalesce(last_turn.handoff_reason,''),
+       p.bot_id,p.id,coalesce(p.profile->>'name',''),coalesce(last_turn.handoff_reason,''),coalesce(last_turn.reply_fallback,''),
        CASE WHEN last_turn.state='uncertain' THEN 'uncertain'
           WHEN last_turn.state='handoff' AND last_turn.handoff_action IN ('notice','prompt') THEN
              CASE WHEN last_turn.outgoing_id IS NULL OR last_turn.status='failed' OR last_turn.revoked THEN 'failed' ELSE 'notified' END
           WHEN last_turn.state='handoff' THEN 'silent'
           WHEN last_turn.handoff_action='decline' THEN 'declined'
           WHEN last_turn.handoff_action IN ('prompt','offer') THEN
-             CASE WHEN last_turn.status='failed' THEN 'failed'
+             CASE WHEN last_turn.state='provider_error' OR last_turn.status='failed' THEN 'failed'
                   WHEN last_turn.confirmation_expires_at>clock_timestamp() AND NOT last_turn.revoked
                     AND NOT EXISTS (SELECT FROM ai_agent_memory mem WHERE mem.account_id=p.account_id AND mem.bot_id=p.bot_id
                         AND mem.scope_digest=`+aiAgentScopeSQL+` AND mem.context_after>=last_turn.created_at) THEN 'confirming'
@@ -55,7 +133,21 @@ func aiConversations(ctx context.Context, q aiBotControlQuery, actor AIBotActor,
        last_turn.confirmation_expires_at,
        EXISTS(SELECT FROM ai_bot_runs active_turn WHERE active_turn.account_id=p.account_id AND active_turn.chat_id=c.id
           AND active_turn.publication_id=p.id AND active_turn.contact_id=c.contact_id AND active_turn.binding_revision=c.binding_revision
-          AND active_turn.state IN ('queued','processing','generating','sending') AND active_turn.created_at>now()-interval '6 minutes')
+          AND active_turn.state IN ('queued','processing','generating','sending') AND active_turn.created_at>now()-interval '6 minutes'),
+       CASE gate.mode
+         WHEN 'human' THEN greatest(staff.last_action,h.manual_at)
+         WHEN 'paused' THEN h.updated_at
+         WHEN 'handoff' THEN stopped.handoff
+         WHEN 'protected' THEN stopped.restricted
+         WHEN 'pending' THEN greatest(pending.inflight,h.manual_at)
+         WHEN 'excluded' THEN agent_exclusion.changed_at
+       END,
+       CASE gate.mode
+         WHEN 'human' THEN greatest(staff.last_action,h.manual_at)+interval '24 hours'
+         WHEN 'handoff' THEN stopped.handoff+interval '24 hours'
+         WHEN 'protected' THEN stopped.restricted+interval '24 hours'
+         WHEN 'pending' THEN greatest(pending.inflight+interval '24 hours',h.manual_at+interval '30 seconds')
+       END
        FROM ai_bot_publications p
        JOIN (`+aiBotAdminSQL+`) viewer ON viewer.account_id=p.account_id AND viewer.user_id=$2
        JOIN (`+aiBotAdminSQL+`) publisher ON publisher.account_id=p.account_id AND publisher.user_id=p.activated_by
@@ -80,21 +172,38 @@ func aiConversations(ctx context.Context, q aiBotControlQuery, actor AIBotActor,
                       AND e.owner_id=x.whatsapp_owner_id AND e.id::text=p.line_binding AND e.ended_at IS NULL)))
            AND (p.audience='all' OR split_part(x.jid,'@',1)=ANY(p.pilot_phones))
            AND ($5::text='' OR x.jid=$5::text||'@s.whatsapp.net') AND ($6::uuid IS NULL OR x.id=$6::uuid)
-         ORDER BY x.last_message_at DESC NULLS LAST,x.id LIMIT 25
-       ) c `+aiBotControlScopeSQL+`
+           AND ($9::text='' OR ($10::text<>'' AND strpos(split_part(x.jid,'@',1),$10)>0)
+                OR strpos(lower(translate(coalesce(nullif(trim(ct.name),''),x.name,''),'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')),
+                          lower(translate($9,'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')))>0)
+           AND ($11::uuid IS NULL OR x.last_message_at < $12::timestamptz
+                OR (x.last_message_at IS NULL AND $12::timestamptz IS NOT NULL)
+                OR (x.last_message_at IS NOT DISTINCT FROM $12 AND x.id>$11))
+         ORDER BY x.last_message_at DESC NULLS LAST,x.id LIMIT CASE WHEN $13::text='' THEN $14::int END
+       ) c `+scope+`
        LEFT JOIN LATERAL (
-         SELECT result.created_at,result.handoff_reason,result.handoff_action,result.confirmation_expires_at,result.state,
-            result.outgoing_id,sent.status,(sent.id IS NULL OR coalesce(sent.is_revoked,false) OR coalesce(sent.is_edited,false)) AS revoked
+         SELECT result.created_at,result.handoff_reason,result.reply_fallback,result.handoff_action,result.confirmation_expires_at,result.state,
+            result.outgoing_id,sent.status,sent.created_at AS sent_created,sent.timestamp AS sent_at,(sent.id IS NULL OR coalesce(sent.is_revoked,false) OR coalesce(sent.is_edited,false)) AS revoked
          FROM ai_bot_runs result LEFT JOIN messages sent ON sent.account_id=result.account_id AND sent.chat_id=result.chat_id
             AND sent.id=result.outgoing_id AND sent.is_from_me AND sent.sender->>'origin'='ai_bot'
          WHERE result.account_id=p.account_id AND result.chat_id=c.id AND result.publication_id=p.id
             AND result.contact_id=c.contact_id AND result.binding_revision=c.binding_revision
-            AND result.state IN ('handoff','sent','uncertain')
-            AND (ctl.resumed_at IS NULL OR result.created_at>ctl.resumed_at) AND result.created_at>=now()-interval '24 hours'
+            AND (result.state IN ('handoff','sent','uncertain') OR
+                 (result.state='provider_error' AND result.handoff_action IN ('prompt','offer')))
+            AND (ctl.resumed_at IS NULL OR result.created_at>ctl.resumed_at)
+            AND (agent_exclusion.changed_at IS NULL OR result.created_at>agent_exclusion.changed_at)
+            AND result.created_at>=now()-interval '24 hours'
          ORDER BY result.created_at DESC,result.id DESC LIMIT 1
        ) last_turn ON gate.mode IN ('automatic','protected','handoff')
+          -- Match the live consent check even if the new message had no
+          -- response. A superseded offer is no longer awaiting a decision.
+          AND NOT (last_turn.state='sent' AND last_turn.handoff_action IN ('prompt','offer') AND EXISTS (
+              SELECT FROM messages newer WHERE newer.account_id=p.account_id AND newer.chat_id=c.id
+                AND newer.timestamp>=date_trunc('second',last_turn.sent_at)
+                AND newer.created_at>last_turn.sent_created))
        WHERE p.account_id=$1 AND ((p.bot_id=$3 AND p.id=$4) OR ($8::boolean AND $6::uuid IS NOT NULL)) AND p.active AND `+aiPublishedModelSQL+` AND p.model=ANY($7::text[])
-       ORDER BY c.last_message_at DESC NULLS LAST,c.id`, actor.Account, actor.User, bot, publication, phone, chat, domain.AIBotModels(), bot == uuid.Nil && publication == uuid.Nil)
+         AND ($13='' OR gate.mode=$13 OR ($13='team' AND gate.mode IN ('human','paused','handoff'))
+            OR ($13='review' AND gate.mode IN ('pending','protected')))
+       ORDER BY c.last_message_at DESC NULLS LAST,c.id LIMIT $14`, actor.Account, actor.User, bot, publication, phone, chat, domain.AIBotModels(), bot == uuid.Nil && publication == uuid.Nil, search, number, before, stamp, filter.Filter, conversationPageSize+1)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +212,7 @@ func aiConversations(ctx context.Context, q aiBotControlQuery, actor AIBotActor,
 	for rows.Next() {
 		var item AIBotConversation
 		if err = rows.Scan(&item.ID, &item.Name, &item.Phone, &item.State, &item.LastAt, &item.Version,
-			&item.digest, &item.contact, &item.binding, &item.revision, &item.BotID, &item.PublicationID, &item.AgentName, &item.HandoffReason, &item.HandoffStatus, &item.ConfirmationExpiresAt, &item.Processing); err != nil {
+			&item.digest, &item.contact, &item.binding, &item.revision, &item.BotID, &item.PublicationID, &item.AgentName, &item.HandoffReason, &item.ReplyFallback, &item.HandoffStatus, &item.ConfirmationExpiresAt, &item.Processing, &item.ChangedAt, &item.PauseUntil); err != nil {
 			return nil, err
 		}
 		if !domain.SafeAIBotText(item.Name, 120) {

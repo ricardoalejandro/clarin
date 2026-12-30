@@ -49,14 +49,14 @@ func storageInventorySources() []storageInventorySource {
 	return sources
 }
 
-// The Meta table starts empty and its incremental trigger is installed in
+// Meta and AI libraries start empty. Their triggers are installed in
 // the same transaction. There is no legacy data to backfill. Keeping the
 // persistent checkpoint set unchanged lets the previous binary resume its
 // bounded worker and determine inventory freshness during a rollback.
 func storageInventoryBackfillKinds(sources []storageInventorySource) []string {
 	kinds := make([]string, 0, len(sources))
 	for _, source := range sources {
-		if source.kind != "meta_studio_assets" {
+		if source.kind != "meta_studio_assets" && source.kind != "ai_agent_images" {
 			kinds = append(kinds, source.kind)
 		}
 	}

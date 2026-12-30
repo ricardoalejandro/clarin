@@ -35,13 +35,14 @@ func (s *Server) enqueueCloudAIBot(ctx context.Context, device *domain.Device, c
 }
 
 type aiWorker struct {
-	activity func(context.Context, *repository.AIDelivery) func()
-	repo     *repository.BotRepository
-	cipher   *whatsappcloud.TokenCipher
-	respond  aiBotResponder
-	allowed  func(context.Context, uuid.UUID) (bool, error)
-	ready    func(context.Context, uuid.UUID, domain.AIBotLine) bool
-	send     func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
+	cleanupImages func(context.Context)
+	activity      func(context.Context, *repository.AIDelivery) func()
+	repo          *repository.BotRepository
+	cipher        *whatsappcloud.TokenCipher
+	respond       aiBotResponder
+	allowed       func(context.Context, uuid.UUID) (bool, error)
+	ready         func(context.Context, uuid.UUID, domain.AIBotLine) bool
+	send          func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
 }
 
 func (s *Server) startAIBotWorkers() {
@@ -52,7 +53,7 @@ func (s *Server) startAIBotWorkers() {
 	if err != nil {
 		return
 	}
-	worker := &aiWorker{repo: s.repos.Bot, cipher: cipher, respond: aibot.Respond,
+	worker := &aiWorker{cleanupImages: s.cleanupAIImages, repo: s.repos.Bot, cipher: cipher, respond: aibot.Respond,
 		allowed: s.services.ChatGrantAccessAllowed, ready: s.aiBotReady, send: s.sendAIText, activity: s.beginAIAgentActivity}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -74,6 +75,15 @@ func (w *aiWorker) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-sweep.C:
+			if w.cleanupImages != nil {
+				active.Add(1)
+				go func() {
+					defer active.Done()
+					cleanup, done := context.WithTimeout(ctx, 12*time.Second)
+					defer done()
+					w.cleanupImages(cleanup)
+				}()
+			}
 			batch, cancel := context.WithTimeout(ctx, 4*time.Second)
 			if err := w.repo.SweepAI(batch); err != nil {
 				log.Printf("[AI bots] maintenance unavailable (%T)", err)
@@ -137,7 +147,7 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 			state = "handoff"
 		case errors.Is(err, repository.ErrAIBotLoop):
 			decision.HandoffReason = "loop"
-			state = "handoff"
+			state = "skipped"
 		case errors.Is(err, repository.ErrAIBotDenied), errors.Is(err, repository.ErrAIBotConflict):
 		default:
 			state = "provider_error"
@@ -156,19 +166,41 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	if w.activity != nil {
 		defer w.activity(ctx, job)()
 	}
+	// An exclusion may have changed during device checks or read receipts.
+	// Check both local handoffs and questions about to reach the model.
+	if err := w.repo.CheckAIExclusion(ctx, job); err != nil {
+		return
+	}
 	if job.LocalReply != nil {
 		decision = *job.LocalReply
 	} else {
 		generated, err := w.respond(ctx, key, job.Profile, job.Question, job.History)
-		if err != nil {
+		if err != nil && !aiRecoverableGeneration(err) {
 			state = "provider_error"
 			return
 		}
-		decision = job.Profile.ModelHandoff(generated, job.PendingOffer != uuid.Nil)
+		if err := w.repo.CheckAIExclusion(ctx, job); err != nil {
+			return
+		}
+		if err != nil {
+			// The model did not produce a usable answer. A local question can
+			// still be sent through the ordinary final authorization. It never
+			// confirms, pauses or retries anything on behalf of the customer.
+			decision = job.Profile.HandoffReply("policy")
+			decision.ReplyFallback = "model"
+		} else {
+			decision = job.Profile.ModelHandoff(generated, job.PendingOffer != uuid.Nil)
+			decision = job.Profile.AttachReplyImage(decision)
+		}
 	}
-	if decision.Handoff && decision.Text == "" {
-		state = "handoff"
-		return
+	// A relay can vary the question while eliciting the same canned answer.
+	// Offer a person once, never opt the customer in on their behalf.
+	if n := len(job.History); n >= 2 && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
+		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
+		current := normalize(decision.Text)
+		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {
+			decision = job.Profile.HandoffReply("loop")
+		}
 	}
 	job.Decision = decision
 	answer := decision
@@ -176,17 +208,6 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		strings.Contains(answer.Text, key) {
 		state = "provider_error"
 		return
-	}
-	// A relay can vary the question while eliciting the same canned answer.
-	// Ask the team to intervene instead of sending it a third time in a row.
-	if n := len(job.History); n >= 2 && decision.HandoffReason == "" {
-		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
-		current := normalize(answer.Text)
-		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {
-			decision.HandoffReason = "loop"
-			state = "handoff"
-			return
-		}
 	}
 
 	// The QR adapter and Cloud adapter both call this at the physical send
@@ -220,6 +241,13 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	outgoing = &message.ID
 }
 
+// Only failures before any WhatsApp submission can take this path.
+// Explicit credential revocations, certificate errors and local budget
+// restrictions remain fail-closed. Private rehearsals show the real error.
+func aiRecoverableGeneration(err error) bool {
+	return errors.Is(err, aibot.ErrTimeout) || errors.Is(err, aibot.ErrNetwork) || errors.Is(err, aibot.ErrUnavailable) || errors.Is(err, aibot.ErrUnsafe) || errors.Is(err, aibot.ErrQuota)
+}
+
 // Neither outcome is retried. Only a definitive refusal from Meta can rule out
 // delivery after handoff and let the next incoming turn proceed as usual.
 func aiSendFailure(provider string, err error) string {
@@ -229,27 +257,13 @@ func aiSendFailure(provider string, err error) string {
 	return "uncertain"
 }
 
-func (s *Server) sendAIText(ctx context.Context, job *repository.AIDelivery, text string) (*domain.Message, error) {
-	if job.Line.Provider == domain.DeviceProviderWhatsAppWeb && s.pool != nil {
-		return s.pool.SendMessage(ctx, job.Line.DeviceID, job.JID, text)
-	}
-	if job.Line.Provider != domain.DeviceProviderWhatsAppCloudAPI {
-		return nil, repository.ErrAIBotLine
-	}
-	token, err := s.loadCloudAccessToken(ctx, job.Run.Account, job.Line.DeviceID)
-	if err != nil {
-		return nil, err
-	}
-	client, err := s.cloudClient()
-	if err != nil {
-		return nil, err
-	}
-	return s.sendAICloud(ctx, job, text, token, client.Send)
-}
-
 type aiCloudSender func(context.Context, string, string, whatsappcloud.SendRequest) (*whatsappcloud.SendResult, error)
 
 func (s *Server) sendAICloud(ctx context.Context, job *repository.AIDelivery, text, token string, send aiCloudSender) (*domain.Message, error) {
+	return s.sendAICloudReply(ctx, job, text, token, send, nil)
+}
+
+func (s *Server) sendAICloudReply(ctx context.Context, job *repository.AIDelivery, text, token string, send aiCloudSender, attachment *aiCloudAttachment) (*domain.Message, error) {
 	to, ok := strings.CutSuffix(job.JID, "@s.whatsapp.net")
 	if !ok || !domain.ValidAIBotPhone(to) {
 		return nil, repository.ErrAIBotLine
@@ -258,10 +272,18 @@ func (s *Server) sendAICloud(ctx context.Context, job *repository.AIDelivery, te
 	if err != nil || !open {
 		return nil, repository.ErrAIBotLine
 	}
+	request := whatsappcloud.SendRequest{To: to, Text: text}
+	if attachment != nil {
+		if attachment.id == "" || attachment.image.Account != job.Run.Account || attachment.image.ID.String() != job.Decision.ImageID {
+			return nil, repository.ErrAIImage
+		}
+		request.Text = ""
+		request.Media = &whatsappcloud.OutboundMedia{Kind: "image", ID: attachment.id, Caption: text}
+	}
 	if err = domain.ValidateMessageSendAuthorization(ctx); err != nil {
 		return nil, err
 	}
-	result, err := send(ctx, token, job.Line.Binding, whatsappcloud.SendRequest{To: to, Text: text})
+	result, err := send(ctx, token, job.Line.Binding, request)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +296,14 @@ func (s *Server) sendAICloud(ctx context.Context, job *repository.AIDelivery, te
 		FromJID: strPtr(job.Line.Phone + "@s.whatsapp.net"), FromName: &job.Profile.Name, Body: &text,
 		MessageType: strPtr(domain.MessageTypeText), IsFromMe: true, IsRead: true, Status: strPtr("sent"),
 		Provider: strPtr(domain.DeviceProviderWhatsAppCloudAPI), Timestamp: now,
+	}
+	if attachment != nil {
+		image := attachment.image
+		message.MessageType = strPtr(domain.MessageTypeImage)
+		message.MediaURL = strPtr(mediaProxyURLFromObjectKey(image.ObjectKey()))
+		message.MediaMimetype = strPtr(image.MIME())
+		message.MediaSize = &image.Size
+		message.MediaAssetID = &image.Asset
 	}
 	if err = s.repos.Message.Create(ctx, message); err != nil {
 		return nil, domain.ErrSendOutcomePending

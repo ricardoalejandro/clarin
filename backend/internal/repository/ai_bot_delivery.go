@@ -34,8 +34,7 @@ func (r *BotRepository) EnqueueAI(ctx context.Context, msg *domain.Message, prov
 	_, err := r.db.Exec(ctx, `INSERT INTO ai_bot_runs
         (account_id,bot_id,publication_id,chat_id,contact_id,binding_revision,incoming_id,incoming_digest,state,hard_stop,handoff_reason)
         SELECT p.account_id,p.bot_id,p.id,c.id,c.contact_id,c.binding_revision,m.id,$7,
-            CASE WHEN $8::text='' OR ($8::text='requested' AND p.profile->>'handoff_mode' IN ('confirm','direct'))
-                 THEN 'queued' ELSE 'handoff' END,
+            CASE WHEN $8::text='opt_out' THEN 'handoff' ELSE 'queued' END,
             $10,$8::text
         FROM ai_bot_publications p
         JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$3
@@ -47,6 +46,8 @@ func (r *BotRepository) EnqueueAI(ctx context.Context, msg *domain.Message, prov
           AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$' AND m.from_jid=c.jid
           AND m.provider=p.provider AND m.message_id=$9 AND NOT m.is_from_me AND m.message_type='text'
           AND m.timestamp>=p.activated_at AND m.created_at>=p.activated_at
+          -- Hard stops are safety records only. They can never be answered.
+          AND ($10::boolean OR `+aiExclusionAllowsSQL+`)
           AND split_part(c.jid,'@',1)<>p.line_phone
           AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
           AND (p.provider='whatsapp_cloud_api' OR EXISTS (
@@ -157,7 +158,8 @@ const aiBotDeliverySQL = `SELECT p.bot_id,c.id,m.id,c.binding_revision,d.id,d.pr
       AND NOT EXISTS (SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked AND (l.contact_id=ct.id OR l.jid=c.jid))
       AND m.provider=p.provider AND m.message_type='text' AND m.sender IS NULL AND NOT m.is_from_me
       AND NOT coalesce(m.is_revoked,false) AND NOT coalesce(m.is_view_once,false) AND NOT coalesce(m.is_edited,false)
-      AND m.mcp_hide_after IS NULL AND m.media_url IS NULL AND length(m.body) BETWEEN 1 AND 2000
+      AND m.mcp_hide_after IS NULL AND m.media_url IS NULL
+      AND length(m.body) BETWEEN 1 AND CASE WHEN r.handoff_reason='unsafe' THEN 65536 ELSE 2000 END
       AND m.timestamp>=p.activated_at AND m.timestamp BETWEEN clock_timestamp()-interval '5 minutes' AND clock_timestamp()+interval '15 seconds'
       AND split_part(c.jid,'@',1)<>p.line_phone
       AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
@@ -169,6 +171,7 @@ const aiBotDeliverySQL = `SELECT p.bot_id,c.id,m.id,c.binding_revision,d.id,d.pr
             AND NOT (next.is_from_me AND coalesce(next.sender->>'origin','')='ai_bot'
                 AND next.created_at<m.created_at AND date_trunc('second',next.timestamp)=date_trunc('second',m.timestamp)))
       AND gate.mode='automatic'
+      AND (agent_exclusion.changed_at IS NULL OR (m.timestamp>agent_exclusion.changed_at AND m.created_at>agent_exclusion.changed_at))
       AND (ctl.resumed_at IS NULL OR (m.timestamp>ctl.resumed_at AND m.created_at>ctl.resumed_at))
       AND NOT EXISTS(SELECT FROM ai_bot_runs other JOIN messages prior
             ON prior.account_id=other.account_id AND prior.id=other.incoming_id
@@ -236,11 +239,68 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 		return nil, err
 	}
 	if j.LocalReply == nil {
+		if err = j.checkAIBudget(ctx, tx, expected); err != nil {
+			return nil, err
+		}
+	}
+	if j.LocalReply == nil {
 		if err = j.resolveAgentContext(ctx, tx, expected); err != nil {
 			return nil, err
 		}
 	}
+	// Repeat the history check at the send boundary for a local offer. A
+	// reset or edit must not turn a stale repeat into a fresh invitation.
+	if j.LocalReply == nil && (expected == nil || (expected.LocalReply != nil && expected.LocalReply.HandoffReason == "loop")) {
+		if err = j.loadHistory(ctx, tx); err != nil {
+			return nil, err
+		}
+		if domain.AIBotReflected(j.Question, j.History) {
+			return nil, ErrAIBotLoop
+		}
+		if domain.AIBotLoop(j.Question, j.History) {
+			offer := j.Profile.HandoffReply("loop")
+			j.LocalReply = &offer
+		}
+	}
 	if expected != nil {
+		if expected.Decision.ReplyFallback == "model" {
+			fallback := j.Profile.HandoffReply("policy")
+			fallback.ReplyFallback = "model"
+			if j.LocalReply != nil || expected.Decision != fallback {
+				return nil, ErrAIBotConflict
+			}
+		}
+		if image := expected.Decision.ImageID; image != "" {
+			if j.LocalReply != nil || expected.Decision.Handoff || expected.Decision.AwaitingConfirmation || expected.Decision.HandoffReason != "" || !slices.Contains(j.Profile.RuntimeImageIDs, image) {
+				return nil, ErrAIBotConflict
+			}
+			if err := checkAgentImages(ctx, tx, run.Account, domain.AIBotProfile{Articles: []domain.AIAgentArticle{{ImageID: image}}}); err != nil {
+				return nil, err
+			}
+		}
+		// Re-authorize the exact local notice at the physical send boundary.
+		// A generated decision or a stale offer cannot manufacture consent.
+		if (expected.Decision.Handoff || expected.Decision.HandoffReason == "accepted") &&
+			(j.PendingOffer == uuid.Nil || j.LocalReply == nil || !j.LocalReply.Handoff ||
+				j.LocalReply.HandoffReason != "accepted" || *j.LocalReply != expected.Decision) {
+			return nil, ErrAIBotConflict
+		}
+		if expected.Decision.HandoffReason == "loop" {
+			var alreadyAsked bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM ai_bot_runs src JOIN ai_bot_runs r
+				  ON r.account_id=src.account_id AND r.publication_id=src.publication_id
+				  AND r.chat_id=src.chat_id AND r.contact_id=src.contact_id AND r.binding_revision=src.binding_revision
+				WHERE src.account_id=$1 AND src.id=$2 AND r.created_at>=now()-interval '30 minutes'
+				  AND r.state='sent' AND r.handoff_reason='loop' AND r.handoff_action='prompt'
+				  AND ($3::timestamptz IS NULL OR r.created_at>$3))`, run.Account, run.ID, j.contextAfter()).Scan(&alreadyAsked)
+			if err != nil {
+				return nil, err
+			}
+			if alreadyAsked {
+				return nil, ErrAIBotLoop
+			}
+		}
 		if !slices.Equal(expected.IncomingIDs, j.IncomingIDs) || j.PendingOffer != expected.PendingOffer ||
 			(j.LocalReply == nil) != (expected.LocalReply == nil) || j.LocalReply != nil && *expected.LocalReply != *j.LocalReply ||
 			expected.JID != j.JID || expected.Question != j.Question || expected.Incoming != j.Incoming ||
@@ -248,19 +308,9 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 			!expected.Profile.Equal(j.Profile) {
 			return nil, ErrAIBotConflict
 		}
-		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending',handoff_reason=$3,handoff_action=$4 WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID, expected.Decision.HandoffReason, handoffAction(expected.Decision)))
+		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='sending',handoff_reason=$3,handoff_action=$4,reply_fallback=$5 WHERE account_id=$1 AND id=$2 AND state='generating'`, run.Account, run.ID, expected.Decision.HandoffReason, handoffAction(expected.Decision), expected.Decision.ReplyFallback))
 	} else {
-		if j.LocalReply == nil {
-			if err = aiBudget(ctx, tx, run.Account, j.Bot, &j.Chat, j.DailyLimit); err != nil {
-				return nil, err
-			}
-			if err = j.loadHistory(ctx, tx); err != nil {
-				return nil, err
-			}
-			if domain.AIBotLoop(j.Question, j.History) {
-				return nil, ErrAIBotLoop
-			}
-		} else {
+		if j.LocalReply != nil {
 			j.Decision = *j.LocalReply
 		}
 		if len(j.IncomingIDs) > 1 {
@@ -274,8 +324,8 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 		}
 		err = aiChanged(tx.Exec(ctx, `UPDATE ai_bot_runs SET state='generating',knowledge_version=$3,
             requested_at=CASE WHEN $4::boolean THEN clock_timestamp() END,handoff_reason=$5,handoff_action=$6,
-            burst_inputs=CASE WHEN cardinality($7::uuid[])>1 THEN $7::uuid[] END
-            WHERE account_id=$1 AND id=$2 AND state='processing'`, run.Account, run.ID, j.knowledgeVersion, j.LocalReply == nil, j.Decision.HandoffReason, handoffAction(j.Decision), j.IncomingIDs))
+            burst_inputs=CASE WHEN cardinality($7::uuid[])>1 THEN $7::uuid[] END,reply_fallback=$8
+            WHERE account_id=$1 AND id=$2 AND state='processing'`, run.Account, run.ID, j.knowledgeVersion, j.LocalReply == nil, j.Decision.HandoffReason, handoffAction(j.Decision), j.IncomingIDs, j.Decision.ReplyFallback))
 	}
 	if err != nil {
 		return nil, err
@@ -284,6 +334,46 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 		return nil, err
 	}
 	return j, nil
+}
+
+// The limit is for model calls. Offer a human once instead of leaving
+// a legitimate customer waiting. The same binding can accept or decline
+// locally even with no model budget. Never replenish, retry or bypass it.
+func (j *AIDelivery) checkAIBudget(ctx context.Context, tx pgx.Tx, expected *AIDelivery) error {
+	if expected == nil {
+		err := aiBudget(ctx, tx, j.Run.Account, j.Bot, &j.Chat, j.DailyLimit)
+		if !errors.Is(err, ErrAIBotLimit) {
+			return err
+		}
+		var asked bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(
+     SELECT FROM ai_bot_runs r WHERE r.account_id=$1 AND r.bot_id=$2 AND r.chat_id=$3
+       AND r.reply_fallback='limit' AND r.created_at>=now()-interval '10 minutes'
+       AND r.state IN ('sent','uncertain','provider_error'))`, j.Run.Account, j.Bot, j.Chat).Scan(&asked); err != nil {
+			return err
+		}
+		if asked {
+			return ErrAIBotLimit
+		}
+	} else {
+		if expected.Decision.ReplyFallback != "limit" {
+			return nil
+		}
+		var authorized bool
+		if err := tx.QueryRow(ctx, `SELECT requested_at IS NULL AND reply_fallback='limit' FROM ai_bot_runs WHERE account_id=$1 AND id=$2 AND state='generating'`, j.Run.Account, j.Run.ID).Scan(&authorized); err != nil {
+			return err
+		}
+		if !authorized {
+			return ErrAIBotConflict
+		}
+	}
+	reply := j.Profile.HandoffReply("policy")
+	reply.ReplyFallback = "limit"
+	if expected != nil && expected.Decision != reply {
+		return ErrAIBotConflict
+	}
+	j.LocalReply = &reply
+	return nil
 }
 
 func (r *BotRepository) ReserveAI(ctx context.Context, run AIRun) (*AIDelivery, error) {
@@ -318,11 +408,11 @@ func (j *AIDelivery) loadHistory(ctx context.Context, tx pgx.Tx) error {
         ) fragments ON TRUE
         WHERE current_run.account_id=$1 AND current_run.id=$2 AND r.state='sent' AND r.created_at>=now()-interval '30 minutes'
           AND NOT q.is_from_me AND q.sender IS NULL AND q.from_jid=$5 AND a.is_from_me AND a.sender->>'origin'='ai_bot'
-          AND q.message_type='text' AND a.message_type='text' AND q.body IS NOT NULL AND a.body IS NOT NULL
+          AND q.message_type='text' AND (a.message_type='text' OR (a.message_type='image' AND NOT coalesce(a.media_deleted,false))) AND q.body IS NOT NULL AND a.body IS NOT NULL
           AND NOT q.is_revoked AND NOT a.is_revoked AND NOT q.is_edited AND NOT a.is_edited
           AND NOT q.is_view_once AND NOT a.is_view_once AND q.mcp_hide_after IS NULL AND a.mcp_hide_after IS NULL
           AND a.status<>'failed' AND ($6::timestamptz IS NULL OR r.created_at>$6)
-          AND r.knowledge_version=$7 AND r.handoff_action NOT IN ('prompt','offer','decline')
+          AND r.knowledge_version=$7 AND r.handoff_action='' AND r.handoff_reason=''
         ORDER BY r.created_at DESC LIMIT $4`, j.Run.Account, j.Run.ID, aibot.MaxTurnLength, aibot.MaxTurns, j.JID, j.contextAfter(), j.knowledgeVersion)
 	if err != nil {
 		return err
@@ -346,8 +436,7 @@ func (r *BotRepository) FinishAI(ctx context.Context, run AIRun, state string, o
 // The provider's ambiguous result retains priority and is never retried.
 func (r *BotRepository) FinishAIDecision(ctx context.Context, run AIRun, state string, outgoing *uuid.UUID, decision domain.AIBotReply) error {
 	return aiChanged(r.db.Exec(ctx, `UPDATE ai_bot_runs SET
-          state=CASE WHEN handoff_action IN ('notice','prompt') AND $3::text IN ('sent','provider_error') AND
-            (handoff_action='notice' OR $3::text='provider_error') THEN 'handoff' ELSE $3::text END,
+          state=CASE WHEN handoff_action='notice' AND $3::text IN ('sent','provider_error') THEN 'handoff' ELSE $3::text END,
           confirmation_expires_at=CASE WHEN handoff_action IN ('offer','prompt') AND $3::text='sent' AND $4::uuid IS NOT NULL
              THEN clock_timestamp()+interval '10 minutes' END,
           outgoing_id=$4::uuid,
@@ -355,7 +444,8 @@ func (r *BotRepository) FinishAIDecision(ctx context.Context, run AIRun, state s
           handoff_reason=coalesce(nullif($5::text,''),handoff_reason)
        WHERE account_id=$1 AND id=$2 AND publication_id IS NOT NULL AND (
         (state='sending' AND $3::text IN ('sent','uncertain','provider_error')) OR
-        (state IN ('processing','generating') AND $3::text IN ('skipped','limit','handoff','provider_error'))
+        (state IN ('processing','generating') AND ($3::text IN ('skipped','limit','provider_error')
+           OR ($3::text='handoff' AND $5::text='opt_out')))
        )`, run.Account, run.ID, state, outgoing, decision.HandoffReason))
 }
 
@@ -382,6 +472,9 @@ func (r *BotRepository) SweepAI(ctx context.Context) error {
 	if err == nil {
 		err = r.sweepAIMemory(ctx)
 	}
+	if err == nil {
+		err = r.sweepAIExclusions(ctx)
+	}
 	return err
 }
 
@@ -399,9 +492,9 @@ func attachAIBotEcho(ctx context.Context, tx pgx.Tx, msg *domain.Message) error 
 		provider = *msg.Provider
 	}
 	return tx.QueryRow(ctx, `UPDATE messages SET sender=$6 WHERE account_id=$1 AND chat_id=$2 AND device_id=$3
-       AND message_id=$4 AND provider=$5 AND is_from_me AND body=$7 AND message_type='text'
+       AND message_id=$4 AND provider=$5 AND is_from_me AND body=$7 AND message_type=coalesce($8::text,'text') AND message_type IN ('text','image')
        AND NOT coalesce(is_revoked,false) AND NOT coalesce(is_edited,false) AND send_operation_id IS NULL
        AND sender->>'user_id' IS NULL AND coalesce(sender->>'origin','') IN ('','automation','whatsapp_external')
-       RETURNING id,created_at,timestamp,status`, msg.AccountID, msg.ChatID, msg.DeviceID, msg.MessageID, provider, msg.Sender, msg.Body).
+       RETURNING id,created_at,timestamp,status`, msg.AccountID, msg.ChatID, msg.DeviceID, msg.MessageID, provider, msg.Sender, msg.Body, msg.MessageType).
 		Scan(&msg.ID, &msg.CreatedAt, &msg.Timestamp, &msg.Status)
 }

@@ -64,6 +64,9 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
 	return tx.Commit(ctx)
 }
 
+const aiBotPeerLineSQL = `sibling.provider IN ('whatsapp_web','whatsapp_cloud_api')
+          AND regexp_replace(sibling.phone,'[^0-9]','','g')=p.line_phone`
+
 // Both the operator view and the two send checks evaluate this same gate.
 // Scope old human activity across providers, but grant a resume exception
 // only to the unchanged publication, contact, chat and channel binding.
@@ -71,9 +74,12 @@ const aiBotControlScopeSQL = ` CROSS JOIN LATERAL (
         SELECT array_agg(peer.id) AS ids FROM chats peer
         JOIN devices sibling ON sibling.account_id=peer.account_id AND sibling.id=peer.device_id
         WHERE peer.account_id=c.account_id AND peer.jid=c.jid
-          AND sibling.provider IN ('whatsapp_web','whatsapp_cloud_api')
-          AND regexp_replace(sibling.phone,'[^0-9]','','g')=p.line_phone
-    ) pair
+          AND ` + aiBotPeerLineSQL + `
+    ) pair ` + aiBotControlChecksSQL
+
+const aiBotControlChecksSQL = `
+    LEFT JOIN ai_agent_exclusions agent_exclusion ON agent_exclusion.account_id=p.account_id
+        AND agent_exclusion.bot_id=p.bot_id AND agent_exclusion.phone=split_part(c.jid,'@',1)
     LEFT JOIN ai_bot_chat_controls h ON h.account_id=p.account_id AND h.peer_digest=` + aiBotPeerSQL + `
     CROSS JOIN LATERAL (
         SELECT CASE WHEN h.publication_id=p.id AND h.chat_id=c.id AND h.contact_id=c.contact_id
@@ -105,6 +111,7 @@ const aiBotControlScopeSQL = ` CROSS JOIN LATERAL (
     ) staff
     CROSS JOIN LATERAL (
         SELECT CASE
+          WHEN agent_exclusion.blocked THEN 'excluded'
           WHEN stopped.restricted IS NOT NULL THEN 'protected'
           WHEN pending.inflight IS NOT NULL OR h.manual_at>now()-interval '30 seconds' THEN 'pending'
           WHEN h.paused THEN 'paused'

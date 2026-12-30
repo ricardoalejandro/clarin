@@ -56,7 +56,7 @@ func TestAIBotReplyUsesOnlyActiveInstructionText(t *testing.T) {
 	key := "sk-" + strings.Repeat("x", 28)
 	for _, question := range []string{"Hablar con una persona", "No me escribas."} {
 		answer, err := respond(context.Background(), blocked, key, p, question, nil)
-		if err != nil || !answer.Handoff || answer.Text != "" {
+		if err != nil || (question == "No me escribas." && (!answer.Handoff || answer.Text != "")) || (question == "Hablar con una persona" && (answer.Handoff || answer.Text != domain.AIHandoffPrompt || !answer.AwaitingConfirmation)) {
 			t.Fatal("a custom instruction overrode a local stop")
 		}
 	}
@@ -150,8 +150,8 @@ func TestAIBotOpenAIFailsClosed(t *testing.T) {
 		t.Fatal("local handoff contacted OpenAI")
 		return nil, nil
 	}), key, profile(), "Quiero hablar con una persona", nil)
-	if err != nil || !reply.Handoff {
-		t.Fatal("missing local stop")
+	if err != nil || reply.Handoff || !reply.AwaitingConfirmation || reply.Text != domain.AIHandoffPrompt {
+		t.Fatal("missing local consent prompt")
 	}
 }
 

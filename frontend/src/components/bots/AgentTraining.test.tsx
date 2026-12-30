@@ -64,10 +64,18 @@ describe('Agentes IA', () => {
     expect(screen.getByLabelText('Cliente')).toHaveValue('Buenas tardes')
     click('Activar ejemplo 1')
     expect(screen.getByRole('button', { name: 'Panda' })).toHaveAttribute('aria-pressed', 'true')
-    click('Avisar y derivar Sin otra pregunta.')
-    expect(screen.queryByText('Antes de derivar')).toBeNull()
-    click('Pedir confirmación Esperar a que acepte.')
+    expect(screen.queryByText('Avisar y derivar')).toBeNull()
+    expect(screen.getByText('Siempre pide confirmación')).toBeVisible()
     expect(screen.getByText('Antes de derivar')).toBeVisible()
+  })
+  it('mantiene los dos textos personalizados y exige confirmación incluso con una configuración anterior', () => {
+    const onChange = vi.fn()
+    render(<HandoffPanel profile={{...start, handoff_mode:'direct', handoff_prompt:'¿Me permites pasarte con el equipo?', handoff_notice:'Ya avisé.'}} onChange={onChange} />)
+    expect(screen.getByRole('textbox',{name:'Antes de derivar'})).toHaveValue('¿Me permites pasarte con el equipo?')
+    expect(screen.getByRole('textbox',{name:'Cuando acepta'})).toHaveValue('Ya avisé.')
+    expect(screen.queryByText(/Al final de tu texto/)).toBeNull()
+    fireEvent.change(screen.getByRole('textbox',{name:'Antes de derivar'}), {target:{value:'¿Confirmas?'}})
+    expect(onChange).toHaveBeenCalledWith({handoff_mode:'confirm',handoff_prompt:'¿Confirmas?'})
   })
   it('permite aprobar cambios por fila y rechaza propuestas que cambian el acceso o las preferencias', () => {
     const draft: Profile = {

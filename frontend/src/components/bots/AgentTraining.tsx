@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import {
   BookOpen,
-  CircleHelp,
   Headphones,
   MessageSquareText,
   MessagesSquare,
@@ -19,56 +18,20 @@ import type { Profile, Dialogue } from './botStudio'
 export type ProfilePanel = { profile: Profile; onChange: (patch: Partial<Profile>) => void }
 
 export function HandoffPanel({ profile, onChange }: ProfilePanel) {
-  const direct = profile.handoff_mode === 'direct'
+  const completesQuestion = !!profile.handoff_prompt?.trim() && !/[?？]/.test(profile.handoff_prompt)
   return (
     <>
-      <div>
-        <h3 className="font-semibold text-slate-900">Atención humana</h3>
-        <p className="mt-1 text-xs leading-5 text-slate-600">
-          Cuando alguien pide hablar con una persona, elige cómo avisarle antes de pausar al agente.
-        </p>
+      <div className="flex items-start gap-3 rounded-xl border border-emerald-100 bg-emerald-50/70 p-3.5 text-emerald-950">
+        <MessagesSquare size={19} aria-hidden className="mt-0.5 shrink-0 text-emerald-700" />
+        <div>
+          <h3 className="text-sm font-semibold">Siempre pide confirmación</h3>
+          <p className="mt-1 text-xs leading-5">
+            Si el cliente pide hablar con una persona o el agente necesita ayuda del equipo, primero hará esta pregunta.
+            Solo pasará el chat si el cliente acepta.
+          </p>
+        </div>
       </div>
-      <div role="group" aria-label="Cómo pasar al equipo" className="grid grid-cols-2 gap-2">
-        {(['confirm', 'direct'] as const).map((mode) => {
-          const current = profile.handoff_mode === mode
-          const Icon = mode === 'direct' ? Headphones : MessagesSquare
-          return (
-            <button
-              type="button"
-              key={mode}
-              aria-pressed={current}
-              onClick={() => onChange({ handoff_mode: mode })}
-              className={
-                'rounded-xl border p-3 text-left text-xs transition-colors focus-visible:outline-emerald-700 ' +
-                (current
-                  ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50')
-              }
-            >
-              <Icon size={18} className="mb-2" />
-              <strong className="block font-semibold">
-                {mode === 'direct' ? 'Avisar y derivar' : 'Pedir confirmación'}
-              </strong>
-              <span className="mt-1 block leading-4">
-                {mode === 'direct' ? 'Sin otra pregunta.' : 'Esperar a que acepte.'}
-              </span>
-            </button>
-          )
-        })}
-      </div>
-      {!profile.handoff_mode && (
-        <Note icon={CircleHelp} warn>
-          Esta versión anterior puede pasar al equipo en silencio.{' '}
-          <button
-            type="button"
-            className="font-semibold underline"
-            onClick={() => onChange({ handoff_mode: 'confirm' })}
-          >
-            Usar confirmación en el borrador
-          </button>
-        </Note>
-      )}
-      {!direct && (
+      <div className="space-y-2">
         <TextField
           label="Antes de derivar"
           max={500}
@@ -77,18 +40,21 @@ export function HandoffPanel({ profile, onChange }: ProfilePanel) {
           hint="Claro. Podemos pasar tu consulta al equipo. La respuesta puede tardar unos minutos. ¿Quieres que te comuniquemos con una persona?"
           onChange={(handoff_prompt) => onChange({ handoff_prompt, handoff_mode: 'confirm' })}
         />
-      )}
+        {completesQuestion && <p className="text-xs leading-5 text-amber-800">
+          Al final de tu texto se añadirá «¿Quieres que te comuniquemos con una persona?»
+        </p>}
+      </div>
       <TextField
-        label={direct ? 'Mensaje al derivar' : 'Cuando acepta'}
+        label="Cuando acepta"
         max={500}
         rows={3}
         hint="Tu consulta quedó pendiente para el equipo. Una persona te responderá por aquí. Puede tardar unos minutos."
         value={profile.handoff_notice || ''}
-        onChange={(handoff_notice) => onChange({ handoff_notice, handoff_mode: direct ? 'direct' : 'confirm' })}
+        onChange={(handoff_notice) => onChange({ handoff_notice, handoff_mode: 'confirm' })}
       />
       <Note icon={Headphones}>
-        Los campos vacíos usan el texto sugerido. Al derivar, el chat queda pendiente y el agente se pausa durante 24 h.
-        La confirmación vence a los 10 minutos. Las bajas y las pausas de seguridad tienen prioridad.
+        Si dejas un campo vacío, se usará el mensaje sugerido. La pregunta vence a los 10 minutos.
+        Cuando el cliente acepta, el agente se pausa en ese chat durante 24 h. Puedes reanudarlo en Conversaciones.
       </Note>
     </>
   )

@@ -2,7 +2,7 @@
 
 import { Portrait, characters, CharacterPicker } from './AgentIdentity'
 import type { ReactNode } from 'react'
-import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, CircleHelp, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
 import { botStatus, lineReason, modelChoices, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
 
 export const button = 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-[13px] font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
@@ -111,8 +111,8 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
 export function KnowledgeFields({ profile, onChange }: { profile: Profile; onChange: (fields: Partial<Profile>) => void }) {
   return <>
     <Note icon={BookOpen}>Agrega información que se pueda compartir con clientes. Se envía a OpenAI con cada consulta. Evita claves y datos privados.</Note>
-    <TextField label="Información verificada" hint={'Incluye respuestas frecuentes, procedimientos y condiciones vigentes.\n\nEj. Atendemos de lunes a viernes, de 9 a 18 h (Lima). Las citas se solicitan con 24 h de anticipación.'} value={profile.knowledge} onChange={knowledge => onChange({ knowledge })} max={8000} rows={10} />
-    <Note icon={CircleHelp}>Usa esta sección para datos permanentes. En Agenda puedes vincular eventos y añadir información que caduque automáticamente.</Note>
+    <TextField label="Información verificada" hint={'Incluye respuestas frecuentes, procedimientos y condiciones vigentes.\n\nEj. Atendemos de lunes a viernes, de 9 a 18 h (Lima). Las citas se solicitan con 24 h de anticipación.'} value={profile.knowledge} onChange={knowledge => onChange({ knowledge })} max={8000} rows={5} />
+    <p className="text-xs leading-5 text-slate-500">Usa Agenda para vincular eventos o programar información temporal.</p>
   </>
 }
 
@@ -139,7 +139,8 @@ export function Activity({ bot }: { bot: Assistant }) {
   </section>
 }
 
-export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRefresh }: {
+export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRefresh, exclusions }: {
+  exclusions: ReactNode
   bot?: Assistant; snapshot: Snapshot; draft: ChannelDraft; onChange: (draft: Partial<ChannelDraft>) => void
   onDevices: () => void; onRefresh: () => void
 }) {
@@ -189,10 +190,11 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       </div>
     </fieldset>
     {draft.audience === 'pilot' ? <label className="block space-y-1.5 font-semibold text-slate-800">Números de prueba
-      <span className="block text-xs font-normal leading-5 text-slate-600">Indica el número de <strong>otro teléfono</strong>. Una vez activado, escribe desde ese teléfono a {line?.phone ? <strong>+{line.phone}</strong> : 'la línea elegida'} para recibir una respuesta real por WhatsApp.</span>
+      <span className="block text-xs font-normal leading-5 text-slate-600">Indica el número de <strong>otro teléfono</strong>. Una vez activado, escribe desde ese teléfono a {line?.phone ? <strong>+{line.phone}</strong> : 'la línea elegida'} para probarlo. Las excepciones tienen prioridad.</span>
       <textarea value={draft.recipients} rows={2} maxLength={250} onChange={e => onChange({ recipients: e.target.value })} className={input + ' resize-y font-normal'} placeholder="+51 900 000 001, +51 900 000 002" />
       <span className={'block text-xs font-normal leading-5 ' + (draft.recipients && pilot.error ? 'text-rose-700' : 'text-slate-500')}>{draft.recipients && pilot.error || 'Hasta 10 números con código de país, separados por comas.'}</span>
-    </label> : <Note icon={ShieldCheck} warn>Responderá a los mensajes de texto que lleguen por privado a {line?.phone ? <strong>+{line.phone}</strong> : 'esta línea'}. No inicia conversaciones ni envía mensajes masivos.</Note>}
+    </label> : <Note icon={ShieldCheck} warn>Atenderá los mensajes privados de texto, salvo las excepciones, en {line?.phone ? <strong>+{line.phone}</strong> : 'esta línea'}. No inicia conversaciones ni envía mensajes masivos.</Note>}
+    {exclusions}
     <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
       <span className="min-w-36 flex-1 font-semibold">Consultas diarias a OpenAI<span className="mt-1 block text-xs font-normal text-slate-500">Entre 1 y 500 · Reinicio a las 00:00 UTC</span></span>
       <input type="number" min={1} max={500} step={1} inputMode="numeric" className={input + ' max-w-24 tabular-nums'} value={draft.limit} onChange={e => onChange({ limit: e.target.value })} />

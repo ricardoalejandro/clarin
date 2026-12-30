@@ -82,6 +82,7 @@ type AIBotProfile struct {
 	EventIDs            []string          `json:"event_ids,omitzero"`
 	Articles            []AIAgentArticle  `json:"articles,omitzero"`
 	Dialogues           []AIAgentDialogue `json:"dialogues,omitzero"`
+	RuntimeImageIDs     []string          `json:"-"`
 	RuntimeKnowledge    string            `json:"-"`
 	RuntimePreferences  string            `json:"-"`
 	Model               string            `json:"model,omitempty"`
@@ -186,6 +187,9 @@ type AIBotTurn struct {
 }
 
 type AIBotReply struct {
+	ReplyFallback        string `json:"-"`
+	MediaIndex           int    `json:"-"`
+	ImageID              string `json:"image_id,omitempty"`
 	HandoffReason        string `json:"handoff_reason,omitempty"`
 	AwaitingConfirmation bool   `json:"awaiting_confirmation,omitempty"`
 	Text                 string `json:"text"`
@@ -322,19 +326,27 @@ func (a AIBotActivation) Valid() bool {
 
 // Repeated relays between two auto-responders must not keep buying turns.
 // Compare only this publication's short, already authorized context.
-func AIBotLoop(question string, history []AIBotTurn) bool {
-	normalize := func(s string) string {
-		return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
-	}
+func normalizeAgentText(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// Never reply to a reflection of the agent's own last answer. A customer's
+// repeated question can receive one invitation instead.
+func AIBotReflected(question string, history []AIBotTurn) bool {
 	if len(history) == 0 {
 		return false
 	}
-	incoming := normalize(question)
+	incoming := normalizeAgentText(question)
+	return incoming != "" && incoming == normalizeAgentText(history[len(history)-1].Answer)
+}
+
+func AIBotLoop(question string, history []AIBotTurn) bool {
+	incoming := normalizeAgentText(question)
 	duplicate := 0
 	for _, turn := range history {
-		if incoming == normalize(turn.Question) {
+		if incoming == normalizeAgentText(turn.Question) {
 			duplicate++
 		}
 	}
-	return duplicate >= 2 || (incoming != "" && incoming == normalize(history[len(history)-1].Answer))
+	return duplicate >= 2 || AIBotReflected(question, history)
 }

@@ -14,6 +14,7 @@ import (
 )
 
 type aiAgentActivity struct {
+	check  func(context.Context, *repository.AIDelivery) error
 	target func(context.Context, *repository.AIDelivery) (repository.AIAgentSignals, error)
 	web    func(context.Context, uuid.UUID, uuid.UUID, string, string, string, bool) error
 	cloud  func(context.Context, *repository.AIDelivery, []string) error
@@ -27,7 +28,7 @@ func (s *Server) beginAIAgentActivity(ctx context.Context, j *repository.AIDeliv
 			return repository.AIAgentSignals{}, repository.ErrAIBotDenied
 		}
 		return s.repos.Bot.AgentSignals(ctx, job)
-	}, cloud: s.signalAIAgentCloud}
+	}, cloud: s.signalAIAgentCloud, check: s.repos.Bot.CheckAISignalExclusion}
 	if s.pool != nil {
 		// Same account/session-guarded native transport as Dot. This creates
 		// no MCP grant, event, task or outgoing message.
@@ -91,14 +92,23 @@ func (a aiAgentActivity) webActivity(ctx context.Context, job *repository.AIDeli
 			logAgentActivityError(ctx, err)
 		}
 	}
+	send, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if a.check == nil || a.check(send, job) != nil {
+		return
+	}
 	defer func() {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
 		defer cancel()
 		signal(clean, target.PresenceJID, "", false)
 	}()
-	send, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	signal(send, target.PresenceJID, "", true)
 	for _, id := range target.MessageIDs {
+		// Each provider call can yield long enough for an operator edit.
+		// Stop the remaining batch; still clear our typing indicator.
+		if err := a.check(send, job); err != nil {
+			return
+		}
 		signal(send, job.JID, id, false)
 	}
 	cancel()
@@ -131,14 +141,19 @@ func (s *Server) signalAIAgentCloud(ctx context.Context, j *repository.AIDeliver
 	if err != nil {
 		return err
 	}
-	return sendAIAgentCloudSignals(ctx, client, token, j.Line.Binding, ids)
+	return sendAIAgentCloudSignals(ctx, client, token, j.Line.Binding, ids, func() error {
+		return s.repos.Bot.CheckAISignalExclusion(ctx, j)
+	})
 }
 
-func sendAIAgentCloudSignals(ctx context.Context, client *whatsappcloud.Client, token, binding string, ids []string) error {
+func sendAIAgentCloudSignals(ctx context.Context, client *whatsappcloud.Client, token, binding string, ids []string, check func() error) error {
 	// Start typing on the newest eligible message first. Older texts in
 	// this burst get an individual read without extending the indicator.
 	var result error
 	for i := len(ids) - 1; i >= 0 && ctx.Err() == nil; i-- {
+		if err := check(); err != nil {
+			return err
+		}
 		if i == len(ids)-1 {
 			result = client.MarkReadAndType(ctx, token, binding, ids[i])
 		} else if err := client.MarkRead(ctx, token, binding, ids[i]); err != nil {

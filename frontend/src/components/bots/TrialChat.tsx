@@ -2,11 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
+import {useAgentImages} from './agentImages'
+import {ImageThumb} from './AgentImageLibrary'
 import { Avatar, button, card, primary, quiet } from './BotFields'
 import type { Result } from './useBotWorkspace'
 import { botModelName, hasAvailableLine, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 
 type Props = {
+  account?:string
+  user?:string
   bot?: Assistant
   profile: Profile
   snapshot: Snapshot
@@ -18,14 +22,15 @@ type Props = {
   onKey: () => void
   example?: { question: string }
   onExampleUsed?: () => void
-  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {awaiting_confirmation?:boolean; knowledge_version?:string}) => Promise<Result | undefined>
+  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {awaiting_confirmation?:boolean; confirmation_token?:string; knowledge_version?:string}) => Promise<Result | undefined>
   onChannel?: () => void
 }
 
-export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel, example, onExampleUsed }: Props) {
+export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, busy, sending, visible, stale, onKey, onAsk, onChannel, example, onExampleUsed }: Props) {
   const [question, setQuestion] = useState('')
   const [failure, setFailure] = useState('')
   const [turns, setTurns] = useState<(TrialTurn & { local: boolean; at: number })[]>([])
+  const library=useAgentImages({account,user},!!account&&!!user&&turns.some(turn=>!!turn.image_id))
   const composer = useRef<HTMLTextAreaElement>(null)
   const refocus = useRef(false)
   const transcript = useRef<HTMLDivElement>(null)
@@ -73,7 +78,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
     const different = turns.map(turn => (turn.knowledge_version || '') !== (lastTurn?.knowledge_version || '')).lastIndexOf(true)
     const recent = turns.slice(different+1).filter(turn => Date.now()-turn.at < 30*60*1000)
     const pending = lastTurn?.awaiting_confirmation && Date.now()-lastTurn.at < 10*60*1000
-    const context = { ...(pending ? { awaiting_confirmation:true } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
+    const context = { ...(pending ? { awaiting_confirmation:true, confirmation_token:lastTurn.confirmation_token } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
     const result = Object.keys(context).length ?
       await onAsk(question.trim(), trialHistory(recent),context) : await onAsk(question.trim(), trialHistory(recent))
     if (!result) return // The workspace owns session, refresh and conflict errors.
@@ -83,8 +88,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       return
     }
     refocus.current = true
-    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff,
-      at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
+    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
+      at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, confirmation_token:result.result.confirmation_token, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
     setQuestion('')
   }
 
@@ -92,7 +97,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
     <header className="flex shrink-0 items-center gap-2.5 border-b border-slate-100 px-4 py-3">
       <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-700"><FlaskConical size={18} /></span>
       <div className="min-w-0 flex-1">
-        <h2 className="text-sm font-semibold text-slate-900">Prueba privada{bot && <span className="ml-1 text-xs font-normal text-slate-500">· v{bot.revision}</span>}</h2>
+        <h2 className="text-sm font-semibold text-slate-900">Prueba privada</h2>
         <p className="truncate text-xs text-slate-500">OpenAI · {botModelName(profile.model || snapshot.model)}</p>
       </div>
       <button type="button" title="Reiniciar prueba" aria-label="Reiniciar prueba" className={quiet + ' !px-2'} disabled={busy || (!turns.length && !question)}
@@ -118,7 +123,10 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
         <Bubble question>{turn.question}</Bubble>
         {turn.answer && <div className="flex items-end gap-1.5">
           <Avatar name={profile.name} avatar={profile.avatar} small />
-          <Bubble>{turn.answer}</Bubble>
+          <Bubble>{turn.image_id && (() => {
+             const image=library.images.find(row=>row.id===turn.image_id)
+             return image?<ImageThumb account={account} user={user} image={image} large/>:<span className="mb-1 block text-xs text-slate-500">{library.error||'Imagen adjunta'}</span>
+          })()}{turn.answer}</Bubble>
         </div>}
         {turn.awaiting_confirmation && i===turns.length-1 && !busy && !question && <div className="flex justify-end gap-2">
           {['Sí, por favor','No, gracias'].map(text=><button type="button" key={text} className={button+' bg-white text-xs text-emerald-800 shadow-sm'} onClick={()=>chooseSample(text)}>{text}</button>)}
@@ -150,8 +158,8 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
       {reason ? <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-[120px] flex-1 text-xs leading-5 text-slate-600">{reason}</p>
         {!state.configured && snapshot.encryption_ready && <button type="button" className={primary} disabled={busy || stale} onClick={onKey}><KeyRound size={14} />Conectar</button>}
-      </div> : onChannel && !stale && !failure && lastTurn?.handoff === false && bot?.tested && !bot.publication?.active &&
-        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} disabled={busy} onClick={onChannel}><CircleCheck size={15} />{hasAvailableLine(state.lines, bot.id) ? 'Versión probada · Elegir línea' : 'Cómo vincular WhatsApp por QR'}</button>}
+      </div> : onChannel && !stale && !failure && lastTurn?.handoff === false && !lastTurn.awaiting_confirmation && !lastTurn.handoff_reason && bot?.tested && !bot.publication?.active &&
+        <button type="button" className={button + ' w-full bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100'} disabled={busy} onClick={onChannel}><CircleCheck size={15} />{hasAvailableLine(state.lines, bot.id) ? 'Prueba completada · Elegir línea' : 'Cómo vincular WhatsApp por QR'}</button>}
       <div className="flex min-w-0 items-end gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-1.5 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/10">
         <textarea ref={composer} className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-slate-900 outline-none placeholder:text-slate-500" aria-label="Pregunta de prueba" placeholder="Escribe una pregunta…" rows={2}
           disabled={busy} value={question} maxLength={2000} onChange={e => editQuestion(e.target.value)}
@@ -165,7 +173,7 @@ export function TrialChat({ bot, profile, snapshot, dirty, busy, sending, visibl
   </section>
 }
 
-function Bubble({ children, question = false }: { children: string; question?: boolean }) {
+function Bubble({ children, question = false }: { children: React.ReactNode; question?: boolean }) {
   return <div className={'min-w-0 max-w-[88%] whitespace-pre-wrap rounded-xl px-3 py-2.5 text-sm leading-[1.45] text-slate-900 shadow-sm [overflow-wrap:anywhere] ' +
     (question ? 'self-end rounded-tr-sm bg-[#d9fdd3]' : 'rounded-bl-sm bg-white')}>{children}</div>
 }

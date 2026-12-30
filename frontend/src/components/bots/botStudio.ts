@@ -1,6 +1,6 @@
 import { instructionError, instructionsDiffer, type Instruction } from './instructions'
 
-export type AgentArticle = { id: string; title: string; text: string; from?: string; until?: string; disabled?: boolean }
+export type AgentArticle = { id: string; title: string; text: string; image_id?: string; send_when?: string; from?: string; until?: string; disabled?: boolean }
 export type Dialogue = { id: string; question: string; answer: string; disabled?: boolean }
 export type Profile = {
   avatar?: import('./AgentIdentity').Character | 'initials'
@@ -76,7 +76,7 @@ export type Snapshot = {
     trials: number
   }
 }
-export type TrialTurn = { question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; handoff_reason?: string }
+export type TrialTurn = { image_id?: string; question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; confirmation_token?: string; handoff_reason?: string }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
 export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recovered?: boolean }
 export type Section = 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
@@ -153,6 +153,7 @@ export function sameAgenda(a: Profile, b: Profile) {
     from.length === to.length && from.every((article, i) => {
       const next = to[i]
       return article.id === next.id && article.title === next.title && article.text === next.text &&
+        (article.image_id||'')===(next.image_id||'')&&(article.send_when||'')===(next.send_when||'')&&
         (article.from || '') === (next.from || '') && (article.until || '') === (next.until || '') &&
         !!article.disabled === !!next.disabled
     })
@@ -281,7 +282,7 @@ export function trialFailure(data?: unknown, status?: number) {
 export function trialHistory(turns: TrialTurn[]) {
   const trim = (value: string) => Array.from(value).slice(0, 600).join('')
   return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1)
-    .filter(turn=>!turn.awaiting_confirmation && turn.handoff_reason!=='declined').slice(-3)
+    .filter(turn => !turn.awaiting_confirmation && !turn.handoff_reason).slice(-3)
     .map(turn => ({ question: trim(turn.question), answer: trim(turn.answer) }))
 }
 

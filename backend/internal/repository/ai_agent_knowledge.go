@@ -141,17 +141,26 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 	}
 	day := now.In(aiLima).Format(time.DateOnly)
 	type article struct {
-		Title string `json:"title"`
-		Text  string `json:"text"`
+		Title      string `json:"title"`
+		Text       string `json:"text"`
+		MediaIndex int    `json:"media_index,omitempty"`
+		SendWhen   string `json:"send_when,omitempty"`
 	}
 	data := struct {
 		Today    string         `json:"today_lima"`
 		Articles []article      `json:"articles"`
 		Events   []AIAgentEvent `json:"events"`
 	}{day, []article{}, []AIAgentEvent{}}
+	p.RuntimeImageIDs = nil
 	for _, a := range p.Articles {
 		if !a.Disabled && a.From <= day && (a.Until == "" || a.Until >= day) {
-			data.Articles = append(data.Articles, article{a.Title, a.Text})
+			entry := article{Title: a.Title, Text: a.Text}
+			if a.ImageID != "" {
+				p.RuntimeImageIDs = append(p.RuntimeImageIDs, a.ImageID)
+				entry.MediaIndex = len(p.RuntimeImageIDs)
+				entry.SendWhen = a.SendWhen
+			}
+			data.Articles = append(data.Articles, entry)
 		}
 	}
 	for _, e := range events {
@@ -165,6 +174,10 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 	p.RuntimeKnowledge = string(raw)
 	version := ""
 	if len(p.Articles) > 0 || len(p.EventIDs) > 0 {
+		// A replacement with identical captions must still invalidate history.
+		if len(p.RuntimeImageIDs) > 0 {
+			raw = append(raw, strings.Join(p.RuntimeImageIDs, ",")...)
+		}
 		version = aiDigest(raw)
 	}
 	return events, version, nil

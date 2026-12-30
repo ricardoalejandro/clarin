@@ -278,14 +278,17 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
-	"202701020002_ai_agent_memory":   aiAgentMemoryMigrationCheck,
-	"202701020001_ai_handoff":        aiHandoffMigrationCheck,
-	"202701010006_meta_plans":        metaPlansCheck,
-	"202701010005_cloud_marketing":   cloudMarketingCheck,
-	"202701010004_meta_assets":       metaAssetsMigrationCheck,
-	"202701010003_meta_studio":       metaStudioCheck,
-	"202701010002_ai_bots":           aiBotsMigrationCheck,
-	"202701010001_cloud_coexistence": cloudCoexistenceCheck,
+	"202701030003_ai_agent_reply_fallback": aiAgentReplyFallbackMigrationCheck,
+	"202701030002_ai_agent_images":         aiAgentImagesMigrationCheck,
+	"202701030001_ai_agent_exclusions":     aiAgentExclusionsMigrationCheck,
+	"202701020002_ai_agent_memory":         aiAgentMemoryMigrationCheck,
+	"202701020001_ai_handoff":              aiHandoffMigrationCheck,
+	"202701010006_meta_plans":              metaPlansCheck,
+	"202701010005_cloud_marketing":         cloudMarketingCheck,
+	"202701010004_meta_assets":             metaAssetsMigrationCheck,
+	"202701010003_meta_studio":             metaStudioCheck,
+	"202701010002_ai_bots":                 aiBotsMigrationCheck,
+	"202701010001_cloud_coexistence":       cloudCoexistenceCheck,
 	"202612310001_mcp_contacts_only": `SELECT
       EXISTS(SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_clients'
         AND column_name='contacts_only' AND data_type='boolean' AND is_nullable='NO' AND column_default='false')

@@ -15842,7 +15842,8 @@ func (s *Server) storageReferencedObjectKeysWithInventory(ctx context.Context, i
 		direct bool
 	}
 	columns := []refColumn{
-		{"storage_media_trash", "object_key", "state IN ('trash','purging')", true},
+		{"ai_agent_images a JOIN media_assets ma ON ma.account_id=a.account_id AND ma.id=a.media_asset_id", "ma.object_key", "", true},
+  {"storage_media_trash", "object_key", "state IN ('trash','purging')", true},
 		{"storage_removed_references", "object_key", "state IN ('removed','purging')", true},
 		{"storage_upload_ownership", "object_key", "state='active'", true},
 		{"messages", "media_url", "COALESCE(media_deleted, false) = false", false},

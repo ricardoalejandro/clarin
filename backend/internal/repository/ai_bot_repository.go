@@ -149,7 +149,7 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
           SELECT count(*) FILTER (WHERE requested_at>=`+aiBotToday+`) AS requests,
             count(*) FILTER (WHERE state='sent') AS sent,
             count(*) FILTER (WHERE state='handoff') AS handoffs,
-            count(*) FILTER (WHERE state IN ('provider_error','uncertain','limit')) AS incidents
+            count(*) FILTER (WHERE state IN ('provider_error','uncertain','limit') OR reply_fallback<>'') AS incidents
           FROM ai_bot_runs r WHERE r.account_id=b.account_id AND r.bot_id=b.id
             AND r.publication_id IS NOT NULL AND r.created_at>=`+aiBotToday+`
         ) stats
@@ -253,6 +253,9 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 		if err := checkAgentEvents(ctx, tx, actor.Account, profile.EventIDs); err != nil {
 			return err
 		}
+		if err := checkAgentImages(ctx, tx, actor.Account, profile); err != nil {
+			return err
+		}
 		if id == uuid.Nil {
 			if change.Revision != 0 {
 				return ErrAIBotConflict
@@ -302,11 +305,12 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
 		var current *uuid.UUID
 		var tested bool
-		err := tx.QueryRow(ctx, `SELECT p.id,coalesce(b.revision=b.tested_revision AND k.revision=b.tested_key_revision
+		var draft domain.AIBotProfile
+		err := tx.QueryRow(ctx, `SELECT b.profile,p.id,coalesce(b.revision=b.tested_revision AND k.revision=b.tested_key_revision
            AND k.revision=$4 AND b.tested_model=`+aiDraftModelSQL+` AND b.tested_model=ANY($5::text[]) AND k.ciphertext IS NOT NULL,false)
            FROM ai_bots b JOIN ai_bot_credentials k ON k.account_id=b.account_id
            LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
-           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()).Scan(&current, &tested)
+           WHERE b.account_id=$1 AND b.id=$2 AND b.revision=$3`, actor.Account, change.ID, change.Revision, change.KeyRevision, domain.AIBotModels()).Scan(&draft, &current, &tested)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAIBotConflict
 		}
@@ -318,6 +322,9 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		}
 		if !tested {
 			return ErrAIBotTest
+		}
+		if err = checkAgentImages(ctx, tx, actor.Account, draft); err != nil {
+			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_bot_publications(account_id,bot_id,profile,revision,key_revision,device_id,provider,
             line_phone,line_binding,audience,pilot_phones,daily_limit,active,activated_by,activated_membership,line_generation,model)
@@ -412,7 +419,7 @@ func aiTrialState(reply domain.AIBotReply, providerErr error) string {
 	switch {
 	case providerErr != nil:
 		return "provider_error"
-	case reply.Handoff || (reply.AwaitingConfirmation && reply.HandoffReason == "requested"):
+	case reply.Handoff || reply.HandoffReason != "":
 		return "handoff"
 	case strings.TrimSpace(reply.Text) == "":
 		return "provider_error"

@@ -18,7 +18,7 @@ const transferLabels = {
 }
 const transfers = Object.keys(transferLabels) as Array<keyof typeof transferLabels>
 const explain = (value?: string) =>
-  value === 'confirm' ? 'Pedir confirmación' : value === 'direct' ? 'Avisar y derivar' : value || ''
+  value === 'confirm' || value === 'direct' ? 'Pedir confirmación' : value || ''
 const tones = { friendly: 'Cercano', professional: 'Profesional', concise: 'Directo' }
 const fields = Object.keys(labels) as Array<keyof typeof labels>
 

@@ -3,6 +3,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Clock3, Headphones, Loader2, Play, RefreshCw, ShieldCheck } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
+import { attentionLabels, canResumeConversation, conversationTime } from '@/components/bots/agentConversations'
 import { botOptions } from '@/components/bots/useBotWorkspace'
 import { api } from '@/lib/api'
 import type { Chat, Message } from '@/types/chat'
@@ -11,7 +12,7 @@ import { sendActorIsCurrent, type ChatSendActor } from './useChatSendActor'
 
 type Conversation = {
   id: string; bot_id: string; publication_id: string; agent_name: string; phone: string; version: string
-  state: 'paused' | 'human' | 'handoff' | 'pending' | 'protected' | 'automatic'
+  state: keyof typeof attentionLabels; pause_until?: string
   handoff_reason?: string; handoff_status?: string; confirmation_expires_at?: string; processing?: boolean
 }
 type Data = { account_id: string; publication_id?: string; conversation?: Conversation | null }
@@ -21,11 +22,16 @@ const action = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-1.
 const followUp = [2200, 3200, 5000, 10000, 16000, 12000]
 
 function reason(row: Conversation) {
-  if (row.state === 'human') return 'Intervención del equipo · pausa de 24 h'
+  if (row.state === 'excluded') return 'Número excluido de la atención automática'
+  if (row.state === 'human') return 'Intervención del equipo'
   if (row.state === 'paused') return 'Pausa manual del agente'
   if (row.state === 'pending') return 'Envío en revisión'
   if (row.state === 'protected') return row.handoff_reason === 'opt_out' ? 'El cliente pidió no recibir mensajes' : 'Envío sin confirmar. Revisa WhatsApp.'
-  if (row.state === 'automatic') return row.handoff_status === 'confirming' ? 'Esperando confirmación para pasar al equipo' : ''
+  if (row.state === 'automatic') {
+    if (row.handoff_status === 'confirming') return 'Esperando confirmación para pasar al equipo'
+    if (row.handoff_status === 'failed') return 'No se pudo enviar la solicitud de confirmación'
+    return ''
+  }
   if (row.handoff_reason === 'loop') return 'El agente detectó respuestas repetidas'
   if (row.handoff_reason === 'policy') return 'Derivación por las reglas del agente'
   if (row.handoff_reason === 'unsafe') return 'Derivación por seguridad'
@@ -82,6 +88,7 @@ function Notice({ owner, id, jid, turn }: { owner: ChatSendActor; id: string; ji
     let step = 0
     let waitedForSend = false
     let waitedForConfirmation = false
+    let waitedForPause = false
     const unavailable = () => {
       if (inspected.current) setError('No se pudo verificar el estado del agente.')
       setRow(undefined)
@@ -106,7 +113,7 @@ function Notice({ owner, id, jid, turn }: { owner: ChatSendActor; id: string; ji
         if (!response.success || response.data?.account_id !== accountId || next === undefined ||
           (next !== null && (next.id !== id || next.phone + '@s.whatsapp.net' !== jid ||
           !uuid.test(next.bot_id) || !uuid.test(next.publication_id) || typeof next.agent_name !== 'string' ||
-          !/^[0-9a-f]{64}$/.test(next.version) || !['automatic', 'human', 'paused', 'handoff', 'pending', 'protected'].includes(next.state)))) {
+          !/^[0-9a-f]{64}$/.test(next.version) || !Object.hasOwn(attentionLabels, next.state)))) {
           unavailable()
           return
         }
@@ -122,6 +129,10 @@ function Notice({ owner, id, jid, turn }: { owner: ChatSendActor; id: string; ji
           waitedForConfirmation = true
           const left = Date.parse(next.confirmation_expires_at || '') - Date.now()
           timer = window.setTimeout(read, (left > 0 ? Math.min(left, 600000) : 600000) + 1000)
+        } else if (next?.pause_until && !waitedForPause) {
+          waitedForPause = true
+          const left = Date.parse(next.pause_until) - Date.now()
+          if (left > 0 && left <= 86400000) timer = window.setTimeout(read, left + 1000)
         }
       } catch {
         if (current()) unavailable()
@@ -139,7 +150,7 @@ function Notice({ owner, id, jid, turn }: { owner: ChatSendActor; id: string; ji
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  const canResume = row && ['paused', 'human', 'handoff'].includes(row.state)
+  const canResume = row && canResumeConversation(row.state)
   async function resume() {
     if (!confirm || !row || !canResume || write.current || !sendActorIsCurrent(actor)) return
     const target = row
@@ -175,16 +186,17 @@ function Notice({ owner, id, jid, turn }: { owner: ChatSendActor; id: string; ji
   const detail = row && reason(row)
   if (!detail && !error && !notice) return null
   const transferred = row?.state === 'handoff'
-  const Icon = error ? RefreshCw : !detail ? CheckCircle2 : row?.state === 'protected' ? ShieldCheck : row?.state === 'pending' ? Clock3 : Headphones
-  const label = transferred ? 'Equipo · 24 h' : row?.agent_name || 'Agente'
+  const Icon = error ? RefreshCw : !detail ? CheckCircle2 : row?.state === 'protected' || row?.state === 'excluded' ? ShieldCheck : row?.state === 'pending' ? Clock3 : Headphones
+  const until = row?.pause_until && Number.isFinite(Date.parse(row.pause_until)) ? conversationTime(row.pause_until, Date.now()) : ''
+  const label = transferred || row?.state === 'human' ? 'Equipo · ' + (until ? 'Hasta ' + until : '24 h') : row?.agent_name || 'Agente'
   return <>
     <div className={'flex min-w-0 shrink-0 items-center gap-1.5 border-b px-2 text-xs leading-4 sm:gap-2 sm:px-3 ' +
-      (error || transferred || row?.state === 'protected' ? 'border-amber-100 bg-amber-50 text-amber-950' :
+      (error || transferred || row?.state === 'protected' || row?.handoff_status === 'failed' ? 'border-amber-100 bg-amber-50 text-amber-950' :
         !detail ? 'border-emerald-100 bg-emerald-50 text-emerald-900' : 'border-slate-200 bg-slate-50 text-slate-700')}>
       <Icon size={16} className="shrink-0" aria-hidden />
       <div className="min-w-0 flex-1 py-1.5" role={error ? 'alert' : 'status'}>
         {error || (detail ? <>
-          <p className={transferred ? 'font-semibold' : 'truncate font-semibold'}>{label}{transferred && (row?.handoff_status === 'notified' ? ' · Aviso enviado' : row?.handoff_status === 'failed' ? ' · Falló el aviso' : ' · Sin aviso')}</p>
+          <p className={transferred || row?.state === 'human' ? 'font-semibold' : 'truncate font-semibold'}>{label}{transferred && (row?.handoff_status === 'notified' ? ' · Aviso enviado' : row?.handoff_status === 'failed' ? ' · Falló el aviso' : ' · Sin aviso')}</p>
           <p>{detail}</p>
         </> : 'Agente reanudado para los próximos mensajes.')}
       </div>

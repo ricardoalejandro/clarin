@@ -1,0 +1,17 @@
+{
+  "summary": "Los agentes piden confirmación antes de derivar, admiten excepciones por número y pueden responder con imágenes vigentes. Conversaciones muestra quién atiende y permite gestionar la pausa.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701030001_ai_agent_exclusions", "202701030002_ai_agent_images", "202701030003_ai_agent_reply_fallback"],
+  "configuration": [],
+  "storage": true,
+  "checks": [
+    "Respaldar PostgreSQL, el almacenamiento y las claves. Comprobar catálogo y postcondiciones, incluido el inventario de imágenes por cuenta.",
+    "Actualizar en conjunto API y trabajadores antes de permitir nuevas excepciones. Eliminar las réplicas anteriores del tráfico y de la cola de agentes.",
+    "Probar sin enviar a clientes el texto configurado antes y después de aceptar, el rechazo, la caducidad y el cambio de tema. Verificar que las consultas ajenas no pausan el chat.",
+    "Comprobar en una línea piloto autorizada las exclusiones, las pausas, los límites, los adjuntos de imagen y el acceso a memoria. Verificar que el agente no puede reutilizar material de otra cuenta ni una imagen vencida.",
+    "Verificar consumos de OpenAI y almacenamiento. Un envío incierto no admite reintentos automáticos."
+  ],
+  "compatible": false,
+  "recovery": "Pausar las publicaciones afectadas y evitar trabajadores antiguos con acceso a la cola. Las versiones anteriores desconocen las excepciones, la confirmación obligatoria y las nuevas referencias de imágenes. Conservar PostgreSQL y los objetos existentes. Revisar las entregas inciertas sin repetirlas. Priorizar una corrección hacia delante."
+}
