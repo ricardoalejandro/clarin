@@ -1,5 +1,7 @@
 'use client'
 
+import { ObservationEditor } from '@/components/observations/ObservationEditor'
+import { ObservationText } from '@/components/observations/ObservationText'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { X, Clock, FileText, Phone, Trash2, Plus, XCircle, ChevronDown, Filter, SlidersHorizontal, CalendarCheck2 } from 'lucide-react'
@@ -17,6 +19,7 @@ export interface HistoryObservation {
   type: string
   direction: string | null
   outcome: string | null
+  formatted?: boolean
   notes: string | null
   created_by_name: string | null
   created_at: string
@@ -99,10 +102,19 @@ export default function ObservationHistoryModal({
   const [newType, setNewType] = useState<'note' | 'call'>(defaultNewType)
   // Keep each type's draft independent. A desktop call draft is paused while a
   // note-only mobile view is active, rather than silently becoming a note.
+  const [formats, setFormats] = useState({ note: false, call: false })
   const [textDrafts, setTextDrafts] = useState({ note: '', call: '' })
   const effectiveNewType = attendanceContext || !allowedNewTypes.includes(newType) ? allowedNewTypes[0] || 'note' : newType
   const newText = textDrafts[effectiveNewType]
-  const setNewText = (text: string) => setTextDrafts(current => ({ ...current, [effectiveNewType]: text }))
+  const draftRevisions = useRef({ note: 0, call: 0 })
+  const setNewText = (text: string) => {
+    draftRevisions.current[effectiveNewType]++
+    setTextDrafts(current => ({ ...current, [effectiveNewType]: text }))
+  }
+  const setDraftFormat = (value: boolean) => {
+    draftRevisions.current[effectiveNewType]++
+    setFormats(current => ({ ...current, [effectiveNewType]: value }))
+  }
   const [saving, setSaving] = useState(false)
   const [actionError, setActionError] = useState('')
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
@@ -174,7 +186,7 @@ export default function ObservationHistoryModal({
   useEffect(() => { setObservations(initialObservations) }, [initialObservations])
 
   useEffect(() => {
-    setTextDrafts({ note: '', call: '' })
+    setTextDrafts({ note: '', call: '' }); setFormats({ note: false, call: false })
     setNewType(defaultNewType)
     setSaving(false)
     setActionError('')
@@ -189,7 +201,7 @@ export default function ObservationHistoryModal({
   // Reset state when modal closes
   useEffect(() => {
     if (!isOpen) {
-      setFilterType(''); setFilterFrom(''); setFilterTo(''); setTextDrafts({ note: '', call: '' }); setNewType(defaultNewType)
+      setFilterType(''); setFilterFrom(''); setFilterTo(''); setTextDrafts({ note: '', call: '' }); setFormats({ note: false, call: false }); setNewType(defaultNewType)
       setFiltersOpen(false); setComposerOpen(false); setVisibleCount(PAGE_SIZE); setActionError('')
     }
   }, [defaultNewType, isOpen])
@@ -293,6 +305,7 @@ export default function ObservationHistoryModal({
     mutationRef.current = operation
     const submittedText = newText
     const submittedType = effectiveNewType
+    const submittedRevision = draftRevisions.current[submittedType]
     setSaving(true)
     setActionError('')
     const token = localStorage.getItem('token')
@@ -310,12 +323,15 @@ export default function ObservationHistoryModal({
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, formatted: formats[submittedType] || undefined }),
       })
       const data = await res.json()
       if (!res.ok || !data.success) throw new Error(data.error || 'No se pudo guardar la observación.')
       if (!isOpenRef.current || operationGeneration !== viewGenerationRef.current) return
-      setTextDrafts(current => current[submittedType] === submittedText ? { ...current, [submittedType]: '' } : current)
+      if (draftRevisions.current[submittedType] === submittedRevision) {
+        setFormats(current => ({ ...current, [submittedType]: false }))
+        setTextDrafts(current => ({ ...current, [submittedType]: '' }))
+      }
       window.requestAnimationFrame(() => { if (policyRef.current.mutationMode !== 'read-only') composerTextareaRef.current?.focus() })
       if (onObservationChange) onObservationChange()
       else await fetchObservations()
@@ -440,7 +456,7 @@ export default function ObservationHistoryModal({
 
         {/* Filters are independent from the observation composer. */}
         {filtersOpen && mutationMode !== 'append-only' && (
-          <div className="border-b border-slate-100 bg-slate-50/50 shrink-0 animate-in slide-in-from-top-2 duration-150">
+          <div className="min-h-0 max-h-[25dvh] overflow-y-auto border-b border-slate-100 bg-slate-50/50 animate-in slide-in-from-top-2 duration-150">
             <div className="px-5 py-2.5 flex items-end gap-3 flex-wrap">
               {!attendanceContext && <div>
                 <label className="text-[10px] text-slate-500 uppercase tracking-wider mb-0.5 block font-semibold">Tipo</label>
@@ -472,7 +488,7 @@ export default function ObservationHistoryModal({
         )}
 
         {composerOpen && mutationMode !== 'read-only' && (
-          <div className="shrink-0 animate-in border-b border-slate-100 bg-slate-50/50 slide-in-from-top-2 duration-150">
+          <div className="min-h-0 max-h-[55dvh] overflow-y-auto animate-in border-b border-slate-100 bg-slate-50/50 slide-in-from-top-2 duration-150">
             <div className="px-5 py-2.5">
               <div className="flex items-center gap-1.5 mb-1.5">
                 {!attendanceContext && allowedNewTypes.includes('note') && <button
@@ -495,10 +511,12 @@ export default function ObservationHistoryModal({
                 </button>}
               </div>
               <div className="flex flex-col gap-2 min-[390px]:flex-row">
-                <textarea
+                <ObservationEditor
+                  formatted={formats[effectiveNewType]}
+                  onFormatChange={setDraftFormat}
                   ref={composerTextareaRef}
                   value={newText}
-                  onChange={(e) => setNewText(e.target.value)}
+                  onTextChange={setNewText}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && newText.trim() && !saving) {
                       e.preventDefault()
@@ -577,7 +595,7 @@ export default function ObservationHistoryModal({
                         </span>
                         {kommoEnabled && obs.notes?.startsWith('(sinc)') && <span className="px-1.5 py-px bg-emerald-50 text-emerald-600 text-[9px] rounded-full font-medium border border-emerald-100">Kommo</span>}
                       </div>
-                      <p className="text-sm text-slate-700 whitespace-pre-wrap break-words leading-relaxed">{obs.notes?.startsWith('(sinc) ') ? obs.notes.slice(7) : (obs.notes || '(sin contenido)')}</p>
+                      <p className="text-sm text-slate-700 whitespace-pre-wrap break-words leading-relaxed"><ObservationText formatted={obs.formatted} text={obs.notes?.startsWith('(sinc) ') ? obs.notes.slice(7) : (obs.notes || '(sin contenido)')} /></p>
                       {(obs.source_label || programId) && <p className={`mt-1.5 flex items-center gap-1.5 text-[11px] font-medium ${obs.type === 'attendance' ? 'text-emerald-700' : 'text-slate-500'}`}><CalendarCheck2 className="h-3 w-3" />{obs.source_label || (obs.program_id ? obs.program_id === programId ? 'Este programa' : 'Otro programa' : obs.event_id ? obs.event_name ? `Evento: ${obs.event_name}` : 'Evento' : obs.lead_id ? 'Oportunidad' : 'Contacto · observación general')}</p>}
                     </div>
                     {mutationMode === 'manage' && (obs.type !== 'attendance' || attendanceContext) && <button disabled={saving} onClick={() => requestDelete(obs.id)} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-300 transition-all hover:bg-red-50 hover:text-red-500 sm:h-7 sm:w-7 sm:opacity-0 sm:group-hover:opacity-100" title="Eliminar"><Trash2 className="w-3 h-3" /></button>}

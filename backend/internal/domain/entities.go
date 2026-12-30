@@ -1370,6 +1370,7 @@ type Interaction struct {
 	Direction            *string    `json:"direction,omitempty"` // inbound, outbound
 	Outcome              *string    `json:"outcome,omitempty"`   // answered, no_answer, voicemail, busy, confirmed, declined, rescheduled, callback
 	Notes                *string    `json:"notes,omitempty"`
+	Formatted            bool       `json:"formatted,omitempty"`
 	NextAction           *string    `json:"next_action,omitempty"`
 	NextActionDate       *time.Time `json:"next_action_date,omitempty"`
 	CreatedBy            *uuid.UUID `json:"created_by,omitempty"`
@@ -2405,6 +2406,7 @@ type ProgramSessionObservation struct {
 	AccountID     uuid.UUID  `json:"-"`
 	SessionID     uuid.UUID  `json:"session_id"`
 	Notes         string     `json:"notes"`
+	Formatted     bool       `json:"formatted,omitempty"`
 	CreatedBy     *uuid.UUID `json:"created_by,omitempty"`
 	CreatedByName *string    `json:"created_by_name,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -2473,6 +2475,7 @@ type ProgramAttendance struct {
 type ProgramAttendanceObservation struct {
 	ID            uuid.UUID  `json:"id"`
 	Notes         string     `json:"notes"`
+	Formatted     bool       `json:"formatted,omitempty"`
 	CreatedBy     *uuid.UUID `json:"created_by,omitempty"`
 	CreatedByName *string    `json:"created_by_name,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`

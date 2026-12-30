@@ -604,7 +604,8 @@ func (s *Server) handleCreateContactProfileObservation(c *fiber.Ctx) error {
 		return err
 	}
 	var body struct {
-		Notes string `json:"notes"`
+		Notes     string `json:"notes"`
+		Formatted bool   `json:"formatted"`
 	}
 	if err := c.BodyParser(&body); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "Solicitud inválida")
@@ -637,7 +638,7 @@ func (s *Server) handleCreateContactProfileObservation(c *fiber.Ctx) error {
 		}
 	}
 	userID := c.Locals("user_id").(uuid.UUID)
-	observation, err := s.services.ContactProfile.CreateObservation(c.Context(), accountID, userID, contactID, profileContext.Type, profileContext.ID, body.Notes)
+	observation, err := s.services.ContactProfile.CreateObservation(c.Context(), accountID, userID, contactID, profileContext.Type, profileContext.ID, body.Notes, body.Formatted)
 	if errors.Is(err, repository.ErrContactProfileContextNotFound) {
 		return fiber.NewError(fiber.StatusNotFound, "Contacto no encontrado en este contexto")
 	}
@@ -741,6 +742,7 @@ func (s *Server) handleUpdateContactProfileObservation(c *fiber.Ctx) error {
 	}
 	var b struct {
 		Notes             string    `json:"notes"`
+		Formatted         *bool     `json:"formatted"`
 		ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
 	}
 	if c.BodyParser(&b) != nil || b.ExpectedUpdatedAt.IsZero() {
@@ -755,7 +757,7 @@ func (s *Server) handleUpdateContactProfileObservation(c *fiber.Ctx) error {
 	if handled, err := s.rejectArchivedObservationChange(c, a, contactID, oid); handled {
 		return err
 	}
-	item, err := s.services.ContactProfile.UpdateObservation(c.Context(), a, contactID, oid, u, s.isAccountAdmin(c, a, u), b.Notes, b.ExpectedUpdatedAt)
+	item, err := s.services.ContactProfile.UpdateObservation(c.Context(), a, contactID, oid, u, s.isAccountAdmin(c, a, u), b.Notes, b.ExpectedUpdatedAt, b.Formatted)
 	if err != nil {
 		return contactObservationMutationError(c, err)
 	}

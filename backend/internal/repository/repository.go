@@ -8458,11 +8458,11 @@ func (r *InteractionRepository) Create(ctx context.Context, i *domain.Interactio
 	i.CreatedAt = time.Now()
 	return r.db.QueryRow(ctx, `
 		WITH inserted AS (
-			INSERT INTO interactions (id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at, program_id, program_session_id, program_participant_id, source_label)
+			INSERT INTO interactions (id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at, program_id, program_session_id, program_participant_id, source_label, formatted)
 			SELECT $1,$2,ct.id,
 			       CASE WHEN $7::varchar='note' AND ct.id IS NOT NULL THEN NULL ELSE l.id END,
 			       $5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-			       CASE WHEN $18::text<>'' THEN $18 WHEN l.id IS NOT NULL THEN 'Oportunidad · ' || l.title ELSE '' END
+			       CASE WHEN $18::text<>'' THEN $18 WHEN l.id IS NOT NULL THEN 'Oportunidad · ' || l.title ELSE '' END, $19
 			FROM (SELECT $3::uuid AS requested_contact,$4::uuid AS requested_lead) request
 			LEFT JOIN leads l ON l.id=request.requested_lead AND l.account_id=$2
 			LEFT JOIN contacts ct ON ct.id=COALESCE(request.requested_contact,l.contact_id) AND ct.account_id=$2
@@ -8474,12 +8474,12 @@ func (r *InteractionRepository) Create(ctx context.Context, i *domain.Interactio
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''))
 		FROM inserted
 		LEFT JOIN users u ON u.id=inserted.created_by
-	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel).Scan(&i.ID, &i.ContactID, &i.LeadID, &i.SourceLabel, &i.CreatedByName)
+	`, i.ID, i.AccountID, i.ContactID, i.LeadID, i.EventID, i.ParticipantID, i.Type, i.Direction, i.Outcome, i.Notes, i.NextAction, i.NextActionDate, i.CreatedBy, i.CreatedAt, i.ProgramID, i.ProgramSessionID, i.ProgramParticipantID, i.SourceLabel, i.Formatted).Scan(&i.ID, &i.ContactID, &i.LeadID, &i.SourceLabel, &i.CreatedByName)
 }
 
 func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountID, participantID uuid.UUID) ([]*domain.Interaction, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
+		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date, i.created_by, i.created_at,
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
@@ -8495,7 +8495,7 @@ func (r *InteractionRepository) GetByParticipantID(ctx context.Context, accountI
 	var interactions []*domain.Interaction
 	for rows.Next() {
 		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 			return nil, err
 		}
 		interactions = append(interactions, it)
@@ -8512,7 +8512,7 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 		limit = 50
 	}
 	rows, err := r.db.Query(ctx, `
-		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date, i.created_by, i.created_at,
+		SELECT i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id, i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date, i.created_by, i.created_at,
 		       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 		       COALESCE(i.source_label, '')
 		FROM interactions i
@@ -8529,7 +8529,7 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 	var interactions []*domain.Interaction
 	for rows.Next() {
 		it := &domain.Interaction{}
-		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+		if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 			return nil, err
 		}
 		interactions = append(interactions, it)
@@ -8537,13 +8537,13 @@ func (r *InteractionRepository) GetByEventID(ctx context.Context, accountID, eve
 	return interactions, nil
 }
 
-func (r *InteractionRepository) GetLastByParticipantID(ctx context.Context, participantID uuid.UUID) (*domain.Interaction, error) {
+func (r *InteractionRepository) GetLastByParticipantID(ctx context.Context, accountID, participantID uuid.UUID) (*domain.Interaction, error) {
 	it := &domain.Interaction{}
 	err := r.db.QueryRow(ctx, `
-		SELECT id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, next_action, next_action_date, created_by, created_at
-		FROM interactions WHERE participant_id = $1
+		SELECT id, account_id, contact_id, lead_id, event_id, participant_id, type, direction, outcome, notes, formatted, next_action, next_action_date, created_by, created_at
+		FROM interactions WHERE account_id = $1 AND participant_id = $2
 		ORDER BY created_at DESC LIMIT 1
-	`, participantID).Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt)
+	`, accountID, participantID).Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}

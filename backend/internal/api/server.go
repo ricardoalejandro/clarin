@@ -14786,6 +14786,7 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		Direction            *string    `json:"direction"`
 		Outcome              *string    `json:"outcome"`
 		Notes                *string    `json:"notes"`
+		Formatted            bool       `json:"formatted"`
 		NextAction           *string    `json:"next_action"`
 		NextActionDate       *time.Time `json:"next_action_date"`
 	}
@@ -14818,6 +14819,7 @@ func (s *Server) handleLogInteraction(c *fiber.Ctx) error {
 		Direction:      req.Direction,
 		Outcome:        req.Outcome,
 		Notes:          req.Notes,
+		Formatted:      req.Formatted,
 		NextAction:     req.NextAction,
 		NextActionDate: req.NextActionDate,
 		CreatedBy:      &userID,
@@ -14988,7 +14990,7 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			rows, err := s.repos.DB().Query(c.Context(), `
 				SELECT
 				       i.id, i.account_id, i.contact_id, i.lead_id, i.event_id, i.participant_id,
-				       i.type, i.direction, i.outcome, i.notes, i.next_action, i.next_action_date,
+				       i.type, i.direction, i.outcome, i.notes, i.formatted, i.next_action, i.next_action_date,
 				       i.created_by, i.created_at,
 				       COALESCE(NULLIF(BTRIM(u.display_name), ''), NULLIF(BTRIM(u.username), ''), NULLIF(BTRIM(u.email), ''),i.transfer_author_name) AS created_by_name,
 				       COALESCE(i.source_label, '')
@@ -15005,7 +15007,7 @@ func (s *Server) handleGetInteractions(c *fiber.Ctx) error {
 			var all []*domain.Interaction
 			for rows.Next() {
 				it := &domain.Interaction{}
-				if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
+				if err := rows.Scan(&it.ID, &it.AccountID, &it.ContactID, &it.LeadID, &it.EventID, &it.ParticipantID, &it.Type, &it.Direction, &it.Outcome, &it.Notes, &it.Formatted, &it.NextAction, &it.NextActionDate, &it.CreatedBy, &it.CreatedAt, &it.CreatedByName, &it.SourceLabel); err != nil {
 					return c.Status(500).JSON(fiber.Map{"success": false, "error": err.Error()})
 				}
 				all = append(all, it)
@@ -15843,7 +15845,7 @@ func (s *Server) storageReferencedObjectKeysWithInventory(ctx context.Context, i
 	}
 	columns := []refColumn{
 		{"ai_agent_images a JOIN media_assets ma ON ma.account_id=a.account_id AND ma.id=a.media_asset_id", "ma.object_key", "", true},
-  {"storage_media_trash", "object_key", "state IN ('trash','purging')", true},
+		{"storage_media_trash", "object_key", "state IN ('trash','purging')", true},
 		{"storage_removed_references", "object_key", "state IN ('removed','purging')", true},
 		{"storage_upload_ownership", "object_key", "state='active'", true},
 		{"messages", "media_url", "COALESCE(media_deleted, false) = false", false},

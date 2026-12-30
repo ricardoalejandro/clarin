@@ -1,5 +1,6 @@
 'use client'
 
+import { ExpandableObservationText } from '@/components/observations/ExpandableObservationText'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { NotebookPen, Plus } from 'lucide-react'
@@ -25,7 +26,7 @@ export default function ProgramAttendanceObservationSummary({ participant, draft
   return <div className="min-w-0">
     {showPreview && preview && <div className="border-l-2 border-slate-200 pl-3">
       <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Última observación</p>
-      <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm leading-5 text-slate-700">{preview.notes}</p>
+      <ExpandableObservationText key={preview.id} text={preview.notes} formatted={preview.formatted} className="text-sm leading-5 text-slate-700" />
       <p className="mt-1 text-[11px] text-slate-400">{preview.created_by_name || 'Autor no registrado'} · {format(new Date(preview.created_at), 'dd MMM, HH:mm', { locale: es })}</p>
     </div>}
     <div className={`flex flex-wrap items-center justify-end gap-1 ${showPreview && preview ? 'mt-1' : ''}`}>

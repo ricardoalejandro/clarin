@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields'
 import { customFieldFilterDateKey, customFieldFilterRowKey, useCustomFieldFilterRows } from '@/components/contact-details/useCustomFieldFilterRows'
-import { Search, Plus, Phone, Mail, User, UserPlus, Tag, Calendar, MoreVertical, MoreHorizontal, MessageCircle, Trash2, Edit, ChevronDown, ChevronLeft, ChevronRight, Filter, CheckSquare, Square, MinusSquare, XCircle, Clock, FileText, X, Maximize2, Upload, Building2, Save, Edit2, Settings, Pencil, EyeOff, GripVertical, RefreshCw, Radio, LayoutGrid, List, ChevronUp, Code, AlertCircle, AlertTriangle, CheckCircle2, Archive, ShieldBan, ArchiveRestore, ShieldOff, Download, Loader2 } from 'lucide-react'
+import { Search, Plus, Phone, Mail, User, UserPlus, Tag, Calendar, MoreVertical, MoreHorizontal, MessageCircle, Trash2, Edit, ChevronDown, ChevronLeft, ChevronRight, Filter, CheckSquare, Square, MinusSquare, XCircle, Clock, FileText, X, Upload, Building2, Save, Edit2, Settings, Pencil, EyeOff, GripVertical, RefreshCw, Radio, LayoutGrid, List, ChevronUp, Code, AlertCircle, AlertTriangle, CheckCircle2, Archive, ShieldBan, ArchiveRestore, ShieldOff, Download, Loader2 } from 'lucide-react'
 import { formatDistanceToNow, format } from 'date-fns'
 import { restoreParticipantWindow } from '@/components/events/eventMembership'
 import { MoveColumnButton, useKanbanMove } from '@/components/crm-detail/useKanbanMove'
@@ -51,7 +51,7 @@ import LeadCardActionsMenu from '@/components/crm-detail/LeadCardActionsMenu'
 import useCrmWindowStorageScope from '@/components/crm-detail/useCrmWindowStorageScope'
 import { crmMessageTemporaryMode } from '@/components/crm-detail/crmMessageWorkflow'
 import useWhatsAppChatLauncher from '@/hooks/useWhatsAppChatLauncher'
-import ObservationHistoryModal from '@/components/ObservationHistoryModal'
+import { ObservationListHistory, ObservationListPreview } from '@/components/crm-detail/ObservationListPreview'
 import BulkGenerateDocumentModal from '@/components/BulkGenerateDocumentModal'
 import PipelineStageManager from '@/components/pipelines/PipelineStageManager'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
@@ -3966,7 +3966,7 @@ export default function LeadsPage() {
 
                         {/* Observations preview */}
                         <div
-                          className={`${isCompactListWorkspace ? 'w-full px-3 pb-3 pt-1' : 'w-auto flex-1 px-3 py-2.5'} cursor-pointer rounded-lg transition-colors hover:bg-slate-50`}
+                          className={`${isCompactListWorkspace ? 'w-full px-3 pb-3 pt-1' : 'w-auto flex-1 px-3 py-2.5'} min-w-0 cursor-pointer rounded-lg transition-colors hover:bg-slate-50`}
                           onClick={(e) => {
                             e.stopPropagation()
                             if (obs && obs.length > 0) {
@@ -3980,26 +3980,7 @@ export default function LeadsPage() {
                               <span className="text-[10px] text-slate-400">Cargando...</span>
                             </div>
                           ) : obs && obs.length > 0 ? (
-                            <div className="space-y-1">
-                              {obs.slice(0, isExpanded ? 10 : 2).map(o => (
-                                <div key={o.id} className="flex items-start gap-1.5">
-                                  <span className="shrink-0 mt-0.5 text-[10px]">
-                                    {o.type === 'call' ? '📞' : o.type === 'note' ? '📝' : '↕'}
-                                  </span>
-                                  <p className="text-[11px] text-slate-600 leading-tight">
-                                    {(o.notes || '').replace(/^\(sinc\)\s*/i, '')}
-                                  </p>
-                                  <span className="shrink-0 text-[9px] text-slate-400 mt-0.5 whitespace-nowrap">
-                                    {formatDistanceToNow(new Date(o.created_at), { locale: es, addSuffix: false })}
-                                  </span>
-                                </div>
-                              ))}
-                              {obs.length > 2 && (
-                                <span className="text-[10px] text-emerald-600 font-medium inline-flex items-center gap-0.5">
-                                  <Maximize2 className="w-3 h-3" /> Ver {obs.length} observaciones
-                                </span>
-                              )}
-                            </div>
+                            <ObservationListPreview entries={obs} limit={isExpanded ? 10 : 2} onHistory={() => setListHistoryLead(lead)} />
                           ) : (
                             <span className="text-[10px] text-slate-300 italic">Sin observaciones</span>
                           )}
@@ -4039,16 +4020,14 @@ export default function LeadsPage() {
 
       {/* List View — Historial Completo Modal */}
       {listHistoryLead && (
-        <ObservationHistoryModal
-          isOpen={true}
+        <ObservationListHistory
+          key={listHistoryLead.id}
           onClose={() => setListHistoryLead(null)}
           leadId={listHistoryLead.id}
           name={listHistoryLead.name || 'Sin nombre'}
-          observations={listObservations.get(listHistoryLead.id) || []}
           onObservationChange={() => {
-            // Invalidate cache so it refetches
+            // Let the visible-row effect refetch after the cache update.
             setListObservations(prev => { const next = new Map(prev); next.delete(listHistoryLead.id); return next })
-            fetchBatchObservations([listHistoryLead.id])
           }}
         />
       )}

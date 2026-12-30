@@ -25,6 +25,10 @@
 - En Instrucciones puedes editar o pausar cada regla por separado. El chat propone qué reglas añadir o corregir, te muestra qué cambiaría y te deja elegir qué aplicar al borrador.
 - Prueba las respuestas en privado y vincula tu número de WhatsApp por QR o API. Con «Solo pruebas» eliges qué teléfonos pueden recibir respuestas reales antes de abrir la atención a todos. Puedes retomar el chat en cualquier momento. Los flujos clásicos siguen disponibles.
 
+### Observaciones
+- En Eventos, Leads, Programas y la ficha de contacto, usa «Ver más» para leer una observación larga y «Ver menos» para volver a la vista compacta.
+- Cada observación nueva empieza en texto simple. Activa «Formato» para destacar palabras, añadir listas o citas y revisar cómo quedará antes de guardar.
+
 ### Tareas, Plantillas y Pizarras
 - En Tareas puedes editar desde la lista, el tablero o el calendario y conservar tu borrador al cambiar de lista. Al abrir una tarea vencida desde el Dashboard se selecciona el entorno correspondiente.
 - Plantillas ofrece ocho diseños editables para impresión y redes. Puedes cambiar la paleta, ordenar capas y descargar piezas cuadradas, verticales o para historias en PNG y JPEG.

@@ -233,8 +233,13 @@ func exerciseContactsFlow(t *testing.T, isolated bool) {
 	if len(history) != 1 || history[0].(contactArgs)["author"] != "Invitado" || history[0].(contactArgs)["occurred_at"] == nil {
 		t.Fatal("missing external history")
 	}
-	if len(call("list_contact_observations", person, "")["observations"].([]any)) != 1 {
-		t.Fatal("observation duplicated")
+	if history[0].(contactArgs)["formatted"] != false {
+		t.Fatal("external observation must default to plain text")
+	}
+	exec("UPDATE interactions SET formatted=true WHERE account_id=$1 AND contact_id=$2", h.account, id)
+	updatedHistory := call("list_contact_observations", person, "")["observations"].([]any)
+	if len(updatedHistory) != 1 || updatedHistory[0].(contactArgs)["formatted"] != true {
+		t.Fatal("expected one formatted observation after editing")
 	}
 	verify("SELECT count(*)=1 FROM interactions WHERE account_id=$1 AND contact_id=$2 AND created_by=$3", h.account, id, h.user)
 	verify("SELECT NOT EXISTS(SELECT FROM mcp_contact_operations WHERE result::text LIKE '%Conversación de prueba%' OR result::text LIKE '%monica.demo%')")

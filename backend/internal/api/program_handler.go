@@ -1045,14 +1045,15 @@ func (s *Server) handleCreateSessionObservation(c *fiber.Ctx) error {
 		return fiber.NewError(400, "Contexto inválido")
 	}
 	var b struct {
-		Notes string `json:"notes"`
+		Notes     string `json:"notes"`
+		Formatted bool   `json:"formatted"`
 	}
 	if c.BodyParser(&b) != nil {
 		return fiber.NewError(400, "Solicitud inválida")
 	}
 	a := c.Locals("account_id").(uuid.UUID)
 	u := c.Locals("user_id").(uuid.UUID)
-	o, err := s.services.Program.CreateSessionObservation(c.Context(), a, p, se, u, b.Notes)
+	o, err := s.services.Program.CreateSessionObservation(c.Context(), a, p, se, u, b.Notes, b.Formatted)
 	if err != nil {
 		return sessionObservationAPIError(c, err)
 	}
@@ -1065,6 +1066,7 @@ func (s *Server) handleUpdateSessionObservation(c *fiber.Ctx) error {
 	}
 	var b struct {
 		Notes             string    `json:"notes"`
+		Formatted         *bool     `json:"formatted"`
 		ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
 	}
 	if c.BodyParser(&b) != nil || b.ExpectedUpdatedAt.IsZero() {
@@ -1072,7 +1074,7 @@ func (s *Server) handleUpdateSessionObservation(c *fiber.Ctx) error {
 	}
 	a := c.Locals("account_id").(uuid.UUID)
 	u := c.Locals("user_id").(uuid.UUID)
-	item, err := s.services.Program.UpdateSessionObservation(c.Context(), a, p, se, o, u, s.isAccountAdmin(c, a, u), b.Notes, b.ExpectedUpdatedAt)
+	item, err := s.services.Program.UpdateSessionObservation(c.Context(), a, p, se, o, u, s.isAccountAdmin(c, a, u), b.Notes, b.ExpectedUpdatedAt, b.Formatted)
 	if err != nil {
 		return sessionObservationAPIError(c, err)
 	}
@@ -1147,12 +1149,13 @@ func (s *Server) handleCreateAttendanceObservation(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Invalid attendance context"})
 	}
 	var req struct {
-		Notes string `json:"notes"`
+		Notes     string `json:"notes"`
+		Formatted bool   `json:"formatted"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "Invalid request body"})
 	}
-	observation, err := s.services.Program.CreateAttendanceObservation(c.Context(), accountID, userID, programID, sessionID, participantID, req.Notes)
+	observation, err := s.services.Program.CreateAttendanceObservation(c.Context(), accountID, userID, programID, sessionID, participantID, req.Notes, req.Formatted)
 	if err != nil {
 		return writeAcademicAPIError(c, err)
 	}

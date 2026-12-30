@@ -46,6 +46,23 @@ func TestProgramTransferValidationRejectsUnscopedReferencesAndAuthority(t *testi
 	if err := ValidateFile(file); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("observation formatting remains optional and typed", func(t *testing.T) {
+		session := withRevisions(Record{Kind: "session", ID: uuid.NewString(), Fields: map[string]any{"date": "2026-11-01", "title": "Class", "topic": nil, "course_topic_id": nil, "session_type": "regular", "start_time": nil, "end_time": nil, "location": nil}})
+		note := Record{Kind: "session_observation", ID: uuid.NewString(), Fields: map[string]any{"session_id": session.ID, "notes": "*text*", "created_at": "2026-11-01T11:22:33Z", "author_name": nil, "is_pinned": false, "pinned_at": nil}}
+		validate := func() error {
+			return ValidateFile(File{Version: Version, Records: []Record{program, session, withRevisions(note)}})
+		}
+		if err := validate(); err != nil {
+			t.Fatalf("legacy transfer: %v", err)
+		}
+		for _, v := range []any{true, false, "true", 1, nil} {
+			note.Fields["formatted"] = v
+			_, want := v.(bool)
+			if err := validate(); (err == nil) != want {
+				t.Fatalf("formatted=%v (%T), error=%v", v, v, err)
+			}
+		}
+	})
 	file.Records = append(file.Records, withRevisions(Record{Kind: "participant", ID: uuid.NewString(), Fields: map[string]any{
 		"contact_id": uuid.NewString(), "status": "active", "enrolled_at": "2026-10-01", "dropped_at": nil,
 		"drop_reason": "", "drop_notes": "", "completed_at": nil, "transferred_to_level": "", "transferred_at": nil,

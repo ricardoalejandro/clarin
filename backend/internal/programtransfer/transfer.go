@@ -270,6 +270,10 @@ func ValidateFile(file File) error {
 	programs := 0
 	for _, r := range file.Records {
 		allowed, ok := fields[r.Kind]
+		// Older packages do not include a formatting flag or a revision for it.
+		if _, present := r.Fields["formatted"]; present && (r.Kind == "session_observation" || r.Kind == "interaction") {
+			allowed += " formatted"
+		}
 		if !ok || !IsID(r.ID) || ids[r.ID] != "" || len(r.Fields) != len(strings.Fields(allowed)) || len(r.Aliases) > MaxAliases || len(r.Fields) != len(r.Revisions) {
 			return ErrInvalid
 		}
@@ -327,7 +331,7 @@ func validRevision(r Revision) bool {
 
 func validValue(field string, value any) bool {
 	if value == nil {
-		return true
+		return field != "formatted"
 	}
 	if ReferenceKind(field) != "" {
 		id, ok := value.(string)
@@ -336,7 +340,7 @@ func validValue(field string, value any) bool {
 	switch field {
 	case "position", "attendance_goal_percent", "transfer_goal_percent":
 		return validNumber(value, 1000000)
-	case "is_pinned":
+	case "is_pinned", "formatted":
 		_, ok := value.(bool)
 		return ok
 	case "schedule_days", "health_view_columns", "additional_phones":

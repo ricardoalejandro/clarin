@@ -1,5 +1,7 @@
 'use client'
 
+import { ObservationEditor } from '@/components/observations/ObservationEditor'
+import { ObservationText } from '@/components/observations/ObservationText'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
 import { useHistoryRecovery } from '@/components/chat/useHistoryRecovery'
 
@@ -234,6 +236,8 @@ export default function LeadDetailPanel({
   const [observations, setObservations] = useState<Observation[]>([])
   const [loadingObservations, setLoadingObservations] = useState(false)
   const [newObservation, setNewObservation] = useState('')
+  const [observationFormatted, setObservationFormatted] = useState(false)
+  const observationRevision = useRef(0)
   const [newObservationType, setNewObservationType] = useState<'note' | 'call'>(defaultObservationType)
   const [savingObservation, setSavingObservation] = useState(false)
   const [observationError, setObservationError] = useState('')
@@ -399,7 +403,7 @@ export default function LeadDetailPanel({
     setObsDisplayCount(5)
     setActiveTab('general')
     setObservations([])
-    setNewObservation('')
+    setNewObservation(''); setObservationFormatted(false)
     setObservationError('')
     setSavingObservation(false)
     setLeadTasks([])
@@ -679,6 +683,7 @@ export default function LeadDetailPanel({
   const handleAddObservation = async () => {
     const observationText = newObservation.trim()
     if (!observationText || savingObservation) return
+    const submittedRevision = observationRevision.current
     const requestId = panelEntityRequestRef.current
     const targetLeadId = lead.id
     setSavingObservation(true)
@@ -703,12 +708,15 @@ export default function LeadDetailPanel({
       const res = await fetch('/api/interactions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, formatted: observationFormatted || undefined }),
       })
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.success) throw new Error(data?.error || 'No se pudo guardar la observación.')
       if (requestId !== panelEntityRequestRef.current) return
-      setNewObservation('')
+      if (observationRevision.current === submittedRevision) {
+        setNewObservation('')
+        setObservationFormatted(false)
+      }
       await fetchObservations(targetLeadId, requestId)
       if (requestId === panelEntityRequestRef.current) onObservationChange?.(targetLeadId)
     } catch (err) {
@@ -1671,9 +1679,9 @@ export default function LeadDetailPanel({
                 Llamada
               </button>
             </div>
-            <textarea
+            <ObservationEditor formatted={observationFormatted} onFormatChange={value => { observationRevision.current++; setObservationFormatted(value) }}
               value={newObservation}
-              onChange={(e) => { setNewObservation(e.target.value); setObservationError('') }}
+              onTextChange={value => { observationRevision.current++; setNewObservation(value); setObservationError('') }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && newObservation.trim() && !savingObservation) {
                   e.preventDefault()
@@ -1711,7 +1719,7 @@ export default function LeadDetailPanel({
                 <div key={obs.id} className="p-2.5 bg-slate-50 rounded-xl group relative border border-slate-100">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
-                      <p className="text-xs text-slate-800 whitespace-pre-wrap break-words">{obs.notes?.startsWith('(sinc) ') ? obs.notes.slice(7) : (obs.notes || '(sin contenido)')}</p>
+                      <p className="text-xs text-slate-800 whitespace-pre-wrap break-words"><ObservationText formatted={obs.formatted} text={obs.notes?.startsWith('(sinc) ') ? obs.notes.slice(7) : (obs.notes || '(sin contenido)')} /></p>
                       <div className="flex items-center gap-2 mt-1 flex-wrap">
                         <Clock className="w-3 h-3 text-slate-300" />
                         <span className="text-[10px] text-slate-400">{formatDistanceToNow(new Date(obs.created_at), { locale: es, addSuffix: true })}</span>

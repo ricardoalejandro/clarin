@@ -100,9 +100,9 @@ func TestProgramTransferReadAccountScopedCompleteSnapshot(t *testing.T) {
 	integrityExec(t, pool, `INSERT INTO program_sessions(id,account_id,program_id,date,title,course_topic_id) VALUES($1,$2,$3,'2026-09-29','Class from another program',$4)`, otherSession, a.account, otherProgram, topic)
 	integrityExec(t, pool, `INSERT INTO program_session_topics(account_id,session_id,kind,course_id,course_topic_id,course_name_snapshot,topic_title_snapshot) VALUES($1,$2,'course',$3,$4,'Historic course','Historic topic')`, a.account, session, course, topic)
 	integrityExec(t, pool, `INSERT INTO program_attendance(session_id,participant_id,status) VALUES($1,$2,'present')`, session, participant)
-	integrityExec(t, pool, `INSERT INTO program_session_observations(account_id,session_id,notes,created_by,created_at) VALUES($1,$2,'Class note',$3,'2026-11-22 00:00:00Z')`, a.account, session, a.user)
+	integrityExec(t, pool, `INSERT INTO program_session_observations(account_id,session_id,notes,formatted,created_by,created_at) VALUES($1,$2,'Class note',true,$3,'2026-11-22 00:00:00Z')`, a.account, session, a.user)
 	integrityExec(t, pool, `INSERT INTO program_participant_notes(account_id,program_id,participant_id,contact_id,session_id,note) VALUES($1,$2,$3,$4,$5,'Follow-up')`, a.account, a.program, participant, a.contact, session)
-	integrityExec(t, pool, `INSERT INTO interactions(account_id,program_id,program_participant_id,contact_id,type,notes) VALUES ($1,$2,$3,$4,'note','Scoped note'),($1,NULL,NULL,$4,'note','General contact note')`, a.account, a.program, participant, a.contact)
+	integrityExec(t, pool, `INSERT INTO interactions(account_id,program_id,program_participant_id,contact_id,type,notes,formatted) VALUES ($1,$2,$3,$4,'note','Scoped note',true),($1,NULL,NULL,$4,'note','General contact note',false)`, a.account, a.program, participant, a.contact)
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -128,11 +128,11 @@ func TestProgramTransferReadAccountScopedCompleteSnapshot(t *testing.T) {
 				t.Fatalf("non-portable or omitted contact fields: %#v", record.Fields)
 			}
 		case "session_observation":
-			if record.Fields["author_name"] != "Docente de prueba" || record.Fields["created_at"] != "2026-11-22T00:00:00Z" {
+			if record.Fields["formatted"] != true || record.Fields["author_name"] != "Docente de prueba" || record.Fields["created_at"] != "2026-11-22T00:00:00Z" {
 				t.Fatalf("missing provenance: %#v", record.Fields)
 			}
 		case "interaction":
-			if record.Fields["notes"] != "Scoped note" || record.Fields["session_id"] != nil {
+			if record.Fields["formatted"] != true || record.Fields["notes"] != "Scoped note" || record.Fields["session_id"] != nil {
 				t.Fatalf("general contact note leaked or scoped note missing: %#v", record.Fields)
 			}
 		}

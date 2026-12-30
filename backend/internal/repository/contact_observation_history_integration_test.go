@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,8 +27,8 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 	integrityExec(t, db, `UPDATE users SET display_name='Autor',account_id=$2 WHERE id=$1`, f.user, other.account)
 	t.Cleanup(func() { integrityExec(t, db, `UPDATE users SET account_id=$2 WHERE id=$1`, f.user, f.account) })
 	integrityExec(t, db, `INSERT INTO user_accounts(user_id,account_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, f.user, f.account)
-	leadNote, err := profile.CreateObservation(ctx, f.account, f.user, f.contact, "lead", l1, "Nota compartida")
-	if err != nil || leadNote.LeadID != nil || leadNote.SourceLabel != "Oportunidad · Curso" {
+	leadNote, err := profile.CreateObservation(ctx, f.account, f.user, f.contact, "lead", l1, "Nota compartida", true)
+	if err != nil || !leadNote.Formatted || leadNote.LeadID != nil || leadNote.SourceLabel != "Oportunidad · Curso" {
 		t.Fatalf("lead note %+v: %v", leadNote, err)
 	}
 	if _, err := profile.PinObservation(ctx, f.account, f.contact, leadNote.ID, f.user, false, true); err != nil {
@@ -81,7 +82,7 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 			t.Fatalf("unexpected history %+v: %v", page, err)
 		}
 		want := page.Observations
-		if want[0].ID != leadNote.ID || !want[0].IsPinned {
+		if want[0].ID != leadNote.ID || !want[0].Formatted || !want[0].IsPinned {
 			t.Fatal("pin order lost")
 		}
 		if total, err := profile.CountObservations(ctx, f.account, f.contact); err != nil || total != len(want) {
@@ -91,7 +92,7 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 			if item.CreatedByName == nil || *item.CreatedByName != "Autor" || item.SourceLabel == "" {
 				t.Fatalf("lost author or source: %+v", item)
 			}
-			if item.ID == academic.ID && (item.CanEdit || item.CanPin || item.CanDelete || item.Type != "program_note" || item.ProgramParticipantID == nil || *item.ProgramParticipantID != pp) {
+			if item.ID == academic.ID && (item.Formatted || item.CanEdit || item.CanPin || item.CanDelete || item.Type != "program_note" || item.ProgramParticipantID == nil || *item.ProgramParticipantID != pp) {
 				t.Fatal("academic note unlocked or missing program link")
 			}
 		}
@@ -101,7 +102,7 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 				t.Fatalf("got %d expected %d", len(items), len(want))
 			}
 			for k, item := range items {
-				if item.ID != want[k].ID || item.CreatedByName == nil || *item.CreatedByName != "Autor" || item.SourceLabel != want[k].SourceLabel || item.ContactID == nil || *item.ContactID != f.contact {
+				if item.Formatted != want[k].Formatted || item.ID != want[k].ID || item.CreatedByName == nil || *item.CreatedByName != "Autor" || item.SourceLabel != want[k].SourceLabel || item.ContactID == nil || *item.ContactID != f.contact {
 					t.Errorf("row %d inconsistent %+v", k, item)
 				}
 			}
@@ -122,7 +123,7 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 	}
 	assertHistory()
 	batch, err := history.BatchParticipantObservations(ctx, f.account, event, []uuid.UUID{participant, empty}, 20)
-	if err != nil || len(batch) != 2 || len(batch[participant.String()]) != 6 || len(batch[empty.String()]) != 1 || batch[empty.String()][0].ID != unclaimed.ID || batch[participant.String()][0].ID != leadNote.ID {
+	if err != nil || len(batch) != 2 || len(batch[participant.String()]) != 6 || len(batch[empty.String()]) != 1 || batch[empty.String()][0].ID != unclaimed.ID || batch[participant.String()][0].ID != leadNote.ID || !batch[participant.String()][0].Formatted {
 		t.Fatalf("event list %+v %v", batch, err)
 	}
 	foreign, err := history.BatchLeadObservations(ctx, other.account, []uuid.UUID{l1}, 20)
@@ -155,5 +156,67 @@ func TestContactHistorySharedListsAndRemoval(t *testing.T) {
 		if err != nil || item.LeadID != nil || item.ParticipantID != nil || item.EventID != nil || item.SourceLabel != label {
 			t.Fatalf("history after deletion %+v %v", item, err)
 		}
+	}
+}
+
+func TestObservationFormatting(t *testing.T) {
+	db := programSurveyIntegrityPool(t)
+	f := integrityProgram(t, db)
+	pp := integrityParticipant(t, db, f)
+	ctx := context.Background()
+	repos := NewRepositories(db)
+	profile, program := repos.ContactProfile, repos.Program
+	const body = "*literal* <b>texto</b>"
+	plain := false
+	n, err := profile.CreateObservation(ctx, f.account, f.user, f.contact, "contact", f.contact, body, true)
+	if err != nil || !n.Formatted || n.Notes == nil || *n.Notes != body {
+		t.Fatalf("create note: %+v, %v", n, err)
+	}
+	if _, err := profile.UpdateObservation(ctx, f.account, f.contact, n.ID, uuid.New(), false, body, n.UpdatedAt, &plain); !errors.Is(err, ErrContactProfileObservationForbidden) {
+		t.Fatalf("foreign author: %v", err)
+	}
+	n, err = profile.UpdateObservation(ctx, f.account, f.contact, n.ID, f.user, false, body, n.UpdatedAt, nil)
+	if err != nil || !n.Formatted {
+		t.Fatalf("legacy update: %+v, %v", n, err)
+	}
+	n, err = profile.UpdateObservation(ctx, f.account, f.contact, n.ID, f.user, false, body, n.UpdatedAt, &plain)
+	if err != nil || n.Formatted || n.Notes == nil || *n.Notes != body {
+		t.Fatalf("plain update: %+v, %v", n, err)
+	}
+	s := &domain.ProgramSession{ProgramID: f.program, Date: time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), Title: "Existing"}
+	if err := program.CreateSession(ctx, f.account, s); err != nil {
+		t.Fatal(err)
+	}
+	note, err := program.CreateSessionObservation(ctx, f.account, f.program, s.ID, f.user, body, true)
+	if err != nil || !note.Formatted || note.Notes != body {
+		t.Fatalf("session: %+v, %v", note, err)
+	}
+	note, err = program.PinSessionObservation(ctx, f.account, f.program, s.ID, note.ID, f.user, false, true)
+	if err != nil || !note.Formatted || !note.IsPinned {
+		t.Fatalf("pin: %+v, %v", note, err)
+	}
+	sessions, err := program.ListSessions(ctx, f.account, f.program)
+	if err != nil || len(sessions) != 1 || sessions[0].ObservationPreview == nil || !sessions[0].ObservationPreview.Formatted {
+		t.Fatalf("session preview: %+v, %v", sessions, err)
+	}
+	note, err = program.UpdateSessionObservation(ctx, f.account, f.program, s.ID, note.ID, f.user, false, body, note.UpdatedAt, &plain)
+	if err != nil || note.Formatted || note.Notes != body {
+		t.Fatalf("plain session: %+v, %v", note, err)
+	}
+	a, err := program.CreateAttendanceObservation(ctx, f.account, f.user, f.program, s.ID, pp, body, true)
+	if err != nil || !a.Formatted {
+		t.Fatalf("attendance: %+v, %v", a, err)
+	}
+	observations, err := program.ListAttendanceObservations(ctx, f.account, f.program, s.ID, pp)
+	if err != nil || len(observations) != 1 || !observations[0].Formatted || observations[0].Notes != body {
+		t.Fatalf("attendance list: %+v, %v", observations, err)
+	}
+	roster, err := program.GetSessionRoster(ctx, f.account, f.program, s.ID)
+	if err != nil || len(roster) != 1 || len(roster[0].ObservationPreview) != 1 || !roster[0].ObservationPreview[0].Formatted {
+		t.Fatalf("roster: %+v, %v", roster, err)
+	}
+	attendance, err := program.GetAttendanceBySession(ctx, f.account, s.ID)
+	if err != nil || len(attendance) != 1 || len(attendance[0].ObservationPreview) != 1 || !attendance[0].ObservationPreview[0].Formatted {
+		t.Fatalf("attendance preview: %+v, %v", attendance, err)
 	}
 }

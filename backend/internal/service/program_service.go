@@ -622,19 +622,19 @@ func (s *ProgramService) GetSessionRoster(ctx context.Context, accountID, progra
 func (s *ProgramService) ListSessionObservations(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, isAdmin bool) ([]*domain.ProgramSessionObservation, error) {
 	return s.repo.Program.ListSessionObservations(ctx, accountID, programID, sessionID, userID, isAdmin)
 }
-func (s *ProgramService) CreateSessionObservation(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, notes string) (*domain.ProgramSessionObservation, error) {
+func (s *ProgramService) CreateSessionObservation(ctx context.Context, accountID, programID, sessionID, userID uuid.UUID, notes string, formatted bool) (*domain.ProgramSessionObservation, error) {
 	notes = strings.TrimSpace(notes)
 	if notes == "" || len([]rune(notes)) > 4000 {
 		return nil, programInputError("session observation must contain between 1 and 4000 characters")
 	}
-	return s.repo.Program.CreateSessionObservation(ctx, accountID, programID, sessionID, userID, notes)
+	return s.repo.Program.CreateSessionObservation(ctx, accountID, programID, sessionID, userID, notes, formatted)
 }
-func (s *ProgramService) UpdateSessionObservation(ctx context.Context, accountID, programID, sessionID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time) (*domain.ProgramSessionObservation, error) {
+func (s *ProgramService) UpdateSessionObservation(ctx context.Context, accountID, programID, sessionID, observationID, userID uuid.UUID, isAdmin bool, notes string, expected time.Time, formatted *bool) (*domain.ProgramSessionObservation, error) {
 	notes = strings.TrimSpace(notes)
 	if notes == "" || len([]rune(notes)) > 4000 {
 		return nil, programInputError("session observation must contain between 1 and 4000 characters")
 	}
-	return s.repo.Program.UpdateSessionObservation(ctx, accountID, programID, sessionID, observationID, userID, isAdmin, notes, expected)
+	return s.repo.Program.UpdateSessionObservation(ctx, accountID, programID, sessionID, observationID, userID, isAdmin, notes, expected, formatted)
 }
 func (s *ProgramService) PinSessionObservation(ctx context.Context, accountID, programID, sessionID, observationID, userID uuid.UUID, isAdmin, pinned bool) (*domain.ProgramSessionObservation, error) {
 	return s.repo.Program.PinSessionObservation(ctx, accountID, programID, sessionID, observationID, userID, isAdmin, pinned)
@@ -647,7 +647,7 @@ func (s *ProgramService) ListAttendanceObservations(ctx context.Context, account
 	return s.repo.Program.ListAttendanceObservations(ctx, accountID, programID, sessionID, participantID)
 }
 
-func (s *ProgramService) CreateAttendanceObservation(ctx context.Context, accountID, userID, programID, sessionID, participantID uuid.UUID, notes string) (*domain.ProgramAttendanceObservation, error) {
+func (s *ProgramService) CreateAttendanceObservation(ctx context.Context, accountID, userID, programID, sessionID, participantID uuid.UUID, notes string, formatted bool) (*domain.ProgramAttendanceObservation, error) {
 	notes = strings.TrimSpace(notes)
 	if notes == "" {
 		return nil, programInputError("attendance observation cannot be empty")
@@ -655,7 +655,7 @@ func (s *ProgramService) CreateAttendanceObservation(ctx context.Context, accoun
 	if len([]rune(notes)) > 4000 {
 		return nil, programInputError("attendance observation must be 4000 characters or fewer")
 	}
-	return s.repo.Program.CreateAttendanceObservation(ctx, accountID, userID, programID, sessionID, participantID, notes)
+	return s.repo.Program.CreateAttendanceObservation(ctx, accountID, userID, programID, sessionID, participantID, notes, formatted)
 }
 
 func (s *ProgramService) DeleteAttendanceObservation(ctx context.Context, accountID, programID, sessionID, participantID, observationID uuid.UUID) error {

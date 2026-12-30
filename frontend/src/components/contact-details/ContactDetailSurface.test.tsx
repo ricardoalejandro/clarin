@@ -389,9 +389,46 @@ describe('ContactDetailSurface date editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar nota' }))
     expect(mocks.createObservation).toHaveBeenCalledTimes(1)
     fireEvent.change(composer, { target: { value: 'La siguiente nota' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Formato' }))
     await act(async () => { resolveSave({ success: true }) })
     expect(composer).toHaveValue('La siguiente nota')
+    expect(screen.getByRole('button', { name: 'Formato' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('status')).toHaveTextContent('Nota guardada.')
+  })
+
+  it('saves formatting only on the requested contact note', async () => {
+    mocks.createObservation.mockResolvedValue({ success: true })
+    render(<ContactDetailSurface contactId="contact-1" context={{ type: 'chat', id: 'chat-1' }} initialContact={contact} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Observación$/ }))
+    const composer = screen.getByRole('textbox', { name: 'Nota general del contacto' })
+    const toggle = screen.getByRole('button', { name: 'Formato' })
+    const save = screen.getByRole('button', { name: 'Guardar nota' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(toggle)
+    fireEvent.change(composer, { target: { value: '*Pago*' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(composer).toHaveValue(''))
+    expect(mocks.createObservation).toHaveBeenCalledWith('*Pago*', true)
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.change(composer, { target: { value: '*Pago*' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(composer).toHaveValue(''))
+    expect(mocks.createObservation).toHaveBeenLastCalledWith('*Pago*', false)
+  })
+
+  it('allows disabling formatting without changing a note’s text', async () => {
+    const update = vi.fn().mockResolvedValue({ success: true })
+    const note = { id: 'a', type: 'note', notes: '*Pago*', formatted: true, created_at: '2026-01-02T00:00:00Z', can_edit: true }
+    mocks.profileOverrides = { observationsLoaded: true, updateObservation: update, observations: [note] }
+    render(<ContactDetailSurface contactId="contact-1" context={{ type: 'program_participant', id: 'participant-1' }} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Historial general del contacto/ }))
+    expect(screen.getByText('Pago').tagName).toEqual('STRONG')
+    fireEvent.click(screen.getByRole('button', { name: 'Editar nota' }))
+    const toggle = screen.getByRole('button', { name: 'Formato' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith(note, '*Pago*', false))
   })
 
   it('opens the general composer from the primary action while history stays collapsed, including errors', async () => {

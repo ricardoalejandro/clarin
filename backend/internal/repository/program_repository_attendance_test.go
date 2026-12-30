@@ -49,6 +49,7 @@ func TestScanProgramAttendanceIncludesLatestObservationAndKeepsLegacyFallback(t 
 		*(dest[13].(**time.Time)) = &observationAt
 		*(dest[14].(**string)) = &sourceLabel
 		*(dest[15].(*int)) = 3
+		*dest[16].(*bool) = true
 		return nil
 	}})
 	if err != nil {
@@ -60,7 +61,7 @@ func TestScanProgramAttendanceIncludesLatestObservationAndKeepsLegacyFallback(t 
 	if record.Notes == nil || *record.Notes != "observación más reciente" || record.ObservationCount != 3 {
 		t.Fatalf("latest observation was not projected: %#v", record)
 	}
-	if len(record.ObservationPreview) != 1 || record.ObservationPreview[0].ID != observationID || record.ObservationPreview[0].CreatedByName == nil || *record.ObservationPreview[0].CreatedByName != "Instructora" {
+	if len(record.ObservationPreview) != 1 || !record.ObservationPreview[0].Formatted || record.ObservationPreview[0].ID != observationID || record.ObservationPreview[0].CreatedByName == nil || *record.ObservationPreview[0].CreatedByName != "Instructora" {
 		t.Fatalf("unexpected observation preview: %#v", record.ObservationPreview)
 	}
 

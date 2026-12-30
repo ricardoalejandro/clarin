@@ -278,6 +278,12 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202701060001_observation_format": `SELECT count(*)=2
+        FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid IN (to_regclass('interactions'),to_regclass('program_session_observations'))
+          AND a.attname='formatted' AND NOT a.attisdropped AND a.attnotnull
+          AND a.atttypid='boolean'::regtype AND a.attgenerated=''
+          AND pg_get_expr(d.adbin,d.adrelid)='false'`,
 	"202701050001_ai_agent_limits":         aiAgentLimitsMigrationCheck,
 	"202701040001_ai_agent_quality_cases":  aiAgentQualityCasesMigrationCheck,
 	"202701030003_ai_agent_reply_fallback": aiAgentReplyFallbackMigrationCheck,

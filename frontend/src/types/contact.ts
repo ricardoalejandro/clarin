@@ -33,6 +33,7 @@ export interface Pipeline {
 }
 
 export interface Observation {
+  formatted?: boolean
   id: string
   contact_id: string | null
   lead_id: string | null

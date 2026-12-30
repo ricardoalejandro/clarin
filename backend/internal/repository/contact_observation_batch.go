@@ -37,10 +37,10 @@ func (r *InteractionRepository) batchObservations(ctx context.Context, accountID
 	}
 	// Separate, disjoint paths let PostgreSQL stop at the first N rows of
 	// the contact index. Do not partition by a source or by the entire account.
-	const fields = `i.id,i.contact_id,i.type,i.direction,i.outcome,i.notes,i.created_by,i.transfer_author_name,
+	const fields = `i.id,i.contact_id,i.type,i.direction,i.outcome,i.notes,i.formatted,i.created_by,i.transfer_author_name,
 		i.source_label,i.created_at,i.is_pinned,i.pinned_at`
 	rows, err := r.db.Query(ctx, `WITH targets AS (`+targets+`)
-		SELECT t.id,i.id,i.contact_id,COALESCE(i.type,''),i.direction,i.outcome,i.notes,i.created_by,
+		SELECT t.id,i.id,i.contact_id,COALESCE(i.type,''),i.direction,i.outcome,i.notes,COALESCE(i.formatted,FALSE),i.created_by,
 			COALESCE(NULLIF(BTRIM(u.display_name),''),NULLIF(BTRIM(u.username),''),NULLIF(BTRIM(u.email),''),i.transfer_author_name),
 			COALESCE(i.source_label,''),COALESCE(i.created_at,now()),COALESCE(i.is_pinned,FALSE),i.pinned_at
 		FROM targets t
@@ -64,7 +64,7 @@ func (r *InteractionRepository) batchObservations(ctx context.Context, accountID
 		var targetID uuid.UUID
 		var id *uuid.UUID
 		item := &domain.Interaction{AccountID: accountID}
-		if err := rows.Scan(&targetID, &id, &item.ContactID, &item.Type, &item.Direction, &item.Outcome, &item.Notes, &item.CreatedBy,
+		if err := rows.Scan(&targetID, &id, &item.ContactID, &item.Type, &item.Direction, &item.Outcome, &item.Notes, &item.Formatted, &item.CreatedBy,
 			&item.CreatedByName, &item.SourceLabel, &item.CreatedAt, &item.IsPinned, &item.PinnedAt); err != nil {
 			return nil, err
 		}

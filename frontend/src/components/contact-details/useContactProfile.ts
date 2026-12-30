@@ -343,7 +343,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     })
   }, [activeKey, authScope])
 
-  const createObservation = async (notes: string): Promise<MutationResult> => {
+  const createObservation = async (notes: string, formatted = false): Promise<MutationResult> => {
     const clean = notes.trim()
     if (!clean || clean.length > 4000) return { success: false, error: 'La nota debe contener entre 1 y 4000 caracteres.' }
     if (!capabilities.can_manage_observations || savingObservationRef.current) return { success: false, error: 'No puedes añadir observaciones ahora.' }
@@ -351,7 +351,7 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     if (!operation) return staleMutation
     savingObservationRef.current = true
     setSavingObservation(true)
-    const result = await api<ContactProfileObservationResponse>(`/api/contact-profiles/${contactId}/observations?${query}`, { method: 'POST', body: JSON.stringify({ notes: clean }), signal: operation.controller.signal })
+    const result = await api<ContactProfileObservationResponse>(`/api/contact-profiles/${contactId}/observations?${query}`, { method: 'POST', body: JSON.stringify({ notes: clean, formatted: formatted || undefined }), signal: operation.controller.signal })
     if (!current(operation.request) || operation.controller.signal.aborted) return staleMutation
     savingObservationRef.current = false
     setSavingObservation(false)
@@ -362,13 +362,13 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     finishMutation(operation)
     return { success: true }
   }
-  const mutateObservation = async (observation: Observation, action: 'delete' | 'edit' | 'pin', value?: string | boolean): Promise<MutationResult> => {
+  const mutateObservation = async (observation: Observation, action: 'delete' | 'edit' | 'pin', value?: string | boolean, formatted?: boolean): Promise<MutationResult> => {
     const permission = action === 'delete' ? observation.can_delete : action === 'edit' ? observation.can_edit : observation.can_pin
     if (!capabilities.can_manage_observations || !permission) return { success: false, error: 'No tienes permiso para modificar esta nota.' }
     const operation = beginMutation(observation.id)
     if (!operation) return pendingNotesRef.current.has(observation.id) ? { success: false, error: 'La nota tiene una operación pendiente.' } : staleMutation
     const suffix = action === 'pin' ? '/pin' : ''
-    const body = action === 'edit' ? { notes: value, expected_updated_at: observation.updated_at || observation.created_at } : { pinned: value }
+    const body = action === 'edit' ? { notes: value, formatted, expected_updated_at: observation.updated_at || observation.created_at } : { pinned: value }
     const result = await api<ContactProfileObservationResponse>(`/api/contact-profiles/${contactId}/observations/${observation.id}${suffix}?${query}`, { method: action === 'delete' ? 'DELETE' : 'PATCH', ...(action !== 'delete' ? { body: JSON.stringify(body) } : {}), signal: operation.controller.signal })
     if (!current(operation.request) || operation.controller.signal.aborted) return staleMutation
     if (!result.success || !result.data?.success || action !== 'delete' && !result.data.observation) { finishMutation(operation); return { success: false, error: result.error || 'No se pudo modificar la nota.' } }
@@ -389,9 +389,9 @@ export function useContactProfile({ contactId, context, initialContact, enabled 
     const row = observationsRef.current.find(item => item.id === id)
     return row ? mutateObservation(row, 'delete') : Promise.resolve({ success: false, error: 'La nota ya no está disponible.' })
   }
-  const updateObservation = (row: Observation, notes: string) => {
+  const updateObservation = (row: Observation, notes: string, formatted = !!row.formatted) => {
     const clean = notes.trim()
-    return !clean || clean.length > 4000 ? Promise.resolve({ success: false, error: 'La nota debe contener entre 1 y 4000 caracteres.' }) : mutateObservation(row, 'edit', clean)
+    return !clean || clean.length > 4000 ? Promise.resolve({ success: false, error: 'La nota debe contener entre 1 y 4000 caracteres.' }) : mutateObservation(row, 'edit', clean, formatted || row.formatted ? formatted : undefined)
   }
   const visibleSession = ready && stateKeyRef.current === activeKey
   return { sessionKey: activeKey, contact: visibleSession ? contact : null, capabilities: visibleSession ? capabilities : emptyCapabilities, availableTags, customFieldDefinitions, loading, refreshing, error, saving, refresh: () => fetchProfile({ silent: Boolean(contact) }), updateContact, updateAvatarLocally, updateGoogleSyncLocally, observations: visibleSession ? observations : [], observationCount: visibleSession ? observationCount : 0, pinnedObservationCount: visibleSession ? pinnedObservationCount : 0, observationsLoaded, observationsLoading, observationsLoadingMore, observationsHasMore, observationsError, savingObservation, pendingObservationIds, refreshObservations: (preview = false) => fetchObservations({ preview, silent: observationsRef.current.length > 0 }), loadMoreObservations: () => fetchObservations({ append: true }), createObservation, deleteObservation, updateObservation, setObservationPinned: (row: Observation, pinned: boolean) => mutateObservation(row, 'pin', pinned) }

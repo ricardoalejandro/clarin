@@ -102,6 +102,7 @@ export interface ProgramSession {
 }
 
 export interface ProgramSessionObservation {
+  formatted?: boolean;
   id: string; session_id: string; notes: string; created_by?: string | null; created_by_name?: string | null;
   created_at: string; updated_at: string; updated_by?: string | null; updated_by_name?: string | null;
   is_pinned: boolean; pinned_at?: string | null; pinned_by?: string | null; can_edit: boolean; can_pin: boolean; can_delete: boolean;
@@ -193,6 +194,7 @@ export interface ProgramAttendance {
 }
 
 export interface ProgramAttendanceObservation {
+  formatted?: boolean;
   id: string;
   notes: string;
   created_by?: string | null;

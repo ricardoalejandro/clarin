@@ -11,13 +11,13 @@ import OperationalDatePicker from '@/components/operational-date/OperationalDate
 import {
   ArrowLeft, Users, UserPlus, Search, Phone, MessageSquare, Mail,
   CheckCircle2, Clock, GripVertical, List, LayoutGrid, X, Plus, Trash2,
-  Filter, Send, Maximize2, CalendarDays, Download,
+  Filter, Send, CalendarDays, Download,
   FileSpreadsheet, FileText, FileDown, Loader2, StickyNote,
   Tag, CheckSquare, XCircle, Code, AlertCircle, AlertTriangle, BookOpen, Camera, Edit3,
   ChevronRight, PenLine, Settings, Lock, ShieldBan,
   MoreHorizontal, ChevronDown, RefreshCw, Copy, ArrowUp, ArrowDown
 } from 'lucide-react'
-import { format, formatDistanceToNow } from 'date-fns'
+import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import CreateCampaignModal, { CampaignFormResult } from '@/components/CreateCampaignModal'
@@ -44,7 +44,7 @@ import useCrmWindowStorageScope from '@/components/crm-detail/useCrmWindowStorag
 import { crmMessageTemporaryMode } from '@/components/crm-detail/crmMessageWorkflow'
 import useWhatsAppChatLauncher from '@/hooks/useWhatsAppChatLauncher'
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
-import ObservationHistoryModal from '@/components/ObservationHistoryModal'
+import { ObservationListHistory, ObservationListPreview } from '@/components/crm-detail/ObservationListPreview'
 import FormulaEditor from '@/components/FormulaEditor'
 import type { ContactProfileContact } from '@/types/contact-profile'
 import { exportToExcel, exportToCSV } from '@/utils/eventExport'
@@ -171,6 +171,7 @@ interface DraftStageDeletion {
 }
 
 interface Observation {
+  formatted?: boolean
   id: string; contact_id: string | null; lead_id: string | null; type: string
   direction: string | null; outcome: string | null; notes: string | null
   created_by_name: string | null; created_at: string
@@ -2605,7 +2606,7 @@ export default function EventDetailPage() {
                             </div>
                           ) : <span className="text-[10px] text-slate-300">—</span>}
                         </div>
-                        <div className={`${isCompactLayout ? 'mt-3 w-full border-t border-slate-100 pt-3' : 'px-3 py-2.5 flex-1'} cursor-pointer hover:bg-slate-50 rounded-lg transition-colors`}
+                        <div className={`${isCompactLayout ? 'mt-3 w-full border-t border-slate-100 pt-3' : 'px-3 py-2.5 flex-1'} min-w-0 cursor-pointer hover:bg-slate-50 rounded-lg transition-colors`}
                           onClick={(e) => { e.stopPropagation(); if (obs && obs.length > 0) { setListHistoryParticipant(p) } }}
                         >
                           {loadingListObs.has(p.id) ? (
@@ -2614,20 +2615,7 @@ export default function EventDetailPage() {
                               <span className="text-[10px] text-slate-400">Cargando...</span>
                             </div>
                           ) : obs && obs.length > 0 ? (
-                            <div className="space-y-1">
-                              {obs.slice(0, 2).map(o => (
-                                <div key={o.id} className="flex items-start gap-1.5">
-                                  <span className="shrink-0 mt-0.5 text-[10px]">{o.type === 'call' ? '📞' : o.type === 'note' ? '📝' : '↕'}</span>
-                                  <p className="text-[11px] text-slate-600 leading-tight">{(o.notes || '').replace(/^\(sinc\)\s*/i, '')}</p>
-                                  <span className="shrink-0 text-[9px] text-slate-400 mt-0.5 whitespace-nowrap">{formatDistanceToNow(new Date(o.created_at), { locale: es, addSuffix: false })}</span>
-                                </div>
-                              ))}
-                              {obs.length > 2 && (
-                                <span className="text-[10px] text-emerald-600 font-medium inline-flex items-center gap-0.5">
-                                  <Maximize2 className="w-3 h-3" /> Ver {obs.length} observaciones
-                                </span>
-                              )}
-                            </div>
+                            <ObservationListPreview entries={obs} onHistory={() => setListHistoryParticipant(p)} />
                           ) : <span className="text-[10px] text-slate-300 italic">Sin observaciones</span>}
                         </div>
                         <div className={isCompactLayout ? 'mt-2 flex w-full justify-end' : 'px-3 py-2.5 w-[40px]'}>
@@ -2666,16 +2654,16 @@ export default function EventDetailPage() {
 
       {/* ═══ List History Modal ═══ */}
       {listHistoryParticipant && (
-        <ObservationHistoryModal
-          isOpen={true}
+        <ObservationListHistory
+          key={listHistoryParticipant.id}
           onClose={() => setListHistoryParticipant(null)}
           participantId={listHistoryParticipant.id}
           eventId={eventId}
           contactId={listHistoryParticipant.contact_id}
           name={listHistoryParticipant.name || 'Sin nombre'}
-          observations={listObservations.get(listHistoryParticipant.id) || []}
           onObservationChange={() => {
-            fetchBatchObservations([listHistoryParticipant.id])
+            // The visible-row effect will refetch with the new cache on the next render.
+            setListObservations(prev => { const next = new Map(prev); next.delete(listHistoryParticipant.id); return next })
           }}
         />
       )}

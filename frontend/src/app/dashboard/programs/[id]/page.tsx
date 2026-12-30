@@ -1,5 +1,6 @@
 "use client";
 
+import { ExpandableObservationText } from '@/components/observations/ExpandableObservationText'
 import { whatsappUsername } from '@/lib/whatsappUsername'
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -1835,6 +1836,7 @@ export default function ProgramDetailPage() {
         direction: null,
         outcome: null,
         notes: observation.notes,
+        formatted: observation.formatted,
         created_by_name: observation.created_by_name || null,
         created_at: observation.created_at,
         program_id: programId,
@@ -3242,7 +3244,7 @@ export default function ProgramDetailPage() {
                             </span>
                           )}
                         </div>
-                        {(session.observation_count || 0) > 0 && <div className="mt-2 flex min-w-0 items-start gap-1.5 text-xs text-slate-500"><MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600"/><div className="min-w-0"><span className="font-semibold text-slate-600">{session.observation_count} comentario{session.observation_count === 1 ? '' : 's'}</span>{session.observation_preview?.notes && <p className="line-clamp-2 leading-5">{session.observation_preview.is_pinned ? '📌 ' : ''}{session.observation_preview.notes}</p>}</div></div>}
+                        {(session.observation_count || 0) > 0 && <div className="mt-2 flex min-w-0 items-start gap-1.5 text-xs text-slate-500"><MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600"/><div className="min-w-0"><span className="font-semibold text-slate-600">{session.observation_count} comentario{session.observation_count === 1 ? '' : 's'}</span>{session.observation_preview?.notes && <div className="flex flex-wrap items-start gap-x-1">{session.observation_preview.is_pinned && <span aria-label="Fijada">📌</span>}<div className="min-w-0 flex-1"><ExpandableObservationText key={session.observation_preview.id} text={session.observation_preview.notes} formatted={session.observation_preview.formatted} className="leading-5" /></div></div>}</div></div>}
                       </div>
 
                       {/* Attendance stats */}
