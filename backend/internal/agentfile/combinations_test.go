@@ -15,6 +15,8 @@ func TestAgentFileSectionCombinations(t *testing.T) {
 	src.Personality, src.Tone = "Explica con ejemplos breves.", "concise"
 	src.EventIDs = []string{uuid.NewString()}
 	src.MemoryEnabled = true
+	src.ConversationContext = domain.AIContextLimits{Tokens: 24000, Minutes: 10080, Recall: 8}
+	src.FollowUp = domain.AIFollowSettings{Enabled: true, First: 3, Start: 8, End: 17, Days: 127, Instructions: "Aviso del agente de origen."}
 	src.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "¿Dónde?", Answer: "En el patio", Disabled: true}}
 	src.KnowledgeEntries = []domain.AIKnowledgeEntry{{ID: uuid.NewString(), Title: "Horario", Text: "Cada jueves", Disabled: true}}
 	src.Sessions = []domain.AIAgentSession{{ID: uuid.NewString(), ActivityID: uuid.NewString(), Title: "Charla", StartsAt: "2099-01-10T18:00:00-05:00"}}
@@ -23,6 +25,8 @@ func TestAgentFileSectionCombinations(t *testing.T) {
 	local.Voice, local.Tone, local.Personality = "", "professional", "Usa usted."
 	local.EventIDs = []string{uuid.NewString()}
 	local.Topics = "Temas de Beta"
+	local.ConversationContext = domain.AIContextLimits{Tokens: 4000, Minutes: 60, Recall: 0}
+	local.FollowUp = domain.AIFollowSettings{First: 8, Start: 9, End: 13, Days: 62}
 	local.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "¿Tiempo?", Answer: "Una hora"}}
 	local.KnowledgeEntries = []domain.AIKnowledgeEntry{{ID: uuid.NewString(), Title: "Día", Text: "Sábado"}}
 	local.Sessions = []domain.AIAgentSession{{ID: uuid.NewString(), ActivityID: uuid.NewString(), Title: "Jornada", StartsAt: "2099-02-10T18:00:00-05:00"}}
@@ -97,7 +101,7 @@ func checkAgentSelection(t *testing.T, src, dst, got domain.AIBotProfile, s Sele
 		}
 		return dst
 	}
-	check(got.Name == dst.Name && got.Model == dst.Model && got.MemoryEnabled == dst.MemoryEnabled && slices.Equal(got.EventIDs, dst.EventIDs), "identity or settings")
+	check(got.Name == dst.Name && got.Model == dst.Model && got.MemoryEnabled == dst.MemoryEnabled && got.ContextLimits() == dst.ContextLimits() && got.FollowUp == dst.FollowUp && slices.Equal(got.EventIDs, dst.EventIDs), "identity or settings")
 	check(got.Voice == chosen(Voice).Voice, "voice")
 	check(got.Personality == chosen(Local).Personality && got.Tone == chosen(Local).Tone, "personality")
 	check(got.Topics == chosen(General).Topics && got.Boundaries == chosen(General).Boundaries, "topics")

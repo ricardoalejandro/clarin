@@ -678,7 +678,7 @@ func TestIntakeChoiceRequiresTheListActuallyShown(t *testing.T) {
 			}
 		})
 	}
-	// No explicit menu was printed with four sessions.
+	// Two indistinguishable dates must not create an ordinal prompt.
 	for _, id := range []string{"three", "four"} {
 		c := &p.RuntimeConversation
 		c.Sessions = append(c.Sessions, domain.AIAgentSession{ID: id, ActivityID: "E1", StartsAt: "2027-01-11T12:00:00-05:00"})

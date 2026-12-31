@@ -1,0 +1,24 @@
+{
+  "summary": "Clarín Agents incorpora sugerencias supervisadas, seguimiento autorizado y memoria por volumen durante un máximo de siete días. Eventos y solicitudes admiten varias fechas.",
+  "services": [
+    "backend",
+    "mcp-file-egress",
+    "frontend"
+  ],
+  "database": "data",
+  "migrations": [
+    "202701080001_event_sessions",
+    "202701080003_ai_suggestions",
+    "202701080004_ai_followups"
+  ],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Revisar docs/quality/agentes-publicacion.md. Drenar generaciones y envíos. Verificar respaldo, publicación, clave de cifrado y presupuesto de consultas. Aplicar las tres migraciones una vez y verificar su estado antes de iniciar los procesos nuevos.",
+    "Actualizar backend y procesos auxiliares juntos, luego frontend. Evitar mezclar versiones. Conservar la clave existente. El seguimiento parte desactivado y requiere guardar, probar y publicar.",
+    "Comprobar que los agentes sin ajustes propios utilizan siete días y 12.000 tokens estimados sin republicar. Revisar en el piloto las tres modalidades, la memoria, los permisos, la caducidad y el aislamiento de cuentas. Evitar pruebas con clientes.",
+    "Verificar agenda de varias fechas, bitácoras y solicitudes sin altas en Eventos. Revisar salud, registros, cola de seguimiento, envíos inciertos y uso de OpenAI."
+  ],
+  "compatible": false,
+  "recovery": "Detener trabajadores y pausar publicaciones afectadas con autorización. Conservar tablas, solicitudes, decisiones y comprobantes. Evitar versiones anteriores que ignoren las fechas múltiples o el modo de atención. Reconciliar manualmente los envíos inciertos sin repetirlos. Corregir hacia delante con servicios compatibles. Cualquier reversión requiere autorización separada."
+}

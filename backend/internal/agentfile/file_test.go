@@ -78,16 +78,18 @@ func TestVoiceOnlyCannotBootstrapIntakeOrChangeLocalRules(t *testing.T) {
 	a.Knowledge = "Local-only knowledge"
 	a.EventIDs = []string{uuid.NewString()}
 	a.MemoryEnabled = true
+	a.ConversationContext = domain.AIContextLimits{Tokens: 24000, Minutes: 4320, Recall: 6}
+	a.FollowUp = domain.AIFollowSettings{Enabled: true, First: 3, Start: 8, End: 17, Days: 127, Instructions: "Aviso privado de la cuenta de origen."}
 	f := exported(t, a, Voice)
 	raw, _ := json.Marshal(f)
-	for _, secret := range []string{a.Name, a.Knowledge, a.EventIDs[0], "memory_enabled", "policy", "instructions", domain.AcroVoiceCore()} {
+	for _, secret := range []string{a.Name, a.Knowledge, a.EventIDs[0], "memory_enabled", "conversation_context", "follow_up", a.FollowUp.Instructions, "policy", "instructions", domain.AcroVoiceCore()} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("private field in file, length %d", len(secret))
 		}
 	}
 	opts := Selection{Sections: []string{Voice}}
 	b, err := f.Merge(Blank("Beta"), opts)
-	if err != nil || b.Draft.Voice != a.Voice || b.Draft.EffectiveRequestPolicy() != nil || len(b.Draft.Instructions) != 0 || b.Draft.Knowledge != "" {
+	if err != nil || b.Draft.ContextLimits() != Blank("Nuevo").ContextLimits() || b.Draft.FollowUp.Enabled || b.Draft.Voice != a.Voice || b.Draft.EffectiveRequestPolicy() != nil || len(b.Draft.Instructions) != 0 || b.Draft.Knowledge != "" {
 		t.Fatal("voice produced intake or local data")
 	}
 	local, _ := CatalogDraft("Beta")

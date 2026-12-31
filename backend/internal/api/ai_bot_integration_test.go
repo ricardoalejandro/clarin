@@ -762,7 +762,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	control(list("handoff"), "resume", 200)
 	// Simulate an aged claim without aging the incoming message, as the
 	// existing fixture does. Preserve the correct ordering after the resume.
-	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
+	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds', context_after=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	exec("UPDATE ai_bot_runs SET created_at=now()-interval '8 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	expectedCloudText = profile.HandoffPrompt
 	process("¿Me puedes comunicar con quien lleva las inscripciones?", "sent")
@@ -832,7 +832,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	updateProfile(3)
 	// Republishing never reuses a resume grant from a previous version.
 	control(list("handoff"), "resume", 200)
-	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
+	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds', context_after=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	expectedCloudText = profile.HandoffPrompt
 	rejected = true
 	process("Quiero hablar con un asesor", "provider_error")
@@ -850,7 +850,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Fatal("a failed delivery missed the model decision or was retried")
 	}
 	control(list("handoff"), "resume", 200)
-	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
+	exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds', context_after=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	exec("UPDATE ai_bot_runs SET created_at=now()-interval '9 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	ingest("No me")
 	ingest("escriban")
@@ -980,7 +980,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		t.Helper()
 		control(list("handoff"), "resume", 200)
 		// Claims in this fixture use a three-second offset. Preserve order.
-		exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
+		exec("UPDATE ai_bot_chat_controls SET resumed_at=now()-interval '5 seconds', context_after=now()-interval '5 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 		exec("UPDATE ai_bot_runs SET created_at=now()-interval '9 seconds' WHERE account_id=$1 AND chat_id=$2", account, chat.ID)
 	}
 	resumeAfterFallbackTest()

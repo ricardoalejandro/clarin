@@ -35,6 +35,12 @@ func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext)
 	}
 	kind, _, _ := strings.Cut(c.LastQuestion, "/")
 	switch kind {
+	case "channel":
+		for i := range c.People {
+			if key := channelKey(p, c, i); key != "" && key == c.LastQuestion {
+				return intakeCue{kind: kind, target: ref(i), question: channelQuestion}
+			}
+		}
 	case "update_email":
 		for i := range c.People {
 			if key, cue := emailChangeCue(p, c, i); key != "" && key == c.LastQuestion {
@@ -79,6 +85,9 @@ func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext)
 				text := "¿Quieres que usemos tu mismo correo para tu acompañante?"
 				if k == "participation_date" {
 					text = "¿Quieres que usemos tu misma fecha para tu acompañante?"
+					if len(a.ExtraDates) > 0 {
+						text = "¿Quieres que usemos todas tus fechas para tu acompañante?"
+					}
 				}
 				return intakeCue{kind: kind, question: text, target: ref(to)}
 			}
@@ -152,13 +161,19 @@ func askNewEmail(p *domain.AIRequestPolicy, c domain.AIConversationContext, o ob
 // original outgoing question must still match on the next turn.
 func offeredDates(c domain.AIConversationContext, key string) []domain.AIAgentSession {
 	var slots []domain.AIAgentSession
+	labels := map[string]bool{}
 	for _, s := range c.Sessions {
 		if s.ActivityID == key && !s.Disabled {
+			_, label := sessionDetails(s)
+			if labels[label] {
+				return nil // Indistinguishable choices cannot be bound by position.
+			}
+			labels[label] = true
 			slots = append(slots, s)
 		}
 	}
-	if len(slots) > 3 {
-		return nil
+	if len(slots) > domain.MaxEventSessions {
+		return slots[:domain.MaxEventSessions]
 	}
 	return slots
 }
@@ -257,6 +272,9 @@ func acceptedInvitation(c domain.AIConversationContext, o observation) (observat
 
 func shareKey(k string, from, to int, people []domain.AIRequestPerson) string {
 	a, b := people[from], people[to]
+	if k == "participation_date" && len(a.ExtraDates) > 0 {
+		return qKey("share_"+k, from, to, a.ID, b.ID, a.Revision, b.Revision, a.Activity, a.Session, a.ExtraDates)
+	}
 	return qKey("share_"+k, from, to, a.ID, b.ID, a.Revision, b.Revision, a.Activity, a.Session)
 }
 
@@ -321,6 +339,9 @@ func sharedQuestion(p *domain.AIRequestPolicy, c domain.AIConversationContext, o
 			return invalid, true
 		}
 		msg = "¿También el " + strings.Replace(src.SessionLabel, " · ", " a las ", 1) + " para " + name + "?"
+		if len(src.ExtraDates) > 0 {
+			msg = "¿Quieres usar todas estas fechas para " + name + "?\n• " + strings.ReplaceAll(src.DateLabels(), " / ", "\n• ")
+		}
 	}
 	return TurnPlan{Reply: domain.AIBotReply{Text: msg}, Question: shareKey(f.Field, from, to, c.People), Intake: true}, true
 }

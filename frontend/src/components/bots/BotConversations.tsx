@@ -9,6 +9,9 @@ import {
   ChevronRight,
   Loader2,
   MessagesSquare,
+  Maximize2,
+  Minimize2,
+  CalendarClock,
   RefreshCw,
   Search,
   X,
@@ -24,6 +27,7 @@ import { botOptions } from './useBotWorkspace'
 import { providerName, type Publication } from './botStudio'
 import {
   attentionFilters,
+  followFilters,
   deadline,
   validConversationPage,
   type AccessFailure,
@@ -47,12 +51,15 @@ const firstPage: Query = { search: '', filter: '', pages: [] }
 const pendingDelays = [2500, 7500, 15000]
 
 export function BotConversations(props: Props) {
-  return <ConversationSession key={[props.account, props.user, props.bot, props.live.id].join(':')} {...props} />
+  return (
+    <ConversationSession key={[props.account, props.user, props.bot, props.live.id].join(':')} {...props} />
+  )
 }
 
 function ConversationSession({ account, user, bot, live, onClose, onAccessFailure }: Props) {
   const [query, setQuery] = useState(firstPage)
   const [page, setPage] = useState<ConversationPage & { received: number; attempt: number }>()
+  const [maximized, setMaximized] = useState(false)
   const [memory, setMemory] = useState<Conversation>()
   const [lockedMemory, setLockedMemory] = useState(false)
   const [exception, setException] = useState<Conversation>()
@@ -85,7 +92,7 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
       const timeout = window.setTimeout(() => controller.abort(), 12000)
       const endpoint = '/api/ai-bots/' + bot + '/conversations'
       const post = (path: string, body: object) =>
-        api<ConversationPage>(endpoint + path, {
+        api<ConversationPage>(path === '/followup' ? '/api/ai-bots/' + bot + path : endpoint + path, {
           method: 'POST',
           signal,
           ...botOptions(account, user),
@@ -104,9 +111,23 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
       try {
         if (operation) {
           const { row, action } = operation
-          const result = await post('/' + row.id, { version: row.version, action, confirmed: true })
+          const result =
+            'follow' in operation
+              ? await post('/followup', {
+                  id: operation.follow.id,
+                  version: operation.follow.version,
+                  chat_id: row.id,
+                  action,
+                  at: operation.at,
+                  confirmed: true,
+                })
+              : await post('/' + row.id, { version: row.version, action, confirmed: true })
           if (ignore(result)) return
-          if (!result.success || result.data?.account_id !== account || result.data?.publication_id !== live.id) {
+          if (
+            !result.success ||
+            result.data?.account_id !== account ||
+            result.data?.publication_id !== live.id
+          ) {
             setError(
               result.status === 409
                 ? 'La conversación cambió. Actualiza la lista antes de continuar.'
@@ -130,11 +151,16 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
         if (operation) {
           const latest = result.data.conversations.find((row) => row.id === operation.row.id)
           const taking = operation.action === 'takeover'
-          if (latest && latest.state !== (taking ? 'paused' : 'automatic')) {
+          if ('follow' in operation) setNotice('Seguimiento actualizado.')
+          else if (operation.action === 'suggest')
+            setNotice('Sugerencias activas para los próximos mensajes.')
+          else if (latest && latest.state !== (taking ? 'paused' : 'automatic')) {
             setNotice('Estado actualizado. Esta conversación volvió a cambiar.')
           } else {
             setNotice(
-              taking ? 'El equipo tiene el control de este chat.' : 'El agente podrá atender el próximo mensaje.'
+              taking
+                ? 'El equipo tiene el control de este chat.'
+                : 'El agente podrá atender el próximo mensaje.'
             )
           }
         }
@@ -143,7 +169,8 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
       } finally {
         window.clearTimeout(timeout)
         if (task.current === controller) {
-          if (signal.aborted) setError('La consulta tardó demasiado. Actualiza la lista para comprobar el estado.')
+          if (signal.aborted)
+            setError('La consulta tardó demasiado. Actualiza la lista para comprobar el estado.')
           if (operation) {
             if (changed) setDetails('')
             setSelected(undefined)
@@ -189,7 +216,10 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
       }
       if (!task.current) void request(query, undefined, page.attempt + 1)
     }
-    const id = window.setTimeout(refresh, Math.min(2147483647, Math.max(0, due - (Date.now() - page.received))))
+    const id = window.setTimeout(
+      refresh,
+      Math.min(2147483647, Math.max(0, due - (Date.now() - page.received)))
+    )
     return () => {
       window.clearTimeout(id)
       document.removeEventListener('visibilitychange', refresh)
@@ -260,7 +290,13 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
         ref={dialog}
         className={
           'flex max-h-full w-full flex-col overflow-hidden bg-white text-sm text-slate-700 shadow-2xl outline-none sm:rounded-3xl ' +
-          (selected ? 'sm:max-w-[478px]' : memory ? 'sm:max-w-[620px]' : 'sm:max-w-[864px]')
+          (selected
+            ? 'sm:max-w-[478px]'
+            : memory
+              ? 'sm:max-w-[620px]'
+              : maximized
+                ? 'h-full sm:max-w-full'
+                : 'sm:max-w-[896px]')
         }
       >
         <header className="flex shrink-0 items-center gap-3 border-b border-slate-100 px-4 py-3 sm:px-6 sm:py-4">
@@ -281,10 +317,23 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
               {providerName(live.provider)} · {live.audience === 'pilot' ? 'Solo pruebas' : 'Chats privados'}
             </span>
           )}
+          {!selected && !memory && (
+            <button
+              type="button"
+              className={quiet + ' !px-2'}
+              aria-pressed={maximized}
+              aria-label={maximized ? 'Restaurar tamaño' : 'Maximizar conversaciones'}
+              onClick={() => setMaximized(!maximized)}
+            >
+              {maximized ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            </button>
+          )}
           <button
             type="button"
             className={quiet + ' !px-2'}
-            aria-label={selected ? 'Cerrar confirmación' : memory ? 'Cerrar memoria' : 'Cerrar conversaciones'}
+            aria-label={
+              selected ? 'Cerrar confirmación' : memory ? 'Cerrar memoria' : 'Cerrar conversaciones'
+            }
             disabled={writing || lockedMemory}
             onClick={close}
           >
@@ -318,8 +367,8 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
             now={now}
             busy={writing}
             cancel={() => setSelected(undefined)}
-            submit={() => {
-              if (!task.current) void request(query, selected)
+            submit={(operation) => {
+              if (!task.current) void request(query, operation)
             }}
           />
         )}
@@ -353,6 +402,35 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
                   </button>
                 )}
               </div>
+              <label
+                className={
+                  'relative flex min-h-11 shrink-0 cursor-pointer items-center focus-within:ring-2 focus-within:ring-emerald-600 gap-1.5 rounded-xl border px-3 ' +
+                  (followFilters.some(([key]) => key === query.filter)
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border-slate-200 text-slate-700')
+                }
+              >
+                <CalendarClock size={17} />
+                <span className="hidden text-[13px] font-medium sm:inline">
+                  {followFilters.find(([key]) => key === query.filter)?.[1] || 'Seguimiento'}
+                </span>
+                <select
+                  aria-label="Filtrar por seguimiento"
+                  disabled={writing}
+                  value={followFilters.some(([key]) => key === query.filter) ? query.filter : ''}
+                  onChange={(e) =>
+                    navigate({ ...query, filter: e.target.value as AttentionFilter, pages: [] })
+                  }
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                >
+                  <option value="">Todas las conversaciones</option>
+                  {followFilters.map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 className={secondary + ' !px-2'}
@@ -386,6 +464,15 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
                 ))}
               </div>
               <span className="hidden shrink-0 text-xs text-slate-500 sm:inline">Hora de Lima</span>
+              {followFilters.some(([key]) => key === query.filter) && (
+                <button
+                  type="button"
+                  className="shrink-0 text-xs font-medium text-emerald-700 sm:hidden"
+                  onClick={() => navigate({ ...query, filter: '', pages: [] })}
+                >
+                  {followFilters.find(([key]) => key === query.filter)?.[1]} ×
+                </button>
+              )}
             </div>
           </div>
           {notice && (
@@ -398,7 +485,10 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
             </p>
           )}
           <div
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain sm:max-h-[min(58dvh,516px)]"
+            className={
+              'min-h-0 flex-1 overflow-y-auto overscroll-contain ' +
+              (maximized ? '' : 'sm:max-h-[min(58dvh,516px)]')
+            }
             ref={list}
             aria-busy={!!busy}
           >
@@ -424,7 +514,9 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
                   <>
                     <MessagesSquare size={24} className="text-slate-400" />
                     <h3 className="font-semibold text-slate-900">
-                      {query.search || query.filter || back ? 'No hay coincidencias' : 'Aún no hay conversaciones'}
+                      {query.search || query.filter || back
+                        ? 'No hay coincidencias'
+                        : 'Aún no hay conversaciones'}
                     </h3>
                     <p className="max-w-sm text-[13px] text-slate-600">
                       {query.search
@@ -457,6 +549,10 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
                       setMemory(row)
                     }}
                     onException={() => setException(row)}
+                    onFollow={(follow, action, source) => {
+                      restore.current = source
+                      setSelected({ row, follow, action })
+                    }}
                     onOperation={(action, source) => {
                       restore.current = source
                       setSelected({ row, action })

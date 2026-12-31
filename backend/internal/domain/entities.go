@@ -1177,26 +1177,27 @@ type EventPipelineStage struct {
 
 // Event represents an activity/event to track contact interactions
 type Event struct {
-	ExpectedUpdatedAt  *time.Time `json:"-"`
-	ID                 uuid.UUID  `json:"id"`
-	AccountID          uuid.UUID  `json:"account_id"`
-	FolderID           *uuid.UUID `json:"folder_id,omitempty"`
-	PipelineID         *uuid.UUID `json:"pipeline_id,omitempty"`
-	Name               string     `json:"name"`
-	Description        *string    `json:"description,omitempty"`
-	EventDate          *time.Time `json:"event_date,omitempty"`
-	EventEnd           *time.Time `json:"event_end,omitempty"`
-	Location           *string    `json:"location,omitempty"`
-	Status             string     `json:"status"` // draft, active, completed, cancelled
-	Color              string     `json:"color"`
-	TagFormulaMode     string     `json:"tag_formula_mode"` // OR, AND (used in simple mode)
-	TagFormula         string     `json:"tag_formula"`      // text-based formula (advanced mode)
-	TagFormulaType     string     `json:"tag_formula_type"` // simple, advanced
-	RuleRevision       int64      `json:"rule_revision"`
-	HasMembershipRules bool       `json:"has_membership_rules"`
-	CreatedBy          *uuid.UUID `json:"created_by,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ExpectedUpdatedAt  *time.Time     `json:"-"`
+	ID                 uuid.UUID      `json:"id"`
+	AccountID          uuid.UUID      `json:"account_id"`
+	FolderID           *uuid.UUID     `json:"folder_id,omitempty"`
+	PipelineID         *uuid.UUID     `json:"pipeline_id,omitempty"`
+	Name               string         `json:"name"`
+	Description        *string        `json:"description,omitempty"`
+	EventDate          *time.Time     `json:"event_date,omitempty"`
+	SessionDates       []EventSession `json:"session_dates,omitempty"`
+	EventEnd           *time.Time     `json:"event_end,omitempty"`
+	Location           *string        `json:"location,omitempty"`
+	Status             string         `json:"status"` // draft, active, completed, cancelled
+	Color              string         `json:"color"`
+	TagFormulaMode     string         `json:"tag_formula_mode"` // OR, AND (used in simple mode)
+	TagFormula         string         `json:"tag_formula"`      // text-based formula (advanced mode)
+	TagFormulaType     string         `json:"tag_formula_type"` // simple, advanced
+	RuleRevision       int64          `json:"rule_revision"`
+	HasMembershipRules bool           `json:"has_membership_rules"`
+	CreatedBy          *uuid.UUID     `json:"created_by,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 
 	// Populated on demand
 	ParticipantCounts map[string]int      `json:"participant_counts,omitempty"`

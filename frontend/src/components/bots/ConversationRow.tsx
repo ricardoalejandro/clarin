@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Bot,
@@ -11,11 +11,14 @@ import {
   Headphones,
   Loader2,
   MessageSquareOff,
+  Lightbulb,
   Play,
   ShieldCheck,
   UserRoundMinus,
 } from 'lucide-react'
-import { Avatar, primary, quiet, secondary } from './BotFields'
+import { FollowTimeline, limaInput, type FollowOperation, type FollowAction } from './FollowTimeline'
+import type { Follow } from './followUp'
+import { Avatar, input, primary, quiet, secondary } from './BotFields'
 import { botConversationLink, type Publication } from './botStudio'
 import {
   attentionLabels,
@@ -27,7 +30,8 @@ import {
   type Conversation,
 } from './agentConversations'
 
-export type Operation = { row: Conversation; action: 'takeover' | 'resume' }
+type ModeAction = 'takeover' | 'resume' | 'suggest'
+export type Operation = { row: Conversation; action: ModeAction } | FollowOperation
 
 const states = {
   automatic: { icon: Bot, style: 'bg-emerald-50 text-emerald-800' },
@@ -47,10 +51,12 @@ function Status({ row, now }: { row: Conversation; now: number }) {
     <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span
-          className={'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold ' + state.style}
+          className={
+            'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold ' + state.style
+          }
         >
           <state.icon size={14} aria-hidden />
-          {attentionLabels[row.state]}
+          {row.state === 'automatic' && row.suggestions ? 'Sugerencia' : attentionLabels[row.state]}
         </span>
         {until && (
           <time dateTime={until} className="text-xs font-medium tabular-nums text-slate-600">
@@ -130,11 +136,41 @@ export function ConfirmAttention({
   live: Publication
   busy: boolean
   cancel: () => void
-  submit: () => void
+  submit: (op: Operation) => void
   now: number
 }) {
   const { row, action } = operation
   const resume = action === 'resume'
+  const follow = 'follow' in operation ? operation.follow : undefined
+  const [at, setAt] = useState(() => limaInput(follow?.due_at ? Date.parse(follow.due_at) : now + 3600000))
+  const chosen = Date.parse(at + ':00-05:00')
+  const invalid =
+    !!follow &&
+    action === 'reschedule' &&
+    (!Number.isFinite(chosen) || chosen < now + 60000 || chosen >= Date.parse(follow.expires_at))
+  const followActions = {
+    authorize: [
+      '¿Autorizar esta secuencia?',
+      'Confirma que el cliente aceptó recibir seguimientos por WhatsApp sobre esta consulta. El agente revisará el chat en los horarios publicados y podrá escribir incluso en Sugerencia.',
+      'Confirmar permiso',
+    ],
+    reschedule: [
+      '¿Cuándo debe revisarlo el agente?',
+      'Elige un momento dentro del horario de envío. La IA comprobará si todavía procede escribir.',
+      'Reprogramar',
+    ],
+    cancel: [
+      '¿Cerrar seguimiento?',
+      'Se cancelarán los próximos mensajes de este seguimiento. Podrás seguir atendiendo el chat.',
+      'Cerrar seguimiento',
+    ],
+    suggest: [
+      '¿Revisar antes de enviar?',
+      'Tú decides si envías cada respuesta nueva. Los seguimientos autorizados siguen a cargo del agente.',
+      'Usar sugerencias',
+    ],
+  }
+  const copy = action !== 'resume' && action !== 'takeover' ? followActions[action] : null
   const extend = !resume && row.state !== 'automatic'
   const cancelRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -144,35 +180,79 @@ export function ConfirmAttention({
     <>
       <div className="min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
         <h3 className="text-lg font-semibold text-slate-900">
-          {resume
-            ? '¿Reanudar al agente?'
-            : extend
-              ? '¿Mantener la pausa hasta reanudar?'
-              : '¿Tomar el control del chat?'}
+          {copy
+            ? copy[0]
+            : resume
+              ? '¿Reanudar al agente?'
+              : extend
+                ? '¿Mantener la pausa hasta reanudar?'
+                : '¿Tomar el control del chat?'}
         </h3>
         <div className="my-4 space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <Person row={row} now={now} live={live} />
           <Status row={row} now={now} />
         </div>
         <p className="text-sm leading-6 text-slate-700">
-          {resume
-            ? 'El agente solo responderá a mensajes nuevos. Los mensajes anteriores no se reenviarán. Podrá consultar los acuerdos de este chat para dar continuidad a la conversación.'
-            : 'El agente quedará en pausa en este chat hasta que un administrador lo reanude. Los mensajes que WhatsApp ya esté enviando podrían llegar.'}
+          {copy
+            ? copy[1]
+            : resume
+              ? 'El agente solo responderá a mensajes nuevos. Los mensajes anteriores no se reenviarán. Podrá consultar los acuerdos de este chat para dar continuidad a la conversación.'
+              : 'El agente quedará en pausa en este chat hasta que un administrador lo reanude. Los mensajes que WhatsApp ya esté enviando podrían llegar.'}
         </p>
+        {follow && <p className="mt-2 text-sm font-medium text-slate-900">{follow.title}</p>}
+        {action === 'reschedule' && follow && (
+          <label className="mt-4 block text-sm">
+            Fecha y hora de Lima
+            <input
+              type="datetime-local"
+              className={input + ' mt-1 min-h-11'}
+              min={limaInput(now + 120000)}
+              max={limaInput(Date.parse(follow.expires_at) - 60000)}
+              value={at}
+              onChange={(e) => setAt(e.target.value)}
+            />
+            {invalid && (
+              <span role="alert" className="mt-1 text-xs text-amber-800">
+                Elige una hora futura antes de que venza el seguimiento.
+              </span>
+            )}
+          </label>
+        )}
       </div>
       <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50 p-4">
         <button type="button" ref={cancelRef} className={quiet} disabled={busy} onClick={cancel}>
           Cancelar
         </button>
-        <button type="button" className={primary} disabled={busy} onClick={submit}>
+        <button
+          type="button"
+          className={primary}
+          disabled={busy || invalid}
+          onClick={() =>
+            submit(
+              operation.action === 'reschedule'
+                ? { ...operation, at: new Date(chosen).toISOString() }
+                : operation
+            )
+          }
+        >
           {busy ? (
             <Loader2 size={15} className="motion-safe:animate-spin" />
+          ) : copy ? (
+            <CheckCircle2 size={15} />
           ) : resume ? (
             <Play size={15} />
           ) : (
             <Hand size={15} />
           )}
-          {busy ? 'Guardando…' : resume ? 'Reanudar agente' : extend ? 'Mantener pausa' : 'Tomar control'}
+          {busy
+            ? 'Guardando…'
+            : copy
+              ? copy[2]
+              : resume
+                ? 'Reanudar agente'
+                : extend
+                  ? 'Mantener pausa'
+                  : 'Tomar control'}
         </button>
       </footer>
     </>
@@ -188,7 +268,8 @@ type RowProps = {
   onExpand: () => void
   onMemory: (source: HTMLElement) => void
   onException: () => void
-  onOperation: (action: Operation['action'], source: HTMLElement) => void
+  onFollow: (follow: Follow, action: FollowAction, source: HTMLElement) => void
+  onOperation: (action: ModeAction, source: HTMLElement) => void
 }
 
 export function ConversationRow({
@@ -201,6 +282,7 @@ export function ConversationRow({
   onMemory,
   onException,
   onOperation,
+  onFollow,
 }: RowProps) {
   const resume = canResumeConversation(row.state)
   const timed = row.state === 'human' || row.state === 'handoff'
@@ -260,10 +342,36 @@ export function ConversationRow({
           )}
         </div>
       </div>
+      <FollowTimeline
+        row={row}
+        blocked={blocked}
+        expanded={expanded}
+        now={now}
+        onExpand={onExpand}
+        onFollow={onFollow}
+      />
       {expanded && (
         <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-slate-200 pt-2">
           {row.changed_at && (
-            <p className="mr-auto text-xs text-slate-600">Desde {conversationTime(row.changed_at, now)} · Lima</p>
+            <p className="mr-auto text-xs text-slate-600">
+              Desde {conversationTime(row.changed_at, now)} · Lima
+            </p>
+          )}
+          {(row.state === 'automatic' || resume) && (
+            <button
+              type="button"
+              disabled={blocked}
+              className={secondary}
+              onClick={(e) =>
+                onOperation(
+                  row.suggestions && row.state === 'automatic' ? 'resume' : 'suggest',
+                  e.currentTarget
+                )
+              }
+            >
+              <Lightbulb size={15} />
+              {row.suggestions && row.state === 'automatic' ? 'Agente IA' : 'Sugerencia'}
+            </button>
           )}
           {timed && (
             <button
@@ -284,7 +392,12 @@ export function ConversationRow({
               Excluir número
             </button>
           )}
-          <a className={quiet} href={botConversationLink(live, row.id)} target="_blank" rel="noopener noreferrer">
+          <a
+            className={quiet}
+            href={botConversationLink(live, row.id)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             Abrir chat
             <ArrowUpRight size={14} />
           </a>

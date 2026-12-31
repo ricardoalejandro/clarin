@@ -82,7 +82,7 @@ func (s *Server) designAIBot(design aiBotDesigner, deep bool) fiber.Handler {
 			return aiBad(c, 400, "Las aclaraciones no corresponden a esta versión. Reinicia la configuración por chat.")
 		}
 		for _, turn := range in.History {
-			if !domain.SafeAIBotText(turn.Question, aibot.MaxTurnLength) || !domain.SafeAIBotText(turn.Answer, aibot.MaxTurnLength) {
+			if turn.Day != "" || !domain.SafeAIBotText(turn.Question, aibot.MaxTurnLength) || !domain.SafeAIBotText(turn.Answer, aibot.MaxTurnLength) {
 				return aiBad(c, 400, "Reinicia el chat de configuración.")
 			}
 		}

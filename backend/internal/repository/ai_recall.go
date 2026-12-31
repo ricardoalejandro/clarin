@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -13,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/naperu/clarin/internal/aibot"
 	"github.com/naperu/clarin/internal/domain"
 	"golang.org/x/text/unicode/norm"
 )
@@ -30,6 +30,7 @@ const recallCandidatesSQL = `WITH current_turn AS (
     FROM messages m CROSS JOIN current_turn q
     WHERE m.account_id=$1 AND m.chat_id=$2 AND m.device_id=$4 AND m.provider=$5
       AND m.created_at<q.created_at AND NOT m.ai_exclude_recall
+      AND m.timestamp>=now()-interval '168 hours' AND m.created_at>=now()-interval '168 hours'
       AND m.timestamp<date_trunc('second',q.timestamp)+interval '1 second'
       AND ($7::timestamptz IS NULL OR (m.timestamp>$7 AND m.created_at>$7))
       AND NOT coalesce(m.is_revoked,false) AND NOT coalesce(m.is_view_once,false) AND NOT coalesce(m.is_edited,false)
@@ -42,6 +43,8 @@ const recallCandidatesSQL = `WITH current_turn AS (
               AND (r.state<>'sent' OR r.hard_stop OR r.handoff_action<>'' OR r.handoff_reason<>'' OR r.reply_fallback<>'')))
       )
       AND NOT (m.id=ANY($10::uuid[]))
+      -- Keep an explicit quote even when compacting left that message out.
+      AND (m.message_id=nullif(q.quoted_message_id,'') OR NOT (m.id=ANY(coalesce($11::uuid[], '{}'))))
 ), anchors AS MATERIALIZED (
     -- A named activity and the correction next to it must outrank the
     -- other appointments in a busy chat. Prefer longer matching words.
@@ -77,8 +80,6 @@ const recallCandidatesSQL = `WITH current_turn AS (
 )
 SELECT id,timestamp,is_from_me,body,quoted FROM windows
 ORDER BY priority,timestamp DESC,created_at DESC,id DESC LIMIT 22`
-
-var privateRecallData = regexp.MustCompile(`(?i)(?:[0-9][ .()-]*){7,}|[\pL0-9.+_-]+@[\pL0-9._-]+|(?:contraseña|clave|token|password|código de verificación)\s*[:=]`)
 
 // Candidate retrieval is lexical only. No server-side intent classifier or
 // extra generation is involved. Only bounded, normalized letters enter the
@@ -126,14 +127,16 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 	extended := utf8.RuneCountInString(j.Question) > 8 || len(terms) > 1 ||
 		len(terms) > 0 && strings.ContainsAny(j.Question, "¿?")
 	rows, err := tx.Query(ctx, recallCandidatesSQL, j.Run.Account, j.Chat, j.IncomingIDs[0], j.Line.DeviceID, j.Line.Provider, j.JID,
-		j.clearedAt, extended, recallPattern(terms), j.IncomingIDs)
+		j.clearedAt, extended, recallPattern(terms), j.IncomingIDs, j.historyInputs)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	limit := j.Profile.ContextLimits().Recall
 	remaining := recallByteBudget
 	conv := &j.Profile.RuntimeConversation
 	seen := map[string]bool{j.Question: true}
+	haveQuote := false
 	for _, r := range j.History {
 		seen[r.Question], seen[r.Answer] = true, true
 	}
@@ -144,7 +147,10 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 		if err = rows.Scan(&id, &row.At, &staff, &row.Body, &quoted); err != nil {
 			return err
 		}
-		if seen[row.Body] || domain.AIHandoffReason(row.Body) != "" || privateRecallData.MatchString(row.Body) || !domain.SafeAIBotText(row.Body, 700) {
+		// A WhatsApp quote identifies a specific message. The current model
+		// projection may omit it after volume-based compaction, so leave that
+		// pointer usable even if the complete source snapshot contains it.
+		if (seen[row.Body] && (!quoted || haveQuote || row.Body == j.Question)) || domain.AIHandoffReason(row.Body) != "" || aibot.PrivateHistoryText(row.Body) || !domain.SafeAIBotText(row.Body, 700) {
 			continue
 		}
 		if !staff && !quoted && len(conv.History) == 0 && !extended {
@@ -166,10 +172,11 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		remaining -= len(encoded) + 2
+		haveQuote = haveQuote || quoted
 		conv.History = append(conv.History, row)
 		j.recalled = append(j.recalled, id)
 		seen[row.Body] = true
-		if len(conv.History) >= 8 {
+		if len(conv.History) >= limit {
 			break
 		}
 	}
@@ -179,7 +186,7 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (j *AIDelivery) attachRecall(ctx context.Context, tx pgx.Tx) error {
-	if j.PendingOffer != uuid.Nil {
+	if j.PendingOffer != uuid.Nil || j.Profile.ContextLimits().Recall == 0 {
 		return nil
 	}
 	// A slow or unavailable optional search must not poison the transaction

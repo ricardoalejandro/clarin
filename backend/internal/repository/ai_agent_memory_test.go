@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +101,53 @@ func TestAIAgentMemoryCommands(t *testing.T) {
 	}
 	if got := aiTrialState(domain.AIBotReply{AwaitingConfirmation: true, HandoffReason: "requested", Text: "Confirm?"}, nil); got != "handoff" {
 		t.Fatal("confirmation alone authorized publishing")
+	}
+}
+
+func TestAgentContextAcrossLimaMidnight(t *testing.T) {
+	ctx, id := t.Context(), uuid.New()
+	now := time.Date(2027, time.March, 1, 5, 0, 1, 0, time.UTC)
+	p := domain.AIBotProfile{Articles: []domain.AIAgentArticle{
+		{Title: "A", Text: "Texto compartido", From: "2027-02-25", ImageID: "img-a"},
+	}}
+	_, old, err := resolveAgentKnowledge(ctx, nil, id, &p, now.Add(-time.Minute))
+	if err != nil || old == "" {
+		t.Fatal("missing exact previous stamp")
+	}
+	stamps := func() []string {
+		t.Helper()
+		_, v, err := resolveAgentSnapshot(ctx, nil, id, &p, now, true)
+		if err != nil || len(v) == 0 {
+			t.Fatalf("missing knowledge: %v", err)
+		}
+		return v
+	}
+	v := stamps()
+	if len(v) != 8 || v[1] != old || v[0] == old || p.RuntimeConversation.Today != "2027-03-01" ||
+		!strings.Contains(p.RuntimeKnowledge, "2027-03-01") || strings.Contains(p.RuntimeKnowledge, "2027-02-28") {
+		t.Fatal("yesterday's content should match without overwriting the current day or accepting a pending send")
+	}
+	p.Articles[0].ImageID = "img-b"
+	if slices.Contains(stamps(), old) {
+		t.Fatal("replaced media reused old context")
+	}
+	p.Articles[0].ImageID = "img-a"
+	p.Articles[0].Until = "2027-02-28"
+	if slices.Contains(stamps(), old) {
+		t.Fatal("expired activity reused old context")
+	}
+	p.Articles[0].Until = ""
+	p.ConversationContext = domain.AIContextLimits{Recent: 1, Minutes: 1440}
+	if len(stamps()) != 2 {
+		t.Fatal("an explicit single day must remain configurable")
+	}
+	p.ConversationContext = domain.AIContextLimits{Recent: 1, Minutes: domain.AIMaxContextMinutes}
+	if len(stamps()) != 8 {
+		t.Fatal("seven-day window must include the initial partial calendar day")
+	}
+	p.ConversationContext.Minutes = 30
+	now = now.Add(time.Hour)
+	if len(stamps()) != 1 {
+		t.Fatal("unnecessary lookback for a narrow same-day window")
 	}
 }

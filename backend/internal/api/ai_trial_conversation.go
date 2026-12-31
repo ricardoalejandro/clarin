@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/google/uuid"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -17,12 +19,13 @@ import (
 // continuation in component state. It never writes to the CRM or the inbox.
 // Separate AAD ensures a simulated invitation cannot authorize a handoff.
 type trialConversation struct {
-	Issued    int64                    `json:"iat"`
-	Version   string                   `json:"ver"`
-	Presented bool                     `json:"intro"`
-	Question  string                   `json:"question,omitempty"`
-	People    []domain.AIRequestPerson `json:"people,omitempty"`
-	Phone     string                   `json:"phone"`
+	MemorySession string                   `json:"memory_session,omitempty"`
+	Issued        int64                    `json:"iat"`
+	Version       string                   `json:"ver"`
+	Presented     bool                     `json:"intro"`
+	Question      string                   `json:"question,omitempty"`
+	People        []domain.AIRequestPerson `json:"people,omitempty"`
+	Phone         string                   `json:"phone"`
 	// Raw field values stay in the current turn only. Identifiers and
 	// missing-field flags can be derived from the encrypted continuation.
 	IntakeTurn bool `json:"-"`
@@ -50,6 +53,7 @@ func readTrialContext(cipher *whatsappcloud.TokenCipher, scope []byte, token, ph
 	}
 	if token == "" {
 		state.Phone = phone
+		state.MemorySession = uuid.NewString()
 		return state, nil
 	}
 	if len(token) > 56*1024 {
@@ -76,6 +80,11 @@ func (state *trialConversation) prepare(trial *repository.AIBotTrial, question s
 		state.Version = trial.KnowledgeVersion
 	}
 	c := &trial.Profile.RuntimeConversation
+	if state.MemorySession == "" {
+		state.MemorySession = uuid.NewString()
+	}
+	c.ContextOwner = sha256.Sum256([]byte("trial/" + state.MemorySession + "/" + state.Version))
+	c.TrialMemory = true
 	state.Sessions = c.Sessions
 	c.Phone, c.LastQuestion, c.Presented, c.People = state.Phone, state.Question, state.Presented, state.People
 	c.Fragments = []string{question}
@@ -113,7 +122,10 @@ func (state trialConversation) attach(cipher *whatsappcloud.TokenCipher, scope [
 	if len(state.People) > 0 {
 		sample := make([]fiber.Map, 0, len(state.People))
 		for _, row := range state.People {
-			item := fiber.Map{"role": row.Role, "state": row.State, "kind": row.Kind, "activity": row.Title, "session": row.SessionLabel, "fields": row.Fields}
+			item := fiber.Map{"role": row.Role, "state": row.State, "kind": row.Kind, "activity": row.Title, "session": row.DateLabels(), "fields": row.Fields}
+			if row.ChannelConsent != nil {
+				item["channel_consent"] = *row.ChannelConsent
+			}
 			if row.State == "draft" && row.Session == "" {
 				for _, slot := range state.Sessions {
 					if slot.ActivityID == row.Activity && !slot.Disabled {

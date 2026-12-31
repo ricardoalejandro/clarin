@@ -1,3 +1,4 @@
+import { sessionSummary, type EventSession } from '@/components/events/eventSessions'
 /**
  * Event Word Report Generator
  *
@@ -19,7 +20,7 @@ export type ReportStyle = 'gerencia' | 'informal' | 'divertido'
 export type DetailLevel = 'basico' | 'detallado' | 'completo'
 
 interface ReportEvent {
-  id: string; name: string; description?: string; event_date?: string; event_end?: string
+  id: string; name: string; description?: string; session_dates?: EventSession[]; event_date?: string; event_end?: string
   location?: string; status: string; total_participants: number
   participant_counts?: Record<string, number>
 }
@@ -178,7 +179,7 @@ function getGreeting(style: ReportStyle, eventName: string): string {
 }
 
 function getIntroText(style: ReportStyle, event: ReportEvent): string {
-  const date = fmtDate(event.event_date)
+  const date = event.session_dates?.length ? sessionSummary(event.session_dates) : fmtDate(event.event_date)
   const loc = event.location || 'ubicación no especificada'
   switch (style) {
     case 'gerencia':
@@ -324,8 +325,9 @@ export async function generateWordReport(options: ReportOptions): Promise<void> 
   // Subtitle with event date and location
   if (event.event_date || event.location) {
     const parts: string[] = []
-    if (event.event_date) parts.push(`📅 ${fmtDate(event.event_date)}`)
-    if (event.event_end) parts.push(`→ ${fmtDate(event.event_end)}`)
+    if (event.session_dates?.length) parts.push(sessionSummary(event.session_dates))
+    else if (event.event_date) parts.push(`📅 ${fmtDate(event.event_date)}`)
+    if (!event.session_dates?.length && event.event_end) parts.push(`→ ${fmtDate(event.event_end)}`)
     if (event.location) parts.push(`📍 ${event.location}`)
     sections.push(new Paragraph({
       alignment: AlignmentType.CENTER,

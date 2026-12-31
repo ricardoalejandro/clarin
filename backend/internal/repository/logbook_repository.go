@@ -559,8 +559,17 @@ func (r *LogbookRepository) UpdateEntryNotes(ctx context.Context, accountID, eve
 // AutoCreateFromDateRange creates pending logbooks for each day in the event's date range.
 // Skips dates that already have a logbook. Returns the list of created logbooks.
 func (r *LogbookRepository) AutoCreateFromDateRange(ctx context.Context, eventID, accountID uuid.UUID, startDate, endDate time.Time, createdBy *uuid.UUID) ([]*domain.EventLogbook, error) {
-	if startDate.IsZero() || endDate.Before(startDate) || endDate.Sub(startDate) > 366*24*time.Hour {
-		return nil, ErrLogbookInvalid
+	return r.createScheduled(ctx, eventID, accountID, startDate, endDate, createdBy, nil, nil)
+}
+
+func (r *LogbookRepository) CreateForSchedule(ctx context.Context, event *domain.Event, end time.Time, actor *uuid.UUID) ([]*domain.EventLogbook, error) {
+	return r.createScheduled(ctx, event.ID, event.AccountID, *event.EventDate, end, actor, event.SessionDates, &event.UpdatedAt)
+}
+
+func (r *LogbookRepository) createScheduled(ctx context.Context, eventID, accountID uuid.UUID, startDate, endDate time.Time, createdBy *uuid.UUID, slots []domain.EventSession, expected *time.Time) ([]*domain.EventLogbook, error) {
+	dates, err := eventLogbookDates(startDate, endDate, slots)
+	if err != nil {
+		return nil, err
 	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -570,12 +579,17 @@ func (r *LogbookRepository) AutoCreateFromDateRange(ctx context.Context, eventID
 	if err := lockWritableLogbookEvent(ctx, tx, accountID, eventID); err != nil {
 		return nil, err
 	}
-	// Normalize to date-only
-	start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
-	end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
-
+	if expected != nil {
+		var current time.Time
+		if err := tx.QueryRow(ctx, "SELECT updated_at FROM events WHERE id=$1 AND account_id=$2", eventID, accountID).Scan(&current); err != nil {
+			return nil, err
+		}
+		if !expected.Equal(current) {
+			return nil, ErrLogbookVersion
+		}
+	}
 	var created []*domain.EventLogbook
-	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+	for _, d := range dates {
 		lb := &domain.EventLogbook{
 			EventID:       eventID,
 			AccountID:     accountID,

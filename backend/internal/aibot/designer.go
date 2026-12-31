@@ -126,6 +126,7 @@ func (d *Design) ValidFor(base domain.AIBotProfile) bool {
 		d.Profile.Voice != base.Voice || !slices.Equal(d.Profile.Sessions, base.Sessions) ||
 		len(d.Profile.KnowledgeEntries) < len(base.KnowledgeEntries) ||
 		d.Profile.Avatar != base.Avatar || d.Profile.MemoryEnabled != base.MemoryEnabled ||
+		d.Profile.ConversationContext != base.ConversationContext || d.Profile.FollowUp != base.FollowUp ||
 		!slices.Equal(d.Profile.Articles, base.Articles) || !slices.Equal(d.Profile.EventIDs, base.EventIDs) ||
 		d.Profile.Examples != base.Examples || len(d.Profile.Dialogues) < len(base.Dialogues) ||
 		len(d.Profile.Instructions) < len(base.Instructions) {

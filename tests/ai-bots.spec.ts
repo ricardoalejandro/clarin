@@ -603,6 +603,9 @@ for (const width of [1440, 1280, 1024, 768, 375, 320]) test('Perfil y canal segu
   await button(page, 'Actualizar').click()
   const confirm = page.getByRole('dialog')
   await expect(confirm).toContainText('OpenAI cobra')
+  await expect(confirm).toContainText('12,000 tokens')
+  await expect(confirm).toContainText('75 %')
+  await expect(confirm).toContainText('8 mensajes relevantes')
   await capture(page, 'confirmacion-' + width)
   expect(app.actions).toEqual(['test'])
   await page.keyboard.press('Escape')
@@ -1719,6 +1722,58 @@ for (const width of [375, 1440]) test('Agentes · avatar, ejemplos, agenda y mem
   app.verify()
 })
 
+test('Agentes · contexto configurable, resumen en la prueba y divulgación al publicar', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const original = structuredClone(app.data.bots[0].publication)
+  const volume = page.getByRole('combobox', { name: 'Volumen de conversación' })
+  const recall = page.getByRole('slider', { name: 'Buscar en el historial' })
+  const period = page.getByRole('combobox', { name: 'Periodo de conversación' })
+  const reset = button(page, 'Restablecer contexto predeterminado')
+  await nav(page, /Memoria/).click()
+  for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+    await page.setViewportSize({ width, height: width >= 1024 ? 960 : width === 320 ? 640 : 844 })
+    await expect(volume).toHaveValue('12000')
+    await expect(page.getByText('Desde 9,000 tokens · 75 %')).toBeVisible()
+    await expect(recall).toHaveValue('8')
+    await expect(period).toHaveValue('10080')
+    await expect(reset).toBeDisabled()
+    await capture(page, 'memoria-' + width)
+    for (const control of [volume, period, recall, reset]) {
+      await control.scrollIntoViewIfNeeded()
+      await expect(control).toBeInViewport({ ratio: 0.95 })
+    }
+    await volume.selectOption('8000')
+    await expect(page.getByText('Desde 6,000 tokens · 75 %')).toBeVisible()
+    await reset.click()
+  }
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await volume.selectOption('16000')
+  await recall.press('Home')
+  await expect(recall).toHaveAttribute('aria-valuetext', 'Desactivado')
+  await period.selectOption('60')
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
+  expect(app.data.bots[0].profile.conversation_context).toEqual({ tokens: 16000, recall: 0, minutes: 60 })
+  expect(app.data.bots[0].publication).toEqual(original)
+  expect(app.data.bots[1].profile.conversation_context).toBeUndefined()
+  const field = page.getByLabel('Pregunta de prueba')
+  for (let i = 1; i <= 14; i++) {
+    await field.fill('Consulta ' + i)
+    await button(page, 'Enviar prueba a OpenAI').click()
+    await expect(field).toHaveValue('')
+  }
+  expect(app.questions.at(-1)?.history.map(t => t.question)).toEqual(Array.from({ length: 13 }, (_, i) => 'Consulta ' + (i + 1)))
+  await nav(page, /WhatsApp|Canal/).click()
+  await button(page, 'Actualizar').click()
+  const confirm = page.getByRole('dialog')
+  await expect(confirm).toContainText('1 hora')
+  await expect(confirm).toContainText('16,000 tokens')
+  await expect(confirm).not.toContainText('mensajes relevantes')
+  await page.keyboard.press('Escape')
+  expect(app.actions).toEqual(['save', ...Array(14).fill('test')])
+  app.verify()
+})
+
 test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async ({ page }) => {
   const app = await openStudio(page, 375)
   const dialog = page.getByRole('dialog')
@@ -1726,6 +1781,7 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   const memory = {
     version: 'a'.repeat(64), enabled: true, preferences: { language: 'es' } as Record<string, string>,
     events: [], turns: [{ question: '¿El taller es presencial?', answer: 'Sí, en Lima.' }],
+    summary: [{ question: '¿Cuánto cuesta?', answer: 'Es gratuito.' }],
   }
   await page.route('**/api/ai-bots/luna/conversations/ana/memory', async route => {
     const req = route.request()
@@ -1739,6 +1795,7 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
       if (body.action === 'save') memory.preferences = body.preferences
       else {
         memory.turns = []
+        memory.summary = []
         if (body.action === 'forget') memory.preferences = {}
       }
       memory.version = String(actions.length).repeat(64)
@@ -1752,6 +1809,10 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   const language = dialog.getByRole('combobox', { name: /^Idioma/ })
   await expect(language).toHaveValue('es')
   await expect(dialog).toContainText('¿El taller es presencial?')
+  const summary = dialog.getByText('Resumen anterior · 1')
+  await summary.click()
+  await expect(dialog.getByText(/Selección de citas de la conversación/)).toBeVisible()
+  await expect(dialog.getByText(/Es gratuito/)).toBeVisible()
   await language.selectOption('en')
   await expect(button(page, 'Vaciar contexto')).toBeDisabled()
   await button(page, 'Guardar preferencias').click()
@@ -1764,6 +1825,8 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   await button(page, 'Vaciar contexto').click()
   await button(page, 'Confirmar').click()
   await expect(dialog).toContainText('Sin intercambios recientes disponibles.')
+  await expect(summary).toHaveCount(0)
+  await expect(dialog.getByText(/Es gratuito/)).toHaveCount(0)
   await expect(language).toHaveValue('en')
   await button(page, 'Olvidar todo').click()
   await button(page, 'Confirmar').click()
@@ -2044,4 +2107,46 @@ for (const width of [320, 375, 1024, 1440]) test('Solicitud privada guiada con a
   await capture(page, 'solicitud-agenda-'+width)
   expect(studio.actions).toEqual([])
   studio.verify()
+})
+
+for (const width of [320, 768, 1440]) test('Seguimiento · agenda, permisos y ventana ampliada a ' + width + ' px', async ({page}) => {
+  const app = await openStudio(page,width)
+  await nav(page,/Seguimiento/).click()
+  const toggle = page.getByRole('switch',{name:'Seguimiento automático'})
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(page.getByLabel('Primera',{exact:false}).first()).toHaveValue('3')
+  await page.getByRole('button',{name:'Domingo'}).click()
+  await capture(page,'seguimiento-'+width)
+  await button(page,/^Guardar/).click()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
+  expect(app.data.bots[0].profile.follow_up).toMatchObject({ enabled:true,first:3,second:20,third:0,days:126 })
+  let authorized=false
+  await page.route('**/api/ai-bots/luna/conversations',route=>route.fulfill({json:{
+    success:true,account_id:account,publication_id:'live',server_time:'2026-12-30T16:11:00Z',
+    conversations:[{id:'ana',name:'Ana Torres',phone:'51900000009',state:'automatic',suggestions:true,version:'a'.repeat(64),
+      follows:[{id:'abc',version:'def',title:'Taller de filosofía',status:'waiting',reason:authorized?'authorize':'permission',
+        attempts:0,due_at:authorized?'2026-12-30T19:00:00Z':null,expires_at:'2027-01-02T16:11:00Z',timeline:[{event:'permission',at:'2026-12-30T16:11:00Z'}]}]}]
+  }}))
+  await page.route('**/api/ai-bots/luna/followup',route=>{
+    expect(route.request().postDataJSON()).toEqual({publication_id:'live',id:'abc',version:'def',chat_id:'ana',confirmed:true,action:'authorize'})
+    authorized=true
+    return route.fulfill({json:{success:true,account_id:account,publication_id:'live'}})
+  })
+  // Narrow screens switch to the trial after saving. Return to the editor.
+  await nav(page, /Perfil/).click()
+  await button(page,'Conversaciones del agente').click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Maximizar conversaciones'}).click()
+  await dialog.getByLabel('Filtrar por seguimiento').selectOption('interested')
+  await dialog.getByRole('button',{name:/Taller de filosofía/}).click()
+  await capture(page,'pendientes-'+width)
+  await button(page,'Confirmar autorización').click()
+  expect(authorized).toBe(false)
+  await button(page,'Confirmar permiso').click()
+  await expect(dialog).toContainText('Próxima revisión')
+  expect(authorized).toBe(true)
+  await button(page,'Restaurar tamaño').click()
+  expect(await dialog.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+  app.verify()
 })

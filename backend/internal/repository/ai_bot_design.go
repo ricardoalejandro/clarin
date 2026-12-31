@@ -64,6 +64,16 @@ func (r *BotRepository) DesignAgenda(ctx context.Context, actor AIBotActor, draf
 		}
 	}
 	for _, event := range events {
+		if len(event.Dates) > 0 {
+			for _, d := range event.Dates {
+				status := ""
+				if event.Started && d.StartsAt.Equal(event.EventDate) {
+					status = "En curso"
+				}
+				add("evento", event.Name, d.StartsAt.Format(time.RFC3339), event.Location, status)
+			}
+			continue
+		}
 		status := ""
 		if event.Started {
 			status = "En curso"

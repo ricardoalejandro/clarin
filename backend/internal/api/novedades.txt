@@ -1,3 +1,14 @@
+## 2026-12-31 · v1.0.84
+
+### Clarín Agents
+- En el chat puedes elegir Agente IA, Sugerencia o Mi respuesta. Con Sugerencia, revisa, edita o descarta el borrador antes de enviarlo. Los avisos de pase y de registro mantienen su texto de confirmación.
+- En Seguimiento puedes definir días, horarios y hasta tres revisiones. El agente puede escribir con autorización incluso en Sugerencia. Desde Conversaciones puedes ampliar la ventana, filtrar pendientes, reprogramar o cerrar el seguimiento.
+- En Memoria puedes ajustar el volumen y el periodo de conversación hasta siete días. La IA selecciona los intercambios más útiles cuando el historial se hace largo.
+- Las solicitudes admiten varias fechas. Si el número está verificado, el agente puede preguntar si puede usar ese mismo WhatsApp.
+
+### Eventos
+- En Programación puedes mantener un intervalo o elegir hasta ocho fechas específicas. Las bitácoras respetan los días elegidos.
+
 ## 2026-12-31 · v1.0.83
 
 ### Solicitudes en Chats

@@ -87,6 +87,19 @@ describe('chat requests', () => {
   })
   afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+  it.each([true, false])('keeps the dates and WhatsApp decision together for one participant (%s)', async (allowed) => {
+    rows = [{ ...owner, participation_dates: ['2031-01-18', '2031-01-22'], channel_consent: allowed,
+      session_label: 'Sábado 18 de enero · 17:00 / Miércoles 22 de enero · 18:30' }]
+    render(<Workspace />)
+    const details = await within(panel()).findByRole('button', { name: 'Ver datos de Elena Prado' })
+    fireEvent.click(details)
+    expect(panel()).toHaveTextContent('Fechas elegidas')
+    expect(panel()).toHaveTextContent(rows[0].session_label!)
+    expect(panel()).toHaveTextContent(allowed ? 'Autorizado para esta solicitud' : 'No autorizado')
+    expect(panel()).not.toHaveTextContent('Celular')
+    expect(attempts).toHaveLength(0)
+  })
+
   it('counts chats separately from participants and handles both review entry points without side effects', async () => {
     render(<Workspace />)
     await screen.findByTitle('2 solicitudes por revisar')

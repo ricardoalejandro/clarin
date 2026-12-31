@@ -554,6 +554,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
   // Quick Reply
   const [showQuickReply, setShowQuickReply] = useState(false)
   const [agentModeTarget, setAgentModeTarget] = useState<HTMLSpanElement | null>(null)
+  const [suggestionTarget, setSuggestionTarget] = useState<HTMLDivElement | null>(null)
   const [quickReplyFilter, setQuickReplyFilter] = useState('')
   const [quickReplyPage, setQuickReplyPage] = useState<QuickReplyPickerPage>({ replies: [], total: 0, hasMore: false, nextCursor: '' })
   const [quickReplyLoading, setQuickReplyLoading] = useState(true)
@@ -3641,7 +3642,7 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
 
          {isActive && liveTarget && actor && !participantChatActive && !isGroupChat(chat) &&
            <AgentChatNotice actor={actor} chat={chat} last={messages.at(-1)}
-             modeTarget={agentModeTarget} compact={compactActions}
+             modeTarget={agentModeTarget} suggestionTarget={suggestionTarget} compact={compactActions}
              onOpenMode={() => {
                if (compactActions && activePopup) closeMobileAccessory({ consumeHistory: false })
                else setActivePopup(null)
@@ -3977,6 +3978,8 @@ function ChatPanelSession({ chatId, expectedContactId, messageTarget, deviceId: 
            setOtherContinuityDrafts(rows => [...rows.slice(1), { id: alternative.id, draft: current }])
          }}>Cambiar de borrador</button></div>}
          {/* Footer / Input */}
+         {!effectiveReadOnly && !editingMsg && !forwardingMsg && !quickReplyDraft && !replyingTo && !recording &&
+           <div ref={setSuggestionTarget} className="min-w-0 shrink-0" />}
          {personalPins.error && <p role="alert" className="bg-rose-50 px-4 py-2 text-xs text-rose-700">{personalPins.error}</p>}
          {effectiveReadOnly && !draftWhileValidating ? (
            <div className="flex shrink-0 items-center justify-center gap-2 min-h-11 border-t border-slate-200 bg-slate-50 px-3 py-1 text-center" role="status">

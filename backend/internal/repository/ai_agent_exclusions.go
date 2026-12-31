@@ -117,6 +117,20 @@ func (r *BotRepository) AIAgentExclusions(ctx context.Context, actor AIBotActor,
                 SET blocked=excluded.blocked,changed_at=clock_timestamp()`, actor.Account, bot, phones, add); err != nil {
 				return err
 			}
+			// A removed exclusion permits only new exchanges. Invalidate the
+			// schedule itself, even after the short-lived exclusion marker is
+			// swept. Apply the same conservative rule for unverified LIDs.
+			if add {
+				if _, err := tx.Exec(ctx, `UPDATE ai_agent_followups f
+                SET due_at=NULL,worker_id=NULL,reason='changed',updated_at=now(),version=gen_random_uuid()
+                FROM ai_bot_publications p, chats c
+                WHERE f.account_id=$1 AND p.account_id=f.account_id AND p.id=f.publication_id AND p.bot_id=$2
+                  AND c.account_id=f.account_id AND c.id=f.chat_id
+                  AND (f.due_at IS NOT NULL OR f.worker_id IS NOT NULL OR f.reason='permission')
+                  AND (c.jid LIKE '%@lid' OR c.jid IN (SELECT n||'@s.whatsapp.net' FROM unnest($3::text[]) n))`, actor.Account, bot, phones); err != nil {
+					return err
+				}
+			}
 			if err := aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET exclusion_version=gen_random_uuid() WHERE account_id=$1 AND id=$2`, actor.Account, bot)); err != nil {
 				return err
 			}

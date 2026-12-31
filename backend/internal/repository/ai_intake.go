@@ -115,7 +115,7 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 		return nil
 	}
 	sql := `SELECT r.id::text,r.group_id::text,r.activity_key,r.activity_name,r.session_id,r.session_label,
-        r.role,r.fields,r.offered,r.declined,r.sources,r.revision,r.state,r.kind,
+        r.role,r.fields,r.offered,r.declined,r.sources,r.revision,r.state,r.kind,r.extra_dates,r.channel_consent,
         NOT EXISTS(SELECT FROM jsonb_each_text(r.sources) AS src(field,msg)
           WHERE NOT EXISTS(SELECT FROM messages m WHERE m.account_id=r.account_id AND m.chat_id=r.chat_id
              AND m.id=src.msg::uuid AND m.device_id=r.device_id AND m.provider=$10 AND m.from_jid=$11
@@ -125,7 +125,7 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
              AND NOT EXISTS (SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)))
         FROM ai_chat_requests r WHERE r.account_id=$1 AND r.scope_id=$2 AND r.chat_id=$3 AND r.device_id=$4 AND r.bot_id=$5
           AND r.contact_id=$6 AND r.binding_revision=$7 AND ($8::timestamptz IS NULL OR r.created_at>$8)
-          AND r.policy_key=$9 AND (r.state<>'draft' OR r.expires_at>clock_timestamp())
+          AND r.policy_key=$9 AND (r.state<>'draft' OR least(r.expires_at,r.updated_at+interval '168 hours')>clock_timestamp())
           AND ($12::boolean OR r.role='primary')
           AND (r.activity_key=$13 OR r.activity_key=ANY($14::text[]))
         ORDER BY r.created_at,r.group_id,(r.role='primary') DESC,r.id LIMIT 13`
@@ -145,7 +145,7 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 	for rows.Next() {
 		var r domain.AIRequestPerson
 		var valid bool
-		if err = rows.Scan(&r.ID, &r.Group, &r.Activity, &r.Title, &r.Session, &r.SessionLabel, &r.Role, &r.Fields, &r.Offered, &r.Declined, &r.Sources, &r.Revision, &r.State, &r.Kind, &valid); err != nil {
+		if err = rows.Scan(&r.ID, &r.Group, &r.Activity, &r.Title, &r.Session, &r.SessionLabel, &r.Role, &r.Fields, &r.Offered, &r.Declined, &r.Sources, &r.Revision, &r.State, &r.Kind, &r.ExtraDates, &r.ChannelConsent, &valid); err != nil {
 			return err
 		}
 		if !valid || len(c.People) >= 12 {
@@ -163,6 +163,11 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 		if len(r.Declined) == 0 {
 			r.Declined = nil
 		}
+		if r.Session == "" && r.State == "draft" {
+			// Legacy drafts could retain a date after a schedule change.
+			delete(r.Fields, "participation_date")
+			r.ExtraDates = nil
+		}
 		if r.Session != "" {
 			// Never advertise a cancelled, expired or rescheduled date from
 			// the request. A fresh, explicit correction can select a new one.
@@ -177,7 +182,19 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 					break
 				}
 			}
+			if valid {
+				valid = r.CurrentDates(c.Sessions)
+			}
 			if !valid {
+				// An expired choice does not invalidate the other dates. Keep
+				// the original record in the send gate and the audit trail.
+				if view, ok := aibot.PartialRequestView(*c, r); ok {
+					valid = true
+					r.Title = view.Title
+				}
+			}
+			if !valid {
+				r.ExtraDates = nil
 				r.Session, r.SessionLabel = "", ""
 				delete(r.Fields, "participation_date")
 				if r.State != "draft" {
@@ -194,7 +211,8 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 func (j *AIDelivery) commitConversation(ctx context.Context, tx pgx.Tx, expected *AIDelivery) error {
 	if j.serviceVersion != expected.serviceVersion || j.contact != expected.contact || j.publication != expected.publication ||
 		!bytes.Equal(j.peer, expected.peer) || !reflect.DeepEqual(j.Profile.RuntimeConversation, expected.Profile.RuntimeConversation) ||
-		!slices.Equal(j.recalled, expected.recalled) || !slices.Equal(j.History, expected.History) {
+		!slices.Equal(j.recalled, expected.recalled) || !slices.Equal(j.History, expected.History) ||
+		!slices.Equal(j.relay, expected.relay) {
 		return ErrAIBotConflict
 	}
 	var question string
@@ -312,7 +330,7 @@ func (j *AIDelivery) applyParticipants(ctx context.Context, tx pgx.Tx, plan aibo
 		if person.Declined == nil {
 			person.Declined = []string{}
 		}
-		expires := time.Now().Add(30 * 24 * time.Hour)
+		expires := time.Now().Add(7 * 24 * time.Hour)
 		var end time.Time
 		for _, s := range j.Profile.RuntimeConversation.Sessions {
 			if s.ActivityID == person.Activity {
@@ -338,16 +356,18 @@ func (j *AIDelivery) applyParticipants(ctx context.Context, tx pgx.Tx, plan aibo
 		if fresh {
 			err = aiChanged(tx.Exec(ctx, `INSERT INTO ai_chat_requests(account_id,id,scope_id,publication_id,activity_key,activity_name,session_id,
                 session_label,fields,offered,declined,sources,state,kind,expires_at,notice_run_id,bot_id,device_id,chat_id,contact_id,
-                binding_revision,group_id,role,policy_key,notice_state)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'sending')`,
-				append(args, j.Bot, j.Line.DeviceID, j.Chat, j.contact, j.BindingRevision, person.Group, person.Role, requestPurpose(policy))...))
+                binding_revision,group_id,role,policy_key,notice_state,extra_dates,channel_consent)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'sending',$25,$26)`,
+				append(args, j.Bot, j.Line.DeviceID, j.Chat, j.contact, j.BindingRevision, person.Group, person.Role, requestPurpose(policy), person.ExtraDates, person.ChannelConsent)...))
 		} else {
 			err = aiChanged(tx.Exec(ctx, `UPDATE ai_chat_requests SET publication_id=$4,activity_key=$5,activity_name=$6,session_id=$7,
-                session_label=$8,fields=fields||$9::jsonb,offered=$10,declined=$11,sources=$12,state=$13,kind=$14,
-                expires_at=CASE WHEN $18::boolean OR $13<>'draft' THEN $15::timestamptz ELSE expires_at END,
+                session_label=$8,extra_dates=$19,channel_consent=$20,
+                fields=(CASE WHEN state='draft' AND $7='' THEN fields-'participation_date' ELSE fields END)||$9::jsonb,
+                offered=$10,declined=$11,sources=$12,state=$13,kind=$14,
+                expires_at=CASE WHEN $18::boolean OR $13<>'draft' THEN $15::timestamptz ELSE least(expires_at,updated_at+interval '168 hours') END,
                 notice_run_id=$16,notice_state='sending',notice_outgoing_id=NULL,revision=revision+1,updated_at=clock_timestamp()
                 WHERE account_id=$1 AND id=$2 AND scope_id=$3 AND revision=$17`,
-				append(args, person.Revision-1, change.Progress)...))
+				append(args, person.Revision-1, change.Progress, person.ExtraDates, person.ChannelConsent)...))
 		}
 		if err != nil {
 			return err

@@ -1,3 +1,5 @@
+import { sameFollow } from './followUp'
+import { sameContext, validContext } from './conversationContext'
 import { defaultBotModel, sameAgenda, type Profile } from './botStudio'
 import { instructionChanges, validInstructionProposal } from './instructions'
 import { policySignature, policySummary, validEntryProposal, validRequestProposal } from './designProfile'
@@ -81,6 +83,8 @@ export function validProposal(proposal: Proposal | undefined, input: Profile): p
           'instructions',
           'dialogues',
           'memory_enabled',
+          'conversation_context',
+          'follow_up',
           'event_ids',
           'articles',
           'avatar',
@@ -98,6 +102,7 @@ export function validProposal(proposal: Proposal | undefined, input: Profile): p
     input.examples === next.examples &&
     (next.memory_enabled === undefined || typeof next.memory_enabled === 'boolean') &&
     !!input.memory_enabled === !!next.memory_enabled &&
+    sameFollow(input.follow_up,next.follow_up) && validContext(next.conversation_context) && sameContext(input.conversation_context, next.conversation_context) &&
     [next.articles, next.sessions, next.event_ids, next.dialogues, next.knowledge_entries, next.instructions].every(
       (list) => list === undefined || Array.isArray(list)
     ) &&

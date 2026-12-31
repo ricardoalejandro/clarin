@@ -1,11 +1,13 @@
+import { sessionDraft, scheduledPayload, type EventSession, type SessionDraft } from './eventSessions'
 import { eventDetailPayload, eventLocalDateTime } from '@/app/dashboard/events/eventForm'
 
 export type EventConfigurationSection = 'data' | 'stages' | 'rules'
 export type EventConfigurationRecord = {
+  session_dates?: EventSession[]
   id: string; updated_at?: string; name: string; description?: string | null; event_date?: string | null; event_end?: string | null
   location?: string | null; color: string; status: string; pipeline_id?: string | null; rule_revision?: number
 }
-export type EventDataDraft = { name: string; description: string; event_date: string; event_end: string; location: string; color: string; status: string }
+export type EventDataDraft = { specific?: boolean; slots?: SessionDraft[]; name: string; description: string; event_date: string; event_end: string; location: string; color: string; status: string }
 export type EventConfigurationStage = { id: string; name: string; color: string; position: number; participant_count: number }
 export type EventStageLayout = { success?: boolean; pipeline_id: string | null; revision: number; stages: EventConfigurationStage[]; stage_id_map?: Record<string, string> }
 export type EventStageDraft = { key: string; id?: string; name: string; color: string; count: number; deleted?: boolean; moveTo?: string }
@@ -42,6 +44,7 @@ export function eventRuleResult(status: string | undefined, impact?: EventRuleIm
 export const emptyEventData = (): EventDataDraft => ({ name: '', description: '', event_date: '', event_end: '', location: '', color: '#3B82F6', status: 'draft' })
 export const emptyEventRule = (): EventRuleDraft => ({ formula_mode: 'OR', tag_formula_type: 'simple', tag_formula: '', tags: [] })
 export const eventDataDraft = (event: EventConfigurationRecord): EventDataDraft => ({
+  ...(event.session_dates?.length ? { specific: true, slots:event.session_dates.map(sessionDraft) } : {}),
   name: event.name, description: event.description || '', location: event.location || '',
   event_date: eventLocalDateTime(event.event_date), event_end: eventLocalDateTime(event.event_end),
   color: event.color.toUpperCase(), status: event.status,
@@ -49,7 +52,9 @@ export const eventDataDraft = (event: EventConfigurationRecord): EventDataDraft 
 export function eventConfigurationDataPayload(draft: EventDataDraft, original?: EventConfigurationRecord | null) {
   if (!draft.name.trim() || draft.name.trim().length > 255) throw new Error('Escribe un nombre de hasta 255 caracteres.')
   if (!/^#[0-9A-F]{6}$/i.test(draft.color)) throw new Error('El color debe tener el formato #RRGGBB.')
-  return { ...eventDetailPayload(draft, original || undefined), name: draft.name.trim(), color: draft.color.toUpperCase(), status: draft.status }
+  const details = eventDetailPayload(draft.specific ? {...draft,event_date:'',event_end:''} : draft,original || undefined)
+  const dates = draft.specific ? { session_dates:scheduledPayload(draft.slots || []) } : original?.session_dates?.length ? {session_dates:[]} : {}
+  return { ...details, ...dates, name: draft.name.trim(), color: draft.color.toUpperCase(), status: draft.status }
 }
 export const eventStageDrafts = (layout: EventStageLayout): EventStageDraft[] => layout.stages.map(stage => ({ key: stage.id, id: stage.id, name: stage.name, color: stage.color.toUpperCase(), count: stage.participant_count }))
 export function moveEventStage(stages: EventStageDraft[], key: string, target: string) {

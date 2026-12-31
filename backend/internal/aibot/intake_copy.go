@@ -69,8 +69,11 @@ func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AI
 			}
 		}
 	}
-	if len(available) > 0 && len(available) <= 3 {
+	if len(available) > 0 && len(available) <= domain.MaxEventSessions {
 		msg += "\n• " + strings.Join(available, "\n• ")
+		if len(available) > 1 {
+			msg += "\nPuedes elegir varias fechas."
+		}
 	}
 	if len(available) == 0 && slices.Contains(fields, "participation_date") && !slices.ContainsFunc(c.Sessions, func(s domain.AIAgentSession) bool { return s.ActivityID == r.Activity && !s.Disabled }) {
 		msg += " Aún no tengo una sesión vigente para validar la fecha."
@@ -109,17 +112,51 @@ func activeRequestSession(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c
 	for _, s := range c.Sessions {
 		if s.ID == r.Session && s.ActivityID == r.Activity && !s.Disabled {
 			date, label := sessionDetails(s)
-			return date != "" && date >= c.Today && date == r.Fields["participation_date"] && label == r.SessionLabel
+			return date != "" && date >= c.Today && date == r.Fields["participation_date"] && label == r.SessionLabel && r.CurrentDates(c.Sessions)
 		}
 	}
 	return false
 }
 
+// PartialRequestView projects only the remaining exact choices for a read.
+// Preserve the full participant snapshot for writes, corrections and sharing:
+// a status question must never discard or implicitly reassign earlier dates.
+func PartialRequestView(c domain.AIConversationContext, r domain.AIRequestPerson) (domain.AIRequestPerson, bool) {
+	if (r.State != "pending" && r.State != "reviewed") || len(r.ExtraDates) == 0 || r.Session == "" || r.Fields["participation_date"] == "" {
+		return r, false
+	}
+	selected := []domain.AIRequestDate{{ID: r.Session, Date: r.Fields["participation_date"], Label: r.SessionLabel}}
+	selected = append(selected, r.ExtraDates...)
+	remaining := make([]domain.AIRequestDate, 0, len(selected))
+	for _, d := range selected {
+		for _, slot := range c.Sessions {
+			if slot.ID != d.ID || slot.ActivityID != r.Activity || slot.Disabled {
+				continue
+			}
+			date, label := sessionDetails(slot)
+			if date != "" && date >= c.Today && date == d.Date && label == d.Label {
+				remaining = append(remaining, d)
+				r.Title = slot.Title
+			}
+			break
+		}
+	}
+	if len(remaining) == 0 || len(remaining) == len(selected) {
+		return r, false
+	}
+	r = r.Clone()
+	r.Session, r.SessionLabel = remaining[0].ID, remaining[0].Label
+	r.Fields["participation_date"] = remaining[0].Date
+	r.ExtraDates = remaining[1:]
+	return r, true
+}
+
 func currentRequestDate(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext) string {
+	r, _ = PartialRequestView(c, r)
 	if !activeRequestSession(p, r, c) {
 		return ""
 	}
-	return " para el " + strings.Replace(r.SessionLabel, " · ", " a las ", 1)
+	return " para el " + strings.ReplaceAll(strings.ReplaceAll(r.DateLabels(), " / ", " y el "), " · ", " a las ")
 }
 
 func firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, single bool) string {
@@ -215,11 +252,12 @@ func requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, p
 	var order []string
 	primary := false
 	for _, r := range people {
+		r, _ = PartialRequestView(c, r)
 		if r.Activity != people[0].Activity || r.Group != people[0].Group || r.Kind == "cancellation" ||
 			(r.State != "pending" && r.State != "reviewed") || !activeRequestSession(p, r, c) {
 			return nil
 		}
-		hour := strings.Replace(r.SessionLabel, " · ", " a las ", 1)
+		hour := strings.ReplaceAll(strings.ReplaceAll(r.DateLabels(), " / ", " y el "), " · ", " a las ")
 		group, found := slots[hour]
 		if found && day[hour] != r.Fields["participation_date"] {
 			return nil // same display label from two different years

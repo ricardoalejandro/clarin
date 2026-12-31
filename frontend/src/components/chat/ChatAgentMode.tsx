@@ -1,25 +1,26 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
-import { Bot, Check, ChevronDown, Loader2, UserRound } from 'lucide-react'
+import { Bot, Check, ChevronDown, Loader2, Sparkles, UserRound } from 'lucide-react'
 import { canResumeConversation, type Conversation } from '@/components/bots/agentConversations'
 import { useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
 import ConversationMenu from './ConversationMenu'
 import styles from './ChatAgentMode.module.css'
 
-export type ChatAgentAction = 'takeover' | 'resume'
+export type ChatAgentAction = 'takeover' | 'resume' | 'suggest'
 type Props = {
   version: string
   state: Conversation['state']
   name: string
   detail: string
+  suggestions?: boolean
   compact?: boolean
   busy: boolean
   onOpen?: () => void
   onChange: (action: ChatAgentAction) => void
 }
 
-export function ChatAgentMode({ version, state, name, detail, compact, busy, onOpen, onChange }: Props) {
+export function ChatAgentMode({ version, state, name, detail, suggestions, compact, busy, onOpen, onChange }: Props) {
   const anchor = useRef<HTMLButtonElement>(null)
   const previousEditor = useRef<HTMLElement | null>(null)
   // Invalidate options when the server state changes, without replacing
@@ -30,8 +31,9 @@ export function ChatAgentMode({ version, state, name, detail, compact, busy, onO
   const automatic = state === 'automatic'
   const temporary = state === 'human' || state === 'handoff'
   const locked = !automatic && !canResumeConversation(state)
-  const label = automatic ? 'Agente IA' : 'Mi respuesta'
-  const Icon = busy ? Loader2 : automatic ? Bot : UserRound
+  const suggesting = automatic && !!suggestions
+  const label = suggesting ? 'Sugerencia' : automatic ? 'Agente IA' : 'Mi respuesta'
+  const Icon = busy ? Loader2 : suggesting ? Sparkles : automatic ? Bot : UserRound
   useOperationalOverlayRegistration(open, 'agent-mode-' + id)
 
   useEffect(() => {
@@ -61,7 +63,7 @@ export function ChatAgentMode({ version, state, name, detail, compact, busy, onO
     previousEditor.current = null
     const target = editor?.isConnected && !editor.closest('[inert], [hidden]') ? editor : anchor.current
     target?.focus({ preventScroll: true })
-    if (action === 'resume' ? !automatic : state !== 'paused') onChange(action)
+    if (action === 'resume' ? (!automatic || suggesting) : action === 'suggest' ? !suggesting : state !== 'paused') onChange(action)
   }
 
   const options = [
@@ -71,15 +73,20 @@ export function ChatAgentMode({ version, state, name, detail, compact, busy, onO
         automatic ? 'Pausar el agente en este chat hasta que lo actives.' : 'El agente seguirá en pausa hasta que lo actives.',
     },
     {
-      action: 'resume', label: 'Agente IA', icon: Bot, checked: automatic,
+      action: 'resume', label: 'Agente IA', icon: Bot, checked: automatic && !suggesting,
       description: locked ? 'La atención automática no está disponible.' :
         'Responderá a los próximos mensajes de este chat por WhatsApp.',
+    },
+    {
+      action: 'suggest', label: 'Sugerencia', icon: Sparkles, checked: suggesting,
+      description: locked ? 'Las sugerencias no están disponibles.' :
+        'Revisa o edita cada respuesta antes de enviarla. Los seguimientos aceptados siguen activos.',
     },
   ] as const
 
   return <>
     <button ref={anchor} type="button" className={styles.trigger} data-compact={compact || undefined}
-      data-automatic={automatic || undefined} aria-label={'Modo de respuesta: ' + label}
+      data-automatic={automatic || undefined} data-suggesting={suggesting || undefined} aria-label={'Modo de respuesta: ' + label}
       title={label + (detail ? ' · ' + detail : '')} aria-haspopup="menu" aria-expanded={open}
       aria-disabled={busy || undefined} aria-busy={busy || undefined}
       onPointerDown={() => {

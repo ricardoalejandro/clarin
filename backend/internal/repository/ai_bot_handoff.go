@@ -175,7 +175,7 @@ func (j *AIDelivery) collectBurst(ctx context.Context, q aiBotControlQuery) erro
 		        AND t.pn_jid=m.from_jid AND t.lid_jid=m.wa_inbound_lid
 		    WHERE s.account_id=m.account_id AND s.device_id=m.device_id AND s.session_fingerprint=$4::text))))
 		WHERE src.account_id=$1 AND src.id=$2
-		ORDER BY m.timestamp DESC,m.created_at DESC,m.id DESC`, j.Run.Account, j.Run.ID, j.contextAfter(), j.Line.Session, span, j.scope)
+		ORDER BY m.timestamp DESC,m.created_at DESC,m.id DESC`, j.Run.Account, j.Run.ID, j.inputAfter(), j.Line.Session, span, j.scope)
 	if err != nil {
 		return err
 	}

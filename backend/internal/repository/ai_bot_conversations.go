@@ -11,23 +11,26 @@ import (
 )
 
 type AIBotConversation struct {
-	ReplyFallback         string     `json:"reply_fallback,omitempty"`
-	PauseUntil            *time.Time `json:"pause_until,omitempty"`
-	ChangedAt             *time.Time `json:"changed_at,omitempty"`
-	Processing            bool       `json:"processing"`
-	BotID                 uuid.UUID  `json:"bot_id"`
-	PublicationID         uuid.UUID  `json:"publication_id"`
-	AgentName             string     `json:"agent_name"`
-	HandoffReason         string     `json:"handoff_reason,omitempty"`
-	HandoffStatus         string     `json:"handoff_status,omitempty"`
-	ConfirmationExpiresAt *time.Time `json:"confirmation_expires_at,omitempty"`
-	ID                    uuid.UUID  `json:"id"`
-	Name                  string     `json:"name"`
-	Phone                 string     `json:"phone"`
-	PrivateJID            string     `json:"private_jid,omitempty"`
-	State                 string     `json:"state"`
-	LastAt                *time.Time `json:"last_at"`
-	Version               string     `json:"version"`
+	Follows               []AIFollowSummary `json:"follows,omitempty"`
+	Suggestions           bool              `json:"suggestions,omitempty"`
+	Suggestion            *AISuggestion     `json:"suggestion,omitempty"`
+	ReplyFallback         string            `json:"reply_fallback,omitempty"`
+	PauseUntil            *time.Time        `json:"pause_until,omitempty"`
+	ChangedAt             *time.Time        `json:"changed_at,omitempty"`
+	Processing            bool              `json:"processing"`
+	BotID                 uuid.UUID         `json:"bot_id"`
+	PublicationID         uuid.UUID         `json:"publication_id"`
+	AgentName             string            `json:"agent_name"`
+	HandoffReason         string            `json:"handoff_reason,omitempty"`
+	HandoffStatus         string            `json:"handoff_status,omitempty"`
+	ConfirmationExpiresAt *time.Time        `json:"confirmation_expires_at,omitempty"`
+	ID                    uuid.UUID         `json:"id"`
+	Name                  string            `json:"name"`
+	Phone                 string            `json:"phone"`
+	PrivateJID            string            `json:"private_jid,omitempty"`
+	State                 string            `json:"state"`
+	LastAt                *time.Time        `json:"last_at"`
+	Version               string            `json:"version"`
 	digest                []byte
 	contact               uuid.UUID
 	binding, revision     int64
@@ -62,7 +65,7 @@ func (f AgentConversationFilter) Valid() bool {
 		return false
 	}
 	switch f.Filter {
-	case "", "automatic", "team", "review", "excluded":
+	case "", "automatic", "team", "review", "excluded", "follow", "scheduled", "interested", "silent", "suggestion":
 		return true
 	}
 	return false
@@ -129,7 +132,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 	if filter.Filter != "" {
 		scope = aiBotFilteredScopeSQL
 	}
-	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,c.jid,gate.mode,c.last_message_at,
+	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,c.jid,gate.mode,c.last_message_at,ctl.suggestions,follow.items,
        encode(sha256(convert_to(concat_ws(':',p.id,p.device_id,c.id,c.jid,c.contact_id,c.binding_revision,c.state_version,
           gate.mode,h.revision,held.started_at,held.notice,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight,agent_exclusion.changed_at),'UTF8')),'hex'),
        `+aiBotPeerSQL+`,c.contact_id,c.binding_revision,coalesce(h.revision,0),
@@ -198,7 +201,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
                 OR (c.last_message_at IS NULL AND $12::timestamptz IS NOT NULL)
                 OR (c.last_message_at IS NOT DISTINCT FROM $12 AND c.id>$11))
          ORDER BY c.last_message_at DESC NULLS LAST,c.id LIMIT CASE WHEN $13::text='' THEN $14::int END
-       ) c `+scope+`
+       ) c `+scope+followListSQL+`
        LEFT JOIN LATERAL (
          SELECT result.created_at,result.handoff_reason,result.reply_fallback,result.handoff_action,result.confirmation_expires_at,result.state,
             result.outgoing_id,sent.status,sent.created_at AS sent_created,sent.timestamp AS sent_at,(sent.id IS NULL OR coalesce(sent.is_revoked,false) OR coalesce(sent.is_edited,false)) AS revoked
@@ -208,7 +211,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
             AND result.contact_id=c.contact_id AND result.binding_revision=c.binding_revision
             AND (result.state IN ('handoff','sent','uncertain') OR
                  (result.state='provider_error' AND result.handoff_action IN ('prompt','offer')))
-            AND (ctl.resumed_at IS NULL OR result.created_at>ctl.resumed_at)
+            AND (ctl.context_after IS NULL OR result.created_at>ctl.context_after)
             AND (agent_exclusion.changed_at IS NULL OR result.created_at>agent_exclusion.changed_at)
             AND result.created_at>=now()-interval '24 hours'
          ORDER BY result.created_at DESC,result.id DESC LIMIT 1
@@ -220,7 +223,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
                 AND newer.timestamp>=date_trunc('second',last_turn.sent_at)
                 AND newer.created_at>last_turn.sent_created))
        WHERE p.account_id=$1 AND ((p.bot_id=$3 AND p.id=$4) OR ($8::boolean AND $6::uuid IS NOT NULL)) AND p.active AND `+aiPublishedModelSQL+` AND p.model=ANY($7::text[])
-         AND ($13='' OR gate.mode=$13 OR ($13='team' AND gate.mode IN ('human','paused','handoff'))
+         AND ($13='' OR (gate.mode=$13 AND NOT ($13='automatic' AND ctl.suggestions)) OR ($13='suggestion' AND ctl.suggestions AND gate.mode='automatic') OR ($13='follow' AND follow.items IS NOT NULL) OR ($13='scheduled' AND follow.scheduled AND gate.mode='automatic') OR ($13='interested' AND follow.interested) OR ($13='silent' AND follow.silent) OR ($13='team' AND gate.mode IN ('human','paused','handoff'))
             OR ($13='review' AND gate.mode IN ('pending','protected')))
        ORDER BY c.last_message_at DESC NULLS LAST,c.id LIMIT $14`, actor.Account, actor.User, bot, publication, phone, chat, domain.AIBotModels(), bot == uuid.Nil && publication == uuid.Nil, search, number, before, stamp, filter.Filter, conversationPageSize+1)
 	if err != nil {
@@ -231,7 +234,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 	for rows.Next() {
 		var item AIBotConversation
 		var jid string
-		if err = rows.Scan(&item.ID, &item.Name, &jid, &item.State, &item.LastAt, &item.Version,
+		if err = rows.Scan(&item.ID, &item.Name, &jid, &item.State, &item.LastAt, &item.Suggestions, &item.Follows, &item.Version,
 			&item.digest, &item.contact, &item.binding, &item.revision, &item.BotID, &item.PublicationID, &item.AgentName, &item.HandoffReason, &item.ReplyFallback, &item.HandoffStatus, &item.ConfirmationExpiresAt, &item.Processing, &item.ChangedAt, &item.PauseUntil); err != nil {
 			return nil, err
 		}
@@ -287,6 +290,13 @@ func canChangeAIConversation(state string, take bool) bool {
 }
 
 func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotActor, bot, publication, chat uuid.UUID, version string, take bool) error {
+	return r.SetAIConversationMode(ctx, actor, bot, publication, chat, version, take, false)
+}
+
+func (r *BotRepository) SetAIConversationMode(ctx context.Context, actor AIBotActor, bot, publication, chat uuid.UUID, version string, take, suggest bool) error {
+	if take && suggest {
+		return ErrAIBotControl
+	}
 	if bot == uuid.Nil || publication == uuid.Nil || chat == uuid.Nil {
 		return ErrAIBotControl
 	}
@@ -299,7 +309,8 @@ func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotAc
 			return ErrAIBotControl
 		}
 		row := rows[0]
-		if !canChangeAIConversation(row.State, take) {
+		switching := row.State == "automatic" && !take && row.Suggestions != suggest
+		if !switching && !canChangeAIConversation(row.State, take) {
 			return ErrAIBotControl
 		}
 		if !take {
@@ -327,16 +338,29 @@ func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotAc
 				return err
 			}
 		}
+		if take {
+			if _, err = tx.Exec(ctx, cancelChatFollowSQL, actor.Account, chat); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(ctx, "DELETE FROM ai_agent_suggestions WHERE account_id=$1 AND chat_id=$2", actor.Account, chat); err != nil {
+			return err
+		}
 		// The resume time excludes every already persisted incoming message.
 		// It cannot clear provider uncertainty, a customer opt-out or a
 		// subsequent human response. The key-row lock serializes bot sends.
 		return aiChanged(tx.Exec(ctx, `INSERT INTO ai_bot_chat_controls
-           (account_id,peer_digest,paused,publication_id,chat_id,contact_id,binding_revision,updated_by,resumed_at,updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN NOT $3 THEN clock_timestamp() END,clock_timestamp())
+           (account_id,peer_digest,paused,publication_id,chat_id,contact_id,binding_revision,updated_by,resumed_at,updated_at,suggesting_since,context_after)
+           SELECT $1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN NOT $3 THEN stamp END,stamp,CASE WHEN $10::boolean THEN stamp END,
+             CASE WHEN NOT $11::boolean AND (NOT $3 OR $10) THEN stamp END FROM (SELECT clock_timestamp() AS stamp) v WHERE true
            ON CONFLICT(account_id,peer_digest) DO UPDATE SET paused=EXCLUDED.paused,publication_id=EXCLUDED.publication_id,
              chat_id=EXCLUDED.chat_id,contact_id=EXCLUDED.contact_id,binding_revision=EXCLUDED.binding_revision,
-             resumed_at=EXCLUDED.resumed_at,updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp(),
+             resumed_at=EXCLUDED.resumed_at,suggesting_since=EXCLUDED.suggesting_since,updated_by=EXCLUDED.updated_by,updated_at=clock_timestamp(),
+             context_after=CASE WHEN $11 AND ai_bot_chat_controls.publication_id=EXCLUDED.publication_id
+               AND ai_bot_chat_controls.chat_id=EXCLUDED.chat_id AND ai_bot_chat_controls.contact_id=EXCLUDED.contact_id
+               AND ai_bot_chat_controls.binding_revision=EXCLUDED.binding_revision
+               THEN ai_bot_chat_controls.context_after ELSE EXCLUDED.context_after END,
              revision=ai_bot_chat_controls.revision+1
-           WHERE ai_bot_chat_controls.revision=$9`, actor.Account, row.digest, take, publication, chat, row.contact, row.binding, actor.User, row.revision))
+           WHERE ai_bot_chat_controls.revision=$9`, actor.Account, row.digest, take || suggest, publication, chat, row.contact, row.binding, actor.User, row.revision, suggest, switching))
 	})
 }

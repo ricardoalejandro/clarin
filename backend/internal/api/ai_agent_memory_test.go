@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -59,13 +60,13 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, Role: "admin"})
 		return c.Next()
 	})
-	var modelHistory int
+	var modelHistory, modelSummary int
 	s.registerAIBotProvider(group, func(_ context.Context, _ string, p domain.AIBotProfile, _ string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 		if !strings.Contains(p.RuntimeKnowledge, "Taller Aurora") || strings.Contains(p.RuntimeKnowledge, "private note") ||
 			strings.Contains(p.RuntimeKnowledge, event.String()) || p.RuntimePreferences != "" {
 			t.Error("unexpected trial knowledge or customer preferences")
 		}
-		modelHistory = len(h)
+		modelHistory, modelSummary = len(h), len(p.RuntimeConversation.Summary)
 		return domain.AIBotReply{Text: "Sí."}, nil
 	}, nil)
 	type body = map[string]any
@@ -129,8 +130,26 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 	if trialVersion() != v || modelHistory != 1 {
 		t.Fatal("trial discarded valid continuity")
 	}
+	// This is a single private test with a long client-supplied history,
+	// independent of the live profile and of the three-turn editor.
+	exec(`UPDATE ai_bot_credentials SET private_minute_limit=10 WHERE account_id=$1`, account)
+	transcript := make([]domain.AIBotTurn, 30)
+	for i := range transcript {
+		transcript[i] = domain.AIBotTurn{Question: fmt.Sprintf("Taller de cerámica %d", i), Answer: "Sí."}
+	}
+	transcript[29].Answer = strings.Repeat("a", domain.AIBotMaxReply)
+	trial["history"] = make([]domain.AIBotTurn, domain.AIMaxContextRows+1)
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = []domain.AIBotTurn{{Question: "Texto", Answer: strings.Repeat("a", domain.AIBotMaxReply+1)}}
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = []domain.AIBotTurn{{Day: "2000-01-01", Question: "Texto", Answer: "Ok"}}
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = transcript
+	if trialVersion() != v || modelHistory != 30 || modelSummary != 0 {
+		t.Fatalf("private conversation partition: %d + %d", modelHistory, modelSummary)
+	}
 	exec(`UPDATE events SET location='Sala B' WHERE account_id=$1 AND id=$2`, account, event)
-	if trialVersion() == v || modelHistory != 0 {
+	if trialVersion() == v || modelHistory != 0 || modelSummary != 0 {
 		t.Fatal("trial received expired history")
 	}
 
@@ -208,6 +227,9 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 	m := read(chat.ID, view)
 	if m.Preferences.Detail != "brief" || m.Preferences.EventID != event.String() || m.Source != "customer" || len(m.Turns) != 1 || m.Turns[0].Answer != answer || m.ExpiresAt == nil {
 		t.Fatal("missing verified preferences or history")
+	}
+	if m.UpdatedAt == nil || m.ExpiresAt.Sub(*m.UpdatedAt) != 168*time.Hour {
+		t.Fatal("new explicit preferences must expire seven days after the update")
 	}
 	if foreign := read(sibling.ID, view); foreign.Source != "" || len(foreign.Turns) > 0 {
 		t.Fatal("memory leaked to sibling chat")
@@ -323,6 +345,17 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 	publish(legacy, true)
 	if got := read(sibling.ID, view); got.Preferences.Day != "monday" {
 		t.Fatal("lost preferences after republishing on same verified line")
+	}
+	// Existing records may still carry a 30-day expiry from before the
+	// change. Never wait for the next sweep to stop using those preferences.
+	exec(`UPDATE ai_agent_memory SET updated_at=now()-interval '8 days', expires_at=now()+interval '1 day' WHERE account_id=$1 AND source<>''`, account)
+	if got := read(sibling.ID, view); got.Source != "" || got.ExpiresAt != nil || got.Preferences.Day != "" {
+		t.Fatal("stale legacy preference used past day seven")
+	}
+	check(bots.SweepAI(ctx))
+	check(pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM ai_agent_memory WHERE account_id=$1 AND source<>'')`, account).Scan(&intact))
+	if !intact {
+		t.Fatal("expired legacy preferences retained")
 	}
 	legacy["memory_enabled"] = false
 	publish(legacy, false)

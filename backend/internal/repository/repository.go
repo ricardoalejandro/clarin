@@ -6448,9 +6448,9 @@ func (r *EventRepository) Create(ctx context.Context, e *domain.Event) error {
 		e.TagFormulaType = "simple"
 	}
 	_, err := r.db.Exec(ctx, `
-		INSERT INTO events (id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, created_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-	`, e.ID, e.AccountID, e.FolderID, e.PipelineID, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.TagFormulaMode, e.TagFormula, e.TagFormulaType, e.CreatedBy, e.CreatedAt, e.UpdatedAt)
+		INSERT INTO events (id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, created_by, created_at, updated_at,session_dates)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+	`, e.ID, e.AccountID, e.FolderID, e.PipelineID, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.TagFormulaMode, e.TagFormula, e.TagFormulaType, e.CreatedBy, e.CreatedAt, e.UpdatedAt, e.SessionDates)
 	return err
 }
 
@@ -6462,7 +6462,7 @@ func (r *EventRepository) GetByAccountID(ctx context.Context, accountID uuid.UUI
 		return nil, 0, err
 	}
 
-	selectQuery := `SELECT id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, rule_revision, created_by, created_at, updated_at` + baseQuery + eventListOrder(filter)
+	selectQuery := `SELECT id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, rule_revision, created_by, created_at, updated_at,session_dates` + baseQuery + eventListOrder(filter)
 	if filter.Limit > 0 {
 		selectQuery += fmt.Sprintf(" LIMIT %d", filter.Limit)
 		if filter.Offset > 0 {
@@ -6479,7 +6479,7 @@ func (r *EventRepository) GetByAccountID(ctx context.Context, accountID uuid.UUI
 	var events []*domain.Event
 	for rows.Next() {
 		ev := &domain.Event{}
-		if err := rows.Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt, &ev.SessionDates); err != nil {
 			return nil, 0, err
 		}
 		events = append(events, ev)
@@ -6499,9 +6499,9 @@ func (r *EventRepository) GetByAccountID(ctx context.Context, accountID uuid.UUI
 func (r *EventRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Event, error) {
 	ev := &domain.Event{}
 	err := r.db.QueryRow(ctx, `
-		SELECT id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, rule_revision, created_by, created_at, updated_at
+		SELECT id, account_id, folder_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, rule_revision, created_by, created_at, updated_at,session_dates
 		FROM events WHERE id = $1
-	`, id).Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt)
+	`, id).Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt, &ev.SessionDates)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
@@ -6526,9 +6526,9 @@ func (r *EventRepository) Update(ctx context.Context, e *domain.Event) error {
 	// Rule fields are deliberately excluded. They are versioned and may only be
 	// changed by SaveEventRule after a confirmed impact preview.
 	result, err := r.db.Exec(ctx, `
-		UPDATE events SET name=$1, description=$2, event_date=$3, event_end=$4, location=$5, status=$6, color=$7, pipeline_id=$8, updated_at=$9
+		UPDATE events SET name=$1, description=$2, event_date=$3, event_end=$4, location=$5, status=$6, color=$7, pipeline_id=$8, updated_at=$9,session_dates=$12
 		WHERE id=$10 AND account_id=$11 AND status=$6
-	`, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.PipelineID, e.UpdatedAt, e.ID, e.AccountID)
+	`, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.PipelineID, e.UpdatedAt, e.ID, e.AccountID, e.SessionDates)
 	if err != nil {
 		return err
 	}
@@ -6568,9 +6568,9 @@ func (r *EventRepository) UpdateWithExpectedStatus(ctx context.Context, e *domai
 	}
 	e.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	result, err := tx.Exec(ctx, `
-		UPDATE events SET name=$1,description=$2,event_date=$3,event_end=$4,location=$5,status=$6,color=$7,pipeline_id=$8,updated_at=$9
+		UPDATE events SET name=$1,description=$2,event_date=$3,event_end=$4,location=$5,status=$6,color=$7,pipeline_id=$8,updated_at=$9,session_dates=$13
 		WHERE id=$10 AND account_id=$11 AND status=$12
-	`, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.PipelineID, e.UpdatedAt, e.ID, e.AccountID, expectedStatus)
+	`, e.Name, e.Description, e.EventDate, e.EventEnd, e.Location, e.Status, e.Color, e.PipelineID, e.UpdatedAt, e.ID, e.AccountID, expectedStatus, e.SessionDates)
 	if err != nil {
 		return false, err
 	}
@@ -6598,10 +6598,10 @@ func (r *EventRepository) DuplicateWithStageConfig(ctx context.Context, sourceID
 
 	source := &domain.Event{}
 	if err := tx.QueryRow(ctx, `
-		SELECT id, account_id, pipeline_id, name, description, event_date, event_end, location, color
+		SELECT id, account_id, pipeline_id, name, description, event_date, event_end, location, color,session_dates
 		FROM events
 		WHERE id = $1 AND account_id = $2
-	`, sourceID, accountID).Scan(&source.ID, &source.AccountID, &source.PipelineID, &source.Name, &source.Description, &source.EventDate, &source.EventEnd, &source.Location, &source.Color); err != nil {
+	`, sourceID, accountID).Scan(&source.ID, &source.AccountID, &source.PipelineID, &source.Name, &source.Description, &source.EventDate, &source.EventEnd, &source.Location, &source.Color, &source.SessionDates); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, nil
 		}
@@ -6689,13 +6689,17 @@ func (r *EventRepository) DuplicateWithStageConfig(ctx context.Context, sourceID
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 	}
+	for _, slot := range source.SessionDates {
+		slot.ID = uuid.New()
+		duplicate.SessionDates = append(duplicate.SessionDates, slot)
+	}
 	if duplicate.Color == "" {
 		duplicate.Color = "#3b82f6"
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO events (id, account_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, created_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'',$12,$13,$14,$15)
-	`, duplicate.ID, duplicate.AccountID, duplicate.PipelineID, duplicate.Name, duplicate.Description, duplicate.EventDate, duplicate.EventEnd, duplicate.Location, duplicate.Status, duplicate.Color, duplicate.TagFormulaMode, duplicate.TagFormulaType, duplicate.CreatedBy, duplicate.CreatedAt, duplicate.UpdatedAt); err != nil {
+		INSERT INTO events (id, account_id, pipeline_id, name, description, event_date, event_end, location, status, color, tag_formula_mode, tag_formula, tag_formula_type, created_by, created_at, updated_at,session_dates)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'',$12,$13,$14,$15,$16)
+	`, duplicate.ID, duplicate.AccountID, duplicate.PipelineID, duplicate.Name, duplicate.Description, duplicate.EventDate, duplicate.EventEnd, duplicate.Location, duplicate.Status, duplicate.Color, duplicate.TagFormulaMode, duplicate.TagFormulaType, duplicate.CreatedBy, duplicate.CreatedAt, duplicate.UpdatedAt, duplicate.SessionDates); err != nil {
 		return nil, err
 	}
 
@@ -6753,7 +6757,7 @@ func (r *EventRepository) GetStageNameCounts(ctx context.Context, eventID uuid.U
 
 func (r *EventRepository) GetByContactID(ctx context.Context, accountID, contactID uuid.UUID) ([]*domain.Event, error) {
 	rows, err := r.db.Query(ctx, `
-		SELECT e.id, e.account_id, e.folder_id, e.pipeline_id, e.name, e.description, e.event_date, e.event_end, e.location, e.status, e.color, e.tag_formula_mode, e.tag_formula, e.tag_formula_type, e.rule_revision, e.created_by, e.created_at, e.updated_at
+		SELECT e.id, e.account_id, e.folder_id, e.pipeline_id, e.name, e.description, e.event_date, e.event_end, e.location, e.status, e.color, e.tag_formula_mode, e.tag_formula, e.tag_formula_type, e.rule_revision, e.created_by, e.created_at, e.updated_at,e.session_dates
 		FROM events e
 		WHERE e.account_id = $1 AND EXISTS (
 			SELECT 1 FROM event_participants ep JOIN contacts c ON c.id=ep.contact_id AND c.account_id=e.account_id
@@ -6768,7 +6772,7 @@ func (r *EventRepository) GetByContactID(ctx context.Context, accountID, contact
 	var events []*domain.Event
 	for rows.Next() {
 		ev := &domain.Event{}
-		if err := rows.Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.AccountID, &ev.FolderID, &ev.PipelineID, &ev.Name, &ev.Description, &ev.EventDate, &ev.EventEnd, &ev.Location, &ev.Status, &ev.Color, &ev.TagFormulaMode, &ev.TagFormula, &ev.TagFormulaType, &ev.RuleRevision, &ev.CreatedBy, &ev.CreatedAt, &ev.UpdatedAt, &ev.SessionDates); err != nil {
 			return nil, err
 		}
 		events = append(events, ev)

@@ -292,6 +292,24 @@ func TestVersionedPostgres(t *testing.T) {
 		AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202701060001)`)
 	exec(`ALTER TABLE program_session_observations DROP COLUMN formatted`)
 	exec(previousAgentData)
+	// Exercise the previous catalogue with a manual pause and an earlier
+	// resume. Fail after copying the boundary but before committing the
+	// suggestion migration. Neither the columns nor its ledgers may leak.
+	exec(`INSERT INTO ai_bot_chat_controls
+ (account_id,peer_digest,paused,publication_id,chat_id,contact_id,binding_revision,updated_by,resumed_at)
+ SELECT account_id,decode(repeat('ac',32),'hex'),false,publication_id,chat_id,contact_id,binding_revision,
+ updated_by,'2026-12-01T16:00:00Z' FROM ai_bot_chat_controls WHERE peer_digest=decode(repeat('ab',32),'hex');
+ CREATE TABLE ai_suggestion_costs(conflict boolean)`)
+	if MigratePending(ctx, db, "qa-first") == nil {
+		t.Fatal("accepted incompatible suggestion cost table")
+	}
+	check(`SELECT EXISTS(SELECT FROM schema_migrations WHERE id='202701080001_event_sessions')
+ AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='ai_bot_chat_controls'::regclass AND attname='context_after')
+ AND to_regclass('ai_agent_suggestions') IS NULL
+ AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202701080003_ai_suggestions')
+ AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202701080003)
+ AND EXISTS(SELECT FROM ai_bot_chat_controls WHERE NOT paused AND resumed_at='2026-12-01T16:00:00Z')`)
+	exec(`DROP TABLE ai_suggestion_costs`)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -323,6 +341,16 @@ func TestVersionedPostgres(t *testing.T) {
 	check(migrationChecks["202701060001_observation_format"])
 	check(aiChatRequestsMigrationCheck)
 	check(aiAgentCatalogMigrationCheck)
+	check(aiSuggestionsMigrationCheck)
+	check(eventSessionsCheck)
+	check(`SELECT count(*)=3 FROM goose_db_version WHERE version_id IN (202701080001,202701080003,202701080004) AND is_applied`)
+	check(`SELECT NOT EXISTS(SELECT FROM events WHERE session_dates IS NOT NULL)
+ AND NOT EXISTS(SELECT FROM ai_agent_followups) AND NOT EXISTS(SELECT FROM ai_agent_suggestions)
+ AND NOT EXISTS(SELECT FROM ai_bot_chat_controls WHERE suggesting_since IS NOT NULL)`)
+	check(`SELECT count(*)=1 AND bool_and(NOT paused AND suggesting_since IS NULL
+ AND resumed_at='2026-12-01T16:00:00Z' AND context_after IS NOT DISTINCT FROM resumed_at)
+ FROM ai_bot_chat_controls WHERE peer_digest=decode(repeat('ac',32),'hex')`)
+	exec(`DELETE FROM ai_bot_chat_controls WHERE peer_digest=decode(repeat('ac',32),'hex')`)
 	check(preservedAgentData)
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202701070001,202701070002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202701070001_ai_chat_requests','202701070002_ai_agent_catalog')`)
@@ -536,6 +564,12 @@ func TestVersionedPostgres(t *testing.T) {
 	t.Run("previous agents release startup", func(t *testing.T) { checkPreviousStartup(t, 202701050001) })
 	t.Run("previous limits release startup", func(t *testing.T) { checkPreviousStartup(t, 202701060001) })
 	t.Run("previous observation release startup", func(t *testing.T) { checkPreviousStartup(t, 202701070001) })
+	t.Run("previous catalog release startup", func(t *testing.T) { checkPreviousStartup(t, 202701080001) })
+	exec(`ALTER INDEX ai_follow_due RENAME TO missing_follow`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("missing follow-up queue index accepted")
+	}
+	exec(`ALTER INDEX missing_follow RENAME TO ai_follow_due`)
 	exec(`ALTER INDEX ai_chat_requests_pending RENAME TO missing_queue`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("absent pending request index accepted")
