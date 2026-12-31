@@ -67,7 +67,7 @@ func (r *BotRepository) AgentSignals(ctx context.Context, j *AIDelivery) (AIAgen
 	    AND ctl.resumed_at IS NOT DISTINCT FROM $17::timestamptz)
 	GROUP BY peer.lid_jid`, j.Run.Account, j.Run.ID, "generating", domain.AIBotModels(), ids,
 		j.Line.DeviceID, j.Line.Provider, j.Line.Session, j.JID, j.Incoming, j.Chat, j.BindingRevision,
-		j.Line.Binding, j.Line.Generation, j.Line.Phone, j.Bot, j.ResumedAt, j.contextAfter(), j.burstSeconds()).Scan(&target.PresenceJID, &target.MessageIDs)
+		j.Line.Binding, j.Line.Generation, j.Line.Phone, j.Bot, j.ResumedAt, j.inputAfter(), j.burstSeconds()).Scan(&target.PresenceJID, &target.MessageIDs)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && len(target.MessageIDs) != len(ids) {
 		return AIAgentSignals{}, ErrAIBotConflict
 	}

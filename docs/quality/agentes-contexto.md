@@ -4,7 +4,7 @@ Una academia puede contestar «¿Necesito un asesor para inscribirme?» sin tran
 
 ## Diseño
 
-- **Interpretar el contexto.** El modelo elegido recibe la consulta, hasta tres intercambios recientes válidos y, por separado, los datos de referencia del agente. La petición a OpenAI incluye la evaluación de seguridad, la intención, el texto y el índice de imagen en un esquema cerrado. El cliente no tiene acceso a herramientas. No se consulta a un segundo proveedor.
+- **Interpretar el contexto.** El modelo elegido recibe la consulta, el historial elegible según el volumen y periodo del agente y, por separado, los datos de referencia del agente. La petición a OpenAI incluye la evaluación de seguridad, la intención, el texto y el índice de imagen en un esquema cerrado. El cliente no tiene acceso a herramientas. No se consulta a un segundo proveedor.
 - **Reconocer el consentimiento.** El servidor solo añade las opciones de aceptación, rechazo y duda al esquema de la IA cuando existe una pregunta de pase vigente. Le facilita esa pregunta como dato separado del historial. El modelo interpreta la respuesta completa, incluidas correcciones y cambios de tema. Una aceptación o un rechazo deben citar todo el turno actual. La cita solo se usa durante ese proceso. No se guarda en el registro de ejecución ni se devuelve al navegador.
 - **Comprobar la acción.** Clarín verifica la vigencia, la línea, la conversación, la publicación, el turno citado y el aviso autorizado. Si se cita otro mensaje, aunque sea en una de varias entradas seguidas, no hay pase. Las comprobaciones se repiten al enviar. La prueba privada utiliza un comprobante ligado al operador, la cuenta, el borrador y la versión de la clave, válido solo en la simulación.
 - **Atender los fallos.** Si la respuesta es ambigua o la cita está incompleta, se repite la pregunta. Si el modelo falla al interpretar una confirmación, se avisa al cliente sin derivarlo. Si se ha agotado el cupo, se comunica la indisponibilidad como máximo una vez por chat cada diez minutos. La protección ante ecos, bajas y credenciales sigue activa.
@@ -35,6 +35,25 @@ La clasificación por modelo es probabilística. La coincidencia de la cita demu
 | No, gracias. | Oferta pendiente | Continúa la atención automática. |
 
 Los contratos de transporte con respuestas simuladas comprueban las decisiones permitidas, el aislamiento y el número de llamadas. Para medir la interpretación real hay que repetir los ejemplos con el modelo y los datos publicados de cada negocio en un ensayo privado. Un ensayo con OpenAI consume saldo y parte del cupo compartido.
+
+## Cambios de modo y seguimiento
+
+Usa dos cuentas sintéticas y un transporte de prueba que registre los intentos de envío. Las pruebas de navegador simulan la API. Las de integración guardan decisiones, topes y mensajes ficticios en PostgreSQL. Nunca conectes esta batería a una línea con clientes.
+
+| Caso | Resultado que debe observarse |
+| --- | --- |
+| Primer mensaje privado elegible | Agente IA responde. Se mantienen el piloto, las pausas y las excepciones de la publicación. |
+| Cambiar a Sugerencia desde Chats o el chat de Eventos | Aparece una propuesta aparte del borrador del operador. El envío requiere aprobación y conserva el modo. |
+| Regenerar, cambiar de chat, recibir otro mensaje o esperar cinco minutos | No se puede aprobar la propuesta anterior desde otra conversación ni después de que pierda vigencia. |
+| Doble aprobación o dos operadores simultáneos | Como máximo un intento de envío. Los textos que afectan al consentimiento se conservan íntegros. |
+| «Me interesa el taller» o «Sí, usa este WhatsApp para mi solicitud» | Esas frases por sí mismas no autorizan el seguimiento. La configuración inicial de seguimiento tampoco produce envíos. |
+| «¿Me puedes recordar mañana a las seis de la tarde el taller?» | Con el seguimiento publicado y horario compatible, admite una sola revisión. La IA puede optar por cerrar la consulta. |
+| Confirmar en Conversaciones un permiso obtenido para una secuencia | La segunda revisión recibe el mensaje anterior. La secuencia se detiene al agotar los momentos configurados. |
+| Pasar de Agente IA a Sugerencia con revisión pendiente | El seguimiento autorizado sigue siendo automático. Mi respuesta o una intervención humana lo detienen. |
+| Respuesta entrante, baja, exclusión retirada, cambio de publicación, olvido de memoria o fallo de proveedor | El trabajo antiguo no vuelve a enviar. Un resultado incierto requiere revisión manual. |
+| Dos intercambios extensos frente a muchos saludos breves | La evaluación de compactación depende del volumen estimado. No aparece una llamada adicional solo para resumir. |
+
+Comprueba además el horario de Lima, la ventana de 24 horas en Chat API y el consumo compartido. Una revisión que llega al modelo consume cupo incluso si la IA decide cerrar el seguimiento.
 
 ## Criterios externos consultados
 

@@ -21,7 +21,14 @@ const live: Publication = {
   daily_limit: 50,
   activated_at: '2026-12-29T19:20:00Z',
 }
-const props = { account: 'a', user: 'u', bot: 'b', live, onClose: vi.fn(), onAccessFailure: vi.fn(() => false) }
+const props = {
+  account: 'a',
+  user: 'u',
+  bot: 'b',
+  live,
+  onClose: vi.fn(),
+  onAccessFailure: vi.fn(() => false),
+}
 const ana = { id: 'ana', name: 'Ana', phone: '51900000002', version: 'c'.repeat(64), state: 'automatic' }
 const jose = { ...ana, id: 'jose', name: 'José', phone: '51900000003' }
 const server = '2026-12-30T20:35:00Z'
@@ -148,7 +155,12 @@ it('espera confirmación, prolonga sin reenviar y retira una versión obsoleta a
   fireEvent.click(button)
   expect(api).toHaveBeenCalledTimes(2)
   expect(api.mock.calls[1][0]).toBe('/api/ai-bots/b/conversations/ana')
-  expect(body(1)).toEqual({ action: 'takeover', version: item.version, confirmed: true, publication_id: live.id })
+  expect(body(1)).toEqual({
+    action: 'takeover',
+    version: item.version,
+    confirmed: true,
+    publication_id: live.id,
+  })
   await act(async () => write.resolve({ success: false, status: 409 }))
   expect(screen.getByRole('alert').textContent).toContain('cambió')
   expect(screen.queryByText('Reanudar')).toBeNull()
@@ -175,9 +187,9 @@ it('usa el reloj del servidor incluso tras cerrar la confirmación y no sondea i
 })
 
 it('descarta estados y fechas inválidos antes de habilitar acciones y fecha según Lima', () => {
-  expect(validConversationPage(page([{ ...ana, state: 'unknown' }]).data as ConversationPage, 'a', live.id)).toBe(
-    false
-  )
+  expect(
+    validConversationPage(page([{ ...ana, state: 'unknown' }]).data as ConversationPage, 'a', live.id)
+  ).toBe(false)
   expect(
     validConversationPage(page([{ ...ana, changed_at: 'invalid' }]).data as ConversationPage, 'a', live.id)
   ).toBe(false)
@@ -211,4 +223,55 @@ it('retira los datos anteriores en cuanto se interrumpe el acceso', async () => 
   expect(props.onAccessFailure).toHaveBeenLastCalledWith(denied, { action: 'conversations' })
   expect(screen.queryByText('Ana')).toBeNull()
   expect(screen.queryByText('Tomar control')).toBeNull()
+})
+
+it('maximiza sin perder la consulta y pide consentimiento para iniciar una secuencia', async () => {
+  const follow = {
+    id: 'follow1',
+    version: 'stamp1',
+    status: 'waiting',
+    title: 'Taller abierto',
+    reason: 'permission',
+    due_at: null,
+    expires_at: '2027-01-02T17:00:00Z',
+    attempts: 0,
+    timeline: [{ event: 'permission', at: server }],
+  }
+  api.mockResolvedValue(page([{ ...ana, follows: [follow] }]))
+  render(<BotConversations {...props} />)
+  await tick()
+  input('Ana')
+  await tick(500)
+  click('Maximizar conversaciones')
+  expect(screen.getByLabelText('Buscar por nombre o teléfono')).toHaveProperty('value', 'Ana')
+  click('Restaurar tamaño')
+  fireEvent.change(screen.getByLabelText('Filtrar por seguimiento'), { target: { value: 'interested' } })
+  await tick()
+  expect(body(2).filter).toBe('interested')
+  fireEvent.click(screen.getByRole('button', { name: /Taller abierto/ }))
+  click('Confirmar autorización')
+  expect(api).toHaveBeenCalledTimes(3)
+  click('Confirmar permiso')
+  await tick()
+  expect(api.mock.calls[3][0]).toBe('/api/ai-bots/b/followup')
+  expect(body(3)).toEqual({
+    id: 'follow1',
+    action: 'authorize',
+    chat_id: 'ana',
+    publication_id: 'live',
+    version: 'stamp1',
+    confirmed: true,
+  })
+})
+
+it('cambia a sugerencia desde las opciones de la conversación', async () => {
+  api.mockResolvedValueOnce(page()).mockResolvedValue(page([{ ...ana, suggestions: true }]))
+  render(<BotConversations {...props} />)
+  await tick()
+  click('Opciones de Ana')
+  fireEvent.click(screen.getAllByRole('button', { name: 'Sugerencia' }).at(-1)!)
+  click('Usar sugerencias')
+  await tick()
+  expect(body(1).action).toBe('suggest')
+  expect(screen.getByText(/El equipo revisa cada respuesta/)).toBeTruthy()
 })

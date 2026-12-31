@@ -46,8 +46,10 @@ func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResp
 	bots.Post("/:id/activate", s.activateAIBot)
 	bots.Post("/:id/pause", s.pauseAIBot)
 	bots.Post("/:id/exclusions", s.aiAgentExclusions)
+	bots.Post("/:id/followup", s.changeFollow)
 	bots.Post("/:id/conversations", s.listAIBotConversations)
 	bots.Post("/:id/conversations/:chat", s.controlAIBotConversation)
+	bots.Post("/:id/conversations/:chat/suggestion", s.reviewAISuggestion)
 }
 
 func aiActor(c *fiber.Ctx) repository.AIBotActor {
@@ -454,6 +456,15 @@ func (s *Server) getAIBotConversation(c *fiber.Ctx) error {
 	if err != nil {
 		return aiFailure(c, err)
 	}
+	if row != nil && row.State == "automatic" && row.Suggestions && !row.Processing {
+		cipher, err := s.cloudTokenCipher()
+		if err != nil {
+			return aiFailure(c, err)
+		}
+		if err = s.repos.Bot.AttachAISuggestion(ctx, cipher, actor, row); err != nil {
+			return aiFailure(c, err)
+		}
+	}
 	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "conversation": row})
 }
 
@@ -487,13 +498,13 @@ func (s *Server) controlAIBotConversation(c *fiber.Ctx) error {
 	id, err := uuid.Parse(c.Params("id"))
 	chat, e := uuid.Parse(c.Params("chat"))
 	if err != nil || e != nil || id == uuid.Nil || chat == uuid.Nil || !aiJSON(c, &in, 512) || in.Publication == uuid.Nil ||
-		len(in.Version) != 64 || strings.Trim(in.Version, "0123456789abcdef") != "" || (in.Action != "takeover" && in.Action != "resume") || !in.Confirmed {
+		len(in.Version) != 64 || strings.Trim(in.Version, "0123456789abcdef") != "" || (in.Action != "takeover" && in.Action != "resume" && in.Action != "suggest") || !in.Confirmed {
 		return aiBad(c, 400, "Confirma la acción para esta conversación.")
 	}
 	actor := aiActor(c)
 	ctx, cancel := context.WithTimeout(c.Context(), 8*time.Second)
 	defer cancel()
-	if err = s.repos.Bot.ControlAIConversation(ctx, actor, id, in.Publication, chat, in.Version, in.Action == "takeover"); err != nil {
+	if err = s.repos.Bot.SetAIConversationMode(ctx, actor, id, in.Publication, chat, in.Version, in.Action == "takeover", in.Action == "suggest"); err != nil {
 		return aiFailure(c, err)
 	}
 	return c.JSON(fiber.Map{"success": true, "account_id": actor.Account, "publication_id": in.Publication})

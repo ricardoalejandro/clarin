@@ -11743,15 +11743,16 @@ func (s *Server) handleCreateEvent(c *fiber.Ctx) error {
 	accountID := c.Locals("account_id").(uuid.UUID)
 	userID := c.Locals("user_id").(uuid.UUID)
 	var req struct {
-		Name        string     `json:"name"`
-		Description *string    `json:"description"`
-		EventDate   *time.Time `json:"event_date"`
-		EventEnd    *time.Time `json:"event_end"`
-		Location    *string    `json:"location"`
-		Color       string     `json:"color"`
-		Status      string     `json:"status"`
-		PipelineID  *string    `json:"pipeline_id"`
-		FolderID    *uuid.UUID `json:"folder_id"`
+		Name         string                `json:"name"`
+		Description  *string               `json:"description"`
+		SessionDates []domain.EventSession `json:"session_dates"`
+		EventDate    *time.Time            `json:"event_date"`
+		EventEnd     *time.Time            `json:"event_end"`
+		Location     *string               `json:"location"`
+		Color        string                `json:"color"`
+		Status       string                `json:"status"`
+		PipelineID   *string               `json:"pipeline_id"`
+		FolderID     *uuid.UUID            `json:"folder_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -11794,6 +11795,9 @@ func (s *Server) handleCreateEvent(c *fiber.Ctx) error {
 		Color:       req.Color,
 		Status:      status,
 		CreatedBy:   &userID,
+	}
+	if err := event.SetSessions(req.SessionDates); err != nil {
+		return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
 	}
 	if req.PipelineID != nil {
 		pid, parseErr := uuid.Parse(*req.PipelineID)
@@ -11858,15 +11862,16 @@ func (s *Server) handleUpdateEvent(c *fiber.Ctx) error {
 		return writeEventMembershipError(c, repository.ErrEventMembershipFrozen)
 	}
 	var req struct {
-		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
-		Name              *string    `json:"name"`
-		Description       *string    `json:"description"`
-		EventDate         *time.Time `json:"event_date"`
-		EventEnd          *time.Time `json:"event_end"`
-		Location          *string    `json:"location"`
-		Color             *string    `json:"color"`
-		Status            *string    `json:"status"`
-		PipelineID        *string    `json:"pipeline_id"`
+		SessionDates      []domain.EventSession `json:"session_dates"`
+		ExpectedUpdatedAt *time.Time            `json:"expected_updated_at"`
+		Name              *string               `json:"name"`
+		Description       *string               `json:"description"`
+		EventDate         *time.Time            `json:"event_date"`
+		EventEnd          *time.Time            `json:"event_end"`
+		Location          *string               `json:"location"`
+		Color             *string               `json:"color"`
+		Status            *string               `json:"status"`
+		PipelineID        *string               `json:"pipeline_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"success": false, "error": "Invalid request"})
@@ -11882,11 +11887,26 @@ func (s *Server) handleUpdateEvent(c *fiber.Ctx) error {
 	if _, present := supplied["description"]; present {
 		event.Description = req.Description
 	}
-	if _, present := supplied["event_date"]; present {
-		event.EventDate = req.EventDate
+	_, explicit := supplied["session_dates"]
+	_, editsStart := supplied["event_date"]
+	_, editsEnd := supplied["event_end"]
+	if explicit {
+		if req.SessionDates == nil || req.ExpectedUpdatedAt == nil {
+			return c.Status(422).JSON(fiber.Map{"success": false, "error": "Actualiza el evento antes de cambiar las fechas."})
+		}
+		if err := event.SetSessions(req.SessionDates); err != nil {
+			return c.Status(422).JSON(fiber.Map{"success": false, "error": err.Error()})
+		}
+	} else if len(event.SessionDates) > 0 && (editsStart || editsEnd) {
+		return c.Status(409).JSON(fiber.Map{"success": false, "error": "Este evento utiliza fechas específicas. Actualiza la configuración antes de editarlo."})
 	}
-	if _, present := supplied["event_end"]; present {
-		event.EventEnd = req.EventEnd
+	if len(event.SessionDates) == 0 {
+		if editsStart {
+			event.EventDate = req.EventDate
+		}
+		if editsEnd {
+			event.EventEnd = req.EventEnd
+		}
 	}
 	if _, present := supplied["location"]; present {
 		event.Location = req.Location

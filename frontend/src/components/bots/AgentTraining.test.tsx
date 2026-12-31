@@ -116,6 +116,19 @@ describe('Agentes IA', () => {
       expect(validProposal({ ...proposal, profile: { ...proposal.profile, conversation_context: v } }, input)).toBe(false)
     }
   })
+  it('muestra el presupuesto vigente y recalcula cuándo se compacta', () => {
+    const onChange = vi.fn()
+    const view = render(<MemorySettings profile={start} onChange={onChange} />)
+    expect(screen.getByText(/Desde 9,000 tokens · 75 %/)).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Periodo de conversación' })).toHaveValue('10080')
+    const volume = screen.getByRole('combobox', { name: 'Volumen de conversación' })
+    expect(volume).toHaveValue('12000')
+    fireEvent.change(volume, { target: { value: '8000' } })
+    const next = { ...defaultContext, tokens: 8000 }
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: next })
+    view.rerender(<MemorySettings profile={{ ...start, conversation_context: next }} onChange={onChange} />)
+    expect(screen.getByText(/Desde 6,000 tokens · 75 %/)).toBeInTheDocument()
+  })
   it('cambia y restablece solo el contexto sin alterar preferencias o periodos personalizados', () => {
     const conversation_context = { recent: 3, compact: 0, recall: 0, minutes: 90 }
     const onChange = vi.fn()
@@ -124,10 +137,13 @@ describe('Agentes IA', () => {
     expect(period).toHaveValue('90')
     fireEvent.change(period, { target: { value: '60' } })
     expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { ...conversation_context, minutes: 60 } })
-    const compact = screen.getByRole('slider', { name: 'Resumen automático' })
+    const compact = screen.getByRole('slider', { name: 'Buscar en el historial' })
     expect(compact).toHaveAttribute('aria-valuetext', 'Desactivado')
-    fireEvent.change(compact, { target: { value: '15' } })
-    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { ...conversation_context, compact: 15 } })
+    fireEvent.change(compact, { target: { value: '2' } })
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { ...conversation_context, recall: 2 } })
+    const volume = screen.getByRole('combobox', { name: /Volumen de conversación/ })
+    fireEvent.change(volume, { target: { value: '16000' } })
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { tokens: 16000, minutes: 90, recall: 0 } })
     click('Restablecer contexto predeterminado')
     expect(onChange).toHaveBeenLastCalledWith({ conversation_context: defaultContext })
     expect(screen.getByRole('switch', { name: 'Recordar preferencias' })).toBeChecked()

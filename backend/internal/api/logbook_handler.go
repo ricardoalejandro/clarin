@@ -272,13 +272,17 @@ func (s *Server) handleAutoCreateLogbooks(c *fiber.Ctx) error {
 	}
 	actor := c.Locals("user_id").(uuid.UUID)
 	if c.QueryBool("preview") {
-		preview, err := s.repos.Logbook.AutoCreatePreview(c.Context(), account, event, *ev.EventDate, *end)
+		preview, err := s.repos.Logbook.AutoCreatePreview(c.Context(), account, event, *ev.EventDate, *end, ev.SessionDates...)
 		if err != nil {
 			return writeLogbookError(c, err)
 		}
+		preview["schedule_version"] = ev.UpdatedAt.UTC().Format(time.RFC3339Nano)
 		return c.JSON(preview)
 	}
-	created, err := s.repos.Logbook.AutoCreateFromDateRange(c.Context(), event, account, *ev.EventDate, *end, &actor)
+	if version := c.Query("schedule_version"); (version != "" || len(ev.SessionDates) > 0) && version != ev.UpdatedAt.UTC().Format(time.RFC3339Nano) {
+		return c.Status(409).JSON(fiber.Map{"error": "Las fechas cambiaron. Vuelve a revisar las bitácoras."})
+	}
+	created, err := s.repos.Logbook.CreateForSchedule(c.Context(), ev, *end, &actor)
 	if err != nil {
 		return writeLogbookError(c, err)
 	}

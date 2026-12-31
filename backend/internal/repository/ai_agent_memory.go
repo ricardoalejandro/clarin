@@ -3,12 +3,14 @@ package repository
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/naperu/clarin/internal/aibot"
 	"github.com/naperu/clarin/internal/domain"
 )
 
@@ -28,6 +30,7 @@ type aiMemoryRuntime struct {
 	scope            []byte
 	memoryVersion    uuid.UUID
 	clearedAt        *time.Time
+	historyAfter     *time.Time
 	memory           AIAgentMemory
 	knowledgeVersion string
 	historyVersions  []string
@@ -37,10 +40,20 @@ type aiMemoryRuntime struct {
 }
 
 func (j *AIDelivery) contextAfter() *time.Time {
-	if j.clearedAt != nil && (j.ResumedAt == nil || j.clearedAt.After(*j.ResumedAt)) {
+	if j.clearedAt != nil && (j.historyAfter == nil || j.clearedAt.After(*j.historyAfter)) {
 		return j.clearedAt
 	}
-	return j.ResumedAt
+	return j.historyAfter
+}
+
+// Keep unanswered fragments and signals on the current side of a mode
+// change, even when earlier approved exchanges remain valid history.
+func (j *AIDelivery) inputAfter() *time.Time {
+	after := j.contextAfter()
+	if j.ResumedAt != nil && (after == nil || j.ResumedAt.After(*after)) {
+		return j.ResumedAt
+	}
+	return after
 }
 
 // Parameterized by the publication p and its verified private chat c.
@@ -55,11 +68,13 @@ func (j *AIDelivery) resolveMemoryBoundary(ctx context.Context, tx pgx.Tx) error
 	m.Enabled = j.Profile.MemoryEnabled
 	var fresh bool
 	err := tx.QueryRow(ctx, `SELECT k.scope_digest,coalesce(m.version,'00000000-0000-0000-0000-000000000000'::uuid),
-        greatest(m.context_after,x.changed_at,ctx.cleared_at,c.ai_recall_after),coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
-        coalesce(m.event_id::text,''),coalesce(m.source,''),m.updated_at,m.expires_at,coalesce(m.expires_at>clock_timestamp(),false)
+        greatest(m.context_after,x.changed_at,ctx.cleared_at,c.ai_recall_after),h.context_after,coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
+        coalesce(m.event_id::text,''),coalesce(m.source,''),m.updated_at,least(m.expires_at,m.updated_at+interval '168 hours'),coalesce(least(m.expires_at,m.updated_at+interval '168 hours')>clock_timestamp(),false)
         FROM ai_bot_publications p
         JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$3 AND c.binding_revision=$4 AND c.jid=$5
         CROSS JOIN LATERAL (SELECT `+aiAgentScopeSQL+` AS scope_digest) k
+        LEFT JOIN ai_bot_chat_controls h ON h.account_id=p.account_id AND h.peer_digest=`+aiBotPeerSQL+`
+            AND h.publication_id=p.id AND h.chat_id=c.id AND h.contact_id=c.contact_id AND h.binding_revision=c.binding_revision
         LEFT JOIN ai_agent_memory m ON m.account_id=p.account_id AND m.bot_id=p.bot_id AND m.scope_digest=k.scope_digest
         LEFT JOIN LATERAL (SELECT max(a.cleared_at) AS cleared_at FROM ai_agent_context a
              WHERE a.account_id=p.account_id AND a.bot_id=p.bot_id AND a.chat_id=c.id) ctx ON true
@@ -71,7 +86,7 @@ func (j *AIDelivery) resolveMemoryBoundary(ctx context.Context, tx pgx.Tx) error
                     SELECT FROM messages incoming WHERE incoming.account_id=r.account_id AND incoming.chat_id=c.id
                      AND incoming.id=$7 AND incoming.id=r.incoming_id AND incoming.created_at>greatest(m.context_after,ctx.cleared_at)
                      AND incoming.timestamp>greatest(m.context_after,ctx.cleared_at)))))`,
-		j.Run.Account, j.Bot, j.Chat, j.BindingRevision, j.JID, optionalAgentID(j.Run.ID), optionalAgentID(j.Incoming)).Scan(&j.scope, &j.memoryVersion, &j.clearedAt,
+		j.Run.Account, j.Bot, j.Chat, j.BindingRevision, j.JID, optionalAgentID(j.Run.ID), optionalAgentID(j.Incoming)).Scan(&j.scope, &j.memoryVersion, &j.clearedAt, &j.historyAfter,
 		&m.Preferences.Language, &m.Preferences.Tone, &m.Preferences.Detail, &m.Preferences.Day, &m.Preferences.EventID,
 		&m.Source, &m.UpdatedAt, &m.ExpiresAt, &fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -104,6 +119,13 @@ func (j *AIDelivery) resolveAgentContext(ctx context.Context, tx pgx.Tx, expecte
 		return err
 	}
 	j.knowledgeVersion = j.historyVersions[0]
+	// Scope compaction to the same authenticated recipient, publication and
+	// active knowledge, including reset and preference boundaries.
+	owner, err := json.Marshal([]any{j.scope, j.publication, j.knowledgeVersion, j.memoryVersion, j.contextAfter(), j.Profile.ContextLimits()})
+	if err != nil {
+		return err
+	}
+	j.Profile.RuntimeConversation.ContextOwner = sha256.Sum256(owner)
 	if m.Preferences.eventName(m.Events) == "" {
 		m.Preferences.EventID = ""
 	}
@@ -169,7 +191,7 @@ func (j *AIDelivery) writeMemory(ctx context.Context, tx pgx.Tx, prefs AIAgentPr
         (account_id,bot_id,scope_digest,language,tone,detail,preferred_day,event_id,source,updated_at,expires_at,context_after)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::text,
           CASE WHEN $9::text<>'' THEN coalesce($10::timestamptz,now()) END,
-          CASE WHEN $9::text='' THEN now()+interval '1 hour' ELSE coalesce($11::timestamptz,now()+interval '720 hours') END,
+          CASE WHEN $9::text='' THEN now()+interval '1 hour' ELSE coalesce($11::timestamptz,now()+interval '168 hours') END,
           CASE WHEN $12::boolean THEN now() ELSE $13::timestamptz END)
         ON CONFLICT (account_id,bot_id,scope_digest) DO UPDATE SET version=gen_random_uuid(),
           language=EXCLUDED.language,tone=EXCLUDED.tone,detail=EXCLUDED.detail,preferred_day=EXCLUDED.preferred_day,
@@ -180,7 +202,7 @@ func (j *AIDelivery) writeMemory(ctx context.Context, tx pgx.Tx, prefs AIAgentPr
 
 func (r *BotRepository) sweepAIMemory(ctx context.Context) error {
 	_, err := r.db.Exec(ctx, `WITH stale AS (
-        SELECT account_id,bot_id,scope_digest FROM ai_agent_memory WHERE expires_at<=now()
+        SELECT account_id,bot_id,scope_digest FROM ai_agent_memory WHERE (expires_at<=now() OR updated_at<=now()-interval '168 hours')
           AND (context_after IS NULL OR context_after<now()-interval '30 minutes')
         ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED)
         DELETE FROM ai_agent_memory m USING stale s WHERE m.account_id=s.account_id
@@ -227,7 +249,8 @@ func loadAIMemory(ctx context.Context, tx pgx.Tx, actor AIBotActor, bot, publica
 	}
 	row := rows[0]
 	j := &AIDelivery{Run: AIRun{Account: actor.Account}, Bot: bot, Chat: chat, BindingRevision: row.binding, JID: row.address()}
-	err = tx.QueryRow(ctx, `SELECT p.profile, ctl.resumed_at,
+	j.publication = publication
+	err = tx.QueryRow(ctx, `SELECT p.profile, coalesce(ctl.resumed_at,ctl.suggesting_since),
         coalesce((SELECT r.id FROM ai_bot_runs r WHERE r.account_id=p.account_id AND r.publication_id=p.id AND r.chat_id=c.id
             AND r.contact_id=c.contact_id AND r.binding_revision=c.binding_revision AND r.state='sent'
             AND r.created_at>=now()-interval '7 days' ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'00000000-0000-0000-0000-000000000000'::uuid)
@@ -254,11 +277,10 @@ func loadAIMemory(ctx context.Context, tx pgx.Tx, actor AIBotActor, bot, publica
 			return nil, err
 		}
 	}
-	j.memory.Turns = j.History
+	j.memory.Turns, j.memory.Summary = aibot.PreviewMemory(j.Profile, j.History)
 	if j.memory.Turns == nil {
 		j.memory.Turns = []domain.AIBotTurn{}
 	}
-	j.memory.Summary = j.Profile.RuntimeConversation.Summary
 	// Bind destructive commands to the precise conversation and context
 	// reviewed. A new answer or rescheduled event requires a fresh review.
 	v, err := json.Marshal([]any{row.Version, j.scope, j.memoryVersion, j.knowledgeVersion, j.memory})

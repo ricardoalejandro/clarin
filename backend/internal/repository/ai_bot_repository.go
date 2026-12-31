@@ -99,6 +99,12 @@ const aiBotLinesSQL = `SELECT d.account_id,d.id,coalesce(d.name,'') AS name,d.pr
 const aiDraftModelSQL = `coalesce(nullif(b.profile->>'model',''),'` + domain.DefaultAIBotModel + `')`
 const aiPublishedModelSQL = `p.model=coalesce(nullif(p.profile->>'model',''),'` + domain.DefaultAIBotModel + `')`
 
+// Each regeneration replaces the original run's request timestamp. Include
+// the prior, already billed attempts in both limits and operator counters.
+const aiConsumptionSQL = `(SELECT account_id,bot_id,publication_id,chat_id,requested_at FROM ai_bot_runs
+   UNION ALL SELECT c.account_id,r.bot_id,r.publication_id,r.chat_id,c.requested_at
+     FROM ai_suggestion_costs c JOIN ai_bot_runs r ON r.account_id=c.account_id AND r.id=c.run_id)`
+
 const aiBotToday = `(date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`
 
 func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBotOverview, error) {
@@ -110,7 +116,7 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
 	view := &AIBotOverview{Bots: []domain.AIBot{}, Lines: []domain.AIBotLine{}}
 	l := &view.Limits
 	err = tx.QueryRow(ctx, `SELECT coalesce(k.revision,0),k.ciphertext IS NOT NULL,`+aiLimitsColumns+`,
-        (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+`),
+        (SELECT count(*) FROM `+aiConsumptionSQL+` r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+`),
         (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+` AND publication_id IS NULL),
         (SELECT ai_nueva_acropolis_enabled FROM accounts WHERE id=a.account_id)
         FROM (`+aiBotAdminSQL+`) a LEFT JOIN ai_bot_credentials k ON k.account_id=a.account_id
@@ -158,7 +164,7 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
         FROM ai_bots b LEFT JOIN ai_bot_publications p ON p.account_id=b.account_id AND p.bot_id=b.id
         -- A message queued yesterday can consume today's allowance.
         LEFT JOIN (
-          SELECT bot_id,count(*) AS requests FROM ai_bot_runs
+          SELECT bot_id,count(*) AS requests FROM `+aiConsumptionSQL+` usage
           WHERE account_id=$1 AND requested_at>=`+aiBotToday+` AND publication_id IS NOT NULL
           GROUP BY bot_id
         ) spend ON spend.bot_id=b.id
@@ -432,7 +438,7 @@ func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid
 		count(*) FILTER (WHERE requested_at>=short) AS minute_count,
 		count(*) FILTER (WHERE requested_at>=short AND publication_id IS NULL) AS private_minute,
 		count(*) FILTER (WHERE requested_at>=long AND chat_id=$3::uuid) AS conversation
-	    FROM ai_bot_runs CROSS JOIN bounds WHERE account_id=$1 AND requested_at>=least(today,long)
+	    FROM `+aiConsumptionSQL+` costs CROSS JOIN bounds WHERE account_id=$1 AND requested_at>=least(today,long)
 	)
 	SELECT `+aiLimitsColumns+`,total,private,published,minute_count,private_minute,conversation
 	FROM usage LEFT JOIN ai_bot_credentials k ON k.account_id=$1`, account, bot, chat).

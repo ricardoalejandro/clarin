@@ -1,8 +1,13 @@
 ## 2026-12-31 · v1.0.84
 
 ### Clarín Agents
-- El agente puede seguir conversaciones más largas. Por defecto tiene en cuenta hasta 10 preguntas con sus respuestas y resume lo más relevante de las 20 anteriores en las últimas 24 horas. Los agentes que ya atienden en WhatsApp reciben esta mejora automáticamente.
-- En Memoria puedes ajustar cuánto recuerda cada agente. Para consultar o vaciar el contexto de un chat, abre Conversaciones y elige Memoria. El historial de Chats se conserva.
+- En el chat puedes elegir Agente IA, Sugerencia o Mi respuesta. Con Sugerencia, revisa, edita o descarta el borrador antes de enviarlo. Los avisos de pase y de registro mantienen su texto de confirmación.
+- En Seguimiento puedes definir días, horarios y hasta tres revisiones. El agente puede escribir con autorización incluso en Sugerencia. Desde Conversaciones puedes ampliar la ventana, filtrar pendientes, reprogramar o cerrar el seguimiento.
+- En Memoria puedes ajustar el volumen y el periodo de conversación hasta siete días. La IA selecciona los intercambios más útiles cuando el historial se hace largo.
+- Las solicitudes admiten varias fechas. Si el número está verificado, el agente puede preguntar si puede usar ese mismo WhatsApp.
+
+### Eventos
+- En Programación puedes mantener un intervalo o elegir hasta ocho fechas específicas. Las bitácoras respetan los días elegidos.
 
 ## 2026-12-31 · v1.0.83
 

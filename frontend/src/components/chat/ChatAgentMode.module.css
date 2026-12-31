@@ -37,3 +37,5 @@
 .option:hover { background: #f3f5f5; }
 .option[aria-disabled] { color: #64748b; cursor: default; }
 .option[aria-checked='true'] { color: #00694e; background: #ecf9f3; }
+.trigger[data-suggesting] { color: #59429d; background: #f2effc; }
+.trigger[data-suggesting]:hover, .trigger[data-suggesting][aria-expanded='true'] { background: #e9e3fa; }

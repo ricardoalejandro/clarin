@@ -11,7 +11,7 @@ func TestAIContextSettings(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"name":"Anterior","tone":"friendly","memory_enabled":false}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	defaults := AIContextLimits{Recent: 10, Compact: 20, Recall: 8, Minutes: 1440}
+	defaults := AIContextLimits{Tokens: 12000, Recall: 8, Minutes: 10080}
 	if legacy.ContextLimits() != defaults || legacy.MemoryEnabled {
 		t.Fatal("existing publication needs no edit or preferences")
 	}
@@ -25,7 +25,7 @@ func TestAIContextSettings(t *testing.T) {
 	if err != nil || bytes.Contains(raw, []byte("privado")) || bytes.Contains(raw, []byte("conversation_context")) {
 		t.Fatal("serialized transient content or altered old draft")
 	}
-	for _, v := range []AIContextLimits{{1, 0, 0, 30}, defaults, {20, 40, 8, 10080}} {
+	for _, v := range []AIContextLimits{{Recent: 1, Compact: 0, Recall: 0, Minutes: 30}, defaults, {Tokens: 2000, Minutes: 30}, {Tokens: 24000, Minutes: 10080, Recall: 8}, {Recent: 20, Compact: 40, Recall: 8, Minutes: 10080}} {
 		profile := legacy.Clone()
 		profile.ConversationContext = v
 		data, err := json.Marshal(profile)
@@ -35,7 +35,7 @@ func TestAIContextSettings(t *testing.T) {
 		}
 	}
 	for _, v := range []string{
-		`null`, `{}`, `{"recent":1,"minutes":1440}`, `{"recent":10,"compact":null,"recall":8,"minutes":1440}`,
+		`null`, `{}`, `{"tokens":1999,"recall":0,"minutes":30}`, `{"tokens":24001,"recall":0,"minutes":30}`, `{"tokens":2000,"recall":0,"minutes":30,"recent":1}`, `{"recent":1,"minutes":1440}`, `{"recent":10,"compact":null,"recall":8,"minutes":1440}`,
 		`{"recent":1.5,"compact":0,"recall":0,"minutes":30}`, `{"recent":1,"compact":0,"recall":0,"minutes":30,"summary":[]}`,
 	} {
 		var p AIBotProfile
@@ -43,7 +43,7 @@ func TestAIContextSettings(t *testing.T) {
 			t.Error("accepted malformed memory configuration", v)
 		}
 	}
-	for _, v := range []AIContextLimits{{0, 1, 0, 30}, {21, 1, 0, 30}, {1, -1, 0, 30}, {1, 41, 0, 30}, {1, 0, -1, 30}, {1, 0, 9, 30}, {1, 0, 0, 29}, {1, 0, 0, 10081}} {
+	for _, v := range []AIContextLimits{{Recent: 0, Compact: 1, Recall: 0, Minutes: 30}, {Recent: 21, Compact: 1, Recall: 0, Minutes: 30}, {Recent: 1, Compact: -1, Recall: 0, Minutes: 30}, {Recent: 1, Compact: 41, Recall: 0, Minutes: 30}, {Recent: 1, Compact: 0, Recall: -1, Minutes: 30}, {Recent: 1, Compact: 0, Recall: 9, Minutes: 30}, {Recent: 1, Compact: 0, Recall: 0, Minutes: 29}, {Recent: 1, Compact: 0, Recall: 0, Minutes: 10081}} {
 		profile := legacy.Clone()
 		profile.ConversationContext = v
 		if profile.ValidateDraft() == nil {

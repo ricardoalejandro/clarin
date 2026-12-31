@@ -293,3 +293,33 @@ it('requires confirmation and binds reactivation to the exact closed version', a
   const write = mockApi.mock.calls.find(([url]) => url.endsWith('/reactivate'))!
   expect(JSON.parse(write[1].body)).toMatchObject({ confirm: true, expected_updated_at: event.updated_at })
 })
+
+it('saves several explicit dates and removes an intermediate date without shifting the others', async () => {
+  render(<EventConfigurationWindow open eventId="event-a" onClose={vi.fn()} />)
+  await screen.findByLabelText('Nombre del evento')
+  fireEvent.click(screen.getByRole('button', { name:'Fechas específicas' }))
+  for (let n=1; n<=4; n++) {
+    if (n>1) fireEvent.click(screen.getByRole('button', { name:'Añadir fecha' }))
+    const label = 'Inicio de la fecha ' + n
+    fireEvent.change(screen.getByRole('textbox', { name:label }), {target:{value:'0'+n+'/02/2031'}})
+    fireEvent.change(screen.getByRole('textbox', { name:label+': hora' }), {target:{value:'19:30'}})
+  }
+  fireEvent.click(screen.getByRole('button', {name:'Quitar fecha 2'}))
+  expect(screen.getByRole('textbox', { name:'Inicio de la fecha 2' })).toHaveValue('03/02/2031')
+  const session_dates = [1,3,4].map(day => ({ starts_at:'2031-02-0'+day+'T19:30:00-05:00' }))
+  mockApi.mockResolvedValueOnce({success:true,data:{success:true,event:{...event,session_dates:session_dates.map((row,i)=>({...row,id:'id-'+i}))}}})
+  fireEvent.click(screen.getByRole('button', {name:'Guardar datos'}))
+  await waitFor(() => expect(mockApi.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1))
+  const write = mockApi.mock.calls.find(([, options]) => options?.method === 'PUT')!
+  expect(JSON.parse(write[1].body).session_dates).toEqual(session_dates)
+  await waitFor(() => expect(screen.getByRole('button', {name:'Guardar datos'})).toBeDisabled())
+})
+
+it('can return to an interval without filling an untouched blank date', async () => {
+  render(<EventConfigurationWindow open eventId="event-a" onClose={vi.fn()} />)
+  await screen.findByLabelText('Nombre del evento')
+  fireEvent.click(screen.getByRole('button', { name:'Fechas específicas' }))
+  fireEvent.click(screen.getByRole('button', { name:'Intervalo' }))
+  expect(screen.getByRole('textbox', {name:'Inicio del evento'})).toHaveValue('')
+  expect(screen.getByRole('button', {name:'Guardar datos'})).toBeDisabled()
+})

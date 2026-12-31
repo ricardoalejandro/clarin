@@ -14,6 +14,7 @@ import (
 // A single model call interprets the current private message. This is not a
 // tool or a second agent. Only a validated local plan can emit a receipt.
 const intakeRules = `
+• Una sola persona puede solicitar varias fechas de una actividad. Incluye un participation_date por cada fecha elegida en el mismo mensaje, con su índice y el fragmento literal de cada una, sin crear más personas. Ante «la primera y la cuarta» usa dos campos. Para una corrección pide la lista completa deseada y reemplaza solo cuando esté clara. Si elige inequívocamente TODAS las fechas de su lista offered_sessions, usa all_dates con una sola ref existente, fields vacío y el mensaje completo como literal. Nunca deduzcas «todas» de un sí, un rango o una petición de información.
 • Si alguien simplemente avisa de un contratiempo o de que no podrá asistir, no ha pedido cancelar ni modificar nada. Si pide expresamente cancelar una solicitud determinada, cancel deja solo una petición para revisión. Nunca la extiendas a sus acompañantes.
 • Si varias personas tienen solicitudes y plantean cambiar a una fecha concreta sin precisar para quién, usa request_update con operation=propose_date. Incluye solo al titular pN con participation_date para proponer el día, sin efectuar el cambio. Con prior_question=date_scope, usa select_date únicamente si ahora identifica a quiénes afecta (p. ej. «solo para mí»). Incluye solo esas refs pN, literal del mensaje entero y fields vacío. Un «sí» no identifica a quién cambiar. En un grupo, hablar en primera persona («¿puedo cambiar para el jueves?») no concreta a quién cambiar. Usa propose_date. Usa correct solo si precisa a quién y el valor. En ese caso en participant.literal cita solo el destinatario («solo mi fecha», «mi hermano», «para ambos») sin la fecha y en field.literal solo la fecha.
 • Si piden una excepción que solo puede decidir el equipo usa offer. Explica solo qué hace falta autorizar, por ejemplo «El equipo tendría que evaluar si puede hacer una excepción». Omite estados de solicitudes y datos personales. No prometas resultados ni supongas impedimentos. Clarín añade la pregunta de pase y espera conformidad. La recogida autorizada no requiere ninguna excepción.
@@ -67,7 +68,7 @@ type observedField struct {
 	Declined   bool   `json:"declined"`
 }
 
-var requestOperations = []string{"start", "accept", "supply", "correct", "add", "cancel", "status", "invite", "offer_share", "accept_share", "propose_date", "select_date", "ask_email"}
+var requestOperations = []string{"start", "accept", "supply", "correct", "add", "cancel", "status", "invite", "offer_share", "accept_share", "propose_date", "select_date", "ask_email", "all_dates", "allow_channel", "decline_channel"}
 
 func requestSchema(p *domain.AIRequestPolicy) map[string]any {
 	object := func(keys []string, fields map[string]any) map[string]any {
@@ -76,7 +77,7 @@ func requestSchema(p *domain.AIRequestPolicy) map[string]any {
 	literal := map[string]any{"type": "string", "pattern": `\S`, "description": "Texto exacto de un mensaje actual. Nunca vacío. En el participante, copia la frase que autoriza la gestión aunque todavía no dé un nombre."}
 	source := map[string]any{"type": "integer", "minimum": 0, "maximum": 5}
 	text := func(options ...string) map[string]any { return map[string]any{"type": "string", "enum": options} }
-	number := map[string]any{"type": "integer", "minimum": 0, "maximum": 60}
+	number := map[string]any{"type": "integer", "minimum": 0, "maximum": 48 + 12*domain.MaxEventSessions}
 	field := object([]string{"field", "input", "literal", "session", "shared_from", "declined"}, map[string]any{
 		"field": text(slices.Concat(p.Required, p.Optional)...), "input": source, "literal": literal,
 		"session": number, "shared_from": map[string]any{"type": "string", "pattern": `^([pn]([1-9]|1[0-2]))?$`}, "declined": map[string]any{"type": "boolean"},
@@ -87,7 +88,7 @@ func requestSchema(p *domain.AIRequestPolicy) map[string]any {
 	}
 	person := object([]string{"ref", "role", "input", "literal", "fields"}, map[string]any{
 		"ref": map[string]any{"type": "string", "pattern": `^[pn]([1-9]|1[0-2])$`}, "role": role, "input": source, "literal": literal,
-		"fields": map[string]any{"type": "array", "items": field, "maxItems": 8},
+		"fields": map[string]any{"type": "array", "items": field, "maxItems": 8 + domain.MaxEventSessions - 1},
 	})
 	return object([]string{"operation", "activity", "participants"}, map[string]any{
 		"operation": text(requestOperations...),
@@ -106,11 +107,11 @@ func readProposal(raw json.RawMessage, policy *domain.AIRequestPolicy, invitatio
 		return "", ErrUnsafe
 	}
 	for _, person := range o.Participants {
-		if person.Fields == nil || len(person.Fields) > 8 || len(person.Ref) > 4 || len(person.Literal) > 8000 {
+		if person.Fields == nil || len(person.Fields) > 8+domain.MaxEventSessions-1 || len(person.Ref) > 4 || len(person.Literal) > 8000 {
 			return "", ErrUnsafe
 		}
 		for _, f := range person.Fields {
-			if !policy.Allows(f.Field) || f.Session < 0 || f.Session > 60 || len(f.SharedFrom) > 4 || len(f.Literal) > 8000 {
+			if !policy.Allows(f.Field) || f.Session < 0 || f.Session > 48+12*domain.MaxEventSessions || len(f.SharedFrom) > 4 || len(f.Literal) > 8000 {
 				return "", ErrUnsafe
 			}
 		}
@@ -169,6 +170,7 @@ func requestProjection(p *domain.AIRequestPolicy, c domain.AIConversationContext
 		if words := strings.Fields(r.Fields["full_name"]); len(words) > 0 && p.Allows("full_name") {
 			row["first_name"] = words[0]
 		}
+		r, _ = PartialRequestView(c, r)
 		activeSession := activeRequestSession(p, r, c)
 		present := []string{}
 		for _, f := range slices.Concat(p.Required, p.Optional) {
@@ -187,7 +189,7 @@ func requestProjection(p *domain.AIRequestPolicy, c domain.AIConversationContext
 			row["missing"] = needed
 		}
 		if activeSession {
-			row["session"] = r.SessionLabel
+			row["session"] = r.DateLabels()
 		}
 		rows = append(rows, row)
 	}
@@ -260,6 +262,9 @@ func instructionsForIntake(profile domain.AIBotProfile) string {
 	if !profile.RuntimeOfferPending {
 		c := profile.RuntimeConversation
 		cue := currentIntakeCue(policy, c)
+		if cue.kind == "channel" {
+			rules += "La última pregunta consulta si el equipo puede contactar por este mismo WhatsApp. Solo ante permiso explícito usa request_update con allow_channel. Si lo rechaza explícitamente, decline_channel. Una sola persona, la ref prior_target de rol primary, literal del mensaje completo y fields vacío. No incluyas el número ni supongas consentimiento por silencio, ambigüedad u otra conversación. No es una autorización de derivación.\n"
+		}
 		if cue.kind == "update_email" {
 			rules += fmt.Sprintf("La pregunta vigente solicita un nuevo correo para %s. Una dirección sola responde a esa pregunta. Usa intent=request_update, operation=correct para %s, literal del mensaje completo, field=email con la dirección literal y text vacío. No vuelvas a preguntar para quién es. Si cambia de tema, atiende la nueva consulta.\n", cue.target, cue.target)
 		} else if policy.Allows("email") && len(c.People) > 0 {

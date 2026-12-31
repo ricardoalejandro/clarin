@@ -123,6 +123,8 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 		instructions += consentRules
 	}
 	props["intent"] = map[string]any{"type": "string", "enum": intents}
+	budget += configureFollow(profile, props, &required, &instructions)
+	budget += configureMemory(profile, props, &required, &instructions)
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": props, "required": required}
 	instructions += "Perfil de la cuenta en JSON:\n"
 	active := make([]string, 0, len(profile.Instructions))
@@ -261,6 +263,7 @@ func respond(ctx context.Context, transport http.RoundTripper, key string, profi
 	if local, ok := profile.LocalHandoff(question, profile.RuntimeOfferPending); ok {
 		return local, nil
 	}
+	history, review := modelMemory(&profile, history, true)
 	body, err := payload(profile, question, history)
 	if err != nil {
 		return empty, ErrUnsafe
@@ -273,7 +276,11 @@ func respond(ctx context.Context, transport http.RoundTripper, key string, profi
 	if err != nil {
 		return empty, err
 	}
-	return parseAgentReply(data, profile)
+	reply, err := parseAgentReply(data, profile)
+	if err == nil {
+		review.finish(data, profile)
+	}
+	return reply, err
 }
 
 func request(ctx context.Context, transport http.RoundTripper, key string, body []byte, timeout time.Duration, maxBody int) ([]byte, error) {
@@ -378,7 +385,7 @@ func finalText(data []byte, expectedModel string) (string, error) {
 // Decode each allowed property exactly once. The ordinary JSON struct
 // decoder accepts case variants and lets a second value overwrite the first.
 // A contradictory safety or consent decision must never authorize a pass.
-func decodeModelFields(text string, fields map[string]any) error {
+func decodeModelFields(text string, fields map[string]any, optional ...string) error {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return ErrUnsafe
@@ -389,6 +396,11 @@ func decodeModelFields(text string, fields map[string]any) error {
 		if err != nil || !ok || fields[name] == nil || decoder.Decode(fields[name]) != nil {
 			return ErrUnsafe
 		}
+		delete(fields, name)
+	}
+	// Only non-authoritative metadata can be absent. Unknown or duplicate
+	// properties, missing instructions and incomplete decisions still fail closed.
+	for _, name := range optional {
 		delete(fields, name)
 	}
 	if end, err := decoder.Token(); err != nil || end != json.Delim('}') || len(fields) != 0 || decoder.Decode(&struct{}{}) != io.EOF {
@@ -432,7 +444,15 @@ func parseAgentReply(data []byte, p domain.AIBotProfile) (domain.AIBotReply, err
 	if pending {
 		fields["evidence"] = &value.Evidence
 	}
-	if err := decodeModelFields(text, fields); err != nil {
+	var follow domain.AIFollowSignal
+	if p.FollowUp.Enabled {
+		fields["follow"] = &follow
+	}
+	var memory json.RawMessage
+	if p.RuntimeConversation.QuoteCount > 0 {
+		fields["keep_quotes"] = &memory
+	}
+	if err := decodeModelFields(text, fields, "keep_quotes"); err != nil {
 		return empty, err
 	}
 	// Never forward any bytes from a protected turn, even if other
@@ -450,6 +470,7 @@ func parseAgentReply(data []byte, p domain.AIBotProfile) (domain.AIBotReply, err
 		return empty, ErrUnsafe
 	}
 	var obs domain.AIObservation
+	obs.Follow = follow
 	obs.Neutral = neutral != nil && *neutral
 	if policy != nil && value.Intent != "request_update" && value.Intent != "invite" && string(raw) != "null" {
 		return empty, ErrUnsafe

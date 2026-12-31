@@ -75,7 +75,7 @@ it('uses one state for the notice and the menu in a CRM modal; Escape closes onl
   expect(onOpen).toHaveBeenCalledOnce()
   expect(registerOverlay).toHaveBeenCalledOnce()
   expect(within(overlay).getByRole('menu', { name: 'Modo de respuesta' })).toBeVisible()
-  expect(screen.getAllByRole('menuitemradio')).toHaveLength(2)
+  expect(screen.getAllByRole('menuitemradio')).toHaveLength(3)
   expect(option(manual)).toHaveAttribute('aria-checked', 'true')
   fireEvent.keyDown(option(manual), { key: 'ArrowDown' })
   expect(option(auto)).toHaveFocus()
@@ -146,7 +146,7 @@ it.each(['excluded', 'protected', 'pending'])('explains a %s chat without offeri
   render(ui())
   await tick()
   fireEvent.click(trigger(manual))
-  for (const name of [manual, auto]) {
+  for (const name of [manual, auto, 'Sugerencia']) {
     expect(option(name)).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(option(name))
   }
@@ -218,4 +218,50 @@ it('discards offline actions, rechecks once on reconnect and coalesces foregroun
   expect(screen.queryByRole('button')).toBeNull()
   expect(request).toHaveBeenCalledTimes(3)
   expect(writes()).toHaveLength(0)
+})
+
+it('selects suggestions without sending, approves an edit independently of the composer and stays in that mode', async () => {
+  const draft = { id: other, text: 'Horario habitual', expires_at: new Date(Date.now()+120000).toISOString(), editable: true, regenerate: true }
+  const suggestion = { suggestions: true, suggestion: draft, version: 'b'.repeat(64) }
+  request.mockResolvedValueOnce(reply()).mockResolvedValueOnce(ok).mockResolvedValueOnce(reply(suggestion))
+    .mockResolvedValueOnce({ success: true, data: { ...ok.data, id: other, chat_id: id } }).mockResolvedValueOnce(reply({ suggestions: true }))
+  const panel = document.createElement('div')
+  slot.parentElement?.prepend(panel)
+  const wrap = () => {
+    const actor = { scope: getAuthScope(), userId: 'u', accountId: 'a' }
+    return <ChatInboxSession.Provider value={{ id: actor.userId, account_id: actor.accountId, scope: actor.scope, canManageAIAgents: true }}>
+      <AgentChatNotice actor={actor} chat={{ id, device_id: 'dev', jid: row.phone+'@s.whatsapp.net', name:'Cliente', last_message:'',last_message_at:'1',unread_count:0 }} modeTarget={slot} suggestionTarget={panel} />
+    </ChatInboxSession.Provider>
+  }
+  render(wrap())
+  await tick()
+  editor.value = 'Un borrador distinto'
+  fireEvent.click(trigger(auto))
+  await act(async () => { fireEvent.click(option('Sugerencia')) })
+  await tick()
+  expect(trigger('Sugerencia')).toBeVisible()
+  expect(JSON.parse(writes()[0][1].body).action).toBe('suggest')
+  expect(within(panel).getByText(draft.text)).toBeVisible()
+  fireEvent.click(screen.getByRole('button',{name:'Editar sugerencia'}))
+  fireEvent.change(screen.getByLabelText('Editar respuesta sugerida'), {target:{value:'Horario editado'}})
+  expect(writes()).toHaveLength(1)
+  await act(async () => { fireEvent.click(screen.getByRole('button',{name:'Enviar edición'})) })
+  await tick()
+  expect(JSON.parse(writes()[1][1].body)).toEqual({action:'approve',confirmed:true,id:other,publication_id:row.publication_id,version:suggestion.version,text:'Horario editado'})
+  expect(editor).toHaveValue('Un borrador distinto')
+  expect(within(panel).queryByRole('region')).toBeNull()
+  expect(trigger('Sugerencia')).toBeVisible()
+})
+
+it('announces an upcoming follow-up even with suggestions and hides it during a manual pause', async () => {
+  const pending = { suggestions: true, follows: [{ title:'Filosofía', status:'waiting', due_at:new Date(Date.now()+600000).toISOString(), expires_at:new Date(Date.now()+1600000).toISOString() }] }
+  request.mockResolvedValueOnce(reply(pending)).mockResolvedValueOnce(reply({ ...pending,state:'paused' }))
+  const page = render(ui())
+  await tick()
+  expect(screen.getByText(/Seguimiento automático.*Filosofía/)).toBeVisible()
+  expect(trigger('Sugerencia')).toBeVisible()
+  page.rerender(ui({ last_message_at:'2' }))
+  await tick()
+  expect(screen.queryByText(/Seguimiento automático/)).toBeNull()
+  expect(trigger(manual)).toBeVisible()
 })

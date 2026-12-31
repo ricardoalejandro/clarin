@@ -1,16 +1,24 @@
 {
-  "summary": "Clarín Agents recuerda hasta diez intercambios recientes y resume los veinte anteriores en 24 horas por defecto. Las publicaciones existentes adoptan los valores iniciales al actualizar el servicio. Cada agente puede ajustar el periodo, el resumen y la búsqueda en el historial.",
-  "services": ["backend", "mcp-file-egress", "frontend"],
-  "database": "queries",
-  "migrations": [],
+  "summary": "Clarín Agents incorpora sugerencias supervisadas, seguimiento autorizado y memoria por volumen durante un máximo de siete días. Eventos y solicitudes admiten varias fechas.",
+  "services": [
+    "backend",
+    "mcp-file-egress",
+    "frontend"
+  ],
+  "database": "expand",
+  "migrations": [
+    "202701080001_event_sessions",
+    "202701080003_ai_suggestions",
+    "202701080004_ai_followups"
+  ],
   "configuration": [],
   "storage": false,
   "checks": [
-    "Revisar el aumento de contexto compartido con OpenAI y el presupuesto de entrada. Drenar las respuestas pendientes. Actualizar juntos servidores y trabajadores antes de renovar la web.",
-    "Verificar con datos sintéticos que una publicación previa sin límites personalizados utiliza diez intercambios recientes y un resumen de los anteriores sin republicar. Comprobar el aviso de publicación y probar límites personalizados en un borrador.",
-    "Comprobar que vaciar el contexto elimina los extractos de la vista del agente y conserva el chat. Verificar el aislamiento de cuenta, línea, contacto y publicación y que un mensaje revocado o una actividad caducada no reaparezcan en el resumen.",
-    "Revisar la versión, la salud y los registros. Ensayar sin enviar mensajes a clientes y observar latencia, coste y límites de la cuenta."
+    "Drenar generaciones y envíos. Verificar respaldo, publicación, clave de cifrado y presupuesto de consultas. Aplicar las tres migraciones una vez y verificar su estado antes de iniciar los procesos nuevos.",
+    "Actualizar backend y procesos auxiliares juntos, luego frontend. Evitar mezclar versiones. Conservar la clave existente. El seguimiento parte desactivado y requiere guardar, probar y publicar.",
+    "Comprobar que los agentes previos utilizan siete días y 12.000 tokens estimados sin republicar. Revisar en el piloto las tres modalidades, la memoria, los permisos, la caducidad y el aislamiento de cuentas. Evitar pruebas con clientes.",
+    "Verificar agenda de varias fechas, bitácoras y solicitudes sin altas en Eventos. Revisar salud, registros, cola de seguimiento, envíos inciertos y uso de OpenAI."
   ],
-  "compatible": true,
-  "recovery": "Con autorización, detener las generaciones pendientes y volver a la versión previa de los servicios y de la web en conjunto. Recargar los editores abiertos. El esquema se mantiene. La versión previa usa su ventana de tres intercambios e ignora los límites opcionales del perfil JSON. Conservar los perfiles y revisar sus límites antes de volver a publicar. No repetir envíos."
+  "compatible": false,
+  "recovery": "Detener trabajadores y pausar publicaciones afectadas con autorización. Conservar tablas, solicitudes, decisiones y comprobantes. Evitar versiones anteriores que ignoren las fechas múltiples o el modo de atención. Reconciliar manualmente los envíos inciertos sin repetirlos. Corregir hacia delante con servicios compatibles. Cualquier reversión requiere autorización separada."
 }

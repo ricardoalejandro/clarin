@@ -28,10 +28,10 @@ describe('Contexto por conversación', () => {
   }))
 
   it('adopta los valores de producción en perfiles antiguos y conserva los ceros explícitos', () => {
-    expect(defaultContext).toEqual({ recent: 10, compact: 20, recall: 8, minutes: 1440 })
+    expect(defaultContext).toEqual({ tokens: 12000, recall: 8, minutes: 10080 })
     expect(profileDiffers(bot.profile, { ...bot.profile, conversation_context: defaultContext })).toBe(false)
     expect(profileDiffers(bot.profile, { ...bot.profile, conversation_context: min })).toBe(true)
-    expect(contextNotice()).toContain('10 intercambios recientes y un resumen de hasta 20 anteriores')
+    expect(contextNotice()).toContain('75 %')
     expect(contextNotice()).toContain('8 mensajes relevantes')
     expect(contextNotice(min)).toBe('En un periodo de 30 minutos, puede incluir hasta 1 intercambio reciente.')
     expect(contextNotice(max)).toContain('7 días')
@@ -42,15 +42,15 @@ describe('Contexto por conversación', () => {
       const profile = { ...bot.profile, conversation_context: value as ConversationContext }
       return validSnapshot({ ...initial, state: { ...initial.state, bots: [{ ...bot, profile }] } }, 'a')
     }
-    for (const v of [undefined, min, max]) expect(accepted(v)).toBe(true)
-    for (const v of [null, {}, { recent: 10, compact: 1, recall: 0 }, { ...min, other: 9 }]) expect(accepted(v)).toBe(false)
+    for (const v of [undefined, min, max, defaultContext]) expect(accepted(v)).toBe(true)
+    for (const v of [null, {}, { ...defaultContext, tokens: 1999 }, { ...defaultContext, tokens: 24001 }, { ...defaultContext, tokens: null }, { ...defaultContext, ...min }, { recent: 10, compact: 1, recall: 0 }, { ...min, other: 9 }]) expect(accepted(v)).toBe(false)
     for (const changes of [{ recent: 0 }, { recent: 21 }, { compact: 41 }, { compact: -1 }, { recall: 9 },
       { recall: -1 }, { recall: 1.5 }, { minutes: 29 }, { minutes: 10081 }, { minutes: '60' }])
       expect(accepted({ ...min, ...changes })).toBe(false)
   })
 
   it('envía los pares recientes y los candidatos al resumen, sin recortar los caracteres Unicode', () => {
-    expect(trialHistory(prior, undefined, now)).toHaveLength(30)
+    expect(trialHistory(prior, undefined, now)).toHaveLength(65)
     expect(trialHistory(prior, min, now)).toEqual([{ question: '64', answer: 'Respuesta' }])
     const history = trialHistory(prior, max, now)
     expect(history).toHaveLength(60)

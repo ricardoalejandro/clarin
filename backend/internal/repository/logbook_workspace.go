@@ -465,13 +465,12 @@ func (r *LogbookRepository) Summary(ctx context.Context, accountID, eventID, id 
 	return scanLogbook(r.db.QueryRow(ctx, logbookSelect+` WHERE l.id=$1 AND l.account_id=$2 AND l.event_id=$3`, id, accountID, eventID))
 }
 
-func (r *LogbookRepository) AutoCreatePreview(ctx context.Context, account, event uuid.UUID, start, end time.Time) (map[string]interface{}, error) {
-	if start.IsZero() || end.Before(start) || end.Sub(start) > 366*24*time.Hour {
-		return nil, ErrLogbookInvalid
+func (r *LogbookRepository) AutoCreatePreview(ctx context.Context, account, event uuid.UUID, start, end time.Time, slots ...domain.EventSession) (map[string]interface{}, error) {
+	scheduled, err := eventLogbookDates(start, end, slots)
+	if err != nil {
+		return nil, err
 	}
-	first := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC)
-	last := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.UTC)
-	rows, err := r.db.Query(ctx, `SELECT date FROM event_logbooks WHERE account_id=$1 AND event_id=$2 AND date>=$3 AND date<=$4`, account, event, first, last)
+	rows, err := r.db.Query(ctx, `SELECT date FROM event_logbooks WHERE account_id=$1 AND event_id=$2 AND date=ANY($3::date[])`, account, event, scheduled)
 	if err != nil {
 		return nil, err
 	}
@@ -488,7 +487,7 @@ func (r *LogbookRepository) AutoCreatePreview(ctx context.Context, account, even
 		return nil, err
 	}
 	dates := []string{}
-	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
+	for _, d := range scheduled {
 		if !existing[d.Format("2006-01-02")] {
 			dates = append(dates, d.Format("2006-01-02"))
 		}

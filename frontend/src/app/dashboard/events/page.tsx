@@ -1,5 +1,6 @@
 'use client'
 
+import { compactSchedule, sessionSummary, type EventSession } from '@/components/events/eventSessions'
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -89,6 +90,7 @@ interface Event {
   id: string
   name: string
   description?: string
+  session_dates?: EventSession[]
   event_date?: string
   event_end?: string
   location?: string
@@ -891,7 +893,7 @@ export default function EventsPage() {
                           </span>
                           {statusOpt && <span className={`${statusOpt.color} shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold`}>{statusOpt.label}</span>}
                         </span>
-                        <div className="mt-3 flex items-center justify-between gap-3 text-xs text-slate-500"><span>{ev.total_participants.toLocaleString('es-PE')} participantes</span>{ev.event_date && <span>{format(new Date(ev.event_date), 'd MMM', {locale: es})}</span>}</div>
+                        <div className="mt-3 flex items-center justify-between gap-3 text-xs text-slate-500"><span>{ev.total_participants.toLocaleString('es-PE')} participantes</span>{ev.event_date && <span className="min-w-0 truncate" title={ev.session_dates?.length ? sessionSummary(ev.session_dates) : undefined}>{ev.session_dates?.length ? compactSchedule(ev.session_dates) : format(new Date(ev.event_date), 'd MMM', {locale: es})}</span>}</div>
                         <div className="mt-3"><EventStageSummary stages={ev.stage_summary} total={ev.total_participants}/></div>
                       </button>
                       <div className="flex items-center justify-end border-t border-slate-100 px-2 py-1">
@@ -918,7 +920,7 @@ export default function EventsPage() {
                     return <tr key={ev.id} className="group hover:bg-slate-50/70">
                       <td className="max-w-[340px] px-4 py-4"><button className="flex w-full items-start gap-3 text-left disabled:cursor-not-allowed disabled:opacity-50" disabled={configurationOpen} title={configurationOpen ? 'Cierra la configuración abierta antes de navegar' : undefined} onClick={()=>openEventRoute(ev)}>
                         <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full" style={{backgroundColor:ev.color}}/>
-                        <span className="min-w-0"><span className="block font-semibold text-slate-800 group-hover:text-emerald-700">{ev.name}</span><span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">{ev.event_date && <span>{format(new Date(ev.event_date),'d MMM yyyy',{locale:es})}</span>}{ev.location && <span>{ev.location}</span>}</span></span>
+                        <span className="min-w-0"><span className="block font-semibold text-slate-800 group-hover:text-emerald-700">{ev.name}</span><span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400">{ev.event_date && <span>{ev.session_dates?.length ? sessionSummary(ev.session_dates) : format(new Date(ev.event_date),'d MMM yyyy',{locale:es})}</span>}{ev.location && <span>{ev.location}</span>}</span></span>
                       </button></td>
                       <td className="px-4 py-4"><span className={`${statusOpt?.color} inline-flex rounded-full px-2 py-1 text-[11px] font-medium`}>{statusOpt?.label ?? ev.status}</span></td>
                       <td className="px-4 py-4 font-semibold tabular-nums text-slate-700">{ev.total_participants.toLocaleString('es-PE')}</td>
@@ -946,7 +948,7 @@ export default function EventsPage() {
                   onDuplicate={()=>{void handleDuplicateEvent(ev.id)}} onCancel={()=>{void handleCancelEvent(ev)}} onMove={id=>{void moveEventToFolder(ev.id,id)}}/>
               </div>
               <div className="flex flex-1 flex-col gap-3 px-4 pb-4">
-                <div className="flex flex-wrap items-center gap-2"><span className={`${statusOpt?.color} rounded-full px-2 py-1 text-[10px] font-semibold`}>{statusOpt?.label}</span>{ev.event_date&&<span className="text-xs text-slate-400">{format(new Date(ev.event_date),'d MMM yyyy',{locale:es})}</span>}</div>
+                <div className="flex flex-wrap items-center gap-2"><span className={`${statusOpt?.color} rounded-full px-2 py-1 text-[10px] font-semibold`}>{statusOpt?.label}</span>{ev.event_date&&<span className="text-xs text-slate-400">{ev.session_dates?.length ? sessionSummary(ev.session_dates) : format(new Date(ev.event_date),'d MMM yyyy',{locale:es})}</span>}</div>
                 {effectiveViewMode!=='compact'&&ev.description&&<p className="line-clamp-2 text-xs leading-5 text-slate-500">{ev.description}</p>}
                 <FormulaTagDisplay ev={ev} maxTags={2} size="xs"/>
                 <div className="mt-auto border-t border-slate-100 pt-3"><div className="mb-3 flex items-baseline gap-1.5"><span className="text-lg font-semibold tabular-nums text-slate-800">{ev.total_participants.toLocaleString('es-PE')}</span><span className="text-xs text-slate-400">participantes</span></div><EventStageSummary stages={ev.stage_summary} total={ev.total_participants}/></div>

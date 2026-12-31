@@ -123,7 +123,7 @@ func TestAgentContextAcrossLimaMidnight(t *testing.T) {
 		return v
 	}
 	v := stamps()
-	if len(v) != 2 || v[1] != old || v[0] == old || p.RuntimeConversation.Today != "2027-03-01" ||
+	if len(v) != 8 || v[1] != old || v[0] == old || p.RuntimeConversation.Today != "2027-03-01" ||
 		!strings.Contains(p.RuntimeKnowledge, "2027-03-01") || strings.Contains(p.RuntimeKnowledge, "2027-02-28") {
 		t.Fatal("yesterday's content should match without overwriting the current day or accepting a pending send")
 	}
@@ -137,6 +137,10 @@ func TestAgentContextAcrossLimaMidnight(t *testing.T) {
 		t.Fatal("expired activity reused old context")
 	}
 	p.Articles[0].Until = ""
+	p.ConversationContext = domain.AIContextLimits{Recent: 1, Minutes: 1440}
+	if len(stamps()) != 2 {
+		t.Fatal("an explicit single day must remain configurable")
+	}
 	p.ConversationContext = domain.AIContextLimits{Recent: 1, Minutes: domain.AIMaxContextMinutes}
 	if len(stamps()) != 8 {
 		t.Fatal("seven-day window must include the initial partial calendar day")

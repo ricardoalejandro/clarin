@@ -20,7 +20,7 @@ var (
 	clockText     = regexp.MustCompile(`\b([0-9]{1,2})(?::([0-9]{2})\s*([ap]m)?|\s*([ap]m|h|horas))\b`)
 	numericDate   = regexp.MustCompile(`\b([0-9]{1,4})[-/.]([0-9]{1,2})(?:[-/.]([0-9]{2,4}))?\b`)
 	ageYears      = regexp.MustCompile(`^([0-9]{1,3})(?:\s*(?:años?|anos?))?$`)
-	datePosition  = regexp.MustCompile(`\b(primera|primero|primer|segunda|segundo|tercera|tercero|tercer|1ra|2da|3ra)\b`)
+	datePosition  = regexp.MustCompile(`\b(primera|primero|primer|segunda|segundo|tercera|tercero|tercer|1ra|2da|3ra|cuarto|cuarta|4ta|quinto|quinta|5ta|sexto|sexta|6ta|séptima|septima|séptimo|septimo|7ma|octava|octavo|8va)\b`)
 	normalizeDate = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "p. m.", "pm", "p.m.", "pm", "a. m.", "am", "a.m.", "am")
 )
 
@@ -142,13 +142,17 @@ func normalizedField(field, literal string) string {
 }
 
 func suppliedSession(policy *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, i int, key string, f observedField) (domain.AIAgentSession, bool) {
+	if o.Operation == "all_dates" && f.Session >= 1 && f.Session <= len(c.Sessions) {
+		slot := c.Sessions[f.Session-1]
+		return slot, slot.ActivityID == key && !slot.Disabled
+	}
 	positions := datePosition.FindAllString(strings.ToLower(f.Literal), -1)
 	if len(positions) == 0 {
 		return observedSession(c, key, f)
 	}
 	var none domain.AIAgentSession
 	if o.Operation != "supply" || len(positions) != 1 || len(o.Participants) != 1 ||
-		f.Input < 0 || f.Input >= len(c.Fragments) || len(datePosition.FindAllString(strings.ToLower(c.Fragments[f.Input]), -1)) != 1 ||
+		f.Input < 0 || f.Input >= len(c.Fragments) || len(datePosition.FindAllString(strings.ToLower(c.Fragments[f.Input]), -1)) != multiOrdinalCount(o.Participants[0], f.Input) ||
 		f.Session < 1 || f.Session > len(c.Sessions) {
 		return none, false
 	}
@@ -158,6 +162,16 @@ func suppliedSession(policy *domain.AIRequestPolicy, c domain.AIConversationCont
 		index = 1
 	case "tercera", "tercero", "tercer", "3ra":
 		index = 2
+	case "cuarta", "cuarto", "4ta":
+		index = 3
+	case "quinta", "quinto", "5ta":
+		index = 4
+	case "sexta", "sexto", "6ta":
+		index = 5
+	case "séptima", "septima", "séptimo", "septimo", "7ma":
+		index = 6
+	case "octava", "octavo", "8va":
+		index = 7
 	}
 	list := priorDateList(policy, c, i)
 	if index >= len(list) || list[index].ActivityID != key || list[index] != c.Sessions[f.Session-1] {

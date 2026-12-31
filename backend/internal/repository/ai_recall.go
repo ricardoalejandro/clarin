@@ -30,6 +30,7 @@ const recallCandidatesSQL = `WITH current_turn AS (
     FROM messages m CROSS JOIN current_turn q
     WHERE m.account_id=$1 AND m.chat_id=$2 AND m.device_id=$4 AND m.provider=$5
       AND m.created_at<q.created_at AND NOT m.ai_exclude_recall
+      AND m.timestamp>=now()-interval '168 hours' AND m.created_at>=now()-interval '168 hours'
       AND m.timestamp<date_trunc('second',q.timestamp)+interval '1 second'
       AND ($7::timestamptz IS NULL OR (m.timestamp>$7 AND m.created_at>$7))
       AND NOT coalesce(m.is_revoked,false) AND NOT coalesce(m.is_view_once,false) AND NOT coalesce(m.is_edited,false)
@@ -135,6 +136,7 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 	remaining := recallByteBudget
 	conv := &j.Profile.RuntimeConversation
 	seen := map[string]bool{j.Question: true}
+	haveQuote := false
 	for _, r := range j.History {
 		seen[r.Question], seen[r.Answer] = true, true
 	}
@@ -145,7 +147,10 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 		if err = rows.Scan(&id, &row.At, &staff, &row.Body, &quoted); err != nil {
 			return err
 		}
-		if seen[row.Body] || domain.AIHandoffReason(row.Body) != "" || aibot.PrivateHistoryText(row.Body) || !domain.SafeAIBotText(row.Body, 700) {
+		// A WhatsApp quote identifies a specific message. The current model
+		// projection may omit it after volume-based compaction, so leave that
+		// pointer usable even if the complete source snapshot contains it.
+		if (seen[row.Body] && (!quoted || haveQuote || row.Body == j.Question)) || domain.AIHandoffReason(row.Body) != "" || aibot.PrivateHistoryText(row.Body) || !domain.SafeAIBotText(row.Body, 700) {
 			continue
 		}
 		if !staff && !quoted && len(conv.History) == 0 && !extended {
@@ -167,6 +172,7 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		remaining -= len(encoded) + 2
+		haveQuote = haveQuote || quoted
 		conv.History = append(conv.History, row)
 		j.recalled = append(j.recalled, id)
 		seen[row.Body] = true

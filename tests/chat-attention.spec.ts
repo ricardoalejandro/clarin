@@ -1026,7 +1026,7 @@ test.describe('Respuestas rápidas en adjuntos', () => {
     ...sampleReply, id: '10000000-0000-4000-8000-000000000003', shortcut: 'soloimagen', title: 'Solo imagen',
     body: '', attachments: [{ ...sampleReply.attachments[0], caption: '' }], items: [sampleReply.items[1]],
   }
-  type AgentScenario = 'available' | 'excluded' | 'unavailable' | 'conflict'
+  type AgentScenario = 'suggest' | 'available' | 'excluded' | 'unavailable' | 'conflict'
   async function openAttachmentChat(page: Page, fromEvent: boolean, scenario?: AgentScenario) {
     const qa = await fixture(page, { failFirstImage: false, firstChatId: scenario ? '40000000-0000-4000-8000-000000000011' : undefined })
     const contact = { id: 'contact-a', account_id: accountID, name: qa.chats[0].name, phone: '', whatsapp_username: 'invitada_qa' }
@@ -1039,6 +1039,8 @@ test.describe('Respuestas rápidas en adjuntos', () => {
     const reads: string[] = []
     const agent = {
       id: chat.id, bot_id: '40000000-0000-4000-8000-000000000012', publication_id: '40000000-0000-4000-8000-000000000013',
+      suggestions:false,
+      suggestion: undefined as undefined|{id:string;text:string;editable:boolean;regenerate:boolean;expires_at:string},
       agent_name: 'Agente QA', phone: chat.jid.split('@')[0], version: 'a'.repeat(64),
       state: scenario === 'excluded' ? 'excluded' : 'automatic', processing: false,
     }
@@ -1056,17 +1058,28 @@ test.describe('Respuestas rápidas en adjuntos', () => {
           reads.push(agent.version)
           return ok({ account_id: accountID, conversation: scenario === 'unavailable' ? null : agent })
         }
+        if(scenario==='suggest'&&path==='/api/ai-bots/'+agent.bot_id+'/conversations/'+chat.id+'/suggestion'){
+          const id=agent.suggestion!.id
+          expect(request.postDataJSON()).toEqual({id,action:'approve',confirmed:true,publication_id:agent.publication_id,version:agent.version,text:'Nos vemos el sábado.'})
+          actions.push('approve')
+          agent.suggestion=undefined
+          return ok({success:true,account_id:accountID,chat_id:chat.id,id,publication_id:agent.publication_id})
+        }
         expect(path).toBe('/api/ai-bots/' + agent.bot_id + '/conversations/' + chat.id)
         expect(request.method()).toBe('POST')
         const body = request.postDataJSON()
         actions.push(body.action)
         expect(body).toEqual({
           publication_id: agent.publication_id, version: agent.version, confirmed: true,
-          action: agent.state === 'automatic' ? 'takeover' : 'resume',
+          action: scenario==='suggest'?'suggest': agent.state === 'automatic' ? 'takeover' : 'resume',
         })
         agent.version = (actions.length === 1 ? 'b' : 'c').repeat(64)
         if (scenario === 'conflict') return route.fulfill({ status: 409, json: { success: false, error: 'Conflicto de versión' } })
         agent.state = body.action === 'takeover' ? 'paused' : 'automatic'
+        if(body.action==='suggest'){
+          agent.suggestions=true
+          agent.suggestion={id:'40000000-0000-4000-8000-000000000014',text:'¿Te interesa el taller?',expires_at:new Date(Date.now()+290000).toISOString(),editable:true,regenerate:true}
+        }
         return ok({ account_id: accountID, publication_id: agent.publication_id })
       }
       if (path === '/api/me') return ok({ accounts: [], user: {
@@ -1134,6 +1147,23 @@ test.describe('Respuestas rápidas en adjuntos', () => {
     for (const width of [1440, 375]) test.describe(width + ' px', () => {
       const touch = width === 375
       test.use({ hasTouch: touch, viewport: { width, height: 812 } })
+      for (const fromEvent of [false, true]) test((fromEvent ? 'Eventos' : 'Chats') + ' edita la sugerencia sin sustituir el borrador', async ({page})=>{
+        const {menu,control,actions,checkDraft}=await openMode(page,fromEvent,'suggest')
+        await control('Agente IA').click()
+        await menu.getByRole('menuitemradio',{name:'Sugerencia'}).click()
+        await expect(control('Sugerencia')).toBeVisible()
+        const edit=page.getByRole('button',{name:'Editar sugerencia'})
+        await expect(edit).toBeInViewport()
+        await checkDraft()
+        await edit.click()
+        await page.getByRole('textbox',{name:'Editar respuesta sugerida'}).fill('Nos vemos el sábado.')
+        expect(actions).toEqual(['suggest'])
+        await page.getByRole('button',{name:'Enviar edición'}).click()
+        await expect.poll(()=>actions).toEqual(['suggest','approve'])
+        await expect(edit).toHaveCount(0)
+        await expect(control('Sugerencia')).toBeVisible()
+        await checkDraft()
+      })
       for (const fromEvent of [false, true]) test((fromEvent ? 'Eventos' : 'Chats') + ' alterna solo el chat activo sin enviar el borrador', async ({ page }) => {
         const { menu, manual, automatic, actions, reads, control, checkDraft } = await openMode(page, fromEvent, 'available')
         const choose = async (item: Locator) => {

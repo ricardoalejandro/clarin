@@ -323,6 +323,12 @@ func TestVersionedPostgres(t *testing.T) {
 	check(migrationChecks["202701060001_observation_format"])
 	check(aiChatRequestsMigrationCheck)
 	check(aiAgentCatalogMigrationCheck)
+	check(aiSuggestionsMigrationCheck)
+	check(eventSessionsCheck)
+	check(`SELECT count(*)=3 FROM goose_db_version WHERE version_id IN (202701080001,202701080003,202701080004) AND is_applied`)
+	check(`SELECT NOT EXISTS(SELECT FROM events WHERE session_dates IS NOT NULL)
+ AND NOT EXISTS(SELECT FROM ai_agent_followups) AND NOT EXISTS(SELECT FROM ai_agent_suggestions)
+ AND NOT EXISTS(SELECT FROM ai_bot_chat_controls WHERE suggesting_since IS NOT NULL)`)
 	check(preservedAgentData)
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202701070001,202701070002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202701070001_ai_chat_requests','202701070002_ai_agent_catalog')`)
@@ -536,6 +542,12 @@ func TestVersionedPostgres(t *testing.T) {
 	t.Run("previous agents release startup", func(t *testing.T) { checkPreviousStartup(t, 202701050001) })
 	t.Run("previous limits release startup", func(t *testing.T) { checkPreviousStartup(t, 202701060001) })
 	t.Run("previous observation release startup", func(t *testing.T) { checkPreviousStartup(t, 202701070001) })
+	t.Run("previous catalog release startup", func(t *testing.T) { checkPreviousStartup(t, 202701080001) })
+	exec(`ALTER INDEX ai_follow_due RENAME TO missing_follow`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("missing follow-up queue index accepted")
+	}
+	exec(`ALTER INDEX missing_follow RENAME TO ai_follow_due`)
 	exec(`ALTER INDEX ai_chat_requests_pending RENAME TO missing_queue`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("absent pending request index accepted")

@@ -15,6 +15,7 @@ export type TrialParticipant = {
   role: 'primary' | 'companion'
   state: 'draft' | 'pending'
   session?: string
+  channel_consent?: boolean
   sample_slot?: string
   kind: string
   fields: Record<string, string>
@@ -83,6 +84,7 @@ export function TrialParticipants({ rows }: { rows: TrialParticipant[] }) {
         </div>
         <div className="mb-1 text-slate-600">{row.activity}</div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-2">
+          {row.channel_consent !== undefined && <><dt className="text-slate-500">WhatsApp</dt><dd>{row.channel_consent ? 'Autorizado para esta solicitud' : 'No autorizado'}</dd></>}
           {Object.entries(row.fields).filter(([k]) => k !== 'full_name' && labels[k]).map(([key,v]) => <div key={key} className="contents">
             <dt className="text-slate-500">{labels[key]}</dt><dd>{key === 'participation_date' ? row.session || v : v}</dd>
           </div>)}

@@ -156,9 +156,9 @@ func (r *EventRepository) activateFrom(ctx context.Context, event *domain.Event,
 	event.Status = domain.EventStatusActive
 	event.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	result, err := tx.Exec(ctx, `
-		UPDATE events SET name=$1,description=$2,event_date=$3,event_end=$4,location=$5,status='active',color=$6,pipeline_id=$7,updated_at=$8
+		UPDATE events SET name=$1,description=$2,event_date=$3,event_end=$4,location=$5,status='active',color=$6,pipeline_id=$7,updated_at=$8,session_dates=$12
 		WHERE id=$9 AND account_id=$10 AND status=$11
-	`, event.Name, event.Description, event.EventDate, event.EventEnd, event.Location, event.Color, event.PipelineID, event.UpdatedAt, event.ID, event.AccountID, expectedStatus)
+	`, event.Name, event.Description, event.EventDate, event.EventEnd, event.Location, event.Color, event.PipelineID, event.UpdatedAt, event.ID, event.AccountID, expectedStatus, event.SessionDates)
 	if err != nil {
 		return EventMembershipImpact{}, err
 	}

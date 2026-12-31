@@ -1,4 +1,5 @@
-import { defaultContext, sameContext, validContext, type ConversationContext } from './conversationContext'
+import { followIssue, sameFollow, type FollowPolicy } from './followUp'
+import { defaultContext, sameContext, validContext, maxTrialTurns, type ConversationContext } from './conversationContext'
 import { instructionError, instructionsDiffer, type Instruction } from './instructions'
 import { channelLimitError, dailyMax, validLimits, type AgentLimits } from './agentLimits'
 
@@ -27,6 +28,7 @@ export type Profile = {
   avatar?: import('./AgentIdentity').Character | 'initials'
   dialogues?: Dialogue[]
   memory_enabled?: boolean
+  follow_up?: FollowPolicy
   conversation_context?: ConversationContext
   event_ids?: string[]
   articles?: AgentArticle[]
@@ -104,7 +106,7 @@ export type Snapshot = {
 export type TrialTurn = { exclude_from_history?: boolean; image_id?: string; question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; confirmation_token?: string; handoff_reason?: string }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string; privateIDs?: boolean }
 export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recoveredRevision?: number }
-export type Section = 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
+export type Section = 'follow' | 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
 const modelInfo: Record<string, { name: string; detail: string }> = {
@@ -192,7 +194,7 @@ function policyKey(p?: AIRequestPolicy) {
 
 function extraProfileValid(p: Profile) {
   const policy = p.request_policy
-  return validContext(p.conversation_context) && (p.voice === undefined || typeof p.voice === 'string') &&
+  return !followIssue(p.follow_up) && validContext(p.conversation_context) && (p.voice === undefined || typeof p.voice === 'string') &&
     (policy === undefined || (!!policy && typeof policy.enabled === 'boolean' && typeof policy.purpose === 'string' &&
       typeof policy.allow_companions === 'boolean' &&
       [policy.required, policy.optional, policy.instruction_ids, policy.shared_when_explicit].every(
@@ -258,7 +260,7 @@ export function profileDiffers(a: Profile, b: Profile) {
     entriesDiffer(a, b) ||
     instructionsDiffer(a.instructions, b.instructions) ||
     (a.avatar || 'initials') !== (b.avatar || 'initials') || !!a.memory_enabled !== !!b.memory_enabled ||
-    !sameContext(a.conversation_context, b.conversation_context) ||
+    !sameFollow(a.follow_up,b.follow_up) || !sameContext(a.conversation_context, b.conversation_context) ||
     handoffDiffers(a, b) || !sameAgenda(a, b) || dialoguesDiffer(a, b) ||
     (Object.keys(blankProfile) as (keyof Profile)[]).some(key => a[key] !== b[key])
 }
@@ -379,7 +381,7 @@ export function designHistory(turns: TrialTurn[]) {
 
 // The server selects and compacts the older pairs, just as in WhatsApp. Never
 // send simulation tokens, previous assistant revisions or an expired session.
-export function trialHistory(turns: (TrialTurn & { at: number })[], context = defaultContext, now = Date.now()) {
+export function trialHistory(turns: (TrialTurn & { at: number })[], context: ConversationContext = defaultContext, now = Date.now()) {
   const end = turns.at(-1)
   if (!end) return []
   let start = turns.length
@@ -393,7 +395,7 @@ export function trialHistory(turns: (TrialTurn & { at: number })[], context = de
   }
   return eligibleTurns(turns.slice(start))
     .filter(({ question, answer }) => Array.from(question).length <= 2000 && Array.from(answer).length <= 1200)
-    .slice(-(context.recent + context.compact))
+    .slice(-('tokens' in context ? maxTrialTurns : context.recent + context.compact))
     .map(({ question, answer }) => ({ question, answer }))
 }
 

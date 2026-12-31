@@ -55,7 +55,7 @@ func TestAIConversationContextPostgres(t *testing.T) {
 		// The only runs for this chat are older than the former 30 minutes.
 		// The operator and delivery queries must use the same new window.
 		l.exec(`UPDATE ai_bot_runs SET created_at=created_at-
-			CASE WHEN incoming_id=$3 THEN interval '25 hours' ELSE interval '90 minutes' END
+			CASE WHEN incoming_id=$3 THEN interval '169 hours' ELSE interval '30 hours' END
 			WHERE account_id=$1 AND chat_id=$2`, l.actor.Account, l.chat, old)
 		// A late arrival keeps the original local message day, even when
 		// the agent received and processed the message on a different day.
@@ -65,8 +65,8 @@ func TestAIConversationContextPostgres(t *testing.T) {
 			RETURNING (timestamp AT TIME ZONE 'America/Lima')::date::text`,
 			l.actor.Account, l.chat, toRevoke).Scan(&yesterday))
 		m := view(l)
-		if !sameDialogue(m.Turns, recent) || len(m.Summary) != 2 ||
-			m.Summary[0].Question != first || m.Summary[0].Day != yesterday || !strings.Contains(m.Summary[1].Question, "rojo") {
+		if len(m.Turns) != 12 || !sameDialogue(m.Turns[2:], recent) || len(m.Summary) != 0 ||
+			m.Turns[0].Question != first || m.Turns[0].Day != yesterday || !strings.Contains(m.Turns[1].Question, "rojo") {
 			t.Fatalf("incorrect partition of eligible legacy exchanges: recent=%d compact=%d", len(m.Turns), len(m.Summary))
 		}
 
@@ -85,7 +85,7 @@ func TestAIConversationContextPostgres(t *testing.T) {
 		other.checkDuringSend = expectEmpty
 		other.turn("¿Qué cuaderno llevaré?", domain.AIBotReply{Text: "¿Cuál prefieres?"})
 
-		// Make the summarized customer message disappear after generation.
+		// Make a previously eligible customer message disappear after generation.
 		// Neither its stale answer nor a summary from the old snapshot may escape.
 		beforeCalls, beforeSends := l.calls, l.attempts
 		l.preSend = func() {
@@ -94,7 +94,7 @@ func TestAIConversationContextPostgres(t *testing.T) {
 		l.ingest("¿Qué cuaderno llevaré?", "")
 		l.run("skipped", domain.AIBotReply{Text: "El rojo."})
 		l.preSend = nil
-		if len(l.last.Summary) != 2 || l.last.Summary[0].Question != first || l.last.Summary[0].Day != yesterday || historyContains(l.last, first) ||
+		if len(l.last.Summary) != 0 || historyContains(l.last, first) ||
 			l.calls != beforeCalls+1 || l.attempts != beforeSends {
 			t.Fatal("missing, duplicated or stale summary at the delivery gate")
 		}
@@ -103,7 +103,7 @@ func TestAIConversationContextPostgres(t *testing.T) {
 			t.Fatalf("stale operator snapshot could clear memory: %v", err)
 		}
 		m = view(l)
-		if len(m.Summary) != 1 || !strings.Contains(m.Summary[0].Question, "rojo") || !sameDialogue(m.Turns, recent) {
+		if len(m.Summary) != 0 || len(m.Turns) != 11 || !strings.Contains(m.Turns[0].Question, "rojo") || !sameDialogue(m.Turns[1:], recent) {
 			t.Fatal("revocation did not invalidate just the affected pair")
 		}
 		cmd.Version = m.Version

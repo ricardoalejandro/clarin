@@ -71,6 +71,9 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec(ctx, cancelChatFollowSQL, account, chat); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -94,7 +97,11 @@ const aiBotControlChecksSQL = `
     LEFT JOIN ai_agent_handoffs held ON held.account_id=p.account_id AND held.peer_digest=` + aiBotPeerSQL + `
     CROSS JOIN LATERAL (
         SELECT CASE WHEN h.publication_id=p.id AND h.chat_id=c.id AND h.contact_id=c.contact_id
-            AND h.binding_revision=c.binding_revision THEN h.resumed_at END AS resumed_at
+            AND h.binding_revision=c.binding_revision THEN coalesce(h.resumed_at,h.suggesting_since) END AS resumed_at,
+            CASE WHEN h.publication_id=p.id AND h.chat_id=c.id AND h.contact_id=c.contact_id
+                AND h.binding_revision=c.binding_revision THEN h.context_after END AS context_after,
+            coalesce(h.paused AND h.suggesting_since IS NOT NULL AND h.publication_id=p.id
+                AND h.chat_id=c.id AND h.contact_id=c.contact_id AND h.binding_revision=c.binding_revision,false) AS suggestions
     ) ctl
     CROSS JOIN LATERAL (
         SELECT max(stop.created_at) FILTER (WHERE stop.state='handoff' AND NOT stop.hard_stop) AS handoff,
@@ -125,7 +132,7 @@ const aiBotControlChecksSQL = `
           WHEN agent_exclusion.blocked THEN 'excluded'
           WHEN stopped.restricted IS NOT NULL THEN 'protected'
           WHEN pending.inflight IS NOT NULL OR h.manual_at>now()-interval '30 seconds' THEN 'pending'
-          WHEN h.paused THEN 'paused'
+          WHEN h.paused AND NOT ctl.suggestions THEN 'paused'
           WHEN held.started_at IS NOT NULL THEN 'handoff'
           WHEN greatest(staff.last_action,h.manual_at)>=greatest(now()-interval '24 hours',ctl.resumed_at) THEN 'human'
           WHEN stopped.handoff>=greatest(now()-interval '24 hours',ctl.resumed_at) THEN 'handoff'

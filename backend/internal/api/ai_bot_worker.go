@@ -58,7 +58,13 @@ func (s *Server) startAIBotWorkers() {
 		allowed: s.services.ChatGrantAccessAllowed, ready: s.aiBotReady, send: s.sendAIText, activity: s.beginAIAgentActivity}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); worker.run(ctx) }()
+	go func() {
+		defer close(done)
+		followDone := make(chan struct{})
+		go func() { defer close(followDone); worker.runFollows(ctx) }()
+		worker.run(ctx)
+		<-followDone
+	}()
 	s.app.Hooks().OnShutdown(func() error { cancel(); <-done; return nil })
 }
 
@@ -86,6 +92,9 @@ func (w *aiWorker) run(ctx context.Context) {
 				}()
 			}
 			batch, cancel := context.WithTimeout(ctx, 4*time.Second)
+			if err := w.repo.SweepFollows(batch); err != nil {
+				log.Printf("[AI bots] follow-up maintenance unavailable (%T)", err)
+			}
 			if err := w.repo.SweepAI(batch); err != nil {
 				log.Printf("[AI bots] maintenance unavailable (%T)", err)
 			}
@@ -168,7 +177,7 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		state = "provider_error"
 		return
 	}
-	if w.activity != nil {
+	if w.activity != nil && !job.Suggestions {
 		defer w.activity(ctx, job)()
 	}
 	// An exclusion may have changed during device checks or read receipts.
@@ -207,6 +216,24 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		return
 	}
 
+	if job.Suggestions {
+		if err := w.repo.SaveAISuggestion(ctx, w.cipher, job); err != nil {
+			state = "provider_error"
+		}
+		// A proposed handoff is not a real handoff. No intake, consent or
+		// outbound status is committed until an operator approves.
+		decision = domain.AIBotReply{}
+		return
+	}
+	state, outgoing, _ = w.deliver(ctx, job, func() { attempted = true }, &notify, true)
+	decision = job.Decision
+}
+
+// Shared physical boundary. An approved draft and an automatic answer use
+// the same identity, device, suppression, subscription and send checks.
+func (w *aiWorker) deliver(ctx context.Context, job *repository.AIDelivery, authorized func(), notify *func(), allowReplacement bool) (string, *uuid.UUID, error) {
+	run := job.Run
+	attempted := false
 	// The QR adapter and Cloud adapter both call this at the physical send
 	// boundary. A retry (including PN -> LID fallback) fails closed.
 	var gateErr error
@@ -225,30 +252,31 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 				return err
 			}
 			attempted = true
+			authorized()
 			if job.RequestsChanged() && w.notifyRequests != nil {
-				notify = func() { w.notifyRequests(run.Account, job.Chat, job.Line.DeviceID) }
-				notify()
+				*notify = func() { w.notifyRequests(run.Account, job.Chat, job.Line.DeviceID) }
+				(*notify)()
 			}
 			return nil
 		},
 	}
-	message, err := w.send(domain.WithMessageSendContext(ctx, send), job, answer.Text)
-	if !attempted && job.PrepareRejectionNotice(gateErr) {
+	message, err := w.send(domain.WithMessageSendContext(ctx, send), job, job.Decision.Text)
+	if allowReplacement && !attempted && job.PrepareRejectionNotice(gateErr) {
 		// No call reached the provider. Only the fixed failure notice is
 		// eligible, never a second attempt at saving or sending the receipt.
-		decision = job.Decision
 		gateErr = nil
-		message, err = w.send(domain.WithMessageSendContext(ctx, send), job, decision.Text)
+		message, err = w.send(domain.WithMessageSendContext(ctx, send), job, job.Decision.Text)
 	}
 	if !attempted {
-		return
+		if gateErr != nil {
+			return "skipped", nil, gateErr
+		}
+		return "skipped", nil, repository.ErrAIBotLine
 	}
 	if err != nil || message == nil || message.ID == uuid.Nil || message.ChatID != job.Chat || message.AccountID != run.Account {
-		state = aiSendFailure(job.Line.Provider, err)
-		return
+		return aiSendFailure(job.Line.Provider, err), nil, repository.ErrAIBotSending
 	}
-	state = "sent"
-	outgoing = &message.ID
+	return "sent", &message.ID, nil
 }
 
 // Only failures before any WhatsApp submission can take this path.

@@ -5,7 +5,7 @@ import { CalendarDays, Check, ChevronRight, Layers3, Loader2, LockKeyhole, Setti
 import { api, subscribeWebSocket } from '@/lib/api'
 import { getAuthScope, subscribeAuthScope } from '@/lib/authScope'
 import OperationalWindowShell from '@/components/operational-window/OperationalWindowShell'
-import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
+import { EventScheduleEditor, currentDates } from './EventScheduleEditor'
 import { useOperationalDateFields } from '@/components/operational-date/useOperationalDateFields'
 import { TaskColorPicker } from '@/components/task-work/TaskContainerAppearance'
 import { TaskSelectPicker } from '@/components/task-work/TaskSelectPicker'
@@ -178,7 +178,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
     if (saving || creatingTag || (activeId && !record) || (!activeId && next === 'stages')) return
     if (section === 'data') {
       if (!dates.validate()) return
-      setData(previous => ({ ...previous, event_date: dates.value('event_date', previous.event_date), event_end: dates.value('event_end', previous.event_end) }))
+      setData(previous => currentDates(previous,dates))
     }
     if (scrollRef.current) scrollPositions.current[section] = scrollRef.current.scrollTop
     setSection(next); setNotice('')
@@ -206,7 +206,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
   }
   const saveData = (confirmed = false) => {
     if (readOnly || !dates.validate()) return
-    const nextData = { ...data, event_date: dates.value('event_date', data.event_date), event_end: dates.value('event_end', data.event_end) }
+    const nextData = currentDates(data,dates)
     if (activeId && data.status !== record?.status) {
       if (dirty.stages || dirty.rules) { setErrors(previous => ({ ...previous, data: 'Guarda o descarta los cambios de Etapas y Reglas antes de cambiar el estado.' })); return }
       if (!confirmed) {
@@ -398,7 +398,7 @@ export default function EventConfigurationWindow({ open, eventId, initialSection
             {!activeId && <p className="rounded-xl bg-slate-50 p-3 text-sm leading-6 text-slate-600">Puedes preparar las reglas ahora. Guarda un borrador para configurar las etapas y activar el evento.</p>}
             <div><label className={labelClass} htmlFor="event-configuration-name">Nombre del evento</label><input id="event-configuration-name" autoFocus maxLength={255} value={data.name} disabled={disabled} onChange={event => updateData({ name: event.target.value })} className={fieldClass} placeholder="Nombre del evento" /></div>
             <div><label className={labelClass} htmlFor="event-configuration-description">Descripción</label><textarea id="event-configuration-description" rows={3} value={data.description} disabled={disabled} onChange={event => updateData({ description: event.target.value })} className={fieldClass + ' resize-y'} placeholder="Propósito y detalles del evento" /></div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><div><span className={labelClass}>Inicio</span><OperationalDatePicker key={`start:${dateRevision}`} mode="datetime" label="Inicio del evento" onDraftStateChange={dates.track('event_date')} value={data.event_date} onChange={event_date => updateData({ event_date })} disabled={disabled} showQuickValues={false} /></div><div><span className={labelClass}>Fin</span><OperationalDatePicker key={`end:${dateRevision}`} mode="datetime" label="Fin del evento" onDraftStateChange={dates.track('event_end')} value={data.event_end} onChange={event_end => updateData({ event_end })} disabled={disabled} showQuickValues={false} min={data.event_date.slice(0, 10)} /></div></div>
+            <EventScheduleEditor key={dateRevision} data={data} dates={dates} disabled={disabled} update={updateData} />
             <div><label className={labelClass} htmlFor="event-configuration-location">Ubicación</label><input id="event-configuration-location" value={data.location} disabled={disabled} onChange={event => updateData({ location: event.target.value })} className={fieldClass} placeholder="Lugar o enlace de reunión" /></div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><div><span className={labelClass}>Color de identificación</span><TaskColorPicker value={data.color} onChange={color => updateData({ color })} disabled={disabled} label="Color del evento" /></div><div><span className={labelClass}>Estado</span><TaskSelectPicker value={data.status} options={statusOptions} onChange={status => updateData({ status })} label="Estado del evento" disabled={disabled || !activeId} /></div></div>
             {activeId && data.status === 'draft' && <button type="button" disabled={saving} onClick={() => changeSection('stages')} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-emerald-700">Continuar con etapas<ChevronRight className="h-4 w-4" /></button>}

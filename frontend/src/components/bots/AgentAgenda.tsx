@@ -25,7 +25,7 @@ import { useAgentImages, maxImages, imageTitle, type ImageScope, type AgentImage
 import { SessionAgenda } from './SessionAgenda'
 import { newInstructionId } from './instructions'
 
-export type ListedEvent = { id: string; name: string; event_date: string; location?: string }
+export type ListedEvent = { id: string; name: string; event_date: string; location?: string; session_dates?: { starts_at: string }[] }
 const localZone = 'America/Lima'
 const eventDate = new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeStyle: 'short', timeZone: localZone })
 function EventLabel({ event }: { event: ListedEvent }) {
@@ -33,7 +33,9 @@ function EventLabel({ event }: { event: ListedEvent }) {
     <span className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]">
       <span className="block font-medium text-slate-900">{event.name}</span>
       <span className="text-xs text-slate-600">
-        {eventDate.format(new Date(event.event_date))}
+        {event.session_dates?.length
+          ? event.session_dates.map(d => eventDate.format(new Date(d.starts_at))).join(' · ')
+          : eventDate.format(new Date(event.event_date))}
         {event.location && ' · ' + event.location}
       </span>
     </span>
@@ -70,7 +72,8 @@ function useEvents(account: string, user: string, ids: string, query: string, en
             data?.account_id !== account ||
             !Array.isArray(data.events) ||
             !data.events.every(
-              (e) => typeof e.name === 'string' && typeof e.id === 'string' && Number.isFinite(Date.parse(e.event_date))
+              (e) => typeof e.name === 'string' && typeof e.id === 'string' && Number.isFinite(Date.parse(e.event_date)) &&
+                (e.session_dates === undefined || (Array.isArray(e.session_dates) && e.session_dates.every(d => d && Number.isFinite(Date.parse(d.starts_at)))))
             )
           ) {
             setError(result.status === 403 ? 'Necesitas acceso a Eventos.' : 'No se pudo consultar la agenda.')
@@ -128,7 +131,7 @@ export function AgentAgenda({ account, user, profile, onChange, keyRevision }: A
   return (
     <>
       <Note icon={CalendarDays}>
-        Solo se comparten el nombre, la fecha y el lugar de los eventos que elijas. Los eventos cancelados, completados
+        El agente usa el nombre, las fechas vigentes y el lugar de los eventos vinculados. Al editar las fechas en Eventos, la agenda se actualiza. Los eventos cancelados, completados
         o vencidos dejan de ofrecerse. Hora de Lima.
       </Note>
       <div>

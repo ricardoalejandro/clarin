@@ -286,7 +286,7 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
               <Tip warn>Se quitarán las imágenes y condiciones de envío de las fichas importadas.</Tip>}
           </>}
           {mode === 'export' && bot && <>
-            <p className="text-[13px] leading-5 text-slate-700">Elige qué compartir de <strong className="font-semibold text-slate-900">{bot.profile.name}</strong>. Las líneas, claves, permisos e historial quedan fuera.</p>
+            <p className="text-[13px] leading-5 text-slate-700">Elige qué compartir de <strong className="font-semibold text-slate-900">{bot.profile.name}</strong>. Las líneas, claves, permisos, ajustes de memoria, seguimiento e historial quedan fuera.</p>
             <TransferOptions available={sectionsFor(bot.profile)} source={bot.profile} choice={choice} importing={false}
               change={v => { setChoice(v); setError(''); if (!v.sections.includes('examples')) setFictional(false) }} />
             {snapshot.state.catalog_enabled && bot.profile.voice && <button type="button" onClick={() => void compareTemplate()}

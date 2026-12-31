@@ -18,7 +18,7 @@ import (
 const (
 	MaxHistoryQuestion = domain.AIBotMaxMessage
 	MaxHistoryAnswer   = domain.AIBotMaxReply
-	MaxHistoryTurns    = domain.AIMaxRecent + domain.AIMaxCompact
+	MaxHistoryTurns    = domain.AIMaxContextRows
 
 	maxRecentBytes  = 32 << 10
 	maxSummaryBytes = 4 << 10
@@ -38,7 +38,17 @@ func hasHistoryDay(pairs []domain.AIBotTurn) bool {
 }
 
 func addHistoryReference(data map[string]any, c domain.AIConversationContext, recent []domain.AIBotTurn) {
-	if len(c.Summary) > 0 {
+	if c.QuoteCount > 0 {
+		type numbered struct {
+			N int `json:"n"`
+			domain.AIBotTurn
+		}
+		quotes := make([]numbered, len(c.Summary))
+		for i, t := range c.Summary {
+			quotes[i] = numbered{i + 1, t}
+		}
+		data["earlier_exchanges"] = quotes
+	} else if len(c.Summary) > 0 {
 		data["earlier_exchanges"] = c.Summary
 	}
 	if hasHistoryDay(recent) {
@@ -98,6 +108,16 @@ func pairSize(pair domain.AIBotTurn, summary bool) int {
 // summary behind, and no extra model invocation or write is necessary.
 func CompactHistory(profile domain.AIBotProfile, question string, history []domain.AIBotTurn) (recent, summary []domain.AIBotTurn) {
 	limits := profile.ContextLimits()
+	if limits.Tokens > 0 {
+		// Retain the exact eligible snapshot until the physical send check.
+		// modelMemory applies the volume budget on a separate projection.
+		for _, pair := range history[max(0, len(history)-MaxHistoryTurns):] {
+			if eligibleTurn(pair) {
+				recent = append(recent, pair)
+			}
+		}
+		return recent, nil
+	}
 	if limits.Recent < 1 || limits.Compact < 0 || limits.Recent > domain.AIMaxRecent || limits.Compact > domain.AIMaxCompact {
 		return nil, nil
 	}
@@ -240,6 +260,21 @@ func excerpt(text string, terms map[string]int) (string, int) {
 func validHistory(p domain.AIBotProfile, recent []domain.AIBotTurn) bool {
 	cfg := p.ContextLimits()
 	summary := p.RuntimeConversation.Summary
+	if cfg.Tokens > 0 {
+		if len(recent)+len(summary) > MaxHistoryTurns || (p.RuntimeConversation.QuoteCount != 0 && p.RuntimeConversation.QuoteCount != len(summary)) {
+			return false
+		}
+		remaining := cfg.Tokens * 3
+		for _, pairs := range [][]domain.AIBotTurn{summary, recent} {
+			for _, pair := range pairs {
+				if !eligibleTurn(pair) {
+					return false
+				}
+				remaining -= memoryBytes(pair)
+			}
+		}
+		return remaining >= 0
+	}
 	if len(recent) > cfg.Recent || len(summary) > min(cfg.Compact, maxExcerpts) {
 		return false
 	}

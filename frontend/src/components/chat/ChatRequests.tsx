@@ -27,6 +27,7 @@ const states = { pending: 'Por revisar', reviewed: 'Revisada', draft: 'Faltan da
 const timeline = new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium', timeStyle: 'short' })
 const dates = new Intl.DateTimeFormat('es-PE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 const day = (row: ChatRequest) => {
+  if (row.participation_dates?.length) return row.participation_dates.filter(d => Number.isFinite(Date.parse(d))).map(d => dates.format(new Date(d))).join(' · ')
   const date = row.fields.participation_date
   if (!date || !Number.isFinite(Date.parse(date))) return ''
   return dates.format(new Date(date))
@@ -81,8 +82,9 @@ function Status({ row }: { row: ChatRequest }) {
 function RequestFields({ row, id }: { row: ChatRequest; id: string }) {
   const fields = [
     ['Nombre completo', row.fields.full_name], ['Correo', row.fields.email], ['Participación', day(row)],
+    ['Contacto por este WhatsApp', row.channel_consent === undefined ? '' : row.channel_consent ? 'Autorizado para esta solicitud' : 'No autorizado'],
     ['Edad', row.fields.age], ['Celular', row.fields.mobile], ['Ciudad', row.fields.city],
-    ['Servicio', row.fields.service], ['Cantidad', row.fields.quantity], ['Sesión', row.session_label],
+    ['Servicio', row.fields.service], ['Cantidad', row.fields.quantity], [(row.participation_dates?.length ?? 0) > 1 ? 'Fechas elegidas' : 'Sesión', row.session_label],
     ['Agente', row.agent_name], ['Aviso de recepción', notices[row.notice]],
   ]
   return <div id={id} className={styles.more}>

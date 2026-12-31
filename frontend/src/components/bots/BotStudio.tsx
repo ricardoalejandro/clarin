@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import {
-  ArrowRightLeft,
+  CalendarClock, ArrowRightLeft,
   Brain, CalendarDays, Headphones, MessagesSquare, AlertCircle, ArrowRight, BookOpen, Bot, BotMessageSquare, Check, CheckCircle2, ChevronDown, CircleAlert, FlaskConical, Gauge, KeyRound,
   ListChecks, Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Workflow, X,
 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { useDraftNavigation } from '@/hooks/useDraftNavigation'
+import { FollowSettings } from './FollowSettings'
+import { followIssue } from './followUp'
 import { sessionIssue } from './SessionAgenda'
 import { Avatar, Badge, BotList, button, card, ChannelFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import { KnowledgeFields } from './KnowledgeFields'
@@ -45,6 +47,7 @@ const pages = [
   { id: 'examples', label: 'Ejemplos', short: 'Ejemplos', icon: MessagesSquare },
   { id: 'agenda', label: 'Agenda', short: 'Agenda', icon: CalendarDays },
   { id: 'memory', label: 'Memoria', short: 'Memoria', icon: Brain },
+  { id: 'follow', label: 'Seguimiento', short: 'Seguimiento', icon: CalendarClock },
   { id: 'handoff', label: 'Atención humana', short: 'Equipo', icon: Headphones },
   { id: 'channel', label: 'WhatsApp', short: 'Canal', icon: MessageSquareText },
   { id: 'design', label: 'Configurar con IA', short: 'IA', icon: Sparkles },
@@ -126,9 +129,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const sourceRevision = activePolicyRevision(draft)
   const reviewPolicy = !!sourceRevision && sourceRevision !== (bot && activePolicyRevision(bot.profile))
   const verifiedPolicy = !reviewPolicy || acceptedPolicy === sourceRevision
+  const followError = followIssue(draft.follow_up)
   const scheduleIssue = sessionIssue(draft.sessions)
   const knowledgeIssue = knowledgeError(draft)
-  const canSave = !blocked && !scheduleIssue && !knowledgeIssue && verifiedPolicy && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
+  const canSave = !blocked && !followError && !scheduleIssue && !knowledgeIssue && verifiedPolicy && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
   const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
@@ -448,13 +452,16 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 bot && <button disabled={blocked} type="button" aria-label="Eliminar agente" title="Eliminar agente" onClick={() => show('delete')} className={quiet + ' !px-2 hover:!bg-rose-50 hover:!text-rose-700'}><Trash2 size={16} /></button>}
             </div>
           </div>}
-          <nav className={'grid shrink-0 gap-1 border-b border-slate-100 p-1.5 ' + (layout.chat ? 'grid-cols-4' : 'grid-cols-5')} aria-label="Configurar agente">
+          <nav className={'grid shrink-0 gap-1 border-b border-slate-100 p-1.5 ' + (layout.chat ? 'grid-cols-10' : 'grid-cols-12')} aria-label="Configurar agente">
             {pages.filter(item => !layout.chat || (item.id !== 'test' && item.id !== 'design')).map(item =>
               <button key={item.id} type="button" aria-label={item.label} title={item.label} onClick={() => item.id === 'test' || item.id === 'design' ? openChat(item.id) : setSection(item.id)} aria-current={activePage === item.id ? 'page' : undefined}
                 className={'flex min-h-11 min-w-0 items-center justify-center rounded-xl font-semibold transition-colors focus-visible:outline-emerald-700 ' +
-                  (width < 470 ? 'flex-col gap-1 text-[10px]' : 'gap-1.5 px-1 text-xs') +
+                  (layout.chat
+                    ? (item.id === 'follow' || item.id === 'channel' ? 'col-span-3 ' : 'col-span-2 ')
+                    : (item.id === 'design' || item.id === 'test' || item.id === 'channel' ? 'col-span-4 ' : 'col-span-3 ')) +
+                  (width < 730 || (layout.chat && width < 1560) ? 'flex-col gap-1 text-[10px]' : 'gap-1.5 px-1 text-xs') +
                   (activePage === item.id ? ' bg-emerald-50 text-emerald-800 ring-1 ring-inset ring-emerald-100' : ' text-slate-600 hover:bg-slate-50')}>
-                <item.icon className="shrink-0" size={15} aria-hidden />{width < 650 || (layout.chat && width < 1480) ? item.short : item.label}
+                <item.icon className="shrink-0" size={15} aria-hidden />{width < 770 || (layout.chat && width < 1650) ? item.short : item.label}
               </button>)}
           </nav>
           <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
@@ -488,6 +495,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 if (dirty.profile || !bot) {setError('Guarda los cambios antes de probar el ejemplo.');return}
                 setExample({question}); openChat('test')
               }} />}
+              {activePage === 'follow' && <FollowSettings profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})}
+                onManage={live?.active && live.ready ? ()=>show('conversations') : undefined}/>}
               {activePage === 'memory' && <MemorySettings profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})}
                 onManage={live?.active && live.ready ? ()=>show('conversations') : undefined}/>}
               {activePage === 'channel' && !interrupted && <ChannelFields bot={bot} snapshot={snapshot} draft={editor.channel}
@@ -510,11 +519,11 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar'}
               </button>
             </> : <>
-              {scheduleIssue || knowledgeIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
+              {followError || scheduleIssue || knowledgeIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
                 onClick={() => {
-                  setSection(scheduleIssue ? 'agenda' : knowledgeIssue ? 'knowledge' : 'instructions')
+                  setSection(followError ? 'follow' : scheduleIssue ? 'agenda' : knowledgeIssue ? 'knowledge' : 'instructions')
                   if (fields.current) fields.current.scrollTop = 0
-                }}>{scheduleIssue ? 'Revisa las fechas de Agenda' : knowledgeIssue ? 'Completa la información verificada' : 'Revisa las solicitudes antes de guardar'}</button>
+                }}>{followError ? 'Revisa el seguimiento' : scheduleIssue ? 'Revisa las fechas de Agenda' : knowledgeIssue ? 'Completa la información verificada' : 'Revisa las solicitudes antes de guardar'}</button>
                 : dirty.profile && !draft.name.trim() && activePage !== 'profile'
                 ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-emerald-700 hover:underline"
                   onClick={() => setSection('profile')}>Añade un nombre en Perfil para guardar</button>
@@ -600,7 +609,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : prepared.settings.allow_private_ids ? 'Responderá en chats privados, incluidos los verificados sin número visible cuando no haya números excluidos.' : 'Responderá a los mensajes de texto de chats privados con número verificado.'}
           </Note>
           <p>Clarín envía a OpenAI el perfil, la información vigente y la pregunta del cliente. {contextNotice(draft.conversation_context)}</p>
-          <p>{draft.memory_enabled && 'También guarda y comparte las preferencias explícitas durante 30 días. '}Los grupos y los archivos quedan excluidos.</p>
+          {draft.follow_up?.enabled && <Note icon={CalendarClock}>Seguimiento activo. El agente podrá iniciar mensajes autorizados, incluso en Sugerencia. Cada revisión cuenta dentro del límite diario.</Note>}
+          <p>{draft.memory_enabled && 'También guarda y comparte las preferencias explícitas durante 7 días. '}Los grupos y los archivos quedan excluidos.</p>
           <p>OpenAI cobra por el uso de <strong>{botModelName(draft.model || snapshot.model)}</strong>. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este agente. Revisa posibles errores de la IA en Chats.</p>
           {live?.active && !draft.memory_enabled && <Note icon={Brain} warn>Al publicar con las preferencias desactivadas se eliminarán las que este agente haya guardado.</Note>}
           <p>El agente siempre pedirá confirmación antes de pasar el chat al equipo.</p>

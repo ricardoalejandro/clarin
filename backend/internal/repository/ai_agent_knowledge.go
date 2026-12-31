@@ -15,13 +15,19 @@ import (
 
 // The selector and the response resolver share this deliberately narrow
 // projection. Descriptions, recipients, tags, activity and notes stay in CRM.
+type agentEventDate struct {
+	ID       string     `json:"-"`
+	StartsAt time.Time  `json:"starts_at"`
+	EndsAt   *time.Time `json:"ends_at,omitempty"`
+}
 type AIAgentEvent struct {
-	ID        string     `json:"id,omitempty"`
-	Name      string     `json:"name"`
-	EventDate time.Time  `json:"event_date"`
-	EventEnd  *time.Time `json:"event_end,omitempty"`
-	Location  string     `json:"location,omitempty"`
-	Started   bool       `json:"started,omitempty"`
+	Dates     []agentEventDate `json:"session_dates,omitempty"`
+	ID        string           `json:"id,omitempty"`
+	Name      string           `json:"name"`
+	EventDate time.Time        `json:"event_date"`
+	EventEnd  *time.Time       `json:"event_end,omitempty"`
+	Location  string           `json:"location,omitempty"`
+	Started   bool             `json:"started,omitempty"`
 }
 
 // The released editor currently has one explicit business timezone.
@@ -86,7 +92,7 @@ func agentEvents(ctx context.Context, q aiBotControlQuery, account uuid.UUID, se
 	}
 	// Keep the hot path indexable by (account_id,id) even after PostgreSQL
 	// promotes the prepared statement to a generic plan.
-	const active = `SELECT id::text,name,event_date,event_end,coalesce(location,'')
+	const active = `SELECT id::text,name,event_date,event_end,coalesce(location,''),session_dates
         FROM events WHERE account_id=$1 AND status='active' AND event_date IS NOT NULL
           AND coalesce(event_end,event_date)>$2::timestamptz AND (event_end IS NULL OR event_end>=event_date)`
 	const ordered = ` ORDER BY event_date,id LIMIT 25`
@@ -103,13 +109,33 @@ func agentEvents(ctx context.Context, q aiBotControlQuery, account uuid.UUID, se
 	events := make([]AIAgentEvent, 0, 12)
 	for rows.Next() {
 		var e AIAgentEvent
-		if err = rows.Scan(&e.ID, &e.Name, &e.EventDate, &e.EventEnd, &e.Location); err != nil {
+		var dates []domain.EventSession
+		if err = rows.Scan(&e.ID, &e.Name, &e.EventDate, &e.EventEnd, &e.Location, &dates); err != nil {
 			return nil, err
 		}
 		e.Name = strings.TrimSpace(e.Name)
 		e.Location = strings.TrimSpace(e.Location)
 		if e.Name == "" || !domain.SafeAIBotText(e.Name, 255) || !domain.SafeAIBotText(e.Location, 500) {
 			continue
+		}
+		// Descriptions and identifiers stay out of the public knowledge.
+		// An interval spanning sparse dates must never imply a continuous event.
+		if len(dates) > 0 {
+			for _, d := range dates {
+				if !d.StartsAt.After(now) && (d.EndsAt == nil || !d.EndsAt.After(now)) {
+					continue
+				}
+				slot := agentEventDate{ID: d.ID.String(), StartsAt: d.StartsAt.In(aiLima)}
+				if d.EndsAt != nil {
+					end := d.EndsAt.In(aiLima)
+					slot.EndsAt = &end
+				}
+				e.Dates = append(e.Dates, slot)
+			}
+			if len(e.Dates) == 0 {
+				continue
+			}
+			e.EventDate, e.EventEnd = e.Dates[0].StartsAt, e.Dates[0].EndsAt
 		}
 		e.EventDate = e.EventDate.In(aiLima)
 		e.Started = !now.Before(e.EventDate)
@@ -186,7 +212,15 @@ func resolveAgentSnapshot(ctx context.Context, q aiBotControlQuery, account uuid
 		}
 	}
 	for _, e := range events {
-		if e.EventDate.After(now) {
+		if len(e.Dates) > 0 {
+			for _, d := range e.Dates {
+				if d.StartsAt.After(now) {
+					conv.Sessions = append(conv.Sessions, domain.AIAgentSession{
+						ID: d.ID, ActivityID: "event/" + e.ID, Title: e.Name, Location: e.Location, StartsAt: d.StartsAt.Format(time.RFC3339),
+					})
+				}
+			}
+		} else if e.EventDate.After(now) {
 			conv.Sessions = append(conv.Sessions, domain.AIAgentSession{
 				ID: e.ID, ActivityID: "event/" + e.ID, Title: e.Name, Location: e.Location, StartsAt: e.EventDate.Format(time.RFC3339),
 			})

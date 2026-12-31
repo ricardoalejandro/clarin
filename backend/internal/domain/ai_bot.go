@@ -74,6 +74,7 @@ func (list *AIBotInstructions) UnmarshalJSON(data []byte) error {
 }
 
 type AIBotProfile struct {
+	FollowUp            AIFollowSettings   `json:"follow_up,omitzero"`
 	ConversationContext AIContextLimits    `json:"conversation_context,omitzero"`
 	Voice               string             `json:"voice,omitempty"`
 	RequestPolicy       *AIRequestPolicy   `json:"request_policy,omitempty"`
@@ -119,7 +120,7 @@ func (p AIBotProfile) Clone() AIBotProfile {
 }
 
 func (p AIBotProfile) Equal(other AIBotProfile) bool {
-	return p.ContextLimits() == other.ContextLimits() && p.Voice == other.Voice && p.RequestPolicy.Equal(other.RequestPolicy) &&
+	return p.FollowUp == other.FollowUp && p.ContextLimits() == other.ContextLimits() && p.Voice == other.Voice && p.RequestPolicy.Equal(other.RequestPolicy) &&
 		slices.Equal(p.KnowledgeEntries, other.KnowledgeEntries) && slices.Equal(p.Sessions, other.Sessions) &&
 		p.Avatar == other.Avatar && p.MemoryEnabled == other.MemoryEnabled && slices.Equal(p.Articles, other.Articles) &&
 		slices.Equal(p.EventIDs, other.EventIDs) && slices.Equal(p.Dialogues, other.Dialogues) && p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
@@ -279,6 +280,9 @@ func (p *AIBotProfile) Validate(ready bool) error {
 
 // A conversation can start before the administrator chooses a name.
 func (p *AIBotProfile) ValidateDraft() error {
+	if err := p.FollowUp.validate(); err != nil {
+		return err
+	}
 	if !p.ContextLimits().valid() {
 		return errAIContextLimits
 	}

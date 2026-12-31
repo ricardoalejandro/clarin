@@ -1,13 +1,21 @@
+import { followLabels, type Follow } from './followUp'
 import type { AccessInterruption } from './useBotWorkspace'
 
 export const attentionFilters = [
   ['', 'Todas'],
   ['automatic', 'Agente'],
+  ['suggestion', 'Sugerencia'],
   ['team', 'Equipo'],
   ['review', 'Revisión'],
   ['excluded', 'Excluidas'],
 ] as const
-export type AttentionFilter = (typeof attentionFilters)[number][0]
+export const followFilters = [
+  ['follow', 'Todos los seguimientos'],
+  ['scheduled', 'Programados'],
+  ['interested', 'Pendientes'],
+  ['silent', 'Sin respuesta'],
+] as const
+export type AttentionFilter = (typeof attentionFilters)[number][0] | (typeof followFilters)[number][0]
 export type Cursor = { id: string; last_at: string | null }
 export type AccessFailure = (
   response: { status?: number; accessInterrupted?: boolean; error?: string },
@@ -38,6 +46,8 @@ export type Conversation = {
   changed_at?: string
   pause_until?: string
   processing?: boolean
+  suggestions?: boolean
+  follows?: Follow[]
 }
 export type ConversationPage = {
   account_id: string
@@ -77,7 +87,24 @@ export function validConversationPage(
         stamp(row.last_at) &&
         stamp(row.pause_until) &&
         stamp(row.changed_at) &&
-        stamp(row.confirmation_expires_at)
+        stamp(row.confirmation_expires_at) &&
+        (row.suggestions === undefined || typeof row.suggestions === 'boolean') &&
+        (!row.follows ||
+          (Array.isArray(row.follows) &&
+            row.follows.every(
+              (f) =>
+                f &&
+                id(f.id) &&
+                id(f.version) &&
+                typeof f.title === 'string' &&
+                typeof f.reason === 'string' &&
+                Object.hasOwn(followLabels, f.status) &&
+                stamp(f.due_at) &&
+                stamp(f.expires_at) &&
+                Number.isInteger(f.attempts) &&
+                Array.isArray(f.timeline) &&
+                f.timeline.every((e) => e && typeof e.event === 'string' && stamp(e.at))
+            )))
     )
   )
 }
@@ -87,6 +114,7 @@ export function canResumeConversation(state: Conversation['state']) {
 }
 
 export function conversationReason(row: Conversation) {
+  if (row.suggestions && row.state === 'automatic') return 'El equipo revisa cada respuesta antes de enviar.'
   switch (row.state) {
     case 'paused':
       return 'Pausa manual hasta que reanudes'
