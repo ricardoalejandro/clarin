@@ -136,7 +136,9 @@ Si falla la consulta, la pregunta se conserva. Revisa el aviso antes de enviarla
 
 1. Abre **Conversaciones** en la publicación activa. En el móvil se identifica con dos globos de chat. Se muestran 25 chats por página dentro del alcance de la línea. Busca por nombre o parte del número, o filtra por estado. Puedes consultar el motivo de una pausa y cuándo termina. Para leer mensajes usa **Abrir en Chats**.
 2. Elige **Tomar control** y confirma. La pausa se conserva hasta que un administrador la retire, incluso si la misma línea cambia entre QR y Chat API. Para prolongar una derivación temporal usa **Mantener pausa**. La orden no puede retirar mensajes que WhatsApp ya haya empezado a enviar.
-3. Comprueba el chat y elige **Reanudar** solo cuando corresponda. El asistente atenderá el siguiente mensaje nuevo. No recuperará preguntas pendientes ni usará intercambios anteriores a esa decisión. Si otra persona ha intervenido, actualiza la lista antes de confirmar.
+3. Comprueba el chat y elige **Reanudar** solo cuando corresponda. El agente esperará el próximo mensaje. Si otra persona ha intervenido, actualiza la lista antes de confirmar.
+
+Al responder, el agente puede consultar fragmentos relevantes de este chat, incluidos acuerdos con el equipo durante la pausa. Si le preguntan qué se habló, puede recordar la indicación y su última corrección. Para informar del horario actual consulta la agenda y la información verificada. Si cambiaron la cita de las 17:00 a las 18:30, debe explicar qué se había acordado y a qué hora es ahora. Las preguntas de pase anteriores a la pausa pierden validez. **Olvidar** impide recuperar los mensajes anteriores al corte y conserva las solicitudes para la revisión del equipo.
 
 Al actualizar Clarín, las pausas anteriores se conservan. Si ves una derivación antigua por límites de atención sin aviso, revisa primero el chat. Si aún corresponde atenderlo con el agente, usa **Conversaciones → Reanudar → Reanudar agente**. Los mensajes antiguos quedan en Chats y no se reenvían.
 

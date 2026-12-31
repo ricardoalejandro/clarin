@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
 
 // No real sessions, participant records, notifications, or WhatsApp requests.
 const base = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
@@ -35,7 +35,12 @@ async function fixture(page: Page, cloud = false, count = 2, multipleLines = fal
 
   page.on('pageerror', error => errors.push(error.message))
   await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== new URL(base).origin, route => route.abort())
-  await page.routeWebSocket('**/ws**', ws => ws.onMessage(() => undefined))
+  const sockets: WebSocketRoute[] = []
+  let reads = 0
+  await page.routeWebSocket('**/ws**', ws => {
+    sockets.push(ws)
+    ws.onMessage(() => undefined)
+  })
   await page.route('**/api/**', route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
     const ok = (body: object) => route.fulfill({ json: { success: true, ...body } })
@@ -73,6 +78,7 @@ async function fixture(page: Page, cloud = false, count = 2, multipleLines = fal
         Object.assign(item, { state: 'reviewed', revision: item.revision + 1, reviewed_at: now, reviewer: 'Equipo QA' })
         return respond({ row: item, pending: counts[item.chat_id] - 1, replayed: false })
       }
+      reads++
       const state = url.searchParams.get('state')
       const rows = submitted.filter(row => (!state || state === 'all' || row.state === state) &&
         (path === '/api/chats/requests' || path === `/api/chats/${row.chat_id}/requests`))
@@ -98,7 +104,7 @@ async function fixture(page: Page, cloud = false, count = 2, multipleLines = fal
   })
   await page.goto(base + (cloud ? '/dashboard/chat-api' : '/dashboard/chats'))
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important }' })
-  return { submitted, writes, errors, mismatches, reset: () => {
+  return { sockets, reads: () => reads, submitted, writes, errors, mismatches, reset: () => {
     for (const item of submitted) Object.assign(item, { state: 'pending', reviewed_at: undefined, reviewer: undefined })
   } }
 }
@@ -416,3 +422,68 @@ test('QR • dos pestañas con la misma ficha pendiente no confunden al acompañ
   expect(one.writes[0]).toMatch(/\/review$/)
   expect([...one.errors, ...two.errors, ...one.mismatches, ...two.mismatches]).toEqual([])
 })
+
+for (const cloud of [false, true]) {
+  test(`${cloud ? 'API' : 'QR'} • la bandeja recupera una revisión perdida al reconectar`, async ({ page, browser }) => {
+    const primary = await fixture(page, cloud)
+    // A separate browser context keeps the first operator's clock running
+    // while the second one is disconnected, even on a busy test machine.
+    const other = await browser.newPage({ serviceWorkers: 'block' })
+    try {
+      const started = new Date('2030-12-31T12:00:00.000Z')
+      await other.clock.install({ time: started })
+      const observer = await fixture(other, cloud)
+      for (const tab of [page, other]) {
+        await expect(tab.getByTitle('2 solicitudes por revisar')).toBeVisible()
+        await tab.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+        await expect(tab.getByRole('dialog')).toContainText('2 personas · 1 conversación')
+      }
+      const operator = page.getByRole('dialog')
+      const inbox = other.getByRole('dialog')
+      await expect.poll(() => observer.sockets.length).toBeGreaterThan(0)
+      const socket = observer.sockets.at(-1)!
+      const signal = (accountId: string) => JSON.stringify({
+        type: 'chat_requests_changed', account_id: account,
+        data: { account_id: accountId, chat_id: id(5), device_id: id(3) },
+      })
+      await operator.getByRole('button', { name: /Marcar revisada.*Elena/ }).click()
+      await expect(operator).toContainText('1 persona · 1 conversación')
+      Object.assign(observer.submitted[0], primary.submitted[0])
+      await other.clock.pauseAt(new Date(started.getTime() + 120_000))
+      const before = observer.reads()
+      socket.send(signal(id(999)))
+      await other.clock.runFor(300)
+      expect(observer.reads()).toBe(before)
+      await expect(inbox).toContainText('2 personas · 1 conversación')
+      for (let n = 0; n < 16; n++) socket.send(signal(account))
+      await other.clock.resume()
+      await expect(inbox).toContainText('1 persona · 1 conversación')
+      await expect(inbox.getByRole('button', { name: /Marcar revisada.*Lucas/ })).toBeEnabled()
+      await expect(other.getByTitle('1 solicitud por revisar')).toBeVisible()
+      expect(observer.reads()).toBeLessThanOrEqual(before + 3)
+
+      await other.clock.pauseAt(new Date(started.getTime() + 240_000))
+      const connections = observer.sockets.length
+      const previous = observer.reads()
+      await socket.close({ code: 1001, reason: 'Reconexión de prueba' })
+      await other.clock.runFor(300)
+      await expect.poll(() => observer.reads()).toBeGreaterThan(previous)
+      await operator.getByRole('button', { name: /Marcar revisada.*Lucas/ }).click()
+      await expect(operator.getByRole('heading', { name: 'Todo revisado' })).toBeVisible()
+      Object.assign(observer.submitted[1], primary.submitted[1])
+      expect(observer.sockets).toHaveLength(connections)
+      await other.clock.runFor(1200)
+      await other.clock.resume()
+      await expect.poll(() => observer.sockets.length).toBeGreaterThan(connections)
+      await expect(inbox.getByRole('heading', { name: 'Todo revisado' })).toBeVisible()
+      await expect(other.getByTitle('1 solicitud por revisar')).toHaveCount(0)
+      await inbox.getByRole('button', { name: 'Revisadas', exact: true }).click()
+      await expect(inbox.getByRole('listitem')).toHaveCount(2)
+      expect(primary.writes).toHaveLength(2)
+      expect(observer.writes).toEqual([])
+      expect([...primary.errors, ...observer.errors, ...primary.mismatches, ...observer.mismatches]).toEqual([])
+    } finally {
+      await other.close()
+    }
+  })
+}

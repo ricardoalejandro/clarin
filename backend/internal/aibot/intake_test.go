@@ -814,6 +814,50 @@ func TestIntakeCorrectionsRepeatJustTheNewDateAndNeverReuseStaleDates(t *testing
 	}
 }
 
+func TestSameChatRecallKeepsPastAdviceSeparateFromCurrentFacts(t *testing.T) {
+	for _, mode := range []string{"general", "intake", "forgotten"} {
+		t.Run(mode, func(t *testing.T) {
+			p := rehearsal(t)
+			if mode == "general" {
+				p.Instructions, p.RequestPolicy, p.Voice, p.Tone = nil, nil, "", "friendly"
+				p.Personality = "Orienta a los visitantes de la escuela."
+			}
+			const past = "Corrección, usa el mandil verde."
+			const question = "¿Recuerdas qué me dijeron que llevara?"
+			const current = "El taller comienza a las 18:15."
+			p.Knowledge = current
+			p.RuntimeConversation.History = nil
+			if mode != "forgotten" {
+				p.RuntimeConversation.History = []domain.AIRecall{{Author: "equipo", Body: past}}
+			}
+			wire, err := payload(p, question, nil)
+			var body struct {
+				Instructions string
+				Input        []turn
+			}
+			if err != nil || json.Unmarshal(wire, &body) != nil || len(body.Input) != 2 ||
+				body.Input[0].Role != "user" || body.Input[1] != (turn{"user", question}) {
+				t.Fatalf("unexpected prompt: %v", err)
+			}
+			var facts struct {
+				Knowledge string
+				History   []domain.AIRecall `json:"same_chat"`
+			}
+			if json.Unmarshal([]byte(body.Input[0].Content), &facts) != nil || facts.Knowledge != current ||
+				!reflect.DeepEqual(facts.History, p.RuntimeConversation.History) ||
+				strings.Contains(body.Instructions, past) || strings.Contains(body.Instructions, current) {
+				t.Fatal("historical advice must not become current business knowledge or instructions")
+			}
+			remember := mode != "forgotten"
+			if strings.Contains(body.Instructions, sameChatRules) != remember ||
+				strings.Contains(body.Instructions, "resume en pasado") != remember ||
+				strings.Count(string(wire), past) != len(facts.History) {
+				t.Fatal("only a turn with same-chat evidence may report what the team previously said")
+			}
+		})
+	}
+}
+
 func TestIntakeOnlyCurrentVerifiedQuestionsFollowOldHistory(t *testing.T) {
 	p := rehearsal(t)
 	old := []domain.AIBotTurn{{Question: "No he leído filosofía.", Answer: "Puedes asistir como oyente."}}
