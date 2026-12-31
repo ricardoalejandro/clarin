@@ -196,3 +196,40 @@ func TestAIRequestRecallClosesAndQuotesPostgres(t *testing.T) {
 		}
 	}
 }
+
+func TestAIRequestRecallNamedActivityPostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	for _, tc := range []struct{ label, provider, question, filler string }{
+		{"unaccented topic", domain.DeviceProviderWhatsAppWeb, "¿A qué hora nos vemos para ceramica?", "Nos encontramos a las 11:30 para la lectura"},
+		{"whole words", domain.DeviceProviderWhatsAppWeb, "¿A qué hora quedamos?", "Ahora está listo el documento"},
+		{"topic at the end", domain.DeviceProviderWhatsAppCloudAPI, "¿Recuerdas lo que hablamos hace unos días sobre qué llevar a la clase de cerámica?", "Nos encontramos a las 11:30 para la lectura"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			l := newIntakeLab(t, pool, tc.provider, false)
+			// The named class predates a long run of other human appointments.
+			// Its nearest correction, absent from the question, must travel with it.
+			l.exec(`INSERT INTO messages(account_id,device_id,chat_id,provider,message_id,from_jid,message_type,body,is_from_me,sender,timestamp,created_at,status,is_edited)
+			SELECT $1,$2,$3,$4,'activity-'||i,'51900000000@s.whatsapp.net','text',
+			CASE i WHEN 1 THEN 'Taller de Cerámica a las 15:30. Trae un mandil.'
+			  WHEN 2 THEN 'Corrección, el horario cambió a las 16:45. Usa el mandil verde.'
+			  WHEN 80 THEN 'Taller de Cerámica a las 21:00. Texto retirado.'
+			  ELSE $5::text||' '||i||'.' END,
+			true,'{"origin":"manual"}'::jsonb,ts,ts,'sent',i=80
+			FROM generate_series(1,80) q(i) CROSS JOIN LATERAL(SELECT now()-interval '50 hours' + i*interval '10 minutes' ts) t`, l.actor.Account, l.device, l.chat, l.provider, tc.filler)
+			l.ingest(tc.question, "")
+			run := l.claim()
+			job, err := l.s.repos.Bot.ReserveAI(l.ctx, run)
+			l.check(err)
+			ctx := job.Profile.RuntimeConversation
+			payload, _ := json.Marshal(ctx.History)
+			if !historyContains(ctx, "Taller de Cerámica a las 15:30") || !historyContains(ctx, "mandil verde") || historyContains(ctx, "Texto retirado") || len(payload) > 2300 || len(ctx.History) > 8 {
+				var hits []string
+				for _, h := range ctx.History {
+					hits = append(hits, h.Body)
+				}
+				t.Errorf("history with unrelated appointments: %s", strings.Join(hits, " / "))
+			}
+			l.check(l.s.repos.Bot.FinishAI(l.ctx, run, "skipped", nil))
+		})
+	}
+}

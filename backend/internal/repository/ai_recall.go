@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/naperu/clarin/internal/domain"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Conversational recall is not replay. Only the current inbound IDs can be
@@ -42,21 +43,29 @@ const recallCandidatesSQL = `WITH current_turn AS (
       )
       AND NOT (m.id=ANY($10::uuid[]))
 ), anchors AS MATERIALIZED (
-    SELECT *, CASE
+    -- A named activity and the correction next to it must outrank the
+    -- other appointments in a busy chat. Prefer longer matching words.
+    SELECT c.*, CASE
         WHEN quoted THEN 0
-        WHEN is_from_me AND body ~* '[0-9]{1,2}(:[0-5][0-9]| *[ap][.]? *m)' THEN 1
-        WHEN is_from_me AND lower(body) LIKE ANY($9::text[]) THEN 2
-        WHEN lower(body) LIKE ANY($9::text[]) THEN 3
-        WHEN is_from_me THEN 4 ELSE 5 END AS focus
-    FROM candidates
-    WHERE quoted OR ($8::boolean AND (is_from_me OR lower(body) LIKE ANY($9::text[])))
-    ORDER BY focus,timestamp DESC,created_at DESC,id DESC LIMIT 18
-), focal AS (
-    SELECT * FROM anchors WHERE focus<=3 ORDER BY focus,timestamp DESC,created_at DESC,id DESC LIMIT 2
+        WHEN is_from_me AND relevance IS NOT NULL THEN 1
+        WHEN is_from_me AND body ~* '[0-9]{1,2}(:[0-5][0-9]| *[ap][.]? *m)' THEN 2
+        WHEN is_from_me THEN 4 ELSE 3 END AS focus, relevance
+    FROM candidates c
+    CROSS JOIN LATERAL (
+        SELECT max(char_length(hit[1])) AS relevance
+        FROM regexp_matches(c.body,nullif($9::text,''),'gi') AS words(hit)
+    ) matched
+    WHERE quoted OR ($8::boolean AND (is_from_me OR relevance IS NOT NULL))
+    ORDER BY focus,relevance DESC,timestamp DESC,created_at DESC,id DESC LIMIT 18
+), ranked AS (
+    SELECT *, row_number() OVER (ORDER BY focus,relevance DESC,timestamp DESC,created_at DESC,id DESC) AS rank
+    FROM anchors
 ), windows AS (
-    SELECT *, focus*3 AS priority FROM anchors
+    -- Keep the immediate context with each of the two best references
+    -- before filling any remaining space with lower-ranked candidates.
+    SELECT id,timestamp,created_at,is_from_me,body,quoted,rank*3 AS priority FROM ranked
     UNION ALL
-    SELECT neighbor.*, ref.focus, ref.focus*3+1 FROM focal ref CROSS JOIN LATERAL (
+    SELECT neighbor.*, ref.rank*3+1 FROM ranked ref CROSS JOIN LATERAL (
         (SELECT * FROM candidates WHERE timestamp>=ref.timestamp-interval '15 minutes'
              AND (timestamp,created_at,id)<(ref.timestamp,ref.created_at,ref.id)
          ORDER BY timestamp DESC,created_at DESC,id DESC LIMIT 1)
@@ -64,7 +73,7 @@ const recallCandidatesSQL = `WITH current_turn AS (
         (SELECT * FROM candidates WHERE timestamp<=ref.timestamp+interval '15 minutes'
              AND (timestamp,created_at,id)>(ref.timestamp,ref.created_at,ref.id)
          ORDER BY timestamp,created_at,id LIMIT 1)
-    ) neighbor
+    ) neighbor WHERE ref.focus<=3 AND ref.rank<=2
 )
 SELECT id,timestamp,is_from_me,body,quoted FROM windows
 ORDER BY priority,timestamp DESC,created_at DESC,id DESC LIMIT 22`
@@ -72,22 +81,37 @@ ORDER BY priority,timestamp DESC,created_at DESC,id DESC LIMIT 22`
 var privateRecallData = regexp.MustCompile(`(?i)(?:[0-9][ .()-]*){7,}|[\pL0-9.+_-]+@[\pL0-9._-]+|(?:contraseña|clave|token|password|código de verificación)\s*[:=]`)
 
 // Candidate retrieval is lexical only. No server-side intent classifier or
-// extra generation is involved. Reject punctuation and SQL wildcard input.
+// extra generation is involved. Only bounded, normalized letters enter the
+// query. Match whole words (hora vs. ahora) and tolerate missing accents.
+var recallLetters = strings.NewReplacer(
+	"a", "[aá]", "e", "[eé]", "i", "[ií]", "o", "[oó]", "u", "[uúü]", "n", "[nñ]",
+)
+
 func recallTerms(source string) []string {
-	terms := []string{}
-	for _, word := range strings.FieldsFunc(strings.ToLower(source), func(r rune) bool { return !unicode.IsLetter(r) }) {
+	terms := make([]string, 0, 6)
+	for _, word := range strings.FieldsFunc(norm.NFC.String(source), func(r rune) bool { return !unicode.IsLetter(r) }) {
 		if utf8.RuneCountInString(word) < 4 || len(word) > 64 {
 			continue
 		}
-		pattern := "%" + word + "%"
-		if !slices.Contains(terms, pattern) {
-			terms = append(terms, pattern)
+		key := ChatSearchKey(word)
+		if slices.Contains(terms, key) {
+			continue
 		}
-		if len(terms) >= 6 {
-			break
+		// A long preamble should not push a named activity out of the query.
+		if len(terms) == 6 {
+			copy(terms[3:5], terms[4:6])
+			terms = terms[:5]
 		}
+		terms = append(terms, key)
 	}
 	return terms
+}
+
+func recallPattern(terms []string) string {
+	if len(terms) == 0 {
+		return ""
+	}
+	return `\m(?:` + recallLetters.Replace(strings.Join(terms, "|")) + `)\M`
 }
 
 // Size by bytes conservatively, with an allowance per message for the
@@ -102,7 +126,7 @@ func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 	extended := utf8.RuneCountInString(j.Question) > 8 || len(terms) > 1 ||
 		len(terms) > 0 && strings.ContainsAny(j.Question, "¿?")
 	rows, err := tx.Query(ctx, recallCandidatesSQL, j.Run.Account, j.Chat, j.IncomingIDs[0], j.Line.DeviceID, j.Line.Provider, j.JID,
-		j.clearedAt, extended, terms, j.IncomingIDs)
+		j.clearedAt, extended, recallPattern(terms), j.IncomingIDs)
 	if err != nil {
 		return err
 	}
@@ -164,7 +188,9 @@ func (j *AIDelivery) attachRecall(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	if _, err = nested.Exec(ctx, `SET LOCAL statement_timeout = '350ms'`); err == nil {
+	// Query compilation can consume most of a short lookup's deadline.
+	// Both settings are confined to this savepoint, even on a pooled connection.
+	if _, err = nested.Exec(ctx, `SELECT set_config('statement_timeout','350ms',true),set_config('jit','off',true)`); err == nil {
 		err = j.readRecall(ctx, nested)
 	}
 	if rollbackErr := nested.Rollback(ctx); rollbackErr != nil {
