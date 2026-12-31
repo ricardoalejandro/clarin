@@ -95,7 +95,11 @@ const recallByteBudget = 2300
 
 func (j *AIDelivery) readRecall(ctx context.Context, tx pgx.Tx) error {
 	terms := recallTerms(j.Question)
-	extended := utf8.RuneCountInString(j.Question) > 8 || len(terms) > 1
+	// Brief follow-ups ("¿Hora?", "¿Dónde?") can also refer to an
+	// agreement made during a manual pause. A short acknowledgement alone
+	// still only follows an explicit same-chat WhatsApp quote.
+	extended := utf8.RuneCountInString(j.Question) > 8 || len(terms) > 1 ||
+		len(terms) > 0 && strings.ContainsAny(j.Question, "¿?")
 	rows, err := tx.Query(ctx, recallCandidatesSQL, j.Run.Account, j.Chat, j.IncomingIDs[0], j.Line.DeviceID, j.Line.Provider, j.JID,
 		j.clearedAt, extended, terms, j.IncomingIDs)
 	if err != nil {

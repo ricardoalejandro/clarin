@@ -688,3 +688,122 @@ func TestIntakeChoiceRequiresTheListActuallyShown(t *testing.T) {
 		t.Fatal(question)
 	}
 }
+
+func TestIntakeStatusEchoesOnlyTheCurrentRequestedSlot(t *testing.T) {
+	p := rehearsal(t)
+	const msg = "Quiero registrarme. Elena Prado, el sábado, familia@example.invalid."
+	receipt := decide(t, &p, msg, "start", person("n1", msg, field("full_name", "Elena Prado"), dateField("sábado", 2), field("email", "familia@example.invalid")))
+	if len(receipt.People) != 1 || receipt.People[0].State != "pending" {
+		t.Fatal(receipt)
+	}
+	for _, v := range []string{"same", "reviewed", "companion", "moved", "disabled", "removed", "different activity", "obsolete year", "withdrawn field", "cancellation"} {
+		t.Run(v, func(t *testing.T) {
+			c := p.RuntimeConversation.Clone()
+			policy := p.RequestPolicy.Clone()
+			r := &c.People[0]
+			switch v {
+			case "reviewed":
+				r.State = "reviewed"
+			case "companion":
+				r.Role = "companion"
+			case "moved":
+				c.Sessions[1].StartsAt = "2027-01-09T18:30:00-05:00"
+			case "disabled":
+				c.Sessions[1].Disabled = true
+			case "removed":
+				c.Sessions = nil
+			case "different activity":
+				c.Sessions[1].ActivityID = "E2"
+			case "obsolete year":
+				c.Sessions[1].StartsAt = "2038-01-09T17:00:00-05:00"
+			case "withdrawn field":
+				policy.Required = []string{"full_name", "email"}
+			case "cancellation":
+				r.Kind = "cancellation"
+			}
+			out := statusFor(policy, c, 0)
+			text := out.Reply.Text
+			wantDate := v == "same" || v == "reviewed" || v == "companion"
+			wantWarning := !wantDate && v != "withdrawn field" && v != "cancellation"
+			if strings.Contains(text, "sábado 9 de enero a las 17:00") != wantDate ||
+				strings.Contains(text, "agenda vigente") != wantWarning ||
+				strings.Contains(text, "18:30") || strings.Contains(text, "@") || strings.Contains(text, "Prado") ||
+				len(out.Changes) != 0 || out.Reply.Handoff || out.Question != "" ||
+				(v == "companion" && !strings.Contains(text, "tu acompañante")) ||
+				(v == "reviewed" && !strings.Contains(text, "no confirma una plaza")) {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
+func TestIntakeMissingFieldPhrasing(t *testing.T) {
+	p := rehearsal(t)
+	c := p.RuntimeConversation
+	r := domain.AIRequestPerson{Role: "primary", State: "draft", Activity: "E1", Title: "Conócete a ti mismo", Fields: map[string]string{}}
+	first := askMissing(p.RequestPolicy, r, c, true)
+	if !strings.Contains(first, ", ¿me compartes tu nombre completo, tu correo electrónico y la fecha de participación?") {
+		t.Fatal(first)
+	}
+	r.Fields["full_name"] = "Elena Prado"
+	r.Fields["email"] = "familia@example.invalid"
+	if date := askMissing(p.RequestPolicy, r, c, false); !strings.HasPrefix(date, "¿Qué fecha prefieres?\n• ") {
+		t.Fatal(date)
+	}
+	r.Role = "companion"
+	delete(r.Fields, "full_name")
+	r.Fields["participation_date"] = "2027-01-09"
+	if name := askMissing(p.RequestPolicy, r, c, false); name != "¿Me compartes el nombre completo?" {
+		t.Fatal(name)
+	}
+}
+
+func TestIntakeCorrectionsRepeatJustTheNewDateAndNeverReuseStaleDates(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	const change = "En realidad iré el jueves"
+	updated := decide(t, &p, change, "correct", person("p1", change, dateField("jueves", 1)))
+	if len(updated.Changes) != 1 || !strings.Contains(updated.Reply.Text, "para el jueves 7 de enero a las 19:00") || strings.Contains(updated.Reply.Text, "sábado") {
+		t.Fatal(updated)
+	}
+	const add = "Voy con mi hermano, el mismo correo"
+	brother := decide(t, &p, add, "add", child("mi hermano", share("email", "el mismo correo")))
+	if len(brother.Changes) != 1 || strings.Contains(brother.Reply.Text, "Acompañante 1") || !strings.Contains(brother.Reply.Text, "tu acompañante") || !strings.Contains(brother.Reply.Text, "opcional") {
+		t.Fatal(brother)
+	}
+	const sameDate = "¿El mismo día para mi hermano?"
+	request := person("p2", "mi hermano", share("participation_date", "mismo día"))
+	offer := decide(t, &p, sameDate, "offer_share", request)
+	if !strings.HasPrefix(offer.Question, "share_participation_date/") {
+		t.Fatal(offer)
+	}
+	for _, variant := range []string{"past", "moved", "paused", "missing"} {
+		t.Run(variant, func(t *testing.T) {
+			changed := p.Clone()
+			ctx := &changed.RuntimeConversation
+			switch variant {
+			case "past":
+				ctx.Today = "2027-01-08"
+			case "moved":
+				ctx.Sessions[0].StartsAt = "2027-01-07T18:30:00-05:00"
+			case "paused":
+				ctx.Sessions[0].Disabled = true
+			case "missing":
+				ctx.Sessions = ctx.Sessions[1:]
+			}
+			info, _ := json.Marshal(requestProjection(changed.RequestPolicy, *ctx))
+			if strings.Contains(string(info), "19:00") {
+				t.Fatal("stale date sent to provider")
+			}
+			for _, attempt := range []TurnPlan{
+				decide(t, &changed, "sí", "accept_share", person("p2", "sí")),
+				decide(t, &changed, sameDate, "offer_share", request),
+				decide(t, &changed, sameDate, "supply", request),
+			} {
+				if !attempt.Reply.Clarification || len(attempt.Changes) > 0 || strings.Contains(attempt.Reply.Text, "19:00") || ctx.People[1].Fields["participation_date"] != "" {
+					t.Fatal(attempt)
+				}
+			}
+		})
+	}
+}

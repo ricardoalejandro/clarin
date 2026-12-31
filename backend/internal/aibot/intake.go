@@ -428,6 +428,9 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			changes[i].SharedFrom[f.Field] = from
 			if f.Field == "participation_date" {
 				src := work.People[from]
+				if !activeRequestSession(policy, src, c) {
+					return clarifyIntake("La fecha anterior ya no coincide con la agenda. ¿Qué fecha prefieres para tu acompañante?")
+				}
 				if f.Session != 0 && (f.Session < 1 || f.Session > len(c.Sessions) || c.Sessions[f.Session-1].ID != src.Session) {
 					return uncertain
 				}
@@ -496,10 +499,10 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 		switch {
 		case r.State == "draft":
-			text := askMissing(policy, *r, c)
-			if idx >= existing && i == 0 {
-				text = intakePurpose(policy, *r) + text
+			if len(positions) == 1 && idx >= existing && r.Role == "companion" && policy.Purpose == "event_interest" {
+				label = "" // the first question already identifies the companion
 			}
+			text := askMissing(policy, *r, c, idx >= existing && i == 0)
 			if len(invalid[idx]) > 0 {
 				text = "Hay un dato que necesito verificar. " + text
 			}
@@ -512,7 +515,11 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		case before.State == "pending" && !progress:
 			parts = append(parts, label+"La solicitud ya está pendiente de revisión.")
 		case before.State == "reviewed" || before.State == "pending":
-			parts = append(parts, label+"Actualicé la solicitud. Queda pendiente de revisión por el equipo.")
+			when := ""
+			if before.Session != r.Session || before.SessionLabel != r.SessionLabel {
+				when = currentRequestDate(policy, *r, c)
+			}
+			parts = append(parts, label+"Actualicé la solicitud"+when+". Queda pendiente de revisión por el equipo.")
 		default:
 			newReceipts++
 			if len(positions) == 1 && policy.Purpose == "event_interest" {

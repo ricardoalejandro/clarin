@@ -161,6 +161,9 @@ func sharedQuestion(p *domain.AIRequestPolicy, c domain.AIConversationContext, o
 	name := participantLabel(dst, to)
 	msg := "¿Quieres que usemos tu mismo correo para " + name + "?"
 	if f.Field == "participation_date" {
+		if !activeRequestSession(p, src, c) {
+			return invalid, true
+		}
 		msg = "¿También el " + strings.Replace(src.SessionLabel, " · ", " a las ", 1) + " para " + name + "?"
 	}
 	return TurnPlan{Reply: domain.AIBotReply{Text: msg}, Question: shareKey(f.Field, from, to, c.People), Intake: true}, true

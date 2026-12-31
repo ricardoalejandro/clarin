@@ -113,7 +113,11 @@ func TestAIRequestRecallAfterHumanAndForgetPostgres(t *testing.T) {
 			if l.attempts != 1 || l.calls != 1 || view().State != "automatic" {
 				t.Fatal("resume itself generated work")
 			}
-			l.turn("¿A qué hora quedamos?", domain.AIBotReply{Text: "El sábado a las 17:00."})
+			question := "¿A qué hora quedamos?"
+			if action == "clear_context" {
+				question = "¿Hora?"
+			}
+			l.turn(question, domain.AIBotReply{Text: "El sábado a las 17:00."})
 			if !l.last.Presented || !historyContains(l.last, testAgreement) || len(l.last.People) != 1 || strings.Contains(l.lastAnswer, "asistente virtual") {
 				t.Fatal("resume lost the human agreement, request or presentation")
 			}

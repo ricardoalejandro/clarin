@@ -157,14 +157,15 @@ func requestProjection(p *domain.AIRequestPolicy, c domain.AIConversationContext
 		if words := strings.Fields(r.Fields["full_name"]); len(words) > 0 && p.Allows("full_name") {
 			row["first_name"] = words[0]
 		}
+		activeSession := activeRequestSession(p, r, c)
 		present := []string{}
 		for _, f := range slices.Concat(p.Required, p.Optional) {
-			if r.Fields[f] != "" {
+			if r.Fields[f] != "" && (f != "participation_date" || activeSession) {
 				present = append(present, f)
 			}
 		}
 		row["present"] = present
-		if r.SessionLabel != "" && p.Allows("participation_date") {
+		if activeSession {
 			row["session"] = r.SessionLabel
 		}
 		rows = append(rows, row)
