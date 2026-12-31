@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,7 +177,11 @@ func (l *intakeLab) shift(offset int) string {
 }
 func (l *intakeLab) ingest(text, quote string) *domain.Message {
 	l.t.Helper()
-	msg := &domain.Message{AccountID: l.actor.Account, ChatID: l.chat, DeviceID: &l.device, MessageID: uuid.NewString(), FromJID: strPtr(l.jid),
+	return l.ingestWithRemoteID(text, quote, uuid.NewString())
+}
+func (l *intakeLab) ingestWithRemoteID(text, quote, id string) *domain.Message {
+	l.t.Helper()
+	msg := &domain.Message{AccountID: l.actor.Account, ChatID: l.chat, DeviceID: &l.device, MessageID: id, FromJID: strPtr(l.jid),
 		Body: &text, MessageType: strPtr("text"), Status: strPtr("received"), Provider: &l.provider, Timestamp: time.Now(), Forwarding: domain.MessageForwarding{State: domain.ForwardingNotForwarded}}
 	if quote != "" {
 		msg.QuotedMessageID = &quote
@@ -632,5 +637,66 @@ func (l *intakeLab) assertVoluntaryPhone() {
 	l.check(pool.QueryRow(l.ctx, identity, l.actor.Account, l.chat).Scan(&identityAfter))
 	if !correct || identityBefore != identityAfter || l.last.Phone != "absent" || strings.Contains(l.lastAnswer, "555") || l.count("ai_chat_requests") != 1 {
 		t.Fatal("incorrect voluntary phone attribution")
+	}
+}
+
+// W19 and W23 combined. A linked phone can report the same remote message
+// to two independent accounts. A redelivery must not create another job in
+// either account or suppress the other account's own first delivery.
+func TestAIRequestReplayAcrossAccountsPostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	for _, provider := range []string{domain.DeviceProviderWhatsAppWeb, domain.DeviceProviderWhatsAppCloudAPI} {
+		t.Run(provider, func(t *testing.T) {
+			remote := uuid.NewString()
+			a, b := newIntakeLab(t, pool, provider, false), newIntakeLab(t, pool, provider, false)
+			for _, l := range []*intakeLab{a, b} {
+				l.turn(l.first())
+				email, date := observed("email", "mismo correo"), observed("participation_date", "misma fecha")
+				email["shared_from"], date["shared_from"], date["session"] = "p1", "p1", 0
+				l.turn("Va mi hijo, mismo correo y misma fecha", proposed("add", "n1", "companion", "mi hijo", email, date))
+				l.pending(1)
+				l.ingestWithRemoteID("Lucas Prado", "", remote)
+				l.run("sent", proposed("supply", "p2", "companion", "Lucas Prado", observed("full_name", "Lucas Prado")))
+				l.pending(2)
+			}
+			var wg sync.WaitGroup
+			for _, l := range []*intakeLab{a, b} {
+				ctx := repository.WithCompanionSession(l.ctx, l.session)
+				for range 4 {
+					wg.Go(func() { l.s.repos.Bot.EnqueueAI(ctx, l.incoming, l.provider, l.session) })
+				}
+			}
+			wg.Wait()
+			for _, l := range []*intakeLab{a, b} {
+				l.pending(2)
+				// Activation includes a separate private trial with no incoming chat message.
+				var jobs, sent, distinct int
+				l.check(pool.QueryRow(l.ctx, `SELECT count(*),count(*) FILTER (WHERE state='sent'),count(DISTINCT incoming_id)
+    FROM ai_bot_runs WHERE account_id=$1 AND incoming_id IS NOT NULL`, l.actor.Account).Scan(&jobs, &sent, &distinct))
+				if jobs != 3 || sent != 3 || distinct != 3 {
+					t.Fatalf("replayed input: %d jobs, %d sent, %d distinct messages", jobs, sent, distinct)
+				}
+				if l.count("messages") != 6 || l.count("ai_chat_requests") != 2 || l.count("contacts") != 1 || l.count("leads") != 0 || l.count("ai_agent_handoffs") != 0 || l.attempts != 3 || l.calls != 3 {
+					t.Fatal("unexpected delivery or side effect after replay")
+				}
+			}
+			var id uuid.UUID
+			var rev int64
+			a.check(pool.QueryRow(a.ctx, "SELECT id, revision FROM ai_chat_requests WHERE account_id=$1 AND role='companion'", a.actor.Account).Scan(&id, &rev))
+			op := uuid.New()
+			if result, err := b.s.repos.Chat.ReviewChatRequest(b.ctx, b.actor, a.chat, id, op, rev); !errors.Is(err, repository.ErrChatRequestMissing) || result.Row.ID != uuid.Nil {
+				t.Fatal("another account resolved the request")
+			}
+			if a.count("ai_chat_request_reviews") != 0 || b.count("ai_chat_request_reviews") != 0 {
+				t.Fatal("foreign review was persisted")
+			}
+			_, err := a.s.repos.Chat.ReviewChatRequest(a.ctx, a.actor, a.chat, id, op, rev)
+			a.check(err)
+			a.pending(1)
+			b.pending(2)
+			if a.count("ai_chat_request_reviews") != 1 || b.count("ai_chat_request_reviews") != 0 || a.count("messages") != 6 || b.count("messages") != 6 {
+				t.Fatal("review crossed accounts or sent a message")
+			}
+		})
 	}
 }
