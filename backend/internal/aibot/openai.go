@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	Model         = domain.DefaultAIBotModel
-	endpoint      = "https://api.openai.com/v1/responses"
+	Model    = domain.DefaultAIBotModel
+	endpoint = "https://api.openai.com/v1/responses"
+	// Design chat only. WhatsApp and private trials use ContextLimits.
 	MaxTurns      = 3
 	MaxTurnLength = 600
 )
@@ -71,7 +72,7 @@ Para esas tres clasificaciones devuelve text vacío y media_index=0. Solo con co
 
 func payload(profile domain.AIBotProfile, question string, history []domain.AIBotTurn) ([]byte, error) {
 	if profile.Validate(true) != nil || !domain.SafeAIBotText(question, domain.AIBotMaxMessage) ||
-		strings.TrimSpace(question) == "" || len(history) > MaxTurns {
+		strings.TrimSpace(question) == "" || !validHistory(profile, history) {
 		return nil, ErrUnsafe
 	}
 	instructions := rules
@@ -90,6 +91,12 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 	budget := 400
 	if len(profile.RuntimeConversation.History) > 0 {
 		instructions += sameChatRules
+	}
+	if len(profile.RuntimeConversation.Summary) > 0 {
+		instructions += earlierRules
+	}
+	if hasHistoryDay(history) || hasHistoryDay(profile.RuntimeConversation.Summary) {
+		instructions += historyDayRules
 	}
 	if profile.Voice == domain.AcroVoiceID {
 		instructions += "\n" + domain.AcroVoiceCore() + voiceRules
@@ -179,6 +186,7 @@ func structuredPayload(profile domain.AIBotProfile, rows any, question string, h
 			"preferencias": profile.RuntimePreferences, "examples": profile.Examples, "dialogues": dialogues,
 		}
 		currentQuestion = addConversationReference(referenceData, profile)
+		addHistoryReference(referenceData, profile.RuntimeConversation, history)
 		if profile.RuntimeOfferPending {
 			currentQuestion = profile.HandoffQuestion()
 			referenceData["pregunta_pendiente"] = currentQuestion
@@ -194,9 +202,6 @@ func structuredPayload(profile domain.AIBotProfile, rows any, question string, h
 		return nil, ErrUnsafe
 	}
 	for _, previous := range history {
-		if !domain.SafeAIBotText(previous.Question, MaxTurnLength) || !domain.SafeAIBotText(previous.Answer, MaxTurnLength) {
-			return nil, ErrUnsafe
-		}
 		// Protected turns are excluded at the source (trialHistory and
 		// loadHistory). Never reclassify a legitimate earlier question by
 		// keyword. The transcript stays in untrusted conversational roles.

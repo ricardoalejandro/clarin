@@ -9,7 +9,7 @@ import {
   privateRemaining,
   profileDiffers,
   trialFailure,
-  trialHistory,
+  designHistory,
   type Profile,
   type Snapshot,
   type TrialTurn,
@@ -48,7 +48,7 @@ type Props = {
   onAsk: (
     profile: Profile,
     question: string,
-    history: ReturnType<typeof trialHistory>,
+    history: ReturnType<typeof designHistory>,
     design: DesignAttempt
   ) => Promise<Result | undefined>
   onApply: (profile: Profile) => void
@@ -206,7 +206,7 @@ export function DesignChat({
     const files = screens.items.map((row) => row.file)
     setProgress({ status: deep ? 'reviewing' : 'designing' })
     try {
-      const result = await onAsk(input, ask, trialHistory(recent), {
+      const result = await onAsk(input, ask, designHistory(recent), {
         engine,
         deep,
         decisions: choices,

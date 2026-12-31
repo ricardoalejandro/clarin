@@ -74,10 +74,11 @@ func (list *AIBotInstructions) UnmarshalJSON(data []byte) error {
 }
 
 type AIBotProfile struct {
-	Voice            string             `json:"voice,omitempty"`
-	RequestPolicy    *AIRequestPolicy   `json:"request_policy,omitempty"`
-	KnowledgeEntries []AIKnowledgeEntry `json:"knowledge_entries,omitzero"`
-	Sessions         []AIAgentSession   `json:"sessions,omitzero"`
+	ConversationContext AIContextLimits    `json:"conversation_context,omitzero"`
+	Voice               string             `json:"voice,omitempty"`
+	RequestPolicy       *AIRequestPolicy   `json:"request_policy,omitempty"`
+	KnowledgeEntries    []AIKnowledgeEntry `json:"knowledge_entries,omitzero"`
+	Sessions            []AIAgentSession   `json:"sessions,omitzero"`
 	// Private, scoped snapshots used for a single generation. Never part of
 	// drafts, public previews, exports or user-editable JSON.
 	RuntimeConversation AIConversationContext `json:"-"`
@@ -118,7 +119,7 @@ func (p AIBotProfile) Clone() AIBotProfile {
 }
 
 func (p AIBotProfile) Equal(other AIBotProfile) bool {
-	return p.Voice == other.Voice && p.RequestPolicy.Equal(other.RequestPolicy) &&
+	return p.ContextLimits() == other.ContextLimits() && p.Voice == other.Voice && p.RequestPolicy.Equal(other.RequestPolicy) &&
 		slices.Equal(p.KnowledgeEntries, other.KnowledgeEntries) && slices.Equal(p.Sessions, other.Sessions) &&
 		p.Avatar == other.Avatar && p.MemoryEnabled == other.MemoryEnabled && slices.Equal(p.Articles, other.Articles) &&
 		slices.Equal(p.EventIDs, other.EventIDs) && slices.Equal(p.Dialogues, other.Dialogues) && p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
@@ -198,6 +199,8 @@ type AIBotActivation struct {
 }
 
 type AIBotTurn struct {
+	// Only for earlier calendar days. Assigned by the server in Lima time.
+	Day      string `json:"day,omitempty"`
 	Question string `json:"question"`
 	Answer   string `json:"answer"`
 }
@@ -276,6 +279,9 @@ func (p *AIBotProfile) Validate(ready bool) error {
 
 // A conversation can start before the administrator chooses a name.
 func (p *AIBotProfile) ValidateDraft() error {
+	if !p.ContextLimits().valid() {
+		return errAIContextLimits
+	}
 	if p.HandoffMode != "" && p.HandoffMode != "confirm" && p.HandoffMode != "direct" {
 		return errors.New("Elige cómo ofrecer atención humana.")
 	}

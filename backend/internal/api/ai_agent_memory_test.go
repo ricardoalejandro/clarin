@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -59,13 +60,13 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 		c.Locals("claims", &service.JWTClaims{UserID: user, AccountID: account, Role: "admin"})
 		return c.Next()
 	})
-	var modelHistory int
+	var modelHistory, modelSummary int
 	s.registerAIBotProvider(group, func(_ context.Context, _ string, p domain.AIBotProfile, _ string, h []domain.AIBotTurn) (domain.AIBotReply, error) {
 		if !strings.Contains(p.RuntimeKnowledge, "Taller Aurora") || strings.Contains(p.RuntimeKnowledge, "private note") ||
 			strings.Contains(p.RuntimeKnowledge, event.String()) || p.RuntimePreferences != "" {
 			t.Error("unexpected trial knowledge or customer preferences")
 		}
-		modelHistory = len(h)
+		modelHistory, modelSummary = len(h), len(p.RuntimeConversation.Summary)
 		return domain.AIBotReply{Text: "Sí."}, nil
 	}, nil)
 	type body = map[string]any
@@ -129,8 +130,26 @@ func TestAIAgentMemoryPostgres(t *testing.T) {
 	if trialVersion() != v || modelHistory != 1 {
 		t.Fatal("trial discarded valid continuity")
 	}
+	// This is a single private test with a long client-supplied history,
+	// independent of the live profile and of the three-turn editor.
+	exec(`UPDATE ai_bot_credentials SET private_minute_limit=10 WHERE account_id=$1`, account)
+	transcript := make([]domain.AIBotTurn, 30)
+	for i := range transcript {
+		transcript[i] = domain.AIBotTurn{Question: fmt.Sprintf("Taller de cerámica %d", i), Answer: "Sí."}
+	}
+	transcript[29].Answer = strings.Repeat("a", domain.AIBotMaxReply)
+	trial["history"] = make([]domain.AIBotTurn, 61)
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = []domain.AIBotTurn{{Question: "Texto", Answer: strings.Repeat("a", domain.AIBotMaxReply+1)}}
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = []domain.AIBotTurn{{Day: "2000-01-01", Question: "Texto", Answer: "Ok"}}
+	request("/"+bot.String()+"/test", trial, 400)
+	trial["history"] = transcript
+	if trialVersion() != v || modelHistory != 10 || modelSummary == 0 || modelSummary > 8 {
+		t.Fatalf("private conversation partition: %d + %d", modelHistory, modelSummary)
+	}
 	exec(`UPDATE events SET location='Sala B' WHERE account_id=$1 AND id=$2`, account, event)
-	if trialVersion() == v || modelHistory != 0 {
+	if trialVersion() == v || modelHistory != 0 || modelSummary != 0 {
 		t.Fatal("trial received expired history")
 	}
 

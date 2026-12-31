@@ -304,10 +304,10 @@ func (r *BotRepository) prepareAI(ctx context.Context, run AIRun, expected *AIDe
 		// classifyTurn already checked for an echo of the actual last
 		// message. An older answer cannot silence the new confirmation.
 		if j.PendingOffer == uuid.Nil {
-			if domain.AIBotReflected(j.Question, j.History) {
+			if domain.AIBotReflected(j.Question, j.relay) {
 				return nil, ErrAIBotLoop
 			}
-			if domain.AIBotLoop(j.Question, j.History) && j.Profile.EffectiveRequestPolicy() == nil {
+			if domain.AIBotLoop(j.Question, j.relay) && j.Profile.EffectiveRequestPolicy() == nil {
 				offer := j.Profile.HandoffReply("loop")
 				j.LocalReply = &offer
 			}
@@ -443,10 +443,30 @@ func (r *BotRepository) BeginAISend(ctx context.Context, job *AIDelivery) error 
 	return err
 }
 
-// Only short turns answered by this very publication in this binding.
-// Never draw from arbitrary chat history, a human, an echo or a previous bot.
+// The loop guard is intentionally independent of configurable memory. A
+// question repeated yesterday must not trigger a handoff, and a small context
+// must not let two auto-responders keep buying answers.
+const relayTurnCount = 3
+
+func (j *AIDelivery) RepeatsAnswer(answer string) bool {
+	n := len(j.relay)
+	if n < 2 {
+		return false
+	}
+	normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
+	current := normalize(answer)
+	return current == normalize(j.relay[n-1].Answer) && current == normalize(j.relay[n-2].Answer)
+}
+
+// Anchor the window to this incoming turn for both generation and recheck.
+// The inspector has no incoming turn and uses the current time. No history
+// crosses a publication, identity, eligibility or knowledge boundary.
 func (j *AIDelivery) loadHistory(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `SELECT coalesce(fragments.body,q.body),a.body
+	limits := j.Profile.ContextLimits()
+	count := max(relayTurnCount, limits.Recent+limits.Compact)
+	rows, err := tx.Query(ctx, `SELECT coalesce(fragments.body,q.body),a.body,
+        r.created_at >= current_run.created_at-interval '30 minutes',
+        coalesce(r.burst_inputs, ARRAY[r.incoming_id]),q.timestamp
         FROM ai_bot_runs current_run
         JOIN ai_bot_runs r ON r.account_id=current_run.account_id AND r.publication_id=current_run.publication_id
             AND r.chat_id=current_run.chat_id AND r.binding_revision=current_run.binding_revision AND r.contact_id=current_run.contact_id
@@ -464,29 +484,51 @@ func (j *AIDelivery) loadHistory(ctx context.Context, tx pgx.Tx) error {
               AND part.incoming_id=fragment.id AND NOT part.hard_stop AND part.state IN ('skipped','sent')
             HAVING count(*)=coalesce(cardinality(r.burst_inputs),0)
         ) fragments ON TRUE
-        WHERE current_run.account_id=$1 AND current_run.id=$2 AND r.state='sent' AND r.created_at>=now()-interval '30 minutes'
+        WHERE current_run.account_id=$1 AND current_run.id=$2 AND r.state='sent' AND NOT r.hard_stop
+          AND r.created_at >= (CASE WHEN $10::boolean THEN now() ELSE current_run.created_at END) - make_interval(mins => $9::integer)
+          AND ($10::boolean OR r.created_at <= current_run.created_at)
           AND NOT q.is_from_me AND q.sender IS NULL AND q.from_jid=$5 AND a.is_from_me AND a.sender->>'origin'='ai_bot'
           AND NOT q.ai_exclude_recall AND NOT a.ai_exclude_recall
-          AND length(coalesce(fragments.body,q.body)) <= $3::integer AND length(a.body) <= $3::integer
+          AND length(coalesce(fragments.body,q.body)) <= $3::integer AND length(a.body) <= $8::integer
           AND q.message_type='text' AND (a.message_type='text' OR (a.message_type='image' AND NOT coalesce(a.media_deleted,false))) AND q.body IS NOT NULL AND a.body IS NOT NULL
           AND NOT q.is_revoked AND NOT a.is_revoked AND NOT q.is_edited AND NOT a.is_edited
           AND NOT q.is_view_once AND NOT a.is_view_once AND q.mcp_hide_after IS NULL AND a.mcp_hide_after IS NULL
           AND a.status<>'failed' AND ($6::timestamptz IS NULL OR r.created_at>$6)
-          AND r.knowledge_version=$7 AND r.handoff_action='' AND r.handoff_reason=''
+          AND r.knowledge_version=ANY($7::text[]) AND r.handoff_action='' AND r.handoff_reason=''
           AND r.reply_fallback NOT IN ('limit','model')
-        ORDER BY r.created_at DESC LIMIT $4`, j.Run.Account, j.Run.ID, aibot.MaxTurnLength, aibot.MaxTurns, j.JID, j.contextAfter(), j.knowledgeVersion)
+        ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, j.Run.Account, j.Run.ID, aibot.MaxHistoryQuestion, count, j.JID, j.contextAfter(),
+		j.historyVersions, aibot.MaxHistoryAnswer, limits.Minutes, j.Incoming == uuid.Nil)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	turns := make([]domain.AIBotTurn, 0, count)
 	for rows.Next() {
 		var t domain.AIBotTurn
-		if err = rows.Scan(&t.Question, &t.Answer); err != nil {
+		var withinGuard bool
+		var ids []uuid.UUID
+		var at time.Time
+		if err = rows.Scan(&t.Question, &t.Answer, &withinGuard, &ids, &at); err != nil {
 			return err
 		}
-		j.History = append([]domain.AIBotTurn{t}, j.History...)
+		if withinGuard && len(j.relay) < relayTurnCount {
+			j.relay = append(j.relay, t)
+		}
+		if len(turns) < limits.Recent+limits.Compact {
+			if day := at.In(aiLima).Format(time.DateOnly); day < j.Profile.RuntimeConversation.Today {
+				t.Day = day
+			}
+			turns = append(turns, t)
+			j.historyInputs = append(j.historyInputs, ids...)
+		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	slices.Reverse(turns)
+	slices.Reverse(j.relay)
+	j.History, j.Profile.RuntimeConversation.Summary = aibot.CompactHistory(j.Profile, j.Question, turns)
+	return nil
 }
 
 func (r *BotRepository) FinishAI(ctx context.Context, run AIRun, state string, outgoing *uuid.UUID) error {

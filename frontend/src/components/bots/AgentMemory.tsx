@@ -1,11 +1,85 @@
 'use client'
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowLeft, Brain, Check, Clock3, MessagesSquare, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { ArrowLeft, Brain, Check, ChevronDown, MessagesSquare, RotateCcw, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { botOptions } from './useBotWorkspace'
 import { input, Note, primary, quiet, secondary } from './BotFields'
 import type { ProfilePanel } from './AgentTraining'
 import type { ListedEvent } from './AgentAgenda'
+import { contextBounds, contextPeriod, defaultContext, sameContext } from './conversationContext'
+
+const periods = [30, 60, 180, 360, 720, 1440, 2880, 4320, 10080]
+
+function ContextOptions({ profile, onChange }: ProfilePanel) {
+  const id = useId()
+  const value = profile.conversation_context ?? defaultContext
+  const choices = periods.includes(value.minutes) ? periods : [...periods, value.minutes].sort((a, b) => a - b)
+
+  function limit(field: 'recent' | 'compact' | 'recall', title: string, description: string) {
+    const [min, max] = contextBounds[field]
+    const current = value[field]
+    return (
+      <label className="block min-w-0">
+        <span className="flex items-center justify-between gap-2 text-[13px] font-semibold text-slate-900">
+          {title}
+          <span aria-hidden className="shrink-0 rounded-lg bg-emerald-50 px-2 py-1 text-xs tabular-nums text-emerald-800">
+            {current || 'Desactivado'}
+          </span>
+        </span>
+        <input
+          type="range"
+          aria-label={title}
+          aria-describedby={id + field}
+          aria-valuetext={current ? String(current) : 'Desactivado'}
+          min={min}
+          max={max}
+          step={1}
+          value={current}
+          onChange={e => onChange({ conversation_context: { ...value, [field]: e.target.valueAsNumber } })}
+          className="block h-11 w-full cursor-pointer rounded-xl accent-emerald-700 focus-visible:outline-emerald-700"
+        />
+        <span id={id + field} className="block text-xs leading-[18px] text-slate-600">{description}</span>
+      </label>
+    )
+  }
+
+  return (
+    <section aria-label="Contexto de la conversación" className="rounded-2xl border border-slate-200 px-4 pb-4 pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 border-b border-slate-100 pb-1.5">
+        <h4 className="font-semibold text-slate-900">Contexto por chat</h4>
+        <button
+          type="button"
+          className={quiet + ' !gap-1.5 !px-2 !text-xs'}
+          disabled={sameContext(value, defaultContext)}
+          onClick={() => onChange({ conversation_context: { ...defaultContext } })}
+          aria-label="Restablecer contexto predeterminado"
+        >
+          <RotateCcw size={14} aria-hidden /> Restablecer
+        </button>
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-x-6 gap-y-4 py-3">
+        {limit('recent', 'Intercambios recientes', 'Cada intercambio incluye el mensaje del cliente y la respuesta del agente.')}
+        {limit('compact', 'Resumen automático', 'Elige cuántos intercambios anteriores revisar. Clarín extrae lo más relevante según la pregunta.')}
+        <label className="block min-w-0">
+          <span className="text-[13px] font-semibold text-slate-900">Periodo de conversación</span>
+          <select
+            className={input + ' my-1.5 min-h-11'}
+            aria-label="Periodo de conversación"
+            value={value.minutes}
+            onChange={e => onChange({ conversation_context: { ...value, minutes: Number(e.target.value) } })}
+          >
+            {choices.map(n => <option key={n} value={n}>{contextPeriod(n)}</option>)}
+          </select>
+          <span className="block text-xs leading-[18px] text-slate-600">Se aplica a los intercambios recientes y al resumen.</span>
+        </label>
+        {limit('recall', 'Mensajes del historial', 'Puede buscar mensajes relevantes del mismo chat fuera del periodo, incluidos acuerdos con el equipo.')}
+      </div>
+      <p className="border-t border-slate-100 pt-3 text-xs leading-[18px] text-slate-600">
+        Estos límites indican cuánto contexto puede recibir OpenAI. Incluir más texto puede aumentar el coste de cada respuesta.
+      </p>
+    </section>
+  )
+}
 
 export function MemorySettings({ profile, onChange, onManage }: ProfilePanel & { onManage?: () => void }) {
   return (
@@ -13,13 +87,10 @@ export function MemorySettings({ profile, onChange, onManage }: ProfilePanel & {
       <div>
         <h3 className="font-semibold text-slate-900">Memoria del agente</h3>
         <p className="mt-1 text-xs leading-5 text-slate-600">
-          Cada conversación mantiene su propio contexto en la línea que la atiende.
+          Elige cuánto puede recordar este agente al responder en cada chat.
         </p>
       </div>
-      <Note icon={Clock3}>
-        Al recibir un mensaje, el agente puede consultar intercambios relevantes de este chat, incluidos acuerdos
-        con el equipo. Reanudar no borra esa información ni vuelve a enviar mensajes.
-      </Note>
+      <ContextOptions profile={profile} onChange={onChange} />
       <div className="rounded-2xl border border-slate-200 p-4">
         <button
           type="button"
@@ -64,7 +135,7 @@ export function MemorySettings({ profile, onChange, onManage }: ProfilePanel & {
         </Note>
       )}
       <p className="text-xs leading-5 text-slate-500">
-        Las pruebas privadas no crean recuerdos de clientes. Borrar la memoria conserva el historial de Chats.
+        La prueba privada solo usa sus propios mensajes. Tras 30 minutos sin actividad pierde el contexto. Vaciar el contexto conserva el historial de Chats.
       </p>
     </>
   )
@@ -89,12 +160,14 @@ const fields = {
   event_id: ['Evento de interés', {}],
 } as const
 type Preferences = Partial<Record<keyof typeof fields, string>>
+type Exchange = { question: string; answer: string }
 type Memory = {
   version: string
   enabled: boolean
   preferences: Preferences
   events: ListedEvent[]
-  turns: { question: string; answer: string }[]
+  turns: Exchange[]
+  summary?: Exchange[]
   expires_at?: string
   source?: string
 }
@@ -111,6 +184,20 @@ type Props = {
   backRef?: RefObject<HTMLButtonElement | null>
   onLock: (v: boolean) => void
   onFailure: (response: { status?: number; accessInterrupted?: boolean; error?: string }) => boolean
+}
+
+function validExchanges(turns: Exchange[], max: number) {
+  return Array.isArray(turns) && turns.length <= max &&
+    turns.every(turn => turn && typeof turn.question === 'string' && typeof turn.answer === 'string')
+}
+
+function Exchanges({ turns }: { turns: Exchange[] }) {
+  return turns.map((turn, i) => (
+    <div key={i} className="space-y-1 rounded-xl bg-slate-50 p-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {turn.question && <p><strong>Cliente</strong> · {turn.question}</p>}
+      {turn.answer && <p><strong>Agente</strong> · {turn.answer}</p>}
+    </div>
+  ))
 }
 
 export function ChatMemory({ account, user, bot, publication, chat, name, back, backRef, onLock, onFailure }: Props) {
@@ -153,7 +240,8 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
           data.publication_id !== publication ||
           data.chat_id !== chat ||
           !data.memory?.version ||
-          !Array.isArray(data.memory.turns) ||
+          !validExchanges(data.memory.turns, contextBounds.recent[1]) ||
+          (data.memory.summary !== undefined && !validExchanges(data.memory.summary, contextBounds.compact[1])) ||
           !Array.isArray(data.memory.events) ||
           !data.memory.preferences
         ) {
@@ -249,7 +337,7 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
                   : '¿Usar estas preferencias durante 30 días?'}
           </p>
           <p className="text-xs">{confirm === 'forget' || confirm === 'clear_context'
-            ? 'El agente dejará de consultar los mensajes y solicitudes anteriores. El equipo conservará el historial, las solicitudes y el estado de atención.'
+            ? 'El agente dejará de consultar los mensajes, el resumen y las solicitudes anteriores. El equipo conservará el historial, las solicitudes y el estado de atención.'
             : 'El historial y el estado de atención del chat se conservan.'}</p>
           <button type="button" className={quiet} onClick={() => setConfirm(undefined)}>
             Cancelar
@@ -325,24 +413,29 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
           ) : (
             <Note icon={Brain}>Las preferencias están desactivadas. El agente todavía puede consultar el historial de este chat.</Note>
           )}
-          <h4 className="font-semibold text-slate-900">Contexto reciente</h4>
-          {memory.turns.map((turn, i) => (
-            <div key={i} className="space-y-1 rounded-xl bg-slate-50 p-3 text-sm [overflow-wrap:anywhere]">
-              <p>
-                <strong>Cliente</strong> · {turn.question}
-              </p>
-              <p>
-                <strong>Agente</strong> · {turn.answer}
-              </p>
-            </div>
-          ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-semibold text-slate-900">Contexto reciente</h4>
+            <button type="button" className={secondary} disabled={!!dirty} onClick={() => setConfirm('clear_context')}>
+              Vaciar contexto
+            </button>
+          </div>
+          {!!memory.summary?.length && (
+            <details className="group rounded-xl border border-slate-200 px-3">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-semibold text-emerald-800 focus-visible:outline-emerald-700">
+                Resumen anterior · {memory.summary.length}
+                <ChevronDown aria-hidden size={16} className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="space-y-2 pb-3">
+                <p className="text-xs leading-5 text-slate-600">Vista orientativa. Los extractos pueden variar según la pregunta del cliente.</p>
+                <Exchanges turns={memory.summary} />
+              </div>
+            </details>
+          )}
+          <Exchanges turns={memory.turns} />
           {!memory.turns.length && (
             <p className="text-xs text-slate-500">Sin intercambios recientes disponibles.</p>
           )}
-          <p className="text-xs leading-5 text-slate-600">Esta muestra incluye las respuestas recientes del agente. Al contestar también puede buscar acuerdos anteriores del mismo chat.</p>
-          <button type="button" className={secondary} disabled={!!dirty} onClick={() => setConfirm('clear_context')}>
-            Vaciar contexto
-          </button>
+          <p className="text-xs leading-5 text-slate-600">Según los ajustes de memoria, el agente también puede buscar acuerdos en el historial de este chat.</p>
         </fieldset>
       )}
     </div>

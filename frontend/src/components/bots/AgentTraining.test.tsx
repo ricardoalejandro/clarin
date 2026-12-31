@@ -5,7 +5,8 @@ import { api } from '@/lib/api'
 import { AgentAgenda, articleStatus } from './AgentAgenda'
 import { CharacterPicker } from './AgentIdentity'
 import { ExamplesPanel, HandoffPanel } from './AgentTraining'
-import { ChatMemory } from './AgentMemory'
+import { ChatMemory, MemorySettings } from './AgentMemory'
+import { defaultContext } from './conversationContext'
 import { blankProfile, editorFor, profileDiffers, proposalSection, type Profile } from './botStudio'
 import { draftChanges, selectedProfile, validProposal } from './designProposal'
 
@@ -105,6 +106,32 @@ describe('Agentes IA', () => {
     expect(next.dialogues).toHaveLength(2)
     expect(next.handoff_mode).toBeUndefined()
   })
+  it('el diseñador conserva los ajustes de contexto y no puede ampliarlos ni borrarlos', () => {
+    const context = { recent: 4, compact: 0, recall: 0, minutes: 65 }
+    const input = { ...start, conversation_context: context }
+    const proposal = { message: 'Tono más cálido', profile: { ...input, personality: 'Saluda con calidez.' } }
+    expect(validProposal(proposal, input)).toBe(true)
+    expect(selectedProfile(input, proposal.profile, new Set(['personality'])).conversation_context).toEqual(context)
+    for (const v of [undefined, defaultContext, { ...context, recall: 1 }, { ...context, minutes: -1 }]) {
+      expect(validProposal({ ...proposal, profile: { ...proposal.profile, conversation_context: v } }, input)).toBe(false)
+    }
+  })
+  it('cambia y restablece solo el contexto sin alterar preferencias o periodos personalizados', () => {
+    const conversation_context = { recent: 3, compact: 0, recall: 0, minutes: 90 }
+    const onChange = vi.fn()
+    render(<MemorySettings profile={{ ...start, conversation_context, memory_enabled: true }} onChange={onChange} />)
+    const period = screen.getByRole('combobox', { name: 'Periodo de conversación' })
+    expect(period).toHaveValue('90')
+    fireEvent.change(period, { target: { value: '60' } })
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { ...conversation_context, minutes: 60 } })
+    const compact = screen.getByRole('slider', { name: 'Resumen automático' })
+    expect(compact).toHaveAttribute('aria-valuetext', 'Desactivado')
+    fireEvent.change(compact, { target: { value: '15' } })
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: { ...conversation_context, compact: 15 } })
+    click('Restablecer contexto predeterminado')
+    expect(onChange).toHaveBeenLastCalledWith({ conversation_context: defaultContext })
+    expect(screen.getByRole('switch', { name: 'Recordar preferencias' })).toBeChecked()
+  })
   it('compara la agenda por contenido incluso cuando el servidor omite los valores opcionales', () => {
     const input = { ...start, articles: [{ id: '1', text: 'Texto', title: 'Charlas', disabled: false, until: '' }] }
     const profile = { ...start, articles: [{ id: '1', title: 'Charlas', text: 'Texto' }] }
@@ -145,6 +172,26 @@ describe('Agentes IA', () => {
     expect(screen.getByText('Nuevo')).toBeVisible()
     await act(async () => finish(make('Anterior')))
     expect(screen.queryByText('Anterior')).toBeNull()
+  })
+  it('no revela extractos de otro chat ni de una respuesta mal formada al consultar el resumen', async () => {
+    const secret = 'Otro chat'
+    const memory = {
+      enabled: false, preferences: {}, events: [], turns: [], version: 'v',
+      summary: [{ question: secret, answer: 'Respuesta' }],
+    }
+    const data = { account_id: 'a', publication_id: 'p', chat_id: 'c', memory }
+    request.mockResolvedValueOnce({ success: true, data: { ...data, chat_id: 'otro' } })
+      .mockResolvedValueOnce({ success: true, data: { ...data, memory: { ...memory, summary: [{ question: secret }] } } })
+    render(
+      <ChatMemory account="a" bot="b" user="u" publication="p" chat="c" name="Test"
+        onFailure={() => false} onLock={() => {}} back={() => {}} />
+    )
+    await screen.findByRole('alert')
+    expect(screen.queryByText(/Otro chat/)).toBeNull()
+    click('Actualizar')
+    await screen.findByRole('alert')
+    expect(screen.queryByText(/Otro chat/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Vaciar contexto' })).toBeNull()
   })
   it('exige confirmación y versión para olvidar sin modificar el chat', async () => {
     const response = {

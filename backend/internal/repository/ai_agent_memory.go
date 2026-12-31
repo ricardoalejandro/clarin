@@ -21,6 +21,7 @@ type AIAgentMemory struct {
 	ExpiresAt   *time.Time         `json:"expires_at,omitempty"`
 	Events      []AIAgentEvent     `json:"events"`
 	Turns       []domain.AIBotTurn `json:"turns"`
+	Summary     []domain.AIBotTurn `json:"summary,omitempty"`
 }
 
 type aiMemoryRuntime struct {
@@ -29,6 +30,10 @@ type aiMemoryRuntime struct {
 	clearedAt        *time.Time
 	memory           AIAgentMemory
 	knowledgeVersion string
+	historyVersions  []string
+	// Never export the relay guard or raw history candidates to the dashboard.
+	relay         []domain.AIBotTurn
+	historyInputs []uuid.UUID
 }
 
 func (j *AIDelivery) contextAfter() *time.Time {
@@ -94,10 +99,11 @@ func optionalAgentID(id uuid.UUID) *uuid.UUID {
 func (j *AIDelivery) resolveAgentContext(ctx context.Context, tx pgx.Tx, expected *AIDelivery) error {
 	m := &j.memory
 	var err error
-	m.Events, j.knowledgeVersion, err = resolveAgentKnowledge(ctx, tx, j.Run.Account, &j.Profile, time.Now())
+	m.Events, j.historyVersions, err = resolveAgentSnapshot(ctx, tx, j.Run.Account, &j.Profile, time.Now(), true)
 	if err != nil {
 		return err
 	}
+	j.knowledgeVersion = j.historyVersions[0]
 	if m.Preferences.eventName(m.Events) == "" {
 		m.Preferences.EventID = ""
 	}
@@ -224,7 +230,7 @@ func loadAIMemory(ctx context.Context, tx pgx.Tx, actor AIBotActor, bot, publica
 	err = tx.QueryRow(ctx, `SELECT p.profile, ctl.resumed_at,
         coalesce((SELECT r.id FROM ai_bot_runs r WHERE r.account_id=p.account_id AND r.publication_id=p.id AND r.chat_id=c.id
             AND r.contact_id=c.contact_id AND r.binding_revision=c.binding_revision AND r.state='sent'
-            AND r.created_at>=now()-interval '30 minutes' ORDER BY r.created_at DESC LIMIT 1),'00000000-0000-0000-0000-000000000000'::uuid)
+            AND r.created_at>=now()-interval '7 days' ORDER BY r.created_at DESC,r.id DESC LIMIT 1),'00000000-0000-0000-0000-000000000000'::uuid)
         FROM ai_bot_publications p
         JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$4 AND c.contact_id=$5 AND c.binding_revision=$6 AND c.jid=$7
         LEFT JOIN ai_bot_chat_controls ctl ON ctl.account_id=p.account_id AND ctl.peer_digest=$8 AND ctl.publication_id=p.id
@@ -243,13 +249,16 @@ func loadAIMemory(ctx context.Context, tx pgx.Tx, actor AIBotActor, bot, publica
 	if err = j.resolveAgentContext(ctx, tx, nil); err != nil {
 		return nil, err
 	}
-	j.History = []domain.AIBotTurn{}
 	if j.Run.ID != uuid.Nil {
 		if err = j.loadHistory(ctx, tx); err != nil {
 			return nil, err
 		}
 	}
 	j.memory.Turns = j.History
+	if j.memory.Turns == nil {
+		j.memory.Turns = []domain.AIBotTurn{}
+	}
+	j.memory.Summary = j.Profile.RuntimeConversation.Summary
 	// Bind destructive commands to the precise conversation and context
 	// reviewed. A new answer or rescheduled event requires a fresh review.
 	v, err := json.Marshal([]any{row.Version, j.scope, j.memoryVersion, j.knowledgeVersion, j.memory})

@@ -24,6 +24,7 @@ import { appliedLimits, type LimitsChange } from './agentLimits'
 import { HandoffPanel, ExamplesPanel } from './AgentTraining'
 import { AgentAgenda, AgentArticles } from './AgentAgenda'
 import { MemorySettings } from './AgentMemory'
+import { contextNotice } from './conversationContext'
 import { BotConversations } from './BotConversations'
 import { AgentExclusionSection } from './AgentExclusions'
 import { BotAccessRecovery } from './BotAccessRecovery'
@@ -598,9 +599,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             <strong>{prepared.line?.name} · {providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
             {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : prepared.settings.allow_private_ids ? 'Responderá en chats privados, incluidos los verificados sin número visible cuando no haya números excluidos.' : 'Responderá a los mensajes de texto de chats privados con número verificado.'}
           </Note>
-          <p>El perfil, la información vigente, la pregunta y hasta tres intercambios recientes se enviarán a OpenAI.{draft.memory_enabled && ' Se guardarán y enviarán preferencias explícitas durante 30 días.'} Los grupos y los archivos quedan excluidos.</p>
+          <p>Clarín envía a OpenAI el perfil, la información vigente y la pregunta del cliente. {contextNotice(draft.conversation_context)}</p>
+          <p>{draft.memory_enabled && 'También guarda y comparte las preferencias explícitas durante 30 días. '}Los grupos y los archivos quedan excluidos.</p>
           <p>OpenAI cobra por el uso de <strong>{botModelName(draft.model || snapshot.model)}</strong>. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este agente. Revisa posibles errores de la IA en Chats.</p>
-          {live?.active && !draft.memory_enabled && <Note icon={Brain} warn>Al publicar sin memoria se eliminarán las preferencias que este agente haya guardado.</Note>}
+          {live?.active && !draft.memory_enabled && <Note icon={Brain} warn>Al publicar con las preferencias desactivadas se eliminarán las que este agente haya guardado.</Note>}
           <p>El agente siempre pedirá confirmación antes de pasar el chat al equipo.</p>
           {live?.active && <p>Los cambios se aplicarán en WhatsApp al +{live.phone}.</p>}
         </div>}

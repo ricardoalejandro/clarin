@@ -603,6 +603,8 @@ for (const width of [1440, 1280, 1024, 768, 375, 320]) test('Perfil y canal segu
   await button(page, 'Actualizar').click()
   const confirm = page.getByRole('dialog')
   await expect(confirm).toContainText('OpenAI cobra')
+  await expect(confirm).toContainText('10 intercambios recientes y un resumen de hasta 20 anteriores')
+  await expect(confirm).toContainText('8 mensajes relevantes')
   await capture(page, 'confirmacion-' + width)
   expect(app.actions).toEqual(['test'])
   await page.keyboard.press('Escape')
@@ -1719,6 +1721,60 @@ for (const width of [375, 1440]) test('Agentes · avatar, ejemplos, agenda y mem
   app.verify()
 })
 
+test('Agentes · contexto configurable, resumen en la prueba y divulgación al publicar', async ({ page }) => {
+  const app = await openStudio(page, 1440)
+  const original = structuredClone(app.data.bots[0].publication)
+  const recent = page.getByRole('slider', { name: 'Intercambios recientes' })
+  const compact = page.getByRole('slider', { name: 'Resumen automático' })
+  const recall = page.getByRole('slider', { name: 'Mensajes del historial' })
+  const period = page.getByRole('combobox', { name: 'Periodo de conversación' })
+  const reset = button(page, 'Restablecer contexto predeterminado')
+  await nav(page, /Memoria/).click()
+  for (const width of [1440, 1280, 1024, 768, 375, 320]) {
+    await page.setViewportSize({ width, height: width >= 1024 ? 960 : width === 320 ? 640 : 844 })
+    await expect(recent).toHaveValue('10')
+    await expect(compact).toHaveValue('20')
+    await expect(recall).toHaveValue('8')
+    await expect(period).toHaveValue('1440')
+    await expect(reset).toBeDisabled()
+    await capture(page, 'memoria-' + width)
+    for (const control of [recent, compact, period, recall, reset]) {
+      await control.scrollIntoViewIfNeeded()
+      await expect(control).toBeInViewport({ ratio: 0.95 })
+    }
+    await compact.press('Home')
+    await expect(compact).toHaveAttribute('aria-valuetext', 'Desactivado')
+    await reset.click()
+  }
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await recent.press('ArrowRight')
+  await compact.press('Home')
+  await compact.press('ArrowRight')
+  await recall.press('Home')
+  await period.selectOption('60')
+  await button(page, /^Guardar/).click()
+  await expect(page.getByText(/^Borrador guardado\./)).toBeVisible()
+  expect(app.data.bots[0].profile.conversation_context).toEqual({ recent: 11, compact: 1, recall: 0, minutes: 60 })
+  expect(app.data.bots[0].publication).toEqual(original)
+  expect(app.data.bots[1].profile.conversation_context).toBeUndefined()
+  const field = page.getByLabel('Pregunta de prueba')
+  for (let i = 1; i <= 14; i++) {
+    await field.fill('Consulta ' + i)
+    await button(page, 'Enviar prueba a OpenAI').click()
+    await expect(field).toHaveValue('')
+  }
+  expect(app.questions.at(-1)?.history.map(t => t.question)).toEqual(Array.from({ length: 12 }, (_, i) => 'Consulta ' + (i + 2)))
+  await nav(page, /WhatsApp|Canal/).click()
+  await button(page, 'Actualizar').click()
+  const confirm = page.getByRole('dialog')
+  await expect(confirm).toContainText('1 hora')
+  await expect(confirm).toContainText('11 intercambios recientes y un resumen de hasta 1 anterior')
+  await expect(confirm).not.toContainText('mensajes relevantes')
+  await page.keyboard.press('Escape')
+  expect(app.actions).toEqual(['save', ...Array(14).fill('test')])
+  app.verify()
+})
+
 test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async ({ page }) => {
   const app = await openStudio(page, 375)
   const dialog = page.getByRole('dialog')
@@ -1726,6 +1782,7 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   const memory = {
     version: 'a'.repeat(64), enabled: true, preferences: { language: 'es' } as Record<string, string>,
     events: [], turns: [{ question: '¿El taller es presencial?', answer: 'Sí, en Lima.' }],
+    summary: [{ question: '¿Cuánto cuesta?', answer: 'Es gratuito.' }],
   }
   await page.route('**/api/ai-bots/luna/conversations/ana/memory', async route => {
     const req = route.request()
@@ -1739,6 +1796,7 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
       if (body.action === 'save') memory.preferences = body.preferences
       else {
         memory.turns = []
+        memory.summary = []
         if (body.action === 'forget') memory.preferences = {}
       }
       memory.version = String(actions.length).repeat(64)
@@ -1752,6 +1810,10 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   const language = dialog.getByRole('combobox', { name: /^Idioma/ })
   await expect(language).toHaveValue('es')
   await expect(dialog).toContainText('¿El taller es presencial?')
+  const summary = dialog.getByText('Resumen anterior · 1')
+  await summary.click()
+  await expect(dialog.getByText(/Vista orientativa/)).toBeVisible()
+  await expect(dialog.getByText(/Es gratuito/)).toBeVisible()
   await language.selectOption('en')
   await expect(button(page, 'Vaciar contexto')).toBeDisabled()
   await button(page, 'Guardar preferencias').click()
@@ -1764,6 +1826,8 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   await button(page, 'Vaciar contexto').click()
   await button(page, 'Confirmar').click()
   await expect(dialog).toContainText('Sin intercambios recientes disponibles.')
+  await expect(summary).toHaveCount(0)
+  await expect(dialog.getByText(/Es gratuito/)).toHaveCount(0)
   await expect(language).toHaveValue('en')
   await button(page, 'Olvidar todo').click()
   await button(page, 'Confirmar').click()

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, BookmarkPlus, BookMarked, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
+import { maxTrialTurns } from './conversationContext'
 import {useAgentImages} from './agentImages'
 import {ImageThumb} from './AgentImageLibrary'
 import { Avatar, button, card, primary, quiet } from './BotFields'
@@ -101,14 +102,11 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
   async function submit() {
     if (busy || stale || reason || !question.trim() || cases) return
     setFailure('')
-    // Never reintroduce turns from an older agenda after the server has
-    // invalidated the first request following a date or event change.
-    const different = turns.map(turn => (turn.knowledge_version || '') !== (lastTurn?.knowledge_version || '')).lastIndexOf(true)
-    const recent = turns.slice(different+1).filter(turn => Date.now()-turn.at < 30*60*1000)
+    const history = trialHistory(turns, profile.conversation_context)
     const pending = lastTurn?.awaiting_confirmation && lastTurn.confirmation_token && Date.now()-lastTurn.at < confirmationWindow
     const context = { ...(collects ? { phone_state: phone } : {}), ...(lastTurn?.token && Date.now() - lastTurn.at < 30 * 60 * 1000 ? { conversation_token: lastTurn.token } : {}), ...(pending ? { awaiting_confirmation:true, confirmation_token:lastTurn.confirmation_token } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
     const result = Object.keys(context).length ?
-      await onAsk(question.trim(), trialHistory(recent),context) : await onAsk(question.trim(), trialHistory(recent))
+      await onAsk(question.trim(), history,context) : await onAsk(question.trim(), history)
     if (!result) return // The workspace owns session, refresh and conflict errors.
     const reply = result.result.reply
     if (!reply || typeof reply.handoff !== 'boolean' || typeof reply.text !== 'string' || (!reply.handoff && !reply.text.trim())) {
@@ -116,7 +114,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
       return
     }
     refocus.current = true
-    setTurns(current => [...current.slice(-29).map(turn => ({...turn, token: undefined, participants: undefined})), { exclude_from_history: result.result.exclude_from_history, token: result.result.conversation_token, participants: result.result.simulated_requests, question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
+    setTurns(current => [...current.slice(1 - maxTrialTurns).map(turn => ({...turn, token: undefined, participants: undefined, confirmation_token: undefined})), { exclude_from_history: result.result.exclude_from_history, token: result.result.conversation_token, participants: result.result.simulated_requests, question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
       outcome: isOutcome(result.result.outcome) ? result.result.outcome : undefined,
       at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, confirmation_token:result.result.confirmation_token, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
     setQuestion('')

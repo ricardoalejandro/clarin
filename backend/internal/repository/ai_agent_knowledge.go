@@ -129,14 +129,26 @@ func aiDigest(input []byte) string {
 
 // Evaluate on the server for trials, live requests and again at the physical
 // send boundary. A midnight cutoff, cancellation, reschedule or location edit
-// invalidates an in-flight answer as well as stale turns on the next request.
+// still invalidates an in-flight answer. Only the historical read can
+// match an earlier day, and only with identical resolved knowledge.
 func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uuid.UUID, p *domain.AIBotProfile, now time.Time) ([]AIAgentEvent, string, error) {
+	events, versions, err := resolveAgentSnapshot(ctx, q, account, p, now, false)
+	if err != nil {
+		return nil, "", err
+	}
+	return events, versions[0], nil
+}
+
+// The first stamp is today's exact version for sending. Recompute past
+// stamps from today's eligible data only. Never load archived content,
+// relax the live send gate or change what is stored in the database.
+func resolveAgentSnapshot(ctx context.Context, q aiBotControlQuery, account uuid.UUID, p *domain.AIBotProfile, now time.Time, includePast bool) ([]AIAgentEvent, []string, error) {
 	events := []AIAgentEvent{}
 	if len(p.EventIDs) > 0 {
 		var err error
 		events, err = agentEvents(ctx, q, account, "", p.EventIDs, now)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 	}
 	day := now.In(aiLima).Format(time.DateOnly)
@@ -184,21 +196,32 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	p.RuntimeKnowledge = string(raw)
-	version := ""
-	if len(p.Articles) > 0 || len(p.EventIDs) > 0 || len(p.Sessions) > 0 || len(p.KnowledgeEntries) > 0 {
-		resolved, err := json.Marshal([]any{conv.Sessions, p.KnowledgeEntries})
-		if err != nil {
-			return nil, "", err
-		}
-		raw = append(raw, resolved...)
-		// A replacement with identical captions must still invalidate history.
-		if len(p.RuntimeImageIDs) > 0 {
-			raw = append(raw, strings.Join(p.RuntimeImageIDs, ",")...)
-		}
-		version = aiDigest(raw)
+	if len(p.Articles)+len(p.EventIDs)+len(p.Sessions)+len(p.KnowledgeEntries) == 0 {
+		return events, []string{""}, nil
 	}
-	return events, version, nil
+	resolved, err := json.Marshal([]any{conv.Sessions, p.KnowledgeEntries})
+	if err != nil {
+		return nil, nil, err
+	}
+	// A replacement with identical captions must still invalidate history.
+	if len(p.RuntimeImageIDs) > 0 {
+		resolved = append(resolved, strings.Join(p.RuntimeImageIDs, ",")...)
+	}
+	versions := []string{aiDigest(append(raw, resolved...))}
+	if includePast {
+		local := now.In(aiLima)
+		first := local.Add(-time.Duration(p.ContextLimits().Minutes) * time.Minute).Format(time.DateOnly)
+		for d := local.AddDate(0, 0, -1); d.Format(time.DateOnly) >= first; d = d.AddDate(0, 0, -1) {
+			data.Today = d.Format(time.DateOnly)
+			previous, err := json.Marshal(data)
+			if err != nil {
+				return nil, nil, err
+			}
+			versions = append(versions, aiDigest(append(previous, resolved...)))
+		}
+	}
+	return events, versions, nil
 }

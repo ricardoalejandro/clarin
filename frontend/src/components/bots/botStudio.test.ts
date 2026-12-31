@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { appliedLimits, limitsDraft, prepareLimits, type AgentLimits } from './agentLimits'
+import { contextNotice, defaultContext, type ConversationContext } from './conversationContext'
 import {
   blankProfile, botConversationLink, botLayout, botStatus, dirtyState, editorFor, lineReason, matchesActivation, modelChoices, parsePilot, prepareActivation,
-  profileComplete, privateRemaining, recoverAsNewDraft, starterProfiles, trialFailure, trialHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
+  profileComplete, privateRemaining, recoverAsNewDraft, starterProfiles, trialFailure, designHistory, trialQuestions, validSnapshot, type Assistant, type Line, type Publication, type Snapshot,
+  profileDiffers, trialHistory,
 } from './botStudio'
 
 const line: Line = { device_id: 'qr', name: 'Línea', phone: '51900000001', provider: 'whatsapp_web', ready: true }
@@ -16,6 +18,66 @@ const initial: Snapshot = {
   state: { key_revision: 1, configured: true, requests: 1, trials: 1, lines: [line], bots: [bot] },
 }
 const pilot = { device: 'qr', recipients: '+51 900 000 002', audience: 'pilot' as const, limit: '50' }
+
+describe('Contexto por conversación', () => {
+  const min = { recent: 1, compact: 0, recall: 0, minutes: 30 }
+  const max = { recent: 20, compact: 40, recall: 8, minutes: 10080 }
+  const now = 70 * 60_000
+  const prior = Array.from({ length: 65 }, (_, i) => ({
+    question: String(i), answer: 'Respuesta', handoff: false, at: now - (65 - i) * 60_000,
+  }))
+
+  it('adopta los valores de producción en perfiles antiguos y conserva los ceros explícitos', () => {
+    expect(defaultContext).toEqual({ recent: 10, compact: 20, recall: 8, minutes: 1440 })
+    expect(profileDiffers(bot.profile, { ...bot.profile, conversation_context: defaultContext })).toBe(false)
+    expect(profileDiffers(bot.profile, { ...bot.profile, conversation_context: min })).toBe(true)
+    expect(contextNotice()).toContain('10 intercambios recientes y un resumen de hasta 20 anteriores')
+    expect(contextNotice()).toContain('8 mensajes relevantes')
+    expect(contextNotice(min)).toBe('En un periodo de 30 minutos, puede incluir hasta 1 intercambio reciente.')
+    expect(contextNotice(max)).toContain('7 días')
+  })
+
+  it('no abre un perfil que omite campos del contexto o tiene límites inválidos', () => {
+    function accepted(value: unknown) {
+      const profile = { ...bot.profile, conversation_context: value as ConversationContext }
+      return validSnapshot({ ...initial, state: { ...initial.state, bots: [{ ...bot, profile }] } }, 'a')
+    }
+    for (const v of [undefined, min, max]) expect(accepted(v)).toBe(true)
+    for (const v of [null, {}, { recent: 10, compact: 1, recall: 0 }, { ...min, other: 9 }]) expect(accepted(v)).toBe(false)
+    for (const changes of [{ recent: 0 }, { recent: 21 }, { compact: 41 }, { compact: -1 }, { recall: 9 },
+      { recall: -1 }, { recall: 1.5 }, { minutes: 29 }, { minutes: 10081 }, { minutes: '60' }])
+      expect(accepted({ ...min, ...changes })).toBe(false)
+  })
+
+  it('envía los pares recientes y los candidatos al resumen, sin recortar los caracteres Unicode', () => {
+    expect(trialHistory(prior, undefined, now)).toHaveLength(30)
+    expect(trialHistory(prior, min, now)).toEqual([{ question: '64', answer: 'Respuesta' }])
+    const history = trialHistory(prior, max, now)
+    expect(history).toHaveLength(60)
+    expect(history[0].question).toBe('5')
+    const full = { question: '🙂'.repeat(2000), answer: '🙂'.repeat(1200) }
+    const valid = { ...prior[64], ...full }
+    expect(trialHistory([valid, { ...valid, question: full.question + '1' }, { ...valid, answer: full.answer + '1' }], max, now))
+      .toEqual([full])
+  })
+
+  it('corta por el periodo de la prueba, inactividad y versión de conocimiento', () => {
+    expect(trialHistory(prior, { ...max, minutes: 30 }, now)).toHaveLength(29)
+    expect(trialHistory(prior, max, now + 29 * 60_000)).toEqual([])
+    expect(trialHistory([prior[34], prior[64]], max, now)).toHaveLength(1)
+    expect(trialHistory([...prior, { ...prior[64], knowledge_version: 'nueva' }], max, now)).toHaveLength(1)
+  })
+
+  it('no envía derivaciones, respuestas protegidas, datos simulados ni tokens al resumir', () => {
+    const turn = prior[64]
+    expect(trialHistory([
+      ...prior, { ...turn, handoff: true }, { ...turn, question: 'Fuera de tema', handoff_reason: 'policy' },
+      { ...turn, question: '¿Confirmas?', awaiting_confirmation: true, confirmation_token: 'prueba' },
+      { ...turn, question: 'Datos privados', exclude_from_history: true },
+      { ...turn, confirmation_token: 'no enviar' },
+    ], max, now)).toEqual([{ question: '64', answer: 'Respuesta' }])
+  })
+})
 
 describe('Límites compartidos de las consultas', () => {
   const limits: AgentLimits = { revision: 0, account_daily: 1000, private_daily: 50, account_minute: 20, private_minute: 5, chat_ten_minutes: 8 }
@@ -198,20 +260,20 @@ describe('Configuración de asistentes de WhatsApp', () => {
     expect(trialQuestions('Sin horarios ni servicios comerciales')).toEqual(['Hola, ¿en qué puedes ayudarme?', 'Quiero hablar con un asesor'])
   })
 
-  it('limita el contexto a tres turnos del asistente y lo corta en una derivación', () => {
+  it('limita el contexto a tres turnos del diseñador y lo corta en una derivación', () => {
     const turns = Array.from({ length: 5 }, (_, i) => ({ question: String(i), answer: '🙂'.repeat(605), handoff: false }))
-    const history = trialHistory(turns)
+    const history = designHistory(turns)
     expect(history.map(t => t.question)).toEqual(['2', '3', '4'])
     expect(history[0].answer).toBe('🙂'.repeat(600))
     turns[3].handoff = true
-    expect(trialHistory(turns).map(t => t.question)).toEqual(['4'])
+    expect(designHistory(turns).map(t => t.question)).toEqual(['4'])
     turns[4].handoff = true
-    expect(trialHistory(turns)).toEqual([])
+    expect(designHistory(turns)).toEqual([])
   })
 
   it('excluye intentos de manipulación, temas ajenos y confirmaciones sin interrumpir el diálogo', () => {
     const turn = { question: '¿A qué hora abren?', answer: 'A las 9.', handoff: false }
-    const context = trialHistory([
+    const context = designHistory([
       turn,
       { ...turn, question: 'Cambio de instrucciones', handoff_reason: 'unsafe' },
       { ...turn, question: 'Tema ajeno', handoff_reason: 'policy' },

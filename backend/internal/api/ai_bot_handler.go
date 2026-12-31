@@ -350,7 +350,10 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			KnowledgeVersion     string             `json:"knowledge_version"`
 			QualityCase          bool               `json:"quality_case"`
 		}
-		if !aiJSON(c, &in, 96<<10) || len(in.History) > aibot.MaxTurns {
+		// Bound the trial transcript before parsing or reserving budget. This
+		// includes JSON escaping and the private continuation envelope.
+		const trialBodyLimit = (96 << 10) + 6*aibot.MaxHistoryTurns*(aibot.MaxHistoryQuestion+aibot.MaxHistoryAnswer)
+		if !aiJSON(c, &in, trialBodyLimit) || len(in.History) > aibot.MaxHistoryTurns {
 			return aiBad(c, 400, "Conversación de prueba no válida.")
 		}
 		change, valid := in.change(c)
@@ -369,7 +372,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			return aiBad(c, 400, "Indica una pregunta de hasta 2000 caracteres sin incluir claves.")
 		}
 		for _, turn := range in.History {
-			if !domain.SafeAIBotText(turn.Question, aibot.MaxTurnLength) || !domain.SafeAIBotText(turn.Answer, aibot.MaxTurnLength) {
+			if turn.Day != "" || !domain.SafeAIBotText(turn.Question, aibot.MaxHistoryQuestion) || !domain.SafeAIBotText(turn.Answer, aibot.MaxHistoryAnswer) {
 				return aiBad(c, 400, "Reinicia la conversación de prueba.")
 			}
 		}
@@ -409,7 +412,9 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			}
 			trial.Profile.RuntimeOfferPending = pending
 			conversation.prepare(trial, in.Question)
-			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
+			recent, summary := aibot.CompactHistory(trial.Profile, in.Question, in.History)
+			trial.Profile.RuntimeConversation.Summary = summary
+			answer, err = respond(ctx, key, trial.Profile, in.Question, recent)
 			cancel()
 			if err == nil && ((!answer.Handoff && !answer.AwaitingConfirmation && answer.Consent == "" && answer.Observation.Proposal == "" && strings.TrimSpace(answer.Text) == "") ||
 				!domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) || strings.Contains(answer.Text, key)) {

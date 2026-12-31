@@ -194,7 +194,8 @@ func (j *AIDelivery) readParticipants(ctx context.Context, tx pgx.Tx, lock bool)
 func (j *AIDelivery) commitConversation(ctx context.Context, tx pgx.Tx, expected *AIDelivery) error {
 	if j.serviceVersion != expected.serviceVersion || j.contact != expected.contact || j.publication != expected.publication ||
 		!bytes.Equal(j.peer, expected.peer) || !reflect.DeepEqual(j.Profile.RuntimeConversation, expected.Profile.RuntimeConversation) ||
-		!slices.Equal(j.recalled, expected.recalled) || !slices.Equal(j.History, expected.History) {
+		!slices.Equal(j.recalled, expected.recalled) || !slices.Equal(j.History, expected.History) ||
+		!slices.Equal(j.relay, expected.relay) {
 		return ErrAIBotConflict
 	}
 	var question string

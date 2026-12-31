@@ -26,6 +26,7 @@ type AIConversationContext struct {
 	Sessions      []AIAgentSession
 	People        []AIRequestPerson
 	History       []AIRecall
+	Summary       []AIBotTurn `json:"-"`
 	Blocked       bool
 }
 
@@ -66,6 +67,7 @@ func (v AIConversationContext) Clone() AIConversationContext {
 	v.Fragments = slices.Clone(v.Fragments)
 	v.FragmentDates = slices.Clone(v.FragmentDates)
 	v.History = slices.Clone(v.History)
+	v.Summary = slices.Clone(v.Summary)
 	v.Sessions = slices.Clone(v.Sessions)
 	v.People = slices.Clone(v.People)
 	for i := range v.People {

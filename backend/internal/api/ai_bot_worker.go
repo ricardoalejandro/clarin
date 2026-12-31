@@ -195,12 +195,8 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	}
 	// A relay can vary the question while eliciting the same canned answer.
 	// Offer a person once, never opt the customer in on their behalf.
-	if n := len(job.History); n >= 2 && !job.IntakeTurn() && decision.ReplyFallback == "" && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
-		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
-		current := normalize(decision.Text)
-		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {
-			decision = job.Profile.HandoffReply("loop")
-		}
+	if !job.IntakeTurn() && decision.ReplyFallback == "" && decision.HandoffReason == "" && !decision.AwaitingConfirmation && job.RepeatsAnswer(decision.Text) {
+		decision = job.Profile.HandoffReply("loop")
 	}
 	decision = job.FinalReply(decision)
 	job.Decision = decision

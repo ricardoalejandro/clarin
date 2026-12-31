@@ -1,3 +1,9 @@
+## 2026-12-31 · v1.0.84
+
+### Clarín Agents
+- El agente puede seguir conversaciones más largas. Por defecto tiene en cuenta hasta 10 preguntas con sus respuestas y resume lo más relevante de las 20 anteriores en las últimas 24 horas. Los agentes que ya atienden en WhatsApp reciben esta mejora automáticamente.
+- En Memoria puedes ajustar cuánto recuerda cada agente. Para consultar o vaciar el contexto de un chat, abre Conversaciones y elige Memoria. El historial de Chats se conserva.
+
 ## 2026-12-31 · v1.0.83
 
 ### Solicitudes en Chats

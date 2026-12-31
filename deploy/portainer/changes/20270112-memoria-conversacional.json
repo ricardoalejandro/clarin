@@ -1,0 +1,16 @@
+{
+  "summary": "Clarín Agents recuerda hasta diez intercambios recientes y resume los veinte anteriores en 24 horas por defecto. Las publicaciones existentes adoptan los valores iniciales al actualizar el servicio. Cada agente puede ajustar el periodo, el resumen y la búsqueda en el historial.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Revisar el aumento de contexto compartido con OpenAI y el presupuesto de entrada. Drenar las respuestas pendientes. Actualizar juntos servidores y trabajadores antes de renovar la web.",
+    "Verificar con datos sintéticos que una publicación previa sin límites personalizados utiliza diez intercambios recientes y un resumen de los anteriores sin republicar. Comprobar el aviso de publicación y probar límites personalizados en un borrador.",
+    "Comprobar que vaciar el contexto elimina los extractos de la vista del agente y conserva el chat. Verificar el aislamiento de cuenta, línea, contacto y publicación y que un mensaje revocado o una actividad caducada no reaparezcan en el resumen.",
+    "Revisar la versión, la salud y los registros. Ensayar sin enviar mensajes a clientes y observar latencia, coste y límites de la cuenta."
+  ],
+  "compatible": true,
+  "recovery": "Con autorización, detener las generaciones pendientes y volver a la versión previa de los servicios y de la web en conjunto. Recargar los editores abiertos. El esquema se mantiene. La versión previa usa su ventana de tres intercambios e ignora los límites opcionales del perfil JSON. Conservar los perfiles y revisar sus límites antes de volver a publicar. No repetir envíos."
+}
