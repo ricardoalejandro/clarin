@@ -76,7 +76,12 @@ async function fixture(page: Page, cloud = false, count = 2, multipleLines = fal
       const state = url.searchParams.get('state')
       const rows = submitted.filter(row => (!state || state === 'all' || row.state === state) &&
         (path === '/api/chats/requests' || path === `/api/chats/${row.chat_id}/requests`))
-      return respond({ rows, total: rows.length, chats: new Set(rows.map(row => row.chat_id)).size, pending })
+      const limit = Number(url.searchParams.get('limit') || 40)
+      const cursor = url.searchParams.get('cursor')
+      const start = cursor ? rows.findIndex(row => row.id === cursor) + 1 : 0
+      const batch = rows.slice(start, start + limit)
+      const next = start + limit < rows.length ? batch[batch.length - 1].id : undefined
+      return respond({ rows: batch, total: rows.length, chats: new Set(rows.map(row => row.chat_id)).size, pending, next })
     }
     if (/\/(?:send|attention|handoff|takeover|resume|pause)$/.test(path)) writes.push(path)
     if (path.endsWith('/' + chat.id)) return ok({ chat, contact, device: line, opportunities: [], leads_enabled: false })
@@ -93,7 +98,7 @@ async function fixture(page: Page, cloud = false, count = 2, multipleLines = fal
   })
   await page.goto(base + (cloud ? '/dashboard/chat-api' : '/dashboard/chats'))
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important }' })
-  return { writes, errors, mismatches, reset: () => {
+  return { submitted, writes, errors, mismatches, reset: () => {
     for (const item of submitted) Object.assign(item, { state: 'pending', reviewed_at: undefined, reviewer: undefined })
   } }
 }
@@ -282,3 +287,132 @@ for (const cloud of [false, true]) {
     expect(qa.errors).toEqual([])
   })
 }
+
+for (const cloud of [false, true]) {
+  test((cloud ? 'API' : 'QR') + ' • recupera el segundo bloque y conserva las últimas personas tras revisar', async ({ page }) => {
+    await page.setViewportSize({ width: cloud ? 375 : 1360, height: 800 })
+    const qa = await fixture(page, cloud, 130)
+    const changes: string[] = []
+    let first = true
+    await page.route('**/api/chats/requests?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      const cursor = params.get('cursor')
+      if (cursor) {
+        changes.push(cursor)
+        if (first) {
+          first = false
+          return route.fulfill({ status: 503, json: { success: false } })
+        }
+      }
+      return route.fallback()
+    })
+    await page.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+    const list = dialog.getByRole('listitem')
+    const more = dialog.getByRole('button', { name: 'Ver más solicitudes' })
+    await expect(dialog).toContainText('130 personas · 65 conversaciones')
+    await expect(list).toHaveCount(40)
+    await more.click()
+    await dialog.getByRole('button', { name: 'Reintentar' }).click()
+    await expect(list).toHaveCount(80)
+    expect(changes).toEqual([id(49), id(49)])
+    await more.click()
+    await expect(list).toHaveCount(120)
+    await more.click()
+    await expect(list).toHaveCount(130)
+    await expect(more).toHaveCount(0)
+    await dialog.getByRole('button', { name: /Marcar revisada.*Participante 129$/ }).click()
+    await expect(dialog).toContainText('129 personas · 65 conversaciones')
+    await expect(list).toHaveCount(129)
+    await expect(dialog.getByRole('button', { name: 'Ver datos de Participante 130' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Ver datos de Participante 129', exact: true })).toHaveCount(0)
+    expect(qa.errors).toEqual([])
+    expect(qa.mismatches).toEqual([])
+    expect(qa.writes).toHaveLength(1)
+  })
+}
+
+test('QR • ante un cambio de correo, solo se revisa la versión que el operador ha comprobado', async ({ page }) => {
+  const qa = await fixture(page)
+  const edits: { expected_revision: number; operation_id: string }[] = []
+  await page.route('**/api/chats/*/requests/*/review', route => {
+    edits.push(route.request().postDataJSON())
+    if (edits.length === 1) {
+      Object.assign(qa.submitted[0], { revision: 2, kind: 'change' })
+      qa.submitted[0].fields.email = 'corregido@example.invalid'
+    }
+    if (edits.length === 2) return route.fulfill({ status: 503, json: { success: false } })
+    return route.fallback()
+  })
+  await page.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+  const review = dialog.getByRole('button', { name: /Marcar revisada.*Elena/ })
+  await dialog.getByRole('button', { name: 'Ver datos de Elena Prado' }).click()
+  await expect(dialog.getByText('elena@example.invalid')).toBeVisible()
+  await review.click()
+  await expect(dialog.getByRole('alert')).toContainText('La solicitud cambió')
+  await expect(dialog.getByText('corregido@example.invalid')).toBeVisible()
+  await expect(dialog.getByText('elena@example.invalid')).toHaveCount(0)
+  await review.click()
+  await expect(dialog.getByRole('alert')).toContainText('No pudimos actualizar')
+  await review.click()
+  await expect(dialog).toContainText('1 persona · 1 conversación')
+  expect(edits.map(change => change.expected_revision)).toEqual([1, 2, 2])
+  expect(edits[0].operation_id).not.toEqual(edits[1].operation_id)
+  expect(edits[1].operation_id).toEqual(edits[2].operation_id)
+  expect(qa.errors).toEqual([])
+  expect(qa.mismatches).toEqual([])
+  expect(qa.writes.every(path => path.endsWith('/review'))).toBe(true)
+})
+
+test('API • retira las fichas al perder acceso y muestra los avisos que faltan antes de revisar', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 710 })
+  const qa = await fixture(page, true)
+  qa.submitted[0].notice = 'failed'
+  qa.submitted[1].notice = 'uncertain'
+  qa.submitted[1].fields.full_name = 'Luna ' + 'Apellido'.repeat(13)
+  qa.submitted[1].fields.email = 'larguisimo'.repeat(6) + '@example.invalid'
+  await page.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+  await expect(dialog.getByText('No se pudo enviar el aviso de recepción.')).toBeVisible()
+  await expect(dialog.getByText('Aviso de recepción sin confirmar.')).toBeVisible()
+  await dialog.getByRole('button', { name: /Ver datos de Luna/ }).click()
+  await expect(dialog.getByText(qa.submitted[1].fields.email)).toBeVisible()
+  expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.route('**/api/chats/**', route => route.fulfill({ status: 403, json: { success: false } }))
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(dialog.getByRole('alert')).toContainText('Cambió la sesión')
+  await expect(dialog.getByText(qa.submitted[1].fields.email)).toHaveCount(0)
+  await expect(dialog.getByRole('listitem')).toHaveCount(0)
+  expect(qa.errors).toEqual([])
+  expect(qa.writes).toEqual([])
+})
+
+test('QR • dos pestañas con la misma ficha pendiente no confunden al acompañante con el titular', async ({ page, context }) => {
+  const second = await context.newPage()
+  const one = await fixture(page)
+  const two = await fixture(second)
+  for (const tab of [page, second]) {
+    await tab.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+    await expect(tab.getByRole('dialog')).toContainText('2 personas · 1 conversación')
+  }
+  const primary = page.getByRole('dialog')
+  const stale = second.getByRole('dialog')
+  await primary.getByRole('button', { name: /Marcar revisada.*Elena/ }).click()
+  await expect(primary).toContainText('1 persona · 1 conversación')
+  // The second tab missed the socket message. Its stale write reaches a
+  // server which already committed the first operator's review.
+  Object.assign(two.submitted[0], one.submitted[0])
+  await stale.getByRole('button', { name: /Marcar revisada.*Elena/ }).click()
+  await expect(stale.getByRole('alert')).toContainText('La solicitud cambió')
+  await expect(stale).toContainText('1 persona · 1 conversación')
+  await expect(stale.getByRole('button', { name: /Marcar revisada.*Lucas/ })).toBeEnabled()
+  await stale.getByRole('button', { name: 'Revisadas', exact: true }).click()
+  await expect(stale.getByRole('listitem')).toHaveCount(1)
+  await expect(stale.getByRole('listitem')).toContainText('Elena Prado')
+  await expect(stale.getByRole('button', { name: /Marcar revisada/ })).toHaveCount(0)
+  expect(one.writes).toHaveLength(1)
+  expect(two.writes).toEqual(one.writes)
+  expect(one.writes[0]).toMatch(/\/review$/)
+  expect([...one.errors, ...two.errors, ...one.mismatches, ...two.mismatches]).toEqual([])
+})
