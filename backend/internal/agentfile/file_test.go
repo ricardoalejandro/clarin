@@ -263,3 +263,101 @@ func TestTransferTamperingAndPreviewScope(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentFileLegacySectionsNeedIndependentApproval(t *testing.T) {
+	source := Blank("Aula norte")
+	source.Personality, source.Tone = "Saluda con sencillez.", "professional"
+	source.Knowledge = "El taller se realiza en el patio."
+	source.Examples = "Visitante: ¿Cuánto dura? Asistente: Una hora."
+	target, _ := CatalogDraft("Aula sur")
+	target.Personality = "Adapta el trato a la persona."
+	target.Examples = "Persona: Gracias. Respuesta: Con gusto."
+	target.KnowledgeEntries = []domain.AIKnowledgeEntry{{ID: uuid.NewString(), Title: "Horario", Text: "Por las tardes.", Disabled: true}}
+	target.EventIDs = []string{uuid.NewString()}
+	original := target.Clone()
+	f := exported(t, source, Local, Knowledge, Examples)
+	for _, section := range []string{Local, Knowledge, Examples} {
+		selection := Selection{Sections: []string{section}}
+		if _, err := f.Merge(target, selection); err == nil {
+			t.Fatalf("replaced existing section %s without approval", section)
+		}
+		selection.Replace = selection.Sections
+		merged, err := f.Merge(target, selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := original.Clone()
+		switch section {
+		case Local:
+			want.Personality, want.Tone = source.Personality, source.Tone
+		case Knowledge:
+			want.KnowledgeEntries = nil
+			want.Knowledge = source.Knowledge
+		case Examples:
+			want.Examples = source.Examples
+		}
+		if !merged.Draft.Equal(want) || !target.Equal(original) {
+			t.Fatalf("unexpected changes outside %s", section)
+		}
+	}
+	if _, err := f.Merge(target, Selection{Sections: f.Available(), Replace: []string{Local, Knowledge}}); err == nil || !target.Equal(original) {
+		t.Fatal("one missing approval should leave the whole draft intact")
+	}
+}
+
+func TestAgentFileImportedEntriesDoNotOverwriteOrAliasLegacyKnowledge(t *testing.T) {
+	source := Blank("Norte")
+	source.KnowledgeEntries = []domain.AIKnowledgeEntry{{ID: uuid.NewString(), Title: "Duración", Text: "Una hora.", Disabled: true}}
+	source.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "¿Qué llevo?", Answer: "Un lápiz."}}
+	file := exported(t, source, Knowledge, Examples)
+	target := Blank("Sur")
+	target.Knowledge = "Información local aún sin convertir"
+	target.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "¿Dónde espero?", Answer: "En la entrada."}}
+	if _, err := file.Merge(target, Selection{Sections: file.Available()}); err == nil {
+		t.Fatal("lost existing free text")
+	}
+	r, err := file.Merge(target, Selection{Sections: file.Available(), Replace: []string{Knowledge}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Draft
+	if p.Knowledge != "" || len(p.KnowledgeEntries) != 1 || !p.KnowledgeEntries[0].Disabled || len(p.Dialogues) != 2 ||
+		p.Dialogues[0] != target.Dialogues[0] || p.Dialogues[1].Question != source.Dialogues[0].Question {
+		t.Fatal("unexpected merge of local examples or paused knowledge")
+	}
+	p.KnowledgeEntries[0].Disabled = false
+	p.Dialogues[0].Answer = "Otro ejemplo."
+	if !file.Sections.Knowledge.Entries[0].Disabled || target.Dialogues[0].Answer == p.Dialogues[0].Answer || file.Verify(syntheticSecret) != nil {
+		t.Fatal("editing the preview mutated its inputs")
+	}
+}
+
+func TestAgentFileCalendarReplacementKeepsLocalEventsAndDetachedImages(t *testing.T) {
+	source := Blank("Norte")
+	source.Articles = []domain.AIAgentArticle{{ID: uuid.NewString(), Title: "Dibujo", Text: "Taller de dibujo.", ImageID: uuid.NewString(), SendWhen: "Solo si piden el afiche."}}
+	target := Blank("Sur")
+	target.EventIDs = []string{uuid.NewString()}
+	target.Sessions = []domain.AIAgentSession{{ID: uuid.NewString(), ActivityID: uuid.NewString(), Title: "Danza", StartsAt: "2099-02-21T17:00:00-05:00"}}
+	file := exported(t, source, Agenda, Images)
+	library, err := file.Merge(target, Selection{Sections: []string{Images}})
+	if err != nil || !library.Draft.Equal(target) || !slices.Contains(library.Warnings, LibraryWarning) {
+		t.Fatal("images alone changed the profile", err)
+	}
+	agenda := Selection{Sections: []string{Agenda}, Replace: []string{Agenda}}
+	r, err := file.Merge(target, agenda)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Draft
+	if len(p.Sessions) != 0 || !slices.Equal(p.EventIDs, target.EventIDs) || len(p.Articles) != 1 || p.Articles[0].ImageID != "" || p.Articles[0].SendWhen != "" ||
+		!slices.Contains(r.Warnings, UnlinkedWarning) || len(r.Warnings) != 2 {
+		t.Fatal("expected warnings for the detached image and preserved local event")
+	}
+	agenda.Replace = append(agenda.Replace, Images)
+	if _, err = file.Merge(target, agenda); err == nil {
+		t.Fatal("accepted replacement of an omitted library")
+	}
+	if _, _, err = Export(source, ExportOptions{Sections: []string{Images}}, nil); err == nil {
+		t.Fatal("exported images without storage access")
+	}
+}
