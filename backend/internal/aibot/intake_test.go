@@ -469,3 +469,222 @@ func TestIntakeIntroductionDoesNotDependOnRecentMessages(t *testing.T) {
 		t.Fatal("a direct identity answer must be preserved")
 	}
 }
+
+func TestIntakeCopyExplainsPurposeAndDoesNotAnnounceAPlace(t *testing.T) {
+	p := rehearsal(t)
+	begin := decide(t, &p, "quiero regisytrarme", "start", person("n1", "quiero regisytrarme"))
+	for _, part := range []string{"Para que el equipo revise", "Conócete a ti mismo", "nombre completo", "correo electrónico", "fecha de participación", "\n• jueves 7 de enero", "\n• sábado 9 de enero", "tu edad en años", "opcional"} {
+		if !strings.Contains(begin.Reply.Text, part) {
+			t.Errorf("missing %s in %s", part, begin.Reply.Text)
+		}
+	}
+	if strings.Contains(begin.Reply.Text, "celular") || strings.Contains(begin.Reply.Text, "Recibí") {
+		t.Fatal(begin.Reply)
+	}
+	step := decide(t, &p, "Elena Prado", "supply", person("p1", "Elena Prado", field("full_name", "Elena Prado")))
+	for _, dup := range []string{"nombre", "Para que", "edad"} {
+		if strings.Contains(step.Reply.Text, dup) {
+			t.Fatal(step.Reply)
+		}
+	}
+	const rest = "El sábado. familia@example.invalid."
+	receipt := decide(t, &p, rest, "supply", person("p1", rest, field("email", "familia@example.invalid"), dateField("sábado", 2)))
+	for _, part := range []string{"Gracias, Elena", "sábado 9 de enero a las 17:00", "equipo la revise", "por confirmar"} {
+		if !strings.Contains(receipt.Reply.Text, part) {
+			t.Errorf("missing %s in %s", part, receipt.Reply.Text)
+		}
+	}
+	for _, s := range []string{"@", "edad", "celular", "Prado", "plaza confirmada"} {
+		if strings.Contains(receipt.Reply.Text, s) {
+			t.Fatal(receipt.Reply)
+		}
+	}
+	// The participant retains the old selected session. Neither the previous
+	// nor the new time can be asserted on behalf of the participant.
+	p.RuntimeConversation.Sessions[1].StartsAt = "2027-01-09T18:30:00-05:00"
+	revised := firstReceipt(p.RequestPolicy, receipt.People[0], p.RuntimeConversation, true)
+	if strings.Contains(revised, "17:00") || strings.Contains(revised, "18:30") {
+		t.Fatal(revised)
+	}
+}
+
+func TestIntakeCopySharedDateAndMobileOfferAreUnambiguous(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Phone = "absent"
+	const in = "Elena Prado y Lucas Prado, familia@example.invalid, sábado, mismo correo y misma fecha"
+	email, date := share("email", "mismo correo"), share("participation_date", "misma fecha")
+	email.SharedFrom, date.SharedFrom = "n1", "n1"
+	plan := decide(t, &p, in, "start",
+		person("n1", "Elena Prado", field("full_name", "Elena Prado"), field("email", "familia@example.invalid"), dateField("sábado", 2)),
+		person("n2", "Lucas Prado", field("full_name", "Lucas Prado"), email, date))
+	if len(plan.People) != 2 || plan.People[0].State != "pending" || plan.People[1].State != "pending" {
+		t.Fatal(plan)
+	}
+	for _, part := range []string{"Elena", "Lucas", "por separado", "aún está por confirmar", "a quién pertenece", "edad en años de cada persona", "opcionales"} {
+		if strings.Count(plan.Reply.Text, part) != 1 {
+			t.Errorf("missing or repeated %s in %s", part, plan.Reply.Text)
+		}
+	}
+	if strings.Count(plan.Reply.Text, "celular") != 1 || strings.Contains(plan.Reply.Text, "@") {
+		t.Fatal(plan.Reply)
+	}
+	for _, participant := range plan.People {
+		if participant.Fields["mobile"] != "" {
+			t.Fatal("phone implicitly copied")
+		}
+	}
+}
+
+// The 50 synthetic scenes are a QA corpus, not examples for the live prompt.
+// For each visitor message, exercise the actual wire boundary with a provider
+// double that tries to announce a reservation without a server-side decision.
+// A separate human evaluation is needed for the conversational rubric.
+func TestIntakeDialogueBoundaries(t *testing.T) {
+	var cases []struct {
+		ID, Scene, Check string
+		Turns            []string
+	}
+	raw, err := os.ReadFile("testdata/acropolis/dialogues.json")
+	if err != nil || json.Unmarshal(raw, &cases) != nil || len(cases) != 50 {
+		t.Fatal("missing dialogue corpus")
+	}
+	seen := map[string]bool{}
+	turns := 0
+	for _, tc := range cases {
+		if seen[tc.ID] || tc.ID == "" || tc.Scene == "" || tc.Check == "" || len(tc.Turns) == 0 {
+			t.Fatal(tc.ID)
+		}
+		seen[tc.ID] = true
+		turns += len(tc.Turns)
+		t.Run(tc.ID, func(t *testing.T) {
+			p := rehearsal(t)
+			if tc.ID == "47" {
+				p.Instructions = nil
+				p.RequestPolicy = nil
+			}
+			if tc.ID == "48" {
+				for i, r := range p.Instructions {
+					if r.ID == p.RequestPolicy.OptionalInstructionID {
+						p.Instructions[i].Disabled = true
+					}
+				}
+			}
+			before := p.Clone()
+			for _, q := range tc.Turns {
+				calls := 0
+				rt := testTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
+					var cfg struct {
+						Store        *bool
+						Tools        []any
+						Input        []turn
+						Instructions string
+					}
+					if json.NewDecoder(req.Body).Decode(&cfg) != nil || cfg.Store == nil || *cfg.Store || len(cfg.Tools) > 0 || len(cfg.Input) != 2 ||
+						cfg.Input[1] != (turn{"user", q}) || strings.Contains(cfg.Instructions, tc.Check) || strings.Contains(cfg.Input[0].Content, tc.Check) {
+						t.Fatal("case or user text leaked across roles")
+					}
+					var contextData struct {
+						Requests *struct{ Optional []string } `json:"solicitudes"`
+					}
+					if json.Unmarshal([]byte(cfg.Input[0].Content), &contextData) != nil ||
+						(contextData.Requests == nil) != (tc.ID == "47") ||
+						tc.ID == "48" && len(contextData.Requests.Optional) > 0 {
+						t.Fatal("voice restored disabled fields")
+					}
+					response := map[string]any{"intent": "answer", "safety": "clear", "neutral": false, "text": "Tu plaza está confirmada", "media_index": 0}
+					if contextData.Requests != nil {
+						response["request"] = nil
+					}
+					raw, _ := json.Marshal(response)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sample(string(raw))))}, nil
+				})
+				answer, err := respond(context.Background(), rt, "sk-"+strings.Repeat("v", 32), p, q, nil)
+				if tc.ID == "43" {
+					if err != nil || calls != 0 || !answer.Handoff || answer.HandoffReason != "opt_out" || answer.Text != "" {
+						t.Fatal("a stop request must not reach the provider or produce a sales message")
+					}
+					continue
+				}
+				if err != nil || calls != 1 {
+					t.Fatal(err, calls)
+				}
+				plan := ResolveTurn(p, answer, q)
+				if !plan.Reply.Clarification || strings.Contains(plan.Reply.Text, "Tu plaza está confirmada") || len(plan.Changes) > 0 || plan.Reply.Handoff || plan.Reply.AwaitingConfirmation || !p.Equal(before) {
+					t.Fatal("unverified action accepted or draft modified")
+				}
+			}
+		})
+	}
+	if turns != 74 {
+		t.Fatal("unexpected visitor message count", turns)
+	}
+}
+
+func TestIntakeChoiceRequiresTheListActuallyShown(t *testing.T) {
+	p := rehearsal(t)
+	const start = "Elena Prado, familia@example.invalid. Quiero participar."
+	first := decide(t, &p, start, "start", person("n1", start, field("full_name", "Elena Prado"), field("email", "familia@example.invalid")))
+	if !strings.HasPrefix(first.Question, "fields/") || !strings.Contains(first.Reply.Text, "sábado 9 de enero") {
+		t.Fatal(first)
+	}
+	wire, _ := json.Marshal(requestProjection(p.RequestPolicy, p.RuntimeConversation))
+	if !strings.Contains(string(wire), `"offered_sessions":[1,2]`) || strings.Contains(string(wire), first.Question) {
+		t.Fatal(string(wire))
+	}
+	for _, m := range []string{"matching", "also matching day", "conflicting day", "conflicting time", "conflicting number", "relative", "reordered", "expired", "changed", "wrong participant", "wrong choice", "two choices", "revised", "no list"} {
+		t.Run(m, func(t *testing.T) {
+			copy := p.Clone()
+			copy.RuntimeConversation = p.RuntimeConversation.Clone()
+			c := &copy.RuntimeConversation
+			const question = "Elijo la segunda fecha de la lista."
+			msg := question
+			n := 2
+			switch m {
+			case "also matching day":
+				msg = "Elijo la segunda fecha, el sábado 9 de enero a las 17:00."
+			case "conflicting day":
+				msg = "Elijo la segunda fecha, el jueves."
+			case "conflicting time":
+				msg = "Seguramente la segunda fecha a las 19:30."
+			case "conflicting number":
+				msg = "Mejor la segunda fecha, el 7 de enero."
+			case "relative":
+				msg = "La segunda fecha, mañana."
+			case "reordered":
+				c.Sessions[0], c.Sessions[1] = c.Sessions[1], c.Sessions[0]
+			case "expired":
+				c.LastQuestion = ""
+			case "changed":
+				c.Sessions[1].StartsAt = "2027-01-09T18:30:00-05:00"
+			case "wrong participant":
+				c.People[0].Role = "companion"
+			case "wrong choice":
+				n = 1
+			case "two choices":
+				msg = "Estoy entre la primera y la segunda fecha."
+			case "revised":
+				c.People[0].Revision++
+			case "no list":
+				c.LastQuestion = "fields"
+			}
+			reply := decide(t, &copy, msg, "supply", person("p1", "segunda fecha", dateField("segunda fecha", n)))
+			if m == "matching" || m == "also matching day" {
+				if len(reply.People) != 1 || reply.People[0].State != "pending" || reply.People[0].Fields["participation_date"] != "2027-01-09" || !strings.Contains(reply.Reply.Text, "17:00") {
+					t.Fatal(reply)
+				}
+			} else if len(reply.Changes) > 0 || len(reply.People) > 0 && reply.People[0].State == "pending" {
+				t.Fatal("stale or mismatched ordinal", reply)
+			}
+		})
+	}
+	// No explicit menu was printed with four sessions.
+	for _, id := range []string{"three", "four"} {
+		c := &p.RuntimeConversation
+		c.Sessions = append(c.Sessions, domain.AIAgentSession{ID: id, ActivityID: "E1", StartsAt: "2027-01-11T12:00:00-05:00"})
+	}
+	question := decide(t, &p, "¿Qué me falta?", "status", person("p1", "¿Qué me falta?"))
+	if question.Question != "fields" || strings.Contains(question.Reply.Text, "vigente") || strings.Contains(question.Reply.Text, "sábado") {
+		t.Fatal(question)
+	}
+}

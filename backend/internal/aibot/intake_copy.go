@@ -30,25 +30,76 @@ func participantLabel(r domain.AIRequestPerson, i int) string {
 
 func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext) string {
 	var pending, available []string
-	for _, k := range missing(p, r) {
+	fields := missing(p, r)
+	for _, k := range fields {
 		if k == "participation_date" {
-			for _, s := range c.Sessions {
-				if s.ActivityID == r.Activity {
-					_, label := sessionDetails(s)
-					available = append(available, label)
-				}
+			for _, s := range offeredDates(c, r.Activity) {
+				_, label := sessionDetails(s)
+				available = append(available, label)
 			}
 		}
 		pending = append(pending, fieldLabels[k])
 	}
 	msg := "¿Me compartes " + humanList(pending) + "?"
 	if len(available) > 0 && len(available) <= 3 {
-		msg += "\n" + strings.Join(available, "  /  ")
+		msg += "\n• " + strings.Join(available, "\n• ")
 	}
-	if len(available) == 0 && slices.Contains(missing(p, r), "participation_date") {
+	if len(available) == 0 && slices.Contains(fields, "participation_date") && !slices.ContainsFunc(c.Sessions, func(s domain.AIAgentSession) bool { return s.ActivityID == r.Activity && !s.Disabled }) {
 		msg += " Aún no tengo una sesión vigente para validar la fecha."
 	}
 	return msg
+}
+
+// These fragments use the validated participant and agenda, never a model
+// assertion of success. The worker releases the composed text only on commit.
+func intakePurpose(p *domain.AIRequestPolicy, r domain.AIRequestPerson) string {
+	switch p.Purpose {
+	case "event_interest":
+		if r.Activity != p.Purpose && r.Title != "" {
+			return "Para que el equipo revise la solicitud de participación en «" + r.Title + "», "
+		}
+		return "Para que el equipo revise la solicitud de participación, "
+	case "quote":
+		return "Para que el equipo prepare la cotización, "
+	case "reservation":
+		return "Para que el equipo revise la solicitud de reserva, "
+	default:
+		return "Para que el equipo revise la consulta, "
+	}
+}
+
+func firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, single bool) string {
+	if p.Purpose != "event_interest" {
+		return "Recibí la solicitud para que el equipo la revise."
+	}
+	thanks := "Gracias. "
+	subject := "la solicitud"
+	if single {
+		if r.Role == "primary" {
+			subject = "tu solicitud"
+		}
+		if first := strings.Fields(r.Fields["full_name"]); len(first) > 0 && fullName(r.Fields["full_name"]) {
+			if r.Role == "primary" {
+				thanks = "Gracias, " + first[0] + ". "
+			} else {
+				subject += " de " + first[0]
+			}
+		}
+	}
+	when := ""
+	for _, s := range c.Sessions {
+		if s.ID == r.Session && s.ActivityID == r.Activity && !s.Disabled {
+			date, label := sessionDetails(s)
+			if date != "" && date == r.Fields["participation_date"] && label == r.SessionLabel {
+				when = " para el " + strings.Replace(label, " · ", " a las ", 1)
+			}
+			break
+		}
+	}
+	if !single {
+		return "Solicitud recibida" + when + "."
+	}
+	return thanks + "Recibí " + subject + when + ". Falta que el equipo la revise. La participación aún está por confirmar."
 }
 
 func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, people []domain.AIRequestPerson, targets []int) string {
@@ -74,10 +125,18 @@ func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, peo
 		if k == "full_name" {
 			label = "el nombre completo"
 		}
-		if len(ids) > 1 {
+		if k == "mobile" && len(ids) > 1 {
+			label = "un celular de contacto indicando a quién pertenece"
+		} else if len(ids) > 1 {
 			label += " de cada persona"
 		} else if len(targets) > 1 || people[ids[0]].Role != "primary" {
-			label += " de " + participantLabel(people[ids[0]], ids[0])
+			if people[ids[0]].Role == "primary" {
+				label = "tu " + fieldLabels[k]
+			} else {
+				label += " de " + participantLabel(people[ids[0]], ids[0])
+			}
+		} else if k == "age" || k == "mobile" {
+			label = "tu " + fieldLabels[k]
 		}
 		labels = append(labels, label)
 	}
@@ -130,11 +189,12 @@ func groupStatus(people []domain.AIRequestPerson) TurnPlan {
 	return TurnPlan{Intake: true, Reply: domain.AIBotReply{Text: strings.Join(lines, "\n")}}
 }
 
-func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, r domain.AIRequestPerson) TurnPlan {
+func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, idx int) TurnPlan {
+	r := c.People[idx]
 	out := TurnPlan{Intake: true}
 	switch {
 	case r.State == "draft":
-		out.Question = "fields"
+		out.Question = fieldsQuestion(p, c, idx)
 		out.Reply.Text = askMissing(p, r, c)
 	case r.Kind == "cancellation" && r.State == "reviewed":
 		out.Reply.Text = "El equipo revisó tu pedido de cancelación. Puedo ayudarte a consultar el resultado."

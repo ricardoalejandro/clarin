@@ -29,6 +29,39 @@ func projectedQuestion(c domain.AIConversationContext) string {
 	}
 }
 
+// Only a list actually offered to one participant may be answered by
+// position. The order, calendar, participant revision and line of the
+// original outgoing question must still match on the next turn.
+func offeredDates(c domain.AIConversationContext, key string) []domain.AIAgentSession {
+	var slots []domain.AIAgentSession
+	for _, s := range c.Sessions {
+		if s.ActivityID == key && !s.Disabled {
+			slots = append(slots, s)
+		}
+	}
+	if len(slots) > 3 {
+		return nil
+	}
+	return slots
+}
+
+func fieldsQuestion(policy *domain.AIRequestPolicy, c domain.AIConversationContext, i int) string {
+	r := c.People[i]
+	if r.State == "draft" && slices.Contains(missing(policy, r), "participation_date") {
+		if slots := offeredDates(c, r.Activity); len(slots) != 0 {
+			return qKey("fields", ref(i), r.Revision, r.Role, r.Activity, slots)
+		}
+	}
+	return "fields"
+}
+
+func priorDateList(policy *domain.AIRequestPolicy, c domain.AIConversationContext, i int) []domain.AIAgentSession {
+	if i < 0 || i >= len(c.People) || !strings.HasPrefix(c.LastQuestion, "fields/") || c.LastQuestion != fieldsQuestion(policy, c, i) {
+		return nil
+	}
+	return offeredDates(c, c.People[i].Activity)
+}
+
 func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, question, body string) TurnPlan {
 	if unsupportedReceipt.MatchString(body) || privateRecallDataInReply(body) || !domain.SafeAIBotText(body, 950) || len(o.Participants) > 1 {
 		return clarifyIntake("¿Qué actividad te interesa?")

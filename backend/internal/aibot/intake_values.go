@@ -20,6 +20,7 @@ var (
 	clockText     = regexp.MustCompile(`\b([0-9]{1,2})(?::([0-9]{2})\s*([ap]m)?|\s*([ap]m|h|horas))\b`)
 	numericDate   = regexp.MustCompile(`\b([0-9]{1,4})[-/.]([0-9]{1,2})(?:[-/.]([0-9]{2,4}))?\b`)
 	ageYears      = regexp.MustCompile(`^([0-9]{1,3})(?:\s*(?:años?|anos?))?$`)
+	datePosition  = regexp.MustCompile(`\b(primera|primero|primer|segunda|segundo|tercera|tercero|tercer|1ra|2da|3ra)\b`)
 	normalizeDate = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "p. m.", "pm", "p.m.", "pm", "a. m.", "am", "a.m.", "am")
 )
 
@@ -138,6 +139,49 @@ func normalizedField(field, literal string) string {
 		}
 	}
 	return ""
+}
+
+func suppliedSession(policy *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, i int, key string, f observedField) (domain.AIAgentSession, bool) {
+	positions := datePosition.FindAllString(strings.ToLower(f.Literal), -1)
+	if len(positions) == 0 {
+		return observedSession(c, key, f)
+	}
+	var none domain.AIAgentSession
+	if o.Operation != "supply" || len(positions) != 1 || len(o.Participants) != 1 ||
+		f.Input < 0 || f.Input >= len(c.Fragments) || len(datePosition.FindAllString(strings.ToLower(c.Fragments[f.Input]), -1)) != 1 ||
+		f.Session < 1 || f.Session > len(c.Sessions) {
+		return none, false
+	}
+	index := 0
+	switch positions[0] {
+	case "segunda", "segundo", "2da":
+		index = 1
+	case "tercera", "tercero", "tercer", "3ra":
+		index = 2
+	}
+	list := priorDateList(policy, c, i)
+	if index >= len(list) || list[index].ActivityID != key || list[index] != c.Sessions[f.Session-1] {
+		return none, false
+	}
+	// A model may extract just "segunda" from "segunda, el jueves".
+	// The rest of that message must not contradict the displayed choice.
+	rest := datePosition.ReplaceAllString(normalizeDate.Replace(strings.ToLower(c.Fragments[f.Input])), " ")
+	words := strings.FieldsFunc(rest, func(r rune) bool { return !unicode.IsLetter(r) })
+	if slices.Contains(words, "hoy") || slices.Contains(words, "mañana") {
+		return none, false
+	}
+	hasDate := dayNumber.MatchString(rest) || calendarYear.MatchString(rest) || clockText.MatchString(rest) || slices.Contains(words, "setiembre")
+	for _, day := range weekdays {
+		hasDate = hasDate || slices.Contains(words, normalizeDate.Replace(day))
+	}
+	for _, name := range calendarWords[1:] {
+		hasDate = hasDate || slices.Contains(words, name)
+	}
+	if hasDate {
+		f.Literal = rest
+		return observedSession(c, key, f)
+	}
+	return list[index], true
 }
 
 func observedSession(c domain.AIConversationContext, key string, f observedField) (domain.AIAgentSession, bool) {

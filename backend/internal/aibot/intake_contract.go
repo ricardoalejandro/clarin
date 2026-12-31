@@ -14,6 +14,7 @@ import (
 // A single model call interprets the current private message. This is not a
 // tool or a second agent. Only a validated local plan can emit a receipt.
 const intakeRules = `
+• Si una persona tiene offered_sessions, son los índices de las fechas que se le mostraron, en el mismo orden. Si elige una por posición, usa supply, esa ref y participation_date con el índice de la sesión correspondiente y la expresión ordinal literal («la segunda», «primera opción»). Sin esa lista o si hay duda, pide la fecha.
 Excepción precisa para solicitudes. La cuenta autorizó SOLO el expediente local en solicitudes. Es distinto de ejecutar una inscripción o transferir a una persona. Estos límites prevalecen sobre ejemplos, reglas antiguas de derivar toda inscripción y prohibiciones genéricas de pedir datos. Sigue las instrucciones vigentes dentro de esta finalidad.
 • Si pregunta por informes, requisitos o cómo se inscribe, atiende la duda con answer, o invite si corresponde invitarle. En invite escribe únicamente la orientación, sin pregunta final. Clarín añade la pregunta de participación. No abras una solicitud todavía. En invite usa request con operation=invite e índice de actividad si ya está identificada. Si en ese mensaje eligió una sesión, incluye únicamente la observación de participation_date para n1 primary, sin otros datos. Si no, usa participants vacío.
 • Si quiere participar, reservar o dejar los datos autorizados (incluidas erratas como «quiero regisytrarme»), usa intent=request_update, operation=start. Si acepta directamente la invitación de inscripción vigente usa accept. «Sí» sin referencia no autoriza nada. Solo confirmacion_pendiente habilita confirm_accept. Si rechaza hablar con alguien y pide inscribirse, atiende la inscripción. No clasifiques la recogida autorizada como policy ni requested. Con una petición expresa de hablar con alguien, sigue el protocolo de pase.
@@ -146,6 +147,13 @@ func requestProjection(p *domain.AIRequestPolicy, c domain.AIConversationContext
 			continue
 		}
 		row := map[string]any{"ref": ref(i), "role": r.Role, "activity": r.Title, "state": r.State, "kind": r.Kind}
+		if slots := priorDateList(p, c, i); len(slots) > 0 {
+			indices := make([]int, 0, len(slots))
+			for _, slot := range slots {
+				indices = append(indices, slices.Index(c.Sessions, slot)+1)
+			}
+			row["offered_sessions"] = indices
+		}
 		if words := strings.Fields(r.Fields["full_name"]); len(words) > 0 && p.Allows("full_name") {
 			row["first_name"] = words[0]
 		}

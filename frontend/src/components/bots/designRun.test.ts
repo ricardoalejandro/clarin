@@ -38,6 +38,26 @@ afterEach(() => {
 })
 
 describe('Trabajo privado de diseño', () => {
+  it('mantiene una sola operación mientras la síntesis espera el cupo por minuto', async () => {
+    vi.useFakeTimers()
+    const { start, progress } = configure({ deep: true })
+    request
+      .mockImplementationOnce(async (_, opts) => operation('reviewing', opts?.body))
+      .mockImplementationOnce(async () => {
+        const pending = operation('synthesizing', request.mock.calls[0][1]?.body)
+        return { ...pending, data: { ...pending.data, rules: 'complete', scenarios: 'complete', waiting_for_capacity: true } }
+      })
+      .mockImplementationOnce(async () => operation('complete', request.mock.calls[0][1]?.body))
+    const result = start()
+    await vi.advanceTimersByTimeAsync(1800)
+    expect((await result).data?.status).toBe('complete')
+    expect(progress).toHaveBeenCalledWith({
+      status: 'synthesizing', rules: 'complete', scenarios: 'complete', waiting_for_capacity: true,
+    })
+    expect(request.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(1)
+    expect(request.mock.calls[1][0]).toBe(request.mock.calls[2][0])
+  })
+
   it('una reconexión consulta la misma operación sin repetir el POST ni reducir el esfuerzo', async () => {
     vi.useFakeTimers()
     const { start, progress } = configure()

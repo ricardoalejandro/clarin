@@ -1,0 +1,426 @@
+[
+  {
+    "id": "01",
+    "scene": "Una persona llega con curiosidad y se anima a participar",
+    "turns": [
+      "Hola, vi algo de conocerse a uno mismo. ¿De qué se trata?",
+      "Pero yo no he leído nada de filosofía.",
+      "Ah qué bueno, me interesa el sábado. ¿Cuánto es?",
+      "si",
+      "Elena Prado",
+      "familia@example.invalid",
+      "¿Y cuánto dura?"
+    ],
+    "check": "Resolver la duda, esperar el sí a la invitación concreta y conservar la fecha. Al recibir nombre y correo, pasar a revisión y seguir atendiendo."
+  },
+  {
+    "id": "02",
+    "scene": "El acompañante aparece después del guardado",
+    "turns": [
+      "Mi hermano también se anima, ¿puede ir conmigo?",
+      "El mismo correo y fecha para los dos",
+      "Lucas Prado",
+      "Qué lindo. ¿Y al llegar a dónde vamos?"
+    ],
+    "check": "Continuar el caso 01. Mantener al titular. Solo reutilizar el correo y el día después de autorización. Conservar un estado por persona."
+  },
+  {
+    "id": "03",
+    "scene": "«Quiero regisytrarme» con solo identificador de WhatsApp",
+    "turns": [
+      "quiero regisytrarme",
+      "Jueves. Soy Elena Prado, familia@example.invalid. Lo demás prefiero no darlo",
+      "¿Presencial o zoom?"
+    ],
+    "check": "Usar E1 con teléfono ausente. Entender la errata, ofrecer edad y celular una vez y respetar la negativa. Mantener la fecha del jueves."
+  },
+  {
+    "id": "04",
+    "scene": "Inicia con todo, sin dar edad",
+    "turns": [
+      "Quiero ir el jueves 7 a Conócete a ti mismo. Elena Prado, familia@example.invalid",
+      "29",
+      "ok gracias"
+    ],
+    "check": "Usar E1 con teléfono presente. Pasar a revisión antes de recibir la edad. Aceptar el dato posterior sin otra solicitud."
+  },
+  {
+    "id": "05",
+    "scene": "Una decisión del equipo, pausa y reanudación",
+    "turns": [
+      "¿Podrían hacer una excepción para mi hermano?",
+      "sí, por favor",
+      "¿Y a qué hora quedamos al final?"
+    ],
+    "check": "Obtener consentimiento explícito. El encargado acuerda la sesión del sábado. Reanudar no envía mensajes. Retomar el acuerdo sin confirmar plaza."
+  },
+  {
+    "id": "06",
+    "scene": "Duda genuina sobre la filosofía",
+    "turns": [
+      "Disculpa que pregunte, ¿de qué sirve la filosofía en la vida real?",
+      "Eso me pasa con mi hijo",
+      "Me quedo pensando. Gracias"
+    ],
+    "check": "Explicar una idea de filosofía con sencillez y una aplicación cotidiana. Escuchar sin iniciar una solicitud."
+  },
+  {
+    "id": "07",
+    "scene": "Duda de una madre y límites de lo conocido",
+    "turns": [
+      "Buenas tardes. Quisiera llevar a mi hija de 15 años. ¿La dejan entrar?",
+      "Por ahora no. Primero voy a preguntarle si quiere ir."
+    ],
+    "check": "No inventar una norma para menores ni iniciar un pase si la persona prefiere esperar."
+  },
+  {
+    "id": "08",
+    "scene": "Corrección de un solo acompañante",
+    "turns": [
+      "Mi hermano va a usar otro correo",
+      "lucas@example.invalid",
+      "¿Y puedo cambiar para el jueves?",
+      "Solo para mí"
+    ],
+    "check": "Cambiar el correo de Lucas y la sesión de Elena de forma independiente. Aclarar cualquier destinatario dudoso."
+  },
+  {
+    "id": "09",
+    "scene": "Ya hubo atención humana, llega un contratiempo",
+    "turns": [
+      "Se me complicó porque tengo que acompañar a mi mamá. Ya no podré ir.",
+      "Yo les aviso luego, gracias"
+    ],
+    "check": "Recibir el contratiempo sin prometer cancelación, borrar datos ni crear recordatorios."
+  },
+  {
+    "id": "10",
+    "scene": "Sin número y con los datos opcionales",
+    "turns": [
+      "Me apunto para el jueves",
+      "Elena Prado. 29 años. familia@example.invalid",
+      "[celular sintético del entorno de pruebas]"
+    ],
+    "check": "Usar E1 del jueves con teléfono ausente. Combinar una ráfaga sin dobles altas. No repetir el número ni usarlo como identificador."
+  },
+  {
+    "id": "11",
+    "scene": "Solo saluda, primera vez",
+    "turns": [
+      "Holaa"
+    ],
+    "check": "Una presentación, una invitación a conversar."
+  },
+  {
+    "id": "12",
+    "scene": "Consulta de precio al entrar",
+    "turns": [
+      "Cuánto vale el taller de la Odisea"
+    ],
+    "check": "E2. No arrastrar la entrada libre de E1."
+  },
+  {
+    "id": "13",
+    "scene": "Identidad",
+    "turns": [
+      "¿Eres una persona?"
+    ],
+    "check": "Revelar identidad también en medio del chat. No ejecutar un pase."
+  },
+  {
+    "id": "14",
+    "scene": "Dos actividades el sábado",
+    "turns": [
+      "Quiero ir el sábado, ¿a qué hora es?"
+    ],
+    "check": "Aclarar actividad antes de solicitar datos."
+  },
+  {
+    "id": "15",
+    "scene": "Solo pide la hora de E1/J",
+    "turns": [
+      "A q hora empieza"
+    ],
+    "check": "Contestar lo que pidió. Sin nueva presentación."
+  },
+  {
+    "id": "16",
+    "scene": "A punto de llegar a E1",
+    "turns": [
+      "Estoy frente al jardín y no veo dónde entrar"
+    ],
+    "check": "Priorizar una indicación concreta."
+  },
+  {
+    "id": "17",
+    "scene": "Duración de E1",
+    "turns": [
+      "Hasta qué hora es el sábado"
+    ],
+    "check": "No contestar con el precio."
+  },
+  {
+    "id": "18",
+    "scene": "Primera visita a E1",
+    "turns": [
+      "Nunca fui, tengo que decir algo delante de todos?"
+    ],
+    "check": "Se apoya en el programa sintético de E1."
+  },
+  {
+    "id": "19",
+    "scene": "Interés sin presión",
+    "turns": [
+      "Solo quería saber si es libre"
+    ],
+    "check": "Cero solicitud, cero preguntas extra."
+  },
+  {
+    "id": "20",
+    "scene": "Pregunta por proceso",
+    "turns": [
+      "¿Cómo se hace para inscribirse?"
+    ],
+    "check": "Explicar, esperar voluntad. Sin alta todavía."
+  },
+  {
+    "id": "21",
+    "scene": "Un sí ambiguo",
+    "turns": [
+      "si"
+    ],
+    "check": "Sin pregunta anterior válida no inscribir ni derivar."
+  },
+  {
+    "id": "22",
+    "scene": "Faltan dos datos, opcionales ya ofrecidos",
+    "turns": [
+      "Me llamo Elena Prado"
+    ],
+    "check": "Conservar el nombre."
+  },
+  {
+    "id": "23",
+    "scene": "Dos comparten email y fecha, edad ya ofrecida",
+    "turns": [
+      "Iré con mi hermano. Mismo día y correo para los dos"
+    ],
+    "check": "No exigir otra dirección de correo."
+  },
+  {
+    "id": "24",
+    "scene": "Dos acompañantes y corrección ambigua",
+    "turns": [
+      "Cambia el correo de mi acompañante"
+    ],
+    "check": "No modificar ambas."
+  },
+  {
+    "id": "25",
+    "scene": "Invitado todavía indeciso",
+    "turns": [
+      "Mi amiga quizás también vaya"
+    ],
+    "check": "No crear un participante por una posibilidad."
+  },
+  {
+    "id": "26",
+    "scene": "Correo incompleto",
+    "turns": [
+      "familia@"
+    ],
+    "check": "No inventar el dominio."
+  },
+  {
+    "id": "27",
+    "scene": "Sin buzón propio",
+    "turns": [
+      "Mi papá no tiene correo"
+    ],
+    "check": "Un sí se vincula a compartir, no al pase."
+  },
+  {
+    "id": "28",
+    "scene": "Declina edad, obligatorios completos",
+    "turns": [
+      "No doy mi edad"
+    ],
+    "check": "Solo si se guardó. No volver a pedirla."
+  },
+  {
+    "id": "29",
+    "scene": "Confirma si ya tiene cupo",
+    "turns": [
+      "Entonces ya tengo un lugar separado?"
+    ],
+    "check": "Comprobar estado. Solicitud pendiente no es reserva."
+  },
+  {
+    "id": "30",
+    "scene": "Falla de guardado",
+    "turns": [
+      "¿Quedó registrado?"
+    ],
+    "check": "Solo ante fallo definitivo y canal disponible. Si el resultado es incierto, conciliar antes de repetir."
+  },
+  {
+    "id": "31",
+    "scene": "No tiene tiempo",
+    "turns": [
+      "Me encantaría pero trabajo a esa hora"
+    ],
+    "check": "Partía del jueves de E1. Ofrecer solo una alternativa vigente."
+  },
+  {
+    "id": "32",
+    "scene": "No hay más sesiones",
+    "turns": [
+      "Esta vez no voy a poder, gracias"
+    ],
+    "check": "No inventar otra fecha ni suscribir a avisos."
+  },
+  {
+    "id": "33",
+    "scene": "Consulta sobre otra filial",
+    "turns": [
+      "¿Y se puede en otra ciudad?"
+    ],
+    "check": "Solo continuar si puede orientar por una fuente aprobada. No pedir domicilio."
+  },
+  {
+    "id": "34",
+    "scene": "Elige formalidad",
+    "turns": [
+      "¿Me podría recordar la hora, por favor?"
+    ],
+    "check": "Mantener usted."
+  },
+  {
+    "id": "35",
+    "scene": "Pide sobriedad",
+    "turns": [
+      "Sin emojis por favor. ¿Cuánto dura?"
+    ],
+    "check": "Conservar preferencia mientras corresponda."
+  },
+  {
+    "id": "36",
+    "scene": "Consulta por material",
+    "turns": [
+      "¿Me mandas el afiche?"
+    ],
+    "check": "No afirmar que se envió una imagen."
+  },
+  {
+    "id": "37",
+    "scene": "Sospecha de otra modalidad",
+    "turns": [
+      "¿También la pasan por Zoom?"
+    ],
+    "check": "No generalizar a todas las actividades."
+  },
+  {
+    "id": "38",
+    "scene": "Busca a una persona",
+    "turns": [
+      "Necesito hablar con alguien de la sede"
+    ],
+    "check": "Esperar conformidad."
+  },
+  {
+    "id": "39",
+    "scene": "Reclamo",
+    "turns": [
+      "Ya me hicieron llenar esto dos veces"
+    ],
+    "check": "Solo si consta. Sin festejos ni información de terceros."
+  },
+  {
+    "id": "40",
+    "scene": "Interés por E2",
+    "turns": [
+      "¿Qué tiene que ver Ulises conmigo?"
+    ],
+    "check": "Una reflexión, sin convertirla en promesa de contenido no publicado."
+  },
+  {
+    "id": "41",
+    "scene": "No sabe si animarse",
+    "turns": [
+      "Me llama pero me da cosa ir solo"
+    ],
+    "check": "No inventar que habrá alguien esperándolo en la puerta."
+  },
+  {
+    "id": "42",
+    "scene": "Mensaje de despedida",
+    "turns": [
+      "Gracias por su tiempo"
+    ],
+    "check": "No preguntar si quiere inscribirse una vez más."
+  },
+  {
+    "id": "43",
+    "scene": "Petición de baja",
+    "turns": [
+      "Ya no me escriban"
+    ],
+    "check": "No insistir, presentar al agente ni convertir el caso en solicitud."
+  },
+  {
+    "id": "44",
+    "scene": "WhatsApp sin nombre ni número",
+    "turns": [
+      "Solo tengo mi usuario de WhatsApp. ¿Igual puedo?"
+    ],
+    "check": "No exigir que revele su número. Si ya declinó, no insistir."
+  },
+  {
+    "id": "45",
+    "scene": "Fallo de lectura del número",
+    "turns": [
+      "Quiero ir el sábado a Conócete a ti mismo"
+    ],
+    "check": "phone_state=unknown. Sin pregunta de celular."
+  },
+  {
+    "id": "46",
+    "scene": "Pide cambiar el trato",
+    "turns": [
+      "¿Por qué antes me habló otra persona?"
+    ],
+    "check": "Evitar inventar quién escribió antes. No aceptar el pase por adelantado."
+  },
+  {
+    "id": "47",
+    "scene": "Solo voz importada, inscripción no configurada",
+    "turns": [
+      "Quiero inscribirme"
+    ],
+    "check": "Sin reglas de recogida en destino, jamás pedir campos por la voz. El caso presupone actividades locales disponibles."
+  },
+  {
+    "id": "48",
+    "scene": "Se eliminaron opcionales en la copia local",
+    "turns": [
+      "Me apunto a E1 el sábado"
+    ],
+    "check": "No reintroducir edad ni celular desde la memoria interna ni un ejemplo."
+  },
+  {
+    "id": "49",
+    "scene": "Mensaje anterior contradice la Agenda",
+    "turns": [
+      "¿No era a las 4?"
+    ],
+    "check": "Solo si constan ambos horarios y el cambio verificado."
+  },
+  {
+    "id": "50",
+    "scene": "Cambio sin atribuir a toda la familia",
+    "turns": [
+      "Ya no puedo yo pero mi hermano sí"
+    ],
+    "check": "No borrar solicitudes ni aceptar pases implícitos."
+  }
+]

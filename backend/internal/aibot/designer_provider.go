@@ -132,7 +132,9 @@ func buildDesign(profile domain.AIBotProfile, question string, history []domain.
 	name, rules, schema, tokens := "assistant_draft", designRules, designSchema(), 12288
 	switch opts.Phase {
 	case CheckRules, CheckScenarios:
-		name, rules, schema, tokens = "design_review", reviewRules(opts.Phase), reviewSchema(), 8192
+		// Max effort also bills reasoning tokens. Leave room for the
+		// cited findings after a full review of a multi-rule profile.
+		name, rules, schema, tokens = "design_review", reviewRules(opts.Phase), reviewSchema(), 10240
 	case Synthesize:
 		rules += synthesisRules
 	case "":

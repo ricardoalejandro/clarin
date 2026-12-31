@@ -257,7 +257,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 				return uncertain
 			}
 		}
-		return statusFor(policy, c, c.People[idx])
+		return statusFor(policy, c, idx)
 	}
 	if len(o.Participants) == 0 {
 		return uncertain
@@ -370,7 +370,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			var value string
 			var session domain.AIAgentSession
 			if name == "participation_date" {
-				if slot, valid := observedSession(c, key, field); valid {
+				if slot, valid := suppliedSession(policy, c, o, idx, key, field); valid {
 					session = slot
 					value, _ = sessionDetails(slot)
 				}
@@ -438,6 +438,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 	}
 	plan := TurnPlan{Intake: true}
 	var parts []string
+	newReceipts := 0
 	offers := map[string][]int{}
 	mobileAlreadyOffered := slices.ContainsFunc(c.People, func(v domain.AIRequestPerson) bool {
 		return (v.Activity == key || v.Activity == policy.Purpose) && (slices.Contains(v.Offered, "mobile") || slices.Contains(v.Declined, "mobile") || v.Fields["mobile"] != "")
@@ -496,6 +497,9 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		switch {
 		case r.State == "draft":
 			text := askMissing(policy, *r, c)
+			if idx >= existing && i == 0 {
+				text = intakePurpose(policy, *r) + text
+			}
 			if len(invalid[idx]) > 0 {
 				text = "Hay un dato que necesito verificar. " + text
 			}
@@ -510,10 +514,24 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		case before.State == "reviewed" || before.State == "pending":
 			parts = append(parts, label+"Actualicé la solicitud. Queda pendiente de revisión por el equipo.")
 		default:
-			parts = append(parts, label+"Recibí la solicitud para que el equipo la revise.")
+			newReceipts++
+			if len(positions) == 1 && policy.Purpose == "event_interest" {
+				label = ""
+			}
+			parts = append(parts, label+firstReceipt(policy, *r, c, len(positions) == 1))
 		}
 	}
 	plan.People = work.People
+	if len(positions) == 1 && plan.Question == "fields" {
+		plan.Question = fieldsQuestion(policy, work, positions[0])
+	}
+	if policy.Purpose == "event_interest" && len(positions) > 1 && newReceipts > 0 {
+		text := "Falta que el equipo revise la solicitud recibida."
+		if newReceipts > 1 {
+			text = "Falta que el equipo revise cada solicitud por separado."
+		}
+		parts = append(parts, text+" La participación aún está por confirmar.")
+	}
 	if len(offers) > 0 {
 		optional := optionalPrompt(policy, offers, work.People, positions)
 		if optional != "" {
@@ -524,7 +542,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	msg := strings.Join(parts, "\n")
-	if !neutral && c.Presented && len(c.People) == 0 && len(positions) == 1 {
+	if !neutral && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
 		msg = "Con mucho gusto 😊 " + msg
 	}
 	if !domain.SafeAIBotText(msg, 1090) {

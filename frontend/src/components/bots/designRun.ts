@@ -29,6 +29,7 @@ export type Progress = {
     | 'cancelled'
   rules?: Phase
   scenarios?: Phase
+  waiting_for_capacity?: boolean
 }
 export type DesignResponse = Partial<Progress> & {
   error?: string
@@ -196,6 +197,7 @@ export async function runDesign(
           !validFindings(view.findings) ||
           (view.missing !== undefined && !['rules', 'scenarios'].includes(view.missing)) ||
           (view.detail !== undefined && typeof view.detail !== 'string') ||
+          (view.waiting_for_capacity !== undefined && typeof view.waiting_for_capacity !== 'boolean') ||
           (view.choose_engine !== undefined && typeof view.choose_engine !== 'boolean') ||
           (view.proposal && !['complete', 'partial'].includes(view.status))
         )
@@ -205,7 +207,8 @@ export async function runDesign(
         if (terminal.includes(view.status)) return result
         if (!['reviewing', 'synthesizing', 'designing'].includes(view.status))
           return failure('Actualiza el editor para leer la consulta de diseño.')
-        attempt.progress({ status: view.status, rules: view.rules, scenarios: view.scenarios })
+        attempt.progress({ status: view.status, rules: view.rules, scenarios: view.scenarios,
+          waiting_for_capacity: view.waiting_for_capacity })
         failedReads = 0
       } else {
         if (result.accessInterrupted) return result

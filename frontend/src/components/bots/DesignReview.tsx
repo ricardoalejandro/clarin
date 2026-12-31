@@ -117,7 +117,7 @@ export function ProgressPanel({ state }: { state: Progress }) {
     >
       <div className="flex items-center gap-2 font-semibold">
         <Loader2 size={15} className="shrink-0 motion-safe:animate-spin" aria-hidden />
-        <span className="flex-1" role="status">{phases[state.status]}</span>
+        <span className="flex-1" role="status">{state.waiting_for_capacity ? 'Esperando un turno disponible…' : phases[state.status]}</span>
         {elapsed >= 5 && <time dateTime={`PT${elapsed}S`} className="text-[11px] font-medium tabular-nums text-slate-500">
           {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}
         </time>}
@@ -131,7 +131,9 @@ export function ProgressPanel({ state }: { state: Progress }) {
             </p>
           )
       )}
-      {elapsed >= 20 && <p className="border-t border-emerald-100 pt-2 leading-5 text-slate-600">
+      {state.waiting_for_capacity ? <p className="border-t border-emerald-100 pt-2 leading-5 text-slate-600">
+        Se alcanzó el límite por minuto. Conservamos lo avanzado y continuaremos en cuanto haya cupo. Puedes cancelar la revisión.
+      </p> : elapsed >= 20 && <p className="border-t border-emerald-100 pt-2 leading-5 text-slate-600">
         El análisis puede tardar unos minutos. Si cancelas, conservas tus indicaciones y el borrador.
       </p>}
     </div>

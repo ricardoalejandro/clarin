@@ -176,7 +176,9 @@ El servidor permite los modelos de la tabla. Guarda la selección en el perfil v
 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | `low` | 1600 | 4700 | `low` | 8192 |
 | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | `low` | 1600 | 4700 | `max` o `low` | 12288 o 8192 |
 
-La tabla indica el máximo de tokens de salida que puede usar cada llamada. Cada revisor usa hasta 8192 tokens. La síntesis usa el límite de diseño. La configuración permite hasta 240 segundos por llamada de diseño. La espera de la interfaz incluye el tiempo de adjuntar archivos y consultar el resultado, hasta 540 segundos. Verifica permisos, esfuerzo real y latencia en el proyecto de QA con datos ficticios. Una prueba simulada no comprueba el acceso del proyecto.
+La tabla indica el máximo de tokens de salida de cada llamada, incluido el razonamiento. Cada revisor usa hasta 10.240 tokens en modo `max` y 8.192 en los demás. La síntesis usa el límite de diseño. Cada llamada de diseño dispone de 240 segundos. La interfaz espera hasta 660 segundos en total, incluidas las capturas y la consulta del resultado.
+
+Si otras pruebas ocupan el cupo por minuto, la revisión profunda conserva los resultados y espera hasta 63 segundos antes de iniciar la fase pendiente. Se puede cancelar durante la espera. Clarín vuelve a comprobar el permiso y la versión antes de reservar la consulta. Un fallo de red, un rechazo de OpenAI o el límite diario detienen esa fase sin repetir el envío. Verifica permisos, esfuerzo real y latencia en el proyecto de QA con datos ficticios.
 
 **Operación del diseñador.** El editor usa `POST /api/ai-bots/design` para la configuración habitual. Solo `POST /api/ai-bots/design/reviews` con confirmación expresa inicia revisores. Ambos reciben un identificador de operación. La interfaz recupera el estado con `GET /api/ai-bots/design/reviews/:id` y cancela con `DELETE` en esa ruta. Cada fase reserva una consulta privada en la cuenta. Ante una interrupción consulta la operación original y evita repetirla con otro identificador.
 

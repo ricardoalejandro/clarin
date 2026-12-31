@@ -248,3 +248,24 @@ func TestAIBotDesignerBoundsMetadataSeparatelyFromTheProposal(t *testing.T) {
 		}
 	}
 }
+
+func TestDesignerReviewerOutputBudget(t *testing.T) {
+	for _, effort := range []string{"max", "low"} {
+		for _, phase := range []string{CheckRules, CheckScenarios, Synthesize} {
+			raw, err := buildDesign(instructionProfile(), "Revisa las reglas.", nil, DesignOptions{Engine: DesignEngine{Model: "gpt-6.3-astra", Effort: effort}, Phase: phase})
+			var request struct {
+				Tokens int `json:"max_output_tokens"`
+			}
+			want := 10240
+			if phase == Synthesize {
+				want = 12288
+			}
+			if effort == "low" {
+				want = 8192
+			}
+			if err != nil || json.Unmarshal(raw, &request) != nil || request.Tokens != want {
+				t.Fatal(err, phase, effort, request.Tokens)
+			}
+		}
+	}
+}

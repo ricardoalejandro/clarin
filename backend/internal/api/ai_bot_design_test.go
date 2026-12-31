@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -388,5 +389,89 @@ func TestAIBotDesignHTTPPostgres(t *testing.T) {
 	}
 	if requestID := s.designJobs.lookup(in.ID, designOwner{}); requestID != nil {
 		t.Fatal("another actor gained access")
+	}
+}
+
+func TestAIBotDeepReviewWaitsOnlyForLocalCapacity(t *testing.T) {
+	for _, scenario := range []string{"capacity", "cancel", "window", "daily", "network", "conflict", "provider quota"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var jobs aiDesignJobs
+				job, ctx, _, err := jobs.claim(designOwner{}, designInput{ID: uuid.New(), Question: "Revisa la solicitud"}, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				var reviewers, attempts, external atomic.Int32
+				go jobs.execute(ctx, job, aibot.DesignOptions{}, true, func(ctx context.Context, opts aibot.DesignOptions) (aibot.Design, error) {
+					if opts.Phase != aibot.Synthesize {
+						reviewers.Add(1)
+						return aibot.Design{Findings: []aibot.Finding{{Source: "knowledge", Evidence: "Entrada libre"}}}, nil
+					}
+					attempts.Add(1)
+					switch scenario {
+					case "daily":
+						return aibot.Design{}, repository.ErrAIPrivateDaily
+					case "network":
+						external.Add(1)
+						return aibot.Design{}, aibot.ErrNetwork
+					case "provider quota":
+						external.Add(1)
+						return aibot.Design{}, aibot.ErrQuota
+					case "conflict":
+						if attempts.Load() > 1 {
+							return aibot.Design{}, repository.ErrAIBotConflict
+						}
+					}
+					if time.Since(start) <= time.Minute || scenario == "window" {
+						return aibot.Design{}, repository.ErrAIPrivateRate
+					}
+					external.Add(1)
+					return aibot.Design{Message: "Listo"}, nil
+				})
+				synctest.Wait()
+				s := jobs.view(job)
+				if reviewers.Load() != 2 || s.Rules != "complete" || s.Scenarios != "complete" {
+					t.Fatalf("lost reviewer: %+v", s)
+				}
+				switch scenario {
+				case "daily", "network", "provider quota":
+					if s.Waiting || s.Status != "failed" || attempts.Load() != 1 || s.Proposal != nil {
+						t.Fatalf("repeated a non-local failure: %+v", s)
+					}
+					return
+				}
+				if !s.Waiting || s.Status != "synthesizing" || len(s.Findings) != 1 {
+					t.Fatalf("waiting state: %+v", s)
+				}
+				if scenario == "cancel" {
+					jobs.stop(job, "cancelled")
+				}
+				time.Sleep(70 * time.Second)
+				synctest.Wait()
+				s = jobs.view(job)
+				if s.Waiting || reviewers.Load() != 2 {
+					t.Fatal(s)
+				}
+				switch scenario {
+				case "capacity":
+					if s.Status != "complete" || s.Proposal == nil || s.Proposal.Message != "Listo" || external.Load() != 1 {
+						t.Fatal(s)
+					}
+				case "cancel":
+					if s.Status != "cancelled" || attempts.Load() != 1 || external.Load() != 0 || s.Proposal != nil {
+						t.Fatal(s)
+					}
+				case "conflict":
+					if s.Status != "stale" || attempts.Load() != 2 || external.Load() != 0 || len(s.Findings) != 0 {
+						t.Fatal(s)
+					}
+				case "window":
+					if s.Status != "failed" || external.Load() != 0 || attempts.Load() > 22 || s.Proposal != nil {
+						t.Fatal(s)
+					}
+				}
+			})
+		})
 	}
 }

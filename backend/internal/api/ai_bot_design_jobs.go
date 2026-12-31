@@ -29,6 +29,7 @@ type designJob struct {
 	digest      [32]byte
 	cancel      context.CancelFunc
 	running     bool
+	waiters     int
 	state       designState
 }
 type designState struct {
@@ -37,6 +38,7 @@ type designState struct {
 	ID           uuid.UUID          `json:"operation_id"`
 	Engine       aibot.DesignEngine `json:"engine"`
 	Status       string             `json:"status"`
+	Waiting      bool               `json:"waiting_for_capacity,omitempty"`
 	Rules        string             `json:"rules,omitempty"`
 	Scenarios    string             `json:"scenarios,omitempty"`
 	Missing      string             `json:"missing,omitempty"`
@@ -95,7 +97,9 @@ func (j *aiDesignJobs) claim(owner designOwner, in designInput, deep bool) (*des
 	expiry := aibot.DesignTimeout + 10*time.Second
 	state := designState{Success: true, ID: in.ID, Account: owner.actor.Account, Engine: in.Engine, Status: "designing"}
 	if deep {
-		expiry *= 2
+		// Two parallel checks and then synthesis can each have to wait
+		// for one rolling private window before the first provider call.
+		expiry = 2 * (expiry + designSlotWindow)
 		state.Status = "reviewing"
 		state.Rules = "running"
 		state.Scenarios = "running"
@@ -109,7 +113,9 @@ func (j *aiDesignJobs) claim(owner designOwner, in designInput, deep bool) (*des
 func (j *aiDesignJobs) view(job *designJob) designState {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return job.state
+	state := job.state
+	state.Waiting = job.waiters > 0 && (state.Status == "reviewing" || state.Status == "synthesizing")
+	return state
 }
 func (j *aiDesignJobs) lookup(id uuid.UUID, owner designOwner) *designJob {
 	j.mu.Lock()
@@ -185,6 +191,43 @@ func designDetail(err error) string {
 
 type designCall func(context.Context, aibot.DesignOptions) (aibot.Design, error)
 
+const designSlotWindow = 63 * time.Second
+
+// ErrAIPrivateRate can only come from the local reservation, before a
+// charge or a provider request. A fresh reservation rechecks session,
+// draft, membership and limits. Never replay a call after a provider error.
+func (j *aiDesignJobs) reviewPhase(ctx context.Context, job *designJob, opts aibot.DesignOptions, call designCall) (aibot.Design, error) {
+	deadline := time.Now().Add(designSlotWindow)
+	waiting := false
+	defer func() {
+		if waiting {
+			j.mu.Lock()
+			job.waiters--
+			j.mu.Unlock()
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return aibot.Design{}, err
+		}
+		result, err := call(ctx, opts)
+		if err != repository.ErrAIPrivateRate || !time.Now().Before(deadline) {
+			return result, err
+		}
+		if !waiting {
+			j.mu.Lock()
+			job.waiters++
+			j.mu.Unlock()
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			return aibot.Design{}, ctx.Err()
+		case <-time.After(min(3*time.Second, time.Until(deadline))):
+		}
+	}
+}
+
 // Parallel reviewers are read-only. Never fall through to an ordinary
 // generation if both checks fail or if the operator cancels.
 func (j *aiDesignJobs) execute(ctx context.Context, job *designJob, options aibot.DesignOptions, deep bool, call designCall) {
@@ -208,7 +251,7 @@ func (j *aiDesignJobs) execute(ctx context.Context, job *designJob, options aibo
 		args := options
 		args.Phase = phase
 		go func() {
-			answer, err := call(ctx, args)
+			answer, err := j.reviewPhase(ctx, job, args, call)
 			results <- result{args.Phase, answer.Findings, err}
 		}()
 	}
@@ -260,6 +303,6 @@ func (j *aiDesignJobs) execute(ctx context.Context, job *designJob, options aibo
 		j.finish(job, aibot.Design{}, err)
 		return
 	}
-	proposal, err := call(ctx, options)
+	proposal, err := j.reviewPhase(ctx, job, options, call)
 	j.finish(job, proposal, err)
 }
