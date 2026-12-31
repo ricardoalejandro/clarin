@@ -43,6 +43,10 @@ La [plantilla de Nueva Acrópolis](agentes-catalogo-archivos.md) instala una voz
 4. Una solicitud completa queda pendiente de revisión. El agente puede responder otras preguntas. La persona puede pedir cambios, agregar acompañantes o solicitar una cancelación. La revisión es manual. No reserva plazas, cobra, matricula ni cambia fichas, eventos, leads o tareas.
 5. En [Solicitudes de Chats y Chat API](solicitudes-en-chats.md), comprueba las fichas, la fecha elegida y si el acuse salió. Si se corrigió un dato de una sola persona después de la revisión, revisa esa ficha otra vez.
 
+Si dos personas eligieron el sábado y preguntan por el jueves sin precisar para quién, el agente puede preguntar a quién afecta el cambio. «Solo para mí» cambia la solicitud del titular y conserva la de su acompañante. Si la sesión o las fichas cambian mientras tanto, hay que aclararlo de nuevo. No se modifica ninguna reserva externa.
+
+«Mi papá no tiene correo» permite proponer que se comparta el del titular cuando hay una sola solicitud y el perfil lo autoriza. Mencionar a un familiar no basta para abrir una ficha a su nombre. Tras el consentimiento, el agente pide los datos que aún faltan. El celular que alguien aporta de forma voluntaria queda en la solicitud de esa persona y no cambia la identidad del chat.
+
 El ensayo no se publica ni deja expedientes reales. La continuación del ensayo caduca tras 30 minutos de inactividad y se descarta al reiniciarlo. Una pregunta de aceptación dura como máximo diez minutos. Si se modifica la agenda, comprueba el horario con la nueva información. **Casos** compara preguntas aisladas. Usa **Prueba privada** para las conversaciones de varios turnos.
 
 ### Revisar cómo entendió una consulta
@@ -195,6 +199,8 @@ El servidor necesita `WHATSAPP_CLOUD_TOKEN_ENCRYPTION_KEY`, la clave de 32 bytes
 Los mensajes se comprueban al recibirlos, antes de consultar OpenAI y justo antes de enviar. Una nueva publicación invalida el trabajo pendiente de la anterior. Desactivar al administrador que publicó el bot, quitarle su rol o retirar su membresía pausa sus publicaciones. Restituir los permisos requiere volver a confirmar la activación. Si cambia el modelo se exige otra prueba. Se requiere volver a publicar al cambiar la sesión QR, la cuenta de WhatsApp Business, el registro de coexistencia o las credenciales de la línea de Chat API. En Cloud el destino se transmite como número internacional en dígitos. La respuesta usa una sola entrega y se concilia con el eco del proveedor si este se adelantó.
 
 ## Comprobaciones sin cuentas reales
+
+Consulta el [ensayo paso a paso y los resultados de verificación](quality/agentes-solicitudes-qa.md) para comprobar la recogida de datos, la revisión por participante y la recuperación de acuerdos del mismo chat.
 
 - Las pruebas de proveedor y dominio usan respuestas sintéticas. Las pruebas HTTP, de cola y de migración requieren una base PostgreSQL local y desechable llamada `clarin_bots_test` en `127.0.0.1` con permiso de crear bases temporales. Configura únicamente `CLARIN_BOTS_TEST_DATABASE_URL` para ellas. Omite la variable si no hay una base aislada. Desde `backend` se ejecutan con `go test -count=1 -run '^Test(AIBot|AIAgent|Agent|VersionedAIBots)' ./internal/aibot ./internal/domain ./internal/whatsapp ./internal/whatsappcloud ./internal/repository ./internal/api ./pkg/database`.
 - Desde `frontend` ejecuta `npx vitest run src/components/bots src/utils/chatInbox.test.ts`. La prueba `tests/ai-bots.spec.ts` de Playwright intercepta sesión, solicitudes y websocket en el servidor de desarrollo. Incluye anchuras de 320 a 1440 px, borrador, configuración de clave, prueba, piloto QR, confirmación del alcance total en Chat API, pausa, toma de control y reanudación por conversación, reintento y conflicto de versión.
