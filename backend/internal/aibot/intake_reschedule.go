@@ -50,6 +50,30 @@ func dateScopeText(slot domain.AIAgentSession) string {
 	return "¿Para quién sería el cambio al " + strings.Replace(label, " · ", " a las ", 1) + "? Puedes indicar si es solo para ti o quiénes cambiarían de fecha."
 }
 
+// A date is not evidence of the person whose existing session should move.
+// Both literals have already been validated against the original fragments.
+// The model identifies the person. We only check that the spans are distinct.
+func needsDateScope(c domain.AIConversationContext, idx int, a observedPerson, f observedField) bool {
+	if idx >= len(c.People) || len(c.People) < 2 || a.Input != f.Input {
+		return false
+	}
+	r := c.People[idx]
+	if r.State == "draft" || r.Session == "" {
+		return false
+	}
+	source := c.Fragments[f.Input]
+	target, day := strings.Index(source, a.Literal), strings.Index(source, f.Literal)
+	if target+len(a.Literal) <= day || day+len(f.Literal) <= target {
+		return false
+	}
+	for other, member := range c.People {
+		if other != idx && r.Group == member.Group && r.Activity == member.Activity && member.State != "draft" && member.Kind != "cancellation" {
+			return true
+		}
+	}
+	return false
+}
+
 func proposeDate(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation) TurnPlan {
 	unclear := clarifyIntake("¿Quién desea cambiar de fecha y qué día prefiere?")
 	if len(o.Participants) != 1 {

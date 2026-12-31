@@ -212,6 +212,11 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 	var allowed bool
 	assignDate := o.Operation == "select_date"
 	switch o.Operation {
+	case "ask_email":
+		if pending || !policy.Allows("email") {
+			return uncertain
+		}
+		return askNewEmail(policy, c, o)
 	case "propose_date":
 		if pending {
 			return uncertain
@@ -260,7 +265,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 					people = append(people, c.People[idx])
 				}
 			}
-			return groupStatus(people)
+			return groupStatus(policy, c, people)
 		}
 		if len(o.Participants) == 1 {
 			a := o.Participants[0]
@@ -365,6 +370,19 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 				return uncertain
 			}
 			changes[i].Fields[name] = field.Input
+			if o.Operation == "correct" && name == "email" && field.SharedFrom == "" && !field.Declined &&
+				len(c.People) > 1 && len(c.Fragments) == 1 && strings.TrimSpace(c.Fragments[0]) == field.Literal {
+				cue := currentIntakeCue(policy, c)
+				if pending || cue.kind != "update_email" || cue.target != person.Ref {
+					return clarifyIntake("¿A quién corresponde ese correo?")
+				}
+			}
+			if o.Operation == "correct" && name == "participation_date" && needsDateScope(c, idx, person, field) {
+				if pending {
+					return uncertain
+				}
+				return proposeDate(policy, c, o)
+			}
 			if field.SharedFrom != "" {
 				if field.Declined || !slices.Contains(policy.SharedWhenExplicit, name) || !policy.AllowCompanions {
 					return uncertain

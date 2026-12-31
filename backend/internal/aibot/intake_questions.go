@@ -35,6 +35,12 @@ func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext)
 	}
 	kind, _, _ := strings.Cut(c.LastQuestion, "/")
 	switch kind {
+	case "update_email":
+		for i := range c.People {
+			if key, cue := emailChangeCue(p, c, i); key != "" && key == c.LastQuestion {
+				return cue
+			}
+		}
 	case "date_scope":
 		if slot, activity := proposedDate(p, c); activity > 0 {
 			return intakeCue{kind: kind, question: dateScopeText(slot), activity: activity}
@@ -98,6 +104,47 @@ func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext)
 		}
 	}
 	return intakeCue{}
+}
+
+// An address on its own does not identify its owner. The question binds
+// the target and the visible party. No previous address goes into the key,
+// model context or the message sent to the customer.
+func emailChangeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext, i int) (string, intakeCue) {
+	if p == nil || !p.Allows("email") || c.Blocked || i < 0 || i >= len(c.People) {
+		return "", intakeCue{}
+	}
+	r := c.People[i]
+	if r.Fields["email"] == "" || r.Kind == "cancellation" || (r.State != "pending" && r.State != "reviewed" && r.State != "draft") {
+		return "", intakeCue{}
+	}
+	text := "¿Cuál es tu nuevo correo?"
+	if r.Role == "companion" && p.AllowCompanions {
+		text = "¿Qué correo quiere usar tu acompañante?"
+		if fullName(r.Fields["full_name"]) && p.Allows("full_name") {
+			text = "¿Qué correo quiere usar " + participantLabel(r, i) + "?"
+		}
+	} else if r.Role != "primary" {
+		return "", intakeCue{}
+	}
+	target := ref(i)
+	activity := slices.Index(activityKeys(c.Sessions), r.Activity) + 1
+	key := qKey("update_email", target, r.Role, r.ID, r.Group, r.Activity, r.Revision, len(c.People))
+	return key, intakeCue{kind: "update_email", target: target, question: text, activity: activity}
+}
+
+func askNewEmail(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation) TurnPlan {
+	unclear := clarifyIntake("¿Para qué persona quieres actualizar el correo?")
+	if len(o.Participants) != 1 || !p.Allows("email") {
+		return unclear
+	}
+	a := o.Participants[0]
+	i := lookupRef(a.Ref, len(c.People))
+	key, cue := emailChangeCue(p, c, i)
+	if key == "" || len(a.Fields) != 0 || a.Role != c.People[i].Role || !presentLiteral(c.Fragments, a.Input, a.Literal) ||
+		o.Activity != 0 && o.Activity != cue.activity {
+		return unclear
+	}
+	return TurnPlan{Intake: true, Question: key, Reply: domain.AIBotReply{Text: cue.question}}
 }
 
 // Only a list actually offered to one participant may be answered by

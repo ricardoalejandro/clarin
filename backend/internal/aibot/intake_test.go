@@ -932,10 +932,26 @@ func TestDateScopeConfirmsOnlyVerifiedParticipants(t *testing.T) {
 		t.Fatalf("setup: %+v", c.People)
 	}
 	c.People[0].State = "reviewed"
+	if !strings.Contains(instructionsForIntake(p), "Esa operación hace la pregunta sin mover a nadie.") {
+		t.Fatal("missing group date clarification")
+	}
 	const q = "¿Y puedo cambiar para el jueves?"
 	proposal := person("p1", q, dateField("jueves", 1))
+	for _, literal := range []string{q, "jueves", "para el jueves"} {
+		// A model may mislabel the date itself or the whole question as
+		// evidence of the owner. In a party this must still only ask.
+		ambiguous := p.Clone()
+		ask := decide(t, &ambiguous, q, "correct", person("p1", literal, dateField("jueves", 1)))
+		if len(ask.Changes) != 0 || !strings.HasPrefix(ask.Question, "date_scope/") ||
+			!strings.Contains(ask.Reply.Text, "¿Para quién") || !reflect.DeepEqual(ambiguous.RuntimeConversation.People, c.People) {
+			t.Fatal(literal, ask)
+		}
+	}
 	first := decide(t, &p, q, "propose_date", proposal)
 	cue := currentIntakeCue(p.RequestPolicy, *c)
+	if rules := instructionsForIntake(p); !strings.Contains(rules, "La última pregunta ya propone una fecha") || strings.Contains(rules, "Esa operación hace la pregunta sin mover a nadie.") {
+		t.Fatal("the pending date must override new proposals")
+	}
 	if len(first.Changes) != 0 || cue.kind != "date_scope" || cue.activity != 1 || !strings.Contains(first.Reply.Text, "jueves 7 de enero a las 19:00") || cue.question != first.Reply.Text || strings.Contains(first.Question, "Elena") {
 		t.Fatal(first, cue)
 	}
@@ -1244,5 +1260,138 @@ func TestVoiceWithLocalAgendaCanGuideWithoutCollecting(t *testing.T) {
 				t.Fatal("the voice's introduction rules must not leak to other profiles")
 			}
 		})
+	}
+}
+
+func TestGroupDatesUseOnlyVerifiedSessionsAndRoles(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	const add = "También va Lucas Prado, mismo correo y misma fecha"
+	decide(t, &p, add, "add", child("Lucas Prado", field("full_name", "Lucas Prado"), share("email", "mismo correo"), share("participation_date", "misma fecha")))
+	const query = "¿Para qué fecha quedó cada uno?"
+	read := func(p domain.AIBotProfile) string {
+		t.Helper()
+		result := decide(t, &p, query, "status")
+		text := result.Reply.Text
+		if len(result.Changes) != 0 || len(result.People) != 0 || result.Reply.Handoff || result.Reply.Clarification || !strings.Contains(text, "no confirma una plaza") {
+			t.Fatal(result)
+		}
+		for _, v := range []string{"Prado", "Elena", "Lucas", "@", "celular", "example.invalid", "tu correo", "Mi hermano"} {
+			if strings.Contains(text, v) {
+				t.Fatal(text)
+			}
+		}
+		return text
+	}
+	if got := read(p); strings.Count(got, "sábado 9 de enero a las 17:00") != 1 || !strings.Contains(got, "para el grupo") {
+		t.Fatal(got)
+	}
+	decide(t, &p, "Cambia solo mi fecha para el jueves", "correct", person("p1", "solo mi fecha", dateField("jueves", 1)))
+	if got := read(p); !strings.Contains(got, "jueves 7 de enero a las 19:00 · tú") || !strings.Contains(got, "sábado 9 de enero a las 17:00 · tu acompañante") {
+		t.Fatal(got)
+	}
+	for _, mode := range []string{"mixed", "withdrawn", "other", "expired", "paused", "shifted", "missing", "partial", "two primary", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			r := p.Clone()
+			c := &r.RuntimeConversation
+			switch mode {
+			case "mixed":
+				c.People[0].Group = "other"
+			case "withdrawn":
+				r.RequestPolicy.AllowCompanions = false
+			case "other":
+				c.People[0].Activity = "E2"
+			case "expired":
+				c.Today = "2027-01-08"
+			case "paused":
+				c.Sessions[0].Disabled = true
+			case "shifted":
+				c.Sessions[0].StartsAt = "2027-01-07T20:00:00-05:00"
+			case "missing":
+				c.People[0].Session = ""
+			case "partial":
+				c.People[0].State = "draft"
+			case "two primary":
+				c.People[1].Role = "primary"
+			case "cancelled":
+				c.People[1].Kind = "cancellation"
+			}
+			if dates := requestedDates(r.RequestPolicy, *c, c.People); len(dates) > 0 {
+				t.Fatal(mode, dates)
+			}
+		})
+	}
+	other := p.RuntimeConversation.People[1].Clone()
+	other.Fields["full_name"] = "Diego Prado"
+	p.RuntimeConversation.People = append(p.RuntimeConversation.People, other)
+	if got := read(p); !strings.Contains(got, "2 acompañantes") || strings.Contains(got, "Diego") {
+		t.Fatal(got)
+	}
+}
+
+func TestNewAddressInAGroupRequiresAValidRecipient(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	decide(t, &p, "Lucas Prado, mismo correo y misma fecha", "add", child("Lucas Prado", field("full_name", "Lucas Prado"), share("email", "mismo correo"), share("participation_date", "misma fecha")))
+	const q = "Mi hermano usará otra dirección"
+	first := decide(t, &p, q, "ask_email", person("p2", "Mi hermano"))
+	if first.Reply.Text != "¿Qué correo quiere usar Lucas?" || !strings.HasPrefix(first.Question, "update_email/") || len(first.Changes) != 0 || strings.Contains(first.Question, "Lucas") {
+		t.Fatal(first)
+	}
+	guide := instructionsForIntake(p)
+	if !strings.Contains(guide, "nuevo correo para p2") || strings.Contains(guide, "Lucas") || strings.Contains(guide, "familia@example.invalid") {
+		t.Fatal("unsafe cue")
+	}
+	const address = "lucas@example.invalid"
+	replacement := person("p2", address, field("email", address))
+	for _, mode := range []string{"stale", "wrong person", "expired", "pending", "replaced", "blocked", "role", "withdrawn"} {
+		t.Run(mode, func(t *testing.T) {
+			r := p.Clone()
+			c := &r.RuntimeConversation
+			a := replacement
+			switch mode {
+			case "stale":
+				c.People[1].Revision++
+			case "wrong person":
+				a.Ref = "p1"
+				a.Role = "primary"
+			case "expired":
+				c.LastQuestion = ""
+			case "pending":
+				r.RuntimeOfferPending = true
+			case "replaced":
+				c.People[1].ID = "different"
+			case "blocked":
+				c.Blocked = true
+			case "role":
+				c.People[1].Role = "primary"
+			case "withdrawn":
+				r.RequestPolicy.Required = []string{"full_name", "participation_date"}
+				r.RequestPolicy.SharedWhenExplicit = []string{"participation_date"}
+				if key, _ := emailChangeCue(r.RequestPolicy, *c, 1); key != "" {
+					t.Fatal("email capability was withdrawn")
+				}
+				return
+			}
+			plan := decide(t, &r, address, "correct", a)
+			if len(plan.Changes) != 0 || !plan.Reply.Clarification || strings.Contains(plan.Reply.Text, "@") {
+				t.Fatal(plan)
+			}
+		})
+	}
+	before := p.RuntimeConversation.People[0].Clone()
+	update := decide(t, &p, address, "correct", replacement)
+	if len(update.Changes) != 1 || update.People[1].Fields["email"] != address || !reflect.DeepEqual(update.People[0], before) || strings.Contains(update.Reply.Text, "@") || strings.HasPrefix(update.Question, "update_email/") {
+		t.Fatal(update)
+	}
+	again := decide(t, &p, "otro@example.invalid", "correct", person("p2", "otro@example.invalid", field("email", "otro@example.invalid")))
+	if !again.Reply.Clarification || len(again.Changes) != 0 {
+		t.Fatal(again)
+	}
+	for _, a := range []observedPerson{person("p1", "inexistente"), person("n1", q), person("p3", q), person("p2", q, field("email", q))} {
+		x := decide(t, &p, q, "ask_email", a)
+		if x.Question != "" || len(x.Changes) != 0 || !x.Reply.Clarification {
+			t.Fatal(x)
+		}
 	}
 }

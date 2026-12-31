@@ -190,7 +190,72 @@ func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, peo
 	return "Si deseas, también puedes compartir " + humanList(labels) + ". " + suffix
 }
 
-func groupStatus(people []domain.AIRequestPerson) TurnPlan {
+// Only quote public hours from the current agenda. Group the people by
+// session so that no names, contact information or private IDs are needed.
+func requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) []string {
+	if c.Blocked || !p.AllowCompanions || p.Purpose != "event_interest" || len(people) < 2 {
+		return nil
+	}
+	type party struct {
+		primary    bool
+		companions int
+	}
+	slots := map[string]party{}
+	day := map[string]string{}
+	var order []string
+	primary := false
+	for _, r := range people {
+		if r.Activity != people[0].Activity || r.Group != people[0].Group || r.Kind == "cancellation" ||
+			(r.State != "pending" && r.State != "reviewed") || !activeRequestSession(p, r, c) {
+			return nil
+		}
+		hour := strings.Replace(r.SessionLabel, " · ", " a las ", 1)
+		group, found := slots[hour]
+		if found && day[hour] != r.Fields["participation_date"] {
+			return nil // same display label from two different years
+		}
+		if !found {
+			day[hour] = r.Fields["participation_date"]
+			order = append(order, hour)
+		}
+		switch r.Role {
+		case "primary":
+			if primary {
+				return nil
+			}
+			group.primary, primary = true, true
+		case "companion":
+			group.companions++
+		default:
+			return nil
+		}
+		slots[hour] = group
+	}
+	if len(order) == 1 {
+		return []string{"Fecha solicitada para el grupo · " + order[0]}
+	}
+	var dates []string
+	for _, hour := range order {
+		group := slots[hour]
+		var labels []string
+		if group.primary {
+			labels = append(labels, "tú")
+		}
+		if group.companions == 1 {
+			label := "un acompañante"
+			if primary && len(people) == 2 && len(c.People) == 2 {
+				label = "tu acompañante"
+			}
+			labels = append(labels, label)
+		} else if group.companions > 1 {
+			labels = append(labels, strconv.Itoa(group.companions)+" acompañantes")
+		}
+		dates = append(dates, "• "+hour+" · "+humanList(labels))
+	}
+	return dates
+}
+
+func groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) TurnPlan {
 	var pending, reviewed, incomplete int
 	for _, r := range people {
 		switch r.State {
@@ -222,7 +287,14 @@ func groupStatus(people []domain.AIRequestPerson) TurnPlan {
 		}
 		lines = append(lines, "• "+strconv.Itoa(state.count)+" "+label)
 	}
-	lines = append(lines, "La revisión no confirma una plaza.")
+	const note = "La revisión no confirma una plaza."
+	if dates := requestedDates(p, c, people); len(dates) > 0 {
+		full := append(slices.Clone(lines), dates...)
+		if domain.SafeAIBotText(strings.Join(full, "\n")+"\n"+note, 1000) {
+			lines = full
+		}
+	}
+	lines = append(lines, note)
 	return TurnPlan{Intake: true, Reply: domain.AIBotReply{Text: strings.Join(lines, "\n")}}
 }
 

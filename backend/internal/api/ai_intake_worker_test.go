@@ -510,7 +510,9 @@ func TestAIRequestDateScopePostgres(t *testing.T) {
 			propose := proposed("propose_date", "p1", "primary", query, d)
 			const choice = "Solo para mí"
 			selectOne := proposed("select_date", "p1", "primary", choice)
-			l.turn(query, propose)
+			// The model mentioned a primary without identifying evidence
+			// distinct from the date. Preserve both until clarified.
+			l.turn(query, proposed("correct", "p1", "primary", query, d))
 			if !strings.Contains(l.lastAnswer, "19:00") || l.count("ai_chat_request_effects") != 2 {
 				t.Fatal(l.lastAnswer)
 			}
@@ -529,6 +531,51 @@ func TestAIRequestDateScopePostgres(t *testing.T) {
 			l.check(pool.QueryRow(l.ctx, companion, l.actor.Account).Scan(&companionAfter))
 			if !updated || !strings.HasPrefix(l.last.LastQuestion, "date_scope/") || companionBefore != companionAfter || l.count("ai_chat_request_effects") != 3 || l.count("ai_chat_request_reviews") != 1 || l.count("ai_agent_handoffs") != 0 {
 				t.Fatal("incorrect group update", l.lastAnswer)
+			}
+			status := domain.AIBotReply{Observation: domain.AIObservation{Proposal: `{"operation":"status","activity":1,"participants":[]}`}}
+			l.turn("¿Para qué fecha quedó cada uno?", status)
+			l.pending(2)
+			if !strings.Contains(l.lastAnswer, "19:00 · tú") || !strings.Contains(l.lastAnswer, "17:00 · tu acompañante") ||
+				strings.Contains(l.lastAnswer, "Prado") || strings.Contains(l.lastAnswer, "@") ||
+				l.count("ai_chat_request_effects") != 3 || l.count("ai_agent_handoffs") != 0 {
+				t.Fatal("dates must come from the saved requests without side effects", l.lastAnswer)
+			}
+		})
+	}
+}
+
+func TestAIRequestEmailScopePostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	for _, provider := range []string{domain.DeviceProviderWhatsAppWeb, domain.DeviceProviderWhatsAppCloudAPI} {
+		t.Run(provider, func(t *testing.T) {
+			l := newIntakeLab(t, pool, provider, false, 2)
+			l.turn(l.first())
+			email, date := observed("email", "mismo correo"), observed("participation_date", "misma fecha")
+			email["shared_from"], date["shared_from"], date["session"] = "p1", "p1", 0
+			l.turn("Lucas Prado, mismo correo y misma fecha", proposed("add", "n1", "companion", "Lucas Prado", observed("full_name", "Lucas Prado"), email, date))
+			l.pending(2)
+			const change = "Mi hermano va a usar otro correo"
+			const address = "lucas@example.invalid"
+			requestEmail := proposed("ask_email", "p2", "companion", "Mi hermano")
+			updateEmail := proposed("correct", "p2", "companion", address, observed("email", address))
+			l.turn(change, requestEmail)
+			if strings.Contains(l.lastAnswer, "@") || !strings.Contains(l.lastAnswer, "Lucas") || l.count("ai_chat_request_effects") != 2 {
+				t.Fatal("a question cannot expose or change an existing address")
+			}
+			l.exec(`UPDATE ai_agent_context SET question_at=clock_timestamp()-interval '12 minutes' WHERE account_id=$1`, l.actor.Account)
+			l.turn(address, updateEmail)
+			if l.last.LastQuestion != "" || l.count("ai_chat_request_effects") != 2 {
+				t.Fatal("a bare address cannot resolve an expired question")
+			}
+			l.turn(change, requestEmail)
+			l.turn(address, updateEmail)
+			var assigned bool
+			l.check(pool.QueryRow(l.ctx, `SELECT count(*)=2 AND bool_and(fields->>'email' =
+				CASE role WHEN 'primary' THEN 'familia@example.invalid' ELSE $2 END)
+				FROM ai_chat_requests WHERE account_id=$1`, l.actor.Account, address).Scan(&assigned))
+			if !assigned || !strings.HasPrefix(l.last.LastQuestion, "update_email/") || strings.Contains(l.lastAnswer, "@") ||
+				l.count("ai_chat_request_effects") != 3 || l.count("ai_agent_handoffs") != 0 {
+				t.Fatal("only the named participant should have a new email")
 			}
 		})
 	}
