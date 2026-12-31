@@ -411,3 +411,61 @@ func TestIntakeFieldsMustBePresentAndUnambiguous(t *testing.T) {
 		}
 	}
 }
+
+func TestIntakeGroupStatusIsReadOnlyAndDoesNotExposeFields(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Phone = "absent"
+	saveElena(t, &p)
+	p.RuntimeConversation.People = append(p.RuntimeConversation.People,
+		domain.AIRequestPerson{Role: "companion", State: "reviewed", Fields: map[string]string{"full_name": "Diego Prado"}},
+		domain.AIRequestPerson{Role: "companion", State: "draft"})
+	const q = "¿Cuántas solicitudes hay y en qué están?"
+	status := decide(t, &p, q, "status")
+	if !status.Intake || status.Reply.Clarification || len(status.Changes) > 0 || len(status.People) > 0 {
+		t.Fatal(status)
+	}
+	for _, want := range []string{"3 solicitudes", "1 pendiente", "1 revisada", "1 con datos", "no confirma"} {
+		if !strings.Contains(status.Reply.Text, want) {
+			t.Fatal(status.Reply.Text)
+		}
+	}
+	for _, s := range []string{"Prado", "Elena", "Diego", "@", "celular"} {
+		if strings.Contains(status.Reply.Text, s) {
+			t.Fatal(status.Reply.Text)
+		}
+	}
+	for _, bad := range [][]observedPerson{
+		{person("p1", q), person("p1", q)},
+		{person("p1", q), person("p4", q)},
+		{person("p1", q), person("p2", "otro texto")},
+		{person("p1", q), person("p2", q, field("full_name", "Diego"))},
+	} {
+		plan := decide(t, &p, q, "status", bad...)
+		if !plan.Reply.Clarification || len(plan.Changes) != 0 {
+			t.Fatal(plan)
+		}
+	}
+}
+func TestIntakeIntroductionDoesNotDependOnRecentMessages(t *testing.T) {
+	p := rehearsal(t)
+	for _, introduced := range []bool{false, true} {
+		p.RuntimeConversation.Presented = introduced
+		d := map[string]any{}
+		addConversationReference(d, p)
+		if d["already_introduced"] != introduced || d["intro_handled_by_server"] != true || d["sesiones"] == nil {
+			t.Fatal("incorrect identity or schedule")
+		}
+	}
+	p.RuntimeConversation.Presented = false
+	q := "quiero regisytrarme"
+	plan := ResolveTurn(p, simulatedReply(t, p, "start", "", person("n1", q)), q)
+	out := Present(p, plan.Reply, false)
+	if strings.Count(out.Text, "😊") != 1 || !strings.Contains(out.Text, "asistente virtual") || !strings.Contains(out.Text, "correo") {
+		t.Fatal(out.Text)
+	}
+	p.RuntimeConversation.Presented = true
+	identity := domain.AIBotReply{Text: "Soy el asistente virtual de Nueva Acrópolis."}
+	if Present(p, identity, false).Text != identity.Text {
+		t.Fatal("a direct identity answer must be preserved")
+	}
+}

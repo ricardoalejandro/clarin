@@ -39,13 +39,17 @@ func (m DesignEngine) Effective() (DesignEngine, bool) {
 }
 
 const (
-	DesignTimeout      = 110 * time.Second
-	DesignMaxScreens   = 3
-	DesignMaxBytes     = 8 << 20
-	DesignMaxDecisions = 12
-	CheckRules         = "rules"
-	CheckScenarios     = "scenarios"
-	Synthesize         = "synthesis"
+	DesignTimeout = 240 * time.Second
+	// Responses can include substantial opaque reasoning metadata even
+	// when the user-visible proposal is short. Bound the envelope separately
+	// from the final text, whose schema and field limits remain mandatory.
+	designEnvelopeLimit = 2 << 20
+	DesignMaxScreens    = 3
+	DesignMaxBytes      = 8 << 20
+	DesignMaxDecisions  = 12
+	CheckRules          = "rules"
+	CheckScenarios      = "scenarios"
+	Synthesize          = "synthesis"
 )
 
 var (
@@ -207,7 +211,7 @@ func suggest(ctx context.Context, transport http.RoundTripper, key string, curre
 	}
 	engine, _ := opts.Engine.Effective()
 	wire := &designTransport{base: transport}
-	data, err := request(ctx, wire, key, body, DesignTimeout)
+	data, err := request(ctx, wire, key, body, DesignTimeout, designEnvelopeLimit)
 	if wire.failure != nil {
 		return Design{}, wire.failure
 	}

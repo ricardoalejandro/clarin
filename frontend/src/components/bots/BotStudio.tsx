@@ -411,7 +411,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         </button>
         {editor.id && <button type="button" disabled={blocked || !newAllowed} aria-label="Nuevo agente" title="Nuevo agente" onClick={() => protect(() => reset())} className={secondary + ' !px-2'}><Plus size={18} /></button>}
       </div>}
-      {editor.recovered && !dialog && <div role="status" className="shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+      {editor.recoveredRevision !== undefined && !dialog && <div role="status" className="shrink-0 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
         El agente ya no figura en esta cuenta. Conservamos tus cambios en un borrador nuevo.
         {!newAllowed && ' Alcanzaste el máximo de agentes.'}
       </div>}
@@ -527,7 +527,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 else setSection('channel')
               }}>{!complete ? 'Completar' : !keyAvailable ? 'Configurar OpenAI' : showChannel ? (!live?.active && !hasAvailableLine(data.lines, bot.id) ? 'Vincular WhatsApp' : 'Ver canal') : 'Probar'}<ArrowRight size={15} /></button> :
                 <button type="button" disabled={!canSave} className={primary} onClick={() => void save()}>
-                  {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{editor.recovered ? ' como nuevo' : !compact && ' borrador'}
+                  {busy === 'save' ? <Loader2 size={15} className="motion-safe:animate-spin" /> : <Save size={15} />}Guardar{editor.recoveredRevision !== undefined ? ' como nuevo' : !compact && ' borrador'}
                 </button>}
             </>}
           </footer>}
@@ -544,7 +544,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           {/* Keep unsent instructions when adding the first key. A rotation or removal starts a fresh conversation. */}
           <DesignChat key={designSession + ':' + Math.max(1, data.key_revision)} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
             sending={busy === 'design'} snapshot={snapshot} onKey={() => show('openai')} onPending={setDesignPending}
-            revision={editor.revision} prompt={designPrompt}
+            revision={editor.revision} recoveredRevision={editor.recoveredRevision} prompt={designPrompt}
             onAsk={(profile, question, history, design) => mutate({ action: 'design', method: 'POST', path: '/design', design,
               data: { key_revision: data.key_revision, profile, question, history, ...(editor.id ? { bot_id: editor.id, revision: editor.revision } : {}) } })}
             onApply={profile => {

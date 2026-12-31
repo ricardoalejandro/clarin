@@ -1768,7 +1768,10 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   await button(page, 'Olvidar todo').click()
   await button(page, 'Confirmar').click()
   await expect(language).toHaveValue('')
-  await expect(button(page, 'Olvidar todo')).toBeDisabled()
+  await expect(dialog).toContainText('Preferencias y contexto eliminados.')
+  // Even with an empty recent sample there may be older exchanges to exclude.
+  await expect(button(page, 'Olvidar todo')).toBeEnabled()
+  await expect(button(page, 'Vaciar contexto')).toBeEnabled()
   await button(page, 'Volver a conversaciones').click()
   await expect(dialog).toContainText('Ana Torres')
   expect(actions).toEqual(['view', 'save', 'clear_context', 'forget'])

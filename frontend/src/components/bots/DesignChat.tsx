@@ -42,6 +42,7 @@ type Props = {
   stale: boolean
   sending: boolean
   revision?: number
+  recoveredRevision?: number
   prompt?: { text: string }
   onKey: () => void
   onAsk: (
@@ -62,6 +63,7 @@ export function DesignChat({
   stale,
   sending,
   revision = 0,
+  recoveredRevision,
   prompt,
   onKey,
   onAsk,
@@ -93,8 +95,12 @@ export function DesignChat({
   const { state } = snapshot
   // After saving the very same content, an applied change is still undoable.
   // Pending proposals and clarifications are bound to their original revision.
-  const outdated =
-    !!lastDraft && (profileDiffers(lastDraft, profile) || (revision !== lastRevision && !suggestion?.applied))
+  // A recovered local copy has no write target. Preserve an unchanged text
+  // proposal on that copy only, never a catalogue binding from a deleted bot.
+  const sameLocalCopy = revision === 0 && recoveredRevision === lastRevision &&
+    !!suggestion && !suggestion.base.voice && !suggestion.next.voice
+  const outdated = !!lastDraft && (profileDiffers(lastDraft, profile) ||
+    (revision !== lastRevision && !sameLocalCopy && !suggestion?.applied))
   const pending = !!suggestion && !suggestion.applied
   const changes = suggestion ? draftChanges(suggestion.base, suggestion.next) : []
   const ruleCount = changes.filter((change) => change.rule).length

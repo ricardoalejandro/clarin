@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesignChat } from './DesignChat'
+import { ProgressPanel } from './DesignReview'
 import { KnowledgeFields } from './KnowledgeFields'
 import { RequestGuide } from './RequestGuide'
 import { blankProfile, effectiveRequestPolicy, type Profile, type Snapshot } from './botStudio'
@@ -71,6 +72,26 @@ afterEach(() => {
 })
 
 describe('Configuración con IA y revisión', () => {
+  it('explica la espera larga sin volver a anunciar el tiempo cada segundo', () => {
+    vi.useFakeTimers()
+    try {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(10)
+      const view = render(<ProgressPanel state={{ status: 'reviewing', rules: 'running', scenarios: 'running' }} />)
+      expect(screen.queryByText(/puede tardar/)).toBeNull()
+      clock.mockReturnValue(67010)
+      act(() => { vi.advanceTimersByTime(1000) })
+      expect(screen.getByText('1:07')).toHaveAttribute('datetime', 'PT67S')
+      expect(screen.getByText(/conservas tus indicaciones/)).toBeVisible()
+      view.rerender(<ProgressPanel state={{ status: 'synthesizing', rules: 'complete', scenarios: 'complete' }} />)
+      expect(screen.getByRole('status')).toHaveTextContent('Uniendo los hallazgos')
+      expect(screen.getByRole('status')).not.toHaveTextContent('1:07')
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('mantiene selección, foco y desplazamiento, respeta composición y no repite el envío', async () => {
     const { input, send, fill, ask } = studio()
     fill('A'.repeat(2001))

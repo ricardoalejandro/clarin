@@ -19,13 +19,14 @@ function setup(profile = blankProfile, account = snapshot) {
   const onPending = vi.fn()
   const onApply = vi.fn()
   const onKey = vi.fn()
-  const ui = (current: Profile) => <DesignChat profile={current} snapshot={account} visible busy={false} sending={false}
+  const ui = (current: Profile, revision = 8, recoveredRevision?: number) => <DesignChat profile={current} snapshot={account} visible busy={false} sending={false}
+    revision={revision} recoveredRevision={recoveredRevision}
     stale={false} onAsk={onAsk} onPending={onPending} onKey={onKey} onApply={onApply} />
   const view = render(ui(profile))
   const input = screen.getByLabelText('Instrucciones para configurar el asistente')
   const submit = screen.getByLabelText('Enviar instrucciones a OpenAI')
   fireEvent.change(input, { target: { value: question } })
-  return { input, submit, onApply, onAsk, onPending, onKey, update: (newProfile: Profile) => view.rerender(ui(newProfile)) }
+  return { input, submit, onApply, onAsk, onPending, onKey, update: (newProfile: Profile, revision?: number, recoveredRevision?: number) => view.rerender(ui(newProfile, revision, recoveredRevision)) }
 }
 
 describe('Asistente de configuración', () => {
@@ -35,6 +36,24 @@ describe('Asistente de configuración', () => {
   const updated = { ...first, text: 'Responde sin emojis.' }
   const original = { ...proposed, instructions: [first, paused] }
   const suggestion = { ...original, instructions: [updated, paused, added] }
+
+  it('conserva la propuesta de texto solo al recuperar una copia local de la revisión exacta', async () => {
+    const { submit, onAsk, update, onApply } = setup(original)
+    onAsk.mockResolvedValueOnce(response(suggestion))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    const apply = screen.getByRole('button', { name: 'Aplicar al borrador' })
+    update(original, 9)
+    expect(apply).toBeDisabled()
+    update(original, 0, 7)
+    expect(apply).toBeDisabled()
+    update({ ...original, knowledge: 'Otra agenda' }, 0, 8)
+    expect(apply).toBeDisabled()
+    update(original, 0, 8)
+    expect(apply).toBeEnabled()
+    fireEvent.click(apply)
+    expect(onApply).toHaveBeenCalledWith(suggestion)
+  })
 
   it('revisa todas las filas, aplica solo las elegidas y puede deshacerlas', async () => {
     const { submit, onAsk, onApply, update } = setup(original)

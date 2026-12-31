@@ -101,7 +101,7 @@ export type Snapshot = {
 }
 export type TrialTurn = { exclude_from_history?: boolean; image_id?: string; question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; confirmation_token?: string; handoff_reason?: string }
 export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string; privateIDs?: boolean }
-export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recovered?: boolean }
+export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recoveredRevision?: number }
 export type Section = 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
@@ -274,7 +274,7 @@ export function recoverAsNewDraft(editor: BotEditor, previous?: Assistant): BotE
   const profile = { ...editor.profile }
   // A deleted draft is no longer proof of access to a catalogue voice.
   delete profile.voice
-  return { ...fresh, profile, recovered: true,
+  return { ...fresh, profile, recoveredRevision: editor.revision,
     channel: dirtyState(editor, previous).channel ? editor.channel : fresh.channel }
 }
 

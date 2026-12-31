@@ -43,7 +43,9 @@ export function useBotWorkspace(account: string, user: string) {
     current.current = task
     setError('')
     setBusy(action)
-    const timeout = window.setTimeout(() => task.abort(), action === 'design' ? 280000 : action === 'test' ? 28000 : 16000)
+    // Deep review runs two checks together, followed by the synthesis. The
+    // editor can still cancel immediately while we poll the existing job.
+    const timeout = window.setTimeout(() => task.abort(), action === 'design' ? 540000 : action === 'test' ? 28000 : 16000)
     return {
       signal: task.signal, live: () => mounted.current && current.current === task && !task.signal.aborted,
       end() {

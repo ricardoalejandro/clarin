@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Loader2, Pencil, ScanSearch, X } from 'lucide-react'
 import { input, primary, quiet } from './BotFields'
 import { botModelName, type Profile } from './botStudio'
@@ -105,15 +105,23 @@ const labels: Record<string, string> = {
 }
 
 export function ProgressPanel({ state }: { state: Progress }) {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    const started = performance.now()
+    const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - started) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
   return (
     <div
-      role="status"
       className="space-y-2 rounded-xl border border-emerald-100 bg-white p-3 text-xs text-emerald-900 shadow-sm"
     >
-      <p className="flex items-center gap-2 font-semibold">
+      <div className="flex items-center gap-2 font-semibold">
         <Loader2 size={15} className="shrink-0 motion-safe:animate-spin" aria-hidden />
-        {phases[state.status]}
-      </p>
+        <span className="flex-1" role="status">{phases[state.status]}</span>
+        {elapsed >= 5 && <time dateTime={`PT${elapsed}S`} className="text-[11px] font-medium tabular-nums text-slate-500">
+          {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}
+        </time>}
+      </div>
       {(['rules', 'scenarios'] as const).map(
         (key) =>
           state[key] && (
@@ -123,6 +131,9 @@ export function ProgressPanel({ state }: { state: Progress }) {
             </p>
           )
       )}
+      {elapsed >= 20 && <p className="border-t border-emerald-100 pt-2 leading-5 text-slate-600">
+        El análisis puede tardar unos minutos. Si cancelas, conservas tus indicaciones y el borrador.
+      </p>}
     </div>
   )
 }

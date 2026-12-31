@@ -233,7 +233,22 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 		var idx int
 		if len(o.Participants) > 1 || len(o.Participants) == 0 && len(c.People) > 1 {
-			return uncertain
+			// A read-only group query can be answered without choosing a
+			// participant or exposing the personal information of anyone.
+			people := c.People
+			if len(o.Participants) > 1 {
+				people = nil
+				seen := make(map[int]bool)
+				for _, a := range o.Participants {
+					idx := lookupRef(a.Ref, len(c.People))
+					if idx < 0 || seen[idx] || len(a.Fields) > 0 || !presentLiteral(c.Fragments, a.Input, a.Literal) {
+						return uncertain
+					}
+					seen[idx] = true
+					people = append(people, c.People[idx])
+				}
+			}
+			return groupStatus(people)
 		}
 		if len(o.Participants) == 1 {
 			a := o.Participants[0]
@@ -509,7 +524,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	msg := strings.Join(parts, "\n")
-	if !neutral && len(c.People) == 0 && len(positions) == 1 {
+	if !neutral && c.Presented && len(c.People) == 0 && len(positions) == 1 {
 		msg = "Con mucho gusto 😊 " + msg
 	}
 	if !domain.SafeAIBotText(msg, 1090) {

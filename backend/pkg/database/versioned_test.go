@@ -291,6 +291,7 @@ func TestVersionedPostgres(t *testing.T) {
 		AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202701060001_observation_format')
 		AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202701060001)`)
 	exec(`ALTER TABLE program_session_observations DROP COLUMN formatted`)
+	exec(previousAgentData)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -322,6 +323,7 @@ func TestVersionedPostgres(t *testing.T) {
 	check(migrationChecks["202701060001_observation_format"])
 	check(aiChatRequestsMigrationCheck)
 	check(aiAgentCatalogMigrationCheck)
+	check(preservedAgentData)
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202701070001,202701070002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202701070001_ai_chat_requests','202701070002_ai_agent_catalog')`)
 	check(`SELECT NOT EXISTS(SELECT FROM accounts WHERE ai_nueva_acropolis_enabled)`)
@@ -472,8 +474,11 @@ func TestVersionedPostgres(t *testing.T) {
 		t.Fatal("unexpected trusted-device default accepted")
 	}
 	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_idle_timeout_minutes SET DEFAULT 10080`)
+	check(preservedAgentData)
 	exec(`DELETE FROM accounts WHERE id IN ('00000000-0000-4000-8000-000000000067', '00000000-0000-4000-8000-000000000068',
 		'00000000-0000-4000-8000-000000000069', '00000000-0000-4000-8000-000000000070')`)
+	check(`SELECT NOT EXISTS(SELECT FROM ai_bot_chat_controls)
+		AND NOT EXISTS(SELECT FROM ai_bot_publications) AND NOT EXISTS(SELECT FROM ai_bots)`)
 	check(`SELECT NOT EXISTS (SELECT FROM account_trusted_session_policies)`)
 	check(`SELECT count(*)=2 AND bool_and(mode='strict') FROM event_membership_policy_state`)
 	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)

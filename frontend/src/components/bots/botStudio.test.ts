@@ -142,7 +142,7 @@ describe('Configuración de asistentes de WhatsApp', () => {
     const profile = { ...bot.profile, instructions: [{ id: 'd5f169ea-4465-416c-8433-4e812713750f', text: 'Solo un saludo.' }] }
     const local = { ...editorFor(previous), profile }
     const draft = recoverAsNewDraft(local, previous)
-    expect(draft).toEqual({ ...editorFor(), profile, recovered: true })
+    expect(draft).toEqual({ ...editorFor(), profile, recoveredRevision: local.revision })
     expect(dirtyState(draft)).toEqual({ any: true, profile: true, channel: false })
     const custom = recoverAsNewDraft({ ...local, channel: pilot }, previous)
     expect(custom.channel).toEqual(pilot)

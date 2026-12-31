@@ -84,7 +84,50 @@ func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, peo
 	if len(labels) == 0 {
 		return ""
 	}
-	return "Si deseas, también puedes compartir " + humanList(labels) + ". Es opcional."
+	suffix := "Es opcional."
+	if len(labels) > 1 {
+		suffix = "Ambos datos son opcionales."
+		if len(labels) > 2 {
+			suffix = "Estos datos son opcionales."
+		}
+	}
+	return "Si deseas, también puedes compartir " + humanList(labels) + ". " + suffix
+}
+
+func groupStatus(people []domain.AIRequestPerson) TurnPlan {
+	var pending, reviewed, incomplete int
+	for _, r := range people {
+		switch r.State {
+		case "pending":
+			pending++
+		case "reviewed":
+			reviewed++
+		case "draft":
+			incomplete++
+		default:
+			return clarifyIntake("¿De qué solicitud te gustaría conocer el estado?")
+		}
+	}
+	lines := []string{"Hay " + strconv.Itoa(len(people)) + " solicitudes en esta conversación."}
+	for _, state := range []struct {
+		count     int
+		one, many string
+	}{
+		{pending, "pendiente de revisión", "pendientes de revisión"},
+		{reviewed, "revisada por el equipo", "revisadas por el equipo"},
+		{incomplete, "con datos por completar", "con datos por completar"},
+	} {
+		if state.count == 0 {
+			continue
+		}
+		label := state.many
+		if state.count == 1 {
+			label = state.one
+		}
+		lines = append(lines, "• "+strconv.Itoa(state.count)+" "+label)
+	}
+	lines = append(lines, "La revisión no confirma una plaza.")
+	return TurnPlan{Intake: true, Reply: domain.AIBotReply{Text: strings.Join(lines, "\n")}}
 }
 
 func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, r domain.AIRequestPerson) TurnPlan {
@@ -100,7 +143,7 @@ func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, r doma
 	case r.State == "reviewed":
 		out.Reply.Text = "El equipo revisó la solicitud. Esto no confirma una plaza."
 	default:
-		out.Reply.Text = "Tu solicitud está pendiente de revisión por el equipo."
+		out.Reply.Text = "Tu solicitud está pendiente de revisión por el equipo. Eso no confirma una plaza."
 	}
 	return out
 }

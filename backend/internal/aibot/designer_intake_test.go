@@ -224,3 +224,27 @@ func BenchmarkAIBotDesignLegacyKnowledge(b *testing.B) {
 		}
 	}
 }
+
+func TestAIBotDesignerBoundsMetadataSeparatelyFromTheProposal(t *testing.T) {
+	text := `{"message":"Revisa la propuesta.","changes":[{"field":"name","value":"Violeta"}],"instruction_edits":[],"instruction_additions":[],"dialogue_changes":[],"knowledge_changes":[],"request_changes":[],"clarification_scope":"","resolved_scope":""}`
+	envelope := strings.Replace(sample(text), Model, "gpt-6.3-astra", 1)
+	for _, size := range []int{180 << 10, designEnvelopeLimit + 1} {
+		body := strings.Replace(envelope, `"output":[`, `"output":[{"type":"reasoning","status":"completed","opaque":"`+strings.Repeat("x", size)+`"},`, 1)
+		calls := 0
+		transport := testTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		design, err := suggest(t.Context(), transport, "sk-"+strings.Repeat("k", 30), profile(), "Cambia el nombre a Violeta.", nil)
+		if calls != 1 {
+			t.Fatal("unexpected second charge")
+		}
+		if size > designEnvelopeLimit {
+			if err != ErrUnavailable || design.Message != "" {
+				t.Fatal("accepted unbounded design response", err)
+			}
+		} else if err != nil || design.Profile.Name != "Violeta" || design.Message != "Revisa la propuesta." {
+			t.Fatal("lost a complete short proposal", err)
+		}
+	}
+}
