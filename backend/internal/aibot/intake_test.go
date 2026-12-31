@@ -751,8 +751,14 @@ func TestIntakeMissingFieldPhrasing(t *testing.T) {
 		t.Fatal(date)
 	}
 	r.Role = "companion"
+	if date := askMissing(p.RequestPolicy, r, c, false); !strings.HasPrefix(date, "¿Qué fecha prefiere tu acompañante?\n• ") {
+		t.Fatal(date)
+	}
 	delete(r.Fields, "full_name")
 	r.Fields["participation_date"] = "2027-01-09"
+	if name := askMissing(p.RequestPolicy, r, c, true); name != "Para que el equipo revise la solicitud de tu acompañante en «Conócete a ti mismo», ¿me compartes su nombre completo?" {
+		t.Fatal(name)
+	}
 	if name := askMissing(p.RequestPolicy, r, c, false); name != "¿Me compartes el nombre completo?" {
 		t.Fatal(name)
 	}

@@ -43,8 +43,12 @@ func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AI
 		case "participation_date", "age", "city", "quantity":
 			article = "la "
 		}
-		if r.Role == "primary" && (k == "full_name" || k == "email" || k == "mobile" || k == "city") {
-			article = "tu "
+		if k == "full_name" || k == "email" || k == "mobile" || k == "city" {
+			if r.Role == "primary" {
+				article = "tu "
+			} else if first && r.Role == "companion" {
+				article = "su "
+			}
 		}
 		pending = append(pending, article+fieldLabels[k])
 	}
@@ -57,6 +61,12 @@ func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AI
 		msg = "¿Qué fecha prefieres?"
 		if first {
 			msg = intro + "¿qué fecha prefieres?"
+		}
+		if r.Role == "companion" {
+			msg = "¿Qué fecha prefiere tu acompañante?"
+			if first {
+				msg = intro + "¿qué fecha prefiere?"
+			}
 		}
 	}
 	if len(available) > 0 && len(available) <= 3 {
@@ -78,7 +88,7 @@ func intakePurpose(p *domain.AIRequestPolicy, r domain.AIRequestPerson) string {
 	switch p.Purpose {
 	case "event_interest":
 		if r.Activity != p.Purpose && r.Title != "" {
-			return "Para que el equipo revise " + subject + " de participación en «" + r.Title + "», "
+			return "Para que el equipo revise " + subject + " en «" + r.Title + "», "
 		}
 		return "Para que el equipo revise " + subject + ", "
 	case "quote":
