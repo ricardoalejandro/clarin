@@ -93,10 +93,13 @@ test.describe('Chats and quick replies', () => {
         await expect(handle).toHaveAttribute('aria-pressed', 'true')
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
         const second = page.getByRole('region', { name: 'Mensaje 2', exact: true })
-        const before = await second.evaluate(el => el.getBoundingClientRect().top)
         await page.keyboard.press('ArrowDown')
-        // Wait for the actual displacement before dropping, even on a busy renderer.
-        await expect.poll(() => second.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(before - 1)
+        // Scrolling the editor also changes the viewport position. Wait until
+        // the sortable list has actually displaced the second item instead.
+        await expect.poll(() => second.evaluate(el => {
+          const { transform } = getComputedStyle(el)
+          return transform === 'none' ? 0 : new DOMMatrix(transform).m42
+        })).toBeLessThan(-1)
         await page.keyboard.press('Space')
         const moved = page.getByRole('region', { name: 'Mensaje 2', exact: true })
         await expect(moved.getByRole('textbox', { name: /Escribe el pie/ })).toContainText('Confirmado')
