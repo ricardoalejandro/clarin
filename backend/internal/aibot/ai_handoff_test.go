@@ -158,8 +158,15 @@ func TestAIAgentConfirmationOnlyWithVerifiedContext(t *testing.T) {
 				}
 			}
 		}
-		if err != nil || json.Unmarshal(body, &data) != nil || len(data.Input) != 2 || !data.Text.Format.Strict {
+		expected := 2
+		if pending {
+			expected++
+		}
+		if err != nil || json.Unmarshal(body, &data) != nil || len(data.Input) != expected || !data.Text.Format.Strict {
 			t.Fatal("missing strict context")
+		}
+		if data.Input[expected-1] != (turn{"user", question}) || pending && data.Input[1] != (turn{"assistant", p.HandoffPrompt}) {
+			t.Fatal("the pending question must immediately precede the current answer")
 		}
 		schema := data.Text.Format.Schema
 		_, evidence := schema.Properties["evidence"]

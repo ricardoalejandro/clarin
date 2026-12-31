@@ -855,7 +855,14 @@ func TestIntakeOnlyCurrentVerifiedQuestionsFollowOldHistory(t *testing.T) {
 				alt.Instructions = nil
 			}
 			msgs := read(t, alt, "si")
-			if len(msgs) != 4 || strings.Contains(msgs[0].Content, `"prior_question":"register"`) {
+			if s == "handoff" {
+				if len(msgs) != 5 || msgs[3] != (turn{"assistant", alt.HandoffQuestion()}) {
+					t.Fatalf("the current offer must replace the invitation %v", msgs[3:])
+				}
+			} else if len(msgs) != 4 {
+				t.Fatalf("unexpected extra question in %s", s)
+			}
+			if strings.Contains(msgs[0].Content, `"prior_question":"register"`) {
 				t.Fatalf("recalled an inactive registration in %s", s)
 			}
 		})
@@ -1074,7 +1081,18 @@ func TestIntakeBurstWirePreservesEachSourceAndAMultilineValue(t *testing.T) {
 
 func TestShareEmailBeforeAddingANewCompanion(t *testing.T) {
 	p := rehearsal(t)
+	const offerCue = "Hay una solicitud cuyo titular puede compartir su correo"
+	const acceptanceCue = "La última pregunta propone iniciar una solicitud para otra persona"
+	checkCue := func(p domain.AIBotProfile, offer, accept bool) {
+		t.Helper()
+		rules := instructionsForIntake(p)
+		if strings.Contains(rules, offerCue) != offer || strings.Contains(rules, acceptanceCue) != accept || strings.Contains(rules, "familia@example.invalid") {
+			t.Fatal("shared email guidance is not bound to the eligible turn")
+		}
+	}
+	checkCue(p, false, false)
 	saveElena(t, &p)
+	checkCue(p, true, false)
 	const mention = "Mi papá no tiene correo"
 	a := child("Mi papá", share("email", "no tiene correo"))
 	noOffer := p.Clone()
@@ -1082,6 +1100,7 @@ func TestShareEmailBeforeAddingANewCompanion(t *testing.T) {
 		t.Fatal(x)
 	}
 	first := decide(t, &p, mention, "offer_share", a)
+	checkCue(p, false, true)
 	cue := currentIntakeCue(p.RequestPolicy, p.RuntimeConversation)
 	if len(first.Changes) != 0 || len(p.RuntimeConversation.People) != 1 || cue.kind != "share_email" || cue.activity != 1 || cue.target != "n1" || cue.question != first.Reply.Text || strings.Contains(first.Question, "example.invalid") || strings.Contains(first.Reply.Text, "@") || !strings.Contains(first.Reply.Text, "mismo correo") {
 		t.Fatal(first, cue)
@@ -1106,6 +1125,7 @@ func TestShareEmailBeforeAddingANewCompanion(t *testing.T) {
 		case "different recipient":
 			recip.Ref = "n2"
 		}
+		checkCue(r, mode == "changed" || mode == "replayed", mode == "different recipient")
 		if mode == "withdrawn" {
 			if key, _ := newCompanionOffer(r.RequestPolicy, *c); key != "" {
 				t.Fatal("unavailable share still current")
@@ -1117,6 +1137,10 @@ func TestShareEmailBeforeAddingANewCompanion(t *testing.T) {
 		}
 	}
 	second := decide(t, &p, "sí", "accept_share", child("sí"))
+	checkCue(p, false, false)
+	if !strings.Contains(instructionsForIntake(p), "Para la misma fecha que el titular") {
+		t.Fatal("missing guidance for an explicitly shared date")
+	}
 	if len(second.Changes) != 1 || len(second.People) != 2 || second.People[1].Fields["email"] != "familia@example.invalid" || len(second.People[1].Fields) != 1 || second.People[1].State != "draft" || !strings.Contains(second.Reply.Text, "nombre completo") || strings.Contains(second.Reply.Text, "correo") || strings.Contains(second.Reply.Text, "@") || second.People[1].Session != "" {
 		t.Fatal(second)
 	}
@@ -1191,5 +1215,34 @@ func TestOptionalDeclineAfterReceiptDoesNotAskAgain(t *testing.T) {
 		if len(x.Changes) != 1-i || x.Reply.Clarification || !strings.Contains(x.Reply.Text, "opcionales") || !strings.Contains(x.Reply.Text, "pendiente") || strings.ContainsAny(x.Reply.Text, "?¿") || len(x.People) != 1 || x.People[0].State != "pending" || x.Question != "" {
 			t.Fatal(x)
 		}
+	}
+}
+
+func TestVoiceWithLocalAgendaCanGuideWithoutCollecting(t *testing.T) {
+	for _, mode := range []string{"guidance", "authorized", "no agenda", "original agent"} {
+		t.Run(mode, func(t *testing.T) {
+			p := rehearsal(t)
+			if mode != "authorized" {
+				p.Instructions, p.RequestPolicy = nil, nil
+			}
+			switch mode {
+			case "no agenda":
+				p.RuntimeConversation.Sessions = nil
+			case "original agent":
+				p.Voice, p.Tone, p.Personality = "", "friendly", "Atiende consultas sobre la sede."
+			}
+			wire, err := payload(p, "Me gustaría anotarme", nil)
+			var body struct{ Instructions string }
+			if err != nil || json.Unmarshal(wire, &body) != nil {
+				t.Fatalf("payload: %v", err)
+			}
+			if strings.Contains(body.Instructions, guidanceOnlyRules) != (mode == "guidance") ||
+				strings.Contains(string(wire), `"request_update"`) != (mode == "authorized") {
+				t.Fatal("mismatch between guidance, local policy and request capabilities")
+			}
+			if strings.Contains(body.Instructions, "por qué antes atendía una persona") != (p.Voice == domain.AcroVoiceID) {
+				t.Fatal("the voice's introduction rules must not leak to other profiles")
+			}
+		})
 	}
 }

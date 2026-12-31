@@ -83,7 +83,6 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 		"media_index": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.AIAgentMaxImages},
 	}
 	if profile.RuntimeOfferPending {
-		instructions += consentRules
 		intents = append(intents, "confirm_accept", "confirm_decline", "confirm_unclear")
 		props["evidence"] = map[string]string{"type": "string"}
 		required = append(required, "evidence")
@@ -108,6 +107,13 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 		// This is a ceiling, not a request to generate padding. A group can
 		// supply several different people and observations in a single turn.
 		budget = 3500
+	} else if profile.Voice == domain.AcroVoiceID && len(profile.RuntimeConversation.Sessions) > 0 {
+		// A voice-only copy can still guide a visitor using the local agenda.
+		// This does not enable any of the request operations or their schema.
+		instructions += guidanceOnlyRules
+	}
+	if profile.RuntimeOfferPending {
+		instructions += consentRules
 	}
 	props["intent"] = map[string]any{"type": "string", "enum": intents}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": props, "required": required}
@@ -162,7 +168,7 @@ func structuredPayload(profile domain.AIBotProfile, rows any, question string, h
 		dialogues = append(dialogues, row)
 	}
 	input := make([]turn, 0, len(history)*2+3)
-	var intakeQuestion string
+	var currentQuestion string
 	if designing {
 		settings["knowledge"], settings["examples"], settings["dialogues"] = profile.Knowledge, profile.Examples, dialogues
 	} else {
@@ -172,9 +178,10 @@ func structuredPayload(profile domain.AIBotProfile, rows any, question string, h
 			"knowledge": profile.Knowledge, "agenda_vigente": profile.RuntimeKnowledge,
 			"preferencias": profile.RuntimePreferences, "examples": profile.Examples, "dialogues": dialogues,
 		}
-		intakeQuestion = addConversationReference(referenceData, profile)
+		currentQuestion = addConversationReference(referenceData, profile)
 		if profile.RuntimeOfferPending {
-			referenceData["pregunta_pendiente"] = profile.HandoffQuestion()
+			currentQuestion = profile.HandoffQuestion()
+			referenceData["pregunta_pendiente"] = currentQuestion
 		}
 		reference, err := json.Marshal(referenceData)
 		if err != nil {
@@ -195,8 +202,10 @@ func structuredPayload(profile domain.AIBotProfile, rows any, question string, h
 		// keyword. The transcript stays in untrusted conversational roles.
 		input = append(input, turn{"user", previous.Question}, turn{"assistant", previous.Answer})
 	}
-	if intakeQuestion != "" {
-		input = append(input, turn{"assistant", intakeQuestion})
+	// The last protected question was omitted from history. Place only the
+	// verified current prompt beside the reply, never in system instructions.
+	if currentQuestion != "" {
+		input = append(input, turn{"assistant", currentQuestion})
 	}
 	// Give each literal its actual message boundary. Splitting a string on
 	// newlines confuses a multiline form with separate WhatsApp messages.
