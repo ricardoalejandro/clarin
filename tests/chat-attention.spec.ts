@@ -92,8 +92,11 @@ test.describe('Chats and quick replies', () => {
         await page.keyboard.press('Space')
         await expect(handle).toHaveAttribute('aria-pressed', 'true')
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        const second = page.getByRole('region', { name: 'Mensaje 2', exact: true })
+        const before = await second.evaluate(el => el.getBoundingClientRect().top)
         await page.keyboard.press('ArrowDown')
-        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        // Wait for the actual displacement before dropping, even on a busy renderer.
+        await expect.poll(() => second.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(before - 1)
         await page.keyboard.press('Space')
         const moved = page.getByRole('region', { name: 'Mensaje 2', exact: true })
         await expect(moved.getByRole('textbox', { name: /Escribe el pie/ })).toContainText('Confirmado')
@@ -1155,6 +1158,10 @@ test.describe('Respuestas rápidas en adjuntos', () => {
         const edit=page.getByRole('button',{name:'Editar sugerencia'})
         await expect(edit).toBeInViewport()
         await checkDraft()
+        const info = page.getByText('Revisa las sugerencias antes de enviarlas.', { exact: true })
+        const notice = await info.isVisible() ? await info.boundingBox() : null
+        const actionsBox = await edit.boundingBox()
+        if (notice && actionsBox) expect(notice.y + notice.height).toBeLessThanOrEqual(actionsBox.y)
         await edit.click()
         await page.getByRole('textbox',{name:'Editar respuesta sugerida'}).fill('Nos vemos el sábado.')
         expect(actions).toEqual(['suggest'])

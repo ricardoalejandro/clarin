@@ -321,7 +321,7 @@ function Notice({ owner, id, jid, turn, modeTarget, suggestionTarget, compact, o
       </div>, suggestionTarget,
   )
   const toast = feedback && createPortal(
-    <div className="pointer-events-none fixed inset-x-3 bottom-28 z-[100] flex justify-center">
+    <div className={`pointer-events-none fixed inset-x-3 z-[100] flex justify-center ${row?.suggestions ? 'top-28' : 'bottom-28'}`}>
       <span role={feedback.warning ? 'alert' : 'status'} className="max-w-sm rounded-xl bg-slate-900 px-4 py-2 text-center text-sm text-white shadow-lg">
         {feedback.text}
       </span>
