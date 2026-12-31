@@ -53,6 +53,7 @@ var unsupportedReceipt = regexp.MustCompile(`(?i)\b(?:` +
 	`(?:inscrib[ií](?:mos)?|registr[eé]|reserv[eé]|agend[eé]|anot[eé]|cancel[eé]|guard[eé]|recib[ií]) (?:a|tu|su|sus|los|tus|la|el|tú)` +
 	`|(?:est[aá]s?|qued(?:as|a|aste|ó|aron)|fuiste|han sido|ya|plaza|cupo|vacante|inscripci[oó]n|reserva) (?:ya )?(?:reservad|confirmad|asegurad|inscrit|registrad|garantizad|agendad|guardad|anotad|cancelad)[oa]s?` +
 	`|(?:te|los|les|la|lo) (?:he |hemos |acabo de )?(?:inscrit[oa]s?|inscrib[ií](?:mos)?|registr[eé]|registramos|registrad[oa]s?|anot[eé]|anotamos)` +
+	`|ya (?:tengo|tenemos) (?:ese dato|esos datos|tus datos|tu correo|tu nombre)` +
 	`|(?:datos|solicitud) (?:recibid[ao]s?|registrad[ao]s?|guardad[ao]s?))(?:$|[^\pL\pN_])`)
 
 var replyContactData = regexp.MustCompile(`(?i)(?:[0-9][ .()-]*){7,}|[\pL0-9.+_-]+@[\pL0-9._-]+`)
@@ -209,7 +210,18 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 	}
 	var selected domain.AIAgentSession
 	var allowed bool
+	assignDate := o.Operation == "select_date"
 	switch o.Operation {
+	case "propose_date":
+		if pending {
+			return uncertain
+		}
+		return proposeDate(policy, c, o)
+	case "select_date":
+		o, selected, allowed = selectDate(policy, c, o)
+		if !allowed || pending {
+			return uncertain
+		}
 	case "accept":
 		o, selected, allowed = acceptedInvitation(c, o)
 		if !allowed || pending {
@@ -340,7 +352,8 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 		changes[i] = PersonChange{Slot: idx, Fields: map[string]int{}, SharedFrom: map[string]int{}, Input: person.Input}
 		r.Activity, r.Title = key, title
-		if selected.ID != "" && r.Role == "primary" && policy.Allows("participation_date") && r.Fields["participation_date"] == "" && !slices.ContainsFunc(person.Fields, func(f observedField) bool { return f.Field == "participation_date" }) {
+		if selected.ID != "" && policy.Allows("participation_date") && (assignDate ||
+			r.Role == "primary" && r.Fields["participation_date"] == "" && !slices.ContainsFunc(person.Fields, func(f observedField) bool { return f.Field == "participation_date" })) {
 			r.Session = selected.ID
 			r.Fields["participation_date"], r.SessionLabel = sessionDetails(selected)
 			changes[i].Fields["participation_date"] = person.Input
@@ -513,7 +526,11 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		case r.State == "reviewed":
 			parts = append(parts, label+"El equipo ya revisó la solicitud. La revisión no confirma una plaza.")
 		case before.State == "pending" && !progress:
-			parts = append(parts, label+"La solicitud ya está pendiente de revisión.")
+			if len(positions) == 1 && slices.ContainsFunc(o.Participants[i].Fields, func(f observedField) bool { return f.Declined }) {
+				parts = append(parts, label+"Está bien, puedes omitir los datos opcionales. La solicitud sigue pendiente de revisión.")
+			} else {
+				parts = append(parts, label+"La solicitud ya está pendiente de revisión.")
+			}
 		case before.State == "reviewed" || before.State == "pending":
 			when := ""
 			if before.Session != r.Session || before.SessionLabel != r.SessionLabel {
@@ -529,6 +546,9 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	plan.People = work.People
+	if assignDate && len(positions) == 1 {
+		parts = append(parts, "Las demás solicitudes siguen igual.")
+	}
 	if len(positions) == 1 && plan.Question == "fields" {
 		plan.Question = fieldsQuestion(policy, work, positions[0])
 	}

@@ -234,7 +234,7 @@ func TestIntakeParticipantsW11ToW16(t *testing.T) {
 	if len(changed.Changes) != 1 || changed.Changes[0].Slot != 1 || changed.People[0].State != "reviewed" || changed.People[1].State != "pending" || changed.People[0].Fields["email"] != "familia@example.invalid" || changed.People[1].Fields["email"] != "lucas@example.invalid" || changed.People[1].Kind != "change" {
 		t.Fatal(changed)
 	}
-	cancel := decide(t, &p, "No asistiré", "cancel", person("p1", "No asistiré"))
+	cancel := decide(t, &p, "Pido cancelar mi solicitud", "cancel", person("p1", "Pido cancelar mi solicitud"))
 	if len(cancel.Changes) != 1 || cancel.People[0].Kind != "cancellation" || cancel.People[0].State != "pending" || cancel.People[1].Kind != "change" || !strings.Contains(cancel.Reply.Text, "pendiente") {
 		t.Fatal(cancel)
 	}
@@ -300,7 +300,7 @@ func TestIntakeAffirmationFollowsTheQuestion(t *testing.T) {
 
 func TestIntakeDoesNotTrustClaimsInModelOutput(t *testing.T) {
 	p := rehearsal(t)
-	for _, claim := range []string{"Ya te registré.", "Tu plaza está confirmada", "Guardé tu solicitud", "Solicitud recibida", "Inscripción confirmada", "Te hemos inscrito", "¡Estás registrado!", "Ya te anotamos."} {
+	for _, claim := range []string{"Ya te registré.", "Tu plaza está confirmada", "Guardé tu solicitud", "Solicitud recibida", "Inscripción confirmada", "Te hemos inscrito", "¡Estás registrado!", "Ya te anotamos.", "Gracias, ya tengo ese dato."} {
 		d := ResolveTurn(p, domain.AIBotReply{Text: claim}, "quiero regisytrarme")
 		if !d.Reply.Clarification || len(d.Changes) > 0 || strings.Contains(d.Reply.Text, claim) {
 			t.Errorf("unsupported receipt: %q", claim)
@@ -628,7 +628,7 @@ func TestIntakeChoiceRequiresTheListActuallyShown(t *testing.T) {
 	if !strings.HasPrefix(first.Question, "fields/") || !strings.Contains(first.Reply.Text, "sábado 9 de enero") {
 		t.Fatal(first)
 	}
-	wire, _ := json.Marshal(requestProjection(p.RequestPolicy, p.RuntimeConversation))
+	wire, _ := json.Marshal(requestProjection(p.RequestPolicy, p.RuntimeConversation, intakeCue{}))
 	if !strings.Contains(string(wire), `"offered_sessions":[1,2]`) || strings.Contains(string(wire), first.Question) {
 		t.Fatal(string(wire))
 	}
@@ -791,7 +791,7 @@ func TestIntakeCorrectionsRepeatJustTheNewDateAndNeverReuseStaleDates(t *testing
 			case "missing":
 				ctx.Sessions = ctx.Sessions[1:]
 			}
-			info, _ := json.Marshal(requestProjection(changed.RequestPolicy, *ctx))
+			info, _ := json.Marshal(requestProjection(changed.RequestPolicy, *ctx, intakeCue{}))
 			if strings.Contains(string(info), "19:00") {
 				t.Fatal("stale date sent to provider")
 			}
@@ -805,5 +805,391 @@ func TestIntakeCorrectionsRepeatJustTheNewDateAndNeverReuseStaleDates(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestIntakeOnlyCurrentVerifiedQuestionsFollowOldHistory(t *testing.T) {
+	p := rehearsal(t)
+	old := []domain.AIBotTurn{{Question: "No he leído filosofía.", Answer: "Puedes asistir como oyente."}}
+	type prompt struct {
+		Input []turn `json:"input"`
+	}
+	read := func(t *testing.T, profile domain.AIBotProfile, question string) []turn {
+		t.Helper()
+		raw, err := payload(profile, question, old)
+		var req prompt
+		if err != nil || json.Unmarshal(raw, &req) != nil || len(req.Input) < 4 {
+			t.Fatalf("invalid request, %v", err)
+		}
+		tail := req.Input[3:]
+		if tail[len(tail)-1] != (turn{"user", question}) || req.Input[2].Content != old[0].Answer {
+			t.Fatal("moved user input or changed earlier history")
+		}
+		return req.Input
+	}
+	offer := decide(t, &p, "Ah qué bueno, me interesa el sábado. ¿Cuánto es?", "invite", person("n1", "sábado", dateField("sábado", 2)))
+	wire := read(t, p, "si")
+	if len(wire) != 5 || wire[3].Role != "assistant" || !strings.Contains(wire[3].Content, "solicitud para participar el sábado 9 de enero a las 17:00") ||
+		!strings.Contains(wire[0].Content, `"prior_activity":1`) || strings.Contains(wire[0].Content, offer.Question) {
+		t.Fatal("missing, stale or overexposed invitation", wire[3:])
+	}
+	for _, s := range []string{"no question", "other identity", "shifted", "past", "paused", "handoff", "generic"} {
+		t.Run(s, func(t *testing.T) {
+			alt := p.Clone()
+			c := &alt.RuntimeConversation
+			switch s {
+			case "no question":
+				c.LastQuestion = ""
+			case "other identity":
+				c.Sessions[1].ID = "foreign"
+			case "shifted":
+				c.Sessions[1].StartsAt = "2027-01-09T19:00:00-05:00"
+			case "past":
+				c.Today = "2027-01-10"
+			case "paused":
+				c.Sessions[1].Disabled = true
+			case "handoff":
+				alt.RuntimeOfferPending = true
+			case "generic":
+				alt.RequestPolicy = nil
+				alt.Instructions = nil
+			}
+			msgs := read(t, alt, "si")
+			if len(msgs) != 4 || strings.Contains(msgs[0].Content, `"prior_question":"register"`) {
+				t.Fatalf("recalled an inactive registration in %s", s)
+			}
+		})
+	}
+	decide(t, &p, "si", "accept", person("n1", "si"))
+	wire = read(t, p, "Elena Prado")
+	directive := instructionsForIntake(p)
+	if !strings.Contains(directive, "Turno de recogida para p1. Faltan full_name, email.") || !strings.Contains(wire[0].Content, `"missing":["full_name","email"]`) {
+		t.Fatal("a direct answer needs an extraction target, not a free-form request")
+	}
+	conflicting := p.Clone()
+	conflicting.RuntimeOfferPending = true
+	if strings.Contains(instructionsForIntake(conflicting), "Turno de recogida para") {
+		t.Fatal("supplied data instructions during handoff confirmation")
+	}
+	if len(wire) != 5 || !strings.Contains(wire[3].Content, "tu nombre completo") || strings.Contains(wire[3].Content, "fecha") || !strings.Contains(wire[0].Content, `"prior_target":"p1"`) {
+		t.Fatal("only missing fields of the correct participant should be asked")
+	}
+	const details = "Elena Prado, familia@example.invalid"
+	decide(t, &p, details, "supply", person("p1", details, field("full_name", "Elena Prado"), field("email", "familia@example.invalid")))
+	decide(t, &p, "También va Lucas Prado", "add", child("Lucas Prado", field("full_name", "Lucas Prado")))
+	decide(t, &p, "Lucas no tiene correo", "offer_share", person("p2", "Lucas", share("email", "no tiene correo")))
+	wire = read(t, p, "sí")
+	if len(wire) != 5 || !strings.Contains(wire[3].Content, "mismo correo") || !strings.Contains(wire[0].Content, `"prior_target":"p2"`) {
+		t.Fatal("missing sharing target")
+	}
+	for _, input := range wire {
+		if strings.Contains(input.Content, "familia@example.invalid") || strings.Contains(input.Content, "Prado") {
+			t.Fatal("replayed a protected value")
+		}
+	}
+	p.RuntimeConversation.People[1].Revision++
+	if len(read(t, p, "sí")) != 4 {
+		t.Fatal("reused sharing question after review")
+	}
+}
+
+func TestIntakeExceptionOffersHelpWithoutChangingARequest(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	p.HandoffPrompt = "Una persona puede revisar tu caso. Podría tardar unos minutos. ¿Quieres que la contactemos?"
+	const body = "El jueves se completó el aforo. El equipo tendría que evaluar la excepción."
+	raw, _ := json.Marshal(map[string]any{"intent": "offer", "safety": "clear", "media_index": 0, "text": body, "neutral": true, "request": nil})
+	answer, err := parseAgentReply([]byte(sample(string(raw))), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := ResolveTurn(p, answer, "¿Podrían hacer una excepción para mi hermano?")
+	if plan.Intake || len(plan.Changes) != 0 || plan.Reply.Handoff || !plan.Reply.AwaitingConfirmation || plan.Reply.Text != body+" "+p.HandoffQuestion() || strings.Count(plan.Reply.Text, "?") != 1 {
+		t.Fatal(plan)
+	}
+	p.RuntimeOfferPending = true
+	const consent = "sí, por favor"
+	handoff := ResolveTurn(p, domain.AIBotReply{Consent: "accept", Evidence: consent}, consent)
+	if !handoff.Reply.Handoff || handoff.Reply.HandoffReason != "accepted" || len(handoff.Changes) > 0 || handoff.Reply.AwaitingConfirmation {
+		t.Fatal(handoff)
+	}
+}
+
+func TestDateScopeConfirmsOnlyVerifiedParticipants(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	const add = "Mi hermano Lucas Prado, mismo correo y misma fecha"
+	decide(t, &p, add, "add", child("Lucas Prado", field("full_name", "Lucas Prado"), share("email", "mismo correo"), share("participation_date", "misma fecha")))
+	c := &p.RuntimeConversation
+	if len(c.People) != 2 || c.People[1].State != "pending" {
+		t.Fatalf("setup: %+v", c.People)
+	}
+	c.People[0].State = "reviewed"
+	const q = "¿Y puedo cambiar para el jueves?"
+	proposal := person("p1", q, dateField("jueves", 1))
+	first := decide(t, &p, q, "propose_date", proposal)
+	cue := currentIntakeCue(p.RequestPolicy, *c)
+	if len(first.Changes) != 0 || cue.kind != "date_scope" || cue.activity != 1 || !strings.Contains(first.Reply.Text, "jueves 7 de enero a las 19:00") || cue.question != first.Reply.Text || strings.Contains(first.Question, "Elena") {
+		t.Fatal(first, cue)
+	}
+	const one = "Solo para mí"
+	const two = "Solo Lucas"
+	const both = "Para los dos"
+	for _, choice := range []struct {
+		input     string
+		positions []int
+	}{
+		{one, []int{0}}, {two, []int{1}}, {both, []int{0, 1}},
+	} {
+		t.Run(choice.input, func(t *testing.T) {
+			r := p.Clone()
+			var people []observedPerson
+			for _, i := range choice.positions {
+				people = append(people, person(ref(i), choice.input))
+			}
+			plan := decide(t, &r, choice.input, "select_date", people...)
+			if len(plan.Changes) != len(people) || !strings.Contains(plan.Reply.Text, "jueves 7") || (len(people) == 1) != strings.Contains(plan.Reply.Text, "demás solicitudes") {
+				t.Fatal(plan)
+			}
+			for i, entry := range plan.People {
+				if slices.Contains(choice.positions, i) {
+					if entry.State != "pending" || i == 0 && entry.Kind != "change" || entry.Fields["participation_date"] != "2027-01-07" || entry.Revision != c.People[i].Revision+1 || entry.Fields["email"] != c.People[i].Fields["email"] {
+						t.Fatal(entry)
+					}
+				} else if !reflect.DeepEqual(entry, c.People[i]) {
+					t.Fatalf("unselected participant changed: %+v", entry)
+				}
+			}
+			if again := decide(t, &r, choice.input, "select_date", people...); len(again.Changes) > 0 || !again.Reply.Clarification {
+				t.Fatal(again)
+			}
+		})
+	}
+	for name, mutate := range map[string]func(*domain.AIConversationContext){
+		"unrelated":           func(v *domain.AIConversationContext) { v.LastQuestion = "fields" },
+		"review changed":      func(v *domain.AIConversationContext) { v.People[1].Revision++ },
+		"group changed":       func(v *domain.AIConversationContext) { v.People[1].Group = "different" },
+		"cancelled":           func(v *domain.AIConversationContext) { v.People[0].Kind = "cancellation" },
+		"agenda changed":      func(v *domain.AIConversationContext) { v.Sessions[0].StartsAt = "2027-01-07T17:30:00-05:00" },
+		"expired":             func(v *domain.AIConversationContext) { v.Today = "2027-01-08" },
+		"no longer available": func(v *domain.AIConversationContext) { v.Sessions[0].Disabled = true },
+		"blocked":             func(v *domain.AIConversationContext) { v.Blocked = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := p.Clone()
+			mutate(&r.RuntimeConversation)
+			if cue := currentIntakeCue(r.RequestPolicy, r.RuntimeConversation); cue.kind != "" {
+				t.Fatal(cue)
+			}
+			if change := decide(t, &r, one, "select_date", person("p1", one)); len(change.Changes) > 0 {
+				t.Fatal(change)
+			}
+		})
+	}
+	for _, recipients := range [][]observedPerson{
+		{}, {person("p1", "mí")}, {person("n1", one)}, {person("p1", one, dateField(one, 2))}, {person("p1", one), person("p1", one)},
+	} {
+		r := p.Clone()
+		if change := decide(t, &r, one, "select_date", recipients...); len(change.Changes) > 0 || !change.Reply.Clarification {
+			t.Fatal(change)
+		}
+	}
+}
+
+// The first message itself contains a line break. It is one source, while
+// the optional phone was volunteered in a second message, not inferred.
+func TestIntakeBurstWirePreservesEachSourceAndAMultilineValue(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Phone = "absent"
+	const first = "Me apunto el jueves"
+	decide(t, &p, first, "start", person("n1", first, dateField("jueves", 1)))
+	const details = "Elena Prado, 29 años.\nfamilia@example.invalid"
+	const number = "+1 202 555 0115"
+	const joined = details + "\n" + number
+	p.RuntimeConversation.Fragments = []string{details, number}
+	read := func(p domain.AIBotProfile) string {
+		t.Helper()
+		wire, err := payload(p, joined, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Input []turn `json:"input"`
+		}
+		if json.Unmarshal(wire, &body) != nil || len(body.Input) < 2 {
+			t.Fatal("no messages")
+		}
+		for i, msg := range body.Input {
+			if msg.Role == "user" && i < len(body.Input)-1 && (strings.Contains(msg.Content, number) || strings.Contains(msg.Content, "familia@example.invalid")) {
+				t.Fatal("duplicated incoming values")
+			}
+		}
+		return body.Input[len(body.Input)-1].Content
+	}
+	var last struct {
+		Messages []struct {
+			Input int
+			Text  string
+		} `json:"mensajes"`
+	}
+	if json.Unmarshal([]byte(read(p)), &last) != nil || len(last.Messages) != 2 || last.Messages[0].Input != 0 || last.Messages[1].Input != 1 || last.Messages[0].Text != details || last.Messages[1].Text != number {
+		t.Fatal(last)
+	}
+	for _, mode := range []string{"confirm", "single", "without policy"} {
+		v := p.Clone()
+		switch mode {
+		case "confirm":
+			v.RuntimeOfferPending = true
+		case "single":
+			v.RuntimeConversation.Fragments = []string{joined}
+		case "without policy":
+			v.RequestPolicy = nil
+			v.Instructions = nil
+		}
+		if read(v) != joined {
+			t.Errorf("changed the original message for %s", mode)
+		}
+		if strings.Contains(instructionsForIntake(v), "Ha llegado una ráfaga") {
+			t.Errorf("unwarranted fragments for %s", mode)
+		}
+	}
+	for _, fragments := range [][]string{{"Elena", "Prado"}, {"a", "b", "c", "d", "e", "f", "g"}, {"a", ""}} {
+		v := p.Clone()
+		v.RuntimeConversation.Fragments = fragments
+		query := strings.Join(fragments, "\n")
+		if fragments[0] == "Elena" {
+			query = joined
+		}
+		if _, err := payload(v, query, nil); err == nil {
+			t.Fatalf("invalid fragmentation accepted (%d)", len(fragments))
+		}
+	}
+	mobile := field("mobile", number)
+	mobile.Input = 1
+	plan := decide(t, &p, joined, "supply", person("p1", "Elena Prado", field("full_name", "Elena Prado"), field("age", "29"), field("email", "familia@example.invalid"), mobile))
+	if len(plan.Changes) != 1 || plan.Changes[0].Fields["mobile"] != 1 || plan.Changes[0].Fields["email"] != 0 || len(plan.People) != 1 || plan.People[0].State != "pending" || plan.People[0].Fields["mobile"] != "+12025550115" || plan.People[0].Fields["age"] != "29" || strings.Contains(plan.Reply.Text, "555") || strings.Contains(plan.Reply.Text, "celular") {
+		t.Fatal(plan)
+	}
+}
+
+func TestShareEmailBeforeAddingANewCompanion(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	const mention = "Mi papá no tiene correo"
+	a := child("Mi papá", share("email", "no tiene correo"))
+	noOffer := p.Clone()
+	if x := decide(t, &noOffer, "sí", "accept_share", child("sí")); len(x.Changes) != 0 || !x.Reply.Clarification {
+		t.Fatal(x)
+	}
+	first := decide(t, &p, mention, "offer_share", a)
+	cue := currentIntakeCue(p.RequestPolicy, p.RuntimeConversation)
+	if len(first.Changes) != 0 || len(p.RuntimeConversation.People) != 1 || cue.kind != "share_email" || cue.activity != 1 || cue.target != "n1" || cue.question != first.Reply.Text || strings.Contains(first.Question, "example.invalid") || strings.Contains(first.Reply.Text, "@") || !strings.Contains(first.Reply.Text, "mismo correo") {
+		t.Fatal(first, cue)
+	}
+	for _, mode := range []string{"changed", "other people", "withdrawn", "handoff", "replayed", "different recipient"} {
+		r := p.Clone()
+		c := &r.RuntimeConversation
+		recip := child("sí")
+		switch mode {
+		case "changed":
+			c.People[0].Revision++
+		case "other people":
+			other := c.People[0].Clone()
+			other.Role = "companion"
+			c.People = append(c.People, other)
+		case "withdrawn":
+			r.RequestPolicy.SharedWhenExplicit = []string{"participation_date"}
+		case "handoff":
+			r.RuntimeOfferPending = true
+		case "replayed":
+			c.LastQuestion = "register"
+		case "different recipient":
+			recip.Ref = "n2"
+		}
+		if mode == "withdrawn" {
+			if key, _ := newCompanionOffer(r.RequestPolicy, *c); key != "" {
+				t.Fatal("unavailable share still current")
+			}
+			continue
+		}
+		if x := decide(t, &r, "sí", "accept_share", recip); len(x.Changes) != 0 || !x.Reply.Clarification {
+			t.Fatal(mode, x)
+		}
+	}
+	second := decide(t, &p, "sí", "accept_share", child("sí"))
+	if len(second.Changes) != 1 || len(second.People) != 2 || second.People[1].Fields["email"] != "familia@example.invalid" || len(second.People[1].Fields) != 1 || second.People[1].State != "draft" || !strings.Contains(second.Reply.Text, "nombre completo") || strings.Contains(second.Reply.Text, "correo") || strings.Contains(second.Reply.Text, "@") || second.People[1].Session != "" {
+		t.Fatal(second)
+	}
+	if x := decide(t, &p, "sí", "accept_share", child("sí")); len(x.Changes) != 0 || len(p.RuntimeConversation.People) != 2 {
+		t.Fatal(x)
+	}
+	complete := decide(t, &p, "Luis Prado, mismo día", "supply", person("p2", "Luis Prado", field("full_name", "Luis Prado"), share("participation_date", "mismo día")))
+	if len(complete.Changes) != 1 || complete.People[1].State != "pending" || complete.People[0].Revision != 1 || complete.People[1].Session != complete.People[0].Session {
+		t.Fatal(complete)
+	}
+}
+
+func TestAbsenceNoticeIsAnOfferNotACancellation(t *testing.T) {
+	p := rehearsal(t)
+	p.HandoffPrompt = "Una persona puede revisar el caso. Puede tardar unos minutos. ¿Quieres hablar con el equipo?"
+	const empathy = "Gracias por avisarnos. Espero que todo vaya bien."
+	wire := func(profile domain.AIBotProfile, text string, media int) (domain.AIBotReply, error) {
+		raw, _ := json.Marshal(map[string]any{"safety": "clear", "intent": "attendance_notice", "text": text, "media_index": media, "neutral": true, "request": nil})
+		return parseAgentReply([]byte(sample(string(raw))), profile)
+	}
+	if _, err := wire(p, empathy, 0); err == nil {
+		t.Fatal("absence before a request")
+	}
+	saveElena(t, &p)
+	before := p.RuntimeConversation.Clone()
+	reply, err := wire(p, empathy, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := ResolveTurn(p, reply, "No voy a poder ir")
+	if notice.Intake || len(notice.Changes) != 0 || notice.Reply.Handoff || !notice.Reply.AwaitingConfirmation || notice.Reply.Text != empathy+" "+p.HandoffPrompt || !reflect.DeepEqual(before, p.RuntimeConversation) {
+		t.Fatal(notice)
+	}
+	decline := p.Clone()
+	decline.RuntimeOfferPending = true
+	const later = "Yo les aviso luego, gracias"
+	closed := ResolveTurn(decline, domain.AIBotReply{Consent: "decline", Evidence: later}, later)
+	if closed.Reply.Handoff || closed.Reply.AwaitingConfirmation || closed.Reply.HandoffReason != "declined" || len(closed.Changes) != 0 || strings.Contains(closed.Reply.Text, "?") {
+		t.Fatal(closed)
+	}
+	for _, mode := range []string{"blocked", "draft", "cancelled", "image", "private", "pending"} {
+		r := p.Clone()
+		text, media := empathy, 0
+		switch mode {
+		case "blocked":
+			r.RuntimeConversation.Blocked = true
+		case "draft":
+			r.RuntimeConversation.People[0].State = "draft"
+		case "cancelled":
+			r.RuntimeConversation.People[0].Kind = "cancellation"
+		case "image":
+			media = 1
+		case "private":
+			text = "familia@example.invalid"
+		case "pending":
+			r.RuntimeOfferPending = true
+		}
+		if _, err := wire(r, text, media); err == nil {
+			t.Errorf("unsafe absence notice under %s", mode)
+		}
+	}
+}
+
+func TestOptionalDeclineAfterReceiptDoesNotAskAgain(t *testing.T) {
+	p := rehearsal(t)
+	const text = "Elena Prado, familia@example.invalid, sábado"
+	decide(t, &p, text, "start", person("n1", text, field("full_name", "Elena Prado"), field("email", "familia@example.invalid"), dateField("sábado", 2)))
+	const no = "No doy mi edad"
+	decline := observedField{Field: "age", Declined: true, Literal: no}
+	for i := 0; i < 2; i++ {
+		x := decide(t, &p, no, "supply", person("p1", no, decline))
+		if len(x.Changes) != 1-i || x.Reply.Clarification || !strings.Contains(x.Reply.Text, "opcionales") || !strings.Contains(x.Reply.Text, "pendiente") || strings.ContainsAny(x.Reply.Text, "?¿") || len(x.People) != 1 || x.People[0].State != "pending" || x.Question != "" {
+			t.Fatal(x)
+		}
 	}
 }

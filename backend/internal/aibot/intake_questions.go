@@ -19,14 +19,85 @@ func qKey(kind string, values ...any) string {
 	return kind + "/" + hex.EncodeToString(digest[:])
 }
 
-func projectedQuestion(c domain.AIConversationContext) string {
+// Intake messages are deliberately left out of the free-text history. Give
+// the model the verified, still-current question *after* the older exchanges
+// so a direct answer does not look like a reply to an earlier conversation.
+// Rebuild it from fixed copy and validated indices, not from a transcript.
+type intakeCue struct {
+	kind, question string
+	activity       int
+	target         string
+}
+
+func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext) intakeCue {
+	if p == nil || c.Blocked || c.LastQuestion == "" {
+		return intakeCue{}
+	}
 	kind, _, _ := strings.Cut(c.LastQuestion, "/")
 	switch kind {
-	case "register", "share_email", "share_participation_date", "fields", "optional":
-		return kind
-	default:
-		return ""
+	case "date_scope":
+		if slot, activity := proposedDate(p, c); activity > 0 {
+			return intakeCue{kind: kind, question: dateScopeText(slot), activity: activity}
+		}
+	case "register":
+		offer, slot, ok := acceptedInvitation(c, observation{})
+		if !ok {
+			break
+		}
+		text := registrationQuestion(p)
+		if slot.ID != "" {
+			_, label := sessionDetails(slot)
+			text = "¿Te gustaría dejar tu solicitud para participar el " + strings.Replace(label, " · ", " a las ", 1) + "?"
+		}
+		return intakeCue{kind: kind, question: text, activity: offer.Activity}
+	case "share_email", "share_participation_date":
+		k := strings.TrimPrefix(kind, "share_")
+		if !p.AllowCompanions || !slices.Contains(p.SharedWhenExplicit, k) {
+			break
+		}
+		if k == "email" {
+			if key, activity := newCompanionOffer(p, c); key != "" && c.LastQuestion == key {
+				return intakeCue{kind: kind, question: newCompanionQuestion, activity: activity, target: "n1"}
+			}
+		}
+		for from, a := range c.People {
+			if a.Role != "primary" || a.Fields[k] == "" || a.Kind == "cancellation" ||
+				k == "participation_date" && !activeRequestSession(p, a, c) {
+				continue
+			}
+			for to, b := range c.People {
+				if b.Role != "companion" || b.State != "draft" || a.Activity != b.Activity || a.Group != b.Group ||
+					b.Fields[k] != "" || c.LastQuestion != shareKey(k, from, to, c.People) {
+					continue
+				}
+				text := "¿Quieres que usemos tu mismo correo para tu acompañante?"
+				if k == "participation_date" {
+					text = "¿Quieres que usemos tu misma fecha para tu acompañante?"
+				}
+				return intakeCue{kind: kind, question: text, target: ref(to)}
+			}
+		}
+	case "fields":
+		var cue intakeCue
+		for i, r := range c.People {
+			if r.State != "draft" || r.Role == "companion" && !p.AllowCompanions || len(missing(p, r)) == 0 {
+				continue
+			}
+			if c.LastQuestion != "fields" && c.LastQuestion != fieldsQuestion(p, c, i) {
+				continue
+			}
+			if cue.kind != "" {
+				return intakeCue{kind: kind} // multiple possible recipients
+			}
+			cue = intakeCue{kind: kind, target: ref(i), question: askMissing(p, r, c, false)}
+		}
+		return cue
+	case "optional":
+		if c.LastQuestion == kind && len(p.Optional) != 0 && len(c.People) != 0 {
+			return intakeCue{kind: kind}
+		}
 	}
+	return intakeCue{}
 }
 
 // Only a list actually offered to one participant may be answered by
@@ -62,16 +133,20 @@ func priorDateList(policy *domain.AIRequestPolicy, c domain.AIConversationContex
 	return offeredDates(c, c.People[i].Activity)
 }
 
-func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, question, body string) TurnPlan {
-	if unsupportedReceipt.MatchString(body) || privateRecallDataInReply(body) || !domain.SafeAIBotText(body, 950) || len(o.Participants) > 1 {
-		return clarifyIntake("¿Qué actividad te interesa?")
-	}
-	prompt := map[string]string{
+func registrationQuestion(p *domain.AIRequestPolicy) string {
+	return map[string]string{
 		"event_interest": "¿Te gustaría dejar tu solicitud para participar?",
 		"reservation":    "¿Te gustaría solicitar una reserva?",
 		"quote":          "¿Te gustaría solicitar una cotización?",
 		"inquiry":        "¿Te gustaría dejar tu consulta al equipo?",
 	}[p.Purpose]
+}
+
+func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, question, body string) TurnPlan {
+	if unsupportedReceipt.MatchString(body) || privateRecallDataInReply(body) || !domain.SafeAIBotText(body, 950) || len(o.Participants) > 1 {
+		return clarifyIntake("¿Qué actividad te interesa?")
+	}
+	prompt := registrationQuestion(p)
 	code := "register"
 	if len(o.Participants) == 1 {
 		if len(c.Fragments) == 0 {
@@ -114,6 +189,9 @@ func acceptedInvitation(c domain.AIConversationContext, o observation) (observat
 	}
 	keys := activityKeys(c.Sessions)
 	for _, session := range c.Sessions {
+		if date, _ := sessionDetails(session); session.Disabled || date == "" || date < c.Today {
+			continue
+		}
 		selected := c.LastQuestion == qKey("register", session)
 		if selected || c.LastQuestion == qKey("register", session.ActivityID, session.Title) {
 			index := slices.Index(keys, session.ActivityID) + 1
@@ -135,6 +213,29 @@ func shareKey(k string, from, to int, people []domain.AIRequestPerson) string {
 	return qKey("share_"+k, from, to, a.ID, b.ID, a.Revision, b.Revision, a.Activity, a.Session)
 }
 
+const newCompanionQuestion = "Si están de acuerdo, ¿quieres que empecemos una solicitud para tu acompañante con tu mismo correo?"
+
+// Do not create a second person just because a visitor mentions a relative
+// without an email address. An otherwise unambiguous pair may start a draft
+// only after the visitor accepted this exact question on the next turn.
+func newCompanionOffer(p *domain.AIRequestPolicy, c domain.AIConversationContext) (string, int) {
+	if c.Blocked || len(c.People) != 1 || !p.AllowCompanions || !p.Allows("email") || !slices.Contains(p.SharedWhenExplicit, "email") {
+		return "", 0
+	}
+	src := c.People[0]
+	if src.Role != "primary" || src.Fields["email"] == "" || src.Kind == "cancellation" {
+		return "", 0
+	}
+	activity := 0
+	if p.Allows("participation_date") {
+		activity = slices.Index(activityKeys(c.Sessions), src.Activity) + 1
+		if activity == 0 || !activeRequestSession(p, src, c) {
+			return "", 0
+		}
+	}
+	return qKey("share_email", "n1", src.ID, src.Group, src.Revision, src.Activity, src.Session, src.State), activity
+}
+
 func sharedQuestion(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation) (TurnPlan, bool) {
 	if o.Operation != "offer_share" {
 		return TurnPlan{}, false
@@ -145,13 +246,21 @@ func sharedQuestion(p *domain.AIRequestPolicy, c domain.AIConversationContext, o
 	}
 	a := o.Participants[0]
 	to := lookupRef(a.Ref, len(c.People))
-	if to < 0 || len(a.Fields) != 1 || !presentLiteral(c.Fragments, a.Input, a.Literal) {
+	if len(a.Fields) != 1 || !presentLiteral(c.Fragments, a.Input, a.Literal) {
 		return invalid, true
 	}
 	f := a.Fields[0]
 	from := lookupRef(f.SharedFrom, len(c.People))
 	if from < 0 || from == to || !slices.Contains(p.SharedWhenExplicit, f.Field) || f.Declined || !presentLiteral(c.Fragments, f.Input, f.Literal) {
 		return invalid, true
+	}
+	if to < 0 {
+		key, activity := newCompanionOffer(p, c)
+		if key == "" || a.Role != "companion" || a.Ref != "n1" || from != 0 || f.Field != "email" || f.Session != 0 ||
+			o.Activity != 0 && o.Activity != activity {
+			return invalid, true
+		}
+		return TurnPlan{Reply: domain.AIBotReply{Text: newCompanionQuestion}, Question: key, Intake: true}, true
 	}
 	src, dst := c.People[from], c.People[to]
 	if a.Role != dst.Role || src.Role != "primary" || dst.Role != "companion" || src.Group != dst.Group || src.Activity != dst.Activity || src.Kind == "cancellation" ||
@@ -175,8 +284,17 @@ func acceptShared(p *domain.AIRequestPolicy, c domain.AIConversationContext, o o
 	}
 	a := o.Participants[0]
 	to := lookupRef(a.Ref, len(c.People))
-	if to < 0 || a.Role != "companion" || !presentLiteral(c.Fragments, a.Input, a.Literal) || len(c.Fragments) != 1 || a.Literal != c.Fragments[0] {
+	if a.Role != "companion" || !presentLiteral(c.Fragments, a.Input, a.Literal) || len(c.Fragments) != 1 || a.Literal != c.Fragments[0] {
 		return o, false
+	}
+	if to < 0 {
+		key, activity := newCompanionOffer(p, c)
+		if key == "" || a.Ref != "n1" || c.LastQuestion != key || o.Activity != 0 && o.Activity != activity {
+			return o, false
+		}
+		a.Fields = []observedField{{Field: "email", SharedFrom: "p1", Literal: a.Literal, Input: a.Input}}
+		o.Operation, o.Activity, o.Participants = "add", activity, []observedPerson{a}
+		return o, true
 	}
 	for i, src := range c.People {
 		if src.Role != "primary" {

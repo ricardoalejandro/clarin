@@ -22,6 +22,7 @@ import (
 const recallCandidatesSQL = `WITH current_turn AS (
     SELECT created_at,timestamp,quoted_message_id FROM messages
     WHERE account_id=$1 AND chat_id=$2 AND id=$3 AND device_id=$4 AND provider=$5
+      AND ($8::boolean OR nullif(quoted_message_id,'') IS NOT NULL)
 ), candidates AS NOT MATERIALIZED (
     SELECT m.id, m.timestamp, m.created_at,m.is_from_me,m.body,
         coalesce(m.message_id=nullif(q.quoted_message_id,''),false) AS quoted

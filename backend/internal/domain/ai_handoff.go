@@ -116,6 +116,9 @@ func (p AIBotProfile) HandoffReply(reason string) AIBotReply {
 	case "declined":
 		r.Handoff = false
 		r.Text = "Entendido, seguimos por aquí. ¿En qué puedo ayudarte?"
+		if p.Voice == AcroVoiceID {
+			r.Text = "De acuerdo, gracias por avisarnos. Seguimos por aquí cuando lo necesites."
+		}
 	}
 	return r
 }

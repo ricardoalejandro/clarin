@@ -36,6 +36,7 @@ func TestAIRequestRecallWindowsPostgres(t *testing.T) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			l := newIntakeLab(t, pool, domain.DeviceProviderWhatsAppWeb, false)
 			l.seedDialogue(size, 2)
+			l.seedOtherAgreements()
 			extra, err := l.s.repos.Chat.GetOrCreate(l.ctx, l.actor.Account, l.device, "51900000444@s.whatsapp.net", "Otra identidad")
 			l.check(err)
 			l.exec(`INSERT INTO messages(account_id,device_id,chat_id,provider,message_id,body,is_from_me,sender,timestamp,created_at,status,is_revoked,is_edited,is_view_once)
@@ -68,7 +69,7 @@ func TestAIRequestRecallWindowsPostgres(t *testing.T) {
 					c := job.Profile.RuntimeConversation
 					payload, _ := json.Marshal(c.History)
 					length, count = len(payload), len(c.History)
-					if !historyContains(c, testAgreement) || !historyContains(c, "cuaderno rojo") || historyContains(c, "Otra cita") || historyContains(c, "example.invalid") || length > 2300 || count > 8 || len(job.History) > 0 || job.Incoming != m.ID {
+					if !historyContains(c, testAgreement) || !historyContains(c, "cuaderno rojo") || historyContains(c, "Otra cita") || historyContains(c, "example.invalid") || historyContains(c, "Ajena") || length > 2300 || count > 8 || len(job.History) > 0 || job.Incoming != m.ID {
 						t.Errorf("position=%d hits=%d bytes=%d agreement=%t neighbor=%t wrong source=%t", position, count, length, historyContains(c, testAgreement), historyContains(c, "cuaderno rojo"), historyContains(c, "Otra cita"))
 						break
 					}
@@ -145,5 +146,53 @@ func TestAIRequestRecallAfterHumanAndForgetPostgres(t *testing.T) {
 			}
 			l.pending(1)
 		})
+	}
+}
+
+// C2 shares contact, account and peer but uses a different line. C3 has
+// another tenant with the same displayed name, sender and destination.
+func (l *intakeLab) seedOtherAgreements() {
+	l.t.Helper()
+	line, chat := uuid.New(), uuid.New()
+	l.exec(`INSERT INTO devices(id,account_id,name,provider,status)
+		VALUES ($1,$2,'Aula','whatsapp_cloud_api','connected')`, line, l.actor.Account)
+	l.exec(`INSERT INTO chats(id,account_id,contact_id,device_id,name,jid,channel_key,last_message_at,binding_revision)
+		SELECT $1,account_id,contact_id,$2,name,jid,'whatsapp_cloud_api:'||$2::uuid::text,now(),4
+		FROM chats WHERE id=$3 AND account_id=$4`, chat, line, l.chat, l.actor.Account)
+	foreign := newIntakeLab(l.t, l.pool, domain.DeviceProviderWhatsAppWeb, false)
+	for _, row := range []struct {
+		account, line, chat uuid.UUID
+		channel, id, body   string
+	}{
+		{l.actor.Account, line, chat, domain.DeviceProviderWhatsAppCloudAPI, "c2-cita", "Ajena C2. El sábado quedamos a las 13:00."},
+		{foreign.actor.Account, foreign.device, foreign.chat, foreign.provider, "c3-cita", "Ajena C3. El sábado quedamos a las 14:00."},
+	} {
+		l.exec(`INSERT INTO messages(account_id,device_id,chat_id,provider,message_id,body,is_from_me,sender,timestamp,created_at,status)
+			VALUES ($1,$2,$3,$4,$5,$6,true,'{"origin":"manual"}',now()-interval '23 hours',now()-interval '23 hours','sent')`,
+			row.account, row.line, row.chat, row.channel, row.id, row.body)
+	}
+}
+
+func TestAIRequestRecallClosesAndQuotesPostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	l := newIntakeLab(t, pool, domain.DeviceProviderWhatsAppWeb, false)
+	l.seedDialogue(50, 25)
+	l.seedOtherAgreements()
+	for _, check := range []struct {
+		input, quote string
+		agreement    bool
+	}{
+		{"gracias", "", false},
+		{"¿Hora?", "c2-cita", true},
+		{"Ok", "c3-cita", false},
+		{"¿Y?", "history-25", true},
+	} {
+		l.ingest(check.input, check.quote)
+		// No free-text model guess is allowed to authorize a change based
+		// on another conversation's participant or quoted message.
+		l.run("sent", domain.AIBotReply{Text: "A tu disposición."})
+		if check.agreement != historyContains(l.last, testAgreement) || historyContains(l.last, "Ajena") || l.count("ai_chat_requests") > 0 || l.count("ai_agent_handoffs") > 0 {
+			t.Fatalf("incorrect lookup for quote %q, history length %d", check.quote, len(l.last.History))
+		}
 	}
 }

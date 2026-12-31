@@ -60,7 +60,7 @@ func (l *intakeLab) count(table string) int {
 	return n
 }
 
-func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool) *intakeLab {
+func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool, extraDays ...int) *intakeLab {
 	t.Helper()
 	ctx := t.Context()
 	account, user, device := uuid.New(), uuid.New(), uuid.New()
@@ -94,6 +94,12 @@ func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool) *
 	p.MemoryEnabled = true
 	l.date = time.Now().UTC().AddDate(0, 0, 8).Format(time.DateOnly)
 	p.Sessions = []domain.AIAgentSession{{ID: uuid.NewString(), ActivityID: uuid.NewString(), Title: "Conócete a ti mismo", StartsAt: l.date + "T17:00:00-05:00"}}
+	for _, offset := range extraDays {
+		other := p.Sessions[0]
+		other.ID = uuid.NewString()
+		other.StartsAt = l.shift(offset) + "T19:00:00-05:00"
+		p.Sessions = append(p.Sessions, other)
+	}
 	l.check(p.Validate(true))
 	l.bot, err = bots.ImportAIDraft(ctx, l.actor, repository.AIDraftImport{Template: p.Voice, SourceRows: source, Target: repository.AIDraftTarget{KeyRevision: 1}, Operation: uuid.New(), Fingerprint: strings.Repeat("b", 64)}, p)
 	l.check(err)
@@ -163,6 +169,11 @@ func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool) *
 	return l
 }
 
+func (l *intakeLab) shift(offset int) string {
+	d, err := time.Parse(time.DateOnly, l.date)
+	l.check(err)
+	return d.AddDate(0, 0, offset).Format(time.DateOnly)
+}
 func (l *intakeLab) ingest(text, quote string) *domain.Message {
 	l.t.Helper()
 	msg := &domain.Message{AccountID: l.actor.Account, ChatID: l.chat, DeviceID: &l.device, MessageID: uuid.NewString(), FromJID: strPtr(l.jid),
@@ -190,6 +201,9 @@ func (l *intakeLab) claim() repository.AIRun {
 	if r == nil || r.Account != l.actor.Account {
 		l.t.Fatal("entry not queued")
 	}
+	// Only move time to clear the claim debounce. Restore it before the
+	// worker checks whether a burst was received after a manual resume.
+	l.exec(`UPDATE ai_bot_runs SET created_at=created_at+interval '3 seconds' WHERE account_id=$1 AND state IN ('queued','processing')`, l.actor.Account)
 	return *r
 }
 func (l *intakeLab) run(want string, r domain.AIBotReply) {
@@ -377,7 +391,7 @@ func TestAIRequestSendBoundariesPostgres(t *testing.T) {
 
 func TestAIRequestNumberlessQRPostgres(t *testing.T) {
 	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
-	for _, mode := range []string{"enabled", "pilot", "legacy", "blocked", "unknown_session", "link_during_model"} {
+	for _, mode := range []string{"enabled", "after_resume", "pilot", "legacy", "blocked", "unknown_session", "link_during_model"} {
 		t.Run(mode, func(t *testing.T) {
 			l := newIntakeLab(t, pool, domain.DeviceProviderWhatsAppWeb, mode != "pilot")
 			// Deliberately resembles the pilot phone. Only an explicit current
@@ -410,7 +424,7 @@ func TestAIRequestNumberlessQRPostgres(t *testing.T) {
 			text := "quiero regisytrarme"
 			l.ingest(text, "")
 			r := proposed("start", "n1", "primary", text)
-			if mode != "enabled" && mode != "link_during_model" {
+			if mode != "enabled" && mode != "after_resume" && mode != "link_during_model" {
 				if n := l.count("ai_bot_runs"); n != 1 {
 					t.Fatalf("unexpected numberless chat enqueued (includes one private trial): %d", n)
 				}
@@ -435,6 +449,9 @@ func TestAIRequestNumberlessQRPostgres(t *testing.T) {
 			if !strings.Contains(l.lastAnswer, "celular") || l.last.Phone != "absent" || strings.Contains(l.lastAnswer, "519000") {
 				t.Fatal("bad numberless invitation", l.lastAnswer)
 			}
+			if mode == "enabled" {
+				l.assertVoluntaryPhone()
+			}
 			x, err := l.s.repos.Bot.AIConversation(l.ctx, l.actor, l.chat)
 			l.check(err)
 			if x == nil || x.Phone != "" || x.PrivateJID != l.jid {
@@ -449,10 +466,124 @@ func TestAIRequestNumberlessQRPostgres(t *testing.T) {
 				t.Fatal("missing human control")
 			}
 			l.check(l.s.repos.Bot.ControlAIConversation(l.ctx, l.actor, l.bot, l.publication, l.chat, x.Version, false))
+			if mode == "after_resume" {
+				l.assertVoluntaryPhone()
+			}
+			var correct bool
 			l.turn("Mi edad es 30", proposed("supply", "p1", "primary", "30", observed("age", "30")))
 			if strings.Contains(l.lastAnswer, "celular") {
 				t.Fatal("repeated optional prompt")
 			}
+			l.check(pool.QueryRow(l.ctx, `SELECT fields->>'mobile'='+12025550115' AND fields->>'age'='30' FROM ai_chat_requests WHERE account_id=$1`, l.actor.Account).Scan(&correct))
+			if !correct || l.count("ai_chat_requests") != 1 {
+				t.Fatal("new optional value lost or repeated the request after a pause")
+			}
 		})
+	}
+}
+
+// A date named before the visitor chose who should change is usable only
+// after an actual follow-up question. Review and other participants survive.
+func TestAIRequestDateScopePostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	for _, provider := range []string{domain.DeviceProviderWhatsAppWeb, domain.DeviceProviderWhatsAppCloudAPI} {
+		t.Run(provider, func(t *testing.T) {
+			l := newIntakeLab(t, pool, provider, false, 2)
+			l.turn(l.first())
+			email, date := observed("email", "mismo correo"), observed("participation_date", "misma fecha")
+			email["shared_from"], date["shared_from"], date["session"] = "p1", "p1", 0
+			l.turn("Lucas Prado, mismo correo y misma fecha", proposed("add", "n1", "companion", "Lucas Prado", observed("full_name", "Lucas Prado"), email, date))
+			l.pending(2)
+			var id uuid.UUID
+			var rev int64
+			l.check(pool.QueryRow(l.ctx, `SELECT id,revision FROM ai_chat_requests WHERE account_id=$1 AND role='primary'`, l.actor.Account).Scan(&id, &rev))
+			_, err := l.s.repos.Chat.ReviewChatRequest(l.ctx, l.actor, l.chat, id, uuid.New(), rev)
+			l.check(err)
+			l.pending(1)
+			var companionBefore, companionAfter string
+			const companion = `SELECT to_jsonb(r)::text FROM ai_chat_requests r WHERE account_id=$1 AND role='companion'`
+			l.check(pool.QueryRow(l.ctx, companion, l.actor.Account).Scan(&companionBefore))
+			newDate := l.shift(2)
+			query := "¿Es posible cambiar al " + newDate + "?"
+			d := observed("participation_date", newDate)
+			d["session"] = 2
+			propose := proposed("propose_date", "p1", "primary", query, d)
+			const choice = "Solo para mí"
+			selectOne := proposed("select_date", "p1", "primary", choice)
+			l.turn(query, propose)
+			if !strings.Contains(l.lastAnswer, "19:00") || l.count("ai_chat_request_effects") != 2 {
+				t.Fatal(l.lastAnswer)
+			}
+			l.pending(1)
+			l.exec(`UPDATE ai_agent_context SET question_at=clock_timestamp()-interval '12 minutes' WHERE account_id=$1`, l.actor.Account)
+			l.turn(choice, selectOne)
+			if l.last.LastQuestion != "" || l.count("ai_chat_request_effects") != 2 {
+				t.Fatal("expired follow-up changed a request")
+			}
+			l.pending(1)
+			l.turn(query, propose)
+			l.turn(choice, selectOne)
+			l.pending(2)
+			var updated bool
+			l.check(pool.QueryRow(l.ctx, `SELECT fields->>'participation_date'=$3 AND revision=$4 AND kind='change' FROM ai_chat_requests WHERE id=$1 AND account_id=$2`, id, l.actor.Account, newDate, rev+2).Scan(&updated))
+			l.check(pool.QueryRow(l.ctx, companion, l.actor.Account).Scan(&companionAfter))
+			if !updated || !strings.HasPrefix(l.last.LastQuestion, "date_scope/") || companionBefore != companionAfter || l.count("ai_chat_request_effects") != 3 || l.count("ai_chat_request_reviews") != 1 || l.count("ai_agent_handoffs") != 0 {
+				t.Fatal("incorrect group update", l.lastAnswer)
+			}
+		})
+	}
+}
+
+func TestAIRequestPendingEmailSharePostgres(t *testing.T) {
+	pool := providerTestDB(t, "CLARIN_BOTS_TEST_DATABASE_URL")
+	l := newIntakeLab(t, pool, domain.DeviceProviderWhatsAppWeb, false)
+	l.turn(l.first())
+	first := l.incoming.ID
+	email := observed("email", "no tiene correo")
+	email["shared_from"] = "p1"
+	l.turn("Mi papá no tiene correo", proposed("offer_share", "n1", "companion", "Mi papá", email))
+	if l.count("ai_chat_requests") != 1 || !strings.Contains(l.lastAnswer, "mismo correo") || strings.Contains(l.lastAnswer, "@") {
+		t.Fatal("shared without permission", l.lastAnswer)
+	}
+	l.turn("Sí", proposed("accept_share", "n1", "companion", "Sí"))
+	shared := l.incoming.ID
+	l.pending(1)
+	if !strings.HasPrefix(l.last.LastQuestion, "share_email/") || !strings.Contains(l.lastAnswer, "nombre completo") || l.count("ai_chat_requests") != 2 || l.count("ai_agent_handoffs") != 0 {
+		t.Fatal("missing anchored confirmation", l.lastAnswer)
+	}
+	date := observed("participation_date", "mismo día")
+	date["shared_from"], date["session"] = "p1", 0
+	l.turn("Luis Prado, mismo día", proposed("supply", "p2", "companion", "Luis Prado", observed("full_name", "Luis Prado"), date))
+	l.pending(2)
+	var valid bool
+	l.check(pool.QueryRow(l.ctx, `SELECT fields->>'email'='familia@example.invalid' AND sources->>'shared_email'=$2 AND sources->>'email'=$3
+		AND fields->>'participation_date'=$4 AND fields->>'full_name'='Luis Prado' FROM ai_chat_requests WHERE account_id=$1 AND role='companion'`, l.actor.Account, first.String(), shared.String(), l.date).Scan(&valid))
+	if !valid || l.count("contacts") != 1 || l.count("leads") != 0 {
+		t.Fatal("consent lost, extra contact or lead")
+	}
+}
+
+func (l *intakeLab) assertVoluntaryPhone() {
+	l.t.Helper()
+	t, pool := l.t, l.pool
+	// A volunteered phone goes only on the request. Do not resolve the
+	// private chat or link a contact based on what someone typed.
+	l.w.activity = nil
+	var identityBefore, identityAfter string
+	const identity = `SELECT jsonb_build_array(c.jid,c.contact_id,ct.jid,ct.phone)::text FROM chats c
+				JOIN contacts ct ON ct.account_id=c.account_id AND ct.id=c.contact_id WHERE c.account_id=$1 AND c.id=$2`
+	l.check(pool.QueryRow(l.ctx, identity, l.actor.Account, l.chat).Scan(&identityBefore))
+	proof := l.ingest("Elena Prado. familia@example.invalid, el "+l.date, "")
+	phone := l.ingest("+1 202 555 0115", "")
+	mobile := observed("mobile", "+1 202 555 0115")
+	mobile["input"] = 1
+	l.run("sent", proposed("supply", "p1", "primary", "Elena Prado", observed("full_name", "Elena Prado"), observed("email", "familia@example.invalid"), observed("participation_date", l.date), mobile))
+	l.pending(1)
+	var correct bool
+	l.check(pool.QueryRow(l.ctx, `SELECT fields->>'mobile'='+12025550115' AND NOT (fields ? 'age')
+				AND sources->>'mobile'=$2 AND sources->>'email'=$3 FROM ai_chat_requests WHERE account_id=$1`, l.actor.Account, phone.ID.String(), proof.ID.String()).Scan(&correct))
+	l.check(pool.QueryRow(l.ctx, identity, l.actor.Account, l.chat).Scan(&identityAfter))
+	if !correct || identityBefore != identityAfter || l.last.Phone != "absent" || strings.Contains(l.lastAnswer, "555") || l.count("ai_chat_requests") != 1 {
+		t.Fatal("incorrect voluntary phone attribution")
 	}
 }
