@@ -80,8 +80,12 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 		if o.Operation == "invite" {
 			return invitation(policy, p.RuntimeConversation, o, question, generated.Text)
 		}
-		plan := resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, obs.Neutral)
-		if body := strings.TrimSpace(generated.Text); !plan.Reply.Clarification && body != "" && !unsupportedReceipt.MatchString(body) && !privateRecallDataInReply(body) && domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) {
+		body := strings.TrimSpace(generated.Text)
+		// When the visitor also asked a question, the answer already opens
+		// the message. Go straight to the missing fields after that.
+		warmOpening := body == "" && !obs.Neutral
+		plan := resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, warmOpening)
+		if !plan.Reply.Clarification && body != "" && !unsupportedReceipt.MatchString(body) && !privateRecallDataInReply(body) && domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) {
 			plan.Reply.Text = body + "\n" + plan.Reply.Text
 		}
 		return plan
@@ -202,7 +206,7 @@ func activityFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, o ob
 	return key, title, title != ""
 }
 
-func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationContext, question string, pending bool, o observation, neutral bool) TurnPlan {
+func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationContext, question string, pending bool, o observation, warmOpening bool) TurnPlan {
 	uncertain := clarifyIntake("¿A qué persona y actividad te refieres? Así puedo ayudarte con la solicitud correcta.")
 	if c.Blocked {
 		return clarifyIntake("No puedo verificar los datos de la solicitud en este momento. Puedo orientarte sobre las actividades o ayudarte a contactar con el equipo.")
@@ -598,7 +602,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	msg := strings.Join(parts, "\n")
-	if !neutral && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
+	if warmOpening && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
 		msg = "Con mucho gusto 😊 " + msg
 	}
 	if !domain.SafeAIBotText(msg, 1090) {

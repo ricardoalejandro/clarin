@@ -1444,3 +1444,33 @@ func TestFirstGreetingDoesNotRepeatTheSameSmile(t *testing.T) {
 		t.Fatal("subsequent messages should preserve their own wording")
 	}
 }
+
+func TestIntakeMixedTurnLeadsWithTheAnswerAndAsksOnlyOnce(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Presented = true
+	const interest = "Me interesa la charla del sábado. ¿Es gratis?"
+	invite := decide(t, &p, interest, "invite", person("n1", "sábado", dateField("sábado", 2)))
+	if !strings.HasPrefix(invite.Question, "register/") {
+		t.Fatal(invite)
+	}
+	const in = "Sí, pero solamente si es gratuita"
+	const answer = "La charla es gratuita. 😊"
+	r := simulatedReply(t, p, "accept", answer, person("n1", in))
+	out := ResolveTurn(p, r, in)
+	if len(out.People) != 1 || out.People[0].Fields["participation_date"] != "2027-01-09" ||
+		!strings.HasPrefix(out.Reply.Text, answer+"\nPara que el equipo") || strings.Count(out.Reply.Text, "😊") != 1 ||
+		strings.Count(out.Reply.Text, "?") != 1 || !strings.Contains(out.Reply.Text, "correo electrónico") {
+		t.Fatal(out)
+	}
+	// A short standalone acceptance still gets a warm opening, unless the
+	// model selected the neutral voice. This cannot affect the data gathered.
+	r.Text = ""
+	withoutIntro := strings.TrimPrefix(out.Reply.Text, answer+"\n")
+	if got := ResolveTurn(p, r, in); got.Reply.Text != "Con mucho gusto 😊 "+withoutIntro || !reflect.DeepEqual(got.Changes, out.Changes) {
+		t.Fatal(got)
+	}
+	r.Observation.Neutral = true
+	if got := ResolveTurn(p, r, in); got.Reply.Text != withoutIntro || !reflect.DeepEqual(got.Changes, out.Changes) {
+		t.Fatal(got)
+	}
+}
