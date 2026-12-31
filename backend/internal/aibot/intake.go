@@ -87,6 +87,12 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 		return plan
 	}
 	decision := p.AttachReplyImage(p.ModelHandoff(generated, p.RuntimeOfferPending, question))
+	// The optional explanation is model text. Discard a suspect explanation
+	// without dropping the operator's question or accepting on the user's
+	// behalf. Apply the usual receipt check to the remaining prompt too.
+	if decision.AwaitingConfirmation && (unsupportedReceipt.MatchString(generated.Text) || privateRecallDataInReply(generated.Text)) {
+		decision = p.HandoffReply("requested")
+	}
 	if decision.HandoffReason == "" && !decision.Handoff && unsupportedReceipt.MatchString(decision.Text) {
 		return clarifyIntake("No puedo confirmar una gestión ni garantizar una plaza. ¿Qué te gustaría consultar?")
 	}
@@ -114,6 +120,11 @@ func Present(p domain.AIBotProfile, r domain.AIBotReply, neutral bool) domain.AI
 			body = strings.TrimSpace(strings.TrimPrefix(body, hello))
 			break
 		}
+	}
+	// The welcome already supplies this gesture. Leave the paragraph
+	// breaks and the agenda's date and location markers intact.
+	if strings.Contains(intro, "😊") {
+		body = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(body, " 😊", ""), "😊"))
 	}
 	combined := strings.TrimSpace(intro + "\n\n" + body)
 	if !domain.SafeAIBotText(combined, domain.AIBotMaxReply) {

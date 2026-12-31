@@ -1395,3 +1395,46 @@ func TestNewAddressInAGroupRequiresAValidRecipient(t *testing.T) {
 		}
 	}
 }
+
+func TestIntakeOfferKeepsConsentQuestionWhenExplanationIsDiscarded(t *testing.T) {
+	p := rehearsal(t)
+	saveElena(t, &p)
+	p.HandoffPrompt = "Una persona puede revisar tu caso. Podría tardar unos minutos. ¿Quieres que la contactemos?"
+	const ask = "¿Podrían hacer una excepción para mi hermano?"
+	for _, body := range []string{
+		"No tiene una plaza confirmada. El equipo tendría que revisar la excepción.",
+		"Tu hermano ya está inscrito.",
+		"Para cambiar la fecha de una solicitud registrada interviene el equipo.",
+		"El equipo debe confirmar la fecha para familia@example.invalid.",
+	} {
+		plan := ResolveTurn(p, domain.AIBotReply{Text: body, AwaitingConfirmation: true}, ask)
+		if plan.Intake || len(plan.Changes) != 0 || plan.Reply != p.HandoffReply("requested") {
+			t.Errorf("expected only the saved invitation after %q: %+v", body, plan)
+		}
+	}
+	// Dropping a spurious success claim never initiates a handoff.
+	plain := ResolveTurn(p, domain.AIBotReply{Text: "Tu hermano ya está inscrito."}, ask)
+	if !plain.Reply.Clarification || plain.Reply.AwaitingConfirmation || plain.Reply.Handoff || len(plain.Changes) != 0 {
+		t.Errorf("ordinary answer: %+v", plain)
+	}
+	unsafe := ResolveTurn(p, domain.AIBotReply{Text: "Tu hermano ya está inscrito.", AwaitingConfirmation: true, HandoffReason: "unsafe"}, ask)
+	if unsafe.Reply != domain.AIBotPrivateReply() || len(unsafe.Changes) != 0 {
+		t.Errorf("privacy takes precedence: %+v", unsafe)
+	}
+}
+
+func TestFirstGreetingDoesNotRepeatTheSameSmile(t *testing.T) {
+	p := rehearsal(t)
+	body := "¡Qué gusto recibirte! 😊 ¿Quieres conocer las actividades?\n\n📅 Sábado\n📍 Aula del Patio"
+	want := p.Introduction(false) + "\n\n¡Qué gusto recibirte! ¿Quieres conocer las actividades?\n\n📅 Sábado\n📍 Aula del Patio"
+	for _, text := range []string{body, "¡Hola! 😊 " + body, "😊 " + body} {
+		if got := Present(p, domain.AIBotReply{Text: text}, false); got.Text != want {
+			t.Errorf("first response: %q", got.Text)
+		}
+	}
+	second := domain.AIBotReply{Text: "¡Gracias por avisar! 😊"}
+	p.RuntimeConversation.Presented = true
+	if Present(p, second, false) != second {
+		t.Fatal("subsequent messages should preserve their own wording")
+	}
+}
