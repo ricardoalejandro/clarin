@@ -1,5 +1,6 @@
 import { whatsappUsername } from '@/lib/whatsappUsername'
 import ChatAvatar from './ChatAvatar'
+import { RequestBadge } from './ChatRequests'
 import { useChatTyping } from './chatTyping'
 import { chatSearchKey, chatSearchTerms, SearchHighlight } from './chatSearchText'
 import { memo } from 'react'
@@ -19,9 +20,10 @@ interface RowProps {
   onOpenStatuses?: (chat: Chat) => void
   ambiguous?: boolean
   showLine?: boolean
+  requestCount?: number
 }
 
-export default memo(function ChatListRowContent({ chat, query, statuses, onOpenStatuses, ambiguous, showLine = true }: RowProps) {
+export default memo(function ChatListRowContent({ chat, query, statuses, onOpenStatuses, ambiguous, showLine = true, requestCount }: RowProps) {
   const writing = useChatTyping(chat)
   const name = getChatDisplayName(chat)
   const group = isGroupChat(chat)
@@ -78,6 +80,7 @@ export default memo(function ChatListRowContent({ chat, query, statuses, onOpenS
         <p dir="auto" className={`min-w-0 flex-1 truncate text-left text-sm leading-5 ${unread ? 'font-medium text-neutral-800' : 'text-[#636260]'}`}>
           {writing ? <span className="font-medium text-emerald-700">{writing === 'recording' ? 'Grabando audio…' : 'Escribiendo…'}</span> : chatPreview(chat)}
         </p>
+        {!group && <RequestBadge count={requestCount} />}
         {chat.is_pinned && <Pin aria-label="Chat fijado para ti" className="size-4 shrink-0 text-neutral-500" />}
         {unread && <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-700 px-1.5 text-xs font-semibold tabular-nums text-white">
           {chat.unread_count}

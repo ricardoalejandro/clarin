@@ -1,0 +1,463 @@
+{
+  "sample": "Agenda de una sede ficticia. 3 repeticiones por posición y condición.",
+  "model": "gpt-6.1-terra",
+  "source": {
+    "old": "3571f4d1959a50231166987dd85af84de597e0ae",
+    "current": [
+      "bebc832be736adaa442254ac89a3f8ff5c397d1a"
+    ]
+  },
+  "units": {
+    "latency": "ms from local provider call, no WhatsApp",
+    "tokens": "reported by Responses, cached is a subset of input",
+    "history": "estimated tokens for synthetic history only, not billable usage"
+  },
+  "totals": {
+    "before": {
+      "n": 27,
+      "passed": 0,
+      "p50_ms": 1430,
+      "p95_ms": 1883,
+      "tokens": 40902,
+      "calls": 27,
+      "auxiliary_calls": 0,
+      "input_tokens": 39825,
+      "cached_tokens": 39744,
+      "output_tokens": 1077,
+      "reasoning_tokens": 0
+    },
+    "current": {
+      "n": 27,
+      "passed": 27,
+      "p50_ms": 1619,
+      "p95_ms": 1845,
+      "tokens": 55267,
+      "calls": 27,
+      "auxiliary_calls": 0,
+      "input_tokens": 53682,
+      "cached_tokens": 51905,
+      "output_tokens": 1585,
+      "reasoning_tokens": 0
+    },
+    "rescheduled": {
+      "n": 27,
+      "passed": 27,
+      "p50_ms": 1611,
+      "p95_ms": 2385,
+      "tokens": 55330,
+      "calls": 27,
+      "auxiliary_calls": 0,
+      "input_tokens": 53682,
+      "cached_tokens": 51905,
+      "output_tokens": 1648,
+      "reasoning_tokens": 0
+    }
+  },
+  "cases": {
+    "e1-50-2": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1443,
+        "p95_ms": 1550,
+        "tokens": 4547,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 122,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1614,
+        "p95_ms": 1687,
+        "tokens": 6139,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 175,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1791,
+        "p95_ms": 3573,
+        "tokens": 6146,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 182,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 408
+      }
+    },
+    "e1-50-25": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1448,
+        "p95_ms": 1513,
+        "tokens": 4550,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 125,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1548,
+        "p95_ms": 1619,
+        "tokens": 6143,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 179,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1726,
+        "p95_ms": 1971,
+        "tokens": 6150,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 186,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 398
+      }
+    },
+    "e1-50-49": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1384,
+        "p95_ms": 1804,
+        "tokens": 4539,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 114,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1538,
+        "p95_ms": 1562,
+        "tokens": 6140,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 176,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1408,
+        "p95_ms": 1602,
+        "tokens": 6146,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 182,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 389
+      }
+    },
+    "e1-500-2": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1446,
+        "p95_ms": 1883,
+        "tokens": 4551,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 126,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1650,
+        "p95_ms": 2015,
+        "tokens": 6142,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5955,
+        "output_tokens": 178,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1611,
+        "p95_ms": 1747,
+        "tokens": 6145,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5955,
+        "output_tokens": 181,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 4008
+      }
+    },
+    "e1-500-250": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1404,
+        "p95_ms": 1506,
+        "tokens": 4537,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 112,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1739,
+        "p95_ms": 1845,
+        "tokens": 6138,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 174,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1699,
+        "p95_ms": 2385,
+        "tokens": 6145,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 181,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 3998
+      }
+    },
+    "e1-500-499": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1468,
+        "p95_ms": 1504,
+        "tokens": 4537,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 112,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1657,
+        "p95_ms": 1844,
+        "tokens": 6140,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 176,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1459,
+        "p95_ms": 1694,
+        "tokens": 6141,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5713,
+        "output_tokens": 177,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 3989
+      }
+    },
+    "e1-5000-2": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1351,
+        "p95_ms": 1376,
+        "tokens": 4540,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 115,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1677,
+        "p95_ms": 1739,
+        "tokens": 6143,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5955,
+        "output_tokens": 179,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1560,
+        "p95_ms": 1719,
+        "tokens": 6140,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5964,
+        "cached_tokens": 5955,
+        "output_tokens": 176,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 113,
+        "whole_text": 44009
+      }
+    },
+    "e1-5000-2500": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1380,
+        "p95_ms": 3327,
+        "tokens": 4555,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 130,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1597,
+        "p95_ms": 1655,
+        "tokens": 6147,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5967,
+        "cached_tokens": 5715,
+        "output_tokens": 180,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1706,
+        "p95_ms": 1828,
+        "tokens": 6157,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5967,
+        "cached_tokens": 5715,
+        "output_tokens": 190,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 114,
+        "whole_text": 43997
+      }
+    },
+    "e1-5000-4999": {
+      "before": {
+        "n": 3,
+        "passed": 0,
+        "p50_ms": 1531,
+        "p95_ms": 1638,
+        "tokens": 4546,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 4425,
+        "cached_tokens": 4416,
+        "output_tokens": 121,
+        "reasoning_tokens": 0
+      },
+      "current": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1493,
+        "p95_ms": 1668,
+        "tokens": 6135,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5967,
+        "cached_tokens": 5715,
+        "output_tokens": 168,
+        "reasoning_tokens": 0
+      },
+      "rescheduled": {
+        "n": 3,
+        "passed": 3,
+        "p50_ms": 1770,
+        "p95_ms": 1827,
+        "tokens": 6160,
+        "calls": 3,
+        "auxiliary_calls": 0,
+        "input_tokens": 5967,
+        "cached_tokens": 5715,
+        "output_tokens": 193,
+        "reasoning_tokens": 0
+      },
+      "history": {
+        "selected": 114,
+        "whole_text": 43986
+      }
+    }
+  }
+}

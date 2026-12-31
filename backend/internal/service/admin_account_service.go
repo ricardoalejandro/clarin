@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/naperu/clarin/internal/domain"
 	"github.com/naperu/clarin/internal/repository"
 )
@@ -42,10 +43,14 @@ func (s *AccountService) validateAdminAccount(ctx context.Context, account *doma
 }
 
 func (s *AccountService) CreateWithSubscription(ctx context.Context, account *domain.Account) error {
+	return s.CreateWithSubscriptionBy(ctx, account, uuid.Nil)
+}
+
+func (s *AccountService) CreateWithSubscriptionBy(ctx context.Context, account *domain.Account, actor uuid.UUID) error {
 	if err := s.validateAdminAccount(ctx, account); err != nil {
 		return err
 	}
-	return s.repos.Account.CreateWithSubscription(ctx, account)
+	return s.repos.Account.CreateWithSubscriptionBy(ctx, account, actor)
 }
 
 func (s *AccountService) UpdateWithSubscription(ctx context.Context, account *domain.Account, mask repository.AdminAccountUpdateMask) error {

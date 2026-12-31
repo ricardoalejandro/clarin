@@ -58,6 +58,7 @@ func strPtr(s string) *string {
 }
 
 type Server struct {
+	designJobs             aiDesignJobs
 	metaStudio             *metaStudio
 	cloudHTTP              *http.Client // optional transport for provider contract tests
 	cloudMediaSlots        chan struct{}
@@ -577,6 +578,7 @@ func (s *Server) setupRoutes() {
 	// Chat routes
 	chats := protected.Group("/chats", s.requirePermission(domain.PermChats))
 	chats.Get("/", s.handleGetChats)
+	s.registerChatRequestRoutes(chats)
 	chats.Get("/media/:id", s.handleChatMedia)
 	chats.Get("/resolve-whatsapp", s.handleResolveWhatsAppChat)
 	chats.Get("/resolve-whatsapp/:phone", s.handleResolveWhatsAppChat)
@@ -2673,7 +2675,7 @@ func (s *Server) handleInboxPage(c *fiber.Ctx, provider string, messages bool) e
 	}
 
 	// Redis cache for default load (no search/filters) — 15s TTL
-	isDefaultLoad := !filter.WithoutDevice && !filter.UseCursor && !filter.PendingOnly && filter.Search == "" && !filter.UnreadOnly && !filter.Archived && len(filter.DeviceIDs) == 0 && len(filter.TagIDs) == 0 && !filter.HasReaction && filter.Offset == 0
+	isDefaultLoad := !filter.WithoutDevice && !filter.UseCursor && !filter.PendingOnly && !filter.RequestsOnly && filter.Search == "" && !filter.UnreadOnly && !filter.Archived && len(filter.DeviceIDs) == 0 && len(filter.TagIDs) == 0 && !filter.HasReaction && filter.Offset == 0
 	cacheKey := ""
 	if isDefaultLoad && s.cache != nil {
 		cacheKey = fmt.Sprintf("chats:%s:%s:%s:%s:%d", accountID.String(), userID.String(), provider, filter.Kind, filter.Limit)
@@ -15598,7 +15600,8 @@ func (s *Server) handleAdminCreateAccount(c *fiber.Ctx) error {
 	if inputErr != nil {
 		return writeAdminAccountInputError(c, inputErr)
 	}
-	if err := s.services.Account.CreateWithSubscription(c.Context(), account); err != nil {
+	actor, _ := c.Locals("user_id").(uuid.UUID)
+	if err := s.services.Account.CreateWithSubscriptionBy(c.Context(), account, actor); err != nil {
 		return writeAdminAccountMutationError(c, err)
 	}
 
@@ -15648,7 +15651,9 @@ func (s *Server) handleAdminUpdateAccount(c *fiber.Ctx) error {
 	if inputErr != nil {
 		return writeAdminAccountInputError(c, inputErr)
 	}
-	if err := s.services.Account.UpdateWithSubscription(c.Context(), account, req.updateMask()); err != nil {
+	mask := req.updateMask()
+	mask.Actor, _ = c.Locals("user_id").(uuid.UUID)
+	if err := s.services.Account.UpdateWithSubscription(c.Context(), account, mask); err != nil {
 		return writeAdminAccountMutationError(c, err)
 	}
 	s.notifyAccountAuthorityChanged(id)

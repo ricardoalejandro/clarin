@@ -163,7 +163,7 @@ func (r *BotRepository) checkAIExclusion(ctx context.Context, j *AIDelivery, sig
 
 const aiExclusionAllowsSQL = `NOT EXISTS (
     SELECT 1 FROM ai_agent_exclusions x
-    WHERE x.account_id=p.account_id AND x.bot_id=p.bot_id AND x.phone=split_part(c.jid,'@',1)
+    WHERE x.account_id=p.account_id AND x.bot_id=p.bot_id AND (c.jid=x.phone||'@s.whatsapp.net' OR c.jid LIKE '%@lid')
       AND (x.blocked OR m.timestamp<=x.changed_at OR m.created_at<=x.changed_at))`
 
 func (r *BotRepository) sweepAIExclusions(ctx context.Context) error {

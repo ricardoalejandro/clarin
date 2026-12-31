@@ -3,7 +3,26 @@ import { channelLimitError, dailyMax, validLimits, type AgentLimits } from './ag
 
 export type AgentArticle = { id: string; title: string; text: string; image_id?: string; send_when?: string; from?: string; until?: string; disabled?: boolean }
 export type Dialogue = { id: string; question: string; answer: string; disabled?: boolean }
+export type AIKnowledgeEntry = { id: string; title: string; text: string; disabled?: boolean }
+export type AIAgentSession = {
+  id: string; activity_id: string; title: string; starts_at: string; location?: string; disabled?: boolean
+}
+export type AIRequestPolicy = {
+  enabled: boolean
+  purpose: string
+  required: string[]
+  optional: string[]
+  allow_companions: boolean
+  shared_when_explicit: string[]
+  instruction_ids: string[]
+  optional_instruction_id?: string
+  companion_instruction_id?: string
+}
 export type Profile = {
+  voice?: string
+  request_policy?: AIRequestPolicy
+  knowledge_entries?: AIKnowledgeEntry[]
+  sessions?: AIAgentSession[]
   avatar?: import('./AgentIdentity').Character | 'initials'
   dialogues?: Dialogue[]
   memory_enabled?: boolean
@@ -14,7 +33,7 @@ export type Profile = {
   handoff_notice?: string
   model?: string
   name: string
-  tone: 'friendly' | 'professional' | 'concise'
+  tone: 'friendly' | 'professional' | 'concise' | 'inherit'
   personality: string
   topics: string
   boundaries: string
@@ -38,6 +57,7 @@ export type Publication = Pick<Line, 'device_id' | 'provider' | 'name' | 'phone'
   revision: number
   active: boolean
   audience: 'pilot' | 'all'
+  allow_private_ids?: boolean
   pilot_phones: string[]
   daily_limit: number
   activated_at: string
@@ -70,6 +90,7 @@ export type Snapshot = {
   limits?: AgentLimits
   max_bots: number
   state: {
+    catalog_enabled?: boolean
     bots: Assistant[]
     lines: Line[]
     key_revision: number
@@ -78,9 +99,9 @@ export type Snapshot = {
     trials: number
   }
 }
-export type TrialTurn = { image_id?: string; question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; confirmation_token?: string; handoff_reason?: string }
-export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string }
-export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recovered?: boolean }
+export type TrialTurn = { exclude_from_history?: boolean; image_id?: string; question: string; answer: string; handoff: boolean; awaiting_confirmation?: boolean; knowledge_version?: string; confirmation_token?: string; handoff_reason?: string }
+export type ChannelDraft = { device: string; audience: 'pilot' | 'all'; recipients: string; limit: string; privateIDs?: boolean }
+export type BotEditor = { id: string; revision: number; profile: Profile; channel: ChannelDraft; recoveredRevision?: number }
 export type Section = 'examples' | 'handoff' | 'memory' | 'agenda' | 'profile' | 'instructions' | 'knowledge' | 'channel' | 'test' | 'design'
 
 export const defaultBotModel = 'gpt-6-luna'
@@ -136,13 +157,49 @@ export function editorFor(bot?: Assistant): BotEditor {
     id: bot?.id || '', revision: bot?.revision || 0, profile: bot?.profile || newAgent,
     channel: {
       device: live?.device_id || '', audience: live?.audience || 'pilot',
+      ...(live?.allow_private_ids ? { privateIDs: true } : {}),
       recipients: live?.pilot_phones.join(', ') || '', limit: String(live?.daily_limit || 50),
     },
   }
 }
 
+export function hasKnowledge(p: Profile) {
+  return !!p.knowledge.trim() || !!p.knowledge_entries?.some(row => !row.disabled && row.text.trim())
+}
+
+export function effectiveRequestPolicy(p: Profile): AIRequestPolicy | undefined {
+  const rules = p.request_policy
+  if (!rules?.enabled || !rules.instruction_ids.length || !rules.required.length) return
+  const active = new Set(p.instructions?.filter(row => !row.disabled).map(row => row.id))
+  if (rules.instruction_ids.some(id => !active.has(id))) return
+  const optional = rules.optional_instruction_id && !active.has(rules.optional_instruction_id) ? [] : rules.optional
+  const companions = rules.allow_companions && (!rules.companion_instruction_id || active.has(rules.companion_instruction_id))
+  return { ...rules, optional, allow_companions: companions,
+    shared_when_explicit: companions ? rules.shared_when_explicit.filter(k => optional.includes(k) || rules.required.includes(k)) : [] }
+}
+
 export function profileComplete(p: Profile) {
-  return [p.name, p.personality, p.topics, p.boundaries, p.knowledge].every(value => value.trim().length > 0)
+  return [p.name, p.topics, p.boundaries].every(value => value.trim().length > 0) &&
+    (!!p.voice || !!p.personality.trim()) && hasKnowledge(p)
+}
+
+function policyKey(p?: AIRequestPolicy) {
+  return p?.enabled ? JSON.stringify([p.purpose, p.required, p.optional, p.allow_companions, p.shared_when_explicit,
+    p.instruction_ids, p.optional_instruction_id || '', p.companion_instruction_id || '']) : ''
+}
+
+function extraProfileValid(p: Profile) {
+  const policy = p.request_policy
+  return (p.voice === undefined || typeof p.voice === 'string') &&
+    (policy === undefined || (!!policy && typeof policy.enabled === 'boolean' && typeof policy.purpose === 'string' &&
+      typeof policy.allow_companions === 'boolean' &&
+      [policy.required, policy.optional, policy.instruction_ids, policy.shared_when_explicit].every(
+        values => Array.isArray(values) && values.every(value => typeof value === 'string')))) &&
+    (p.knowledge_entries === undefined || (Array.isArray(p.knowledge_entries) && p.knowledge_entries.every(row =>
+      !!row && typeof row.id === 'string' && typeof row.title === 'string' && typeof row.text === 'string'))) &&
+    (p.sessions === undefined || (Array.isArray(p.sessions) && p.sessions.every(row => !!row &&
+      typeof row.id === 'string' && typeof row.activity_id === 'string' && typeof row.title === 'string' &&
+      typeof row.starts_at === 'string' && Number.isFinite(Date.parse(row.starts_at)))))
 }
 
 // Go omits empty optional values and serializes fields in declaration order.
@@ -151,7 +208,11 @@ export function sameAgenda(a: Profile, b: Profile) {
   const to = b.articles ?? []
   const ids = a.event_ids ?? []
   const nextIds = b.event_ids ?? []
-  return ids.length === nextIds.length && ids.every((id, i) => id === nextIds[i]) &&
+  return (a.sessions?.length ?? 0) === (b.sessions?.length ?? 0) && (a.sessions ?? []).every((row, i) => {
+    const next = b.sessions?.[i]
+    return !!next && row.id === next.id && row.activity_id === next.activity_id && row.title === next.title &&
+      row.starts_at === next.starts_at && (row.location || '') === (next.location || '') && !!row.disabled === !!next.disabled
+  }) && ids.length === nextIds.length && ids.every((id, i) => id === nextIds[i]) &&
     from.length === to.length && from.every((article, i) => {
       const next = to[i]
       return article.id === next.id && article.title === next.title && article.text === next.text &&
@@ -174,15 +235,25 @@ function dialoguesDiffer(a: Profile, b: Profile) {
     })
 }
 
+function entriesDiffer(a: Profile, b: Profile) {
+  return (a.knowledge_entries?.length ?? 0) !== (b.knowledge_entries?.length ?? 0) ||
+    !!a.knowledge_entries?.some((row, i) => {
+      const next = b.knowledge_entries?.[i]
+      return !next || row.id !== next.id || row.title !== next.title || row.text !== next.text || !!row.disabled !== !!next.disabled
+    })
+}
+
 export function proposalSection(a: Profile, b: Profile): Section {
-  if (instructionsDiffer(a.instructions, b.instructions)) return 'instructions'
+  if (instructionsDiffer(a.instructions, b.instructions) || policyKey(a.request_policy) !== policyKey(b.request_policy)) return 'instructions'
   if (dialoguesDiffer(a, b)) return 'examples'
   if (handoffDiffers(a, b)) return 'handoff'
-  return a.knowledge !== b.knowledge ? 'knowledge' : 'profile'
+  return a.knowledge !== b.knowledge || entriesDiffer(a, b) ? 'knowledge' : 'profile'
 }
 
 export function profileDiffers(a: Profile, b: Profile) {
   return (a.model || defaultBotModel) !== (b.model || defaultBotModel) ||
+    a.voice !== b.voice || policyKey(a.request_policy) !== policyKey(b.request_policy) ||
+    entriesDiffer(a, b) ||
     instructionsDiffer(a.instructions, b.instructions) ||
     (a.avatar || 'initials') !== (b.avatar || 'initials') || !!a.memory_enabled !== !!b.memory_enabled ||
     handoffDiffers(a, b) || !sameAgenda(a, b) || dialoguesDiffer(a, b) ||
@@ -200,7 +271,10 @@ export function dirtyState(editor: BotEditor, bot?: Assistant) {
 // work independent of the rest of the library, with no inherited publication.
 export function recoverAsNewDraft(editor: BotEditor, previous?: Assistant): BotEditor {
   const fresh = editorFor()
-  return { ...fresh, profile: editor.profile, recovered: true,
+  const profile = { ...editor.profile }
+  // A deleted draft is no longer proof of access to a catalogue voice.
+  delete profile.voice
+  return { ...fresh, profile, recoveredRevision: editor.revision,
     channel: dirtyState(editor, previous).channel ? editor.channel : fresh.channel }
 }
 
@@ -257,6 +331,7 @@ export function prepareActivation(editor: BotEditor, bot: Assistant | undefined,
   else error = channelLimitError(limit, snapshot)
   return { error, line, settings: !error && line ? {
     device_id: line.device_id, provider: line.provider, phone: line.phone,
+    ...(audience === 'all' && line.provider === 'whatsapp_web' && editor.channel.privateIDs ? { allow_private_ids: true } : {}),
     audience, pilot_phones: audience === 'pilot' ? pilot.phones : [], daily_limit: Number(limit),
   } : null }
 }
@@ -267,6 +342,7 @@ export function matchesActivation(live: Publication, revision: number, settings?
   return !!settings && live.active && live.revision === revision &&
     live.device_id === settings.device_id && live.provider === settings.provider && live.phone === settings.phone &&
     live.audience === settings.audience && live.daily_limit === settings.daily_limit &&
+    !!live.allow_private_ids === !!settings.allow_private_ids &&
     live.pilot_phones.length === settings.pilot_phones.length && settings.pilot_phones.every(phone => live.pilot_phones.includes(phone))
 }
 
@@ -290,7 +366,7 @@ export function privateRemaining({ state, trial_limit, account_limit }: Snapshot
 export function trialHistory(turns: TrialTurn[]) {
   const trim = (value: string) => Array.from(value).slice(0, 600).join('')
   return turns.slice(turns.map(turn => turn.handoff).lastIndexOf(true) + 1)
-    .filter(turn => !turn.awaiting_confirmation && !turn.handoff_reason).slice(-3)
+    .filter(turn => !turn.awaiting_confirmation && !turn.handoff_reason && !turn.exclude_from_history).slice(-3)
     .map(turn => ({ question: trim(turn.question), answer: trim(turn.answer) }))
 }
 
@@ -309,7 +385,7 @@ export function validSnapshot(data: Snapshot | undefined, account: string): data
     data.state.bots.every(bot => bot && typeof bot.id === 'string' && !!bot.id && count(bot.revision) && typeof bot.tested === 'boolean' &&
       !!bot.usage && [bot.usage.requests, bot.usage.sent, bot.usage.handoffs, bot.usage.incidents].every(count) &&
       Object.keys(blankProfile).every(field => typeof bot.profile?.[field as keyof Profile] === 'string') &&
-      (bot.profile.instructions === undefined || !instructionError(bot.profile.instructions)) &&
+      extraProfileValid(bot.profile) && (bot.profile.instructions === undefined || !instructionError(bot.profile.instructions)) &&
       (bot.profile.model === undefined || model(bot.profile.model)) &&
       (bot.publication === null || (lineShape(bot.publication) && count(bot.publication.revision) &&
         (!data.limits || (typeof bot.publication.id === 'string' && !!bot.publication.id &&

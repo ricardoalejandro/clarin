@@ -74,31 +74,42 @@ func (list *AIBotInstructions) UnmarshalJSON(data []byte) error {
 }
 
 type AIBotProfile struct {
-	RuntimeOfferPending bool              `json:"-"`
-	HandoffMode         string            `json:"handoff_mode,omitempty"`
-	HandoffPrompt       string            `json:"handoff_prompt"`
-	HandoffNotice       string            `json:"handoff_notice"`
-	Avatar              string            `json:"avatar,omitempty"`
-	MemoryEnabled       bool              `json:"memory_enabled"`
-	EventIDs            []string          `json:"event_ids,omitzero"`
-	Articles            []AIAgentArticle  `json:"articles,omitzero"`
-	Dialogues           []AIAgentDialogue `json:"dialogues,omitzero"`
-	RuntimeImageIDs     []string          `json:"-"`
-	RuntimeKnowledge    string            `json:"-"`
-	RuntimePreferences  string            `json:"-"`
-	Model               string            `json:"model,omitempty"`
-	Name                string            `json:"name"`
-	Tone                string            `json:"tone"`
-	Personality         string            `json:"personality"`
-	Topics              string            `json:"topics"`
-	Boundaries          string            `json:"boundaries"`
-	Knowledge           string            `json:"knowledge"`
-	Examples            string            `json:"examples"`
+	Voice            string             `json:"voice,omitempty"`
+	RequestPolicy    *AIRequestPolicy   `json:"request_policy,omitempty"`
+	KnowledgeEntries []AIKnowledgeEntry `json:"knowledge_entries,omitzero"`
+	Sessions         []AIAgentSession   `json:"sessions,omitzero"`
+	// Private, scoped snapshots used for a single generation. Never part of
+	// drafts, public previews, exports or user-editable JSON.
+	RuntimeConversation AIConversationContext `json:"-"`
+	RuntimeOfferPending bool                  `json:"-"`
+	HandoffMode         string                `json:"handoff_mode,omitempty"`
+	HandoffPrompt       string                `json:"handoff_prompt"`
+	HandoffNotice       string                `json:"handoff_notice"`
+	Avatar              string                `json:"avatar,omitempty"`
+	MemoryEnabled       bool                  `json:"memory_enabled"`
+	EventIDs            []string              `json:"event_ids,omitzero"`
+	Articles            []AIAgentArticle      `json:"articles,omitzero"`
+	Dialogues           []AIAgentDialogue     `json:"dialogues,omitzero"`
+	RuntimeImageIDs     []string              `json:"-"`
+	RuntimeKnowledge    string                `json:"-"`
+	RuntimePreferences  string                `json:"-"`
+	Model               string                `json:"model,omitempty"`
+	Name                string                `json:"name"`
+	Tone                string                `json:"tone"`
+	Personality         string                `json:"personality"`
+	Topics              string                `json:"topics"`
+	Boundaries          string                `json:"boundaries"`
+	Knowledge           string                `json:"knowledge"`
+	Examples            string                `json:"examples"`
 	// Omission preserves existing rows on a legacy update. An explicit [] clears them.
 	Instructions AIBotInstructions `json:"instructions,omitzero"`
 }
 
 func (p AIBotProfile) Clone() AIBotProfile {
+	p.RuntimeConversation = p.RuntimeConversation.Clone()
+	p.RequestPolicy = p.RequestPolicy.Clone()
+	p.KnowledgeEntries = slices.Clone(p.KnowledgeEntries)
+	p.Sessions = slices.Clone(p.Sessions)
 	p.Articles = slices.Clone(p.Articles)
 	p.EventIDs = slices.Clone(p.EventIDs)
 	p.Dialogues = slices.Clone(p.Dialogues)
@@ -107,7 +118,9 @@ func (p AIBotProfile) Clone() AIBotProfile {
 }
 
 func (p AIBotProfile) Equal(other AIBotProfile) bool {
-	return p.Avatar == other.Avatar && p.MemoryEnabled == other.MemoryEnabled && slices.Equal(p.Articles, other.Articles) &&
+	return p.Voice == other.Voice && p.RequestPolicy.Equal(other.RequestPolicy) &&
+		slices.Equal(p.KnowledgeEntries, other.KnowledgeEntries) && slices.Equal(p.Sessions, other.Sessions) &&
+		p.Avatar == other.Avatar && p.MemoryEnabled == other.MemoryEnabled && slices.Equal(p.Articles, other.Articles) &&
 		slices.Equal(p.EventIDs, other.EventIDs) && slices.Equal(p.Dialogues, other.Dialogues) && p.Model == other.Model && p.Name == other.Name && p.Tone == other.Tone &&
 		p.Personality == other.Personality && p.Topics == other.Topics &&
 		p.HandoffMode == other.HandoffMode && p.HandoffPrompt == other.HandoffPrompt && p.HandoffNotice == other.HandoffNotice &&
@@ -124,19 +137,20 @@ func (p AIBotProfile) EffectiveModel() string {
 }
 
 type AIBotPublication struct {
-	Model       string    `json:"model"`
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	Revision    int64     `json:"revision"`
-	Active      bool      `json:"active"`
-	DeviceID    uuid.UUID `json:"device_id"`
-	Provider    string    `json:"provider"`
-	Phone       string    `json:"phone"`
-	Audience    string    `json:"audience"`
-	PilotPhones []string  `json:"pilot_phones"`
-	DailyLimit  int       `json:"daily_limit"`
-	Ready       bool      `json:"ready"`
-	ActivatedAt time.Time `json:"activated_at"`
+	AllowPrivateIDs bool      `json:"allow_private_ids,omitempty"`
+	Model           string    `json:"model"`
+	ID              uuid.UUID `json:"id"`
+	Name            string    `json:"name"`
+	Revision        int64     `json:"revision"`
+	Active          bool      `json:"active"`
+	DeviceID        uuid.UUID `json:"device_id"`
+	Provider        string    `json:"provider"`
+	Phone           string    `json:"phone"`
+	Audience        string    `json:"audience"`
+	PilotPhones     []string  `json:"pilot_phones"`
+	DailyLimit      int       `json:"daily_limit"`
+	Ready           bool      `json:"ready"`
+	ActivatedAt     time.Time `json:"activated_at"`
 }
 
 type AIBot struct {
@@ -173,13 +187,14 @@ type AIBotLine struct {
 }
 
 type AIBotActivation struct {
-	DeviceID    uuid.UUID `json:"device_id"`
-	Provider    string    `json:"provider"`
-	Phone       string    `json:"phone"`
-	Audience    string    `json:"audience"`
-	PilotPhones []string  `json:"pilot_phones"`
-	DailyLimit  int       `json:"daily_limit"`
-	Confirmed   bool      `json:"confirmed"`
+	AllowPrivateIDs bool      `json:"allow_private_ids,omitempty"`
+	DeviceID        uuid.UUID `json:"device_id"`
+	Provider        string    `json:"provider"`
+	Phone           string    `json:"phone"`
+	Audience        string    `json:"audience"`
+	PilotPhones     []string  `json:"pilot_phones"`
+	DailyLimit      int       `json:"daily_limit"`
+	Confirmed       bool      `json:"confirmed"`
 }
 
 type AIBotTurn struct {
@@ -188,6 +203,9 @@ type AIBotTurn struct {
 }
 
 type AIBotReply struct {
+	// Canonical, immutable observations. Parsed separately from the
+	// comparable message. Cleared before consent verification or sending.
+	Observation AIObservation `json:"-"`
 	// Ephemeral, structured observations. Only a verified pending offer can
 	// make them actionable. Never persist or return the echoed customer text.
 	Consent              string `json:"-"`
@@ -250,7 +268,7 @@ func (p *AIBotProfile) Validate(ready bool) error {
 	if p.Name == "" {
 		return errors.New("Escribe un nombre de una sola línea.")
 	}
-	if ready && (p.Personality == "" || p.Topics == "" || p.Boundaries == "" || p.Knowledge == "") {
+	if ready && ((p.Personality == "" && p.Voice == "") || p.Topics == "" || p.Boundaries == "" || !p.HasKnowledge()) {
 		return errors.New("Completa personalidad, temas, límites y conocimientos antes de probar.")
 	}
 	return nil
@@ -281,11 +299,18 @@ func (p *AIBotProfile) ValidateDraft() error {
 		return errors.New("Escribe un nombre de una sola línea.")
 	}
 	switch p.Tone {
+	case "inherit":
+		if p.Voice == "" {
+			return errors.New("Elige un tono o añade una voz para poder heredarlo.")
+		}
 	case "friendly", "professional", "concise":
 	default:
 		return errors.New("Elige un tono disponible.")
 	}
-	return p.validateInstructions()
+	if err := p.validateInstructions(); err != nil {
+		return err
+	}
+	return p.validateLocalPolicy()
 }
 
 func (p *AIBotProfile) validateInstructions() error {
@@ -322,6 +347,9 @@ func (p *AIBotProfile) validateInstructions() error {
 }
 
 func (a AIBotActivation) Valid() bool {
+	if a.AllowPrivateIDs && (a.Provider != DeviceProviderWhatsAppWeb || a.Audience != "all") {
+		return false
+	}
 	if !a.Confirmed || a.DeviceID == uuid.Nil || !ValidAIBotPhone(a.Phone) ||
 		(a.Provider != DeviceProviderWhatsAppWeb && a.Provider != DeviceProviderWhatsAppCloudAPI) ||
 		a.DailyLimit < 1 || a.DailyLimit > AIBotMaxDaily {

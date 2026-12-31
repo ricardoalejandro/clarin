@@ -24,12 +24,20 @@ type AIBotConversation struct {
 	ID                    uuid.UUID  `json:"id"`
 	Name                  string     `json:"name"`
 	Phone                 string     `json:"phone"`
+	PrivateJID            string     `json:"private_jid,omitempty"`
 	State                 string     `json:"state"`
 	LastAt                *time.Time `json:"last_at"`
 	Version               string     `json:"version"`
 	digest                []byte
 	contact               uuid.UUID
 	binding, revision     int64
+}
+
+func (r AIBotConversation) address() string {
+	if r.PrivateJID != "" {
+		return r.PrivateJID
+	}
+	return r.Phone + "@s.whatsapp.net"
 }
 
 type aiBotControlQuery interface {
@@ -121,12 +129,16 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 	if filter.Filter != "" {
 		scope = aiBotFilteredScopeSQL
 	}
-	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,split_part(c.jid,'@',1),gate.mode,c.last_message_at,
+	rows, err := q.Query(ctx, `SELECT c.id,c.display_name,c.jid,gate.mode,c.last_message_at,
        encode(sha256(convert_to(concat_ws(':',p.id,p.device_id,c.id,c.jid,c.contact_id,c.binding_revision,c.state_version,
-          gate.mode,h.revision,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight,agent_exclusion.changed_at),'UTF8')),'hex'),
+          gate.mode,h.revision,held.started_at,held.notice,stopped.handoff,stopped.restricted,staff.last_action,pending.inflight,agent_exclusion.changed_at),'UTF8')),'hex'),
        `+aiBotPeerSQL+`,c.contact_id,c.binding_revision,coalesce(h.revision,0),
-       p.bot_id,p.id,coalesce(p.profile->>'name',''),coalesce(last_turn.handoff_reason,''),coalesce(last_turn.reply_fallback,''),
-       CASE WHEN last_turn.state='uncertain' THEN 'uncertain'
+       p.bot_id,p.id,coalesce(p.profile->>'name',''),CASE WHEN held.started_at IS NOT NULL THEN 'accepted' ELSE coalesce(last_turn.handoff_reason,'') END,coalesce(last_turn.reply_fallback,''),
+       CASE WHEN held.started_at IS NOT NULL THEN
+          CASE WHEN held.notice='notified' AND NOT EXISTS(SELECT FROM messages acknowledged
+            WHERE acknowledged.account_id=held.account_id AND acknowledged.chat_id=held.chat_id AND acknowledged.id=held.outgoing_id
+              AND acknowledged.is_from_me AND NOT acknowledged.is_revoked AND acknowledged.status<>'failed') THEN 'failed' ELSE held.notice END
+          WHEN last_turn.state='uncertain' THEN 'uncertain'
           WHEN last_turn.state='handoff' AND last_turn.handoff_action IN ('notice','prompt') THEN
              CASE WHEN last_turn.outgoing_id IS NULL OR last_turn.status='failed' OR last_turn.revoked THEN 'failed' ELSE 'notified' END
           WHEN last_turn.state='handoff' THEN 'silent'
@@ -145,14 +157,14 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
        CASE gate.mode
          WHEN 'human' THEN greatest(staff.last_action,h.manual_at)
          WHEN 'paused' THEN h.updated_at
-         WHEN 'handoff' THEN stopped.handoff
+         WHEN 'handoff' THEN coalesce(held.started_at,stopped.handoff)
          WHEN 'protected' THEN stopped.restricted
          WHEN 'pending' THEN greatest(pending.inflight,h.manual_at)
          WHEN 'excluded' THEN agent_exclusion.changed_at
        END,
        CASE gate.mode
          WHEN 'human' THEN greatest(staff.last_action,h.manual_at)+interval '24 hours'
-         WHEN 'handoff' THEN stopped.handoff+interval '24 hours'
+         WHEN 'handoff' THEN CASE WHEN held.started_at IS NULL THEN stopped.handoff+interval '24 hours' END
          WHEN 'protected' THEN stopped.restricted+interval '24 hours'
          WHEN 'pending' THEN greatest(pending.inflight+interval '24 hours',h.manual_at+interval '30 seconds')
        END
@@ -171,7 +183,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
            AND `+aiBotEligibleChatSQL+`
            AND NOT EXISTS(SELECT FROM contact_suppressions cs WHERE cs.account_id=c.account_id AND cs.active
                AND ((cs.identity_type='jid' AND cs.normalized_value=c.jid)
-                 OR (cs.identity_type='phone' AND cs.normalized_value=split_part(c.jid,'@',1))))
+                 OR (cs.identity_type='phone' AND c.jid=cs.normalized_value||'@s.whatsapp.net')))
            AND ((p.provider='whatsapp_cloud_api' AND c.cloud_address_retired_at IS NULL
                AND c.binding_state<>'conflict' AND c.channel_key='whatsapp_cloud_api:'||p.device_id::text)
              OR (p.provider='whatsapp_web' AND c.binding_state='verified_continuity'
@@ -179,7 +191,7 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
                     SELECT FROM whatsapp_device_owner_epochs e WHERE e.account_id=p.account_id AND e.device_id=p.device_id
                       AND e.owner_id=c.whatsapp_owner_id AND e.id::text=p.line_binding AND e.ended_at IS NULL)))
            AND ($5::text='' OR c.jid=$5::text||'@s.whatsapp.net')
-           AND ($9::text='' OR ($10::text<>'' AND strpos(split_part(c.jid,'@',1),$10)>0)
+           AND ($9::text='' OR ($10::text<>'' AND c.jid NOT LIKE '%@lid' AND strpos(split_part(c.jid,'@',1),$10)>0)
                 OR strpos(lower(translate(coalesce(nullif(trim(ct.name),''),c.name,''),'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')),
                           lower(translate($9,'ÁÉÍÓÚÜÑáéíóúüñ','AEIOUUNaeiouun')))>0)
            AND ($11::uuid IS NULL OR c.last_message_at < $12::timestamptz
@@ -218,9 +230,18 @@ func agentConversationRows(ctx context.Context, q aiBotControlQuery, actor AIBot
 	result := make([]AIBotConversation, 0, capacity)
 	for rows.Next() {
 		var item AIBotConversation
-		if err = rows.Scan(&item.ID, &item.Name, &item.Phone, &item.State, &item.LastAt, &item.Version,
+		var jid string
+		if err = rows.Scan(&item.ID, &item.Name, &jid, &item.State, &item.LastAt, &item.Version,
 			&item.digest, &item.contact, &item.binding, &item.revision, &item.BotID, &item.PublicationID, &item.AgentName, &item.HandoffReason, &item.ReplyFallback, &item.HandoffStatus, &item.ConfirmationExpiresAt, &item.Processing, &item.ChangedAt, &item.PauseUntil); err != nil {
 			return nil, err
+		}
+		if privateAIPeer.MatchString(jid) {
+			item.PrivateJID = jid
+			if item.Name == jid || item.Name == strings.TrimSuffix(jid, "@lid") {
+				item.Name = ""
+			}
+		} else {
+			item.Phone = strings.TrimSuffix(jid, "@s.whatsapp.net")
 		}
 		if !domain.SafeAIBotText(item.Name, 120) {
 			item.Name = ""
@@ -283,7 +304,7 @@ func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotAc
 		}
 		if !take {
 			// The worker also checks alternate and legacy blocked addresses.
-			blocked, err := isOutboundSuppressed(ctx, tx, actor.Account, []string{row.Phone + "@s.whatsapp.net"})
+			blocked, err := aiRecipientSuppressed(ctx, tx, actor.Account, row.address())
 			if err != nil {
 				return err
 			}
@@ -300,6 +321,11 @@ func (r *BotRepository) ControlAIConversation(ctx context.Context, actor AIBotAc
 		}
 		if sending {
 			return ErrAIBotSending
+		}
+		if !take {
+			if _, err = tx.Exec(ctx, `DELETE FROM ai_agent_handoffs WHERE account_id=$1 AND peer_digest=$2`, actor.Account, row.digest); err != nil {
+				return err
+			}
 		}
 		// The resume time excludes every already persisted incoming message.
 		// It cannot clear provider uncertainty, a customer opt-out or a

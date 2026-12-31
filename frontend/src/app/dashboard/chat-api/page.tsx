@@ -9,6 +9,8 @@ import {
 import { differenceInCalendarDays, format } from 'date-fns'
 import { es } from 'date-fns/locale'
 import { api, apiGet, subscribeWebSocket } from '@/lib/api'
+import { useChatRequests } from '@/components/chat/useChatRequests'
+import { ChatRequestsDialog, RequestBadge, RequestButton, RequestFilter } from '@/components/chat/ChatRequests'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { SEARCH_DEBOUNCE_MS } from '@/lib/useDebouncedValue'
 import { SearchRequestLifecycle } from '@/lib/searchRequestLifecycle'
@@ -49,7 +51,7 @@ const messageLimit = 4096
 const noteLimit = 500
 const settingsURL = '/dashboard/settings?tab=whatsapp-api'
 const filters = [['all', 'Todos'], ['unread_only', 'No leídos'], ['pending_only', 'Pendientes']] as const
-type View = typeof filters[number][0]
+type View = typeof filters[number][0] | 'requests_only'
 
 interface CloudChat extends Chat {
   cloud_address_retired_at?: string
@@ -852,6 +854,8 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
   const searchRef = useRef('')
   const loadingRef = useRef(false)
   const previousQuery = useRef('')
+  const displayedChatCount = useRef(0)
+  useLayoutEffect(() => { displayedChatCount.current = chats.length }, [chats.length])
   const pendingWindow = useRef<string | null>(null)
   const nearEnd = useRef(true)
   const selectedChatRef = useRef<CloudChat | null>(null)
@@ -970,8 +974,25 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
       setMoreChatsBusy(false)
     }
     const lease = chatSearch.current.begin()
-    const response = await apiGet<ChatsResponse>(`/api/chat-api/chats?${query}`, { signal: lease.signal })
+    let response = await apiGet<ChatsResponse>(`/api/chat-api/chats?${query}`, { signal: lease.signal })
     if (!chatSearch.current.isCurrent(lease)) return
+    // A review can remove the last request from a chat in a later page.
+    // Recheck the loaded window without dropping the operator back to page 1
+    // or retaining stale participants. Ordinary chat filters keep their path.
+    if (filter === 'requests_only' && previousQuery.current === query && response.success && response.data) {
+      const capacity = Math.min(displayedChatCount.current, response.data.total)
+      const refreshed = new Map(response.data.chats.map(row => [row.id, row]))
+      let offset = response.data.chats.length
+      while (offset > 0 && offset < capacity) {
+        const more = await apiGet<ChatsResponse>(`/api/chat-api/chats?${query}&offset=${offset}`, { signal: lease.signal })
+        if (!chatSearch.current.isCurrent(lease)) return
+        if (!more.success || !more.data) { response = more; break }
+        if (!more.data.chats.length) break
+        for (const row of more.data.chats) refreshed.set(row.id, row)
+        offset += more.data.chats.length
+      }
+      if (response.success && response.data) response = { ...response, data: { ...response.data, chats: [...refreshed.values()] } }
+    }
     let verified: CloudChat | undefined
     const active = selectedChatRef.current
     if (response.success && active?.device_id && pendingWindow.current === active.id) {
@@ -992,7 +1013,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
       setListError('')
       setTotalChats(response.data?.total ?? next.length)
       setChats(current => {
-        if (!sameQuery || current.length <= 100 || next.length < 100) return next
+        if (!sameQuery || filter === 'requests_only' || current.length <= 100 || next.length < 100) return next
         const top = new Set(next.map(chat => chat.id))
         return [...next, ...current.filter(chat => !top.has(chat.id))].slice(0, response.data?.total ?? current.length)
       })
@@ -1002,7 +1023,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
           || (verified?.id === current.id && verified.device_id === current.device_id ? verified : current)
       })
     } else {
-      if (previousQuery.current !== query) {
+      if (filter === 'requests_only' || previousQuery.current !== query) {
         setChats([])
         setTotalChats(0)
       }
@@ -1012,7 +1033,10 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
       loadingRef.current = false
       setLoading(false)
     }
-  }, [query, debouncedSearch, account, actor])
+  }, [query, debouncedSearch, account, actor, filter])
+
+  const requests = useChatRequests(actor, 'whatsapp_cloud_api', lineFilter ? [lineFilter] : [],
+    chats.map(row => row.id), () => { if (filter === 'requests_only') void loadChats(true) })
 
   useEffect(() => { void loadChannels() }, [loadChannels])
   useEffect(() => { void loadChats() }, [loadChats])
@@ -1364,7 +1388,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
   useEffect(() => {
     const box = viewport.current
     const chat = selectedChatRef.current
-    if (!box || !chat?.device_id || loadingMessages || olderBusy || historyError || dialog || addressCheck) return
+    if (!box || !chat?.device_id || loadingMessages || olderBusy || historyError || dialog || requests.target || addressCheck) return
     const chatID = chat.id
     const latest = messages.findLast(item => item.chat_id === chatID && item.device_id === chat.device_id &&
       !item.is_from_me && !item.is_revoked && item.sender?.origin !== 'history' && matchesInboxAccount(account, item))
@@ -1413,7 +1437,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
       document.removeEventListener('visibilitychange', schedule)
       document.removeEventListener('close', schedule, true)
     }
-  }, [account, actor, addressCheck, dialog, historyError, loadingMessages, messages, olderBusy, selectedChat?.id, selectedChat?.device_id, showNotice])
+  }, [account, actor, addressCheck, dialog, requests.target, historyError, loadingMessages, messages, olderBusy, selectedChat?.id, selectedChat?.device_id, showNotice])
 
   const selectedChannel = channels.find(channel => channel.id === selectedChat?.device_id)
   const windowOpen = isWindowOpen(selectedChat)
@@ -1601,6 +1625,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
               <span className="sr-only">{allowsText(channels[0]) ? 'Conectada' : 'Sin envío'}</span>
             </span>}
           </div>}
+          <RequestButton workspace={requests} />
           <Link href={settingsURL} className={panel.headerAction} aria-label="Configurar WhatsApp Business" title="Configurar WhatsApp Business"><Settings size={20} strokeWidth={1.8} /></Link>
           <button type="button" onClick={newConversation} disabled={!canStart} aria-label="Nueva conversación con plantilla"
             title={startHint} aria-describedby={!canStart ? 'cloud-start-help' : undefined}
@@ -1631,6 +1656,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
           <div role="group" aria-label="Filtrar conversaciones">
             {filters.map(([key, label]) => <button key={key} type="button" aria-pressed={filter === key}
               onClick={() => { cancelDirect(); setFilter(key) }}>{label}</button>)}
+            <RequestFilter workspace={requests} selected={filter === 'requests_only'} onClick={() => { cancelDirect(); setFilter('requests_only') }} />
           </div>
         </div>
       </div>
@@ -1688,6 +1714,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
                   {sending[chat.id] ? <span className="font-medium text-emerald-800">Enviando…</span> : draft
                     ? <><span className="font-medium text-emerald-800">Borrador · </span>{draft}</> : chatPreview(chat)}
                 </span>
+                <RequestBadge count={requests.markers.counts[chat.id]} />
                 {notices[chat.id] && <AlertCircle aria-label="Aviso pendiente" className="size-4 shrink-0 text-amber-700" />}
                 {closed && <Clock3 aria-label="Ventana cerrada" className="size-4 shrink-0 text-neutral-500" />}
                 {unread && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-emerald-700 px-1.5 text-xs font-semibold text-white">{chat.unread_count}</span>}
@@ -1732,6 +1759,7 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
               </div>
             </div>
           </div>
+          <RequestButton workspace={requests} chat={{ id: selectedChat.id, name: displayName(selectedChat) }} />
           <span title={serviceTime} className={`flex shrink-0 items-center gap-1.5 rounded-full text-xs font-medium ${narrow ? 'mr-1 p-2' : 'px-3 py-2'} ${windowOpen ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}>
             <Clock3 aria-hidden size={15} />
             {narrow ? <>
@@ -1804,6 +1832,13 @@ function CloudInbox({ actor: initialActor }: { actor: ChatSendActor }) {
       </>}
     </section>
 
+    <ChatRequestsDialog workspace={requests} visit={async (row, signal) => {
+      const target = await fetchCloudChat(actor, row.chat_id, row.device_id, signal)
+      if (!target || signal.aborted || !channels.some(line => line.id === target.device_id)) return false
+      if (lineFilter && lineFilter !== row.device_id) setLineFilter(row.device_id)
+      openChat(target)
+      return true
+    }} />
     {dialog && (dialog === 'new' || (selectedChat && !selectedChat.cloud_address_retired_at)) && <TemplateDialog key={recipientKey || 'new'}
       addressCheck={loadingChannels ? 'loading' : dialog === 'reply' ? addressCheck : null}
       consentRequired={purpose => consentChecks.has(purpose + recipientKey)} onConsentRequired={(purpose, required) => {

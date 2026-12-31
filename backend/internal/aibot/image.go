@@ -55,7 +55,7 @@ En los demás casos usa safety=clear. Extrae en text únicamente información p�
 	if err != nil {
 		return "", ErrUnsafe
 	}
-	result, err := request(ctx, transport, key, body, 30*time.Second)
+	result, err := request(ctx, transport, key, body, 30*time.Second, 64<<10)
 	if err != nil {
 		return "", err
 	}

@@ -22,6 +22,7 @@ import { input, Note, quiet, secondary, TextField } from './BotFields'
 import { defaultBotModel, type AgentArticle } from './botStudio'
 import { AgentImagePicker, ImageThumb, ReadAgentImage } from './AgentImageLibrary'
 import { useAgentImages, maxImages, imageTitle, type ImageScope, type AgentImage } from './agentImages'
+import { SessionAgenda } from './SessionAgenda'
 import { newInstructionId } from './instructions'
 
 export type ListedEvent = { id: string; name: string; event_date: string; location?: string }
@@ -214,6 +215,7 @@ export function AgentAgenda({ account, user, profile, onChange, keyRevision }: A
             )
           })}
       </div>
+      <SessionAgenda profile={profile} onChange={onChange} />
       <AgentArticles account={account} user={user} keyRevision={keyRevision} profile={profile} onChange={onChange} />
     </>
   )

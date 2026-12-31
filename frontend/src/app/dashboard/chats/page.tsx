@@ -9,7 +9,9 @@ import { useOperationalDateFields } from '@/components/operational-date/useOpera
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Search, Plus, Pin, PinOff, RefreshCw, X, Trash2, CheckSquare, MessageCircle, Heart, ChevronDown, ChevronUp, MoreVertical, PanelRight, ListChecks, AlertTriangle, Loader2, RotateCcw, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
-import { subscribeWebSocket } from '@/lib/api'
+import { api, subscribeWebSocket } from '@/lib/api'
+import { useChatRequests } from '@/components/chat/useChatRequests'
+import { ChatRequestsDialog, ChatRequestsSection, RequestButton, RequestFilter } from '@/components/chat/ChatRequests'
 import { matchLoadedChats, useChatListSearch } from '@/components/chat/useChatListSearch'
 import { ChatInboxSession, matchesInboxAccount, matchesInboxEvent } from '@/components/chat/chatInboxSession'
 import { chatReactionRange, type ReactionRange } from '@/components/chat/chatReactionRange'
@@ -152,14 +154,14 @@ function ScopedChatsPage() {
   const viewStorageRef = useRef('')
   const viewTouchedRef = useRef(false)
   const setInboxView = (view: InboxView) => {
-    const nextView = chatKind === 'group' && view === 'pending' ? 'all' : view
+    const nextView = chatKind === 'group' && (view === 'pending' || view === 'requests') ? 'all' : view
     viewTouchedRef.current = true; setInboxViewState(nextView); if (viewStorageRef.current) localStorage.setItem(viewStorageRef.current, nextView)
   }
   const selectChatKind = (kind: 'all' | 'direct' | 'group') => {
     setChatKind(kind)
     if (kind === 'group') {
       viewTouchedRef.current = true
-      if (inboxView === 'pending') setInboxView('all')
+      if (inboxView === 'pending' || inboxView === 'requests') setInboxView('all')
     }
   }
   useEffect(() => {
@@ -173,7 +175,7 @@ function ScopedChatsPage() {
       viewStorageRef.current = key
       try {
         const stored = localStorage.getItem(key)
-        if (!viewTouchedRef.current && (stored === 'all' || stored === 'unread' || stored === 'pending')) setInboxViewState(stored)
+        if (!viewTouchedRef.current && (stored === 'all' || stored === 'unread' || stored === 'pending' || (stored === 'requests' && owner?.sessionScope))) setInboxViewState(stored)
       } catch { /* The current view still works without browser preferences. */ }
     }
     if (owner) restore(owner)
@@ -183,6 +185,7 @@ function ScopedChatsPage() {
   }, [owner])
   const filterUnread = inboxView === 'unread'
   const filterPending = inboxView === 'pending'
+  const filterRequests = inboxView === 'requests'
   const canonicalStatesRef = useRef(new Map<string, ChatState>())
   const deletedChatIdsRef = useRef(new Set<string>())
   const inboxRevisionRef = useRef(0)
@@ -370,7 +373,7 @@ function ScopedChatsPage() {
     queueAnchorRef.current = undefined
     listAnchorRef.current = null
     const saved = (!debouncedSearch && loadedInbox.current?.key === filterKey ? loadedInbox.current : firstPages.current.get(chatQueryKey))
-    const snapshot = saved && performance.now() - saved.received < SNAPSHOT_MAX_AGE_MS ? saved : null
+    const snapshot = !filterRequests && saved && performance.now() - saved.received < SNAPSHOT_MAX_AGE_MS ? saved : null
     const rows = snapshot
       ? reconcileInboxPage([], snapshot.rows.filter(row => !deletedChatIdsRef.current.has(row.id)).map(pins.project), canonicalStatesRef.current, inboxView, false)
       : debouncedSearch ? localMatches(debouncedSearch, sameFilters ? chatsRef.current : []) : []
@@ -429,6 +432,7 @@ function ScopedChatsPage() {
         setShowContactInfo(false)
         setCompactSurface('list')
       }
+      if (filterRequests && ids.includes(WITHOUT_DEVICE)) setInboxView('all')
       setFilterDevices(ids)
     }
     if (selectedChat && !matchesChatLine(ids, selectedChat.device_id)) navigateFromDetails(change)
@@ -774,6 +778,7 @@ function ScopedChatsPage() {
     appendChatLines(params, filterDevices)
     if (filterUnread) params.append('unread_only', 'true')
     if (filterPending) params.set('pending_only', 'true')
+    if (filterRequests) params.set('requests_only', 'true')
     if (debouncedSearch) params.append('search', debouncedSearch)
     if (filterHasReaction) {
       params.append('has_reaction', 'true')
@@ -786,7 +791,7 @@ function ScopedChatsPage() {
       if (until) params.append('reaction_until', until.toISOString())
     }
     return params
-  }, [chatKind, filterDevices, filterUnread, filterPending, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
+  }, [chatKind, filterDevices, filterUnread, filterPending, filterRequests, debouncedSearch, filterHasReaction, reactionFromMe, reactionEmojis, reactionRange, reactionCustomFrom, reactionCustomTo])
 
   const fetchChats = useCallback(async (reset: boolean = true, options: { silent?: boolean; after?: { id: string; waiting_since: string } } = {}) => {
     const requestScope = pins.scope
@@ -872,10 +877,12 @@ function ScopedChatsPage() {
         let nextCursor = data.next_cursor || ''
         if (reset && !options.after) {
           firstPageReady.current = true
-          const rows = newChats.filter(row => !deletedChatIdsRef.current.has(row.id))
-          firstPages.current.delete(requestQueryKey)
-          if (firstPages.current.size >= SNAPSHOT_LIMIT) firstPages.current.delete(firstPages.current.keys().next().value!)
-          firstPages.current.set(requestQueryKey, { rows, total, received: performance.now() })
+          if (!filterRequests) {
+            const rows = newChats.filter(row => !deletedChatIdsRef.current.has(row.id))
+            firstPages.current.delete(requestQueryKey)
+            if (firstPages.current.size >= SNAPSHOT_LIMIT) firstPages.current.delete(firstPages.current.keys().next().value!)
+            firstPages.current.set(requestQueryKey, { rows, total, received: performance.now() })
+          }
         }
         // Revalidate the whole loaded window, in bounded pages. Keeping omitted
         // rows blindly would retain chats that no longer match search/reactions.
@@ -946,7 +953,7 @@ function ScopedChatsPage() {
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pins.project, chatQueryKey, filterDevices, filterPending, debouncedSearch, inboxParameters])
+  }, [pins.project, chatQueryKey, filterDevices, filterPending, filterRequests, debouncedSearch, inboxParameters])
 
   const loadMoreChats = useCallback(() => {
     if (loading || loadingMore || !hasMore || previewing || searchPending) return
@@ -1026,6 +1033,10 @@ function ScopedChatsPage() {
     const generation = navigationGenerationRef.current
     const openDirect = (chat: Chat) => {
       if (navigationGenerationRef.current !== generation) return
+      if (openChatId && deviceId && (chat.id !== openChatId || chat.device_id !== deviceId)) {
+        setListFeedback('El chat ya no corresponde a la línea del enlace. Actualiza la bandeja.')
+        return
+      }
       const { clarinChatSurface: _surface, clarinChatId: _id, clarinChatDepth: _depth, ...rest } = window.history.state || {}
       window.history.replaceState(rest, '', '/dashboard/chats')
       compactHistoryDepthRef.current = 0
@@ -1134,6 +1145,11 @@ function ScopedChatsPage() {
   }, [])
 
   pinReconcileRef.current = scheduleChatReconciliation
+
+  const requests = useChatRequests(owner && !accessDenied.current ? {
+    accountId: owner.account_id, userId: owner.id, scope: owner.scope || pins.scope, sessionScope: owner.sessionScope,
+  } : null, 'whatsapp_web', filterDevices, virtualRows.map(item => visibleChats[item.index]?.id).filter(Boolean),
+  () => { if (filterRequests) scheduleChatReconciliation() }, !historyOnly && chatKind !== 'group')
 
   const disconnected = useRef(false)
   // WebSocket for List Updates
@@ -1582,6 +1598,7 @@ function ScopedChatsPage() {
                 <h2>Chats</h2>
                 <DeviceSelector devices={devices} selectedDeviceIds={filterDevices} onDeviceChange={changeDeviceFilter} className={`${styles.line} min-w-0 flex-1`} compact />
                 <TeamPresence />
+                <RequestButton workspace={requests} />
                 <button ref={toolbarMenuTriggerRef} type="button" onClick={() => setShowToolbarMenu(value => !value)} className="grid size-10 shrink-0 place-items-center focus-visible:ring-2 focus-visible:ring-emerald-600" aria-label="Más acciones de chats" aria-haspopup="menu" aria-expanded={showToolbarMenu}>
                   {syncingGroups ? <Loader2 className="size-5 animate-spin" /> : <MoreVertical className="size-5" />}
                 </button>
@@ -1624,6 +1641,8 @@ function ScopedChatsPage() {
             {!collapseMobileListToolbar && <div className={styles.filters}>
               <div role="group" aria-label="Vista de la bandeja">
                 {([['all', 'Todos'], ['unread', 'No leídos'], ['pending', 'Pendientes']] as const).map(([view, label]) => <button key={view} type="button" onClick={() => setInboxView(view)} disabled={chatKind === 'group' && view === 'pending'} aria-describedby={chatKind === 'group' && view === 'pending' ? 'group-pending-hint' : undefined} aria-pressed={inboxView === view} title={view === 'pending' ? 'Primero quienes esperan más tiempo. Leer no marca la conversación como atendida.' : undefined}>{label}</button>)}
+                <RequestFilter workspace={requests} selected={filterRequests} disabled={chatKind === 'group' || historyOnly}
+                  onClick={() => setInboxView('requests')} />
               </div>
               <ChatKindSelector value={chatKind} onChange={selectChatKind} />
             </div>}
@@ -1690,8 +1709,8 @@ function ScopedChatsPage() {
               <div className="w-14 h-14 rounded-2xl bg-slate-100 flex items-center justify-center mb-4">
                 <MessageCircle className="w-7 h-7 text-slate-400" />
               </div>
-              <h3 className="text-sm font-semibold text-slate-700 mb-1">{searchTerm.trim() ? 'No se encontraron chats' : filterPending ? 'No hay conversaciones pendientes' : filterUnread ? 'Todo leído' : 'No se encontraron chats'}</h3>
-              <p className="text-xs leading-5 text-slate-500 max-w-[220px]">{previewing ? 'Escribe al menos dos caracteres para buscar en toda la bandeja.' : searchTerm.trim() ? 'Prueba con otro nombre o número.' : filterUnread ? chatKind === 'group' ? 'Los grupos sin mensajes por leer salen de esta vista.' : 'Los mensajes ya leídos salen de esta vista. Revisa Pendientes para ver a quién falta responder.' : filterPending ? 'Las conversaciones que requieran atención aparecerán aquí.' : 'Prueba con otra búsqueda o desactiva algún filtro para ampliar los resultados.'}</p>
+              <h3 className="text-sm font-semibold text-slate-700 mb-1">{searchTerm.trim() ? 'No se encontraron chats' : filterRequests ? 'Sin solicitudes por revisar' : filterPending ? 'No hay conversaciones pendientes' : filterUnread ? 'Todo leído' : 'No se encontraron chats'}</h3>
+              <p className="text-xs leading-5 text-slate-500 max-w-[220px]">{previewing ? 'Escribe al menos dos caracteres para buscar en toda la bandeja.' : searchTerm.trim() ? 'Prueba con otro nombre o número.' : filterUnread ? chatKind === 'group' ? 'Los grupos sin mensajes por leer salen de esta vista.' : 'Los mensajes ya leídos salen de esta vista. Revisa Pendientes para ver a quién falta responder.' : filterRequests ? 'Las personas que completen una solicitud aparecerán aquí hasta que el equipo la revise.' : filterPending ? 'Las conversaciones que requieran atención aparecerán aquí.' : 'Prueba con otra búsqueda o desactiva algún filtro para ampliar los resultados.'}</p>
             </div>
             ) : (
                 <div style={{ height: chatVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
@@ -1731,7 +1750,7 @@ function ScopedChatsPage() {
                         role="button"
                         tabIndex={0}
                         aria-current={selectedChat?.id === chat.id ? 'true' : undefined}
-                        aria-label={`Conversación con ${getChatDisplayName(chat)}`}
+                        aria-label={'Conversación con ' + getChatDisplayName(chat) + (requests.markers.counts[chat.id] ? ', solicitudes por revisar: ' + requests.markers.counts[chat.id] : '')}
                         data-checked={selectionMode && selectedChats.has(chat.id)}
                         data-open={openRowMenuId === chat.id || undefined}
                         className={styles.row}
@@ -1748,7 +1767,7 @@ function ScopedChatsPage() {
                           </label>
                         )}
 
-                        <ChatListRowContent chat={chat} query={search.preview}
+                        <ChatListRowContent chat={chat} query={search.preview} requestCount={requests.markers.counts[chat.id]}
                           showLine={filterDevices.length !== 1}
                           ambiguous={ambiguousChats.has(chat.id)}
                           statuses={selectionMode ? undefined : statuses.get(chat.id)}
@@ -1869,7 +1888,7 @@ function ScopedChatsPage() {
 	                }}
 	                contactInfoOpen={showContactInfo}
 	                onRequestDelete={() => requestSingleChatDeletion(selectedChat)}
-	                isActive={Boolean(participantChat) || (compactSurface !== 'list' && (layoutMode !== 'compact' || compactSurface === 'conversation'))}
+	                isActive={!requests.target && (Boolean(participantChat) || (compactSurface !== 'list' && (layoutMode !== 'compact' || compactSurface === 'conversation')))}
 	                onRead={reconcileChatUnread}
                   focusRequest={composerFocusRequest}
                   attentionMode={filterPending}
@@ -1916,6 +1935,7 @@ function ScopedChatsPage() {
             {isGroupChat(selectedChat) ? <GroupDetailsPanel ref={groupPanelRef} sender={groupSender} chat={selectedChat} suspended={Boolean(participantChat)} onOpenChat={changeParticipantChat} onClose={() => returnFromCompactSurface('details')} /> : <ContactPanel
               ref={contactPanelRef}
               chatId={selectedChat.id}
+              requests={<ChatRequestsSection workspace={requests} chatID={selectedChat.id} />}
               isOpen={true}
               onClose={() => returnFromCompactSurface('details')}
               onFocusConversation={focusConversation}
@@ -1933,7 +1953,7 @@ function ScopedChatsPage() {
           <div className="flex min-h-14 shrink-0 items-center justify-between border-b border-slate-200 px-4">
             <div className="min-w-0">
               <h2 id="mobile-chat-filters-title" className="font-bold text-slate-900">Filtros de chats</h2>
-              <p className="text-xs text-slate-500">{inboxView === 'pending' ? 'Vista de pendientes' : inboxView === 'unread' ? 'Vista de no leídos' : 'Todas las conversaciones'}</p>
+              <p className="text-xs text-slate-500">{filterRequests ? 'Solicitudes por revisar' : inboxView === 'pending' ? 'Vista de pendientes' : inboxView === 'unread' ? 'Vista de no leídos' : 'Todas las conversaciones'}</p>
             </div>
             <button type="button" onClick={() => setShowMobileFilters(false)} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500" aria-label="Cerrar filtros"><X className="h-5 w-5" /></button>
           </div>
@@ -1998,6 +2018,19 @@ function ScopedChatsPage() {
       />
 
       {statuses.viewer && <ContactStatusViewer {...statuses.viewer} />}
+      <ChatRequestsDialog workspace={requests} visit={async (row, signal) => {
+        const result = await api<{ chat: Chat; chat_state?: ChatState }>('/api/chats/' + encodeURIComponent(row.chat_id), {
+          method: 'GET', signal, cache: 'no-store', verifyAccess: true,
+        })
+        const chat = result.data?.chat
+        if (!result.success || !chat || signal.aborted || pins.scope !== getAuthScope() || accessDenied.current ||
+            !matchesInboxAccount(accountRef.current, result.data, chat) || chat.id !== row.chat_id || chat.device_id !== row.device_id) return false
+        const opened = openChat(applyChatState(chat, result.data?.chat_state), true, false)
+        // The central inbox spans all lines. Only adjust an incompatible
+        // filter after the current contact panel has allowed navigation.
+        if (opened && !matchesChatLine(filterDevices, row.device_id)) setFilterDevices([row.device_id])
+        return opened
+      }} />
       <OwnStatusesCenter
         open={showOwnStatuses}
         devices={devices}

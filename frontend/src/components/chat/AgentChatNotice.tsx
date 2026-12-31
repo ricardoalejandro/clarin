@@ -14,7 +14,7 @@ import { ChatAgentMode, type ChatAgentAction } from './ChatAgentMode'
 import { sendActorIsCurrent, type ChatSendActor } from './useChatSendActor'
 
 type Conversation = {
-  id: string; bot_id: string; publication_id: string; agent_name: string; phone: string; version: string
+  id: string; bot_id: string; publication_id: string; agent_name: string; phone: string; private_jid?: string; version: string
   state: keyof typeof attentionLabels; pause_until?: string
   handoff_reason?: string; handoff_status?: string; confirmation_expires_at?: string; processing?: boolean
 }
@@ -50,7 +50,7 @@ export function AgentChatNotice({ actor, chat, last, ...mode }: Props) {
   if (!owner?.canManageAIAgents || owner.id !== actor.userId || owner.account_id !== actor.accountId ||
     owner.scope !== actor.scope || !sendActorIsCurrent(actor) || (chat.account_id && chat.account_id !== actor.accountId) ||
     !uuid.test(chat.id) || !chat.device_id || chat.kind === 'group' || chat.is_archived || chat.lead_is_blocked ||
-    chat.binding_state === 'conflict' || !/^[1-9]\d{6,14}@s\.whatsapp\.net$/.test(chat.jid)) return null
+    chat.binding_state === 'conflict' || !/^(?:[1-9]\d{6,14}@s\.whatsapp\.net|[1-9]\d{0,31}@lid)$/.test(chat.jid)) return null
   const turn = last && !last.send_phase && (!last.chat_id || last.chat_id === chat.id) ? last.id : chat.last_message_at
   return <Notice key={[actor.scope, actor.sessionScope, actor.accountId, actor.userId, chat.device_id, chat.id, chat.binding_revision, chat.jid].join(':')}
     owner={actor} id={chat.id} jid={chat.jid} turn={turn} {...mode} />
@@ -160,7 +160,7 @@ function Notice({ owner, id, jid, turn, modeTarget, compact, onOpenMode }: ModeP
         }
         const next = response.data?.conversation
         if (!response.success || response.data?.success === false || response.data?.account_id !== accountId || next === undefined ||
-          (next !== null && (next.id !== id || next.phone + '@s.whatsapp.net' !== jid ||
+          (next !== null && (next.id !== id || (next.phone ? next.phone + '@s.whatsapp.net' : next.private_jid) !== jid ||
           !uuid.test(next.bot_id) || !uuid.test(next.publication_id) || typeof next.agent_name !== 'string' ||
           !/^[0-9a-f]{64}$/.test(next.version) || !Object.hasOwn(attentionLabels, next.state)))) {
           unavailable()
@@ -268,7 +268,7 @@ function Notice({ owner, id, jid, turn, modeTarget, compact, onOpenMode }: ModeP
   const transferred = row?.state === 'handoff'
   const Icon = error ? RefreshCw : !detail ? CheckCircle2 : row?.state === 'protected' || row?.state === 'excluded' ? ShieldCheck : row?.state === 'pending' ? Clock3 : Headphones
   const until = row?.pause_until && Number.isFinite(Date.parse(row.pause_until)) ? conversationTime(row.pause_until, Date.now()) : ''
-  const label = transferred || row?.state === 'human' ? 'Equipo · ' + (until ? 'Hasta ' + until : '24 h') : row?.agent_name || 'Agente'
+  const label = transferred || row?.state === 'human' ? 'Equipo · ' + (until ? 'Hasta ' + until : transferred ? 'Hasta reanudar' : '24 h') : row?.agent_name || 'Agente'
   return <>
     {mode}
     {toast}
@@ -295,7 +295,7 @@ function Notice({ owner, id, jid, turn, modeTarget, compact, onOpenMode }: ModeP
           {busy && <Loader2 size={15} className="motion-safe:animate-spin" aria-hidden />}{busy ? 'Reanudando…' : 'Reanudar agente'}
         </button>
       </>}>
-      <p data-operational-confirmation className="text-sm leading-6 text-slate-700">El agente podrá responder por WhatsApp a los próximos mensajes de <strong>+{row.phone}</strong> en este chat. Los mensajes anteriores no se reenviarán.</p>
+      <p data-operational-confirmation className="text-sm leading-6 text-slate-700">El agente podrá responder por WhatsApp a los próximos mensajes de <strong>{row.phone ? '+' + row.phone : 'este contacto sin número visible'}</strong> en este chat. Los mensajes anteriores no se reenviarán.</p>
     </AdminFormDialog>}
   </>
 }

@@ -3,7 +3,7 @@
 import { Portrait, characters, CharacterPicker } from './AgentIdentity'
 import { channelLimitError, dailyMax, legacyAgentMax } from './agentLimits'
 import type { ReactNode } from 'react'
-import { BookOpen, Bot, BriefcaseBusiness, Check, ChevronRight, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
+import { Bot, BriefcaseBusiness, Check, ChevronRight, ExternalLink, MessageCircleHeart, MessageSquareText, QrCode, RefreshCw, ShieldCheck, Smile, Sparkles, UserRoundCheck, Zap, type LucideIcon } from 'lucide-react'
 import { botStatus, lineReason, modelChoices, parsePilot, providerName, starterProfiles, type Assistant, type ChannelDraft, type Profile, type Snapshot } from './botStudio'
 
 export const button = 'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-[13px] font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
@@ -73,7 +73,16 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
     {onDesign && <button type="button" className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-left text-emerald-900 hover:bg-emerald-100" onClick={onDesign}>
       <Sparkles size={17} className="shrink-0" /><span className="flex-1 font-semibold">Configurar por chat</span><ChevronRight size={15} />
     </button>}
-    {!profile.personality && !profile.topics && !profile.boundaries && <div className="grid grid-cols-3 items-center gap-1.5 rounded-xl bg-slate-50 p-2.5">
+    {profile.voice && <details className="group rounded-xl border border-emerald-100 bg-emerald-50/60 px-3 text-emerald-950">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-xs font-semibold">
+        <MessageCircleHeart size={16} className="shrink-0 text-emerald-700" aria-hidden />
+        <span className="flex-1">Personalidad interna · Nueva Acrópolis</span>
+        <span className="group-open:hidden">Ver estilo</span>
+        <ChevronRight size={14} aria-hidden className="group-open:rotate-90" />
+      </summary>
+      <p className="pb-3 text-xs leading-5">Versión {profile.voice.split('@')[1]}. Se presenta al saludar, atiende la consulta desde el primer mensaje y usa un tono cálido con emojis discretos. Puedes complementar el estilo aquí. Las reglas de atención y los datos de la filial se editan por separado.</p>
+    </details>}
+    {!profile.voice && !profile.personality && !profile.topics && !profile.boundaries && <div className="grid grid-cols-3 items-center gap-1.5 rounded-xl bg-slate-50 p-2.5">
       <span className="col-span-3 mb-0.5 text-xs font-medium text-slate-600">Empezar con un ejemplo</span>
       {starterProfiles.map(item => <button key={item.title} type="button" className={button + ' border border-slate-200 bg-white !px-1 text-xs text-slate-700 hover:border-emerald-500 hover:text-emerald-800'} onClick={() => onChange(item.profile)}>{item.title}</button>)}
     </div>}
@@ -98,22 +107,19 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
     </fieldset>
     <fieldset>
       <legend className="mb-1.5 font-semibold text-slate-800">Tono de voz</legend>
-      <div className="grid grid-cols-3 gap-2 max-[460px]:[&>button]:flex-col max-[460px]:[&>button]:px-0.5">
+      <div className={'grid gap-2 max-[460px]:[&>button]:flex-col max-[460px]:[&>button]:px-0.5 ' +
+        (profile.voice ? (wide ? 'grid-cols-4' : 'grid-cols-2') : 'grid-cols-3')}>
+        {profile.voice && <Choice active={profile.tone === 'inherit'} onSelect={() => onChange({ tone: 'inherit' })} icon={MessageCircleHeart} label="Heredado" />}
         {tones.map(tone => <Choice key={tone.value} active={profile.tone === tone.value} onSelect={() => onChange({ tone: tone.value })} icon={tone.icon} label={tone.label} />)}
       </div>
+      {profile.voice && <p className="mt-1.5 text-xs leading-5 text-slate-500">
+        {profile.tone === 'inherit' ? 'Se usa el tono de Nueva Acrópolis.' : 'Tu elección de tono tiene prioridad sobre el estilo de la base.'}
+      </p>}
     </fieldset>
-    <TextField label="Personalidad" hint="Cómo se presenta, qué lenguaje usa y cómo guía cada conversación." value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
+    <TextField label={profile.voice ? 'Matices de tu filial' : 'Personalidad'} optional={!!profile.voice} hint={profile.voice ? 'Añade preferencias de trato para esta filial.' : 'Cómo se presenta, qué lenguaje usa y cómo guía cada conversación.'} value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
     <TextField label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
     <TextField label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
     <Note icon={UserRoundCheck}>El agente siempre pide confirmación antes de pasar la consulta al equipo. Personaliza la pregunta y el aviso en Atención humana.</Note>
-  </>
-}
-
-export function KnowledgeFields({ profile, onChange }: { profile: Profile; onChange: (fields: Partial<Profile>) => void }) {
-  return <>
-    <Note icon={BookOpen}>Agrega información que se pueda compartir con clientes. Se envía a OpenAI con cada consulta. Evita claves y datos privados.</Note>
-    <TextField label="Información verificada" hint={'Incluye respuestas frecuentes, procedimientos y condiciones vigentes.\n\nEj. Atendemos de lunes a viernes, de 9 a 18 h (Lima). Las citas se solicitan con 24 h de anticipación.'} value={profile.knowledge} onChange={knowledge => onChange({ knowledge })} max={8000} rows={5} />
-    <p className="text-xs leading-5 text-slate-500">Usa Agenda para vincular eventos o programar información temporal.</p>
   </>
 }
 
@@ -166,7 +172,7 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
           const Icon = item.provider === 'whatsapp_web' ? QrCode : MessageSquareText
           return <label key={item.device_id} className={'flex min-w-0 items-center gap-2 rounded-xl border p-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-emerald-600 ' +
             (reason ? 'border-slate-200 bg-slate-50 text-slate-500' : selected ? 'cursor-pointer border-emerald-600 bg-emerald-50/70 text-emerald-900' : 'cursor-pointer border-slate-200 text-slate-800 hover:bg-slate-50')}>
-            <input className="sr-only" type="radio" name="bot-device" checked={selected} disabled={!!reason} onChange={() => onChange({ device: item.device_id })} />
+            <input className="sr-only" type="radio" name="bot-device" checked={selected} disabled={!!reason} onChange={() => onChange({ device: item.device_id, privateIDs: false })} />
             <Icon aria-hidden size={18} className="shrink-0" />
             <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{item.name || providerName(item.provider)}</span>
@@ -189,7 +195,7 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
     <fieldset>
       <legend className="mb-1.5 font-semibold text-slate-800">2. A quién responde</legend>
       <div className="grid grid-cols-2 gap-2">
-        <Choice label="Solo pruebas" hint="De 1 a 10 números" icon={ShieldCheck} active={draft.audience === 'pilot'} onSelect={() => onChange({ audience: 'pilot' })} />
+        <Choice label="Solo pruebas" hint="De 1 a 10 números" icon={ShieldCheck} active={draft.audience === 'pilot'} onSelect={() => onChange({ audience: 'pilot', privateIDs: false })} />
         <Choice label="Todos" hint="Chats privados" icon={MessageCircleHeart} active={draft.audience === 'all'} onSelect={() => onChange({ audience: 'all' })} />
       </div>
     </fieldset>
@@ -198,6 +204,14 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       <textarea value={draft.recipients} rows={2} maxLength={250} onChange={e => onChange({ recipients: e.target.value })} className={input + ' resize-y font-normal'} placeholder="+51 900 000 001, +51 900 000 002" />
       <span className={'block text-xs font-normal leading-5 ' + (draft.recipients && pilot.error ? 'text-rose-700' : 'text-slate-500')}>{draft.recipients && pilot.error || 'Hasta 10 números con código de país, separados por comas.'}</span>
     </label> : <Note icon={ShieldCheck} warn>Atenderá los mensajes privados de texto, salvo las excepciones, en {line?.phone ? <strong>+{line.phone}</strong> : 'esta línea'}. No inicia conversaciones ni envía mensajes masivos.</Note>}
+    {draft.audience === 'all' && line?.provider === 'whatsapp_web' && (
+      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 hover:border-emerald-300 focus-within:ring-2 focus-within:ring-emerald-100">
+        <input type="checkbox" checked={!!draft.privateIDs} onChange={e => onChange({ privateIDs: e.target.checked })} className="mt-0.5 size-4 shrink-0 accent-emerald-700" />
+        <span className="text-sm font-semibold text-slate-800">Incluir chats sin número visible
+          <span className="mt-1 block text-xs font-normal leading-5 text-slate-600">Solo si WhatsApp verifica la identidad del chat. Cuando hay números excluidos, estos chats quedan en manos del equipo.</span>
+        </span>
+      </label>
+    )}
     {exclusions}
     <div>
       <label className="flex flex-wrap items-center justify-between gap-2 text-slate-800">
@@ -210,7 +224,7 @@ export function ChannelFields({ bot, snapshot, draft, onChange, onDevices, onRef
       {limitError && <p role="alert" className="mt-1 text-xs text-rose-700">{limitError}</p>}
       {onLimits && <button type="button" className={quiet + ' -mb-2 -ml-2 !px-2 !text-emerald-700'} onClick={onLimits}>Configurar límites<ChevronRight size={14} aria-hidden /></button>}
     </div>
-    <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el agente se pausa 24 h en ese chat.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
+    <Note icon={UserRoundCheck}>Solo mensajes nuevos de texto en chats privados. Si responde una persona o hay una derivación, el agente dejará ese chat en manos del equipo. Puedes reanudarlo desde Chats.{line?.provider === 'whatsapp_cloud_api' && ' En Chat API se respeta la ventana de atención de Meta.'}</Note>
     {bot && <Activity bot={bot} />}
   </>
 }

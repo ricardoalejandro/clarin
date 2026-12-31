@@ -151,7 +151,7 @@ func TestVersionedPostgres(t *testing.T) {
         CREATE TABLE contacts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),account_id uuid,custom_name text, name text, last_name text, short_name text, push_name text, company text, UNIQUE(account_id,id));
         CREATE TABLE whatsapp_opt_ins(account_id uuid,phone varchar(30),UNIQUE(account_id,phone));
         -- Include the pre-existing Cloud routing fields used by cloud_guard_phone_insert.
-        CREATE TABLE chats(canonical_chat_id uuid, name text,id uuid, account_id uuid, device_id uuid,
+        CREATE TABLE chats(canonical_chat_id uuid, contact_id uuid, binding_revision bigint, name text,id uuid, account_id uuid, device_id uuid,
             channel_key varchar(150) NOT NULL DEFAULT 'whatsapp_web', jid varchar(255) NOT NULL, UNIQUE(account_id,id));
         CREATE TABLE devices(account_id uuid,id uuid, waba_id varchar(100), UNIQUE(account_id,id));
         CREATE TABLE whatsapp_conversation_owners(account_id uuid,id uuid, UNIQUE(account_id,id));
@@ -291,6 +291,7 @@ func TestVersionedPostgres(t *testing.T) {
 		AND NOT EXISTS(SELECT FROM schema_migrations WHERE id='202701060001_observation_format')
 		AND NOT EXISTS(SELECT FROM goose_db_version WHERE version_id=202701060001)`)
 	exec(`ALTER TABLE program_session_observations DROP COLUMN formatted`)
+	exec(previousAgentData)
 	done := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- MigratePending(ctx, db, "qa-first") }()
@@ -320,6 +321,13 @@ func TestVersionedPostgres(t *testing.T) {
 	check(`SELECT count(*)=1 FROM goose_db_version WHERE version_id=202701060001 AND is_applied`)
 	check(`SELECT count(*)=1 FROM schema_migrations WHERE id='202701060001_observation_format'`)
 	check(migrationChecks["202701060001_observation_format"])
+	check(aiChatRequestsMigrationCheck)
+	check(aiAgentCatalogMigrationCheck)
+	check(preservedAgentData)
+	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202701070001,202701070002) AND is_applied`)
+	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202701070001_ai_chat_requests','202701070002_ai_agent_catalog')`)
+	check(`SELECT NOT EXISTS(SELECT FROM accounts WHERE ai_nueva_acropolis_enabled)`)
+	check(`SELECT NOT EXISTS(SELECT FROM ai_chat_requests)`)
 	check(`SELECT count(*)=2 FROM goose_db_version WHERE version_id IN (202612240001,202612240002) AND is_applied`)
 	check(`SELECT count(*)=2 FROM schema_migrations WHERE id IN ('202612240001_whatsapp_transport_identity','202612240002_whatsapp_private_history_jobs')`)
 	check(`SELECT count(*)=0 FROM messages WHERE wa_inbound_lid IS NOT NULL`)
@@ -466,8 +474,11 @@ func TestVersionedPostgres(t *testing.T) {
 		t.Fatal("unexpected trusted-device default accepted")
 	}
 	exec(`ALTER TABLE accounts ALTER COLUMN trusted_session_idle_timeout_minutes SET DEFAULT 10080`)
+	check(preservedAgentData)
 	exec(`DELETE FROM accounts WHERE id IN ('00000000-0000-4000-8000-000000000067', '00000000-0000-4000-8000-000000000068',
 		'00000000-0000-4000-8000-000000000069', '00000000-0000-4000-8000-000000000070')`)
+	check(`SELECT NOT EXISTS(SELECT FROM ai_bot_chat_controls)
+		AND NOT EXISTS(SELECT FROM ai_bot_publications) AND NOT EXISTS(SELECT FROM ai_bots)`)
 	check(`SELECT NOT EXISTS (SELECT FROM account_trusted_session_policies)`)
 	check(`SELECT count(*)=2 AND bool_and(mode='strict') FROM event_membership_policy_state`)
 	check(`SELECT reconnect_binding IS NULL FROM mcp_event_code_grants`)
@@ -524,6 +535,17 @@ func TestVersionedPostgres(t *testing.T) {
 	t.Run("previous contacts release startup", func(t *testing.T) { checkPreviousStartup(t, 202612310001) })
 	t.Run("previous agents release startup", func(t *testing.T) { checkPreviousStartup(t, 202701050001) })
 	t.Run("previous limits release startup", func(t *testing.T) { checkPreviousStartup(t, 202701060001) })
+	t.Run("previous observation release startup", func(t *testing.T) { checkPreviousStartup(t, 202701070001) })
+	exec(`ALTER INDEX ai_chat_requests_pending RENAME TO missing_queue`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("absent pending request index accepted")
+	}
+	exec(`ALTER INDEX missing_queue RENAME TO ai_chat_requests_pending;
+		ALTER TABLE accounts ALTER COLUMN ai_nueva_acropolis_enabled SET DEFAULT true`)
+	if _, err := MigrationStatus(ctx, db); err == nil {
+		t.Fatal("automatic access to the agent catalogue accepted")
+	}
+	exec(`ALTER TABLE accounts ALTER COLUMN ai_nueva_acropolis_enabled SET DEFAULT false`)
 	exec(`ALTER TABLE mcp_direct_sends DISABLE TRIGGER mcp_require_owner_delivery`)
 	if _, err := MigrationStatus(ctx, db); err == nil {
 		t.Fatal("disabled owner delivery guard accepted")

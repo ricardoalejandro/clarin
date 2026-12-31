@@ -175,25 +175,31 @@ func (r *BotRepository) StageAIImage(ctx context.Context, actor AIBotActor, a AI
 }
 
 func (r *BotRepository) CommitAIImage(ctx context.Context, actor AIBotActor, a AIImage) error {
+	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
+		if err := lockAIImageStorage(ctx, tx, actor.Account); err != nil {
+			return err
+		}
+		return commitAIImageTx(ctx, tx, actor, a)
+	})
+}
+
+// Caller holds both the account and library locks. Imports publish the
+// entire batch and the destination draft in this same transaction.
+func commitAIImageTx(ctx context.Context, tx pgx.Tx, actor AIBotActor, a AIImage) error {
 	if !a.valid() || a.Account != actor.Account || a.User != actor.User {
 		return ErrAIImage
 	}
-	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
-		if err := lockAIImageStorage(ctx, tx, a.Account); err != nil {
-			return err
-		}
-		if err := aiChanged(tx.Exec(ctx, `UPDATE ai_agent_images SET status='ready',cleanup_after=NULL
+	if err := aiChanged(tx.Exec(ctx, `UPDATE ai_agent_images SET status='ready',cleanup_after=NULL
     WHERE account_id=$1 AND id=$2 AND user_id=$3 AND media_asset_id=$4 AND digest=$5 AND extension=$6
       AND status='uploading' AND cleanup_after>now()`, a.Account, a.ID, a.User, a.Asset, a.Digest, a.Ext)); err != nil {
-			return err
-		}
-		if err := aiChanged(tx.Exec(ctx, `UPDATE media_assets SET status='active',updated_at=now() WHERE account_id=$1 AND id=$2
+		return err
+	}
+	if err := aiChanged(tx.Exec(ctx, `UPDATE media_assets SET status='active',updated_at=now() WHERE account_id=$1 AND id=$2
    AND object_key=$3 AND content_hash=$4 AND status='ai_upload_pending'`, a.Account, a.Asset, a.ObjectKey(), a.hash())); err != nil {
-			return err
-		}
-		return aiChanged(tx.Exec(ctx, `UPDATE storage_objects SET status='active',next_delete_at=NULL,updated_at=now()
+		return err
+	}
+	return aiChanged(tx.Exec(ctx, `UPDATE storage_objects SET status='active',next_delete_at=NULL,updated_at=now()
    WHERE account_id=$1 AND object_key=$2 AND source='ai_agent' AND status='ai_upload_pending'`, a.Account, a.ObjectKey()))
-	})
 }
 
 // Release a library reference only. Existing chats and inventory still

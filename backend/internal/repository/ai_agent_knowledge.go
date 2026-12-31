@@ -140,6 +140,16 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 		}
 	}
 	day := now.In(aiLima).Format(time.DateOnly)
+	conv := &p.RuntimeConversation
+	conv.Today = day
+	conv.Sessions = nil
+	for _, slot := range p.Sessions {
+		at, err := time.Parse(time.RFC3339, slot.StartsAt)
+		if !slot.Disabled && err == nil && at.After(now) {
+			slot.StartsAt = at.In(aiLima).Format(time.RFC3339)
+			conv.Sessions = append(conv.Sessions, slot)
+		}
+	}
 	type article struct {
 		Title      string `json:"title"`
 		Text       string `json:"text"`
@@ -164,6 +174,11 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 		}
 	}
 	for _, e := range events {
+		if e.EventDate.After(now) {
+			conv.Sessions = append(conv.Sessions, domain.AIAgentSession{
+				ID: e.ID, ActivityID: "event/" + e.ID, Title: e.Name, Location: e.Location, StartsAt: e.EventDate.Format(time.RFC3339),
+			})
+		}
 		e.ID = ""
 		data.Events = append(data.Events, e)
 	}
@@ -173,7 +188,12 @@ func resolveAgentKnowledge(ctx context.Context, q aiBotControlQuery, account uui
 	}
 	p.RuntimeKnowledge = string(raw)
 	version := ""
-	if len(p.Articles) > 0 || len(p.EventIDs) > 0 {
+	if len(p.Articles) > 0 || len(p.EventIDs) > 0 || len(p.Sessions) > 0 || len(p.KnowledgeEntries) > 0 {
+		resolved, err := json.Marshal([]any{conv.Sessions, p.KnowledgeEntries})
+		if err != nil {
+			return nil, "", err
+		}
+		raw = append(raw, resolved...)
 		// A replacement with identical captions must still invalidate history.
 		if len(p.RuntimeImageIDs) > 0 {
 			raw = append(raw, strings.Join(p.RuntimeImageIDs, ",")...)

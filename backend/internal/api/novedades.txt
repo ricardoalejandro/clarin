@@ -1,3 +1,15 @@
+## 2026-12-31 · v1.0.83
+
+### Solicitudes en Chats
+- El portapapeles violeta indica cuántas personas esperan revisión en cada chat. Usa el filtro Solicitudes o abre la bandeja para buscar por actividad, fecha, línea o agente.
+- Cada acompañante tiene su propia ficha. Puedes revisar a una persona mientras otra completa sus datos. Si llega una corrección, vuelve a quedar pendiente solo la ficha que cambió.
+- El agente sigue atendiendo preguntas después de recibir la solicitud. Si el cliente acepta hablar con una persona, el chat queda en manos del equipo hasta que decidas reanudarlo.
+
+### Clarín Agents
+- Prepara un agente desde cero, desde un archivo o con la plantilla de Nueva Acrópolis en cuentas habilitadas. La personalidad y las reglas se pueden copiar por separado.
+- En Configurar con IA puedes adjuntar capturas, ampliar el editor y revisar cada cambio antes de aplicarlo. El modelo de diseño se elige por separado del que responde en WhatsApp.
+- Organiza la información en entradas y reúne varias fechas de una charla en Agenda. En la prueba privada puedes ensayar con datos ficticios, con o sin teléfono visible, sin enviar mensajes a WhatsApp.
+
 ## 2026-12-29 · v1.0.82
 
 ### Estudio Meta

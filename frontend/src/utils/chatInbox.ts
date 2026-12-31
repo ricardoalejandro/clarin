@@ -1,7 +1,9 @@
 import { compareChatPins, applyChatPin, pinSnapshot } from './chatPins'
 import type { Chat, ChatState, Message } from '@/types/chat'
 
-export type InboxView = 'all' | 'unread' | 'pending'
+// Request membership comes from the authorized server query. Message and
+// unread events alone can neither add nor remove a chat from this view.
+export type InboxView = 'all' | 'unread' | 'pending' | 'requests'
 export function mergeMessageSender(incoming: Message['sender'], existing: Message['sender']) {
   if (incoming?.user_id || existing?.user_id) return incoming?.user_id ? incoming : existing
   return existing?.origin === 'ai_bot' && incoming?.origin !== 'ai_bot' ? existing : incoming || existing

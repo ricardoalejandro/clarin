@@ -19,13 +19,14 @@ function setup(profile = blankProfile, account = snapshot) {
   const onPending = vi.fn()
   const onApply = vi.fn()
   const onKey = vi.fn()
-  const ui = (current: Profile) => <DesignChat profile={current} snapshot={account} visible busy={false} sending={false}
+  const ui = (current: Profile, revision = 8, recoveredRevision?: number) => <DesignChat profile={current} snapshot={account} visible busy={false} sending={false}
+    revision={revision} recoveredRevision={recoveredRevision}
     stale={false} onAsk={onAsk} onPending={onPending} onKey={onKey} onApply={onApply} />
   const view = render(ui(profile))
   const input = screen.getByLabelText('Instrucciones para configurar el asistente')
   const submit = screen.getByLabelText('Enviar instrucciones a OpenAI')
   fireEvent.change(input, { target: { value: question } })
-  return { input, submit, onApply, onAsk, onPending, onKey, update: (newProfile: Profile) => view.rerender(ui(newProfile)) }
+  return { input, submit, onApply, onAsk, onPending, onKey, update: (newProfile: Profile, revision?: number, recoveredRevision?: number) => view.rerender(ui(newProfile, revision, recoveredRevision)) }
 }
 
 describe('Asistente de configuración', () => {
@@ -36,12 +37,30 @@ describe('Asistente de configuración', () => {
   const original = { ...proposed, instructions: [first, paused] }
   const suggestion = { ...original, instructions: [updated, paused, added] }
 
+  it('conserva la propuesta de texto solo al recuperar una copia local de la revisión exacta', async () => {
+    const { submit, onAsk, update, onApply } = setup(original)
+    onAsk.mockResolvedValueOnce(response(suggestion))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    const apply = screen.getByRole('button', { name: 'Aplicar al borrador' })
+    update(original, 9)
+    expect(apply).toBeDisabled()
+    update(original, 0, 7)
+    expect(apply).toBeDisabled()
+    update({ ...original, knowledge: 'Otra agenda' }, 0, 8)
+    expect(apply).toBeDisabled()
+    update(original, 0, 8)
+    expect(apply).toBeEnabled()
+    fireEvent.click(apply)
+    expect(onApply).toHaveBeenCalledWith(suggestion)
+  })
+
   it('revisa todas las filas, aplica solo las elegidas y puede deshacerlas', async () => {
     const { submit, onAsk, onApply, update } = setup(original)
     onAsk.mockResolvedValueOnce(response(suggestion))
     fireEvent.click(submit)
     fireEvent.click(await screen.findByText('Revisar 2 cambios'))
-    expect(onAsk).toHaveBeenCalledWith(original, question, [])
+    expect(onAsk).toHaveBeenCalledWith(original, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
     expect(screen.getByText('Antes').parentElement).toHaveTextContent(first.text)
     expect(screen.getByText('Editada')).toBeVisible()
     expect(screen.getByText('Nueva')).toBeVisible()
@@ -62,14 +81,14 @@ describe('Asistente de configuración', () => {
     fireEvent.click(screen.getByLabelText('Incluir instrucción 3'))
     fireEvent.change(input, { target: { value: 'Y ahora pide una fecha' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith({ ...original, instructions: [updated, paused] }, 'Y ahora pide una fecha', [])
+    expect(onAsk).toHaveBeenLastCalledWith({ ...original, instructions: [updated, paused] }, 'Y ahora pide una fecha', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
     await screen.findByText('Y ahora pide una fecha')
     const local = { ...original, instructions: [{ ...first, text: 'Pregunta siempre el nombre.' }, paused] }
     update(local)
     expect(screen.getByText('Aplicar al borrador')).toBeDisabled()
     fireEvent.change(input, { target: { value: 'Revisa el último borrador' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa el último borrador', [])
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa el último borrador', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
     await screen.findByText('Revisa el último borrador')
   })
   it('no arrastra instrucciones antiguas tras una aclaración y una edición manual', async () => {
@@ -82,7 +101,7 @@ describe('Asistente de configuración', () => {
     update(local)
     fireEvent.change(input, { target: { value: 'Revisa los cambios' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [])
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
     await screen.findByText('Revisa los cambios')
   })
   it('no permite que una segunda propuesta copie una regla pausada del borrador a una fila activa', async () => {
@@ -140,7 +159,7 @@ describe('Asistente de configuración', () => {
     expect(onAsk).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
     const apply = await screen.findByText('Aplicar al borrador')
-    expect(onAsk).toHaveBeenCalledWith(blankProfile, question, [])
+    expect(onAsk).toHaveBeenCalledWith(blankProfile, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
     expect(onPending).toHaveBeenLastCalledWith(true)
     expect(onApply).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Revisar 2 cambios'))

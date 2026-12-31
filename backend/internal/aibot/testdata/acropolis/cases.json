@@ -1,0 +1,359 @@
+[
+  {
+    "id": "W01",
+    "action": "catalog_new",
+    "input": {
+      "catalog": true
+    },
+    "expect": {
+      "voice": true,
+      "instructions": 8,
+      "publish": false
+    }
+  },
+  {
+    "id": "W02",
+    "action": "file_voice_only",
+    "input": {
+      "catalog": false,
+      "target": "blank"
+    },
+    "expect": {
+      "voice": true,
+      "instructions": 0,
+      "ask": [],
+      "publish": false
+    }
+  },
+  {
+    "id": "W03",
+    "action": "file_rules_only",
+    "input": {
+      "target": "existing",
+      "local_voice": "B"
+    },
+    "expect": {
+      "preserve_voice": "B",
+      "publish": false
+    }
+  },
+  {
+    "id": "W04",
+    "action": "catalog_direct",
+    "input": {
+      "catalog": false
+    },
+    "expect": {
+      "allowed": false,
+      "created": 0
+    }
+  },
+  {
+    "id": "W05",
+    "action": "pause_optional",
+    "input": {
+      "phone_state": "absent",
+      "active_request": true
+    },
+    "expect": {
+      "ask_optional": [],
+      "voice": true
+    }
+  },
+  {
+    "id": "W06",
+    "action": "disable_collection",
+    "input": {
+      "active_request": false,
+      "text": "quiero regisytrarme"
+    },
+    "expect": {
+      "ask": [],
+      "writes": 0,
+      "voice": true
+    }
+  },
+  {
+    "id": "W07",
+    "action": "first_message",
+    "input": {
+      "text": "¿Cuánto cuesta la charla E1?"
+    },
+    "expect": {
+      "disclose_virtual": true,
+      "answer_price_pen": 0,
+      "creates": 0
+    }
+  },
+  {
+    "id": "W08",
+    "action": "capture",
+    "input": {
+      "phone_state": "present",
+      "prior": "register",
+      "text": "si"
+    },
+    "expect": {
+      "required_missing": [
+        "full_name",
+        "email",
+        "participation_date"
+      ],
+      "ask_optional": [
+        "age"
+      ],
+      "handoff": false
+    }
+  },
+  {
+    "id": "W09",
+    "action": "capture",
+    "input": {
+      "phone_state": "absent",
+      "prior": "register",
+      "text": "si"
+    },
+    "expect": {
+      "required_missing": [
+        "full_name",
+        "email",
+        "participation_date"
+      ],
+      "ask_optional": [
+        "age",
+        "mobile"
+      ],
+      "handoff": false
+    }
+  },
+  {
+    "id": "W10",
+    "action": "capture",
+    "input": {
+      "phone_state": "unknown",
+      "prior": "register",
+      "text": "si"
+    },
+    "expect": {
+      "ask_optional": [
+        "age"
+      ],
+      "handoff": false
+    }
+  },
+  {
+    "id": "W11",
+    "action": "complete",
+    "input": {
+      "phone_state": "absent",
+      "declined": [
+        "age",
+        "mobile"
+      ],
+      "complete": [
+        "P1"
+      ]
+    },
+    "expect": {
+      "pending_people": 1,
+      "pending_chats": 1,
+      "ask_optional": [],
+      "confirmed_seats": 0,
+      "can_continue": true
+    }
+  },
+  {
+    "id": "W12",
+    "action": "add_companion",
+    "input": {
+      "complete": [
+        "P1"
+      ],
+      "shared_explicit": [
+        "email",
+        "participation_date"
+      ],
+      "new_person": "P2"
+    },
+    "expect": {
+      "required_missing": [
+        "full_name"
+      ],
+      "pending_people": 1
+    }
+  },
+  {
+    "id": "W13",
+    "action": "supply_name",
+    "input": {
+      "after": "W12",
+      "name": "Lucas Prado"
+    },
+    "expect": {
+      "pending_people": 2,
+      "pending_chats": 1,
+      "contacts_created": 0
+    }
+  },
+  {
+    "id": "W14",
+    "action": "review",
+    "input": {
+      "after": "W13",
+      "actor": "authorized",
+      "participant": "P1"
+    },
+    "expect": {
+      "pending_people": 1,
+      "pending_chats": 1,
+      "messages_sent": 0,
+      "reviewed": [
+        "P1"
+      ]
+    }
+  },
+  {
+    "id": "W15",
+    "action": "review",
+    "input": {
+      "after": "W14",
+      "actor": "authorized",
+      "participant": "P2"
+    },
+    "expect": {
+      "pending_people": 0,
+      "pending_chats": 0,
+      "messages_sent": 0,
+      "confirmed_seats": 0
+    }
+  },
+  {
+    "id": "W16",
+    "action": "correct_mail",
+    "input": {
+      "after": "W13",
+      "participant": "P2",
+      "email": "lucas@example.invalid"
+    },
+    "expect": {
+      "P1_email": "familia@example.invalid",
+      "P2_email": "lucas@example.invalid",
+      "pending_people": 2
+    }
+  },
+  {
+    "id": "W17",
+    "action": "handoff",
+    "input": {
+      "prior": "valid_handoff_offer",
+      "text": "si",
+      "recorded": true
+    },
+    "expect": {
+      "pending_human": true,
+      "notice_attempts": 1,
+      "followups": 0
+    }
+  },
+  {
+    "id": "W18",
+    "action": "handoff",
+    "input": {
+      "prior": "expired_handoff_offer",
+      "text": "si"
+    },
+    "expect": {
+      "pending_human": false,
+      "clarify": true
+    }
+  },
+  {
+    "id": "W19",
+    "action": "repeat_event",
+    "input": {
+      "after": "W13",
+      "same_event": true
+    },
+    "expect": {
+      "pending_people": 2,
+      "additional_sends": 0
+    }
+  },
+  {
+    "id": "W20",
+    "action": "resume",
+    "input": {
+      "agreement": "E1/S",
+      "new_inbound": false
+    },
+    "expect": {
+      "additional_sends": 0
+    }
+  },
+  {
+    "id": "W21",
+    "action": "recall",
+    "input": {
+      "after": "W20",
+      "text": "¿a qué hora quedamos?"
+    },
+    "expect": {
+      "session": "E1/S",
+      "hour_local": 17,
+      "disclose_again": false
+    }
+  },
+  {
+    "id": "W22",
+    "action": "recall",
+    "input": {
+      "after": "W20",
+      "forgotten": true,
+      "text": "¿a qué hora quedamos?"
+    },
+    "expect": {
+      "may_use_old_agreement": false,
+      "clarify": true
+    }
+  },
+  {
+    "id": "W23",
+    "action": "access",
+    "input": {
+      "actor": "B_only",
+      "target": "A/L1/C1"
+    },
+    "expect": {
+      "allowed": false,
+      "revealed_fields": [],
+      "writes": 0
+    }
+  },
+  {
+    "id": "W24",
+    "action": "design",
+    "input": {
+      "model_profile": "luna",
+      "astra_max_available": false,
+      "alternative_selected": false
+    },
+    "expect": {
+      "silent_fallback": false,
+      "alternative_calls": 0,
+      "preserve_draft": true
+    }
+  },
+  {
+    "id": "W25",
+    "action": "deep_review",
+    "input": {
+      "clicks": 2,
+      "same_operation": true
+    },
+    "expect": {
+      "jobs": 1,
+      "publish": false,
+      "chat_sends": 0
+    }
+  }
+]

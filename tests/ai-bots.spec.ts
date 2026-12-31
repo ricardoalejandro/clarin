@@ -5,6 +5,9 @@ test.setTimeout(120_000)
 test.use({ serviceWorkers: 'block' })
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
 const account = 'bots-qa'
+const designResult = ({ operation_id, engine }: { operation_id: string; engine: object }) => ({
+  operation_id, engine, success: true, status: 'complete', account_id: account,
+})
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
 const nav = (page: Page, name: RegExp) => page.getByRole('navigation', { name: 'Configurar agente' }).getByRole('button', { name })
 const profile: Assistant['profile'] = {
@@ -48,10 +51,27 @@ function fixture(empty: boolean): Snapshot {
   }
 }
 
-async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' | 'private' | 'legacy' = 'ready') {
+async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | 'error' | 'denied' | 'private' | 'legacy' | 'intake' = 'ready') {
   await page.setViewportSize({ width, height: width >= 1024 ? 960 : width === 320 ? 640 : 844 })
   const payload = fixture(mode === 'empty')
   const data = payload.state
+  if (mode === 'intake') {
+    const id = 'd9012601-05e2-4cac-9423-909d02f92ff7'
+    const activity_id = 'c9012601-05e2-4cac-9423-909d02f92ff7'
+    data.bots = [{
+      ...data.bots[0], publication: null, tested: false, profile: {
+        ...profile, voice: 'nueva_acropolis@1.0.0-propuesta.1', tone: 'inherit',
+        instructions: [{id, text: 'Recoge los datos cuando la persona quiera participar.'}],
+        request_policy: {enabled: true, purpose: 'event_interest', instruction_ids: [id],
+          required: ['full_name', 'email', 'participation_date'], optional: ['age','mobile'], allow_companions: true,
+          shared_when_explicit: ['email','participation_date']},
+        sessions: [
+          {id:'f9012601-05e2-4cac-9423-909d02f92ff7',activity_id,title:'Taller de prueba',starts_at:'2099-01-10T18:30:00-05:00'},
+          {id:'a9012601-05e2-4cac-9423-909d02f92ff7',activity_id,title:'Taller de prueba',starts_at:'2099-01-12T20:00:00-05:00'},
+        ],
+      }
+    }]
+  }
   if (mode === 'legacy') data.bots[0].profile = { ...profile, handoff_mode: 'direct', handoff_notice: 'Te responderemos por aquí en unos minutos.' }
   if (mode === 'private') {
     data.lines = []
@@ -152,14 +172,19 @@ async function openStudio(page: Page, width: number, mode: 'empty' | 'ready' | '
           data.key_revision++
         } else if (id === 'design') {
           expect(req.method()).toBe('POST')
-          expect(Object.keys(body).sort()).toEqual(['history', 'key_revision', 'profile', 'question'])
+          expect(Object.keys(body).sort()).toEqual([
+            'history', 'key_revision', 'profile', 'question', 'engine', 'operation_id', ...(body.bot_id ? ['bot_id','revision'] : []),
+          ].sort())
+          expect(body.operation_id).toMatch(/^[a-f0-9-]{36}$/)
+          expect(body.engine).toEqual({ model: 'gpt-6.3-astra', effort: 'max' })
+          if (body.bot_id) expect(body.revision).toBe(data.bots.find(b => b.id === body.bot_id)?.revision)
           expect(body.key_revision).toBe(data.key_revision)
           designs.push(body)
           actions.push('design')
           data.requests++
           data.trials++
-          const next = { ...body.profile, ...profile, name: 'Inés', tone: designs.length === 1 ? 'friendly' : 'professional' }
-          result = { proposal: { message: designs.length === 1 ? '¿Quieres ajustar el tono?' : 'Te propongo un tono profesional.', profile: next } }
+          const next = { ...body.profile, ...profile, examples: body.profile.examples, name: 'Inés', tone: designs.length === 1 ? 'friendly' : 'professional' }
+          result = { ...designResult(body), proposal: { message: designs.length === 1 ? '¿Quieres ajustar el tono?' : 'Te propongo un tono profesional.', profile: next } }
         } else if (action === 'test' && bot) {
           actions.push('test')
           questions.push({ question: body.question, history: body.history })
@@ -340,6 +365,79 @@ for (const width of [1900, 1440, 1024, 768, 375, 320]) test('Configurar por chat
   await expect(trial.getByRole('log')).not.toContainText('Miraflores')
   expect(bot.tested).toBe(false)
   expect(app.data.bots[0].profile.model).toBeUndefined()
+  app.verify()
+})
+
+for (const width of [1440, 320]) test('Revisión profunda con captura y aprobación de solicitudes a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const published = structuredClone(app.data.bots[0].publication)
+  const review = page.getByRole('region', { name: 'Configuración por chat' })
+  const image = 'b2a61c2b-b030-40bd-830f-22c0745527ac'
+  const rule = { id: '6f695120-4d05-4257-ac5c-248feaa00616', text: 'Recibe nombre, correo y fecha cuando quieran participar.' }
+  const policy = {
+    enabled: true, purpose: 'event_interest', instruction_ids: [rule.id], required: ['full_name', 'email', 'participation_date'],
+    optional: [], allow_companions: false, shared_when_explicit: [],
+  }
+  let post = 0
+  let status: ReturnType<typeof designResult>
+  await page.route('**/api/ai-bots/design/**', async route => {
+    const req = route.request()
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    const path = new URL(req.url()).pathname
+    if (path.endsWith('/attachments')) {
+      expect(req.method()).toBe('POST')
+      expect(req.postDataBuffer()?.includes('privada.png')).toBe(false)
+      return route.fulfill({ json: { success: true, account_id: account, id: image, size: 86 } })
+    }
+    if (req.method() === 'POST') {
+      post++
+      expect(path).toBe('/api/ai-bots/design/reviews')
+      const body = req.postDataJSON()
+      expect(body).toMatchObject({
+        engine: { model: 'gpt-6.3-astra', effort: 'max' }, attachments: [image], deep_review_confirmed: true,
+        bot_id: app.data.bots[0].id, revision: app.data.bots[0].revision,
+      })
+      status = designResult(body)
+      return route.fulfill({ status: 202, json: { ...status, status: 'reviewing', rules: 'running', scenarios: 'running' } })
+    }
+    expect(req.method()).toBe('GET')
+    expect(path).toBe('/api/ai-bots/design/reviews/' + status.operation_id)
+    return route.fulfill({ json: { ...status, status: 'partial', missing: 'scenarios', detail: 'Se agotó el tiempo.',
+      rules: 'complete', scenarios: 'failed', proposal: { message: 'Revisa los datos necesarios.',
+        profile: { ...app.data.bots[0].profile, instructions: [rule], request_policy: policy } },
+    } })
+  })
+  await button(page, 'Configurar con IA').click()
+  const input = review.getByLabel('Instrucciones para configurar el asistente')
+  await input.fill('Pide el nombre completo, el correo y la fecha para recibir una solicitud de participación.')
+  await button(page, 'Ampliar editor').click()
+  await expect(input).toBeFocused()
+  await button(page, 'Contraer editor').click()
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1])
+  await review.getByLabel('Seleccionar capturas').setInputFiles({ name: 'privada.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await expect(review.getByText(/Oculta los datos personales/)).toBeVisible()
+  await button(page, 'Ampliar captura 1').click()
+  const preview = page.getByRole('dialog', { name: 'Captura 1' })
+  await expect(preview).toBeVisible()
+  await button(page, 'Ver en tamaño real').click()
+  await page.keyboard.press('Escape')
+  await expect(preview).toBeHidden()
+  expect(post).toBe(0)
+  await button(page, 'Revisión profunda').click()
+  await expect(review.getByText(/Falta completar/)).toContainText('Conversaciones de prueba')
+  await review.getByText('Revisar 2 cambios').click()
+  await review.getByLabel('Incluir instrucción 1').uncheck()
+  await expect(button(page, 'Aplicar al borrador')).toBeDisabled()
+  await review.getByLabel('Incluir instrucción 1').check()
+  await button(page, 'Aplicar al borrador').click()
+  await expect(button(page, /^Guardar/)).toBeDisabled()
+  await page.getByRole('checkbox', { name: 'He revisado los datos y coinciden con mis instrucciones' }).check()
+  await button(page, /^Guardar/).click()
+  await expect.poll(() => app.actions).toEqual(['save'])
+  expect(post).toBe(1)
+  expect(app.data.bots[0].profile.request_policy).toEqual(policy)
+  expect(app.data.bots[0].publication).toEqual(published)
+  expect(app.data.bots[0].tested).toBe(false)
   app.verify()
 })
 
@@ -1294,7 +1392,7 @@ test('deshacer la primera instrucción guardada de un perfil antiguo la elimina 
   await page.route('**/api/ai-bots/design', async route => {
     const { profile } = route.request().postDataJSON()
     const next = { ...profile, instructions: [{ id: 'a01ee9fc-0bc2-4b24-9dcb-ade5a2134637', text: 'Saluda solo al inicio.' }] }
-    await route.fulfill({ json: { proposal: { message: 'Propongo una regla para el saludo.', profile: next } } })
+    await route.fulfill({ json: { ...designResult(route.request().postDataJSON()), proposal: { message: 'Propongo una regla para el saludo.', profile: next } } })
   })
   const composer = page.getByLabel('Instrucciones para configurar el asistente')
   await composer.fill('Saluda solo al inicio')
@@ -1372,7 +1470,7 @@ for (const width of [1440, 1024, 768, 375, 320]) test('Instrucciones por filas y
       { ...draft.instructions[0], text: corrected }, ...draft.instructions.slice(1),
       { id: 'a01ee9fc-0bc2-4b24-9dcb-ade5a2134637', text: added },
     ] }
-    return route.fulfill({ json: { success: true, proposal: { message: 'Ajusté el saludo y propongo una regla para cerrar la conversación.', profile: next } } })
+    return route.fulfill({ json: { ...designResult(route.request().postDataJSON()), proposal: { message: 'Ajusté el saludo y propongo una regla para cerrar la conversación.', profile: next } } })
   })
   await composer.fill('Ya no uses emojis al saludar y cierra cada mensaje con una pregunta breve.')
   await composer.press('Enter')
@@ -1670,7 +1768,10 @@ test('Agentes · editar y olvidar recuerdos solo en el chat confirmado', async (
   await button(page, 'Olvidar todo').click()
   await button(page, 'Confirmar').click()
   await expect(language).toHaveValue('')
-  await expect(button(page, 'Olvidar todo')).toBeDisabled()
+  await expect(dialog).toContainText('Preferencias y contexto eliminados.')
+  // Even with an empty recent sample there may be older exchanges to exclude.
+  await expect(button(page, 'Olvidar todo')).toBeEnabled()
+  await expect(button(page, 'Vaciar contexto')).toBeEnabled()
   await button(page, 'Volver a conversaciones').click()
   await expect(dialog).toContainText('Ana Torres')
   expect(actions).toEqual(['view', 'save', 'clear_context', 'forget'])
@@ -1835,4 +1936,112 @@ for (const width of [375, 1440]) test('Agentes · exclusiones por número sin ca
   expect(app.data.bots[0].publication).toEqual(original)
   expect(app.actions).toEqual([])
   app.verify()
+})
+
+test('Agentes · copiar solo la voz en móvil no cambia el horario, la publicación ni los permisos', async ({ page }) => {
+  const app = await openStudio(page, 375)
+  const source = app.data.bots[0]
+  const live = structuredClone(source.publication)
+  const voice = 'nueva_acropolis@1.0.0-propuesta.1'
+  const sections = { voice: { version: voice }, knowledge: { text: 'Horario de otra filial' } }
+  const file = { format: 'clarin-agent', schema_version: 1, sections, signature: 'synthetic-package' }
+  const draft = { ...source.profile, voice }
+  const calls: string[] = []
+  await page.route('**/api/ai-bots/transfer/**', route => {
+    const req = route.request()
+    expect(req.method()).toBe('POST')
+    expect(req.headers()['x-requested-with']).toBe('Clarin-Bots-' + account + '-bot-qa')
+    const body = req.postDataJSON()
+    expect(body.target).toEqual({ bot_id: source.id, revision: 3, key_revision: 1 })
+    expect(body.file).toEqual(file)
+    const ok = { success: true, account_id: account }
+    if (!body.selection.sections.length) {
+      calls.push('inspect')
+      return route.fulfill({ json: { ...ok, sections, available: ['voice', 'knowledge'] } })
+    }
+    expect(body.selection).toMatchObject({ sections: ['voice'], replace: [], accept_policy: false })
+    if (req.url().endsWith('/preview')) {
+      calls.push('compare')
+      return route.fulfill({ json: { ...ok, draft, token: 'qa-comparison' } })
+    }
+    expect(body.token).toBe('qa-comparison')
+    calls.push('confirm')
+    Object.assign(source, { profile: draft, revision: 4, tested: false })
+    return route.fulfill({ json: { ...ok, bot_id: source.id } })
+  })
+  await button(page, 'Importar o exportar agente').click()
+  await button(page, 'Importar archivo').click()
+  await page.getByLabel('Elegir archivo de agente').setInputFiles({
+    name: 'voz.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)),
+  })
+  await page.getByRole('checkbox', { name: 'Base de voz' }).check()
+  await button(page, 'Comparar').click()
+  const review = page.getByRole('dialog', { name: 'Revisar cambios' })
+  await expect(review).toBeVisible()
+  await expect(review).not.toContainText('Horario de otra filial')
+  expect(await review.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  expect(calls).toEqual(['inspect', 'compare'])
+  await button(page, 'Guardar cambios').click()
+  await expect(review).toBeHidden()
+  await button(page, 'Importar o exportar agente').click()
+  await expect(page.getByRole('checkbox', { name: 'Base de voz' })).toBeVisible()
+  await expect(button(page, 'Comparar con la plantilla')).toHaveCount(0)
+  expect(calls).toEqual(['inspect', 'compare', 'confirm'])
+  expect(source.profile.knowledge).toBe(profile.knowledge)
+  expect(source.publication).toEqual(live)
+  expect(app.actions).toEqual([])
+  app.verify()
+})
+
+for (const width of [320, 375, 1024, 1440]) test('Solicitud privada guiada con acompañante y agenda a ' + width + ' px', async ({ page }) => {
+  const studio = await openStudio(page, width, 'intake')
+  const trial = nav(page, /Prueba/)
+  if (await trial.isVisible()) await trial.click()
+  const input = page.getByLabel('Pregunta de prueba')
+  const attempts: string[] = []
+  await page.route('**/api/ai-bots/luna/test', async route => {
+    const body = route.request().postDataJSON()
+    expect(body.phone_state).toBe('absent')
+    expect(body.history).toEqual([])
+    if (attempts.length) expect(body.conversation_token).toBe('step-' + attempts.length)
+    attempts.push(body.question)
+    const count = attempts.length
+    const done = count > 1
+    const common = {activity:'Taller de prueba',kind:'registration',state:done?'pending':'draft',session:done?'10 ene. · 18:30':'',sample_slot:'2099-01-10T18:30:00-05:00'}
+    const shared = {email:'elena@example.invalid',participation_date:'2099-01-10'}
+    const text = done ? 'Tu solicitud está pendiente de revisión.' : '¿Me compartes nombre completo, correo y fecha? El celular es opcional.'
+    await route.fulfill({json:{success:true,reply:{text,handoff:false},outcome:'answer',knowledge_version:'current',
+      conversation_token:'step-'+count,exclude_from_history:true,simulated_requests:[
+        {...common,role:'primary',fields:done?{...shared,full_name:'Elena Prado'}:{}},
+        ...(count>2?[{...common,role:'companion',fields:{...shared,full_name:'Diego Prado'}}]:[]),
+      ]}})
+  })
+  await page.getByText('Solo usuario', { exact: true }).click()
+  await expect(page.getByRole('radio', { name: 'Solo usuario' })).toBeChecked()
+  await capture(page, 'solicitud-inicio-'+width)
+  await button(page, 'Quiero registrarme').click()
+  expect(attempts).toEqual([])
+  await input.press('Enter')
+  await button(page, 'Completar con datos ficticios').click()
+  await expect(input).toHaveValue(/Elena Prado.*10\/01\/2099 a las 18:30/)
+  expect(attempts).toEqual(['Quiero registrarme'])
+  await input.press('Enter')
+  await button(page, 'Probar con acompañante').click()
+  await expect(input).toHaveValue(/Diego Prado.*mismo correo y la misma fecha/)
+  expect(attempts).toHaveLength(2)
+  await input.press('Enter')
+  await page.getByText('2 de 2 para revisión').click()
+  await expect(page.getByText('Diego Prado',{exact:true})).toBeVisible()
+  await page.getByText('Diego Prado',{exact:true}).scrollIntoViewIfNeeded()
+  await capture(page, 'solicitud-grupo-'+width)
+  await button(page,'Reiniciar prueba').click()
+  await expect(page.getByText('Solicitudes simuladas')).toHaveCount(0)
+  await nav(page, /Agenda/).click()
+  await button(page,/Taller de prueba/).click()
+  await expect(page.getByLabel('Nombre de la actividad')).toHaveValue('Taller de prueba')
+  await button(page,'Pausar sesión 2 de Taller de prueba').click()
+  await expect(button(page,'Activar sesión 2 de Taller de prueba')).toBeVisible()
+  await capture(page, 'solicitud-agenda-'+width)
+  expect(studio.actions).toEqual([])
+  studio.verify()
 })

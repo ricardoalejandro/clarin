@@ -39,16 +39,17 @@ func (value *optionalNullableInt) UnmarshalJSON(data []byte) error {
 }
 
 type adminAccountMutationRequest struct {
-	Name               *string             `json:"name"`
-	Slug               *string             `json:"slug"`
-	Plan               *string             `json:"plan"`
-	MaxDevices         *int                `json:"max_devices"`
-	MaxUsersOverride   optionalNullableInt `json:"max_users_override"`
-	StorageLimitBytes  *int64              `json:"storage_limit_bytes"`
-	KommoEnabled       *bool               `json:"kommo_enabled"`
-	SubscriptionStatus *string             `json:"subscription_status"`
-	TrialEndsAt        *string             `json:"trial_ends_at"`
-	CurrentPeriodEnd   *string             `json:"current_period_end"`
+	Name                    *string             `json:"name"`
+	Slug                    *string             `json:"slug"`
+	Plan                    *string             `json:"plan"`
+	MaxDevices              *int                `json:"max_devices"`
+	MaxUsersOverride        optionalNullableInt `json:"max_users_override"`
+	StorageLimitBytes       *int64              `json:"storage_limit_bytes"`
+	KommoEnabled            *bool               `json:"kommo_enabled"`
+	AINuevaAcropolisEnabled *bool               `json:"ai_nueva_acropolis_enabled"`
+	SubscriptionStatus      *string             `json:"subscription_status"`
+	TrialEndsAt             *string             `json:"trial_ends_at"`
+	CurrentPeriodEnd        *string             `json:"current_period_end"`
 }
 
 type adminAccountInputError struct {
@@ -59,16 +60,17 @@ type adminAccountInputError struct {
 
 func (request adminAccountMutationRequest) updateMask() repository.AdminAccountUpdateMask {
 	return repository.AdminAccountUpdateMask{
-		Name:               request.Name != nil,
-		Slug:               request.Slug != nil,
-		Plan:               request.Plan != nil,
-		MaxDevices:         request.MaxDevices != nil,
-		MaxUsersOverride:   request.MaxUsersOverride.Set,
-		StorageLimitBytes:  request.StorageLimitBytes != nil,
-		KommoEnabled:       request.KommoEnabled != nil,
-		SubscriptionStatus: request.SubscriptionStatus != nil,
-		TrialEndsAt:        request.TrialEndsAt != nil,
-		CurrentPeriodEnd:   request.CurrentPeriodEnd != nil,
+		Name:                    request.Name != nil,
+		Slug:                    request.Slug != nil,
+		Plan:                    request.Plan != nil,
+		MaxDevices:              request.MaxDevices != nil,
+		MaxUsersOverride:        request.MaxUsersOverride.Set,
+		StorageLimitBytes:       request.StorageLimitBytes != nil,
+		KommoEnabled:            request.KommoEnabled != nil,
+		AINuevaAcropolisEnabled: request.AINuevaAcropolisEnabled != nil,
+		SubscriptionStatus:      request.SubscriptionStatus != nil,
+		TrialEndsAt:             request.TrialEndsAt != nil,
+		CurrentPeriodEnd:        request.CurrentPeriodEnd != nil,
 	}
 }
 
@@ -113,6 +115,9 @@ func (request adminAccountMutationRequest) account(existing *domain.Account) (*d
 	}
 	if request.KommoEnabled != nil {
 		account.KommoEnabled = *request.KommoEnabled
+	}
+	if request.AINuevaAcropolisEnabled != nil {
+		account.AINuevaAcropolisEnabled = *request.AINuevaAcropolisEnabled
 	}
 	if request.SubscriptionStatus != nil {
 		account.SubscriptionStatus = *request.SubscriptionStatus
@@ -180,6 +185,11 @@ func writeAdminAccountInputError(c *fiber.Ctx, inputErr *adminAccountInputError)
 
 func writeAdminAccountMutationError(c *fiber.Ctx, err error) error {
 	switch {
+	case errors.Is(err, repository.ErrAIBotDenied):
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"success": false, "code": "catalog_permission_denied",
+			"error": "Solo un superadministrador puede habilitar o retirar la plantilla.",
+		})
 	case errors.Is(err, service.ErrAdminAccountNameRequired):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"success": false, "code": "account_name_required", "field": "name",

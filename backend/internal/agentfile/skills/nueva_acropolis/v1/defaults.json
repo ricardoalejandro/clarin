@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "template": "nueva_acropolis",
+  "version": "1.0.0-propuesta.1",
+  "editable_instructions": [
+    {
+      "key": "actividad",
+      "text": "Cuando alguien pregunte por una actividad, identifica cuál le interesa. Usa la Agenda vigente y la información verificada de esta filial. Responde lo que pregunta. Si hay dos actividades posibles, aclara cuál. Distingue la charla del curso y sus condiciones. No inventes fechas, costos, vacantes ni beneficios.",
+      "disabled": false
+    },
+    {
+      "key": "interes",
+      "text": "Si solo pide informes, responde sin pedirle datos. Si quiere participar, incluso con un «sí» a la invitación a registrarse, explícale que recogerás su solicitud para que el equipo la revise. Aprovecha lo que ya dijo en este chat.",
+      "disabled": false
+    },
+    {
+      "key": "requeridos",
+      "text": "Para cada participante solicita únicamente los datos obligatorios que falten. Son nombre completo, correo electrónico y fecha del evento en que desea participar. Acepta respuestas por partes. Resuelve la fecha con la Agenda. Si hay ambigüedad, pregunta por la sesión.",
+      "disabled": false
+    },
+    {
+      "key": "opcionales",
+      "text": "Ofrece una vez la posibilidad de indicar la edad de cada persona. Solo si WhatsApp no entrega el número y aún falta, ofrece dejar un celular. Di que son datos opcionales. Si los omite o prefiere no darlos, continúa sin insistir ni retrasar la revisión.",
+      "disabled": false
+    },
+    {
+      "key": "acompanantes",
+      "text": "Si desea venir con otras personas, reúne los datos de cada una en este chat. Pueden compartir el correo y la fecha cuando lo indiquen. Pregunta lo que falta para cada persona. No copies el nombre, la edad ni el celular del titular a los demás.",
+      "disabled": false
+    },
+    {
+      "key": "revision",
+      "text": "En cuanto estén los tres datos obligatorios de una persona, deja su solicitud pendiente de revisión en el chat. Espera la confirmación del sistema antes de indicarlo. Una solicitud recibida o revisada no confirma plaza. Sigue conversando aunque falten datos de otros.",
+      "disabled": false
+    },
+    {
+      "key": "cambios",
+      "text": "Si cambia un dato, identifica el participante y la actividad. Si hay duda, pregunta antes de modificar. Conserva lo de los demás. Aclara si pide otro día. No prometas que haya lugar ni dupliques solicitudes por reintentos.",
+      "disabled": false
+    },
+    {
+      "key": "equipo",
+      "text": "Ofrece el pase a una persona si lo piden, hay un caso complejo o hace falta una decisión del equipo. Explica por qué y pide conformidad. Avisa al quedar registrado que la consulta espera atención en este chat. No prometas plazos ni envíes recordatorios por la demora.",
+      "disabled": false
+    }
+  ],
+  "proposed_request_policy": {
+    "enabled": true,
+    "purpose": "event_interest",
+    "required": [
+      "full_name",
+      "email",
+      "participation_date"
+    ],
+    "optional": [
+      "age",
+      "mobile"
+    ],
+    "ask_mobile_when": "whatsapp_phone_missing",
+    "optional_blocks_review": false,
+    "allow_companions": true,
+    "shared_when_explicit": [
+      "email",
+      "participation_date"
+    ],
+    "destination": "chat_review"
+  },
+  "activity_source": "local_verified_knowledge_and_agenda",
+  "events": [],
+  "publish": false
+}

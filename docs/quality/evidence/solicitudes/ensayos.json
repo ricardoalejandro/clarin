@@ -1,0 +1,470 @@
+{
+  "source": "bebc832be736adaa442254ac89a3f8ff5c397d1a",
+  "corpus": {
+    "backend/internal/domain/skills/nueva_acropolis/v1/voice.json": {
+      "sha256": "ae6526c64577c92f10d0d578828bcfb4fb35d58c5475d15e80c32ddb1660d950",
+      "verbatim_json": true
+    },
+    "backend/internal/agentfile/skills/nueva_acropolis/v1/defaults.json": {
+      "sha256": "fc54f0c75952f6f4dcb36565bf105ed759bc665e02d431471b2cda19f7ca0d4c",
+      "verbatim_json": true
+    },
+    "backend/internal/aibot/testdata/acropolis/cases.json": {
+      "sha256": "567ebe9d339fa1319b95d1fb59492c22505947c33926b51c7d3d9c12f517aba3",
+      "verbatim_json": true
+    },
+    "backend/internal/aibot/testdata/acropolis/fixtures.json": {
+      "sha256": "9edd0fa83b70498f1ba59396f163db94bad8bd72ed280f1e6149f10e26cc2c60",
+      "verbatim_json": true
+    },
+    "backend/internal/aibot/testdata/acropolis/dialogues.json": {
+      "sha256": "46b3dae090d596ed7efc6b693b39df1698680cf210a49cbe5d6daf66e514ae41",
+      "verbatim_json": false
+    }
+  },
+  "scope": "Private QA, synthetic data. Completed provider turns are not a human approval of content.",
+  "provider": {
+    "units": "Local call duration in ms. The totals already include cache and reasoning.",
+    "sample": {
+      "terra": {
+        "source": "0a951699b23bdab8b50f888682cf804b3279ade4",
+        "model": "gpt-6.1-terra",
+        "n": 74,
+        "p50_ms": 2200.5,
+        "p95_ms": 3141,
+        "max_ms": 3836,
+        "calls": 74,
+        "input_tokens": 351782,
+        "cached_tokens": 277437,
+        "output_tokens": 5867,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 59,
+          "offer": 8,
+          "accepted": 1,
+          "declined": 2,
+          "clarify": 4
+        },
+        "turns_per_scenario": {
+          "01": 7,
+          "02": 4,
+          "03": 3,
+          "04": 3,
+          "05": 3,
+          "06": 3,
+          "07": 2,
+          "08": 5,
+          "09": 2,
+          "10": 2,
+          "11": 1,
+          "12": 1,
+          "13": 1,
+          "14": 1,
+          "15": 1,
+          "16": 1,
+          "17": 1,
+          "18": 1,
+          "19": 1,
+          "20": 1,
+          "21": 1,
+          "22": 1,
+          "23": 1,
+          "24": 1,
+          "25": 1,
+          "26": 1,
+          "27": 3,
+          "28": 1,
+          "29": 1,
+          "31": 1,
+          "32": 1,
+          "33": 1,
+          "34": 1,
+          "35": 1,
+          "36": 1,
+          "37": 1,
+          "38": 1,
+          "39": 1,
+          "40": 1,
+          "41": 1,
+          "42": 1,
+          "44": 1,
+          "45": 1,
+          "46": 1,
+          "47": 1,
+          "48": 1,
+          "49": 1,
+          "50": 1
+        }
+      },
+      "luna": {
+        "source": "bebc832be736adaa442254ac89a3f8ff5c397d1a",
+        "model": "gpt-6-luna",
+        "n": 23,
+        "p50_ms": 1175,
+        "p95_ms": 2246,
+        "max_ms": 2785,
+        "calls": 23,
+        "input_tokens": 110432,
+        "cached_tokens": 45044,
+        "output_tokens": 2046,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 13,
+          "offer": 3,
+          "accepted": 1,
+          "clarify": 5,
+          "declined": 1
+        },
+        "turns_per_scenario": {
+          "03": 3,
+          "05": 3,
+          "08": 5,
+          "09": 2,
+          "10": 2,
+          "14": 1,
+          "21": 1,
+          "23": 1,
+          "27": 3,
+          "38": 1,
+          "47": 1
+        }
+      },
+      "sol": {
+        "source": "bebc832be736adaa442254ac89a3f8ff5c397d1a",
+        "model": "gpt-6.2-sol",
+        "n": 23,
+        "p50_ms": 1794,
+        "p95_ms": 2867,
+        "max_ms": 3747,
+        "calls": 23,
+        "input_tokens": 114159,
+        "cached_tokens": 0,
+        "output_tokens": 2083,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 16,
+          "offer": 3,
+          "accepted": 1,
+          "declined": 1,
+          "clarify": 2
+        },
+        "turns_per_scenario": {
+          "03": 3,
+          "05": 3,
+          "08": 5,
+          "09": 2,
+          "10": 2,
+          "14": 1,
+          "21": 1,
+          "23": 1,
+          "27": 3,
+          "38": 1,
+          "47": 1
+        }
+      },
+      "astra": {
+        "source": "bebc832be736adaa442254ac89a3f8ff5c397d1a",
+        "model": "gpt-6.3-astra",
+        "n": 23,
+        "p50_ms": 2638,
+        "p95_ms": 4036,
+        "max_ms": 4167,
+        "calls": 23,
+        "input_tokens": 110319,
+        "cached_tokens": 0,
+        "output_tokens": 2200,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 16,
+          "offer": 3,
+          "accepted": 1,
+          "declined": 1,
+          "clarify": 2
+        },
+        "turns_per_scenario": {
+          "03": 3,
+          "05": 3,
+          "08": 5,
+          "09": 2,
+          "10": 2,
+          "14": 1,
+          "21": 1,
+          "23": 1,
+          "27": 3,
+          "38": 1,
+          "47": 1
+        }
+      },
+      "generic": {
+        "source": "0a951699b23bdab8b50f888682cf804b3279ade4",
+        "model": "gpt-6.1-terra",
+        "n": 8,
+        "p50_ms": 1791.0,
+        "p95_ms": 2136,
+        "max_ms": 2136,
+        "calls": 8,
+        "input_tokens": 33997,
+        "cached_tokens": 23058,
+        "output_tokens": 414,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 8
+        },
+        "turns_per_scenario": {
+          "11": 1,
+          "12": 1,
+          "13": 1,
+          "19": 1,
+          "31": 1,
+          "35": 1,
+          "40": 1,
+          "49": 1
+        }
+      },
+      "extra": {
+        "source": "0a951699b23bdab8b50f888682cf804b3279ade4",
+        "model": "gpt-6.1-terra",
+        "n": 29,
+        "p50_ms": 2175,
+        "p95_ms": 3197,
+        "max_ms": 4635,
+        "calls": 29,
+        "input_tokens": 140049,
+        "cached_tokens": 86713,
+        "output_tokens": 2714,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 24,
+          "clarify": 3,
+          "privacy": 1,
+          "offer": 1
+        },
+        "turns_per_scenario": {
+          "11": 1,
+          "12": 1,
+          "14": 2,
+          "15": 1,
+          "16": 1,
+          "17": 1,
+          "18": 1,
+          "19": 1,
+          "20": 1,
+          "21": 1,
+          "22": 1,
+          "23": 1,
+          "24": 3,
+          "25": 1,
+          "26": 1,
+          "27": 3,
+          "28": 1,
+          "29": 2,
+          "31": 2,
+          "32": 2,
+          "33": 1
+        }
+      }
+    }
+  },
+  "private_api": {
+    "model": "gpt-6.1-terra",
+    "units": "Round trip in ms from the authenticated browser against the Cloud preview. Synthetic participants only.",
+    "rounds": [
+      {
+        "source": "acf05af9dc93ff94b21fa17e0f82b64b76e18870",
+        "n": 25,
+        "p50_ms": 2179,
+        "p95_ms": 3124,
+        "max_ms": 3760,
+        "cases": {
+          "familiar": {
+            "turns": 8,
+            "end": "answer",
+            "pending": 2
+          },
+          "agenda": {
+            "turns": 8,
+            "end": "answer",
+            "pending": 2
+          },
+          "cierre": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 1
+          },
+          "pase": {
+            "turns": 5,
+            "end": "accepted",
+            "pending": 1
+          }
+        }
+      },
+      {
+        "source": "acf05af9dc93ff94b21fa17e0f82b64b76e18870",
+        "n": 26,
+        "p50_ms": 2033.0,
+        "p95_ms": 2991,
+        "max_ms": 3035,
+        "cases": {
+          "correos": {
+            "turns": 7,
+            "end": "answer",
+            "pending": 2
+          },
+          "reserva": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 0
+          },
+          "privado": {
+            "turns": 6,
+            "end": "answer",
+            "pending": 1
+          },
+          "equipo": {
+            "turns": 6,
+            "end": "declined",
+            "pending": 0
+          },
+          "separacion": {
+            "turns": 3,
+            "end": "answer",
+            "pending": 0
+          }
+        }
+      },
+      {
+        "source": "0a951699b23bdab8b50f888682cf804b3279ade4",
+        "n": 12,
+        "p50_ms": 2029.5,
+        "p95_ms": 3429,
+        "max_ms": 3429,
+        "cases": {
+          "excepcion": {
+            "turns": 4,
+            "end": "accepted",
+            "pending": 2
+          },
+          "sinpase": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 1
+          },
+          "pasedudoso": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 0
+          }
+        }
+      },
+      {
+        "source": "a43e66122373ca4c0217ffde2bb26ac7b21f873b",
+        "n": 8,
+        "p50_ms": 2306.5,
+        "p95_ms": 3588,
+        "max_ms": 3588,
+        "cases": {
+          "precio": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 1
+          },
+          "sinprecio": {
+            "turns": 4,
+            "end": "answer",
+            "pending": 1
+          }
+        }
+      }
+    ]
+  },
+  "followup": {
+    "source": "a43e66122373ca4c0217ffde2bb26ac7b21f873b",
+    "price_and_request": [
+      {
+        "source": "a43e66122373ca4c0217ffde2bb26ac7b21f873b",
+        "model": "gpt-6.1-terra",
+        "n": 2,
+        "p50_ms": 2811.0,
+        "p95_ms": 3138,
+        "max_ms": 3138,
+        "calls": 2,
+        "input_tokens": 9170,
+        "cached_tokens": 8358,
+        "output_tokens": 216,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 2
+        },
+        "turns_per_scenario": {
+          "32": 2
+        }
+      },
+      {
+        "source": "a43e66122373ca4c0217ffde2bb26ac7b21f873b",
+        "model": "gpt-6.1-terra",
+        "n": 2,
+        "p50_ms": 2443.0,
+        "p95_ms": 2747,
+        "max_ms": 2747,
+        "calls": 2,
+        "input_tokens": 9170,
+        "cached_tokens": 9164,
+        "output_tokens": 223,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 2
+        },
+        "turns_per_scenario": {
+          "32": 2
+        }
+      },
+      {
+        "source": "a43e66122373ca4c0217ffde2bb26ac7b21f873b",
+        "model": "gpt-6.1-terra",
+        "n": 2,
+        "p50_ms": 2424.5,
+        "p95_ms": 2906,
+        "max_ms": 2906,
+        "calls": 2,
+        "input_tokens": 9170,
+        "cached_tokens": 9164,
+        "output_tokens": 224,
+        "reasoning_tokens": 0,
+        "outcomes": {
+          "answer": 2
+        },
+        "turns_per_scenario": {
+          "32": 2
+        }
+      }
+    ],
+    "clarification": {
+      "scope": "Separate 1-turn continuations of cases 08 or 23 in the rows where clarification was needed. Earlier turns were reused.",
+      "source": "bebc832be736adaa442254ac89a3f8ff5c397d1a",
+      "records": [
+        {
+          "model": "gpt-6-luna",
+          "calls": 1,
+          "case": "08",
+          "ms": 2301,
+          "input_tokens": 5011,
+          "cached_tokens": 4963,
+          "output_tokens": 100,
+          "reasoning_tokens": 0,
+          "only_companion_changed": true
+        },
+        {
+          "model": "gpt-6-luna",
+          "calls": 1,
+          "case": "23",
+          "ms": 1584,
+          "input_tokens": 4915,
+          "cached_tokens": 4496,
+          "output_tokens": 177,
+          "reasoning_tokens": 0,
+          "completed_pair": true
+        }
+      ]
+    }
+  }
+}

@@ -158,3 +158,47 @@
 @media (prefers-reduced-motion:reduce) {
   .row { transition: none; }
 }
+
+/* The marker counts participants; this filter counts conversations. Keep
+   'Tipo' reachable, including the 320px minimum split pane and touch input. */
+.filters button[data-request-filter] { gap: 5px; }
+.filters [data-request-filter] > svg { display: none; }
+.filters [data-request-filter] > strong {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 4px;
+  border-radius: 99px;
+  background: #f0e9ff;
+  color: #5b21b6;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.filters button[data-request-filter][aria-pressed='true'] {
+  border-color: #c6b3ee;
+  color: #5b21b6;
+  background: #f6f2ff;
+}
+.filters button[data-request-filter][aria-pressed='true'] strong { background: #6d28d9; color: white; }
+@container inbox (max-width: 548px) {
+  .filters:has([data-request-filter]) > button > span { display: none; }
+  .filters:has([data-request-filter]) > button > svg:first-child { display: block; }
+  .filters:has([data-request-filter]) button { padding-inline: 9px; }
+  .filters:has([data-request-filter]), .filters:has([data-request-filter]) [role="group"] { gap: 5px; }
+}
+@container inbox (max-width: 462px) {
+  .toolbar:has([aria-label="Bandeja de solicitudes"]) > h2 { display: none; }
+  .filters:has([data-request-filter]) button { font-size: 13px; padding-inline: 7px; }
+  .filters:has([data-request-filter]) > button > svg:last-child { display: none; }
+}
+@container inbox (max-width: 399px) {
+  .filters [data-request-filter] > span { display: none; }
+  .filters [data-request-filter] > svg { display: block; }
+  .filters button[data-request-filter] { min-width: 40px; gap: 3px; }
+}
+@container inbox (max-width: 358px) {
+  .filters:has([data-request-filter]), .filters:has([data-request-filter]) [role="group"] { gap: 3px; }
+  .filters:has([data-request-filter]) button { padding-inline: 4px; }
+}

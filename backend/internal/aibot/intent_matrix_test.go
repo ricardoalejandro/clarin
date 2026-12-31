@@ -75,7 +75,12 @@ func TestAIAgentIntentMatrix(t *testing.T) {
 					Instructions string
 					Input        []turn
 				}
-				if json.NewDecoder(r.Body).Decode(&data) != nil || len(data.Input) != 2 || data.Input[1] != (turn{"user", tc.question}) ||
+				last := 1
+				if tc.pending {
+					last++
+				}
+				if json.NewDecoder(r.Body).Decode(&data) != nil || len(data.Input) != last+1 || data.Input[last] != (turn{"user", tc.question}) ||
+					tc.pending && data.Input[1] != (turn{"assistant", p.HandoffPrompt}) ||
 					!strings.Contains(data.Instructions, fmt.Sprintf(`"confirmacion_pendiente":%t`, tc.pending)) {
 					t.Fatal("missing pending state or altered question")
 				}

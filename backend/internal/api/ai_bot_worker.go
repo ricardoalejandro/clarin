@@ -35,14 +35,15 @@ func (s *Server) enqueueCloudAIBot(ctx context.Context, device *domain.Device, c
 }
 
 type aiWorker struct {
-	cleanupImages func(context.Context)
-	activity      func(context.Context, *repository.AIDelivery) func()
-	repo          *repository.BotRepository
-	cipher        *whatsappcloud.TokenCipher
-	respond       aiBotResponder
-	allowed       func(context.Context, uuid.UUID) (bool, error)
-	ready         func(context.Context, uuid.UUID, domain.AIBotLine) bool
-	send          func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
+	notifyRequests func(uuid.UUID, uuid.UUID, uuid.UUID)
+	cleanupImages  func(context.Context)
+	activity       func(context.Context, *repository.AIDelivery) func()
+	repo           *repository.BotRepository
+	cipher         *whatsappcloud.TokenCipher
+	respond        aiBotResponder
+	allowed        func(context.Context, uuid.UUID) (bool, error)
+	ready          func(context.Context, uuid.UUID, domain.AIBotLine) bool
+	send           func(context.Context, *repository.AIDelivery, string) (*domain.Message, error)
 }
 
 func (s *Server) startAIBotWorkers() {
@@ -53,7 +54,7 @@ func (s *Server) startAIBotWorkers() {
 	if err != nil {
 		return
 	}
-	worker := &aiWorker{cleanupImages: s.cleanupAIImages, repo: s.repos.Bot, cipher: cipher, respond: aibot.Respond,
+	worker := &aiWorker{notifyRequests: s.notifyChatRequests, cleanupImages: s.cleanupAIImages, repo: s.repos.Bot, cipher: cipher, respond: aibot.Respond,
 		allowed: s.services.ChatGrantAccessAllowed, ready: s.aiBotReady, send: s.sendAIText, activity: s.beginAIAgentActivity}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -120,6 +121,7 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	state := "skipped"
 	var outgoing *uuid.UUID
 	var decision domain.AIBotReply
+	var notify func()
 	defer func() {
 		if recover() != nil {
 			state = "provider_error"
@@ -132,6 +134,9 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 		defer release()
 		if err := w.repo.FinishAIDecision(clean, run, state, outgoing, decision); err != nil {
 			log.Printf("[AI bots] settlement failed account=%s state=%s (%T)", run.Account, state, err)
+		}
+		if notify != nil {
+			notify()
 		}
 	}()
 	if ok, err := w.allowed(ctx, run.Account); err != nil || !ok {
@@ -190,13 +195,14 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 	}
 	// A relay can vary the question while eliciting the same canned answer.
 	// Offer a person once, never opt the customer in on their behalf.
-	if n := len(job.History); n >= 2 && decision.ReplyFallback == "" && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
+	if n := len(job.History); n >= 2 && !job.IntakeTurn() && decision.ReplyFallback == "" && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
 		normalize := func(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 		current := normalize(decision.Text)
 		if current == normalize(job.History[n-1].Answer) && current == normalize(job.History[n-2].Answer) {
 			decision = job.Profile.HandoffReply("loop")
 		}
 	}
+	decision = job.FinalReply(decision)
 	job.Decision = decision
 	answer := decision
 	if strings.TrimSpace(answer.Text) == "" || !domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) ||
@@ -207,24 +213,37 @@ func (w *aiWorker) process(parent context.Context, run repository.AIRun) {
 
 	// The QR adapter and Cloud adapter both call this at the physical send
 	// boundary. A retry (including PN -> LID fallback) fails closed.
+	var gateErr error
 	send := domain.MessageSendContext{
 		AccountID: run.Account, ChatID: job.Chat, DeviceSessionFingerprint: job.Line.Session,
 		BindingRevision: &job.BindingRevision, Sender: domain.MessageSender{Origin: "ai_bot", Name: job.Profile.Name},
 		BeforeProviderSend: func(handoff context.Context) error {
-			if attempted || !w.ready(handoff, run.Account, job.Line) {
+			if attempted || gateErr != nil || !w.ready(handoff, run.Account, job.Line) {
 				return repository.ErrAIBotLine
 			}
 			if ok, err := w.allowed(handoff, run.Account); err != nil || !ok {
 				return repository.ErrAIBotDenied
 			}
 			if err := w.repo.BeginAISend(handoff, job); err != nil {
+				gateErr = err
 				return err
 			}
 			attempted = true
+			if job.RequestsChanged() && w.notifyRequests != nil {
+				notify = func() { w.notifyRequests(run.Account, job.Chat, job.Line.DeviceID) }
+				notify()
+			}
 			return nil
 		},
 	}
 	message, err := w.send(domain.WithMessageSendContext(ctx, send), job, answer.Text)
+	if !attempted && job.PrepareRejectionNotice(gateErr) {
+		// No call reached the provider. Only the fixed failure notice is
+		// eligible, never a second attempt at saving or sending the receipt.
+		decision = job.Decision
+		gateErr = nil
+		message, err = w.send(domain.WithMessageSendContext(ctx, send), job, decision.Text)
+	}
 	if !attempted {
 		return
 	}
