@@ -50,7 +50,7 @@ func validateChatFilters(c *fiber.Ctx, filter *domain.ChatFilter) error {
 	if filter.TagIDs, err = chatFilterIDs(c, "tag_ids"); err != nil {
 		return err
 	}
-	for _, key := range []string{"without_device", "unread_only", "pending_only", "has_reaction", "archived"} {
+	for _, key := range []string{"without_device", "unread_only", "pending_only", "requests_only", "has_reaction", "archived"} {
 		values := c.Context().QueryArgs().PeekMulti(key)
 		if len(values) > 1 {
 			return fiber.ErrBadRequest
@@ -64,6 +64,7 @@ func validateChatFilters(c *fiber.Ctx, filter *domain.ChatFilter) error {
 		}
 	}
 	filter.WithoutDevice = c.QueryBool("without_device")
+	filter.RequestsOnly = c.QueryBool("requests_only")
 	if filter.WithoutDevice && len(filter.DeviceIDs) > 0 {
 		return fiber.ErrBadRequest
 	}

@@ -29,13 +29,14 @@ var (
 type AIBotActor struct{ Account, User uuid.UUID }
 
 type AIBotOverview struct {
-	Limits      domain.AIBotLimits `json:"-"`
-	Bots        []domain.AIBot     `json:"bots"`
-	Lines       []domain.AIBotLine `json:"lines"`
-	KeyRevision int64              `json:"key_revision"`
-	Configured  bool               `json:"configured"`
-	Requests    int                `json:"requests"`
-	Trials      int                `json:"trials"`
+	CatalogEnabled bool               `json:"catalog_enabled,omitempty"`
+	Limits         domain.AIBotLimits `json:"-"`
+	Bots           []domain.AIBot     `json:"bots"`
+	Lines          []domain.AIBotLine `json:"lines"`
+	KeyRevision    int64              `json:"key_revision"`
+	Configured     bool               `json:"configured"`
+	Requests       int                `json:"requests"`
+	Trials         int                `json:"trials"`
 }
 
 type AIBotChange struct {
@@ -110,11 +111,12 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
 	l := &view.Limits
 	err = tx.QueryRow(ctx, `SELECT coalesce(k.revision,0),k.ciphertext IS NOT NULL,`+aiLimitsColumns+`,
         (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+`),
-        (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+` AND publication_id IS NULL)
+        (SELECT count(*) FROM ai_bot_runs r WHERE r.account_id=a.account_id AND requested_at>=`+aiBotToday+` AND publication_id IS NULL),
+        (SELECT ai_nueva_acropolis_enabled FROM accounts WHERE id=a.account_id)
         FROM (`+aiBotAdminSQL+`) a LEFT JOIN ai_bot_credentials k ON k.account_id=a.account_id
         WHERE a.account_id=$1 AND a.user_id=$2`, actor.Account, actor.User).
 		Scan(&view.KeyRevision, &view.Configured, &l.Revision, &l.AccountDaily, &l.PrivateDaily,
-			&l.AccountMinute, &l.PrivateMinute, &l.ChatTenMinutes, &view.Requests, &view.Trials)
+			&l.AccountMinute, &l.PrivateMinute, &l.ChatTenMinutes, &view.Requests, &view.Trials, &view.CatalogEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrAIBotDenied
 	}
@@ -149,7 +151,7 @@ func (r *BotRepository) AIOverview(ctx context.Context, actor AIBotActor) (*AIBo
            'id',p.id,'name',coalesce((SELECT name FROM devices v WHERE v.account_id=p.account_id AND v.id=p.device_id),p.line_phone),
            'revision',p.revision,'active',p.active,'model',p.model,
            'device_id',p.device_id,'provider',p.provider,'phone',p.line_phone,
-           'audience',p.audience,'pilot_phones',p.pilot_phones,'daily_limit',p.daily_limit,
+           'audience',p.audience,'pilot_phones',p.pilot_phones,'daily_limit',p.daily_limit,'allow_private_ids',p.allow_private_ids,
            'activated_at',p.activated_at,'ready',p.key_revision=$2::bigint AND `+aiPublishedModelSQL+` AND p.model=ANY($4::text[]) AND EXISTS (
             SELECT FROM (`+aiBotAdminSQL+`) admin WHERE admin.membership=p.activated_membership AND admin.account_id=p.account_id AND admin.user_id=p.activated_by))
         END,p.line_binding,p.line_generation,coalesce(spend.requests,0),stats.sent,stats.handoffs,stats.incidents,coalesce(latest.state,''),latest.created_at
@@ -260,10 +262,25 @@ func (r *BotRepository) ReplaceAIKey(ctx context.Context, actor AIBotActor, revi
 
 func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, change AIBotChange, profile domain.AIBotProfile) (uuid.UUID, error) {
 	id := change.ID
-	if profile.Validate(false) != nil {
-		return id, ErrAIBotTest
-	}
 	err := r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
+		if id != uuid.Nil && profile.NeedsPinnedVoice() {
+			err := tx.QueryRow(ctx, `SELECT coalesce(profile->>'voice','') FROM ai_bots
+				WHERE account_id=$1 AND id=$2 AND revision=$3 FOR UPDATE`, actor.Account, id, change.Revision).Scan(&profile.Voice)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAIBotConflict
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if profile.Validate(false) != nil {
+			return ErrAIBotTest
+		}
+		// Only the catalogue and the verified file importer can install a
+		// versioned voice. A plain form may retain its own pinned revision.
+		if id == uuid.Nil && profile.Voice != "" {
+			return ErrAIBotDenied
+		}
 		if err := checkAgentEvents(ctx, tx, actor.Account, profile.EventIDs); err != nil {
 			return err
 		}
@@ -284,12 +301,29 @@ func (r *BotRepository) SaveAIProfile(ctx context.Context, actor AIBotActor, cha
 		}
 		// Legacy clients omit model or instructions. Merge supplied keys in
 		// the revision-checked write so an explicit [] can still clear rows.
-		return aiChanged(tx.Exec(ctx, `UPDATE ai_bots SET profile=profile || ($4::jsonb
+		var saved domain.AIBotProfile
+		err := tx.QueryRow(ctx, `UPDATE ai_bots SET profile=profile || ($4::jsonb
                 - CASE WHEN $4::jsonb ? 'handoff_mode' THEN ARRAY[]::text[] ELSE ARRAY['handoff_prompt','handoff_notice'] END
                 - CASE WHEN $6::boolean THEN ARRAY['memory_enabled'] ELSE ARRAY[]::text[] END),
             revision=revision+1,updated_by=$5,updated_at=now(),
-            tested_revision=NULL,tested_key_revision=NULL,tested_model=NULL WHERE account_id=$1 AND id=$2 AND revision=$3`,
-			actor.Account, id, change.Revision, profile, actor.User, change.KeepMemoryEnabled))
+            tested_revision=NULL,tested_key_revision=NULL,tested_model=NULL WHERE account_id=$1 AND id=$2 AND revision=$3
+            AND (NOT ($4::jsonb ? 'voice') OR profile->>'voice'=$4::jsonb->>'voice')
+            AND ($4::jsonb ? 'request_policy' OR NOT (profile ? 'request_policy')
+                 OR NOT ($4::jsonb ? 'instructions') OR profile->'instructions'=$4::jsonb->'instructions')
+            RETURNING profile`,
+			actor.Account, id, change.Revision, profile, actor.User, change.KeepMemoryEnabled).Scan(&saved)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAIBotConflict
+		}
+		if err != nil {
+			return err
+		}
+		// Validate the merged value too. A stale client must not combine a
+		// legacy block with knowledge entries or silently grant capabilities.
+		if saved.Validate(false) != nil {
+			return ErrAIBotConflict
+		}
+		return nil
 	})
 	return id, err
 }
@@ -345,12 +379,15 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 		if !tested {
 			return ErrAIBotTest
 		}
+		if draft.Validate(true) != nil {
+			return ErrAIBotTest
+		}
 		if err = checkAgentImages(ctx, tx, actor.Account, draft); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_bot_publications(account_id,bot_id,profile,revision,key_revision,device_id,provider,
-            line_phone,line_binding,audience,pilot_phones,daily_limit,active,activated_by,activated_membership,line_generation,model)
-            SELECT b.account_id,b.id,b.profile,b.revision,b.tested_key_revision,d.id,d.provider,d.phone,d.binding,$7,$8,$9,true,$10,ua.id,d.generation,b.tested_model
+            line_phone,line_binding,audience,pilot_phones,daily_limit,active,activated_by,activated_membership,line_generation,model,allow_private_ids)
+            SELECT b.account_id,b.id,b.profile,b.revision,b.tested_key_revision,d.id,d.provider,d.phone,d.binding,$7,$8,$9,true,$10,ua.id,d.generation,b.tested_model,$12
             FROM ai_bots b JOIN (`+aiBotLinesSQL+`) d ON d.account_id=b.account_id AND d.id=$3
             JOIN user_accounts ua ON ua.account_id=b.account_id AND ua.user_id=$10
             WHERE b.account_id=$1 AND b.id=$2 AND d.reason='' AND d.provider=$4 AND d.phone=$5 AND d.binding=$6 AND d.generation=$11
@@ -358,8 +395,8 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
               key_revision=EXCLUDED.key_revision,device_id=EXCLUDED.device_id,provider=EXCLUDED.provider,line_phone=EXCLUDED.line_phone,
               line_binding=EXCLUDED.line_binding,line_generation=EXCLUDED.line_generation,model=EXCLUDED.model,
               activated_membership=EXCLUDED.activated_membership,audience=EXCLUDED.audience,pilot_phones=EXCLUDED.pilot_phones,
-              daily_limit=EXCLUDED.daily_limit,active=true,activated_by=EXCLUDED.activated_by,activated_at=clock_timestamp()`,
-			actor.Account, change.ID, settings.DeviceID, settings.Provider, settings.Phone, line.Binding, settings.Audience, settings.PilotPhones, settings.DailyLimit, actor.User, line.Generation)
+              allow_private_ids=EXCLUDED.allow_private_ids,daily_limit=EXCLUDED.daily_limit,active=true,activated_by=EXCLUDED.activated_by,activated_at=clock_timestamp()`,
+			actor.Account, change.ID, settings.DeviceID, settings.Provider, settings.Phone, line.Binding, settings.Audience, settings.PilotPhones, settings.DailyLimit, actor.User, line.Generation, settings.AllowPrivateIDs)
 		var pg *pgconn.PgError
 		if (errors.As(err, &pg) && pg.Code == "23505") || (err == nil && tag.RowsAffected() != 1) {
 			return ErrAIBotLine

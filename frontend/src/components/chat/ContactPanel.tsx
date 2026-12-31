@@ -1,6 +1,6 @@
 'use client'
 
-import { forwardRef, useState, useEffect, useRef, useCallback, useImperativeHandle, type ForwardedRef } from 'react'
+import { forwardRef, useState, useEffect, useRef, useCallback, useImperativeHandle, type ForwardedRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X, User, Smartphone, Check, Archive, ShieldBan, ShieldOff, AlertCircle, CheckCircle2, Loader2, RotateCcw, BriefcaseBusiness, Plus, RefreshCw, Search, ChevronDown, Maximize2, Minimize2 } from 'lucide-react'
 import LeadDetailPanel from '@/components/LeadDetailPanel'
@@ -70,6 +70,7 @@ interface ContactPanelProps {
   deviceName?: string
   devicePhone?: string
   chatPhone?: string
+  requests?: ReactNode
 }
 
 export interface ContactPanelHandle {
@@ -77,7 +78,7 @@ export interface ContactPanelHandle {
   canClose: () => boolean
 }
 
-function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusConversationClosesDetails = true, deviceName, devicePhone, chatPhone }: ContactPanelProps, forwardedRef: ForwardedRef<ContactPanelHandle>) {
+function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusConversationClosesDetails = true, deviceName, devicePhone, chatPhone, requests }: ContactPanelProps, forwardedRef: ForwardedRef<ContactPanelHandle>) {
   const contactSurfaceRef = useRef<ContactDetailSurfaceHandle>(null)
   const canClose = useCallback(() => contactSurfaceRef.current?.canClose() ?? true, [])
   useImperativeHandle(forwardedRef, () => ({ canClose }), [canClose])
@@ -982,7 +983,7 @@ function ContactPanelImpl({ chatId, isOpen, onClose, onFocusConversation, focusC
                   onContactChange={updated => setContact(current => current?.id === updated.id ? { ...current, ...updated, jid: updated.jid || current.jid, is_group: updated.is_group ?? current.is_group } as Contact : current)}
                   hideHeader
                   parentOwnsScroll
-                  lineInfo={lineInfo}
+                  lineInfo={<>{lineInfo}{requests}</>}
                   relatedTasks={<RelatedTasksPanel scope={showOpportunities && lead ? { contactId: contact.id, leadId: lead.id } : { contactId: contact.id }} />}
                   contextContent={(
                     <section className="min-w-0 space-y-3 border-t border-slate-200 py-2">

@@ -21,6 +21,7 @@ type Account struct {
 	StorageLimitBytes         int64      `json:"storage_limit_bytes"`
 	IsActive                  bool       `json:"is_active"`
 	KommoEnabled              bool       `json:"kommo_enabled"`
+	AINuevaAcropolisEnabled   bool       `json:"ai_nueva_acropolis_enabled"`
 	DefaultIncomingStageID    *uuid.UUID `json:"default_incoming_stage_id,omitempty"`
 	CreatedAt                 time.Time  `json:"created_at"`
 	UpdatedAt                 time.Time  `json:"updated_at"`
@@ -594,6 +595,7 @@ type ChatFilter struct {
 	UseCursor      bool
 	ListCursor     *ChatListCursor
 	PendingOnly    bool
+	RequestsOnly   bool
 	AfterWaitingAt *time.Time
 	AfterID        uuid.UUID
 	WithoutDevice  bool

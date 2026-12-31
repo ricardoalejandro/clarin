@@ -29,6 +29,7 @@ const accounts = [
   },
   {
     id: 'account-centro',
+    ai_nueva_acropolis_enabled: true,
     name: 'Filial Centro',
     slug: 'centro',
     plan: 'pro',
@@ -104,6 +105,9 @@ function installFetch(options: TestRouteOptions = {}) {
     }
     if (url === '/api/admin/accounts' && method === 'POST') {
       return Promise.resolve(options.createAccount?.(init) || jsonResponse({ success: true }))
+    }
+    if (url === '/api/admin/accounts/account-centro' && method === 'PUT') {
+      return Promise.resolve(jsonResponse({ success: true }))
     }
     if (url === '/api/admin/users' && method === 'POST') {
       return Promise.resolve(options.createUser?.(init) || jsonResponse({ success: true }))
@@ -306,6 +310,37 @@ describe('AdminPage administrative creation flows', () => {
     expect(fetchMock.mock.calls.some(([input, init]) =>
       String(input).includes('/subscription') && Boolean((init as RequestInit | undefined)?.method),
     )).toBe(false)
+  })
+
+  it('requires an explicit choice to grant access to the official agent template', async () => {
+    const fetchMock = installFetch()
+    await renderAdminPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva Cuenta' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Crear cuenta' })
+    const permission = within(dialog).getByRole('checkbox', { name: /Mostrar la plantilla oficial de Nueva Acrópolis/ })
+    expect(permission).not.toBeChecked()
+    fireEvent.change(within(dialog).getByLabelText('Nombre'), { target: { value: 'Cuenta Alfa' } })
+    fireEvent.click(permission)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Crear cuenta' }))
+    await waitFor(() => expect(matchingCalls(fetchMock, '/api/admin/accounts', 'POST')).toHaveLength(1))
+    const [, init] = matchingCalls(fetchMock, '/api/admin/accounts', 'POST')[0]
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ ai_nueva_acropolis_enabled: true })
+  })
+
+  it.each([true, false])('only writes the catalog flag on an explicit change (revoke %s)', async revoke => {
+    const fetchMock = installFetch()
+    await renderAdminPage()
+    const row = await screen.findByRole('row', { name: /Filial Centro/ })
+    fireEvent.click(within(row).getByTitle('Editar'))
+    const dialog = await screen.findByRole('dialog', { name: 'Editar cuenta' })
+    const permission = within(dialog).getByRole('checkbox', { name: /Mostrar la plantilla oficial de Nueva Acrópolis/ })
+    expect(permission).toBeChecked()
+    if (revoke) fireEvent.click(permission)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    const path = '/api/admin/accounts/account-centro'
+    await waitFor(() => expect(matchingCalls(fetchMock, path, 'PUT')).toHaveLength(1))
+    const [, init] = matchingCalls(fetchMock, path, 'PUT')[0]
+    expect(JSON.parse(String((init as RequestInit).body)).ai_nueva_acropolis_enabled).toBe(revoke ? false : undefined)
   })
 
   it('retains invalid typed dates and sends neither partial nor impossible account dates', async () => {

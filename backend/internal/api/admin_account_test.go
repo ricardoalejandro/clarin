@@ -15,6 +15,29 @@ import (
 	"github.com/naperu/clarin/internal/service"
 )
 
+func TestAdminAgentCatalogIsOptInAndPartialUpdatesPreserveIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		json           string
+		existing       *domain.Account
+		want, explicit bool
+	}{
+		{`{}`, nil, false, false},
+		{`{"ai_nueva_acropolis_enabled":true}`, nil, true, true},
+		{`{"name":"Alfa"}`, &domain.Account{AINuevaAcropolisEnabled: true}, true, false},
+		{`{"ai_nueva_acropolis_enabled":false}`, &domain.Account{AINuevaAcropolisEnabled: true}, false, true},
+	} {
+		var req adminAccountMutationRequest
+		if err := json.Unmarshal([]byte(tc.json), &req); err != nil {
+			t.Fatal(err)
+		}
+		got, err := req.account(tc.existing)
+		if err != nil || got.AINuevaAcropolisEnabled != tc.want || req.updateMask().AINuevaAcropolisEnabled != tc.explicit {
+			t.Fatalf("unexpected catalog state for %s", tc.json)
+		}
+	}
+}
+
 func TestAdminAccountRequestPreservesOmittedSensitiveFields(t *testing.T) {
 	t.Parallel()
 	trialEnd := time.Date(2026, time.September, 1, 23, 59, 59, 0, time.UTC)

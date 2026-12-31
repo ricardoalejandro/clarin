@@ -27,6 +27,7 @@ export type Conversation = {
   id: string
   name: string
   phone: string
+  private_jid?: string
   state: keyof typeof attentionLabels
   version: string
   last_at?: string | null
@@ -67,7 +68,9 @@ export function validConversationPage(
         typeof row.name === 'string' &&
         id(row.id) &&
         typeof row.phone === 'string' &&
-        /^[1-9]\d{6,14}$/.test(row.phone) &&
+        (row.phone === ''
+          ? typeof row.private_jid === 'string' && /^[1-9]\d{0,31}@lid$/.test(row.private_jid)
+          : !row.private_jid && /^[1-9]\d{6,14}$/.test(row.phone)) &&
         typeof row.version === 'string' &&
         /^[a-f0-9]{64}$/.test(row.version) &&
         Object.hasOwn(attentionLabels, row.state) &&

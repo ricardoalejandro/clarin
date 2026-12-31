@@ -1,0 +1,60 @@
+{
+  "clock": "2027-01-04T10:00:00-05:00",
+  "time_zone": "America/Lima",
+  "account": "A",
+  "channel": "L1",
+  "chat": "C1",
+  "events": [
+    {
+      "key": "E1",
+      "title": "Conócete a ti mismo",
+      "type": "charla",
+      "sessions": [
+        {
+          "key": "J",
+          "start": "2027-01-07T19:00:00-05:00"
+        },
+        {
+          "key": "S",
+          "start": "2027-01-09T17:00:00-05:00"
+        }
+      ],
+      "duration_minutes": 60,
+      "mode": "presencial",
+      "price_pen": 0,
+      "venue": "Aula del Patio",
+      "directions": "Entra por la puerta azul, frente al jardín de la sede de prueba.",
+      "newcomers": true,
+      "program": "Una pregunta sobre nuestras reacciones cotidianas y un diálogo en grupo. Se puede ir a escuchar."
+    },
+    {
+      "key": "E2",
+      "title": "La Odisea y el viaje de la vida",
+      "type": "taller",
+      "sessions": [
+        {
+          "key": "S",
+          "start": "2027-01-09T11:00:00-05:00"
+        }
+      ],
+      "price_pen": 20,
+      "mode": "presencial",
+      "venue": "Sala del Río",
+      "program": "Reflexión sobre las dificultades de Ulises y el sentido de su viaje."
+    }
+  ],
+  "personas": [
+    {
+      "key": "P1",
+      "role": "titular",
+      "full_name": "Elena Prado"
+    },
+    {
+      "key": "P2",
+      "role": "acompanante",
+      "full_name": "Lucas Prado"
+    }
+  ],
+  "shared_email": "familia@example.invalid",
+  "test_group": "G1"
+}

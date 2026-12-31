@@ -32,21 +32,22 @@ func TestAIBotDesignerEditsByNumberAndAddsRows(t *testing.T) {
 	transport := testTransport(func(r *http.Request) (*http.Response, error) {
 		var body struct {
 			Instructions string
+			Input        []turn
 			Text         struct {
 				Format struct {
 					Schema struct{ Required []string }
 				}
 			}
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || !strings.HasPrefix(body.Instructions, designRules) ||
-			!slices.Equal(body.Text.Format.Schema.Required, []string{"message", "changes", "instruction_edits", "instruction_additions", "dialogue_changes"}) {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Instructions != designRules || len(body.Input) != 2 || body.Input[0].Role != "user" ||
+			!slices.Equal(body.Text.Format.Schema.Required, []string{"message", "changes", "instruction_edits", "instruction_additions", "dialogue_changes", "knowledge_changes", "request_changes", "clarification_scope", "resolved_scope"}) {
 			t.Fatal("missing structured instruction operations")
 		}
 		var input struct {
 			Instructions                                         []numberedInstruction
 			Knowledge, Boundaries, Examples, Personality, Topics string
 		}
-		if json.Unmarshal([]byte(strings.TrimPrefix(body.Instructions, designRules)), &input) != nil ||
+		if json.Unmarshal([]byte(body.Input[0].Content), &input) != nil ||
 			len(input.Instructions) != len(base.Instructions) || input.Knowledge != base.Knowledge ||
 			input.Personality != base.Personality || input.Topics != base.Topics || input.Examples != base.Examples ||
 			input.Boundaries != base.Boundaries {
@@ -54,14 +55,14 @@ func TestAIBotDesignerEditsByNumberAndAddsRows(t *testing.T) {
 		}
 		for i, row := range base.Instructions {
 			got := input.Instructions[i]
-			if got.Number != i+1 || got.Text != row.Text || got.Disabled != row.Disabled || strings.Contains(body.Instructions, row.ID) {
+			if got.Number != i+1 || got.Text != row.Text || got.Disabled != row.Disabled || strings.Contains(body.Input[0].Content, row.ID) {
 				t.Fatal("missing row, changed order or internal ID exposed")
 			}
 		}
 		output := `{"message":" Revisa los cambios. ","changes":[],
 			"instruction_edits":[{"number":3,"text":"Haz una pregunta de cierre breve."},{"number":2,"text":" Usa una lista numerada. "}],
-			"instruction_additions":[" Evita abreviaturas. "]}`
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sample(output)))}, nil
+			"instruction_additions":[" Evita abreviaturas. "],"dialogue_changes":[],"knowledge_changes":[],"request_changes":[],"clarification_scope":"","resolved_scope":""}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.Replace(sample(output), Model, "gpt-6.3-astra", 1)))}, nil
 	})
 	next, err := suggest(context.Background(), transport, "sk-"+strings.Repeat("a", 25), base, "Revisa mis instrucciones.", nil)
 	if err != nil || next.Message != "Revisa los cambios." || len(next.Profile.Instructions) != 4 {
@@ -113,7 +114,13 @@ func TestAIBotDesignerRejectsUnsafeInstructionOperationsAtomically(t *testing.T)
 
 func TestAIBotDesignerChecksReturnedProfile(t *testing.T) {
 	base := instructionProfile()
+	base.HandoffMode = "confirm"
+	base.HandoffPrompt = "¿Quieres hablar con el equipo?"
+	base.HandoffNotice = "Tu consulta quedó pendiente."
 	for _, alter := range []func(*domain.AIBotProfile){
+		func(p *domain.AIBotProfile) { p.HandoffMode = "direct" },
+		func(p *domain.AIBotProfile) { p.HandoffPrompt = "" },
+		func(p *domain.AIBotProfile) { p.HandoffNotice = "" },
 		func(p *domain.AIBotProfile) { p.Instructions = p.Instructions[1:] },
 		func(p *domain.AIBotProfile) { p.Instructions[1].Disabled = false },
 		func(p *domain.AIBotProfile) { p.Instructions[1].ID = uuid.NewString() },
@@ -160,28 +167,33 @@ func TestAIBotModelsAndDesignContract(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					t.Fatal(err)
 				}
-				if request.Store == nil || *request.Store || request.Model != model || request.Tools == nil || len(request.Tools) > 0 ||
+				if request.Store == nil || *request.Store || request.Tools == nil || len(request.Tools) > 0 ||
 					!request.Text.Format.Strict || r.URL.String() != endpoint || r.Header.Get("Authorization") != "Bearer "+key {
 					t.Fatal("untrusted request")
 				}
-				low := model == "gpt-6.2-sol" || model == "gpt-6.3-astra"
-				if low && (request.Reasoning.Effort != "low" || request.Budget < 1200) ||
-					!low && request.Reasoning.Effort != "none" {
-					t.Fatal("invalid reasoning budget")
-				}
+				expected := model
 				var output string
 				switch request.Text.Format.Name {
 				case "assistant_draft":
-					if len(request.Input) != 3 || request.Input[2].Content != q || request.Input[1].Role != "assistant" {
+					expected = "gpt-6.3-astra"
+					if request.Model != expected || request.Reasoning.Effort != "max" || request.Budget < 8192 {
+						t.Fatal("design model must be independent of the reply model")
+					}
+					if len(request.Input) != 4 || request.Input[3].Content != q || request.Input[2].Role != "assistant" {
 						t.Fatal("missing follow-up context")
 					}
-					output = `{"instruction_edits":[],"instruction_additions":[],"message":"¿Qué horario?","changes":[{"field":"name","value":"Sol"},{"field":"topics","value":"Horarios"}]}`
+					output = `{"instruction_edits":[],"instruction_additions":[],"message":"¿Qué horario?","changes":[{"field":"name","value":"Sol"},{"field":"topics","value":"Horarios"}],"dialogue_changes":[],"knowledge_changes":[],"request_changes":[],"clarification_scope":"Horario","resolved_scope":""}`
 				case "whatsapp_reply":
+					low := model == "gpt-6.2-sol" || model == "gpt-6.3-astra"
+					if request.Model != model || low && (request.Reasoning.Effort != "low" || request.Budget < 1200) ||
+						!low && request.Reasoning.Effort != "none" {
+						t.Fatal("invalid reasoning budget")
+					}
 					output = `{"text":"De lunes a viernes.","safety":"clear","intent":"answer","media_index":0}`
 				default:
 					t.Fatal("unexpected output contract")
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.Replace(sample(output), Model, model, 1)))}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.Replace(sample(output), Model, expected, 1)))}, nil
 			})
 			p := domain.AIBotProfile{Model: model, Tone: "friendly", Knowledge: "De lunes a viernes."}
 			a, err := suggest(context.Background(), transport, key, p, q, h)

@@ -17,8 +17,8 @@ export function MemorySettings({ profile, onChange, onManage }: ProfilePanel & {
         </p>
       </div>
       <Note icon={Clock3}>
-        El agente consulta hasta tres intercambios propios de los últimos 30 minutos. El contexto se reinicia al
-        reanudar el chat o publicar otra versión.
+        Al recibir un mensaje, el agente puede consultar intercambios relevantes de este chat, incluidos acuerdos
+        con el equipo. Reanudar no borra esa información ni vuelve a enviar mensajes.
       </Note>
       <div className="rounded-2xl border border-slate-200 p-4">
         <button
@@ -241,14 +241,16 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
         <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
           <p>
             {confirm === 'forget'
-              ? '¿Olvidar todas las preferencias y el contexto reciente de este chat?'
+              ? '¿Olvidar las preferencias y el contexto de este chat?'
               : confirm === 'clear_context'
-                ? '¿Vaciar el contexto reciente y conservar las preferencias?'
+                ? '¿Vaciar el contexto y conservar las preferencias?'
                 : confirm === 'leave'
                   ? '¿Salir sin guardar las preferencias?'
                   : '¿Usar estas preferencias durante 30 días?'}
           </p>
-          <p className="text-xs">El historial y el estado de atención del chat se conservan.</p>
+          <p className="text-xs">{confirm === 'forget' || confirm === 'clear_context'
+            ? 'El agente dejará de consultar los mensajes y solicitudes anteriores. El equipo conservará el historial, las solicitudes y el estado de atención.'
+            : 'El historial y el estado de atención del chat se conservan.'}</p>
           <button type="button" className={quiet} onClick={() => setConfirm(undefined)}>
             Cancelar
           </button>
@@ -313,7 +315,6 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
                 <button
                   type="button"
                   className={quiet + ' !text-rose-700'}
-                  disabled={!memory.turns.length && !Object.values(memory.preferences).some(Boolean)}
                   onClick={() => setConfirm('forget')}
                 >
                   <Trash2 size={15} />
@@ -322,7 +323,7 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
               </div>
             </>
           ) : (
-            <Note icon={Brain}>La versión activa solo conserva contexto reciente.</Note>
+            <Note icon={Brain}>Las preferencias están desactivadas. El agente todavía puede consultar el historial de este chat.</Note>
           )}
           <h4 className="font-semibold text-slate-900">Contexto reciente</h4>
           {memory.turns.map((turn, i) => (
@@ -335,13 +336,13 @@ export function ChatMemory({ account, user, bot, publication, chat, name, back, 
               </p>
             </div>
           ))}
-          {memory.turns.length ? (
-            <button type="button" className={secondary} disabled={!!dirty} onClick={() => setConfirm('clear_context')}>
-              Vaciar contexto
-            </button>
-          ) : (
+          {!memory.turns.length && (
             <p className="text-xs text-slate-500">Sin intercambios recientes disponibles.</p>
           )}
+          <p className="text-xs leading-5 text-slate-600">Esta muestra incluye las respuestas recientes del agente. Al contestar también puede buscar acuerdos anteriores del mismo chat.</p>
+          <button type="button" className={secondary} disabled={!!dirty} onClick={() => setConfirm('clear_context')}>
+            Vaciar contexto
+          </button>
         </fieldset>
       )}
     </div>

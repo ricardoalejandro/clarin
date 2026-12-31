@@ -3,7 +3,6 @@ package repository
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -27,8 +26,8 @@ func verifyAgentConversationPages(t *testing.T, actor AIBotActor, r *BotReposito
 			t.Fatal(err)
 		}
 	}
-	if row.PauseUntil == nil || row.ChangedAt == nil || row.PauseUntil.Sub(*row.ChangedAt) != 24*time.Hour {
-		t.Fatal("missing handoff deadline")
+	if row.PauseUntil != nil || row.ChangedAt == nil || row.HandoffReason != "accepted" {
+		t.Fatal("an accepted transfer must wait for an explicit resume")
 	}
 	tx, err := r.db.Begin(ctx)
 	check(err)
@@ -77,7 +76,20 @@ func verifyAgentConversationPages(t *testing.T, actor AIBotActor, r *BotReposito
 	if row.HandoffStatus != "failed" {
 		t.Fatal("missing failed transfer notice")
 	}
+	_, err = tx.Exec(ctx, `SAVEPOINT aged_handoff`)
+	check(err)
+	_, err = tx.Exec(ctx, `UPDATE ai_agent_handoffs SET started_at=now()-interval '8 days' WHERE account_id=$1 AND chat_id=$2`, actor.Account, row.ID)
+	check(err)
+	_, err = tx.Exec(ctx, `DELETE FROM ai_bot_runs WHERE account_id=$1 AND chat_id=$2`, actor.Account, row.ID)
+	check(err)
+	if rows = search(AgentConversationFilter{Filter: "team"}); len(rows) != 1 || rows[0].State != "handoff" || rows[0].HandoffStatus != "failed" || rows[0].PauseUntil != nil {
+		t.Fatal("queue retention released a confirmed handoff or hid an undelivered notice")
+	}
+	_, err = tx.Exec(ctx, `ROLLBACK TO aged_handoff`)
+	check(err)
 	_, err = tx.Exec(ctx, `SAVEPOINT failed_prompt`)
+	check(err)
+	_, err = tx.Exec(ctx, `DELETE FROM ai_agent_handoffs WHERE account_id=$1 AND chat_id=$2`, actor.Account, row.ID)
 	check(err)
 	_, err = tx.Exec(ctx, `UPDATE ai_bot_runs SET state='provider_error',handoff_action='prompt',handoff_reason='requested'
        WHERE account_id=$1 AND publication_id=$2 AND chat_id=$3 AND state='handoff'`, actor.Account, row.PublicationID, row.ID)

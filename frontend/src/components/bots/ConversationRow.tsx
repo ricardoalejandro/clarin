@@ -87,7 +87,7 @@ function Status({ row, now }: { row: Conversation; now: number }) {
 }
 
 function Person({ row, live, now }: { row: Conversation; live: Publication; now: number }) {
-  const phone = '+' + row.phone
+  const phone = row.phone ? '+' + row.phone : 'Sin número visible'
   return (
     <a
       className="group flex min-h-11 min-w-0 items-center gap-2.5 rounded-xl focus-visible:outline-emerald-700"
@@ -156,7 +156,7 @@ export function ConfirmAttention({
         </div>
         <p className="text-sm leading-6 text-slate-700">
           {resume
-            ? 'El agente solo responderá a mensajes nuevos. Los mensajes anteriores no se reenviarán. Si responde una persona, el agente volverá a pausarse en este chat.'
+            ? 'El agente solo responderá a mensajes nuevos. Los mensajes anteriores no se reenviarán. Podrá consultar los acuerdos de este chat para dar continuidad a la conversación.'
             : 'El agente quedará en pausa en este chat hasta que un administrador lo reanude. Los mensajes que WhatsApp ya esté enviando podrían llegar.'}
         </p>
       </div>
@@ -227,7 +227,7 @@ export function ConversationRow({
           <button
             type="button"
             title="Más opciones"
-            aria-label={'Opciones de ' + (row.name || row.phone)}
+            aria-label={'Opciones de ' + (row.name || row.phone || 'chat privado')}
             aria-expanded={expanded}
             disabled={blocked}
             onClick={() => onExpand()}
@@ -278,7 +278,7 @@ export function ConversationRow({
               Mantener pausa
             </button>
           )}
-          {row.state !== 'excluded' && (
+          {row.phone && row.state !== 'excluded' && (
             <button type="button" disabled={blocked} className={quiet} onClick={() => onException()}>
               <UserRoundMinus size={15} />
               Excluir número

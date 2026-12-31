@@ -54,7 +54,7 @@ export function HandoffPanel({ profile, onChange }: ProfilePanel) {
       />
       <Note icon={Headphones}>
         Si dejas un campo vacío, se usará el mensaje sugerido. La pregunta vence a los 10 minutos.
-        Cuando el cliente acepta, el agente se pausa en ese chat durante 24 h. Puedes reanudarlo en Conversaciones.
+        Cuando el cliente acepta, el equipo conserva el control hasta que reanudes el agente desde Chats o Conversaciones.
       </Note>
     </>
   )

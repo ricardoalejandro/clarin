@@ -278,6 +278,8 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202701070002_ai_agent_catalog": aiAgentCatalogMigrationCheck,
+	"202701070001_ai_chat_requests": aiChatRequestsMigrationCheck,
 	"202701060001_observation_format": `SELECT count(*)=2
         FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
         WHERE a.attrelid IN (to_regclass('interactions'),to_regclass('program_session_observations'))

@@ -1,0 +1,284 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+// No real sessions, participant records, notifications, or WhatsApp requests.
+const base = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3011'
+const id = (n: number) => '41000000-0000-4000-8000-' + String(n).padStart(12, '0')
+const account = id(1), user = id(2), scope = 'qa-request-browser'
+const now = '2030-12-31T12:00:00.000Z'
+
+async function fixture(page: Page, cloud = false, count = 2, multipleLines = false) {
+  const writes: string[] = [], errors: string[] = [], mismatches: string[] = []
+  const provider = cloud ? 'whatsapp_cloud_api' : 'whatsapp_web'
+  const line = { id: id(3), account_id: account, name: 'Propáfono', status: 'connected', provider, runtime_capabilities: {} }
+  const second = { ...line, id: id(88), name: 'Otra línea' }
+  const lines = multipleLines ? [line, second] : [line]
+  const contact = { id: id(4), account_id: account, name: 'Elena Prado', jid: '15550100001@s.whatsapp.net', phone: '15550100001', structured_tags: [], extra_phones: [], custom_field_values: [] }
+  const chat = { id: id(5), account_id: account, contact_id: contact.id, name: contact.name, jid: contact.jid, device_id: line.id,
+    unread_count: 0, needs_reply: true, waiting_since: now, state_version: 1, last_message: 'Nos vemos el sábado', last_message_at: now }
+  const other = { ...chat, id: id(6), contact_id: id(7), name: 'Otra consulta', jid: '15550100002@s.whatsapp.net' }
+  const conversations = Array.from({ length: count / 2 }, (_, index) => index === 0 ? chat : {
+    ...chat, id: id(100 + index), name: 'Participante ' + (2 * index + 1), contact_id: id(200 + index),
+  })
+  const submitted = Array.from({ length: count }, (_, index) => {
+    const lineChat = conversations[Math.floor(index / 2)]
+    return {
+      id: id(10 + index), chat_id: lineChat.id, chat_name: lineChat.name, device_id: line.id, device_name: line.name, provider, bot_id: id(80),
+      agent_name: 'Asistente QA', group_id: id(300 + Math.floor(index / 2)), activity_name: 'Conócete a ti mismo', session_label: 'Sábado 18 de enero · 18:30',
+      state: 'pending', kind: 'registration', role: index % 2 ? 'companion' : 'primary', revision: 1, updated_at: now, notice: 'delivered',
+      fields: { full_name: ['Elena Prado', 'Lucas Prado'][index] || 'Participante ' + (index + 1), participation_date: '2031-01-18', email: 'elena@example.invalid' },
+    }
+  })
+  const session = () => ({
+    account_id: account, scope, trusted_device: true, idle_timeout_minutes: 180, server_now: new Date().toISOString(),
+    idle_expires_at: new Date(Date.now() + 10_800_000).toISOString(), absolute_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+  })
+
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== new URL(base).origin, route => route.abort())
+  await page.routeWebSocket('**/ws**', ws => ws.onMessage(() => undefined))
+  await page.route('**/api/**', route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname
+    const ok = (body: object) => route.fulfill({ json: { success: true, ...body } })
+    const respond = (data: object) => ok({ account_id: account, user_id: user, data })
+    const waiting = submitted.filter(item => item.state === 'pending')
+    const counts: Record<string, number> = {}
+    for (const item of waiting) counts[item.chat_id] = (counts[item.chat_id] || 0) + 1
+    const pending = waiting.length
+    if (path === '/api/me') return ok({ accounts: [], session: session(),
+      user: { id: user, username: 'qa', display_name: 'Equipo QA', role: 'admin', is_admin: true, account_id: account,
+        account_name: 'Cuenta QA', permissions: ['chats', 'contacts'] } })
+    if (path === '/api/auth/activity') return ok({ session: session() })
+    if (path === '/api/devices') return ok({ devices: lines })
+    if (path === '/api/chat-api/channels') return ok({ channels: lines })
+    if (path === '/api/chat-api/templates') return ok({ templates: [] })
+    if (path === '/api/chats' || path === '/api/chat-api/chats') {
+      if (url.searchParams.get('device_ids') === second.id) return ok({ chats: [], total: 0, next_cursor: '' })
+      const rows = url.searchParams.get('requests_only') === 'true' ? conversations.filter(item => counts[item.id]) : [...conversations, other]
+      return ok({ chats: rows, total: rows.length, next_cursor: '' })
+    }
+    if (path.includes('/requests')) {
+      const headers = request.headers()
+      if (headers['x-chat-account-id'] !== account || headers['x-chat-user-id'] !== user || headers['x-chat-session-scope'] !== scope) mismatches.push(path)
+      if (path.endsWith('/summary')) {
+        if (url.searchParams.get('provider') !== provider) mismatches.push(path)
+        if (url.searchParams.get('device_ids') === second.id) return respond({ counts: {}, chats: 0, people: 0 })
+        return respond({ counts, chats: Object.keys(counts).length, people: pending })
+      }
+      if (path.endsWith('/filters')) return respond([{ kind: 'device', label: line.name, value: line.id }])
+      if (path.endsWith('/review')) {
+        writes.push(path)
+        const item = submitted.find(row => path === `/api/chats/${row.chat_id}/requests/${row.id}/review`)
+        const body = request.postDataJSON()
+        if (!item || item.state !== 'pending' || item.revision !== body.expected_revision || !body.operation_id) return route.fulfill({ status: 409 })
+        Object.assign(item, { state: 'reviewed', revision: item.revision + 1, reviewed_at: now, reviewer: 'Equipo QA' })
+        return respond({ row: item, pending: counts[item.chat_id] - 1, replayed: false })
+      }
+      const state = url.searchParams.get('state')
+      const rows = submitted.filter(row => (!state || state === 'all' || row.state === state) &&
+        (path === '/api/chats/requests' || path === `/api/chats/${row.chat_id}/requests`))
+      return respond({ rows, total: rows.length, chats: new Set(rows.map(row => row.chat_id)).size, pending })
+    }
+    if (/\/(?:send|attention|handoff|takeover|resume|pause)$/.test(path)) writes.push(path)
+    if (path.endsWith('/' + chat.id)) return ok({ chat, contact, device: line, opportunities: [], leads_enabled: false })
+    if (path.endsWith('/' + contact.id)) return ok({ contact })
+    if (path.endsWith('/messages')) return ok({ messages: [], total: 0, has_more: false })
+    if (path.includes('/notifications')) return ok({ notifications: [], unread_count: 0, total: 0 })
+    return ok({ contacts: [], tags: [], tasks: [], observations: [], settings: {}, pipelines: [], stages: [], stickers: [], quick_replies: [] })
+  })
+  await page.context().addCookies([{ name: 'auth-token', value: 'synthetic-requests', url: base, httpOnly: true, sameSite: 'Lax' }])
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'synthetic-requests')
+    localStorage.setItem('clarin:last_activity_at', String(Date.now()))
+    localStorage.setItem('clarin:auth_refreshed_at', String(Date.now()))
+  })
+  await page.goto(base + (cloud ? '/dashboard/chat-api' : '/dashboard/chats'))
+  await page.addStyleTag({ content: 'nextjs-portal { display: none !important }' })
+  return { writes, errors, mismatches, reset: () => {
+    for (const item of submitted) Object.assign(item, { state: 'pending', reviewed_at: undefined, reviewer: undefined })
+  } }
+}
+
+test.use({ serviceWorkers: 'block' })
+
+for (const width of [320, 375, 768, 1024, 1280, 1440]) {
+  test.describe(`Revisión de solicitudes • ${width}px`, () => {
+    const touch = width < 800
+    test.use({ viewport: { width, height: width < 375 ? 670 : 870 }, hasTouch: touch })
+    test('abre, filtra y revisa a cada persona sin atender el chat', async ({ page }) => {
+      const activate = async (control: Locator) => {
+        if (touch) return control.tap()
+        await control.focus()
+        await control.press('Enter')
+      }
+      const qa = await fixture(page)
+      const open = page.getByRole('button', { name: 'Bandeja de solicitudes' })
+      const filter = page.getByRole('button', { name: 'Solicitudes · 1 chat por revisar' })
+      await expect(filter).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByTitle('2 solicitudes por revisar')).toBeVisible()
+      await activate(filter)
+      await expect(filter).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.getByRole('button', { name: /Conversación con Otra consulta/ })).toHaveCount(0)
+      await expect(page.getByTitle('2 solicitudes por revisar')).toBeVisible()
+      await activate(open)
+      const dialog = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+      const controls = dialog.getByRole('button', { name: 'Filtros de solicitudes' })
+      await expect(dialog).toContainText('2 personas · 1 conversación')
+      await expect(dialog.getByRole('button', { name: 'Cerrar solicitudes' })).toBeFocused()
+      await activate(controls)
+      await expect(dialog.getByRole('combobox', { name: 'Línea' })).toBeEnabled()
+      await page.keyboard.press('Escape')
+      await expect(controls).toBeFocused()
+      await expect(controls).toHaveAttribute('aria-expanded', 'false')
+      await activate(dialog.getByRole('button', { name: 'Ver datos de Elena Prado' }))
+      await expect(dialog.getByText('elena@example.invalid')).toBeVisible()
+      expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+      expect(qa.writes).toHaveLength(0)
+      await page.screenshot({ animations: 'disabled', path: test.info().outputPath('solicitudes.png') })
+      await activate(dialog.getByRole('button', { name: /Marcar revisada.*Elena/ }))
+      await expect(dialog).toContainText('1 persona · 1 conversación')
+      if (!touch) await expect(dialog.getByRole('button', { name: 'Ver datos de Lucas Prado' })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect(page.getByTitle('1 solicitud por revisar')).toBeVisible()
+      if (!touch) await expect(open).toBeFocused()
+      if (width === 1280) await page.reload()
+      await activate(open)
+      await expect(dialog).toContainText('1 persona · 1 conversación')
+      await activate(dialog.getByRole('button', { name: /Abrir chat de Elena/ }))
+      await expect(dialog).toHaveCount(0)
+      await activate(page.getByRole('button', { name: 'Ver detalles de la conversación' }))
+      const panel = page.getByRole('region', { name: 'Solicitudes del chat' })
+      await expect(panel.getByText('Revisada', { exact: true })).toBeVisible()
+      await expect(panel.getByText('Acompañante')).toBeVisible()
+      await activate(panel.getByRole('button', { name: /Marcar revisada.*Lucas/ }))
+      await expect(panel.getByText('Revisada', { exact: true })).toHaveCount(2)
+      await activate(panel.getByRole('button', { name: 'Abrir bandeja' }))
+      await expect(dialog.getByText('Todo revisado')).toBeVisible()
+      await activate(dialog.getByRole('button', { name: 'Revisadas', exact: true }))
+      await expect(dialog).toContainText('2 personas · 1 conversación')
+      expect(qa.writes).toEqual([10, 11].map(n => `/api/chats/${id(5)}/requests/${id(n)}/review`))
+      expect(qa.mismatches).toEqual([])
+      expect(qa.errors).toEqual([])
+    })
+  })
+}
+
+
+for (const width of [320, 1280]) {
+  test(`Chat API • ${width}px • llega a la línea correcta y revisa desde el chat`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    const qa = await fixture(page, true)
+    const scope = page.locator('[data-cloud-inbox]')
+    const filter = scope.getByRole('button', { name: 'Solicitudes · 1 chat por revisar' })
+    await expect(filter).toBeVisible({ timeout: 15_000 })
+    await filter.click()
+    await expect(scope.locator('[data-cloud-row]')).toHaveCount(1)
+    await expect(scope.getByTitle('2 solicitudes por revisar')).toBeVisible()
+    await scope.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+    const inbox = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+    await inbox.getByRole('button', { name: /Abrir chat de Elena/ }).first().click()
+    await expect(inbox).toHaveCount(0)
+    await scope.getByRole('button', { name: 'Solicitudes de este chat' }).click()
+    const panel = page.getByRole('dialog', { name: 'Solicitudes del chat' })
+    await expect(panel).toContainText('2 por revisar')
+    expect(qa.writes).toHaveLength(0)
+    await panel.getByRole('button', { name: /Marcar revisada.*Lucas/ }).click()
+    await expect(panel).toContainText('1 por revisar')
+    await panel.getByRole('button', { name: 'Cerrar solicitudes' }).click()
+    expect(await scope.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({ animations: 'disabled', path: test.info().outputPath('linea-api.png') })
+    expect(qa.writes).toEqual([`/api/chats/${id(5)}/requests/${id(11)}/review`])
+    expect(qa.mismatches).toEqual([])
+    expect(qa.errors).toEqual([])
+  })
+}
+
+
+// Capture starts at the browser's click, after Playwright actionability checks.
+// End after the requested DOM state plus two animation frames. This includes
+// React, mock transport, revalidation and any notification debounce.
+async function timedAction(page: Page, button: Locator, expected: number) {
+  type Probe = Window & { requestTiming?: Promise<number> }
+  await page.evaluate(rows => {
+    const browser = window as Probe
+    browser.requestTiming = new Promise<number>(resolve => {
+      document.addEventListener('click', () => {
+        const start = performance.now()
+        const observer = new MutationObserver(() => {
+          const list = document.querySelector('[data-chat-requests] [aria-label="Solicitudes por participante"]')
+          if (list?.children.length !== rows) return
+          if (rows === 39 && !document.querySelector('[title="1 solicitud por revisar"]')) return
+          observer.disconnect()
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)))
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+      }, { capture: true, once: true })
+    })
+  }, expected)
+  await button.click()
+  return page.evaluate(async () => {
+    const browser = window as Probe
+    const time = await browser.requestTiming
+    delete browser.requestTiming
+    return time ?? 0
+  })
+}
+
+test('bandeja de 40 personas en 20 chats mantiene los contadores al revisar', async ({ page }) => {
+  const measure = process.env.CLARIN_BENCH_CHAT_REQUESTS === '1'
+  if (measure) test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1280, height: 870 })
+  const qa = await fixture(page, false, 40)
+  const opening: number[] = [], reviewing: number[] = []
+  const dialog = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+  for (let index = 0; index < (measure ? 11 : 1); index++) {
+    if (index > 0) { qa.reset(); await page.reload() }
+    await expect(page.getByRole('button', { name: 'Solicitudes · 20 chats por revisar' })).toBeVisible({ timeout: 15_000 })
+    await page.evaluate(() => document.fonts.ready)
+    const load = await timedAction(page, page.getByRole('button', { name: 'Bandeja de solicitudes' }), 40)
+    await expect(dialog).toContainText('40 personas · 20 conversaciones')
+    const review = await timedAction(page, dialog.getByRole('button', { name: /Marcar revisada.*Elena/ }), 39)
+    await expect(dialog).toContainText('39 personas · 20 conversaciones')
+    await expect(dialog.getByText('Lucas Prado', { exact: true })).toBeVisible()
+    expect(qa.writes).toHaveLength(index + 1)
+    if (index > 0) { opening.push(Math.round(load)); reviewing.push(Math.round(review)) }
+  }
+  if (measure) console.log('request-browser-ms', JSON.stringify({ opening, reviewing }))
+  expect(qa.errors).toEqual([])
+  expect(qa.mismatches).toEqual([])
+})
+
+
+for (const cloud of [false, true]) {
+  test(`${cloud ? 'API' : 'QR'} • ajusta el filtro de línea solo al abrir otro chat desde la bandeja`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 870 })
+    const qa = await fixture(page, cloud, 2, true)
+    const selector = page.getByRole('combobox', { name: 'Filtrar por línea' })
+    await expect(page.getByTitle('2 solicitudes por revisar')).toBeVisible({ timeout: 15_000 })
+    if (cloud) await selector.selectOption(id(88))
+    else {
+      await page.getByRole('button', { name: 'Todas las líneas' }).click()
+      await page.getByRole('option', { name: 'Otra línea' }).click()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('button', { name: 'Otra línea' })).toBeVisible()
+    }
+    await expect(page.getByTitle('2 solicitudes por revisar')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Bandeja de solicitudes' }).click()
+    const inbox = page.getByRole('dialog', { name: 'Bandeja de solicitudes' })
+    await expect(inbox).toContainText('2 personas · 1 conversación')
+    await inbox.getByRole('button', { name: /Abrir chat de Elena/ }).first().click()
+    await expect(inbox).toHaveCount(0)
+    if (cloud) {
+      await expect(selector).toHaveValue(id(3))
+      await expect(page.getByRole('button', { name: 'Solicitudes de este chat' })).toBeVisible()
+    } else {
+      await expect(page.getByRole('button', { name: 'Propáfono' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Ver detalles de la conversación' })).toBeVisible()
+    }
+    await expect(page.getByTitle('2 solicitudes por revisar')).toBeVisible()
+    expect(qa.writes).toHaveLength(0)
+    expect(qa.mismatches).toEqual([])
+    expect(qa.errors).toEqual([])
+  })
+}

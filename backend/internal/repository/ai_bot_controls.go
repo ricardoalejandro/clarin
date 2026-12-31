@@ -16,14 +16,12 @@ var ErrAIBotSending = errors.New("El asistente ya está respondiendo. Revisa la 
 // accepts the same private recipient, account, contact and audience. Keep
 // per-turn checks (message freshness, consent and delivery) on the worker.
 const aiBotEligibleChatSQL = `NOT ct.is_group AND NOT ct.do_not_contact AND NOT c.is_archived AND c.canonical_chat_id IS NULL
-      AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
+      AND ` + aiBotAudienceSQL + `
       AND (ct.jid=c.jid OR EXISTS(SELECT FROM contact_aliases a WHERE a.account_id=c.account_id AND a.contact_id=ct.id
          AND a.alias_type='jid' AND a.normalized_value=c.jid))
       AND NOT EXISTS (SELECT FROM contact_review_decisions x WHERE x.account_id=c.account_id AND x.decision='conflict'
          AND (x.first_id IN (c.id,ct.id) OR x.second_id IN (c.id,ct.id)))
-      AND NOT EXISTS (SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked AND (l.contact_id=ct.id OR l.jid=c.jid))
-      AND split_part(c.jid,'@',1)<>p.line_phone
-      AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))`
+      AND NOT EXISTS (SELECT FROM leads l WHERE l.account_id=c.account_id AND l.is_blocked AND (l.contact_id=ct.id OR l.jid=c.jid))`
 
 // Match the same verified private phone on QR and Cloud without copying
 // contact data into control rows. Only the active publication may resume it.
@@ -67,8 +65,7 @@ func (r *BotRepository) NoteAIManual(ctx context.Context, account, device, chat 
         FROM ai_bot_publications p JOIN devices d ON d.account_id=p.account_id
           AND d.id=$2 AND d.provider IN ('whatsapp_web','whatsapp_cloud_api') AND regexp_replace(d.phone,'[^0-9]','','g')=p.line_phone
         JOIN chats c ON c.account_id=d.account_id AND c.device_id=d.id AND c.id=$3
-        WHERE p.account_id=$1 AND p.active AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
-          AND (p.audience='all' OR split_part(c.jid,'@',1)=ANY(p.pilot_phones))
+        WHERE p.account_id=$1 AND p.active AND `+aiBotAudienceSQL+`
         ON CONFLICT(account_id,peer_digest) DO UPDATE SET manual_at=clock_timestamp(),
           updated_at=clock_timestamp(),revision=ai_bot_chat_controls.revision+1`, account, device, chat)
 	if err != nil {
@@ -92,8 +89,9 @@ const aiBotControlScopeSQL = ` CROSS JOIN LATERAL (
 
 const aiBotControlChecksSQL = `
     LEFT JOIN ai_agent_exclusions agent_exclusion ON agent_exclusion.account_id=p.account_id
-        AND agent_exclusion.bot_id=p.bot_id AND agent_exclusion.phone=split_part(c.jid,'@',1)
+        AND agent_exclusion.bot_id=p.bot_id AND c.jid=agent_exclusion.phone||'@s.whatsapp.net'
     LEFT JOIN ai_bot_chat_controls h ON h.account_id=p.account_id AND h.peer_digest=` + aiBotPeerSQL + `
+    LEFT JOIN ai_agent_handoffs held ON held.account_id=p.account_id AND held.peer_digest=` + aiBotPeerSQL + `
     CROSS JOIN LATERAL (
         SELECT CASE WHEN h.publication_id=p.id AND h.chat_id=c.id AND h.contact_id=c.contact_id
             AND h.binding_revision=c.binding_revision THEN h.resumed_at END AS resumed_at
@@ -128,6 +126,7 @@ const aiBotControlChecksSQL = `
           WHEN stopped.restricted IS NOT NULL THEN 'protected'
           WHEN pending.inflight IS NOT NULL OR h.manual_at>now()-interval '30 seconds' THEN 'pending'
           WHEN h.paused THEN 'paused'
+          WHEN held.started_at IS NOT NULL THEN 'handoff'
           WHEN greatest(staff.last_action,h.manual_at)>=greatest(now()-interval '24 hours',ctl.resumed_at) THEN 'human'
           WHEN stopped.handoff>=greatest(now()-interval '24 hours',ctl.resumed_at) THEN 'handoff'
           ELSE 'automatic' END AS mode

@@ -50,17 +50,22 @@ func (j *AIDelivery) resolveMemoryBoundary(ctx context.Context, tx pgx.Tx) error
 	m.Enabled = j.Profile.MemoryEnabled
 	var fresh bool
 	err := tx.QueryRow(ctx, `SELECT k.scope_digest,coalesce(m.version,'00000000-0000-0000-0000-000000000000'::uuid),
-        greatest(m.context_after,x.changed_at),coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
+        greatest(m.context_after,x.changed_at,ctx.cleared_at,c.ai_recall_after),coalesce(m.language,''),coalesce(m.tone,''),coalesce(m.detail,''),coalesce(m.preferred_day,''),
         coalesce(m.event_id::text,''),coalesce(m.source,''),m.updated_at,m.expires_at,coalesce(m.expires_at>clock_timestamp(),false)
         FROM ai_bot_publications p
         JOIN chats c ON c.account_id=p.account_id AND c.device_id=p.device_id AND c.id=$3 AND c.binding_revision=$4 AND c.jid=$5
         CROSS JOIN LATERAL (SELECT `+aiAgentScopeSQL+` AS scope_digest) k
         LEFT JOIN ai_agent_memory m ON m.account_id=p.account_id AND m.bot_id=p.bot_id AND m.scope_digest=k.scope_digest
-        LEFT JOIN ai_agent_exclusions x ON x.account_id=p.account_id AND x.bot_id=p.bot_id AND x.phone=split_part(c.jid,'@',1)
+        LEFT JOIN LATERAL (SELECT max(a.cleared_at) AS cleared_at FROM ai_agent_context a
+             WHERE a.account_id=p.account_id AND a.bot_id=p.bot_id AND a.chat_id=c.id) ctx ON true
+        LEFT JOIN ai_agent_exclusions x ON x.account_id=p.account_id AND x.bot_id=p.bot_id AND c.jid=x.phone||'@s.whatsapp.net'
         WHERE p.account_id=$1 AND p.bot_id=$2 AND p.active AND c.contact_id IS NOT NULL
             AND ($6::uuid IS NULL OR EXISTS (SELECT FROM ai_bot_runs r WHERE r.account_id=p.account_id AND r.id=$6
                 AND r.publication_id=p.id AND r.chat_id=c.id AND r.contact_id=c.contact_id AND r.binding_revision=c.binding_revision
-                AND ($7::uuid IS NULL OR m.context_after IS NULL OR r.created_at>m.context_after)))`,
+                AND ($7::uuid IS NULL OR greatest(m.context_after,ctx.cleared_at) IS NULL OR EXISTS (
+                    SELECT FROM messages incoming WHERE incoming.account_id=r.account_id AND incoming.chat_id=c.id
+                     AND incoming.id=$7 AND incoming.id=r.incoming_id AND incoming.created_at>greatest(m.context_after,ctx.cleared_at)
+                     AND incoming.timestamp>greatest(m.context_after,ctx.cleared_at)))))`,
 		j.Run.Account, j.Bot, j.Chat, j.BindingRevision, j.JID, optionalAgentID(j.Run.ID), optionalAgentID(j.Incoming)).Scan(&j.scope, &j.memoryVersion, &j.clearedAt,
 		&m.Preferences.Language, &m.Preferences.Tone, &m.Preferences.Detail, &m.Preferences.Day, &m.Preferences.EventID,
 		&m.Source, &m.UpdatedAt, &m.ExpiresAt, &fresh)
@@ -126,7 +131,7 @@ func (j *AIDelivery) resolveAgentContext(ctx context.Context, tx pgx.Tx, expecte
 
 // aiWrite and prepareAI serialize all changes under the same account lock.
 // Clearing conversational context neither extends preferences nor resumes the
-// agent. A short tombstone prevents reloading already-forgotten messages.
+// agent. A permanent boundary is independent from the preferences' TTL.
 func (j *AIDelivery) writeMemory(ctx context.Context, tx pgx.Tx, prefs AIAgentPreferences, source string, clear bool) error {
 	if !prefs.valid(j.memory.Events) || (prefs != (AIAgentPreferences{}) && !j.memory.Enabled) {
 		return ErrAIBotConflict
@@ -145,6 +150,14 @@ func (j *AIDelivery) writeMemory(ctx context.Context, tx pgx.Tx, prefs AIAgentPr
 	var keepUpdated, keepExpiry *time.Time
 	if clear && source != "" {
 		keepUpdated, keepExpiry = j.memory.UpdatedAt, j.memory.ExpiresAt
+	}
+	if clear {
+		if _, err := tx.Exec(ctx, `INSERT INTO ai_agent_context(account_id,bot_id,chat_id,scope_id,cleared_at)
+			VALUES($1,$2,$3,$4,clock_timestamp())
+			ON CONFLICT(account_id,scope_id) DO UPDATE SET cleared_at=clock_timestamp(),
+				question='',question_at=NULL,revision=ai_agent_context.revision+1`, j.Run.Account, j.Bot, j.Chat, j.scope); err != nil {
+			return err
+		}
 	}
 	return aiChanged(tx.Exec(ctx, `INSERT INTO ai_agent_memory
         (account_id,bot_id,scope_digest,language,tone,detail,preferred_day,event_id,source,updated_at,expires_at,context_after)
@@ -207,7 +220,7 @@ func loadAIMemory(ctx context.Context, tx pgx.Tx, actor AIBotActor, bot, publica
 		return nil, ErrAIBotControl
 	}
 	row := rows[0]
-	j := &AIDelivery{Run: AIRun{Account: actor.Account}, Bot: bot, Chat: chat, BindingRevision: row.binding, JID: row.Phone + "@s.whatsapp.net"}
+	j := &AIDelivery{Run: AIRun{Account: actor.Account}, Bot: bot, Chat: chat, BindingRevision: row.binding, JID: row.address()}
 	err = tx.QueryRow(ctx, `SELECT p.profile, ctl.resumed_at,
         coalesce((SELECT r.id FROM ai_bot_runs r WHERE r.account_id=p.account_id AND r.publication_id=p.id AND r.chat_id=c.id
             AND r.contact_id=c.contact_id AND r.binding_revision=c.binding_revision AND r.state='sent'

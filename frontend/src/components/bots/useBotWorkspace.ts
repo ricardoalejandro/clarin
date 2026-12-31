@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/api'
+import { runDesign, type DesignAttempt, type DesignResponse } from './designRun'
 import type { Outcome } from './trialQuality'
 import { trialFailure, validSnapshot, type Snapshot, type Profile } from './botStudio'
 
@@ -12,9 +13,10 @@ type Mutation = {
   path: string
   method: 'POST' | 'PUT' | 'DELETE'
   data: unknown
+  design?: DesignAttempt
 }
-export type Proposal = { message: string; profile: Profile }
-export type BotResult = { success?: boolean; account_id?: string; outcome?: Outcome; bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
+export type Proposal = { message: string; profile: Profile; clarification_scope?: string; resolved_scope?: string }
+export type BotResult = DesignResponse & { exclude_from_history?: boolean; conversation_token?: string; simulated_requests?: import('./TrialParticipants').TrialParticipant[]; success?: boolean; account_id?: string; outcome?: Outcome; bot_id?: string; knowledge_version?: string; confirmation_token?: string; reply?: { image_id?: string; text: string; handoff: boolean; awaiting_confirmation?: boolean; handoff_reason?: string }; local?: boolean; proposal?: Proposal }
 export type Result = { snapshot?: Snapshot; result: BotResult; trialError?: string }
 
 // No profile, conversation or key is persisted in browser storage. A mounted
@@ -41,7 +43,7 @@ export function useBotWorkspace(account: string, user: string) {
     current.current = task
     setError('')
     setBusy(action)
-    const timeout = window.setTimeout(() => task.abort(), action === 'design' ? 39000 : action === 'test' ? 28000 : 16000)
+    const timeout = window.setTimeout(() => task.abort(), action === 'design' ? 280000 : action === 'test' ? 28000 : 16000)
     return {
       signal: task.signal, live: () => mounted.current && current.current === task && !task.signal.aborted,
       end() {
@@ -104,12 +106,12 @@ export function useBotWorkspace(account: string, user: string) {
     }
   }, [load])
 
-  const mutate = useCallback(async ({ action, path, method, data }: Mutation): Promise<Result | undefined> => {
+  const mutate = useCallback(async ({ action, path, method, data, design }: Mutation): Promise<Result | undefined> => {
     if (denied || interrupted || stale) return
     const task = begin(action)
     if (!task) return
     try {
-      const response = await api<BotResult>('/api/ai-bots' + path, {
+      const response = action === 'design' && design ? await runDesign(account, botOptions(account, user), data, design, task.signal) : await api<BotResult>('/api/ai-bots' + path, {
         method, signal: task.signal, body: JSON.stringify(data), ...botOptions(account, user),
       })
       if (!task.live()) return
@@ -140,6 +142,13 @@ export function useBotWorkspace(account: string, user: string) {
         return
       }
       const next = await read(task.signal, { action, savedId: action === 'save' ? response.data.bot_id : undefined })
+      if (action === 'design' && (!next || response.data.status === 'stale')) {
+        if (response.data.status === 'stale') {
+          setStale(true)
+          setError('Cambió el borrador o la clave de OpenAI. Actualiza los datos para continuar.')
+        }
+        return
+      }
       if (task.live()) return { result: response.data, snapshot: next }
     } finally { task.end() }
   }, [account, user, begin, read, accessFailure, denied, interrupted, stale])

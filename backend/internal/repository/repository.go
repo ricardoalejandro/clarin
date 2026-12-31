@@ -891,7 +891,7 @@ func (r *AccountRepository) GetAll(ctx context.Context) ([]*domain.Account, erro
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
 				a.max_users_override, a.session_idle_timeout_minutes, `+trustedSessionIdleSQL+`,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
-				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.created_at, a.updated_at,
+				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.ai_nueva_acropolis_enabled, a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,
 			(SELECT COUNT(*) FROM user_accounts WHERE account_id = a.id) as user_count,
 			(SELECT COUNT(*) FROM devices WHERE account_id = a.id) as device_count,
@@ -909,7 +909,7 @@ func (r *AccountRepository) GetAll(ctx context.Context) ([]*domain.Account, erro
 	var accounts []*domain.Account
 	for rows.Next() {
 		a := &domain.Account{}
-		if err := rows.Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.CreatedAt, &a.UpdatedAt,
+		if err := rows.Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.AINuevaAcropolisEnabled, &a.CreatedAt, &a.UpdatedAt,
 			&a.SubscriptionStatus, &a.TrialEndsAt, &a.CurrentPeriodEnd, &a.GraceEndsAt,
 			&a.UserCount, &a.DeviceCount, &a.ChatCount); err != nil {
 			return nil, err
@@ -925,7 +925,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 			SELECT a.id, a.name, COALESCE(a.slug, ''), COALESCE(s.plan_code, a.plan), a.max_devices,
 				a.max_users_override, a.session_idle_timeout_minutes, `+trustedSessionIdleSQL+`,
 				COALESCE(a.max_users_override, NULLIF(regexp_replace(pe.value_json #>> '{}', '[^0-9-]', '', 'g'), '')::int, 0) AS max_users_effective,
-				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.default_incoming_stage_id, a.created_at, a.updated_at,
+				COALESCE(a.storage_limit_bytes, 0), COALESCE(a.is_active, true), COALESCE(a.kommo_enabled, false), a.ai_nueva_acropolis_enabled, a.default_incoming_stage_id, a.created_at, a.updated_at,
 			COALESCE(s.status, 'active'), s.trial_ends_at, s.current_period_end, s.grace_ends_at,
 			(SELECT COUNT(*) FROM user_accounts WHERE account_id = a.id) as user_count,
 			(SELECT COUNT(*) FROM devices WHERE account_id = a.id) as device_count,
@@ -935,7 +935,7 @@ func (r *AccountRepository) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 		LEFT JOIN subscriptions s ON s.account_id = a.id
 		LEFT JOIN plan_entitlements pe ON pe.plan_code = COALESCE(s.plan_code, a.plan) AND pe.key = 'max_users'
 		WHERE a.id = $1
-		`, id).Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.DefaultIncomingStageID, &a.CreatedAt, &a.UpdatedAt,
+		`, id).Scan(&a.ID, &a.Name, &a.Slug, &a.Plan, &a.MaxDevices, &a.MaxUsersOverride, &a.SessionIdleTimeoutMinutes, &a.TrustedSessionIdleMinutes, &a.MaxUsersEffective, &a.StorageLimitBytes, &a.IsActive, &a.KommoEnabled, &a.AINuevaAcropolisEnabled, &a.DefaultIncomingStageID, &a.CreatedAt, &a.UpdatedAt,
 		&a.SubscriptionStatus, &a.TrialEndsAt, &a.CurrentPeriodEnd, &a.GraceEndsAt,
 		&a.UserCount, &a.DeviceCount, &a.ChatCount,
 		&a.GoogleEmail, &a.GoogleContactGroupID, &a.GoogleConnectedAt, &a.GoogleSyncLimit)
@@ -1974,6 +1974,12 @@ func chatMembership(accountID uuid.UUID, filter domain.ChatFilter) (string, []an
 		// Pending is a direct-chat constraint independent of the selected kind.
 		// Intersecting it with kind=group must be empty, never fall back to directs.
 		baseQuery += " AND c.jid NOT LIKE '%@g.us' AND " + conversationWaitingSQL + " IS NOT NULL"
+	}
+	if filter.RequestsOnly {
+		// Request review is independent from unread messages and human attention.
+		baseQuery += pendingRequestChatsSQL(argNum)
+		args = append(args, filter.ActorID)
+		argNum++
 	}
 	// Archived filter
 	if !filter.Archived {
@@ -4434,6 +4440,10 @@ func (r *ContactRepository) relinkContactReferences(ctx context.Context, tx pgx.
 		`UPDATE contact_external_refs SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
 		`UPDATE leads SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE chats SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
+		// Preserve the team's records on a confirmed contact merge. Keep
+		// chat, device, original memory scope and binding revision intact.
+		// An in-flight reviewer must reload the changed identity first.
+		`UPDATE ai_chat_requests SET contact_id=$2,revision=revision+1 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,
 		`UPDATE tasks SET contact_id = $2::uuid, updated_at = NOW() WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE interactions SET contact_id = $2::uuid WHERE account_id = $1 AND contact_id = ANY($3::uuid[])`,
 		`UPDATE crm_audit_events SET contact_id=$2 WHERE account_id=$1 AND contact_id=ANY($3::uuid[])`,

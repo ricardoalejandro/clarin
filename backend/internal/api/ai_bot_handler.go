@@ -21,7 +21,7 @@ type aiBotResponder func(context.Context, string, domain.AIBotProfile, string, [
 
 // Allow the full profile (including 8000 instruction characters) even with
 // six-byte JSON escapes, row IDs and the surrounding request envelope.
-const aiBotProfileBodyLimit = 160 << 10
+const aiBotProfileBodyLimit = 320 << 10
 
 func (s *Server) registerAIBotRoutes(protected fiber.Router) {
 	s.registerAIBotProvider(protected, aibot.Respond, aibot.Suggest)
@@ -34,10 +34,11 @@ func (s *Server) registerAIBotProvider(protected fiber.Router, respond aiBotResp
 	s.registerAIMemoryRoutes(bots)
 	s.registerAIImageRoutes(bots)
 	s.registerAIQualityRoutes(bots)
+	s.registerAIDraftRoutes(bots)
 	bots.Put("/openai", s.aiBotKey)
 	bots.Put("/limits", s.setAIBotLimits)
 	bots.Delete("/openai", s.aiBotKey)
-	bots.Post("/design", s.designAIBot(design))
+	s.registerDesignRoutes(bots, design)
 	bots.Post("/", s.saveAIBot)
 	bots.Put("/:id", s.saveAIBot)
 	bots.Delete("/:id", s.deleteAIBot)
@@ -83,7 +84,7 @@ func aiFailure(c *fiber.Ctx, err error) error {
 	switch err {
 	case repository.ErrAIBotDenied:
 		return aiBad(c, 403, err.Error())
-	case repository.ErrAILimitsConflict:
+	case repository.ErrAILimitsConflict, repository.ErrAICatalogUnavailable:
 		return aiBad(c, 409, err.Error())
 	case repository.ErrAILimitsInvalid:
 		return aiBad(c, 400, err.Error())
@@ -239,12 +240,16 @@ func (s *Server) saveAIBot(c *fiber.Ctx) error {
 	if !aiJSON(c, &in, aiBotProfileBodyLimit) {
 		return aiBad(c, 400, "Revisa los campos del asistente.")
 	}
-	if err := in.Profile.Validate(false); err != nil {
-		return aiBad(c, 400, err.Error())
-	}
 	change, valid := in.change(c)
 	if c.Method() == fiber.MethodPut && !valid {
 		return aiBad(c, 400, "Identificador o versión no válidos.")
+	}
+	// A form that omits the pinned style can retain the draft's inherited
+	// tone. Only the repository can resolve that style under the write lock.
+	if c.Method() != fiber.MethodPut || !in.Profile.NeedsPinnedVoice() {
+		if err := in.Profile.Validate(false); err != nil {
+			return aiBad(c, 400, err.Error())
+		}
 	}
 	if c.Method() == fiber.MethodPut {
 		// Legacy clients lack memory_enabled. An explicit false must still
@@ -340,16 +345,18 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			History              []domain.AIBotTurn `json:"history"`
 			AwaitingConfirmation bool               `json:"awaiting_confirmation"`
 			ConfirmationToken    string             `json:"confirmation_token"`
+			ConversationToken    string             `json:"conversation_token"`
+			PhoneState           string             `json:"phone_state"`
 			KnowledgeVersion     string             `json:"knowledge_version"`
 			QualityCase          bool               `json:"quality_case"`
 		}
-		if !aiJSON(c, &in, 32<<10) || len(in.History) > aibot.MaxTurns {
+		if !aiJSON(c, &in, 96<<10) || len(in.History) > aibot.MaxTurns {
 			return aiBad(c, 400, "Conversación de prueba no válida.")
 		}
 		change, valid := in.change(c)
 		in.Question = strings.TrimSpace(in.Question)
 		if in.QualityCase {
-			if len(in.History) != 0 || in.AwaitingConfirmation || in.ConfirmationToken != "" || in.KnowledgeVersion != "" {
+			if len(in.History) != 0 || in.AwaitingConfirmation || in.ConfirmationToken != "" || in.KnowledgeVersion != "" || in.ConversationToken != "" || in.PhoneState != "" {
 				return aiBad(c, 400, "Prueba el caso con una sola pregunta, sin historial.")
 			}
 			question, err := repository.NormalizeAIQualityQuestion(in.Question)
@@ -371,7 +378,11 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			return aiBad(c, 503, "El cifrado de credenciales no está disponible.")
 		}
 		actor := aiActor(c)
-		scope := aiTrialScope(actor, change)
+		scope := trialSessionScope(c, aiTrialScope(actor, change))
+		conversation, err := readTrialContext(cipher, trialContextScope(scope), in.ConversationToken, in.PhoneState, time.Now())
+		if err != nil {
+			return aiBad(c, 409, "El ensayo ya no está vigente. Reinicia la prueba para continuar.")
+		}
 		pending := in.AwaitingConfirmation && validTrialConfirmation(cipher, scope, in.ConfirmationToken, time.Now())
 		if domain.AIBotHandoffNeeded(in.Question) {
 			profile, err := s.repos.Bot.AITrialHandoffProfile(c.Context(), actor, change)
@@ -381,7 +392,8 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 			if local, ok := profile.LocalHandoff(in.Question, in.AwaitingConfirmation); ok {
 				// Trial-only state is never passed to live chat, charged against
 				// the OpenAI budget or counted as a successful model test.
-				return aiTrialResponse(c, cipher, scope, local, true, "", in.QualityCase)
+				conversation.Question = ""
+				return aiTrialResponse(c, cipher, scope, local, true, "", in.QualityCase, &conversation)
 			}
 		}
 		trial, err := s.repos.Bot.ReserveAITrial(c.Context(), actor, change)
@@ -396,15 +408,17 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 				in.History = nil
 			}
 			trial.Profile.RuntimeOfferPending = pending
+			conversation.prepare(trial, in.Question)
 			answer, err = respond(ctx, key, trial.Profile, in.Question, in.History)
 			cancel()
-			if err == nil && ((!answer.Handoff && !answer.AwaitingConfirmation && answer.Consent == "" && strings.TrimSpace(answer.Text) == "") ||
+			if err == nil && ((!answer.Handoff && !answer.AwaitingConfirmation && answer.Consent == "" && answer.Observation.Proposal == "" && strings.TrimSpace(answer.Text) == "") ||
 				!domain.SafeAIBotText(answer.Text, domain.AIBotMaxReply) || strings.Contains(answer.Text, key)) {
 				err = aibot.ErrUnsafe
 			}
 			if err == nil {
-				answer = trial.Profile.ModelHandoff(answer, pending, in.Question)
-				answer = trial.Profile.AttachReplyImage(answer)
+				plan := aibot.ResolveTurn(trial.Profile, answer, in.Question)
+				answer = aibot.Present(trial.Profile, plan.Reply, answer.Observation.Neutral)
+				conversation.advance(plan, answer)
 			}
 		} else {
 			err = errors.New("credential unavailable")
@@ -419,7 +433,7 @@ func (s *Server) testAIBot(respond aiBotResponder) fiber.Handler {
 		if err != nil {
 			return aiFailure(c, err)
 		}
-		return aiTrialResponse(c, cipher, scope, answer, false, trial.KnowledgeVersion, in.QualityCase)
+		return aiTrialResponse(c, cipher, scope, answer, false, trial.KnowledgeVersion, in.QualityCase, &conversation)
 	}
 }
 

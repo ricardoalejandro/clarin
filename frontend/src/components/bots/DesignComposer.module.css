@@ -1,0 +1,57 @@
+.panel {
+  container: design / size;
+}
+
+/* Keep the latest question and the proposal in view on small phones and when
+   zooming. The same textarea stays mounted in both layouts. */
+@container design (max-height: 540px) {
+  .panelHeader {
+    padding-block: 3px;
+  }
+  .controls {
+    padding-block: 4px;
+    max-height: max(118px, 60%);
+  }
+  .controls > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 0;
+  }
+  .controls:has(.expandedEditor) {
+    max-height: max(168px, calc(100% - 104px));
+  }
+  .expandedEditor textarea {
+    height: clamp(80px, calc(100cqh - 262px), 240px);
+  }
+  .inlineEditor {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
+    grid-template-rows: 40px 16px;
+  }
+  .inlineEditor > div {
+    display: contents;
+  }
+  .inlineEditor textarea {
+    grid-area: 1 / 2;
+    height: 40px;
+    min-height: 40px;
+    padding: 2px 4px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+  .inlineEditor button {
+    grid-area: 1 / 3 / span 2 / 4;
+  }
+  .inlineEditor div:last-child button:first-of-type {
+    grid-column: 1 / 2;
+  }
+  .inlineEditor div:last-child button:last-of-type {
+    grid-column: 4 / 5;
+  }
+  .inlineEditor div:last-child > span {
+    grid-area: 2 / 2;
+    padding-inline: 4px;
+    pointer-events: none;
+    font-size: 10px;
+    line-height: 14px;
+  }
+}

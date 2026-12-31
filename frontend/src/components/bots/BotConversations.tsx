@@ -300,7 +300,7 @@ function ConversationSession({ account, user, bot, live, onClose, onAccessFailur
               bot={bot}
               publication={live.id}
               chat={memory.id}
-              name={memory.name || '+' + memory.phone}
+              name={memory.name || (memory.phone ? '+' + memory.phone : 'Chat sin número visible')}
               backRef={memoryBack}
               onLock={setLockedMemory}
               back={() => {

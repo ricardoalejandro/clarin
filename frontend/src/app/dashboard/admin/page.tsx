@@ -36,6 +36,7 @@ interface Account {
 	  storage_limit_bytes: number
 	  is_active: boolean
 	  kommo_enabled?: boolean
+  ai_nueva_acropolis_enabled?: boolean
   subscription_status?: string
   trial_ends_at?: string | null
   current_period_end?: string | null
@@ -451,6 +452,7 @@ export default function AdminPage() {
 
 	  // Account form
 	  const [accountForm, setAccountForm] = useState({
+      ai_nueva_acropolis_enabled: false,
 	    name: '', slug: '', plan: 'basic', max_devices: 5, max_users_override: '', storage_limit_gb: 0,
 	    subscription_status: 'active', trial_ends_at: '', current_period_end: ''
 	  })
@@ -868,7 +870,7 @@ export default function AdminPage() {
     setAccountFormError(null)
     setAccountSubmitting(false)
     setAccountAdvancedOpen(false)
-    setAccountForm({ name: '', slug: '', plan: 'basic', max_devices: 5, max_users_override: '', storage_limit_gb: 0, subscription_status: 'active', trial_ends_at: '', current_period_end: '' })
+    setAccountForm({ name: '', slug: '', plan: 'basic', max_devices: 5, max_users_override: '', storage_limit_gb: 0, subscription_status: 'active', trial_ends_at: '', current_period_end: '', ai_nueva_acropolis_enabled: false })
     setShowAccountModal(true)
   }
 
@@ -880,6 +882,7 @@ export default function AdminPage() {
     setAccountAdvancedOpen(false)
     setAccountForm({
       name: a.name,
+      ai_nueva_acropolis_enabled: !!a.ai_nueva_acropolis_enabled,
       slug: a.slug,
       plan: a.plan,
 	      max_devices: a.max_devices,
@@ -916,6 +919,9 @@ export default function AdminPage() {
       : '/api/admin/accounts'
 
     const accountPayload = {
+      ...(accountForm.ai_nueva_acropolis_enabled !== !!editingAccount?.ai_nueva_acropolis_enabled && {
+        ai_nueva_acropolis_enabled: accountForm.ai_nueva_acropolis_enabled,
+      }),
       name: trimmedName,
       slug: accountForm.slug.trim(),
       plan: accountForm.plan,
@@ -2940,6 +2946,21 @@ export default function AdminPage() {
               {accountFormError?.field === 'plan' && <p id="admin-account-plan-error" role="alert" className="mt-1.5 text-xs font-medium text-red-600">{accountFormError.message}</p>}
             </div>
           </div>
+          <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-3 transition hover:border-slate-300 focus-within:ring-2 focus-within:ring-emerald-200 has-[:checked]:border-emerald-200 has-[:checked]:bg-emerald-50/50">
+            <input
+              type="checkbox"
+              checked={accountForm.ai_nueva_acropolis_enabled}
+              onChange={event => setAccountForm(form => ({ ...form, ai_nueva_acropolis_enabled: event.target.checked }))}
+              disabled={accountSubmitting}
+              aria-labelledby="admin-account-agent-template"
+              aria-describedby="admin-account-agent-template-help"
+              className="mt-0.5 size-4 shrink-0 cursor-pointer accent-emerald-700"
+            />
+            <span>
+              <span id="admin-account-agent-template" className="block text-sm font-medium text-slate-800">Mostrar la plantilla oficial de Nueva Acrópolis al crear agentes</span>
+              <span id="admin-account-agent-template-help" className="mt-1 block text-xs leading-5 text-slate-600">Cada agente recibe una copia editable. Al retirar el acceso se conservan las copias existentes.</span>
+            </span>
+          </label>
           <section className="rounded-2xl border border-slate-200 bg-slate-50/60">
             <button
               type="button"

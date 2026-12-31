@@ -1,0 +1,17 @@
+{
+  "summary": "Clarín Agents permite preparar borradores desde catálogo o archivo, configurar reglas con IA y ensayar solicitudes con acompañantes. En Chats y Chat API el equipo puede revisar las solicitudes por persona y retomar una conversación después de un pase.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701070001_ai_chat_requests", "202701070002_ai_agent_catalog"],
+  "configuration": [],
+  "storage": true,
+  "checks": [
+    "Respaldar base, objetos y claves. Comprobar que el catálogo está en la revisión prevista y que no quedan generaciones o mensajes en tránsito. Drenar los trabajadores antiguos.",
+    "Aplicar solo las migraciones pendientes y comprobar restricciones, índices y el disparador de cambio de identidad. Verificar que las cuentas y publicaciones anteriores conservan sus opciones y el catálogo queda deshabilitado.",
+    "Usar una única versión de API y trabajadores. Verificar afinidad de sesión del diseñador. Probar el catálogo por cuenta, la importación de una copia, la revisión de permisos y las imágenes sin modificar publicaciones.",
+    "Ensayar una solicitud ficticia, una corrección, un acompañante, una fecha vencida y dos respuestas afirmativas con distinto contexto. Verificar bandeja por línea, revisión concurrente, pase y olvido sin envíos reales.",
+    "Verificar la versión, salud, registros, cuenta activa y cargas de la web. Reconciliar cualquier entrega incierta antes de continuar. No publicar agentes ni habilitar el catálogo en bloque."
+  ],
+  "compatible": false,
+  "recovery": "Detener las escrituras afectadas y pausar las publicaciones implicadas. Mantener el esquema ampliado, expedientes, revisiones y estados de envío. No mezclar trabajadores ni volver a un editor que pueda borrar políticas o ignorar pases. Reconciliar avisos sin repetir envíos y corregir hacia delante con lectores compatibles. Revisar por separado el estado de los archivos importados. Cualquier reversión requiere una decisión explícita."
+}

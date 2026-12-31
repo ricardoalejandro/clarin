@@ -9,7 +9,8 @@ import { QualityCasesDialog } from './QualityCasesDialog'
 import { isExpectation, isOutcome, outcomeLabel, type CaseSeed, type Outcome } from './trialQuality'
 import type { CaseScope } from './useQualityCases'
 import type { Result } from './useBotWorkspace'
-import { botModelName, hasAvailableLine, privateRemaining, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
+import { nextTrialExample, TrialIdentity, TrialParticipants, type TrialParticipant, type TrialPhone } from './TrialParticipants'
+import { effectiveRequestPolicy, botModelName, hasAvailableLine, privateRemaining, profileComplete, trialFailure, trialHistory, trialQuestions, type Assistant, type Profile, type Snapshot, type TrialTurn } from './botStudio'
 
 const confirmationWindow = 10 * 60 * 1000
 
@@ -30,14 +31,17 @@ type Props = {
   suspendDialog?: boolean
   example?: { question: string }
   onExampleUsed?: () => void
-  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {quality_case?:boolean; awaiting_confirmation?:boolean; confirmation_token?:string; knowledge_version?:string}) => Promise<Result | undefined>
+  onAsk: (question: string, history: ReturnType<typeof trialHistory>, context?: {conversation_token?:string; phone_state?:TrialPhone; quality_case?:boolean; awaiting_confirmation?:boolean; confirmation_token?:string; knowledge_version?:string}) => Promise<Result | undefined>
   onChannel?: () => void
 }
 
 export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, busy, sending: testing, visible, stale, onKey, onAccessFailure, onCasePending, suspendDialog, onAsk, onChannel, example, onExampleUsed }: Props) {
   const [question, setQuestion] = useState('')
   const [failure, setFailure] = useState('')
-  const [turns, setTurns] = useState<(TrialTurn & { local: boolean; at: number; outcome?: Outcome })[]>([])
+  const [phone, setPhone] = useState<TrialPhone>('present')
+  const requestPolicy = effectiveRequestPolicy(profile)
+  const collects = !!requestPolicy
+  const [turns, setTurns] = useState<(TrialTurn & { token?: string; participants?: TrialParticipant[]; local: boolean; at: number; outcome?: Outcome })[]>([])
   const [cases, setCases] = useState<{ seed?: CaseSeed }>()
   const hasCases = !!bot && !!account && !!user && !!onAccessFailure
   // A standalone check never adds a turn or changes the current draft, scroll or pending consent.
@@ -48,8 +52,11 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
   const refocus = useRef(false)
   const transcript = useRef<HTMLDivElement>(null)
   const { state } = snapshot
-  const samples = trialQuestions(profile.topics)
+  const samples = collects ? ['¿Cómo puedo participar?', 'Quiero registrarme', 'Quiero hablar con un asesor'] : trialQuestions(profile.topics)
   const lastTurn = turns[turns.length - 1]
+  const exampleStep = lastTurn?.participants && lastTurn.exclude_from_history && !lastTurn.handoff &&
+    !lastTurn.awaiting_confirmation && !lastTurn.handoff_reason && Date.now() - lastTurn.at < 30 * 60 * 1000
+    ? nextTrialExample(lastTurn.participants, requestPolicy) : undefined
   useEffect(() => {
     if (!lastTurn?.awaiting_confirmation || !lastTurn.confirmation_token) return
     const timer = window.setTimeout(() => {
@@ -99,7 +106,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
     const different = turns.map(turn => (turn.knowledge_version || '') !== (lastTurn?.knowledge_version || '')).lastIndexOf(true)
     const recent = turns.slice(different+1).filter(turn => Date.now()-turn.at < 30*60*1000)
     const pending = lastTurn?.awaiting_confirmation && lastTurn.confirmation_token && Date.now()-lastTurn.at < confirmationWindow
-    const context = { ...(pending ? { awaiting_confirmation:true, confirmation_token:lastTurn.confirmation_token } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
+    const context = { ...(collects ? { phone_state: phone } : {}), ...(lastTurn?.token && Date.now() - lastTurn.at < 30 * 60 * 1000 ? { conversation_token: lastTurn.token } : {}), ...(pending ? { awaiting_confirmation:true, confirmation_token:lastTurn.confirmation_token } : {}), ...(lastTurn?.knowledge_version ? {knowledge_version:lastTurn.knowledge_version} : {}) }
     const result = Object.keys(context).length ?
       await onAsk(question.trim(), trialHistory(recent),context) : await onAsk(question.trim(), trialHistory(recent))
     if (!result) return // The workspace owns session, refresh and conflict errors.
@@ -109,7 +116,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
       return
     }
     refocus.current = true
-    setTurns(current => [...current.slice(-29), { question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
+    setTurns(current => [...current.slice(-29).map(turn => ({...turn, token: undefined, participants: undefined})), { exclude_from_history: result.result.exclude_from_history, token: result.result.conversation_token, participants: result.result.simulated_requests, question: question.trim(), answer: reply.text, handoff: reply.handoff, image_id: reply.image_id,
       outcome: isOutcome(result.result.outcome) ? result.result.outcome : undefined,
       at: Date.now(), awaiting_confirmation: reply.awaiting_confirmation, confirmation_token:result.result.confirmation_token, handoff_reason: reply.handoff_reason, knowledge_version:result.result.knowledge_version ?? (result.result.local ? lastTurn?.knowledge_version : undefined), local: result.result.local === true }])
     setQuestion('')
@@ -133,13 +140,14 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
       <span className="mx-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-sm">
         <LockKeyhole size={12} aria-hidden /> Sin enviar a WhatsApp
       </span>
-      {!turns.length && !sending && <div className="my-auto flex shrink-0 flex-col items-center gap-3 py-6 text-center">
-        <div className="grid h-14 w-14 place-items-center rounded-2xl bg-white text-emerald-700 shadow-sm"><BotMessageSquare size={28} strokeWidth={1.7} /></div>
+      {!turns.length && !sending && <div className={'my-auto flex shrink-0 flex-col items-center text-center ' + (collects ? 'gap-2.5 py-3' : 'gap-3 py-6')}>
+        {!collects && <div className="grid h-14 w-14 place-items-center rounded-2xl bg-white text-emerald-700 shadow-sm"><BotMessageSquare size={28} strokeWidth={1.7} /></div>}
         <div className="max-w-[18rem] px-2">
           <h3 className="text-[15px] font-semibold text-slate-900">Ensaya una conversación</h3>
-          <p className="mt-1 text-[13px] leading-5 text-slate-600">Escribe como lo haría un cliente o elige una pregunta de ejemplo.</p>
+          {!collects && <p className="mt-1 text-[13px] leading-5 text-slate-600">Escribe como lo haría un cliente o elige una pregunta de ejemplo.</p>}
         </div>
-        <div className="mt-1 flex flex-col items-center gap-2">
+        {collects && <TrialIdentity value={phone} busy={busy} onChange={setPhone} />}
+        <div className={'mt-1 flex items-center justify-center gap-2 ' + (collects ? 'flex-wrap' : 'flex-col')}>
           {samples.map(sample =>
             <button key={sample} type="button" className={button + ' !min-h-11 rounded-2xl border border-white bg-white/90 text-xs text-slate-700 shadow-sm hover:border-emerald-400 hover:text-emerald-800'}
               onClick={() => chooseSample(sample)}>{sample}</button>)}
@@ -155,6 +163,12 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
                <span className="mb-1 block text-xs text-slate-500">{library.error || 'Imagen adjunta'}</span>
           })()}{turn.answer}</Bubble>
         </div>}
+        {!!turn.participants?.length && i === turns.length - 1 && <TrialParticipants rows={turn.participants} />}
+        {i === turns.length - 1 && exampleStep && !busy && !stale && !reason && !question && (
+          exampleStep.text ? <button type="button" className={button + ' mx-auto min-h-11 rounded-full border border-emerald-100 bg-white !text-xs text-emerald-800 shadow-sm hover:bg-emerald-50'}
+            onClick={() => chooseSample(exampleStep.text!)}><FlaskConical size={15} aria-hidden />{exampleStep.label}</button> :
+            <p className="mx-auto max-w-sm rounded-xl bg-white/90 px-3 py-2 text-xs leading-5 text-slate-700">{exampleStep.note}</p>
+        )}
         {turn.outcome && hasCases && <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4 text-slate-700 [@container(min-width:344px)]:ml-10">
           <span className="rounded-lg bg-white/85 px-2 py-1">{outcomeLabel[turn.outcome]}</span>
           {isExpectation(turn.outcome) && <button type="button" title="Guardar esta pregunta como caso de prueba"

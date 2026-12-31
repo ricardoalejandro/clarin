@@ -1,15 +1,21 @@
 'use client'
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import {
+  ArrowRightLeft,
   Brain, CalendarDays, Headphones, MessagesSquare, AlertCircle, ArrowRight, BookOpen, Bot, BotMessageSquare, Check, CheckCircle2, ChevronDown, CircleAlert, FlaskConical, Gauge, KeyRound,
   ListChecks, Loader2, MessageSquareText, PanelLeft, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Workflow, X,
 } from 'lucide-react'
 import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { useDraftNavigation } from '@/hooks/useDraftNavigation'
-import { Avatar, Badge, BotList, button, card, ChannelFields, KnowledgeFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
+import { sessionIssue } from './SessionAgenda'
+import { Avatar, Badge, BotList, button, card, ChannelFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
+import { KnowledgeFields } from './KnowledgeFields'
+import { RequestGuide } from './RequestGuide'
+import { activePolicyRevision, afterRuleEdit, emptyPolicy, knowledgeError } from './designProfile'
 import {
-  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, matchesActivation, prepareActivation, profileComplete, profileDiffers, proposalSection, providerName,
+  botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, hasKnowledge, matchesActivation, prepareActivation, profileComplete, profileDiffers, proposalSection, providerName,
   recoverAsNewDraft, type Assistant, type BotEditor, type Section, type Snapshot,
 } from './botStudio'
 import { OpenAIKeyDialog } from './OpenAIKeyDialog'
@@ -25,9 +31,12 @@ import { InstructionFields } from './InstructionFields'
 import { TrialChat } from './TrialChat'
 import { DesignChat } from './DesignChat'
 import { useBotWorkspace } from './useBotWorkspace'
+import { NewAgentSources } from './AgentTransferSections'
+
+const AgentTransferDialog = dynamic(() => import('./AgentTransferDialog'), { ssr: false })
 
 type Props = { account: string; user: string; onLegacy: () => void }
-type Dialog = 'openai' | 'library' | 'discard' | 'activate' | 'delete' | 'pause' | 'conversations' | 'limits'
+type Dialog = 'openai' | 'library' | 'discard' | 'activate' | 'delete' | 'pause' | 'conversations' | 'limits' | 'catalog' | 'import' | 'export'
 const pages = [
   { id: 'profile', label: 'Perfil', short: 'Perfil', icon: Bot },
   { id: 'instructions', label: 'Instrucciones', short: 'Reglas', icon: ListChecks },
@@ -85,6 +94,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const [section, setSection] = useState<Section>('profile')
   const [side, setSide] = useState<'design' | 'test'>()
   const [designPending, setDesignPending] = useState(false)
+  const [designPrompt, setDesignPrompt] = useState<{ text: string }>()
+  const [acceptedPolicy, setAcceptedPolicy] = useState('')
   const [instructionPending, setInstructionPending] = useState(false)
   const [casePending, setCasePending] = useState(false)
   const [limitsPending, setLimitsPending] = useState(false)
@@ -111,7 +122,12 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const prepared = snapshot && prepareActivation(editor, bot, snapshot)
   const version = { revision: editor.revision, key_revision: data?.key_revision, publication_id: live?.id || null }
   const newAllowed = !!snapshot && snapshot.state.bots.length < snapshot.max_bots
-  const canSave = !blocked && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
+  const sourceRevision = activePolicyRevision(draft)
+  const reviewPolicy = !!sourceRevision && sourceRevision !== (bot && activePolicyRevision(bot.profile))
+  const verifiedPolicy = !reviewPolicy || acceptedPolicy === sourceRevision
+  const scheduleIssue = sessionIssue(draft.sessions)
+  const knowledgeIssue = knowledgeError(draft)
+  const canSave = !blocked && !scheduleIssue && !knowledgeIssue && verifiedPolicy && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
   const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
@@ -179,6 +195,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     setEditing(editorFor(selected))
     setSide(undefined)
     setDesignPending(false)
+    setDesignPrompt(undefined)
+    setAcceptedPolicy('')
     setDesignSession(session => session + 1)
     returningFromDevices.current = false
     setSection(page)
@@ -261,6 +279,18 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     setDialog(name)
   }
 
+  async function openImported(id: string) {
+    const next = await load()
+    const saved = next?.state.bots.find(item => item.id === id)
+    if (!saved) {
+      setDialog(undefined)
+      if (next) setError('Se guardó el borrador, pero ya no figura en esta cuenta. Actualiza los agentes.')
+      return
+    }
+    reset(saved)
+    setNotice('Borrador guardado. Revisa su contenido y pruébalo antes de publicar.')
+  }
+
   function openChat(mode: 'design' | 'test') {
     setSide(mode)
     if (!layout.chat) setSection(mode)
@@ -274,14 +304,16 @@ export function BotStudio({ account, user, onLegacy }: Props) {
     // Older clients omit this key to preserve unknown rows. This editor
     // explicitly clears the last row even when undo restores a legacy draft.
     const profile = { ...draft, instructions: draft.instructions ?? [], dialogues: draft.dialogues ?? [],
-      event_ids: draft.event_ids ?? [], articles: draft.articles ?? [] }
+      event_ids: draft.event_ids ?? [], articles: draft.articles ?? [], sessions: draft.sessions ?? [],
+      knowledge_entries: draft.knowledge_entries ?? [],
+      ...(bot?.profile.request_policy && !draft.request_policy ? { request_policy: emptyPolicy() } : {}) }
     const response = await mutate({ action: 'save', path: editor.id ? '/' + editor.id : '', method: editor.id ? 'PUT' : 'POST', data: { revision: editor.revision, profile } })
     if (!response?.snapshot) return
     const saved = response.snapshot.state.bots.find(item => item.id === response.result.bot_id)
     if (!saved) { setError('El agente no figura en los datos actualizados. Vuelve a cargar la lista.'); return }
     setEditing({ ...editorFor(saved), channel: editor.channel })
     setNotice(saved.publication?.active ? 'Borrador guardado. WhatsApp sigue con la configuración anterior.' : 'Borrador guardado.')
-    if (!saved.profile.knowledge && saved.profile.topics && saved.profile.boundaries && saved.profile.personality) setSection('knowledge')
+    if (!hasKnowledge(saved.profile) && saved.profile.topics && saved.profile.boundaries && (saved.profile.personality || saved.profile.voice)) setSection('knowledge')
     else if (complete && !designPending) openChat('test')
   }
 
@@ -403,6 +435,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               {live?.active ? <><strong className="block truncate font-semibold text-slate-800">{live.name}</strong>{providerName(live.provider)} · +{live.phone}</> : 'Borrador'}
             </span>}
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {bot && <button type="button" disabled={blocked} className={quiet + ' !px-2 text-xs'}
+                aria-label="Importar o exportar agente" title="Importar o exportar agente" onClick={() => show('export')}>
+                <ArrowRightLeft size={16} aria-hidden />{(width >= 1420 || (!live?.active && width >= 520)) && 'Archivo'}
+              </button>}
               {live?.active && live.ready && <button type="button" disabled={blocked} className={secondary + ' !px-2 text-xs'}
                 aria-label="Conversaciones del agente" title="Conversaciones del agente" onClick={() => show('conversations')}>
                 <MessageSquareText size={15} aria-hidden />{width >= 520 && 'Conversaciones'}
@@ -421,20 +457,27 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               </button>)}
           </nav>
           <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
-            <fieldset disabled={saving} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
+            <fieldset disabled={saving && busy !== 'design'} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
               {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready || !!hasChanges}>
                 {!hasChanges && layout.library && <><strong>{live.name}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
                 {!live.ready && ' Revisa la conexión y los permisos de la línea.'}
                 {hasChanges && <span className="block font-medium">Tus cambios todavía no se aplican en WhatsApp. {activePage!=='channel' && <button type="button" onClick={()=>setSection('channel')} className="font-semibold underline">Revisar publicación</button>}</span>}
               </Note>}
+              {activePage === 'profile' && !editor.id && newAllowed && !stale && <NewAgentSources catalog={data.catalog_enabled === true}
+                onStart={mode => protect(() => { reset(); if (mode !== 'blank') show(mode) })} />}
               {activePage === 'profile' && <ProfileFields profile={draft} snapshot={snapshot} wide={width >= 1300 || (!layout.chat && width >= 620)}
                 onDesign={layout.chat ? undefined : () => openChat('design')} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />}
-              {activePage === 'instructions' && !interrupted && <InstructionFields key={editor.id} instructions={draft.instructions || []}
+              {activePage === 'instructions' && !interrupted && <>
+                <RequestGuide profile={draft} previous={bot?.profile} review={reviewPolicy} accepted={verifiedPolicy}
+                  onAccept={approved => setAcceptedPolicy(approved ? sourceRevision : '')}
+                  onDesign={text => { setDesignPrompt({ text }); openChat('design') }} />
+                <InstructionFields key={editor.id} instructions={draft.instructions || []}
                 onPending={setInstructionPending} suspendDialog={exit.confirming}
-                disabled={blocked} onDesign={() => openChat('design')}
-                onChange={instructions => setEditing({ ...editor, profile: { ...draft, instructions } })} />}
+                disabled={stale || saving && busy !== 'design'} onDesign={() => openChat('design')}
+                onChange={instructions => setEditing({ ...editor, profile: afterRuleEdit(draft, instructions) })} />
+              </>}
               {activePage === 'knowledge' && <>
-                <KnowledgeFields profile={draft} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />
+                <KnowledgeFields key={editor.id} profile={draft} onAgenda={() => setSection('agenda')} onChange={patch => setEditing({ ...editor, profile: { ...draft, ...patch } })} />
                 <AgentArticles imagesOnly key={editor.id} account={account} user={user} keyRevision={keyAvailable ? data.key_revision : undefined}
                   profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />
               </>}
@@ -466,13 +509,18 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar'}
               </button>
             </> : <>
-              {dirty.profile && !draft.name.trim() && activePage !== 'profile'
+              {scheduleIssue || knowledgeIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
+                onClick={() => {
+                  setSection(scheduleIssue ? 'agenda' : knowledgeIssue ? 'knowledge' : 'instructions')
+                  if (fields.current) fields.current.scrollTop = 0
+                }}>{scheduleIssue ? 'Revisa las fechas de Agenda' : knowledgeIssue ? 'Completa la información verificada' : 'Revisa las solicitudes antes de guardar'}</button>
+                : dirty.profile && !draft.name.trim() && activePage !== 'profile'
                 ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-emerald-700 hover:underline"
                   onClick={() => setSection('profile')}>Añade un nombre en Perfil para guardar</button>
                 : <span className="min-w-[76px] flex-1 text-xs leading-4 text-slate-500">{dirty.profile ? 'Sin guardar' : bot ? bot.tested ? 'Prueba completada' : 'Borrador guardado' : 'Borrador'}</span>}
               {(!dirty.profile && bot) ? <button type="button" className={primary} disabled={blocked} onClick={() => {
                 if (!complete) {
-                  setSection(draft.knowledge.trim() ? 'profile' : 'knowledge')
+                  setSection(hasKnowledge(draft) ? 'profile' : 'knowledge')
                   requestAnimationFrame(() => fields.current?.querySelector<HTMLTextAreaElement>('textarea:placeholder-shown')?.focus())
                 } else if (!keyAvailable) show('openai')
                 else if (!showChannel) openChat('test')
@@ -496,7 +544,9 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           {/* Keep unsent instructions when adding the first key. A rotation or removal starts a fresh conversation. */}
           <DesignChat key={designSession + ':' + Math.max(1, data.key_revision)} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
             sending={busy === 'design'} snapshot={snapshot} onKey={() => show('openai')} onPending={setDesignPending}
-            onAsk={(profile, question, history) => mutate({ action: 'design', method: 'POST', path: '/design', data: { key_revision: data.key_revision, profile, question, history } })}
+            revision={editor.revision} prompt={designPrompt}
+            onAsk={(profile, question, history, design) => mutate({ action: 'design', method: 'POST', path: '/design', design,
+              data: { key_revision: data.key_revision, profile, question, history, ...(editor.id ? { bot_id: editor.id, revision: editor.revision } : {}) } })}
             onApply={profile => {
               setEditing({ ...editor, profile })
               setSection(proposalSection(profile, draft))
@@ -510,6 +560,9 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             onChannel={activePage === 'channel' ? undefined : () => setSection('channel')} />
         </div>
       </div>
+      {(dialog === 'catalog' || dialog === 'import' || dialog === 'export') &&
+        <AgentTransferDialog key={account + ':' + user} snapshot={snapshot} mode={dialog} bot={bot} user={user}
+          unsaved={unsaved || pending} onAccessFailure={accessFailure} onClose={close} onSaved={openImported} />}
       {dialog === 'library' && <AdminFormDialog open title="Mis agentes" description="Selecciona un borrador o una publicación." icon={Bot} size="password" onClose={close}
         footer={<button type="button" className={secondary} onClick={close}>Cerrar</button>} bodyClassName="!p-0">{library}</AdminFormDialog>}
       {dialog === 'openai' && <OpenAIKeyDialog snapshot={snapshot} busy={saving} error={error} onClose={close} onSave={key => void saveKey(key)} />}
@@ -543,7 +596,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         {dialog === 'activate' && prepared?.settings && <div className="space-y-3 text-[13px] leading-5 text-slate-700">
           <Note icon={MessageSquareText} warn={prepared.settings.audience === 'all'}>
             <strong>{prepared.line?.name} · {providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
-            {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : 'Responderá a todos los contactos que envíen texto por privado a esta línea.'}
+            {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : prepared.settings.allow_private_ids ? 'Responderá en chats privados, incluidos los verificados sin número visible cuando no haya números excluidos.' : 'Responderá a los mensajes de texto de chats privados con número verificado.'}
           </Note>
           <p>El perfil, la información vigente, la pregunta y hasta tres intercambios recientes se enviarán a OpenAI.{draft.memory_enabled && ' Se guardarán y enviarán preferencias explícitas durante 30 días.'} Los grupos y los archivos quedan excluidos.</p>
           <p>OpenAI cobra por el uso de <strong>{botModelName(draft.model || snapshot.model)}</strong>. El límite es de <strong>{prepared.settings.daily_limit} consultas diarias</strong> para este agente. Revisa posibles errores de la IA en Chats.</p>

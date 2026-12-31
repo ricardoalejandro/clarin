@@ -127,11 +127,23 @@ func (j *AIDelivery) classifyTurn(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func (j *AIDelivery) burstSeconds() int {
+	if j.Profile.EffectiveRequestPolicy() != nil {
+		return 120
+	}
+	return 6
+}
+
 // The most recent eligible job wins. Keep short consecutive fragments without
 // re-reading ambient CRM history. Resolve the same bounded set again before
 // the actual send to catch edits, withdrawals, new alias conflicts or resets.
 func (j *AIDelivery) collectBurst(ctx context.Context, q aiBotControlQuery) error {
 	j.IncomingIDs = []uuid.UUID{j.Incoming}
+	j.Profile.RuntimeConversation.Fragments = []string{j.Question}
+	// A slow generation may be superseded outside the ordinary six-second
+	// burst. Recover only uninterrupted, unsent inputs for the same active
+	// intake, never a prior sent turn, quote or replay of a committed effect.
+	span := j.burstSeconds()
 	rows, err := q.Query(ctx, `SELECT m.id,coalesce(CASE WHEN part.id IS NOT NULL THEN m.body END,'')
 		FROM ai_bot_runs src
 		JOIN messages last ON last.account_id=src.account_id AND last.chat_id=src.chat_id AND last.id=src.incoming_id
@@ -142,7 +154,7 @@ func (j *AIDelivery) collectBurst(ctx context.Context, q aiBotControlQuery) erro
 			FROM messages msg
 			WHERE msg.account_id=last.account_id AND msg.chat_id=last.chat_id
 			  AND (msg.timestamp,msg.created_at,msg.id)<(last.timestamp,last.created_at,last.id)
-			  AND msg.timestamp>=last.timestamp-interval '6 seconds'
+			  AND msg.timestamp>=last.timestamp-make_interval(secs=>$5)
 			ORDER BY msg.timestamp DESC,msg.created_at DESC,msg.id DESC LIMIT 5
 		) m ON TRUE
 		LEFT JOIN ai_bot_runs part ON part.account_id=src.account_id AND part.incoming_id=m.id
@@ -150,19 +162,20 @@ func (j *AIDelivery) collectBurst(ctx context.Context, q aiBotControlQuery) erro
 		  AND part.binding_revision=src.binding_revision AND part.contact_id=src.contact_id
 		  AND part.state IN ('skipped','queued') AND NOT part.hard_stop AND part.handoff_reason IN ('','requested','unsafe')
 		  AND m.device_id=last.device_id AND m.provider=last.provider AND m.from_jid=last.from_jid
-		  AND m.created_at>=last.created_at-interval '6 seconds' AND m.timestamp>=clock_timestamp()-interval '5 minutes'
+		  AND m.created_at>=last.created_at-make_interval(secs=>$5) AND m.timestamp>=clock_timestamp()-interval '5 minutes'
+		  AND NOT EXISTS (SELECT FROM ai_chat_request_effects fx WHERE fx.account_id=src.account_id AND fx.scope_id=$6 AND fx.incoming_id=m.id)
 		  AND ($3::timestamptz IS NULL OR (m.timestamp>$3 AND m.created_at>$3 AND part.created_at>$3))
 		  AND m.sender IS NULL AND NOT m.is_from_me AND m.message_type='text' AND m.media_url IS NULL
 		  AND NOT coalesce(m.is_revoked,false) AND NOT coalesce(m.is_edited,false) AND NOT coalesce(m.is_view_once,false)
 		  AND m.mcp_hide_after IS NULL AND length(m.body) BETWEEN 1 AND 65536
 		  AND NOT EXISTS (SELECT FROM whatsapp_message_aliases a WHERE a.account_id=m.account_id AND a.alias_message_id=m.id)
-		  AND (m.wa_inbound_lid IS NULL OR EXISTS (
+		  AND ((m.from_jid LIKE '%@lid' AND m.wa_inbound_lid=m.from_jid) OR (m.from_jid NOT LIKE '%@lid' AND (m.wa_inbound_lid IS NULL OR EXISTS (
 		    SELECT FROM whatsapp_identity_scopes s JOIN whatsapp_transport_pairs t
 		        ON t.account_id=s.account_id AND t.device_id=s.device_id AND t.session_generation=s.session_generation
 		        AND t.pn_jid=m.from_jid AND t.lid_jid=m.wa_inbound_lid
-		    WHERE s.account_id=m.account_id AND s.device_id=m.device_id AND s.session_fingerprint=$4::text))
+		    WHERE s.account_id=m.account_id AND s.device_id=m.device_id AND s.session_fingerprint=$4::text))))
 		WHERE src.account_id=$1 AND src.id=$2
-		ORDER BY m.timestamp DESC,m.created_at DESC,m.id DESC`, j.Run.Account, j.Run.ID, j.contextAfter(), j.Line.Session)
+		ORDER BY m.timestamp DESC,m.created_at DESC,m.id DESC`, j.Run.Account, j.Run.ID, j.contextAfter(), j.Line.Session, span, j.scope)
 	if err != nil {
 		return err
 	}
@@ -177,6 +190,7 @@ func (j *AIDelivery) collectBurst(ctx context.Context, q aiBotControlQuery) erro
 			break
 		}
 		j.IncomingIDs = append([]uuid.UUID{id}, j.IncomingIDs...)
+		j.Profile.RuntimeConversation.Fragments = append([]string{body}, j.Profile.RuntimeConversation.Fragments...)
 		j.Question = body + "\n" + j.Question
 	}
 	return rows.Err()
