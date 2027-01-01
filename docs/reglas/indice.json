@@ -239,6 +239,12 @@
   },
   "procedimientos": {
     "documento": "docs/reglas/procedimientos.md",
-    "patron": "^(?:\\.codex/|\\.github/|\\.specify/|specs/|scripts/qa/|docs/decisiones/|agents\\.md$)|^docs/reglas/indice[.]json$"
+    "patron": "^(?:\\.codex/|\\.github/|\\.specify/|specs/|scripts/qa/|docs/decisiones/|agents\\.md$)|^docs/reglas/indice[.]json$",
+    "pruebas": [
+      "scripts/qa/test_reglas.py",
+      "scripts/qa/test_control_reglas.py",
+      "scripts/qa/test_gancho_reglas.py",
+      "scripts/qa/test_observaciones.py"
+    ]
   }
 }

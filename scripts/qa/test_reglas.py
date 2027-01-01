@@ -43,6 +43,15 @@ class Reglas(unittest.TestCase):
                 self.assertIn(incluir, areas)
                 self.assertNotIn(excluir, areas)
 
+    def test_los_controles_tambien_seleccionan_sus_pruebas(self):
+        for ruta in ("scripts/qa/control_reglas.py", ".github/workflows/reglas-clarin.yml",
+                     ".codex/hooks.json", "docs/reglas/indice.json"):
+            with self.subTest(ruta=ruta):
+                pruebas = self.indice.seleccionar({ruta}, self.archivos)[2]
+                self.assertTrue({"scripts/qa/test_control_reglas.py", "scripts/qa/test_reglas.py",
+                                 "scripts/qa/test_gancho_reglas.py", "scripts/qa/test_observaciones.py"}
+                                <= pruebas)
+
     def test_rutas_nuevas_e_ignoradas(self):
         nueva = "frontend/src/components/chat/Nuevo.tsx"
         desconocida = "frontend/src/components/futuro/Nuevo.tsx"
