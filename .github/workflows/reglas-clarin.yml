@@ -1,0 +1,69 @@
+name: Reglas de Clarín
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main, 'codex/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reglas-clarin-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reglas:
+    # Un push correcto nunca debe sustituir la verificación de la integración del PR.
+    name: ${{ github.event_name == 'push' && 'Reglas de la rama' || 'Reglas y regresiones compartidas' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Comprobar reglas, referencias y cobertura
+        run: python3 -B scripts/qa/reglas.py verificar
+
+      - name: Revisar el alcance de la revisión
+        id: alcance
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        shell: bash
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            BASE=origin/main
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then BASE=HEAD^; fi
+          fi
+          python3 -B scripts/qa/reglas.py cambios --base "$BASE"
+          grep -Eq '^observaciones=(true|false)$' "$GITHUB_OUTPUT"
+
+      - name: Probar la selección de reglas
+        run: python3 -B -m unittest discover -s scripts/qa -p 'test_*reglas.py'
+
+      - name: Verificar los accesos compartidos de Observaciones
+        run: python3 -B -m unittest discover -s scripts/qa -p 'test_observaciones.py'
+
+      - uses: actions/setup-node@v6
+        if: steps.alcance.outputs.observaciones == 'true' && (github.event_name != 'push' || github.ref == 'refs/heads/main')
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Probar la ventana y la vista previa de Observaciones
+        if: steps.alcance.outputs.observaciones == 'true' && (github.event_name != 'push' || github.ref == 'refs/heads/main')
+        working-directory: frontend
+        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/vitest run \
+            src/components/programs/ObservationHistoryModal.test.tsx \
+            src/components/crm-detail/ObservationListPreview.test.tsx

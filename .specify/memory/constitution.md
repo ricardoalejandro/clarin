@@ -1,134 +1,118 @@
 <!--
-INFORME DE SINCRONIZACIÓN
-==========================
-Cambio de versión: (plantilla) → 1.0.0
-Secciones añadidas: Principios Fundamentales (7), Stack y Restricciones de Arquitectura, Flujo de Trabajo, Gobernanza
-Secciones eliminadas: Ninguna (ratificación inicial)
-Plantillas que requieren actualización:
-  ✅ constitution.md — este archivo
-  ✅ plan-template.md — aplica verificación de Constitución (Docker build, SQL, WebSocket)
-  ✅ spec-template.md — escenarios de aceptación deben referenciar emerald/slate y reglas de normalización
-  ✅ tasks-template.md — categorías de tareas incluyen invalidación de caché y broadcast WebSocket
-TODOs pendientes: Ninguno — todos los campos resueltos.
+Cambio 1.0.0 → 2.0.0. El principio I pasa de compilación exclusivamente en Docker
+y despliegue automático a pruebas por cambio y publicación autorizada.
+Se alinean instrucciones de implementación, planificación y pruebas.
 -->
 
-# Constitución de Clarin CRM
+# Constitución de Clarín para Spec Kit
 
-## Principios Fundamentales
+[AGENTS.md](../../AGENTS.md) es la referencia del proyecto. Esta constitución
+explica cómo aplicar sus acuerdos al especificar, planificar y verificar. Las
+especificaciones históricas documentan el alcance de su momento.
 
-### I. Builds Solo por Docker (INNEGOCIABLE)
+## Principios fundamentales
 
-Toda compilación de Go/backend DEBE hacerse con `docker compose build backend`. Ejecutar
-`go build` localmente está prohibido — no hay compilador Go local. El frontend se compila
-con `docker compose build frontend`. Después de cada cambio de código: compilar →
-`docker compose up -d` → verificar logs con `docker compose logs --tail=30 [servicio]`.
-Un build que nunca se verifica no es un build.
+### I. Pruebas y alcance
 
-### II. SQL Siempre Parametrizado (INNEGOCIABLE)
+Cada cambio funcional exige añadir o actualizar una prueba unitaria en la capa
+estable más cercana. Para corregir una regresión, demostrar que la prueba detecta
+el fallo y luego que pasa. Complementarla con integración, navegador y compilación
+según el riesgo. Aplicar la [guía de calidad](../../.codex/skills/clarin-quality-assurance/SKILL.md).
+El análisis por sí solo no autoriza ediciones, fusión ni despliegue.
 
-TODAS las queries SQL DEBEN usar placeholders parametrizados de pgx (`$1, $2, ...`).
-La concatenación o interpolación de strings en SQL está estrictamente prohibida. Es tanto
-un requisito de seguridad (OWASP A03 - SQL Injection) como un estándar de calidad.
-Sin excepciones, incluyendo cláusulas ORDER BY dinámicas — usar listas blancas para
-nombres de columnas dinámicas.
+### II. Datos y seguridad
 
-### III. Sistema de Diseño Tailwind Emerald/Slate
+Respetar `account_id`, los permisos efectivos y el vínculo verificado con el
+contacto. Parametrizar valores SQL con pgx (`$1`, `$2`…) y restringir los
+identificadores dinámicos a listas permitidas. Evitar datos sensibles en registros.
 
-Toda la UI frontend DEBE usar exclusivamente Tailwind CSS. La paleta de diseño es
-`emerald` (acciones primarias, destacados) y `slate` (neutros, fondos, texto). No se
-permiten CSS Modules, styled-components ni estilos inline arbitrarios. Los componentes
-DEBEN seguir el lenguaje visual establecido: `emerald-500/600` para elementos
-interactivos, `slate-700/800` para contenedores y texto.
+Todo cambio de esquema nuevo requiere una migración Goose inmutable en
+`backend/pkg/database/migrations/`, su poscondición, pruebas de instalación y
+actualización con PostgreSQL sintético, compatibilidad y plan de recuperación.
+Conservar las migraciones históricas de Go. Seguir el [procedimiento de base de
+datos](../../DEVELOPMENT.md#3-base-de-datos) y la [guía de migraciones](../../.codex/skills/clarin-database-changes/SKILL.md).
 
-### IV. Actualizaciones en Tiempo Real por WebSocket
+### III. Interfaz
 
-Cualquier mutación en el backend que produzca datos visibles en el frontend DEBE emitir
-un evento WebSocket via `s.hub.BroadcastToAccount(accountID, ws.EventXxx, data)`.
-El polling está prohibido como sustituto de los eventos en tiempo real. Las constantes
-de tipo de evento están en `ws/hub.go`. Los nuevos dominios de datos DEBEN definir
-nuevas constantes de event allí.
+Preservar la coherencia visual de Clarín, la respuesta inmediata, la accesibilidad,
+el foco y los borradores. Reutilizar los componentes del módulo y la paleta
+Tailwind emerald/slate cuando corresponda. Aplicar el [sistema de diseño](../../.codex/skills/clarin-interface-design-system/SKILL.md).
 
-### V. Normalización de Números de Teléfono
+### IV. Tiempo real
 
-Todos los números de teléfono que entran al sistema DEBEN normalizarse con
-`kommo.NormalizePhone()` en las fronteras del sistema (handlers API, importaciones CSV,
-workers de sincronización). Perú (+51) es el único prefijo de país soportado. Números
-de 9 dígitos que comienzan con 9 reciben automáticamente el prefijo `51`. El código
-interno DEBE asumir que los números ya están normalizados — nunca normalizar dos veces.
+Para cambios visibles en tiempo real, reconciliar el estado canónico y enviar
+eventos WebSocket solo a destinatarios autorizados. Mantener los contratos de
+versión, deduplicación y orden. No sustituir eventos por sondeos periódicos.
 
-### VI. Invalidación de Caché Redis en Mutaciones
+### V. Identidad
 
-Todas las mutaciones a entidades cacheables (leads, pipelines, etiquetas, contactos,
-dispositivos) DEBEN invalidar las claves Redis afectadas via `cache.DelPattern()`
-inmediatamente después de que la escritura en DB sea exitosa. Las entradas de caché
-nunca se actualizan en su lugar — siempre invalidar y dejar que la siguiente lectura
-repopule. Los TTLs se establecen en el momento de escritura.
+Usar el normalizador establecido en la frontera correspondiente. Para importar
+desde Kommo, seguir [la guía de importación](../../.codex/skills/clarin-kommo-integration/SKILL.md).
+Un identificador de WhatsApp no es un teléfono. La integración API de Kommo
+permanece inactiva salvo solicitud expresa.
 
-### VII. Cambios Mínimos y Enfocados
+### VI. Caché
 
-Cada cambio de código DEBE ser el mínimo necesario para satisfacer el requerimiento
-indicado. No se permite refactorización no solicitada, abstracciones especulativas ni
-funcionalidades más allá del alcance. Leer el código existente completamente antes de
-modificar. La superficie del cambio DEBE ser proporcional al problema.
+Tras una escritura confirmada, invalidar las claves Redis afectadas en el ámbito
+correcto. Conservar los tiempos de expiración y evitar respuestas obsoletas.
 
-## Stack y Restricciones de Arquitectura
+### VII. Cambios enfocados
 
-**Backend**: Go 1.24, Fiber v2.52, pgx v5 (PostgreSQL 16), Redis 7, MinIO (compatible con S3),
-whatsmeow (WhatsApp), Kommo API v4.
+Revisar la implementación, sus consumidores y las pruebas antes de editar.
+Conservar el trabajo ajeno. Registrar en el mismo PR cualquier cambio autorizado
+de comportamiento, su motivo, la regla actualizada y la prueba asociada.
 
-**Frontend**: Next.js 14 (App Router), React 18, TypeScript (modo strict), Tailwind CSS 3.4.
-Llamadas API via `@/lib/api.ts`. WebSocket via `createWebSocket()` del mismo módulo.
-Rutas proxiadas por Next.js rewrites: `/api/:path*` → backend:8080.
+## Flujo de trabajo
 
-**Infraestructura**: Orquestación con Docker Compose. Deploy en Dokploy en `clarin.naperu.cloud`.
-Sin toolchain Go local — Docker es el único compilador.
+1. Leer las instrucciones de la raíz y las guías locales aplicables. Desde la
+   raíz, ejecutar `python3 -B scripts/qa/reglas.py leer <rutas...>` sustituyendo
+   el marcador por las rutas previstas. Repetir al ampliar el alcance.
+2. Al preparar la especificación y el plan, registrar en **Constitution Check**
+   los acuerdos vigentes, el comportamiento observado, la propuesta, los accesos
+   afectados y los criterios de aceptación. Antes de sustituir un acuerdo,
+   revisar la decisión anterior. Si la intención es ambigua, detener solo ese
+   punto para aclararlo.
+3. Verificar las versiones en [go.mod](../../backend/go.mod), [package.json](../../frontend/package.json)
+   y [las instrucciones de frontend](../../frontend/AGENTS.md). Organizar el cambio
+   según los límites reales del módulo y sus pruebas.
+4. Al revisar el cambio, ejecutar `python3 -B scripts/qa/reglas.py verificar`
+   además de las pruebas aplicables. Informar de resultados, riesgos y pasos
+   pendientes. La revisión de reglas no sustituye pruebas funcionales.
+5. Seguir el [flujo de PR](../../.github/pull_request_template.md). La fusión y
+   la publicación son decisiones separadas. Solo con autorización de despliegue
+   del PR concreto, seguir el [pase manual por Portainer](../../deploy/portainer/OPERATIONS.md)
+   hasta comprobar el entorno real.
 
-**Migraciones de base de datos**: SQL en `database.go` → función `InitDB()`.
-Patrón: `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
-Nunca usar archivos de migración separados para cambios nuevos.
+## Selección de la especificación
 
-**Organización de módulos**: Features grandes se dividen en `modulo_handler.go`,
-`modulo_repository.go`, `modulo_service.go` junto a los archivos principales. Los tipos
-TypeScript compartidos entre múltiples páginas van en `src/types/`. Las utilidades puras
-(sin efectos secundarios) van en `src/utils/`.
+Antes de cualquier hook de Git, comprobar alcance y rama según la raíz.
+En modo análisis no se crea una rama ni se modifican archivos. Para un PR
+nuevo, partir de `origin/main` actualizado con una rama `codex/` dedicada.
+Si ya existe la rama de la tarea, conservarla sin crear otra. Mantener
+desactivado el commit automático y preparar solo los cambios revisados.
 
-## Flujo de Trabajo de Desarrollo
+En una rama de trabajo `codex/`, identificar el directorio de la tarea antes
+de llamar a los scripts de Spec Kit. El identificador numérico pertenece a la
+especificación. Comprobar el nombre de la rama real por separado. Para cada
+invocación, sustituir el ejemplo por la carpeta comprobada.
 
-Para **cada** cambio, esta secuencia es OBLIGATORIA e innegociable:
+```bash
+SPECIFY_FEATURE=005-reglas-por-ambito \
+SPECIFY_FEATURE_DIRECTORY=specs/005-reglas-por-ambito \
+bash .specify/scripts/bash/check-prerequisites.sh --json --paths-only
+```
 
-1. Leer y entender el código existente antes de tocar nada.
-2. Hacer el cambio mínimo requerido.
-3. `docker compose build [backend|frontend]` — DEBE compilar sin errores.
-4. Si hay errores → corregir → volver al paso 3.
-5. `docker compose up -d` → desplegar.
-6. `docker compose logs --tail=30 [servicio]` → verificar arranque limpio.
-7. Si hay errores en runtime → corregir → volver al paso 3.
-8. Confirmar al usuario que todo está funcionando.
-
-Para **nuevos endpoints API**: entidad en `domain/entities.go` → método en repositorio →
-método en servicio → handler → registrar ruta en `setupRoutes()` → compilar → desplegar → verificar.
-
-Para **cambios de esquema de base de datos**: añadir `ALTER TABLE` / `CREATE TABLE IF NOT EXISTS`
-al final de `InitDB()` en `database.go` → desplegar → verificar en logs del backend que la
-migración ejecutó.
-
-Todos los errores DEBEN manejarse. `err != nil` nunca se ignora silenciosamente.
-Los logs usan `log.Printf` con prefijos: `[API]`, `[SYNC]`, `[WS]`, `[WHATSAPP]`, `[CACHE]`.
+Pasar ambas variables también a las demás consultas de requisitos y al crear
+un plan. Confirmar la ruta resuelta antes de escribir. Evitar depender del
+último valor compartido en `.specify/feature.json`. Conservar los planes ya
+existentes. Las notas de cada cambio pertenecen a su carpeta en `specs/`.
+Nunca regenerar `AGENTS.md` automáticamente desde los planes.
 
 ## Gobernanza
 
-Esta constitución prevalece sobre todas las prácticas informales y convenciones ad-hoc.
-Es la referencia autoritativa para todas las decisiones de desarrollo en Clarin CRM.
+Proponer enmiendas y aplicar las aprobadas por el responsable del proyecto.
+Actualizar las instrucciones afectadas y conservar el motivo en el historial.
+Incrementar la versión mayor al redefinir un principio, la menor al añadirlo
+y el parche al aclarar la redacción.
 
-Las enmiendas DEBEN: proponerse explícitamente → aprobarse por el dueño del proyecto →
-aplicarse en este archivo con incremento de versión siguiendo versionado semántico
-(MAYOR: eliminación/redefinición de principio; MENOR: adición de principio; PARCHE: aclaración/redacción).
-
-Todos los specs (`spec.md`) y planes (`plan.md`) generados por Spec Kit DEBEN incluir una
-sección de Verificación de Constitución que valide el cumplimiento de los principios anteriores
-antes de que comience la implementación.
-
-El cumplimiento se verifica en: creación de spec, creación de plan, revisión de código y
-verificación de logs post-deploy.
-
-**Versión**: 1.0.0 | **Ratificada**: 2026-04-14 | **Última Enmienda**: 2026-04-14
+**Versión** 2.0.0 · **Ratificada** 2026-04-14 · **Última enmienda** 2027-01-01

@@ -4,6 +4,8 @@ description: "Create a feature branch with sequential or timestamp numbering"
 
 # Create Feature Branch
 
+**Clarín override.** Follow [AGENTS.md](../../../../AGENTS.md) and [the repository’s feature selection rules](../../../../.specify/memory/constitution.md#selección-de-la-especificación) first. If the current branch is already dedicated to this task, report its name and skip creation. Otherwise follow the repository workflow for a new PR from freshly fetched `origin/main`, explicitly setting `GIT_BRANCH_NAME` with a `codex/` prefix. Use the scripts below only if HEAD is already at that base and the worktree is safe to switch.
+
 Create and switch to a new git feature branch for the given specification. This command handles **branch creation only** — the spec directory and files are created by the core `/speckit.specify` workflow.
 
 ## User Input

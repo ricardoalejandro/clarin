@@ -12,6 +12,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
+Read [AGENTS.md](../../AGENTS.md) and follow [Clarín’s feature selection](../../.specify/memory/constitution.md#selección-de-la-especificación) before hooks or setup. Pass both `SPECIFY_FEATURE` and `SPECIFY_FEATURE_DIRECTORY` to each script for the selected spec.
+
 **Check for extension hooks (before analysis)**:
 - Check if `.specify/extensions.yml` exists in the project root.
 - If it exists, read it and look for entries under the `hooks.before_analyze` key
@@ -131,6 +133,7 @@ Focus on high-signal findings. Limit to 50 findings total; aggregate remainder i
 
 - Any requirement or plan element conflicting with a MUST principle
 - Missing mandated sections or quality gates from constitution
+- Missing new or updated unit tests for changed behavior, unreviewed conflicts with relevant rules, or an uncovered shared consumer. Verify the expected rules with `python3 -B scripts/qa/reglas.py leer <rutas...>` using the paths from the plan and tasks.
 
 #### E. Coverage Gaps
 

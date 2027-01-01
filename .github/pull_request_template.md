@@ -11,6 +11,11 @@ Indica el comportamiento observable, las cuentas afectadas y las dependencias de
 - [ ] Declaré el impacto en PostgreSQL. Si corresponde, incluí las migraciones Goose, su comprobación y la inicialización de cuentas existentes y futuras.
 - [ ] Validé el manifiesto contra la base real del PR y revisé el orden de publicación.
 
+## Reglas y regresiones
+
+- [ ] Revisé las [reglas aplicables](../docs/decisiones/001-reglas-por-ambito.md) y los accesos compartidos contra el cambio real del PR. Si sustituí una decisión, indico la autorización, el motivo, la regla actualizada y la prueba que la protege.
+- [ ] Ejecuté `python3 -B scripts/qa/reglas.py verificar` y `python3 -B scripts/qa/reglas.py cambios --base origin/main`. Para cada cambio funcional añadí o actualicé una prueba unitaria.
+
 ## Evidencia
 
 Indica revisión, pruebas ejecutadas, resultados y limitaciones. Si hay migraciones, incluye instalación limpia, actualización sobre la versión anterior con datos sintéticos, repetición y fallo controlado.

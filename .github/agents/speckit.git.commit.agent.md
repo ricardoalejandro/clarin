@@ -7,9 +7,9 @@ description: Auto-commit changes after a Spec Kit command completes
 <!-- Config: .specify/extensions/git/ -->
 # Auto-Commit Changes
 
-Automatically stage and commit all changes after a Spec Kit command completes.
+**Clarín override.** Follow [AGENTS.md](../../AGENTS.md) and [the repository’s feature selection rules](../../.specify/memory/constitution.md#selección-de-la-especificación) first. Keep auto-commit disabled. Skip the generic staging and commit process below. Stage only reviewed in-scope files in the dedicated branch as part of the repository PR workflow.
 
-## Behavior
+## Generic extension reference (inactive in Clarín)
 
 This command is invoked as a hook after (or before) core commands. It:
 
@@ -20,7 +20,7 @@ This command is invoked as a hook after (or before) core commands. It:
 5. Uses the per-command `message` if configured, otherwise a default message
 6. If enabled and there are uncommitted changes, runs `git add .` + `git commit`
 
-## Execution
+### Generic execution (inactive)
 
 Determine the event name from the hook that triggered this command, then run the script:
 
@@ -29,7 +29,7 @@ Determine the event name from the hook that triggered this command, then run the
 
 Replace `<event_name>` with the actual hook event (e.g., `after_specify`, `before_plan`, `after_implement`).
 
-## Configuration
+### Generic configuration
 
 In `.specify/extensions/git/git-config.yml`:
 
@@ -44,7 +44,7 @@ auto_commit:
     message: "[Spec Kit] Add implementation plan"
 ```
 
-## Graceful Degradation
+### Generic fallback
 
 - If Git is not available or the current directory is not a repository: skips with a warning
 - If no config file exists: skips (disabled by default)
