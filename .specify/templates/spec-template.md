@@ -1,9 +1,17 @@
 # Feature Specification: [FEATURE NAME]
 
-**Feature Branch**: `[###-feature-name]`  
+**Feature Branch**: `codex/[feature-name]`
+
 **Created**: [DATE]  
 **Status**: Draft  
 **Input**: User description: "$ARGUMENTS"
+
+## Constitution Check
+
+- [Existing commitments and their source. Separate current behavior from requested changes.]
+- [Shared entry points and permissions to preserve, including account isolation.]
+- [Acceptance scenarios for each change, including a failure or regression case.]
+- [Identify any agreement to replace and the explicit decision authorizing it.]
 
 ## User Scenarios & Testing *(mandatory)*
 

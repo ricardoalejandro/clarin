@@ -33,6 +33,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
+Read [AGENTS.md](../../AGENTS.md) and follow [Clarín’s feature selection](../../.specify/memory/constitution.md#selección-de-la-especificación) before hooks or setup. Pass both `SPECIFY_FEATURE` and `SPECIFY_FEATURE_DIRECTORY` to each script for the selected spec.
+
 **Check for extension hooks (before checklist generation)**:
 - Check if `.specify/extensions.yml` exists in the project root.
 - If it exists, read it and look for entries under the `hooks.before_checklist` key

@@ -1,6 +1,6 @@
 # Implementation Plan: [FEATURE]
 
-**Branch**: `[###-feature-name]` | **Date**: [DATE] | **Spec**: [link]
+**Branch**: `codex/[feature-name]` | **Date**: [DATE] | **Spec**: [link]
 **Input**: Feature specification from `/specs/[###-feature-name]/spec.md`
 
 **Note**: This template is filled in by the `/speckit.plan` command. See `.specify/templates/plan-template.md` for the execution workflow.
@@ -31,7 +31,10 @@
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-[Gates determined based on constitution file]
+- [Read AGENTS.md. Run `python3 -B scripts/qa/reglas.py leer <rutas...>` for the proposed files. Identify shared callers, applicable rules and any approved replacement.]
+- [Map every functional change to a new or updated unit test. List integration and browser checks by risk. Include `python3 -B scripts/qa/reglas.py verificar`.]
+- [Declare database impact. For a schema change apply the Goose procedure in DEVELOPMENT.md and describe upgrade, compatibility and recovery checks.]
+- [Record what stays unchanged and any unresolved conflicts. Review and deployment are separate decisions.]
 
 ## Project Structure
 

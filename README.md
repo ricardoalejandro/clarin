@@ -126,11 +126,12 @@ El compose de produccion tambien contempla variables para Kommo, Google Contacts
 ## Instrucciones Para Codex
 
 - La fuente de verdad para agentes esta en `AGENTS.md`.
+- Antes de editar, consulta las reglas por ruta con `python3 -B scripts/qa/reglas.py leer <rutas>`. Sigue la [guía de uso y verificación](docs/decisiones/001-reglas-por-ambito.md).
 - Las skills locales viven en `.codex/skills/clarin-*`.
 - Antes de tocar backend, frontend, base de datos, storage, Kommo, MCP o QA, revisa la skill local correspondiente.
 - Este repo ya no usa instrucciones legacy en `.github` como fuente de verdad.
 - Usa "cuenta" o "tenant" para `accounts`; evita "empresa" salvo texto literal de UI.
-- Para configurar ChatGPT, consultar chats o aprobar un envío, sigue la [guía de mensajería MCP](docs/mcp-mensajeria.md).
+- Para configurar ChatGPT, consultar chats o gestionar contactos, sigue las guías de [mensajería](docs/mcp-mensajeria.md) y [Contactos MCP](docs/mcp-contactos.md).
 - Las API Keys de cuenta permanecen disponibles para sus integraciones. El MCP exige autorización OAuth.
 
 ## API
@@ -144,7 +145,7 @@ Grupos principales:
 - Integraciones: `/api/kommo`, `/api/google`, `/api/google/contacts`, `/api/whatsapp-api`.
 - Admin SaaS: `/api/admin/*`.
 - La administración de conexiones, sesiones y auditoría de la cuenta utiliza `/api/settings/mcp/*`.
-- El MCP utiliza `/mcp`, los documentos OAuth en `/.well-known`, `/oauth/authorize` y `/oauth/token`. La revisión de envíos utiliza la sesión de Clarín en `/dashboard/mcp/approvals/{id}`.
+- El MCP utiliza `/mcp`, los documentos OAuth en `/.well-known`, `/oauth/authorize` y `/oauth/token`.
 - WebSocket: `/ws?token=<jwt>`.
 
 ## Comandos Make

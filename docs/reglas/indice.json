@@ -1,0 +1,244 @@
+{
+  "contactos": {
+    "documento": "docs/reglas/contactos.md",
+    "patron": "contact|crm[-_]|/tags?/|/tag[_a-z]|/createtag|/google[_a-z]|custom[-_]?field|importcsv|pastefromexcel|/kommo|/avatar|/identity|/canonical[_-]|/google/",
+    "guias": [
+      "leads-events-experience"
+    ],
+    "pruebas": [
+      "frontend/src/components/contact-details/ContactDetailSurface.test.tsx",
+      "backend/internal/repository/contact_history_integrity_integration_test.go"
+    ]
+  },
+  "observaciones": {
+    "documento": "docs/reglas/observaciones.md",
+    "patron": "observa(ti|ci)|/interaction|attendance|contact[._-]history|programparticipantmobiledetail|contactdetailsurface|leaddetailpanel|/crm-detail/|/dashboard/(leads|events|programs)/|^backend/internal/(?:service/service|repository/repository|api/server|domain/entities)\\.go$",
+    "incluir": [
+      "contactos",
+      "leads",
+      "eventos",
+      "programas"
+    ],
+    "pruebas": [
+      "frontend/src/components/programs/ObservationHistoryModal.test.tsx",
+      "frontend/src/components/crm-detail/ObservationListPreview.test.tsx",
+      "backend/internal/repository/contact_observation_history_integration_test.go",
+      "tests/events-membership.spec.ts",
+      "tests/responsive-dashboard.spec.ts"
+    ]
+  },
+  "leads": {
+    "documento": "docs/reglas/leads.md",
+    "patron": "lead|pipeline|opportunit|kanban|crm[-_]|/(operational[-_]?window|drag-interaction)/|^backend/internal/(?:service/service|repository/repository|api/server|domain/entities)\\.go$",
+    "incluir": [
+      "contactos"
+    ],
+    "pruebas": [
+      "backend/internal/api/lead_lifecycle_test.go",
+      "backend/internal/service/pipeline_templates_test.go"
+    ]
+  },
+  "eventos": {
+    "documento": "docs/reglas/eventos.md",
+    "patron": "/event[/._-]|/events/|/event(?!s_)[a-z]|/pipeline|/kanban|membership|/logbook|/formula|/crm[-_]|/tags/|/tag[_a-z]|/drag-interaction/|/events[._-](page|membership|responsive)|^backend/internal/(?:service/service|repository/repository|api/server|domain/entities)\\.go$",
+    "incluir": [
+      "contactos"
+    ],
+    "pruebas": [
+      "backend/internal/api/event_membership_policy_test.go",
+      "backend/internal/repository/event_membership_formulas_integration_test.go",
+      "tests/events-membership.spec.ts"
+    ]
+  },
+  "programas": {
+    "documento": "docs/reglas/programas.md",
+    "patron": "program|enroll|attendance|/course|participantmobile|/sessionattendance",
+    "incluir": [
+      "contactos"
+    ],
+    "pruebas": [
+      "backend/internal/service/program_participant_service_test.go",
+      "backend/internal/repository/program_attendance_history_repository_test.go",
+      "tests/responsive-dashboard.spec.ts"
+    ]
+  },
+  "chats": {
+    "documento": "docs/reglas/chats.md",
+    "patron": "/chat(?!-api)|/whatsapp(?!cloud|api)|message|quick[-_]?repl|/group|/reaction|/status|/sticker|/forward|/conversation|/direct_|/audio|/voice|/line_|/mobilecomposer|chatlauncher|/reply|chatcontext|_chat_|/manual_send|/logical_poll|link_preview|quickreplies|/(database|repository)/private_|/inbox|/whatsapp-group",
+    "incluir": [
+      "contactos"
+    ],
+    "guias": [
+      "chat-whatsapp-experience"
+    ],
+    "pruebas": [
+      "frontend/src/components/chat/ChatPhotoComposer.test.tsx",
+      "backend/internal/repository/chat_identity_repository_test.go"
+    ]
+  },
+  "agentes-ia": {
+    "documento": "docs/reglas/agentes-ia.md",
+    "patron": "/bots/|/aibot/|/ai[_-]|/agentfile/|/ai(bot|agent)|chatagent|agentmode|/agentidentity|/agentrequests|/agent[-_]|/agentdesigner",
+    "pruebas": [
+      "backend/internal/aibot/ai_handoff_test.go",
+      "backend/internal/repository/ai_bot_conversations_test.go"
+    ]
+  },
+  "automatizaciones": {
+    "documento": "docs/reglas/automatizaciones.md",
+    "patron": "/automat|/bots?([_.-]|$)|/botflow|/flowbuilder|/classicbot",
+    "pruebas": [
+      "backend/internal/service/automation_tags_test.go",
+      "frontend/src/components/tags/AutomationTagPicker.test.tsx"
+    ]
+  },
+  "dispositivos": {
+    "documento": "docs/reglas/dispositivos.md",
+    "patron": "device|/whatsapp/(pool|connection|client|pair|session|logout)|linkedinbox|pairing|/ai_bot_worker|^backend/internal/(?:service/service|repository/repository|api/server|domain/entities)\\.go$",
+    "incluir": [
+      "chats"
+    ],
+    "pruebas": [
+      "backend/internal/whatsapp/device_deletion_test.go",
+      "backend/internal/whatsapp/device_revocation_test.go"
+    ]
+  },
+  "whatsapp-api": {
+    "documento": "docs/reglas/whatsapp-api.md",
+    "patron": "whatsapp[_-]?(api|cloud)|/cloud|coexistence|/chat-api/|/waba|cloudchat|/usecloud|/ai_bot_worker",
+    "incluir": [
+      "chats"
+    ],
+    "pruebas": [
+      "backend/internal/api/cloud_send_safety_test.go",
+      "frontend/src/lib/cloudCoexistence.test.ts"
+    ]
+  },
+  "pizarras": {
+    "documento": "docs/reglas/pizarras.md",
+    "patron": "whiteboard|excalidraw|/dashboard/shared/board|/shared/board",
+    "guias": [
+      "excalidraw-development",
+      "storage-management"
+    ],
+    "pruebas": [
+      "frontend/src/lib/whiteboardsSave.test.ts",
+      "frontend/src/lib/whiteboardFormatCompatibility.test.ts"
+    ]
+  },
+  "plantillas": {
+    "documento": "docs/reglas/plantillas.md",
+    "patron": "/documents?[/._-]|/documents?[a-z]|/fabric/|generatedocument|/app/d/|/pdf|/certificat",
+    "pruebas": [
+      "frontend/src/lib/documents/prepareDocumentRecipients.test.ts",
+      "backend/internal/domain/document_validation_test.go"
+    ]
+  },
+  "difusiones": {
+    "documento": "docs/reglas/difusiones.md",
+    "patron": "/broadcast|/createcampaign|/campaign_|/group_campaign|^backend/internal/(?:service/service|repository/repository|api/server|domain/entities)\\.go$",
+    "pruebas": [
+      "backend/internal/api/campaign_contacts_test.go",
+      "backend/internal/service/group_campaign_boundary_test.go"
+    ]
+  },
+  "tareas": {
+    "documento": "docs/reglas/tareas.md",
+    "patron": "/task|/use(task|kanban)|/work[_/-]|/workflow(?!s/)|/entorno|/drag-interaction/|/[^/]*task(detail|inline|column|board|drag)",
+    "guias": [
+      "task-work-experience"
+    ],
+    "pruebas": [
+      "frontend/src/components/task-work/TaskBoard.test.tsx",
+      "backend/internal/repository/task_list_order_test.go"
+    ]
+  },
+  "mcp": {
+    "documento": "docs/reglas/mcp.md",
+    "patron": "mcp|/dot[_-]|/oauth/|/dot(activation|instructions)",
+    "guias": [
+      "mcp-security"
+    ],
+    "pruebas": [
+      "backend/internal/mcp/contact_consent_test.go",
+      "backend/internal/mcp/chat_tools_test.go",
+      "backend/internal/mcp/messaging_catalog_test.go"
+    ]
+  },
+  "encuestas": {
+    "documento": "docs/reglas/encuestas.md",
+    "patron": "survey|/app/f/",
+    "pruebas": [
+      "backend/internal/api/survey_lifecycle_contract_test.go",
+      "frontend/src/components/surveys/SurveyApplicationLifecycleActions.test.tsx"
+    ]
+  },
+  "utilitarios": {
+    "documento": "docs/reglas/utilitarios.md",
+    "patron": "/utilit(y|ies)|/inactivity|sessionpolicy",
+    "guias": [
+      "utilities-experience"
+    ],
+    "pruebas": [
+      "frontend/src/components/utilities/utilityDensity.test.ts"
+    ]
+  },
+  "seguridad": {
+    "documento": "docs/reglas/seguridad.md",
+    "patron": "/auth|account|/admin|/session|/user|/login|/password|/subscription|/integration|/apikey|/api_key|/team|/role|/security|/permission|/online|/proxy[.]|/settings/|/middleware|/signup/|/browser[_-]",
+    "pruebas": [
+      "backend/internal/api/account_authority_isolation_test.go",
+      "frontend/src/lib/authScope.test.ts"
+    ]
+  },
+  "meta": {
+    "documento": "docs/estudio-meta.md",
+    "patron": "/meta|/studio[-_]?meta",
+    "pruebas": [
+      "backend/internal/api/meta_operations_test.go"
+    ]
+  },
+  "almacenamiento": {
+    "documento": ".codex/skills/clarin-storage-management/SKILL.md",
+    "patron": "storage|/media|/webp|/image|/attachment|/file|/share|/minio|/useimageviewport",
+    "guias": [
+      "storage-management"
+    ],
+    "pruebas": [
+      "backend/internal/api/storage_content_stream_test.go"
+    ]
+  },
+  "base-datos": {
+    "documento": ".codex/skills/clarin-database-changes/SKILL.md",
+    "patron": "^backend/pkg/database/|migrat(e|ion)|\\.sql$",
+    "pruebas": [
+      "backend/pkg/database/versioned_test.go"
+    ]
+  },
+  "kommo": {
+    "documento": ".codex/skills/clarin-kommo-integration/SKILL.md",
+    "patron": "kommo|importcsv|pastefromexcel",
+    "incluir": [
+      "contactos"
+    ],
+    "pruebas": [
+      "backend/internal/api/kommo_import_format_test.go"
+    ]
+  },
+  "transversal": {
+    "documento": "docs/reglas/transversal.md",
+    "patron": "/offline|/eros|/dynamic|/report|/chart|/admin/|/ws/|/pkg/cache/|/cmd/server/|/product|/changelog|/api\\.|/service\\.|/entities\\.|/server\\.|/repository\\.|/mobileapp|/mobile-app/|/notification|/operational|/responsive/|/branding/|/app/(layout|page|error|not-found)\\.|/hooks/usedraft|/utils\\.|/chunkrecovery|/navigation|/weblinks|/webtext|/appleemoji|/format\\.|/calendardate|/usechangelog|/functional_integrity|/pkg/config/|/app/(manifest|sw\\.)|/pwacache|/searchrequest|/usedebounced|/csvexport|/dashboard/(layout|page)\\.|/dashboard(_handler|nav|policy|focus|keyboard|sidebar)|/dashboard-focus/|^frontend/src/app/(?:globals[.]css|favicon[.])",
+    "pruebas": [
+      "backend/internal/service/report_service_test.go",
+      "frontend/src/app/dashboard/DashboardPolicy.test.tsx"
+    ]
+  },
+  "entrega": {
+    "documento": "docs/reglas/entrega.md",
+    "patron": "^deploy/|^docker|^\\.github/pull_request_template|^makefile$|^\\.github/workflows/"
+  },
+  "procedimientos": {
+    "documento": "docs/reglas/procedimientos.md",
+    "patron": "^(?:\\.codex/|\\.github/|\\.specify/|specs/|scripts/qa/|docs/decisiones/|agents\\.md$)|^docs/reglas/indice[.]json$"
+  }
+}

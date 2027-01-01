@@ -20,6 +20,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
+Read [AGENTS.md](../../AGENTS.md) and follow [Clarín’s feature selection](../../.specify/memory/constitution.md#selección-de-la-especificación) before hooks or setup. Pass both `SPECIFY_FEATURE` and `SPECIFY_FEATURE_DIRECTORY` to each script for the selected spec.
+
 **Check for extension hooks (before planning)**:
 - Check if `.specify/extensions.yml` exists in the project root.
 - If it exists, read it and look for entries under the `hooks.before_plan` key
@@ -54,9 +56,12 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-1. **Setup**: Run `.specify/scripts/bash/setup-plan.sh --json` from repo root and parse JSON for FEATURE_SPEC, IMPL_PLAN, SPECS_DIR, BRANCH. For single quotes in args like "I'm Groot", use escape syntax: e.g 'I'\''m Groot' (or double-quote if possible: "I'm Groot").
+1. **Setup**. Check the selected directory first.
+   - For a new plan run `.specify/scripts/bash/setup-plan.sh --json` from the repository root. The script prints a copy notice before its JSON. On success parse the last line for FEATURE_SPEC, IMPL_PLAN and SPECS_DIR.
+   - For an existing plan run `.specify/scripts/bash/check-prerequisites.sh --json --paths-only`. Reuse FEATURE_DIR as SPECS_DIR. This preserves the existing plan, which the setup script would overwrite.
+   - Read the real branch with `git branch --show-current`. The scripts return the numeric feature name in BRANCH when using SPECIFY_FEATURE.
 
-2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Load IMPL_PLAN template (already copied).
+2. **Load context**: Read FEATURE_SPEC and `.specify/memory/constitution.md`. Read IMPL_PLAN and the plan template.
 
 3. **Execute plan workflow**: Follow the structure in IMPL_PLAN template to:
    - Fill Technical Context (mark unknowns as "NEEDS CLARIFICATION")
@@ -64,7 +69,7 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Evaluate gates (ERROR if violations unjustified)
    - Phase 0: Generate research.md (resolve all NEEDS CLARIFICATION)
    - Phase 1: Generate data-model.md, contracts/, quickstart.md
-   - Phase 1: Update agent context by running the agent script
+   - Phase 1: Review the affected rules and record them in IMPL_PLAN
    - Re-evaluate Constitution Check post-design
 
 4. **Stop and report**: Command ends after Phase 2 planning. Report branch, IMPL_PLAN path, and generated artifacts.
@@ -138,14 +143,11 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Examples: public APIs for libraries, command schemas for CLI tools, endpoints for web services, grammars for parsers, UI contracts for applications
    - Skip if project is purely internal (build scripts, one-off tools, etc.)
 
-3. **Agent context update**:
-   - Run `.specify/scripts/bash/update-agent-context.sh codex`
-   - These scripts detect which AI agent is in use
-   - Update the appropriate agent-specific context file
-   - Add only new technology from current plan
-   - Preserve manual additions between markers
+3. **Review existing agreements**:
+   - Run `python3 -B scripts/qa/reglas.py leer <rutas...>` for the planned paths. Record the applicable rules, shared callers and test obligations in IMPL_PLAN.
+   - Preserve AGENTS.md and local guides. Never run context generators or synchronize feature plans into those files. Propose any necessary rule replacement for explicit review.
 
-**Output**: data-model.md, /contracts/*, quickstart.md, agent-specific file
+**Output**: data-model.md, /contracts/*, quickstart.md and the updated plan
 
 ## Key rules
 

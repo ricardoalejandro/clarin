@@ -8,7 +8,7 @@ description: Use when modifying Clarin frontend Next.js, React, TypeScript, dash
 ## Product And Vocabulary
 
 - Use "cuenta" or "tenant" for `accounts`; do not say "empresa" unless the existing UI literally says it.
-- Manage the messaging MCP in Configuración → Conexiones MCP for the active account. Keep account API Keys separate. Only the administrator who granted access can approve a prepared WhatsApp message in Clarín.
+- Manage the messaging MCP in Configuración → Conexiones MCP for the active account. Keep account API Keys separate. Require explicit consent in the selected account. Follow [the MCP rules](../../../docs/reglas/mcp.md) for messaging and independent Contacts permissions.
 - Kommo API sync actions stay hidden/dormant unless the user explicitly asks to reactivate them. Local Excel import can remain active.
 
 ## UI Rules

@@ -20,6 +20,8 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Pre-Execution Checks
 
+Read [AGENTS.md](../../AGENTS.md) and [.specify/memory/constitution.md](../../.specify/memory/constitution.md). A review-only request must not run mutating hooks. Use the current task’s `codex/` branch or prepare it from freshly fetched `origin/main` before creating a spec. Do not branch a second time.
+
 **Check for extension hooks (before specification)**:
 - Check if `.specify/extensions.yml` exists in the project root.
 - If it exists, read it and look for entries under the `hooks.before_specify` key
@@ -72,9 +74,7 @@ Given that feature description, do this:
 
 2. **Branch creation** (optional, via hook):
 
-   If a `before_specify` hook ran successfully in the Pre-Execution Checks above, it will have created/switched to a git branch and output JSON containing `BRANCH_NAME` and `FEATURE_NUM`. Note these values for reference, but the branch name does **not** dictate the spec directory name.
-
-   If the user explicitly provided `GIT_BRANCH_NAME`, pass it through to the hook so the branch script uses the exact value as the branch name (bypassing all prefix/suffix generation).
+   Verify the actual Git branch independently of the numeric spec directory. Follow the branch and authorization rules in AGENTS.md.
 
 3. **Create the spec feature directory**:
 
@@ -90,24 +90,17 @@ Given that feature description, do this:
       - Set `SPECIFY_FEATURE_DIRECTORY` to `specs/<directory-name>`
 
    **Create the directory and spec file**:
-   - `mkdir -p SPECIFY_FEATURE_DIRECTORY`
-   - Copy `.specify/templates/spec-template.md` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point
-   - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
-   - Persist the resolved path to `.specify/feature.json`:
-     ```json
-     {
-       "feature_directory": "<resolved feature dir>"
-     }
-     ```
-     Write the actual resolved directory path value (for example, `specs/003-user-auth`), not the literal string `SPECIFY_FEATURE_DIRECTORY`.
-     This allows downstream commands (`/speckit.plan`, `/speckit.tasks`, etc.) to locate the feature directory without relying on git branch name conventions.
+   - Check that the directory belongs to this task. Preserve existing work. Never overwrite a spec with the template.
+   - Create the directory if needed and copy `.specify/templates/spec-template.md` only for a new spec.
+   - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`.
+   - Pass `SPECIFY_FEATURE` and `SPECIFY_FEATURE_DIRECTORY` to downstream commands as described in [the feature selection instructions](../../.specify/memory/constitution.md#selección-de-la-especificación). Leave the shared `.specify/feature.json` unchanged.
 
    **IMPORTANT**:
    - You must only create one feature per `/speckit.specify` invocation
    - The spec directory name and the git branch name are independent — they may be the same but that is the user's choice
    - The spec directory and file are always created by this command, never by the hook
 
-4. Load `.specify/templates/spec-template.md` to understand required sections.
+4. Load `.specify/templates/spec-template.md` to understand required sections. Record current agreements, shared entry points and proposed changes in Constitution Check. Run `python3 -B scripts/qa/reglas.py leer <rutas...>` for known paths. Never infer an exception to a protected rule from an ambiguous request.
 
 5. Follow this execution flow:
     1. Parse user description from arguments
