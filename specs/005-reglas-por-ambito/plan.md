@@ -17,6 +17,7 @@
 - Clasificar rutas y patrones por capa y módulo, incluir las relaciones compartidas y resolver las dependencias relevantes. Mostrar reglas y pruebas antes de editar desde la raíz o un subdirectorio.
 - Repetir el análisis con los cambios reales de Git. Incluir archivos nuevos, renombrados y borrados. Verificar documentos, rutas de prueba y dependencias del índice. Identificar archivos sin clasificación específica.
 - Ofrecer una integración previa a la edición para las herramientas compatibles. Explicar el comportamiento si la herramienta no ejecuta esa integración.
+- En las copias de desarrollo de confianza instalar [controles independientes de Git](../../docs/decisiones/003-verificacion.md). Comprobar el índice preparado y la revisión de cada rama enviada. Respetar controles existentes y evitar que cambiar de rama sustituya el verificador instalado.
 
 **Aceptación.** Auditar todo el alcance inicial de Go y TypeScript, detectar un archivo nuevo sin clasificar y demostrar la selección cruzada sin mantener un inventario manual por archivo. Distinguir cobertura de rutas y cobertura funcional.
 
@@ -30,6 +31,7 @@
 ## 4. Verificar antes del PR
 
 - Ejecutar comprobaciones ligeras de integridad, diferencias de Git y selección de pruebas. Señalar cambios de reglas protegidas para revisión. Mantener separadas las pruebas de producto exigibles según el cambio.
+- Probar en repositorios aislados un archivo corregido sin preparar, un envío desde otra rama y la retirada del índice. Verificar las ramas de desarrollo y el resultado integrado del PR con controles de GitHub separados.
 - Confirmar en Git que solo cambia material de desarrollo. Entregar evidencia reproducible con resultados y limitaciones. Activar el bloqueo de fusión requeriría configurar la regla de rama tras comprobar el flujo en GitHub.
 - Medir con el uso los incidentes repetidos, las falsas alarmas y la duración del control. Extender los casos de regresión por riesgo, empezando por permisos, aislamiento entre cuentas, identidad y envíos.
 

@@ -178,7 +178,8 @@ class Indice:
 
     def verificar(self, archivos):
         errores = []
-        fuentes = {x for x in archivos if fuente(x) and (RAIZ / x).is_file()}
+        # El llamante aporta los archivos existentes del checkout o del árbol exacto de Git.
+        fuentes = {x for x in archivos if fuente(x)}
         if not fuentes:
             raise ValueError("No se encontraron fuentes. Comprueba el checkout.")
         pendientes = [f for f in fuentes if not self.directas(f)]
@@ -225,7 +226,7 @@ def verificar_enlaces(archivos):
             if not destino or destino.startswith(("http:", "https:", "mailto:")):
                 continue
             normal = posixpath.normpath(posixpath.join(posixpath.dirname(ruta), destino))
-            if normal not in archivos or not (RAIZ / normal).is_file():
+            if normal not in archivos:
                 errores.append(f"Enlace roto en {ruta}: {destino}")
     return errores
 
@@ -318,7 +319,7 @@ def main():
     indice = Indice()
     archivos = lista_git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if args.accion == "verificar":
-        errores = indice.verificar(archivos)
+        errores = indice.verificar({p for p in archivos if (RAIZ / p).is_file()})
         for error in errores:
             print(error, file=sys.stderr)
         if not errores:

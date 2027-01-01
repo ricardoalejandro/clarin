@@ -28,6 +28,8 @@ python3 -B scripts/qa/reglas.py verificar
 
 ## Automatización y límites
 
+Al preparar un cambio, el agente consulta el índice aunque la herramienta no emita recordatorios. En las copias preparadas, [Git comprueba la revisión que se va a guardar y enviar](003-verificacion.md). GitHub vuelve a comprobar la integración en cada PR si Actions está habilitado. Ninguna de estas capas otorga permisos a las demás.
+
 En versiones de Codex que admitan [hooks de proyecto](https://developers.openai.com/codex/hooks/), [.codex/hooks.json](../../.codex/hooks.json) funciona en un shell POSIX con Git y Python 3.12. Tras revisar la definición y el código, cada entorno decide su confianza en `/hooks`. Cargar el proyecto desde su raíz o un subdirectorio de confianza en una nueva sesión. El repositorio no cambia ajustes personales ni otorga confianza.
 
 Al iniciar sesión aparece el recordatorio. Antes de `apply_patch` se resuelven rutas, incluidos los destinos de movimientos, y se devuelven referencias. El aviso no certifica lectura ni bloquea el parche. Un comando de terminal, una escritura de otra herramienta o un agente que no admita estos hooks puede omitirlo. En esos casos usar los comandos anteriores, igual que si el gancho informa de un fallo. Codex descubre [instrucciones desde la raíz al directorio de inicio](https://developers.openai.com/codex/guides/agents-md/). Abrir el directorio padre de varios repositorios no asegura la carga de las instrucciones de Clarín.
