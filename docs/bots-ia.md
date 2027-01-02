@@ -44,8 +44,12 @@ La [plantilla de Nueva Acrópolis](agentes-catalogo-archivos.md) instala una voz
 1. En **Agenda → Actividades del agente**, reúne las sesiones de una misma charla bajo el mismo nombre. Añade cada día y hora con **Añadir otra fecha**. Se muestran en hora de Lima. Puedes pausar una sesión sin quitar las demás. Esta agenda no crea eventos en el CRM.
 2. En **Prueba privada** elige **Con número**, **Solo usuario** o **Sin verificar**. Escribe «Quiero registrarme». Si faltan datos, **Completar con datos ficticios** prepara un ejemplo editable en el cuadro de escritura. Tú decides cuándo enviarlo a OpenAI. Abre **Solicitudes simuladas** para comprobar quién está listo y prueba con un acompañante.
 3. En la configuración inicial de Nueva Acrópolis se pide nombre completo, correo y fecha por persona. La edad es opcional. Solo se ofrece dejar un celular si WhatsApp no facilita el número y su ausencia se ha comprobado. Un usuario o un LID no acreditan un teléfono. El correo y la fecha pueden compartirse por indicación expresa. El nombre, la edad y el celular siguen siendo individuales.
-4. Una solicitud completa queda pendiente de revisión. El agente puede responder otras preguntas. La persona puede pedir cambios, agregar acompañantes o solicitar una cancelación. La revisión es manual. No reserva plazas, cobra, matricula ni cambia fichas, eventos, leads o tareas.
+4. Por defecto el equipo revisa la solicitud. Si puedes aceptar todas las reservas de una actividad, activa **Confirmar reservas automáticamente** en su Agenda. Necesitas una política de participación o reserva activa con fecha obligatoria. La opción se aplica a todas sus sesiones. No hay control de aforo, cobros ni altas en Eventos. Las solicitudes anteriores conservan su estado.
 5. En [Solicitudes de Chats y Chat API](solicitudes-en-chats.md), comprueba las fichas, la fecha elegida y si el acuse salió. Si se corrigió un dato de una sola persona después de la revisión, revisa esa ficha otra vez.
+
+**Personalizar el cierre.** En **Instrucciones** describe cómo quieres pedir los datos y qué decir al recibirlos. Revisa que **Ejemplos** y las reglas de recogida coincidan. Para una charla gratuita podrías indicar «Cuando tengas nombre, correo y fecha, confirma la reserva y dile que puede invitar a un familiar». La IA redacta el mensaje. Clarín comprueba la operación y solo envía la confirmación tras el guardado. Si la fecha se eligió antes del «sí», el agente la conserva cuando corresponde a una sesión inequívoca.
+
+**Recordatorios.** Marca **El equipo enviará un recordatorio** solo si lo vais a hacer y pídele al agente que lo mencione. Esta opción indica un compromiso manual. No programa envíos ni recoge permisos. Al cerrar una reserva automática no se pide autorización para usar el número ni se vuelve a pedir la fecha.
 
 Si dos personas eligieron el sábado y preguntan por el jueves sin precisar para quién, el agente puede preguntar a quién afecta el cambio. «Solo para mí» cambia la solicitud del titular y conserva la de su acompañante. Si la sesión o las fichas cambian mientras tanto, hay que aclararlo de nuevo. No se modifica ninguna reserva externa.
 
@@ -159,7 +163,7 @@ En **Conversaciones**, usa el selector del calendario para filtrar seguimientos.
 
 ### Solicitudes y fechas
 
-En Eventos, **Programación** admite un intervalo o hasta ocho fechas específicas. Una solicitud puede recoger varias fechas de la misma actividad. El agente pide solo los datos que corresponden a sus instrucciones. Cuando hay un WhatsApp verificado, puede pedir permiso para usarlo sin reproducir el número. Los datos quedan disponibles para revisión en Chats. La solicitud por sí misma no inscribe al contacto ni cambia su etapa en Eventos.
+En Eventos, **Programación** admite un intervalo o hasta ocho fechas específicas. Una solicitud puede recoger varias fechas de la misma actividad. El agente pide solo los datos que corresponden a sus instrucciones. En revisión manual, cuando hay un WhatsApp verificado, puede pedir permiso para usarlo sin reproducir el número. Los datos quedan disponibles para revisión en Chats. La solicitud por sí misma no inscribe al contacto ni cambia su etapa en Eventos.
 
 ## Tomar el control de una conversación
 

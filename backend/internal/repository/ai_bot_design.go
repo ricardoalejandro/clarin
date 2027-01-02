@@ -58,11 +58,7 @@ func (r *BotRepository) DesignAgenda(ctx context.Context, actor AIBotActor, draf
 	for _, a := range agenda.Articles {
 		add("ficha", a.Title, a.Text, a.SendWhen)
 	}
-	for _, slot := range draft.RuntimeConversation.Sessions {
-		if !strings.HasPrefix(slot.ActivityID, "event/") {
-			add("sesión", slot.Title, slot.StartsAt, slot.Location)
-		}
-	}
+	result.AddLocalSessions(draft)
 	for _, event := range events {
 		if len(event.Dates) > 0 {
 			for _, d := range event.Dates {

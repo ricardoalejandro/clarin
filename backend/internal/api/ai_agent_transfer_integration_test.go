@@ -32,14 +32,18 @@ type agentTransferFixture struct {
 	session            string
 }
 type agentTransferReply struct {
-	Templates []agentfile.Template `json:"templates"`
-	Token     string               `json:"token"`
-	File      agentfile.File       `json:"file"`
-	Bot       uuid.UUID            `json:"bot_id"`
-	Draft     domain.AIBotProfile  `json:"draft"`
-	SameDraft bool                 `json:"same_draft"`
-	Source    map[string]string    `json:"source_rows"`
-	Error     string               `json:"error"`
+	ExternalAvailable bool                 `json:"external_available"`
+	ExternalCopy      bool                 `json:"external_copy"`
+	VoiceExcluded     bool                 `json:"voice_excluded"`
+	Available         []string             `json:"available"`
+	Templates         []agentfile.Template `json:"templates"`
+	Token             string               `json:"token"`
+	File              agentfile.File       `json:"file"`
+	Bot               uuid.UUID            `json:"bot_id"`
+	Draft             domain.AIBotProfile  `json:"draft"`
+	SameDraft         bool                 `json:"same_draft"`
+	Source            map[string]string    `json:"source_rows"`
+	Error             string               `json:"error"`
 }
 
 func (f *agentTransferFixture) exec(sql string, args ...any) {
@@ -282,6 +286,84 @@ func TestAgentTransferIndependentCopiesAndLegacySave(t *testing.T) {
 	if err != nil || !read(id, 1).Equal(blank) {
 		t.Fatal("ordinary creation changed", err)
 	}
+}
+
+func TestAgentTransferExternalReviewIsNewScopedAndContentBound(t *testing.T) {
+	f := newAgentTransferFixture(t)
+	const preview, confirm = "/ai-bots/transfer/preview", "/ai-bots/transfer/confirm"
+	source, _ := agentfile.CatalogDraft("Prueba de otra instalación")
+	source.Sessions = []domain.AIAgentSession{{ID: uuid.NewString(), ActivityID: uuid.NewString(), Title: "Sesión de prueba",
+		StartsAt: "2030-01-02T14:00:00-05:00", AutoReserve: true, ManualReminder: true}}
+	file, _, err := agentfile.Export(source, agentfile.ExportOptions{Sections: []string{"voice", "instructions", "requests", "agenda"}}, nil)
+	if err != nil || file.Sign("separate synthetic installation") != nil {
+		t.Fatal("could not generate external fixture")
+	}
+	in := aiTransferInput{aiTransferPlan: aiTransferPlan{Operation: uuid.New(), Name: "Copia"}, File: file}
+	r := f.call(preview, in, 422)
+	if !r.ExternalAvailable || r.Token != "" || len(r.Available) != 0 {
+		t.Fatal("external file was trusted, disclosed or not eligible for manual review")
+	}
+	in.ExternalCopy = true
+	r = f.call(preview, in, 200)
+	if !r.ExternalCopy || !r.VoiceExcluded || slices.Contains(r.Available, "voice") {
+		t.Fatal("foreign file granted access to the voice")
+	}
+	in.Selection = agentfile.Selection{Sections: file.Available(), AcceptPolicy: true}
+	f.call(preview, in, 409)
+	in.Selection.Sections = r.Available
+	in.Selection.AcceptPolicy = false
+	f.call(preview, in, 422)
+	in.Selection.AcceptPolicy = true
+	compared := f.call(preview, in, 200)
+	if compared.Draft.Voice != "" || len(compared.Draft.Sessions) != 1 || compared.Draft.Sessions[0].AutoReserve ||
+		compared.Draft.Sessions[0].ManualReminder || compared.Draft.EffectiveRequestPolicy() == nil {
+		t.Fatal("external copy lost policy or granted unauthorized effects")
+	}
+	in.Token = compared.Token
+	f.call(confirm, in, 422)
+	in.ReviewedExternal = true
+	in.File.Sections.Agenda.Sessions[0].Title = "Cambio después de comparar"
+	f.call(confirm, in, 409)
+	in.File.Sections.Agenda.Sessions[0].Title = source.Sessions[0].Title
+	f.actor = f.beta
+	f.call(confirm, in, 409)
+	f.actor = f.alpha
+	f.check("SELECT NOT EXISTS (SELECT FROM ai_bots)")
+	id := f.call(confirm, in, 200).Bot
+	if id == uuid.Nil || f.call(confirm, in, 200).Bot != id {
+		t.Fatal("a retry created another draft")
+	}
+	f.check(`SELECT b.revision=1 AND b.tested_revision IS NULL AND coalesce(b.profile->>'voice','')=''
+		AND NOT (b.profile->'sessions'->0 ? 'auto_reserve') AND i.template='' AND i.source_rows='{}'
+		FROM ai_bots b JOIN ai_agent_imports i ON i.bot_id=b.id AND i.account_id=b.account_id
+		WHERE b.account_id=$1 AND b.id=$2`, f.alpha.Account, id)
+	f.check("SELECT NOT EXISTS (SELECT FROM ai_bot_publications)")
+	in.ReviewedExternal = false
+	in.Target = repository.AIDraftTarget{BotID: id, Revision: 1}
+	in.Name, in.Token = "", ""
+	f.call(preview, in, 422)
+	in.Target = repository.AIDraftTarget{}
+	in.Name, in.Operation = "Segunda copia", uuid.New()
+	f.exec("UPDATE accounts SET ai_nueva_acropolis_enabled=true WHERE id=$1", f.alpha.Account)
+	in.Selection.Sections = file.Available()
+	in.Token = f.call(preview, in, 200).Token
+	in.ReviewedExternal = true
+	f.exec("UPDATE accounts SET ai_nueva_acropolis_enabled=false WHERE id=$1", f.alpha.Account)
+	f.call(confirm, in, 409)
+
+	// A valid local signature must keep its semantics, including agenda modes.
+	in.ExternalCopy, in.ReviewedExternal, in.Token = false, false, ""
+	if err := in.File.Sign(f.server.cfg.JWTSecret); err != nil {
+		t.Fatal(err)
+	}
+	local := f.call(preview, in, 200)
+	if !local.Draft.Sessions[0].AutoReserve || !local.Draft.Sessions[0].ManualReminder {
+		t.Fatal("signed schedule authorization was dropped")
+	}
+	in.Token = local.Token
+	f.call(confirm, in, 200)
+	in.ExternalCopy = true
+	f.call(preview, in, 422)
 }
 
 func TestAgentTransferImageStorageAndQuota(t *testing.T) {

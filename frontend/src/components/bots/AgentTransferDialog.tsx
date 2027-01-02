@@ -79,6 +79,9 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
   const [choice, setChoice] = useState<Choice>(emptyChoice)
   const [fictional, setFictional] = useState(false)
   const [upload, setUpload] = useState<{ file: SignedAgentFile; name: string; inspect: TransferResult }>()
+  const [externalCandidate, setExternalCandidate] = useState<File>()
+  const [externalReviewed, setExternalReviewed] = useState(false)
+  const external = upload?.inspect.external_copy === true
   const [review, setReview] = useState<TransferResult>()
   const [writing, setWriting] = useState(false)
   const [reading, setReading] = useState(false)
@@ -124,6 +127,7 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
     target: { bot_id: target?.id, revision: target?.revision || 0, key_revision: keyRevision },
     name: target ? undefined : name.trim(),
     selection: choice, operation_id: operation,
+    ...(external ? { external_copy: true } : {}),
   }
 
   function switchMode(next: Mode) {
@@ -132,14 +136,18 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
     setChoice(emptyChoice())
     setFictional(false)
     setUpload(undefined)
+    setExternalCandidate(undefined)
+    setExternalReviewed(false)
     setReview(undefined)
     setError('')
   }
 
-  async function inspect(file: File) {
+  async function inspect(file: File, asExternal = false) {
     if (readingRef.current || waiting) return
     setError('')
     setUpload(undefined)
+    setExternalCandidate(undefined)
+    setExternalReviewed(false)
     setChoice(emptyChoice())
     if (!file.size || file.size > maxFileBytes || !/\.json$/i.test(file.name)) {
       setError('Elige un archivo JSON de Clarín de hasta 55 MB.')
@@ -154,12 +162,21 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
         setError('Este archivo no corresponde a un agente exportado desde Clarín.')
         return
       }
-      const data = await send('/transfer/preview', { ...transfer, file: packageFile, selection: emptyChoice() })
+      const data = await send('/transfer/preview', {
+        target: asExternal ? { revision: 0, key_revision: keyRevision } : transfer.target,
+        operation_id: operation, selection: emptyChoice(), file: packageFile,
+        ...(asExternal ? { external_copy: true } : {}),
+      })
       if (!data) return
-      if (!data.sections || !data.available?.length || !data.available.every(k => keys.includes(k))) {
+      if (!asExternal && data.external_available) {
+        setExternalCandidate(file)
+        return
+      }
+      if (asExternal !== !!data.external_copy || !data.sections || !data.available?.length || !data.available.every(k => keys.includes(k))) {
         setError('No se pudieron comprobar las secciones. Vuelve a exportar el archivo.')
         return
       }
+      if (asExternal) setTargetID('')
       setUpload({ file: packageFile, name: file.name, inspect: data })
     } catch {
       if (mounted.current) setError('No se pudo leer el archivo. Vuelve a exportarlo desde Clarín.')
@@ -174,7 +191,7 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
     hasContent(target.profile, k) && !choice.replace.includes(k))
   const capacity = importing && incoming && rowCapacity(target?.profile || blankProfile, incoming, choice)
   const needsApproval = importing && choice.sections.includes('requests') && !choice.accept_policy
-  const blocked = waiting || (showName && (!name.trim() || full)) ||
+  const blocked = waiting || (showName && (!name.trim() || full)) || (external && (!!target || (!!review && !externalReviewed))) ||
     (official ? !catalog : !choice.sections.length || (importing
       ? !upload || !!capacity || !!mandatoryReplace || needsApproval || unsaved
       : !bot || (choice.sections.includes('examples') && !fictional)))
@@ -197,7 +214,7 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
     }
     if (importing && upload && !review) {
       const result = await send('/transfer/preview', { ...transfer, file: upload.file })
-      if (result?.token && result.draft) setReview(result)
+      if (result?.token && result.draft && external === !!result.external_copy) setReview(result)
       else if (result) setError('No se pudo comparar el borrador. Actualiza la lista e inténtalo de nuevo.')
       return
     }
@@ -205,7 +222,8 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
     try {
       const result = official && catalog ? await send('/templates/nueva_acropolis/draft', {
         name: name.trim(), operation_id: operation, version: catalog.item.version, token: catalog.token, key_revision: keyRevision,
-      }, true) : await send('/transfer/confirm', { ...transfer, file: upload?.file, token: review?.token }, true)
+      }, true) : await send('/transfer/confirm', { ...transfer, file: upload?.file, token: review?.token,
+        ...(external ? { reviewed_external: externalReviewed } : {}) }, true)
       if (result?.bot_id) await onSaved(result.bot_id)
       else if (result) setError('No se pudo confirmar el guardado. Actualiza tu lista de agentes.')
     } finally {
@@ -232,7 +250,7 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
       {(error || capacity) && <p role="alert" className="text-xs leading-5 text-rose-800">{error || capacity}</p>}
       {!review && importing && mandatoryReplace && !error && <p className="text-xs leading-5 text-amber-900">Confirma los reemplazos o desmarca las secciones que prefieras conservar.</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {review ? <button type="button" disabled={waiting} className={secondary} onClick={() => { setReview(undefined); setError('') }}>Atrás</button>
+        {review ? <button type="button" disabled={waiting} className={secondary} onClick={() => { setReview(undefined); setExternalReviewed(false); setError('') }}>Atrás</button>
           : <button type="button" disabled={writing} className={quiet} onClick={onClose}>Cancelar</button>}
         {official && error && !waiting && <button type="button" className={secondary} onClick={() => void fetchCatalog()}>Actualizar</button>}
         <button type="button" className={primary} disabled={blocked} onClick={() => noChange ? onClose() : void proceed()}>
@@ -260,10 +278,15 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
           <ReviewSections selected={keys.filter(k => choice.sections.includes(k))} pictures={pictures}
             before={importing ? target?.profile : undefined} replace={choice.replace} same={review.same_draft}
             profile={review.draft || fileView(review.file!.sections)} />
+          {external && <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold leading-5 text-amber-950">
+            <input type="checkbox" className="size-4 shrink-0 accent-emerald-700" checked={externalReviewed}
+              onChange={e => setExternalReviewed(e.target.checked)} />
+            He revisado el contenido de origen sin verificar y quiero crear un borrador independiente.
+          </label>}
           {importing && <p className="text-xs leading-5 text-slate-600">Las secciones omitidas se conservan. Los eventos vinculados, líneas y permisos pertenecen a cada cuenta.</p>}
         </> : <>
           {!official && unsaved && <Tip warn>{importing ? 'Guarda o descarta los cambios pendientes antes de importar.' : 'Solo se exportará la última revisión guardada.'}</Tip>}
-          {importing && !unsaved && !!snapshot.state.bots.length && <label className="block space-y-1.5 text-[13px] font-semibold text-slate-800">
+          {importing && !unsaved && !external && !!snapshot.state.bots.length && <label className="block space-y-1.5 text-[13px] font-semibold text-slate-800">
             <span>Destino del archivo</span>
             <select className={input + ' min-h-11 font-normal'} value={targetID} onChange={e => {
               setTargetID(e.target.value); setChoice({ ...choice, accept_policy: false, replace: [] }); setError('')
@@ -279,7 +302,24 @@ export default function AgentTransferDialog({ snapshot, user, mode: initial, bot
           </label>}
           {official && catalog && <CatalogContents item={catalog.item} />}
           {importing && !unsaved && <>
-            <FileChooser fileName={upload?.name || ''} onFile={file => void inspect(file)} />
+            <FileChooser fileName={upload?.name || externalCandidate?.name || ''} onFile={file => void inspect(file)} />
+            {externalCandidate && <div role="alert" className="space-y-2 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+              <strong>No pudimos verificar el origen del archivo.</strong>
+              <p>Puede venir de otra instalación o haber sido modificado. Si conoces su origen, puedes revisar su contenido y crear un borrador nuevo. Los agentes actuales se conservarán.</p>
+              {full ? <p>La cuenta ya tiene el máximo de agentes.</p> :
+                <button type="button" className={secondary} onClick={() => void inspect(externalCandidate, true)}>Revisar como copia externa</button>}
+            </div>}
+            {external && <Tip warn>
+              <p><b>Copia externa · Nuevo borrador.</b> Revisa las instrucciones y las imágenes antes de guardar. La reserva automática y el recordatorio se configuran después en Agenda.</p>
+              {upload?.inspect.voice_excluded && <p className="mt-1">Se omitió la voz de Nueva Acrópolis porque la plantilla no está habilitada en esta cuenta. Puedes importar las demás secciones.</p>}
+            </Tip>}
+            {upload && incoming && !target && <div className="flex justify-end">
+              <button type="button" className={quiet} onClick={() => {
+                const available = upload.inspect.available || []
+                setChoice({ ...emptyChoice(), sections: choice.sections.length === available.length ? [] : [...available] })
+                setError('')
+              }}>{choice.sections.length === upload.inspect.available?.length ? 'Quitar selección' : 'Seleccionar todo'}</button>
+            </div>}
             {upload && incoming && <TransferOptions available={upload.inspect.available || []} source={incoming} choice={choice} pictures={pictures}
               change={v => {setChoice(v); setError('')}} target={target?.profile} importing />}
             {choice.sections.includes('agenda') && !choice.sections.includes('images') && incoming && hasContent(incoming, 'images') &&

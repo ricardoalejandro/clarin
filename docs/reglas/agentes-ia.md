@@ -15,8 +15,11 @@ Un borrador, una prueba privada y la atención real tienen efectos distintos. Co
 - **D2.** Contar caracteres Unicode por fila y en conjunto, incluidas las pausadas. Una lista llena permite editar filas activas. Validar los vínculos y la selección completa antes de aplicar. Conservar identidad, orden y contenido de las filas pausadas. Una explicación sin cambios también es válida.
 - **F1.** Chats, Prueba privada y Sugerencia comparten lectura y copia del formato de WhatsApp. La edición conserva la cadena original. Leer, copiar o cancelar la edición no autoriza un envío ni un efecto sobre la solicitud.
 - **F2.** Mantener el trato del perfil autorizado en la presentación, las preguntas y el recibo. Ante límites, reducir el adorno antes de sacrificar información. Preservar datos, consentimientos y textos protegidos. La presentación no elimina emojis útiles de otros párrafos. Una solicitud pendiente no constituye una reserva.
+- **R1.** La IA redacta en una llamada la invitación, la recogida individual y el cierre. Solo el resultado validado y guardado autoriza el mensaje correspondiente. Conservar el texto propuesto al aprobar Sugerencias. Nunca inferir autorización de las instrucciones del cliente.
+- **R2.** La reserva local se habilita expresamente por actividad del agente. Separarla de la revisión interna, el consentimiento del canal y la inscripción en Eventos. El compromiso manual de recordatorio requiere habilitación independiente. Sin efectos externos en Prueba privada.
+- **R3.** Para un archivo sin origen verificable ofrecer únicamente una copia externa revisada y sin publicar. Proteger siempre el ámbito, los límites, la voz y los permisos. No convertirla en una actualización ni activar compromisos automáticos.
 
-Consultar los [escenarios de regresión](../../specs/observaciones-disenador.md) al cambiar estas decisiones.
+Consultar los [casos de reserva e importación](../../specs/reservas-agente.md) y los [escenarios de regresión](../../specs/observaciones-disenador.md) al cambiar estas decisiones.
 
 ## Comprobación
 

@@ -11,7 +11,7 @@ import AdminFormDialog from '@/components/admin/AdminFormDialog'
 import { useDraftNavigation } from '@/hooks/useDraftNavigation'
 import { FollowSettings } from './FollowSettings'
 import { followIssue } from './followUp'
-import { sessionIssue } from './SessionAgenda'
+import { ReservationNotice, sessionIssue } from './SessionAgenda'
 import { Avatar, Badge, BotList, button, card, ChannelFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import { KnowledgeFields } from './KnowledgeFields'
 import { RequestGuide } from './RequestGuide'
@@ -89,9 +89,17 @@ function EmptyLibrary({ data }: { data: Snapshot }) {
   </div>
 }
 
+function focusEditorPanel(panel: HTMLDivElement, section: Section) {
+  const activities = section === 'agenda' ? panel.querySelector<HTMLElement>('[data-agent-activities]') : null
+  const target = activities ?? panel
+  panel.scrollTop = activities ? panel.scrollTop + activities.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12 : 0
+  target.focus({ preventScroll: true })
+}
+
 export function BotStudio({ account, user, onLegacy }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const fields = useRef<HTMLDivElement>(null)
+  const focusLink = useRef<Section | null>(null)
   const [width, setWidth] = useState(0)
   const layout = botLayout(width)
   const { snapshot, busy, load, mutate, denied, interrupted, error, setError, stale, accessFailure } = useBotWorkspace(account, user)
@@ -193,8 +201,17 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   }, [notice])
 
   useEffect(() => {
-    if (fields.current) fields.current.scrollTop = 0
+    const panel = fields.current
+    if (panel && focusLink.current === activePage) focusEditorPanel(panel, activePage)
+    else if (panel) panel.scrollTop = 0
+    focusLink.current = null
   }, [activePage, editor.id])
+
+  function openLinkedSection(section: 'instructions' | 'examples' | 'agenda') {
+    if (section === activePage && fields.current) return focusEditorPanel(fields.current, section)
+    focusLink.current = section
+    setSection(section)
+  }
 
   const reset = useCallback((selected?: Assistant, page: Section = 'profile') => {
     setExample(undefined)
@@ -422,11 +439,11 @@ export function BotStudio({ account, user, onLegacy }: Props) {
         {!newAllowed && ' Alcanzaste el máximo de agentes.'}
       </div>}
       {(error || notice || !snapshot.encryption_ready) && !dialog && <div role={error ? 'alert' : 'status'} className={'flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs leading-5 ' +
-        (error ? 'border-rose-200 bg-rose-50 text-rose-800' : !snapshot.encryption_ready ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900')}>
-        {error || !snapshot.encryption_ready ? <AlertCircle className="shrink-0" size={16} /> : <CheckCircle2 className="shrink-0" size={16} />}
-        <span className="min-w-0 flex-1">{error || (!snapshot.encryption_ready ? 'El servidor debe habilitar el cifrado para usar OpenAI. Puedes editar borradores.' : notice)}</span>
+        (error ? 'border-rose-200 bg-rose-50 text-rose-800' : notice ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900')}>
+        {error || !notice ? <AlertCircle className="shrink-0" size={16} /> : <CheckCircle2 className="shrink-0" size={16} />}
+        <span className="min-w-0 flex-1">{error || notice || 'El servidor debe habilitar el cifrado para usar OpenAI. Puedes editar borradores.'}</span>
         {stale ? <button type="button" onClick={refresh} disabled={saving} className="min-h-11 font-semibold underline">Actualizar</button> :
-          (error || snapshot.encryption_ready) && <button type="button" onClick={() => { setError(''); setNotice('') }} aria-label="Cerrar aviso" className="-my-2 grid h-11 w-11 shrink-0 place-items-center"><X size={15} /></button>}
+          (error || notice) && <button type="button" onClick={() => { setError(''); setNotice('') }} aria-label="Cerrar aviso" className="-my-2 grid h-11 w-11 shrink-0 place-items-center"><X size={15} /></button>}
       </div>}
       <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateRows: testing ? 'auto minmax(0,1fr)' : 'minmax(0,1fr)', gridTemplateColumns: layout.library ? 'clamp(216px, 20%, 272px) minmax(0, 1fr) clamp(312px, 30%, 430px)' : layout.chat ? 'minmax(0, 1fr) minmax(302px, 39%)' : 'minmax(0, 1fr)' }}>
         {layout.library && <aside className={card}>{library}</aside>}
@@ -479,6 +496,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
               {activePage === 'instructions' && !interrupted && <>
                 <RequestGuide profile={draft} previous={bot?.profile} review={reviewPolicy} accepted={verifiedPolicy}
                   onAccept={approved => setAcceptedPolicy(approved ? sourceRevision : '')}
+                  onAgenda={() => openLinkedSection('agenda')}
                   onDesign={text => { setDesignPrompt({ text }); openChat('design') }} />
                 <InstructionFields key={editor.id} instructions={draft.instructions || []}
                 onPending={setInstructionPending} suspendDialog={exit.confirming}
@@ -490,7 +508,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 <AgentArticles imagesOnly key={editor.id} account={account} user={user} keyRevision={keyAvailable ? data.key_revision : undefined}
                   profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />
               </>}
-              {activePage === 'agenda' && <AgentAgenda key={editor.id} keyRevision={keyAvailable ? data.key_revision : undefined} account={account} user={user} profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
+              {activePage === 'agenda' && <AgentAgenda key={editor.id} keyRevision={keyAvailable ? data.key_revision : undefined} account={account} user={user} profile={draft}
+                onConfigure={openLinkedSection} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
               {activePage === 'handoff' && <HandoffPanel profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} />}
               {activePage === 'examples' && <ExamplesPanel profile={draft} onChange={patch => setEditing({...editor,profile:{...draft,...patch}})} onTry={question => {
                 if (dirty.profile || !bot) {setError('Guarda los cambios antes de probar el ejemplo.');return}
@@ -522,9 +541,10 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             </> : <>
               {followError || scheduleIssue || draftIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
                 onClick={() => {
-                  setSection(followError ? 'follow' : scheduleIssue ? 'agenda' : draftIssue?.section ?? 'instructions')
+                  if (scheduleIssue && !followError) return openLinkedSection('agenda')
+                  setSection(followError ? 'follow' : draftIssue?.section ?? 'instructions')
                   if (fields.current) fields.current.scrollTop = 0
-                }}>{followError ? 'Revisa el seguimiento' : scheduleIssue ? 'Revisa las fechas de Agenda' : draftIssue?.message ?? 'Revisa las solicitudes antes de guardar'}</button>
+                }}>{followError ? 'Revisa el seguimiento' : scheduleIssue || draftIssue?.message || 'Revisa las solicitudes antes de guardar'}</button>
                 : dirty.profile && !draft.name.trim() && activePage !== 'profile'
                 ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-emerald-700 hover:underline"
                   onClick={() => setSection('profile')}>Añade un nombre en Perfil para guardar</button>
@@ -630,6 +650,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
             <strong>{prepared.line?.name} · {providerName(prepared.settings.provider)} · +{prepared.settings.phone}</strong><br />
             {prepared.settings.audience === 'pilot' ? 'Solo responderá a ' + prepared.settings.pilot_phones.map(phone => '+' + phone).join(', ') + '.' : prepared.settings.allow_private_ids ? 'Responderá en chats privados, incluidos los verificados sin número visible cuando no haya números excluidos.' : 'Responderá a los mensajes de texto de chats privados con número verificado.'}
           </Note>
+          <ReservationNotice profile={draft} />
           <p>Clarín envía a OpenAI el perfil, la información vigente y la pregunta del cliente. {contextNotice(draft.conversation_context)}</p>
           {draft.follow_up?.enabled && <Note icon={CalendarClock}>Seguimiento activo. El agente podrá iniciar mensajes autorizados, incluso en Sugerencia. Cada revisión cuenta dentro del límite diario.</Note>}
           <p>{draft.memory_enabled && 'También guarda y comparte las preferencias explícitas durante 7 días. '}Los grupos y los archivos quedan excluidos.</p>

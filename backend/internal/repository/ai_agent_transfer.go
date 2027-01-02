@@ -75,9 +75,11 @@ func (r *BotRepository) ExpireAIImportImage(ctx context.Context, image AIImage) 
 }
 
 type AIDraftImport struct {
-	Target      AIDraftTarget
-	Operation   uuid.UUID
-	Fingerprint string
+	Target        AIDraftTarget
+	Operation     uuid.UUID
+	Fingerprint   string
+	ExternalCopy  bool
+	ExternalVoice bool
 	// Set only by the internal catalog endpoint. File copies carry no
 	// catalog entitlement or lineage, even when they include the voice.
 	Template     string
@@ -87,9 +89,10 @@ type AIDraftImport struct {
 }
 
 type AIDraftState struct {
-	Profile      domain.AIBotProfile
-	ReplayID     uuid.UUID
-	StorageLimit int64
+	Profile        domain.AIBotProfile
+	ReplayID       uuid.UUID
+	StorageLimit   int64
+	CatalogEnabled bool
 }
 
 type aiDraftReader interface {
@@ -154,7 +157,11 @@ func aiDraftState(ctx context.Context, q aiDraftReader, actor AIBotActor, in AID
 	if err != nil {
 		return AIDraftState{}, err
 	}
-	if in.Template != "" && (!enabled || in.Template != domain.AcroVoiceID) {
+	state.CatalogEnabled = enabled
+	if in.ExternalCopy && (t.BotID != uuid.Nil || in.Template != "" || len(in.SourceRows) != 0) {
+		return AIDraftState{}, ErrAIBotConflict
+	}
+	if (in.ExternalVoice && (!in.ExternalCopy || !enabled)) || (in.Template != "" && (!enabled || in.Template != domain.AcroVoiceID)) {
 		return AIDraftState{}, ErrAICatalogUnavailable
 	}
 	if t.KeyRevision != keyRevision {
@@ -183,6 +190,9 @@ func (r *BotRepository) ImportAIDraft(ctx context.Context, actor AIBotActor, in 
 		return uuid.Nil, ErrAIBotConflict
 	}
 	if in.Template != "" && (in.Target.BotID != uuid.Nil || in.Template != p.Voice) {
+		return uuid.Nil, ErrAIBotConflict
+	}
+	if in.ExternalCopy && in.ExternalVoice != (p.Voice != "") {
 		return uuid.Nil, ErrAIBotConflict
 	}
 	if in.SourceRows == nil {

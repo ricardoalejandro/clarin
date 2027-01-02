@@ -57,9 +57,18 @@ func currentIntakeCue(p *domain.AIRequestPolicy, c domain.AIConversationContext)
 			break
 		}
 		text := registrationQuestion(p)
+		if offer.Activity > 0 && slot.ID == "" {
+			key := activityKeys(c.Sessions)[offer.Activity-1]
+			if enabled, _ := automaticBooking(p, c, key); enabled {
+				text = "¿Te gustaría reservar un lugar?"
+			}
+		}
 		if slot.ID != "" {
 			_, label := sessionDetails(slot)
 			text = "¿Te gustaría dejar tu solicitud para participar el " + strings.Replace(label, " · ", " a las ", 1) + "?"
+			if enabled, _ := automaticBooking(p, c, slot.ActivityID); enabled {
+				text = reserveQuestion(label, "", false)
+			}
 		}
 		return intakeCue{kind: kind, question: text, activity: offer.Activity}
 	case "share_email", "share_participation_date":
@@ -204,7 +213,62 @@ func registrationQuestion(p *domain.AIRequestPolicy) string {
 	}[p.Purpose]
 }
 
-func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, question, body string) TurnPlan {
+// A clarification can mention a session without carrying a structured
+// invitation. Recover only an exact weekday value, never a phrase or a
+// response to another pending question. The only effect is a yes/no prompt.
+func weekdayInvitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, question string, formal bool) (TurnPlan, bool) {
+	if !datedRegistration(p) ||
+		c.Blocked || !c.Presented || c.LastQuestion != "" || len(c.People) != 0 ||
+		len(c.Fragments) > 1 || len(c.Fragments) == 1 && c.Fragments[0] != question ||
+		len(activityKeys(c.Sessions)) != 1 {
+		return TurnPlan{}, false
+	}
+	value := normalizeDate.Replace(strings.ToLower(strings.TrimSpace(question)))
+	var slot domain.AIAgentSession
+	for _, s := range c.Sessions {
+		date, label := sessionDetails(s)
+		if s.Disabled || s.ID == "" || date == "" || date < c.Today {
+			continue
+		}
+		day, _, _ := strings.Cut(label, " ")
+		if normalizeDate.Replace(day) != value {
+			continue
+		}
+		if slot.ID != "" {
+			return clarifyIntake((intakeStyle{formal: formal}).address("¿Qué fecha y hora prefieres?", "¿Qué fecha y hora prefiere?")), true
+		}
+		slot = s
+	}
+	if slot.ID == "" {
+		return TurnPlan{}, false
+	}
+	return sessionInvitation(p, c, slot, "", formal), true
+}
+
+func reserveQuestion(label, title string, formal bool) string {
+	if title != "" {
+		title = "«" + title + "» "
+	}
+	return (intakeStyle{formal: formal}).address("¿Te reservo", "¿Le reservo") + " un lugar para " + title + "el " + strings.Replace(label, " · ", " a las ", 1) + "?"
+}
+
+func sessionInvitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, s domain.AIAgentSession, body string, formal bool) TurnPlan {
+	date, label := sessionDetails(s)
+	if date == "" || date < c.Today || s.Disabled || s.ID == "" || c.Blocked {
+		return clarifyIntake("¿Para qué fecha y hora te gustaría participar?")
+	}
+	prompt := "¿Te gustaría dejar una solicitud para " + s.Title + " el " + strings.Replace(label, " · ", " a las ", 1) + "?"
+	if enabled, _ := automaticBooking(p, c, s.ActivityID); enabled {
+		title := ""
+		if len(activityKeys(c.Sessions)) > 1 {
+			title = s.Title
+		}
+		prompt = reserveQuestion(label, title, formal)
+	}
+	return composeInvitation(body, prompt, qKey("register", s))
+}
+
+func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o observation, question, body string, formal bool) TurnPlan {
 	if unsupportedReceipt.MatchString(body) || privateRecallDataInReply(body) || !domain.SafeAIBotText(body, 950) || len(o.Participants) > 1 {
 		return clarifyIntake("¿Qué actividad te interesa?")
 	}
@@ -225,17 +289,22 @@ func invitation(p *domain.AIRequestPolicy, c domain.AIConversationContext, o obs
 		if !ok || !match || f.Field != "participation_date" || f.SharedFrom != "" || f.Declined || !presentLiteral(c.Fragments, f.Input, f.Literal) {
 			return clarifyIntake("¿Para qué fecha y hora te gustaría participar?")
 		}
-		_, label := sessionDetails(s)
-		prompt = "¿Te gustaría dejar una solicitud para " + s.Title + " el " + strings.Replace(label, " · ", " a las ", 1) + "?"
-		code = qKey("register", s)
+		return sessionInvitation(p, c, s, body, formal)
 	} else if o.Activity > 0 {
 		if key, t, ok := activityFor(p, c, o); ok && key != p.Purpose {
 			prompt = "¿Te gustaría dejar una solicitud para " + t + "?"
+			if enabled, _ := automaticBooking(p, c, key); enabled {
+				prompt = (intakeStyle{formal: formal}).address("¿Te gustaría", "¿Le gustaría") + " reservar un lugar para «" + t + "»?"
+			}
 			code = qKey("register", key, t)
 		} else {
 			return clarifyIntake("¿Qué actividad te interesa?")
 		}
 	}
+	return composeInvitation(body, prompt, code)
+}
+
+func composeInvitation(body, prompt, code string) TurnPlan {
 	if len([]rune(body+" "+prompt)) > 1100 {
 		body = ""
 	}

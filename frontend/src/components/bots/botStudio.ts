@@ -8,6 +8,7 @@ export type Dialogue = { id: string; question: string; answer: string; disabled?
 export type AIKnowledgeEntry = { id: string; title: string; text: string; disabled?: boolean }
 export type AIAgentSession = {
   id: string; activity_id: string; title: string; starts_at: string; location?: string; disabled?: boolean
+  auto_reserve?: boolean; manual_reminder?: boolean
 }
 export type AIRequestPolicy = {
   enabled: boolean
@@ -182,6 +183,25 @@ export function effectiveRequestPolicy(p: Profile): AIRequestPolicy | undefined 
     shared_when_explicit: companions ? rules.shared_when_explicit.filter(k => optional.includes(k) || rules.required.includes(k)) : [] }
 }
 
+export function allowsAutoReservation(policy?: AIRequestPolicy) {
+  return !!policy?.enabled && (policy.purpose === 'event_interest' || policy.purpose === 'reservation') &&
+    policy.required.includes('participation_date')
+}
+
+export function reservationIssue(rows: AIAgentSession[]) {
+  const modes = new Map<string, number>()
+  for (const row of rows) {
+    if ((row.auto_reserve !== undefined && typeof row.auto_reserve !== 'boolean') ||
+        (row.manual_reminder !== undefined && typeof row.manual_reminder !== 'boolean') ||
+        (row.manual_reminder && !row.auto_reserve)) return 'Revisa la confirmación y el recordatorio de cada actividad.'
+    const mode = row.manual_reminder ? 2 : row.auto_reserve ? 1 : 0
+    if (modes.has(row.activity_id) && modes.get(row.activity_id) !== mode)
+      return 'Todas las fechas de una actividad deben usar la misma confirmación y el mismo recordatorio.'
+    modes.set(row.activity_id, mode)
+  }
+  return ''
+}
+
 export function profileComplete(p: Profile) {
   return [p.name, p.topics, p.boundaries].every(value => value.trim().length > 0) &&
     (!!p.voice || !!p.personality.trim()) && hasKnowledge(p)
@@ -203,7 +223,7 @@ function extraProfileValid(p: Profile) {
       !!row && typeof row.id === 'string' && typeof row.title === 'string' && typeof row.text === 'string'))) &&
     (p.sessions === undefined || (Array.isArray(p.sessions) && p.sessions.every(row => !!row &&
       typeof row.id === 'string' && typeof row.activity_id === 'string' && typeof row.title === 'string' &&
-      typeof row.starts_at === 'string' && Number.isFinite(Date.parse(row.starts_at)))))
+      typeof row.starts_at === 'string' && Number.isFinite(Date.parse(row.starts_at))) && !reservationIssue(p.sessions)))
 }
 
 // Go omits empty optional values and serializes fields in declaration order.
@@ -215,7 +235,8 @@ export function sameAgenda(a: Profile, b: Profile) {
   return (a.sessions?.length ?? 0) === (b.sessions?.length ?? 0) && (a.sessions ?? []).every((row, i) => {
     const next = b.sessions?.[i]
     return !!next && row.id === next.id && row.activity_id === next.activity_id && row.title === next.title &&
-      row.starts_at === next.starts_at && (row.location || '') === (next.location || '') && !!row.disabled === !!next.disabled
+      row.starts_at === next.starts_at && (row.location || '') === (next.location || '') && !!row.disabled === !!next.disabled &&
+      !!row.auto_reserve === !!next.auto_reserve && !!row.manual_reminder === !!next.manual_reminder
   }) && ids.length === nextIds.length && ids.every((id, i) => id === nextIds[i]) &&
     from.length === to.length && from.every((article, i) => {
       const next = to[i]

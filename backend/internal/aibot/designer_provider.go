@@ -96,6 +96,31 @@ type DesignAgendaItem struct {
 	Number  int    `json:"number"`
 	Kind    string `json:"kind"`
 	Content string `json:"content"`
+	Booking string `json:"booking,omitempty"`
+}
+
+// Scope booking facts to the resolved local sessions. A title, a CRM event
+// or a previous proposal can never enable the account's reservation mode.
+func (a *DesignAgenda) AddLocalSessions(draft domain.AIBotProfile) {
+	policy, c := draft.EffectiveRequestPolicy(), draft.RuntimeConversation
+	for _, s := range c.Sessions {
+		if s.Disabled || strings.HasPrefix(s.ActivityID, "event/") {
+			continue
+		}
+		booking := "Revisión manual"
+		if enabled, reminder := automaticBooking(policy, c, s.ActivityID); enabled {
+			booking = "Reserva automática activa. Sin aviso de recordatorio."
+			if reminder {
+				booking = "Reserva automática activa. Aviso de recordatorio habilitado para envío manual del equipo."
+			}
+		} else if s.AutoReserve {
+			booking = "Reserva automática en pausa. Sin aviso de recordatorio."
+		}
+		a.Items = append(a.Items, DesignAgendaItem{
+			Number: len(a.Items) + 1, Kind: "sesión", Booking: booking,
+			Content: strings.TrimSpace(strings.Join([]string{s.Title, s.StartsAt, s.Location}, "\n")),
+		})
+	}
 }
 
 // DesignOptions are trusted request-scoped inputs set by the API. Raw images

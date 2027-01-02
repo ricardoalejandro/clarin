@@ -100,6 +100,32 @@ func TestVoiceOnlyCannotBootstrapIntakeOrChangeLocalRules(t *testing.T) {
 	}
 }
 
+func TestExternalDraftStillRequiresValidContents(t *testing.T) {
+	p, _ := CatalogDraft("Prueba")
+	f := exported(t, p, Voice, General, Intake)
+	if f.Verify("unrelated installation") == nil || f.ValidateExternal() != nil {
+		t.Fatal("failed to distinguish external validation from trusted import")
+	}
+	for label, change := range map[string]func(*File){
+		"missing signature": func(f *File) { f.Signature = "" },
+		"invalid encoding":  func(f *File) { f.Signature = strings.Repeat("!", len(f.Signature)) },
+		"unknown schema":    func(f *File) { f.Schema++ },
+		"unknown voice":     func(f *File) { f.Sections.Voice.Version = "other" },
+		"malformed policy":  func(f *File) { f.Sections.Intake.Policy.SharedWhenExplicit = nil },
+		"missing row":       func(f *File) { f.Sections.Intake.Rows = nil },
+		"private data":      func(f *File) { f.Sections.General.Topics = "password: synthetic" },
+		"oversized rule":    func(f *File) { f.Sections.Intake.Rows[0].Text = strings.Repeat("á", 1001) },
+	} {
+		t.Run(label, func(t *testing.T) {
+			bad := exported(t, p, Voice, General, Intake)
+			change(&bad)
+			if bad.ValidateExternal() == nil {
+				t.Fatal("invalid file offered for import")
+			}
+		})
+	}
+}
+
 func TestGeneralAndRulesSeparatedConserveOrderPausesAndCapacity(t *testing.T) {
 	a, _ := CatalogDraft("Alfa")
 	a.Instructions[2].Disabled = true

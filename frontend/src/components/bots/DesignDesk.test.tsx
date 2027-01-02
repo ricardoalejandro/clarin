@@ -268,6 +268,15 @@ describe('Configuración con IA y revisión', () => {
 })
 
 describe('Instrucciones e información verificada', () => {
+  it('el diseñador conserva la reserva de Agenda sin poder activarla ni cambiar el recordatorio', () => {
+    const profile = { ...policyProfile(), sessions: [{ id: 'one', activity_id: 'a', title: 'Taller',
+      starts_at: '2035-01-01T00:00:00Z', auto_reserve: true, manual_reminder: true }] }
+    const proposal = { profile, message: 'Conserva las reglas.' }
+    expect(validProposal(proposal, profile)).toBe(true)
+    expect(validProposal(proposal, { ...profile, sessions: [{ ...profile.sessions[0], manual_reminder: false }] })).toBe(false)
+    expect(validProposal(proposal, { ...profile, sessions: [{ ...profile.sessions[0], auto_reserve: false, manual_reminder: false }] })).toBe(false)
+  })
+
   it('inhabilita las capacidades vinculadas a cada regla sin restaurarlas desde el historial', () => {
     const p = policyProfile()
     const rows = p.instructions!
@@ -279,7 +288,10 @@ describe('Instrucciones e información verificada', () => {
     expect(effectiveRequestPolicy(single)?.allow_companions).toBe(false)
     expect(effectiveRequestPolicy(afterRuleEdit(p, rows.slice(1)))).toBeUndefined()
     const choose = vi.fn()
-    render(<RequestGuide profile={limited} previous={p} accepted={false} review onAccept={choose} onDesign={vi.fn()} />)
+    const agenda = vi.fn()
+    render(<RequestGuide profile={limited} previous={p} accepted={false} review onAccept={choose} onDesign={vi.fn()} onAgenda={agenda} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Configurar reservas en Agenda' }))
+    expect(agenda).toHaveBeenCalledOnce()
     expect(screen.getByRole('status')).toHaveTextContent('Una regla vinculada')
     fireEvent.click(screen.getByRole('checkbox'))
     expect(choose).toHaveBeenCalledWith(true)

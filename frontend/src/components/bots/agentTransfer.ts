@@ -34,6 +34,7 @@ export type SignedAgentFile = {
 export type Picture = { label: string; src: string }
 export type TransferResult = {
   success?: boolean; account_id?: string; bot_id?: string
+  external_available?: boolean; external_copy?: boolean; voice_excluded?: boolean
   templates?: Official[]; token?: string; key_revision?: number
   source_rows?: Record<string, string>
   file?: SignedAgentFile; sections?: SignedAgentFile['sections']; available?: SectionKey[]

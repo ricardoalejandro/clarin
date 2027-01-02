@@ -1,6 +1,6 @@
 import { sameFollow } from './followUp'
 import { sameContext, validContext } from './conversationContext'
-import { defaultBotModel, sameAgenda, type Profile, type Section } from './botStudio'
+import { defaultBotModel, reservationIssue, sameAgenda, type Profile, type Section } from './botStudio'
 import { instructionError, instructionChanges, validInstructionProposal } from './instructions'
 import { knowledgeError, policySignature, policySummary, validEntryProposal, validRequestProposal } from './designProfile'
 import type { Proposal } from './useBotWorkspace'
@@ -149,10 +149,10 @@ export function validProposal(proposal: Proposal | undefined, input: Profile): p
       (row) =>
         !!row &&
         Object.keys(row).every((key) =>
-          ['id', 'activity_id', 'title', 'starts_at', 'location', 'disabled'].includes(key)
+          ['id', 'activity_id', 'title', 'starts_at', 'location', 'disabled', 'auto_reserve', 'manual_reminder'].includes(key)
         )
     ) &&
-    sameAgenda(input, next) &&
+    !reservationIssue(next.sessions ?? []) && sameAgenda(input, next) &&
     !dialogueError(next) &&
     (!next.handoff_mode || next.handoff_mode === 'direct' || next.handoff_mode === 'confirm') &&
     transfers.every(

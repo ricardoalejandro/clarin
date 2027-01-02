@@ -18,6 +18,8 @@ Una persona puede escribir por WhatsApp en nombre de varias. Clarín mantiene un
 | Por revisar | Una solicitud recibida, un cambio o una cancelación | Sí |
 | Revisada | El participante sigue accesible con la fecha y la identidad disponible del revisor | No |
 
+**Reserva confirmada** indica que la actividad de la Agenda del agente admite reservas automáticas y que los datos quedaron guardados. Puede coexistir con **Por revisar**. Ese contador organiza el trabajo del equipo. Si figura **Recordatorio manual**, el equipo debe gestionarlo. Ninguna de estas marcas acredita un mensaje entregado, un permiso de contacto o una inscripción en Eventos.
+
 **Ver datos** muestra el nombre, el correo, el día elegido y los datos aportados, como edad, celular, ciudad, servicio o cantidad. Un campo opcional vacío se omite. El aviso de recepción se muestra por separado. Si el envío falló o quedó sin confirmar, aparece una advertencia. Solo se atribuye un estado de entrega o lectura al mensaje saliente de la misma cuenta, línea y conversación.
 
 **Marcar revisada** registra la revisión de una persona. La revisión no confirma una plaza ni envía mensajes. Tampoco modifica la ficha del contacto ni la atención humana. Una corrección posterior puede devolver esa persona a **Por revisar**. Los demás participantes conservan su estado. **Pendientes** sigue reservado a la atención general del chat.

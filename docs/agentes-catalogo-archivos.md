@@ -37,12 +37,23 @@ Desmarcar la opción en Admin corta el acceso directo al catálogo, incluso si a
 
 **Ejemplo entre filiales.** Alfa exporta voz, instrucciones y reglas. Beta, sin acceso al catálogo, puede elegir solo la voz y conservar su horario, agenda y reglas. Si después desea la recogida de solicitudes, vuelve a importar el mismo archivo, marca las reglas y revisa qué cambiaría. Actualizar el borrador deja la publicación anterior en servicio hasta una nueva prueba y activación voluntaria.
 
+## Copias entre instalaciones
+
+Si Clarín no puede verificar el origen de un archivo, puede tratarse de otra instalación, de un cambio de clave o de un archivo modificado. La comprobación local sigue siendo obligatoria para actualizar un agente existente.
+
+1. Abre **Importar archivo**. Si reconoces el origen y confías en él, elige **Revisar como copia externa**. El destino queda limitado a un agente nuevo.
+2. Escribe el nombre. Elige las secciones o pulsa **Seleccionar todo**. Para copiar las reglas de solicitudes, acepta expresamente los datos permitidos.
+3. Pulsa **Comparar**. Revisa las instrucciones, los ejemplos, las fechas y las imágenes. Si coinciden con lo que esperas, marca la revisión y pulsa **Crear borrador**. Ante una duda, cancela y comprueba el archivo con quien te lo entregó.
+4. Revisa en **Agenda** si corresponde confirmar reservas y si el equipo asumirá los recordatorios. Ambos ajustes quedan desactivados en la copia externa. Comprueba la conversación en **Prueba privada** antes de publicar.
+
+La cuenta de destino necesita acceso local a la plantilla para incluir la voz de Nueva Acrópolis en esta modalidad. En su ausencia se omite la voz y puedes copiar las demás secciones. La copia no adquiere procedencia oficial. Se validan el formato, las secciones, las instrucciones vinculadas, las imágenes y los límites de almacenamiento. La comparación incluye todo el contenido del archivo y caduca a los diez minutos. Editarlo exige volver a comparar.
+
 ## Privacidad y validez
 
 - El archivo es legible por quien lo reciba. La firma garantiza integridad, no confidencialidad. Comparte el archivo por un canal autorizado y elimina las copias que ya no necesites.
 - Se excluyen claves de integración, conversaciones, memoria de personas, permisos, líneas, destinatarios, identificadores de eventos locales, resultados de prueba y publicaciones. Los filtros de texto detectan algunos patrones de credenciales y datos personales. Revisa manualmente nombres, imágenes y texto libre. Desmarcar Agenda deja intactas las fechas que alguien haya escrito en una instrucción.
 - Las filiales **no intercambian claves**. El servidor verifica el formato `clarin-agent`, esquema 1, con una firma HMAC-SHA256 basada en su `JWT_SECRET`. Archivo, comparación y catálogo tienen propósitos de firma distintos. La voz se identifica por versión y huella de su recurso inmutable.
-- Otro servidor con una clave distinta rechazará el archivo. La rotación de la clave invalida archivos anteriores y comparaciones en curso. Los agentes ya guardados se conservan. Vuelve a exportarlos desde la instalación actual. Nunca copies el secreto entre instalaciones para importar un archivo.
+- La rotación de la clave invalida las firmas anteriores y las comparaciones en curso. Los agentes ya guardados se conservan. Vuelve a exportarlos desde la instalación actual para actualizar un borrador local. Para crear un borrador independiente desde otra instalación, revisa la copia externa. Nunca copies el secreto entre instalaciones para importar un archivo.
 - El archivo firmado carece de fecha de caducidad propia. La autorización de una comparación dura **10 minutos** y queda vinculada a cuenta, gestor, sesión, selección y revisión de destino. Cambiar de sesión, rotar la clave de OpenAI o editar el destino obliga a comparar otra vez.
 
 ## Límites y recuperación
@@ -75,10 +86,10 @@ Desde `frontend` se comprueban permisos, selección, cancelación y doble clic.
 npx vitest run src/app/dashboard/admin/AdminPage.test.tsx src/components/bots/AgentTransferDialog.test.tsx
 ```
 
-Desde la raíz, con la interfaz de prueba disponible en `PLAYWRIGHT_BASE_URL`, se comprueba la copia de voz en móvil.
+Desde la raíz, con la interfaz de prueba disponible en `PLAYWRIGHT_BASE_URL`, se comprueban la copia de voz en móvil y la revisión de una copia externa en móvil y escritorio.
 
 ```sh
-npx playwright test tests/ai-bots.spec.ts --project=chromium -g 'copiar solo la voz'
+npx playwright test tests/ai-bots.spec.ts --project=chromium -g 'copiar solo la voz|revisar copia externa'
 ```
 
 Comprueba en la salida de Go que se ejecutaron los casos de PostgreSQL y MinIO. Las verificaciones cubren dos filiales, revocación del catálogo, edición independiente, archivo alterado, caducidad, conflictos de revisión, límites, reutilización de imágenes, limpieza tras una carga interrumpida y publicación anterior intacta.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/naperu/clarin/internal/domain"
 )
 
 const (
@@ -68,8 +69,30 @@ func (f File) Verify(secret string) error {
 	return f.Validate()
 }
 
-// Fingerprints are only over fixed server DTOs. A previously verified file
-// signature represents all selected rows and binary content in the preview.
+// A foreign export is never authenticated by this installation. Even for a
+// manually reviewed new draft require the complete, bounded export envelope.
+func (f File) ValidateExternal() error {
+	if len(f.Signature) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return Invalid
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(f.Signature)
+	if err != nil || len(raw) != sha256.Size {
+		return Invalid
+	}
+	p := f.Sections
+	if p.General != nil && len(p.General.Rows) > domain.AIBotMaxInstructions ||
+		p.Intake != nil && (len(p.Intake.Rows) > domain.AIBotMaxInstructions ||
+			p.Intake.Policy.Optional == nil || p.Intake.Policy.SharedWhenExplicit == nil) ||
+		p.Agenda != nil && (len(p.Agenda.Sessions) > 48 || len(p.Agenda.Articles) > 12) ||
+		p.Examples != nil && len(p.Examples.Dialogues) > 20 ||
+		p.Knowledge != nil && len(p.Knowledge.Entries) > 20 {
+		return Invalid
+	}
+	return f.Validate()
+}
+
+// Fingerprints cover fixed server DTOs. For external imports the DTO must
+// include all file contents, since a foreign signature does not prove them.
 func Fingerprint(value any) string {
 	b, err := json.Marshal(value)
 	if err != nil {

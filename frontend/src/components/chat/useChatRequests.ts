@@ -20,6 +20,8 @@ export type ChatRequest = {
   session_label: string
   participation_dates?: string[]
   channel_consent?: boolean
+  reserved?: boolean
+  manual_reminder?: boolean
   role: 'primary' | 'companion'
   fields: Partial<Record<'full_name' | 'email' | 'participation_date' | 'age' | 'mobile' | 'city' | 'service' | 'quantity', string>>
   state: 'draft' | 'pending' | 'reviewed'

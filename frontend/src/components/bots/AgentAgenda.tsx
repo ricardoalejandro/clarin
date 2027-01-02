@@ -22,7 +22,7 @@ import { input, Note, quiet, secondary, TextField } from './BotFields'
 import { defaultBotModel, type AgentArticle } from './botStudio'
 import { AgentImagePicker, ImageThumb, ReadAgentImage } from './AgentImageLibrary'
 import { useAgentImages, maxImages, imageTitle, type ImageScope, type AgentImage } from './agentImages'
-import { SessionAgenda } from './SessionAgenda'
+import { SessionAgenda, type ConfigureClosing } from './SessionAgenda'
 import { newInstructionId } from './instructions'
 
 export type ListedEvent = { id: string; name: string; event_date: string; location?: string; session_dates?: { starts_at: string }[] }
@@ -122,7 +122,7 @@ export function articleStatus(article: AgentArticle, today: string) {
 
 type ArticleProps = ProfilePanel & ImageScope & { keyRevision?: number; imagesOnly?: boolean }
 
-export function AgentAgenda({ account, user, profile, onChange, keyRevision }: ArticleProps) {
+export function AgentAgenda({ account, user, profile, onChange, keyRevision, onConfigure }: ArticleProps & { onConfigure?: ConfigureClosing }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const ids = profile.event_ids || []
@@ -218,7 +218,7 @@ export function AgentAgenda({ account, user, profile, onChange, keyRevision }: A
             )
           })}
       </div>
-      <SessionAgenda profile={profile} onChange={onChange} />
+      <SessionAgenda profile={profile} onChange={onChange} onConfigure={onConfigure} />
       <AgentArticles account={account} user={user} keyRevision={keyRevision} profile={profile} onChange={onChange} />
     </>
   )

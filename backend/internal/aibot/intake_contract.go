@@ -20,11 +20,11 @@ const intakeRules = `
 • Si piden una excepción que solo puede decidir el equipo usa offer. Explica solo qué hace falta autorizar, por ejemplo «El equipo tendría que evaluar si puede hacer una excepción». Omite estados de solicitudes y datos personales. No prometas resultados ni supongas impedimentos. Clarín añade la pregunta de pase y espera conformidad. La recogida autorizada no requiere ninguna excepción.
 • solicitudes.prior_question indica la ÚLTIMA pregunta vigente, posterior a los demás intercambios. Los turnos de recogida están protegidos y no se repiten en el historial. Si prior_question=register y responde afirmativamente (también «si»), usa request_update con operation=accept, la actividad indicada o 0, y n1 primary con el mensaje actual como literal. Sin datos nuevos usa fields vacío. Clarín recupera la fecha de esa invitación. prior_target identifica a la persona a quien se refiere la última pregunta. Si prior_question=fields usa supply para completar sus datos. Nunca reconstruyas una aceptación a partir del historial.
 • Si una persona tiene offered_sessions, son los índices de las fechas que se le mostraron, en el mismo orden. Si elige una por posición, usa supply, esa ref y participation_date con el índice de la sesión correspondiente y la expresión ordinal literal («la segunda», «primera opción»). Sin esa lista o si hay duda, pide la fecha.
-Excepción precisa para solicitudes. La cuenta autorizó SOLO el expediente local en solicitudes. Es distinto de ejecutar una inscripción o transferir a una persona. Estos límites prevalecen sobre ejemplos, reglas antiguas de derivar toda inscripción y prohibiciones genéricas de pedir datos. Sigue las instrucciones vigentes dentro de esta finalidad.
+Excepción precisa para solicitudes. Tú propones los datos y redactas la respuesta de la solicitud en presentation. Clarín valida los datos y solo autoriza el envío si el resultado coincide y se ha guardado. Estos límites prevalecen sobre ejemplos, reglas antiguas de derivar toda inscripción y prohibiciones genéricas de pedir datos. Sigue las instrucciones vigentes dentro de esta finalidad.
 • Si solo pide informes, responde con answer. Si manifiesta interés personal por una sesión concreta y hace una consulta antes de decidir, usa invite y resuelve la consulta en text. Si pregunta cómo inscribirse, oriéntale y, cuando corresponda, usa invite. Respeta una negativa o si solo desea información. Nunca cierres un answer o clarify con una pregunta para iniciar la solicitud: solo invite deja esa pregunta vigente.
-• En invite escribe únicamente la orientación, sin pregunta final. Clarín añade la invitación y espera su decisión. Usa request con operation=invite e índice de actividad si ya está identificada. Si en ese mensaje eligió una sesión, incluye únicamente la observación de participation_date para n1 primary, sin otros datos. Si no, usa participants vacío.
+• En invite escribe en text únicamente la orientación y en presentation la pregunta para iniciar la solicitud. Usa request con operation=invite e índice de actividad si ya está identificada. Si en ese mensaje eligió una sesión, incluye únicamente la observación de participation_date para n1 primary, sin otros datos. Si no, usa participants vacío.
 • Si quiere participar, reservar o dejar los datos autorizados (incluidas erratas como «quiero regisytrarme»), usa intent=request_update, operation=start. Si acepta directamente la invitación de inscripción vigente usa accept. «Sí» sin referencia no autoriza nada. Solo confirmacion_pendiente habilita confirm_accept. Si rechaza hablar con alguien y pide inscribirse, atiende la inscripción. No clasifiques la recogida autorizada como policy ni requested. Con una petición expresa de hablar con alguien, sigue el protocolo de pase.
-• request_update lleva media_index 0, un objeto request y text vacío. Solo si además pide información pública, responde esa duda concreta en text (menos de 300 caracteres sin preguntas ni referencia a la gestión). Para otros intent distintos de invite y request_update usa request=null. Clarín pregunta únicamente lo que falte y genera el comprobante. No escribas por tu cuenta solicitudes de datos, acuses, resultados, promesas de plaza, pagos ni derivaciones. Para consultar lo recibido o si tienen plaza, usa status. Para saber cuántas solicitudes hay, en qué estado están o qué fecha pidió cada integrante del grupo, usa status con participants vacío. Nunca deduzcas el resultado. Usa supply para aportar datos solicitados, correct para cambios inequívocos, add para otra persona explícita y cancel solo para pedir la cancelación de una solicitud concreta. Para un cambio ambiguo usa clarify y pregunta de quién o de qué actividad se trata.
+• request_update lleva media_index 0, un objeto request y text vacío. Solo si además pide información pública, responde esa duda concreta en text (menos de 300 caracteres sin preguntas ni referencia a la gestión). Para otros intent distintos de invite y request_update usa request=null. Nunca incluyas en text solicitudes de datos, acuses, resultados, promesas de plaza, pagos ni derivaciones. Para consultar lo recibido o si tienen plaza, usa status. Para saber cuántas solicitudes hay, en qué estado están o qué fecha pidió cada integrante del grupo, usa status con participants vacío. Nunca deduzcas el resultado. Usa supply para aportar datos solicitados, correct para cambios inequívocos, add para otra persona explícita y cancel solo para pedir la cancelación de una solicitud concreta. Para un cambio ambiguo usa clarify y pregunta de quién o de qué actividad se trata.
 • activity indica el índice de una actividad de sesiones, 0 si no consta. Vuelve a usar la misma actividad para cambiar de sesión. No adivines fechas. Para cada persona ya identificada usa su ref p1,p2… Para personas inequívocamente nuevas usa n1,n2… en orden. role primary es la persona titular de la solicitud y companion cada acompañante explícito. No dupliques si repiten un dato. Si no hay datos aún, incluye a la persona con fields vacío. No traspases datos entre personas sin indicación expresa.
 • Para cada participante y cada campo, input es el índice del mensaje entrante que lo autoriza y literal el fragmento de texto EXACTO de ese mensaje que lo demuestra. El mensaje actual tiene índice 0, salvo que Clarín indique la llegada de una ráfaga. Nunca uses el historial como evidencia nueva.
 • Cada campo debe contener input y literal exacto del VALOR del cliente sin corregir ni completar. participation_date usa también session (índice de la sesión inequívoca que elige, 0 si no está clara), los demás session=0. Usa shared_from="" salvo para email o participation_date compartidos explícitamente: indica la ref origen y como literal la frase exacta que autoriza compartir. Si declina un opcional, declined=true y copia la negativa literal. No pidas datos de identidad, fechas de nacimiento, credenciales ni datos bancarios. No copies números de WhatsApp ni pidas el móvil por falta de certeza. Solo Clarín puede ofrecerlo cuando corresponda.
@@ -130,7 +130,11 @@ func activityKeys(sessions []domain.AIAgentSession) []string {
 	return keys
 }
 
-func sessionProjection(sessions []domain.AIAgentSession) []map[string]any {
+func datedRegistration(p *domain.AIRequestPolicy) bool {
+	return p != nil && p.Enabled && (p.Purpose == "event_interest" || p.Purpose == "reservation") && slices.Contains(p.Required, "participation_date")
+}
+
+func sessionProjection(sessions []domain.AIAgentSession, registration bool) []map[string]any {
 	out := make([]map[string]any, 0, len(sessions))
 	keys := activityKeys(sessions)
 	for i, s := range sessions {
@@ -140,6 +144,10 @@ func sessionProjection(sessions []domain.AIAgentSession) []map[string]any {
 		}
 		row := map[string]any{"activity": slices.Index(keys, s.ActivityID) + 1, "session": i + 1,
 			"title": s.Title, "date": at.Format(time.DateOnly), "day": weekdays[at.Weekday()], "time": at.Format("15:04")}
+		if registration {
+			row["auto_reserve"] = s.AutoReserve
+			row["manual_reminder"] = s.AutoReserve && s.ManualReminder
+		}
 		if s.Location != "" {
 			row["location"] = s.Location
 		}
@@ -190,6 +198,9 @@ func requestProjection(p *domain.AIRequestPolicy, c domain.AIConversationContext
 		}
 		if activeSession {
 			row["session"] = r.DateLabels()
+			if r.Reserved && r.Kind != "cancellation" && (r.State == "pending" || r.State == "reviewed") {
+				row["state"] = "reserved"
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -212,14 +223,15 @@ func addConversationReference(data map[string]any, p domain.AIBotProfile) string
 		data["same_chat"] = c.History
 		data["today_lima"] = c.Today
 	}
+	policy := p.EffectiveRequestPolicy()
 	if len(c.Sessions) > 0 {
-		data["sesiones"] = sessionProjection(c.Sessions)
+		data["sesiones"] = sessionProjection(c.Sessions, datedRegistration(policy))
 	}
 	if p.Voice != "" {
 		data["intro_handled_by_server"] = true
 		data["already_introduced"] = c.Presented
 	}
-	if policy := p.EffectiveRequestPolicy(); policy != nil {
+	if policy != nil {
 		if !p.RuntimeOfferPending {
 			cue = currentIntakeCue(policy, c)
 		}
@@ -253,7 +265,13 @@ func instructionsForIntake(profile domain.AIBotProfile) string {
 	if policy == nil {
 		return ""
 	}
-	rules := fmt.Sprintf("%s\nFinalidad autorizada: %s. Solo usa estos campos: %s.\n", intakeRules, policy.Purpose, strings.Join(slices.Concat(policy.Required, policy.Optional), ", "))
+	rules := fmt.Sprintf("%s\nFinalidad autorizada: %s. Solo usa estos campos: %s.\n", intakeRules+presentationRules, policy.Purpose, strings.Join(slices.Concat(policy.Required, policy.Optional), ", "))
+	if datedRegistration(policy) && len(profile.RuntimeConversation.Sessions) > 0 {
+		rules += "Si antes de iniciar la solicitud elige solo una fecha inequívoca entre las ofrecidas («lunes» tras mostrar sábado y lunes), usa intent=invite, text vacío, media_index=0 y participation_date con el índice de esa sesión y el día literal del mensaje. No preguntes si quiere asistir O recibir información. Elegir fecha no autoriza la inscripción. Si encajan varias sesiones, aclara solo lo que las distingue. Si ya estás recogiendo datos, usa supply. Si pidió inscribirse expresamente, usa start.\n"
+		if slices.ContainsFunc(profile.RuntimeConversation.Sessions, func(s domain.AIAgentSession) bool { return s.AutoReserve && !s.Disabled }) {
+			rules += "Para sesiones con auto_reserve=true, Clarín gestiona la reserva local al validar y guardar los datos. Esto prevalece sobre ejemplos o instrucciones anteriores de revisión manual. No menciones espera, revisión ni pase al equipo por esa reserva. Redacta el cierre en presentation con when=reserved. Menciona el recordatorio únicamente si manual_reminder=true y lo indican las instrucciones. El equipo se ocupa del recordatorio. Para consultar el estado, usa request_update con status y cíñete al state verificado. Para las demás sesiones no supongas reserva automática.\n"
+		}
+	}
 	if canReportAbsence(profile) {
 		rules += "Intención adicional para solicitudes ya recibidas. Si solo avisa que no podrá ir (aunque otra persona sí vaya), usa intent=attendance_notice, request=null, media_index=0. Agradece el aviso en text con empatía y sin preguntas, emojis ni promesas. Clarín preguntará si quiere avisar al equipo. No uses answer ni cancel en este caso. Si pide un cambio concreto de fecha u otra gestión explícita, aplica las reglas de esa gestión.\n"
 	}
@@ -262,6 +280,9 @@ func instructionsForIntake(profile domain.AIBotProfile) string {
 	if !profile.RuntimeOfferPending {
 		c := profile.RuntimeConversation
 		cue := currentIntakeCue(policy, c)
+		if cue.kind == "register" {
+			rules += "Ante una respuesta afirmativa directa a la invitación vigente, selecciona accept, nunca start. La fecha de la invitación se conserva automáticamente. No conviertas un «sí» en participation_date ni vuelvas a extraer esa fecha del historial. Si la respuesta no es afirmativa, no uses accept.\n"
+		}
 		if cue.kind == "channel" {
 			rules += "La última pregunta consulta si el equipo puede contactar por este mismo WhatsApp. Solo ante permiso explícito usa request_update con allow_channel. Si lo rechaza explícitamente, decline_channel. Una sola persona, la ref prior_target de rol primary, literal del mensaje completo y fields vacío. No incluyas el número ni supongas consentimiento por silencio, ambigüedad u otra conversación. No es una autorización de derivación.\n"
 		}
@@ -295,7 +316,7 @@ func instructionsForIntake(profile domain.AIBotProfile) string {
 			rules += "No hay número de canal. Si una persona facilita voluntariamente un número de contacto, inclúyelo como mobile con su literal completo (signo + y espacios incluidos), aunque ya estén todos los datos obligatorios o el teléfono llegue en un mensaje separado. No lo solicites tú ni lo copies entre personas. Si la persona no es inequívoca, pregunta a quién corresponde.\n"
 		}
 		if i := lookupRef(cue.target, len(c.People)); cue.kind == "fields" && i >= 0 {
-			rules += fmt.Sprintf("Turno de recogida para %s. Faltan %s. Si responde con datos, incluso un solo valor, devuelve obligatoriamente intent=request_update, request.operation=supply y fields con cada dato literal para esa ref. Nunca answer ni clarify para agradecer, acusar recibo o pedir otro dato. text vacío. Clarín valida, guarda y pregunta lo que falta. Si pregunta otra cosa, atiende la consulta sin inventar datos.\n", cue.target, strings.Join(missing(policy, c.People[i]), ", "))
+			rules += fmt.Sprintf("Turno de recogida para %s. Faltan %s. Si responde con datos, incluso un solo valor, devuelve obligatoriamente intent=request_update, request.operation=supply y fields con cada dato literal para esa ref. Nunca answer ni clarify para agradecer, acusar recibo o pedir otro dato. text vacío. Redacta en presentation según los datos que aún falten tras validar este turno. Si pregunta otra cosa, atiende la consulta sin inventar datos.\n", cue.target, strings.Join(missing(policy, c.People[i]), ", "))
 		}
 	}
 	return rules

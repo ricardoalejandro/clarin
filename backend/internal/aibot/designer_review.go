@@ -48,7 +48,8 @@ func (f Finding) matches(p domain.AIBotProfile, a *DesignAgenda) bool {
 	n := f.Number - 1
 	switch {
 	case f.Source == "agenda" && a != nil && n >= 0 && n < len(a.Items):
-		source = a.Items[n].Content
+		item := a.Items[n]
+		source = item.Content + "\n" + item.Booking
 	case f.Source == "instructions" && n >= 0 && n < len(p.Instructions):
 		source = p.Instructions[n].Text
 	case f.Source == "knowledge_entries" && n >= 0 && n < len(p.KnowledgeEntries):

@@ -1,13 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { ChevronDown, ClipboardList, Sparkles } from 'lucide-react'
+import { CalendarCheck2, ChevronDown, ClipboardList, Sparkles } from 'lucide-react'
 import { quiet } from './BotFields'
-import { effectiveRequestPolicy, type Profile } from './botStudio'
+import { allowsAutoReservation, effectiveRequestPolicy, type Profile } from './botStudio'
 import { fieldList, policyRows, purposes } from './designProfile'
 
 export const configureRequests =
-  'Quiero recibir solicitudes por revisar en el chat. Ayúdame a definir la finalidad, los datos necesarios y los opcionales. Revisa todas las instrucciones y corrige las que se contradigan.'
+  'Quiero recibir solicitudes en el chat. Ayúdame a definir la finalidad, los datos necesarios y los opcionales. Revisa todas las instrucciones y corrige las que se contradigan.'
 export const reconcileRequests =
   'Revisa los datos que pedimos y sus instrucciones vinculadas, incluidos los cambios en las reglas. Propón los ajustes necesarios para que coincidan. Respeta lo que he pausado o retirado.'
 
@@ -18,9 +18,10 @@ type Props = {
   accepted: boolean
   onAccept: (value: boolean) => void
   onDesign: (prompt: string) => void
+  onAgenda: () => void
 }
 
-export function RequestGuide({ profile, previous, review, accepted, onAccept, onDesign }: Props) {
+export function RequestGuide({ profile, previous, review, accepted, onAccept, onDesign, onAgenda }: Props) {
   const [show, setShow] = useState(false)
   const current = effectiveRequestPolicy(profile)
   const source = profile.request_policy
@@ -122,10 +123,14 @@ export function RequestGuide({ profile, previous, review, accepted, onAccept, on
                   </dd>
                 </div>
               </dl>
-              <p>
-                Las solicitudes quedan pendientes de revisión. El agente continúa la conversación sin confirmar plazas
-                ni actualizar contactos.
-              </p>
+              {allowsAutoReservation(current) ? <>
+                <p>Elige en Agenda qué actividades se confirman al guardar los datos. Para ellas, la IA sigue tus instrucciones y ejemplos de cierre.
+                  La revisión en Chats es interna.</p>
+                <button type="button" onClick={onAgenda} className={quiet + ' !px-1 !text-xs !text-emerald-800'}>
+                  <CalendarCheck2 size={15} aria-hidden />Configurar reservas en Agenda
+                </button>
+              </> : <p>El equipo revisa las solicitudes en Chats. Para confirmar reservas automáticamente,
+                configura una actividad o reserva con fecha de participación obligatoria.</p>}
             </>
           ) : (
             <p>

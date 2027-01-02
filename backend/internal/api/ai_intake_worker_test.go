@@ -62,6 +62,10 @@ func (l *intakeLab) count(table string) int {
 }
 
 func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool, extraDays ...int) *intakeLab {
+	return configuredIntakeLab(t, pool, provider, all, nil, extraDays...)
+}
+
+func configuredIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool, configure func(*domain.AIBotProfile), extraDays ...int) *intakeLab {
 	t.Helper()
 	ctx := t.Context()
 	account, user, device := uuid.New(), uuid.New(), uuid.New()
@@ -100,6 +104,9 @@ func newIntakeLab(t *testing.T, pool *pgxpool.Pool, provider string, all bool, e
 		other.ID = uuid.NewString()
 		other.StartsAt = l.shift(offset) + "T19:00:00-05:00"
 		p.Sessions = append(p.Sessions, other)
+	}
+	if configure != nil {
+		configure(&p)
 	}
 	l.check(p.Validate(true))
 	l.bot, err = bots.ImportAIDraft(ctx, l.actor, repository.AIDraftImport{Template: p.Voice, SourceRows: source, Target: repository.AIDraftTarget{KeyRevision: 1}, Operation: uuid.New(), Fingerprint: strings.Repeat("b", 64)}, p)

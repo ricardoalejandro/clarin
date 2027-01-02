@@ -3,6 +3,7 @@
 import { ChevronDown, ClipboardList, Smartphone, UserRound, CircleHelp } from 'lucide-react'
 import type { AIRequestPolicy } from './botStudio'
 import { toLimaInput } from './SessionAgenda'
+import { hasReservation, ReservationStatus } from '../chat/ReservationStatus'
 
 const phoneStates = [
   ['present', 'Con número', Smartphone, 'WhatsApp muestra el número'],
@@ -16,6 +17,8 @@ export type TrialParticipant = {
   state: 'draft' | 'pending'
   session?: string
   channel_consent?: boolean
+  reserved?: boolean
+  manual_reminder?: boolean
   sample_slot?: string
   kind: string
   fields: Record<string, string>
@@ -24,7 +27,7 @@ export type TrialParticipant = {
 // The operator sees and may edit this synthetic phrase before a private
 // model call. Never interpolate a real name, address, age or phone here.
 export function nextTrialExample(rows: TrialParticipant[], policy?: AIRequestPolicy) {
-  if (!policy || policy.purpose !== 'event_interest' ||
+  if (!policy || (policy.purpose !== 'event_interest' && policy.purpose !== 'reservation') ||
       !policy.required.every(key => ['full_name', 'email', 'participation_date'].includes(key))) return
   const drafts = rows.filter(r => r.state === 'draft')
   if (drafts.length === 1) {
@@ -67,22 +70,28 @@ const labels: Record<string,string> = {full_name:'Nombre', email:'Correo', parti
 
 export function TrialParticipants({ rows }: { rows: TrialParticipant[] }) {
   const ready = rows.filter(row => row.state === 'pending').length
+  const confirmed = rows.filter(hasReservation).length
   return <details className="group mx-auto w-full max-w-sm rounded-2xl border border-emerald-100 bg-white/95 text-xs text-slate-700 shadow-sm">
     <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 rounded-2xl px-3 py-2 hover:bg-emerald-50 focus-visible:outline-emerald-700 [&::-webkit-details-marker]:hidden">
       <ClipboardList size={17} className="shrink-0 text-emerald-700" aria-hidden />
-      <span className="min-w-0 flex-1 leading-5"><b className="block font-semibold text-slate-900">Solicitudes simuladas</b>{ready} de {rows.length} para revisión</span>
+      <span className="min-w-0 flex-1 leading-5">
+        <b className="block font-semibold text-slate-900">Solicitudes simuladas</b>
+        {!!confirmed && <span className="block text-emerald-800">{confirmed} {confirmed === 1 ? 'reserva confirmada' : 'reservas confirmadas'}</span>}
+        {ready} de {rows.length} para revisión{confirmed > 0 && ' interna'}
+      </span>
       <ChevronDown size={16} aria-hidden className="shrink-0 text-slate-500 group-open:rotate-180" />
     </summary>
     <div className="space-y-2 border-t border-slate-100 p-3">
-      <p className="text-[11px] text-slate-500">Solo en este ensayo. No aparece en Chats.</p>
+      <p className="text-[11px] text-slate-500">Solo en este ensayo. No se crean reservas ni fichas reales en Chats.</p>
       {rows.map((row,i) => <div key={i} className="rounded-xl bg-slate-50 p-2.5 leading-5 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="font-semibold text-slate-900">{row.fields.full_name || (row.role === 'primary' ? 'Titular' : 'Acompañante')}</span>
           <span className={'rounded-full px-2 text-[11px] font-medium '+(row.state === 'pending' ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900')}>
-            {row.state === 'pending' ? row.kind === 'cancellation' ? 'Cancelación por revisar' : 'Por revisar' : 'Faltan datos'}
+            {row.state === 'pending' ? row.kind === 'cancellation' ? 'Cancelación por revisar' : hasReservation(row) ? 'Revisión interna' : 'Por revisar' : 'Faltan datos'}
           </span>
         </div>
         <div className="mb-1 text-slate-600">{row.activity}</div>
+        <ReservationStatus row={row} />
         <dl className="grid grid-cols-[auto_1fr] gap-x-2">
           {row.channel_consent !== undefined && <><dt className="text-slate-500">WhatsApp</dt><dd>{row.channel_consent ? 'Autorizado para esta solicitud' : 'No autorizado'}</dd></>}
           {Object.entries(row.fields).filter(([k]) => k !== 'full_name' && labels[k]).map(([key,v]) => <div key={key} className="contents">

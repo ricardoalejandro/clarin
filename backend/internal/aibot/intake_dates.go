@@ -85,7 +85,7 @@ func channelKey(p *domain.AIRequestPolicy, c domain.AIConversationContext, i int
 		return ""
 	}
 	r := c.People[i]
-	if r.Role != "primary" || r.State != "pending" || r.ChannelConsent != nil || r.Kind == "cancellation" || r.Fields["mobile"] != "" || slices.Contains(r.Declined, "mobile") {
+	if r.Reserved || r.Role != "primary" || r.State != "pending" || r.ChannelConsent != nil || r.Kind == "cancellation" || r.Fields["mobile"] != "" || slices.Contains(r.Declined, "mobile") {
 		return ""
 	}
 	return qKey("channel", i, r.Activity, r.Revision, r.Session, r.ExtraDates)

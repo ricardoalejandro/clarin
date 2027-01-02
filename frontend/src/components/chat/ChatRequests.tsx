@@ -13,6 +13,7 @@ import { OPERATIONAL_OVERLAY_LAYERS } from '@/components/operational-overlay/ope
 import { useAccessibleDialog } from '@/components/pipelines/useAccessibleDialog'
 import { useChatRequestChoices, useChatRequestPage, type ChatRequest, type RequestChoice, type RequestWorkspace } from './useChatRequests'
 import styles from './ChatRequests.module.css'
+import { hasReservation, ReservationStatus } from './ReservationStatus'
 
 type Data = ReturnType<typeof useChatRequestPage>
 type WorkspaceProps = { workspace: RequestWorkspace }
@@ -86,6 +87,8 @@ function RequestFields({ row, id }: { row: ChatRequest; id: string }) {
     ['Edad', row.fields.age], ['Celular', row.fields.mobile], ['Ciudad', row.fields.city],
     ['Servicio', row.fields.service], ['Cantidad', row.fields.quantity], [(row.participation_dates?.length ?? 0) > 1 ? 'Fechas elegidas' : 'Sesión', row.session_label],
     ['Agente', row.agent_name], ['Aviso de recepción', notices[row.notice]],
+    ['Recordatorio', hasReservation(row) && row.manual_reminder
+      ? 'A cargo del equipo. Comprueba la autorización de contacto antes de enviarlo.' : ''],
   ]
   return <div id={id} className={styles.more}>
     <dl>
@@ -148,6 +151,7 @@ function Participant({ data, row, openChat }: {
         <ReviewButton row={row} data={data} />
       </div>
     </div>
+    <ReservationStatus row={row} />
     {!expanded && (row.notice === 'failed' || row.notice === 'uncertain') &&
       <p className="mb-3 flex items-center gap-1.5 text-xs text-amber-800">
         <AlertCircle aria-hidden size={14} className="shrink-0" />
@@ -396,7 +400,7 @@ export function ChatRequestsDialog({ workspace, visit }: WorkspaceProps & { visi
       {target === 'inbox' ? <InboxRows workspace={workspace} visit={visit} filterButton={filterButton} />
         : <div className={styles.viewport}><ChatRequestsSection workspace={workspace} chatID={target.id} /></div>}
       <footer className={styles.footer}><Info aria-hidden size={15} className="shrink-0" />
-        Revisar una solicitud no confirma una plaza ni envía mensajes.
+        La revisión es interna. No cambia las reservas ni envía mensajes.
       </footer>
     </div>
   </div>, document.body)
