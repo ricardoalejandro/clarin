@@ -1,5 +1,6 @@
 'use client'
 
+import { renderFormattedText, copyWhatsAppSelection } from '@/lib/whatsappFormat'
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowUp, BookmarkPlus, BookMarked, BotMessageSquare, CircleCheck, FlaskConical, KeyRound, Loader2, LockKeyhole, RotateCcw, UserRoundCheck } from 'lucide-react'
 import { maxTrialTurns } from './conversationContext'
@@ -152,14 +153,14 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
         </div>
       </div>}
       {turns.map((turn, i) => <div className="mt-4 flex shrink-0 flex-col gap-2" key={i}>
-        <Bubble question>{turn.question}</Bubble>
+        <Bubble question>{renderFormattedText(turn.question)}</Bubble>
         {turn.answer && <div className="flex items-end gap-1.5">
           <Avatar name={profile.name} avatar={profile.avatar} small />
           <Bubble>{turn.image_id && (() => {
              const image=library.images.find(row=>row.id===turn.image_id)
              return image ? <ImageThumb account={account} user={user} image={image} large latest={visible && i === turns.length - 1} /> :
                <span className="mb-1 block text-xs text-slate-500">{library.error || 'Imagen adjunta'}</span>
-          })()}{turn.answer}</Bubble>
+          })()}{renderFormattedText(turn.answer)}</Bubble>
         </div>}
         {!!turn.participants?.length && i === turns.length - 1 && <TrialParticipants rows={turn.participants} />}
         {i === turns.length - 1 && exampleStep && !busy && !stale && !reason && !question && (
@@ -196,7 +197,7 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
         <button type="button" className={button + ' mt-3 self-center bg-white text-xs text-emerald-800 hover:bg-emerald-50'}
           onClick={() => chooseSample(samples[0])}>{samples[0]}</button>}
       {sending && <div className="mt-4 flex shrink-0 flex-col items-start gap-2">
-        <Bubble question>{question}</Bubble><span role="status" aria-label="Escribiendo" className="inline-flex h-8 items-center gap-1 rounded-2xl rounded-bl-sm bg-white px-3 text-emerald-700 shadow-sm">
+        <Bubble question>{renderFormattedText(question)}</Bubble><span role="status" aria-label="Escribiendo" className="inline-flex h-8 items-center gap-1 rounded-2xl rounded-bl-sm bg-white px-3 text-emerald-700 shadow-sm">
           {[0,1,2].map(n=><span aria-hidden key={n} className="h-1.5 w-1.5 rounded-full bg-current motion-safe:animate-bounce" style={{animationDelay:n*135+'ms',animationDuration:'850ms'}} />)}
         </span>
       </div>}
@@ -234,6 +235,6 @@ export function TrialChat({ account='', user='', bot, profile, snapshot, dirty, 
 }
 
 function Bubble({ children, question = false }: { children: React.ReactNode; question?: boolean }) {
-  return <div className={'min-w-0 max-w-[88%] whitespace-pre-wrap rounded-xl px-3 py-2.5 text-sm leading-[1.45] text-slate-900 shadow-sm [overflow-wrap:anywhere] ' +
+  return <div onCopy={copyWhatsAppSelection} className={'min-w-0 max-w-[88%] whitespace-pre-wrap rounded-xl px-3 py-2.5 text-sm leading-[1.45] text-slate-900 shadow-sm [overflow-wrap:anywhere] ' +
     (question ? 'self-end rounded-tr-sm bg-[#d9fdd3]' : 'rounded-bl-sm bg-white')}>{children}</div>
 }

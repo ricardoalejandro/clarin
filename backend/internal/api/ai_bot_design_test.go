@@ -160,8 +160,9 @@ func TestAIBotDesignReviewIdempotenceAndCancellation(t *testing.T) {
 			}
 			if valid {
 				jobs.stop(job, "cancelled")
+				jobs.stop(job, "cancelled") // DELETE must remain idempotent.
 				out := jobs.view(job)
-				if out.Status != "cancelled" || out.Proposal != nil || out.Findings != nil {
+				if out.Status != "discarded" || out.Proposal != nil || out.Findings != nil {
 					t.Fatal("a late cancellation must clear a completed result")
 				}
 			}
@@ -281,7 +282,7 @@ func TestAIBotDesignHTTPPostgres(t *testing.T) {
 	s.registerAIBotProvider(protected, nil, func(ctx context.Context, key string, p domain.AIBotProfile, q string, h []domain.AIBotTurn) (aibot.Design, error) {
 		charges.Add(1)
 		o := aibot.CurrentDesignOptions(ctx)
-		if len(o.Screens) != 1 || bytes.Contains(o.Screens[0], []byte("private")) || o.Engine.Effort != "max" || o.Engine.Model != "gpt-6.3-astra" || p.Model != "gpt-6-luna" {
+		if len(o.Screens) != 1 || bytes.Contains(o.Screens[0], []byte("private")) || o.Engine.Effort != "low" || o.Engine.Model != "gpt-6.3-astra" || p.Model != "gpt-6-luna" {
 			return aibot.Design{}, aibot.ErrUnsafe
 		}
 		agenda, _ := json.Marshal(o.Agenda)
@@ -352,6 +353,14 @@ func TestAIBotDesignHTTPPostgres(t *testing.T) {
 	}
 	request("POST", "/design", "first", in, 400)
 	request("POST", "/design/reviews", "other", in, 422)
+	for _, engine := range []aibot.DesignEngine{{Model: "gpt-6.3-astra"}, {Effort: "low"}, {Model: "gpt-6.3-astra", Effort: "unknown"}} {
+		invalid := in
+		invalid.Engine = engine
+		request("POST", "/design/reviews", "first", invalid, 400)
+	}
+	if charges.Load() != 0 {
+		t.Fatal("charged before validation")
+	}
 	tampered := in
 	tampered.Profile.Voice = domain.AcroVoiceID
 	request("POST", "/design/reviews", "first", tampered, 409)
@@ -381,6 +390,14 @@ func TestAIBotDesignHTTPPostgres(t *testing.T) {
 	var count int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ai_bot_runs WHERE account_id=$1 AND actor_id=$2 AND bot_id=$3 AND publication_id IS NULL AND state='tested'`, account, user, uuid.Nil).Scan(&count); err != nil || count != 3 {
 		t.Fatal("review did not charge exactly three private consultations", err, count)
+	}
+	exec("UPDATE ai_bot_credentials SET private_daily_limit=5 WHERE account_id=$1", account)
+	limited := in
+	limited.ID = uuid.New()
+	limited.Attachments = nil
+	var denied designState
+	if err := json.Unmarshal(request("POST", "/design/reviews", "first", limited, 202), &denied); err != nil || denied.Status != "failed" || denied.Detail != errReviewBudget.Error() || charges.Load() != 3 {
+		t.Fatal("started partial review with two calls left", err, denied)
 	}
 	exec("UPDATE ai_bot_credentials SET revision=revision+1 WHERE account_id=$1", account)
 	state = designState{}

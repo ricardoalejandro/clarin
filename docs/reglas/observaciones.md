@@ -6,9 +6,9 @@ Los identificadores son estables. La cobertura estructural y las pruebas de uso 
 
 Leads y Eventos abren ObservationListHistory, que usa ObservationHistoryModal. Programas y Asistencia comparten ese mismo diálogo, con el contexto de cada acceso, también en móvil. Mantener la expansión en línea del historial de Contactos. Una nota larga se amplía por separado. Al abrir el historial completo, conservar la fila de origen.
 
-## OBS-02 · Propuesta pendiente
+## OBS-02 · Historial maximizado
 
-Abrir siempre maximizada en escritorio requeriría un cambio de producto independiente. El tamaño actual tampoco constituye una regla permanente. No alterar el tamaño durante una tarea de documentación.
+En cada apertura, el diálogo compartido ocupa toda el área útil desde el primer render, también durante la carga, sin registros o con error. Mantener el fondo inmóvil y los controles de cierre y escritura accesibles al girar el móvil o abrir el teclado. Solo añadir muestra el formulario sin historial ni filtros. Conservar el tamaño de las vistas previas, una nota individual y las confirmaciones. Ver [criterios O1](../../specs/observaciones-disenador.md#o1--historial).
 
 ## OBS-03 · Identidad y permisos
 

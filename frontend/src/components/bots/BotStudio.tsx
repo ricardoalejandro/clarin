@@ -15,7 +15,8 @@ import { sessionIssue } from './SessionAgenda'
 import { Avatar, Badge, BotList, button, card, ChannelFields, Note, primary, ProfileFields, quiet, secondary } from './BotFields'
 import { KnowledgeFields } from './KnowledgeFields'
 import { RequestGuide } from './RequestGuide'
-import { activePolicyRevision, afterRuleEdit, emptyPolicy, knowledgeError } from './designProfile'
+import { activePolicyRevision, afterRuleEdit, emptyPolicy } from './designProfile'
+import { designInputIssue } from './designProposal'
 import {
   botLayout, botModelName, dirtyState, editorFor, hasAvailableLine, hasKnowledge, matchesActivation, prepareActivation, profileComplete, profileDiffers, proposalSection, providerName,
   recoverAsNewDraft, type Assistant, type BotEditor, type Section, type Snapshot,
@@ -131,8 +132,8 @@ export function BotStudio({ account, user, onLegacy }: Props) {
   const verifiedPolicy = !reviewPolicy || acceptedPolicy === sourceRevision
   const followError = followIssue(draft.follow_up)
   const scheduleIssue = sessionIssue(draft.sessions)
-  const knowledgeIssue = knowledgeError(draft)
-  const canSave = !blocked && !followError && !scheduleIssue && !knowledgeIssue && verifiedPolicy && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
+  const draftIssue = designInputIssue(draft)
+  const canSave = !blocked && !followError && !scheduleIssue && !draftIssue && verifiedPolicy && dirty.profile && !!draft.name.trim() && (!!editor.id || newAllowed)
   const keyAvailable = snapshot?.encryption_ready && snapshot.state.configured
   const showChannel = bot?.tested && bot.revision === editor.revision
   const channelUnchanged = live?.active && !hasChanges && !dirty.channel && live.ready
@@ -464,7 +465,7 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 <item.icon className="shrink-0" size={15} aria-hidden />{width < 770 || (layout.chat && width < 1650) ? item.short : item.label}
               </button>)}
           </nav>
-          <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields}>
+          <div className={testing ? 'hidden' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} ref={fields} tabIndex={-1}>
             <fieldset disabled={saving && busy !== 'design'} className={'min-w-0 space-y-4 ' + (compact ? 'p-3' : 'p-5')}>
               {live?.active && (layout.library || !live.ready || hasChanges) && <Note icon={live.ready ? Check : CircleAlert} warn={!live.ready || !!hasChanges}>
                 {!hasChanges && layout.library && <><strong>{live.name}</strong> en {providerName(live.provider)} · +{live.phone} · {botModelName(live.model || snapshot.model)}.</>}
@@ -519,11 +520,11 @@ export function BotStudio({ account, user, onLegacy }: Props) {
                 <Play size={15} />{live?.active ? 'Actualizar' : editor.channel.audience === 'pilot' ? 'Activar para pruebas' : 'Activar'}
               </button>
             </> : <>
-              {followError || scheduleIssue || knowledgeIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
+              {followError || scheduleIssue || draftIssue || !verifiedPolicy ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-amber-800 hover:underline"
                 onClick={() => {
-                  setSection(followError ? 'follow' : scheduleIssue ? 'agenda' : knowledgeIssue ? 'knowledge' : 'instructions')
+                  setSection(followError ? 'follow' : scheduleIssue ? 'agenda' : draftIssue?.section ?? 'instructions')
                   if (fields.current) fields.current.scrollTop = 0
-                }}>{followError ? 'Revisa el seguimiento' : scheduleIssue ? 'Revisa las fechas de Agenda' : knowledgeIssue ? 'Completa la información verificada' : 'Revisa las solicitudes antes de guardar'}</button>
+                }}>{followError ? 'Revisa el seguimiento' : scheduleIssue ? 'Revisa las fechas de Agenda' : draftIssue?.message ?? 'Revisa las solicitudes antes de guardar'}</button>
                 : dirty.profile && !draft.name.trim() && activePage !== 'profile'
                 ? <button type="button" className="min-h-11 min-w-[72px] flex-1 text-left text-xs font-medium leading-4 text-emerald-700 hover:underline"
                   onClick={() => setSection('profile')}>Añade un nombre en Perfil para guardar</button>
@@ -554,6 +555,27 @@ export function BotStudio({ account, user, onLegacy }: Props) {
           {/* Keep unsent instructions when adding the first key. A rotation or removal starts a fresh conversation. */}
           <DesignChat key={designSession + ':' + Math.max(1, data.key_revision)} visible={chat === 'design'} profile={draft} busy={saving} stale={stale}
             sending={busy === 'design'} snapshot={snapshot} onKey={() => show('openai')} onPending={setDesignPending}
+            onReview={({section, row, field, answer}) => {
+              setSection(section)
+              const owner = fields.current
+              if (!owner) return
+              owner.scrollTop = 0
+              requestAnimationFrame(() => {
+                if (owner !== fields.current || !owner.isConnected) return
+                const item = row && Array.from(owner.querySelectorAll<HTMLElement>('[data-design-row]'))
+                  .find(el => el.dataset.designRow === row)
+                const control = item
+                  ? section === 'examples' ? item.querySelectorAll('textarea')[answer ? 1 : 0] : item.querySelector('button')
+                  : !row && field && Array.from(owner.querySelectorAll<HTMLElement>('[data-design-field]'))
+                    .find(el => el.dataset.designField === field)
+                if (control) {
+                  control.scrollIntoView({block:'center'})
+                  control.focus({preventScroll:true})
+                } else {
+                  owner.focus({preventScroll:true})
+                }
+              })
+            }}
             revision={editor.revision} recoveredRevision={editor.recoveredRevision} prompt={designPrompt}
             onAsk={(profile, question, history, design) => mutate({ action: 'design', method: 'POST', path: '/design', design,
               data: { key_revision: data.key_revision, profile, question, history, ...(editor.id ? { bot_id: editor.id, revision: editor.revision } : {}) } })}

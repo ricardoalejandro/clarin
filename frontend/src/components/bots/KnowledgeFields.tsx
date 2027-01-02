@@ -88,6 +88,7 @@ export function KnowledgeFields({ profile, onChange, onAgenda }: Props) {
             otras sin perder su contenido.
           </p>
           <textarea
+            data-design-field="knowledge"
             aria-label="Información verificada"
             className={input + ' min-h-24 resize-y'}
             rows={5}
@@ -126,7 +127,7 @@ export function KnowledgeFields({ profile, onChange, onAgenda }: Props) {
             const expanded = open === row.id || (!open && (!row.title.trim() || !row.text.trim()))
             const heading = row.title.trim() || 'Nueva entrada'
             return (
-              <div key={row.id} role="listitem" className="min-w-0 p-2">
+              <div key={row.id} data-design-row={row.id} role="listitem" className="min-w-0 p-2">
                 <div className={empty ? 'hidden' : 'flex items-center gap-1'}>
                   <button
                     type="button"

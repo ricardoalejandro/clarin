@@ -31,6 +31,14 @@ class GanchoReglas(unittest.TestCase):
         self.assertEqual(campos["hookEventName"], "SessionStart")
         self.assertIn("reglas.py leer", campos["additionalContext"])
 
+    def test_analisis_sin_parche_tambien_requiere_lectura(self):
+        inicio = gancho.responder({"hook_event_name": "SessionStart"})
+        guia = (gancho.RAIZ / "AGENTS.md").read_text(encoding="utf-8")
+        for texto in (guia, inicio["hookSpecificOutput"]["additionalContext"]):
+            for clave in ("antes de analizar", "solo lectura", "TXT", "reglas.py leer", "SKILL.md"):
+                with self.subTest(clave=clave):
+                    self.assertIn(clave.casefold(), texto.casefold())
+
     @patch("gancho_reglas.subprocess.run")
     def test_lector_recibe_solo_rutas_normalizadas(self, ejecutar):
         ejecutar.return_value = subprocess.CompletedProcess(
@@ -48,6 +56,7 @@ class GanchoReglas(unittest.TestCase):
         with patch("gancho_reglas.Path.cwd", return_value=gancho.RAIZ / "frontend"):
             salida = gancho.responder(entrada)
         comando = ejecutar.call_args.args[0]
+        self.assertIn(("-X", "utf8"), list(zip(comando, comando[1:])))
         self.assertEqual(comando[comando.index("--") + 1:], [
             "frontend/src/app/dashboard/events/[id]/page.tsx",
             "frontend/src/app/nuevo.tsx", "frontend/src/App.tsx",
@@ -89,10 +98,25 @@ class GanchoReglas(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directorio:
             raiz = Path(directorio).resolve() / "repo"
             raiz.mkdir()
-            (raiz / "salida").symlink_to(raiz.parent, target_is_directory=True)
+            externo = raiz.parent / "externo"
+            externo.mkdir()
+            salida = raiz / "salida"
+            try:
+                salida.symlink_to(externo, target_is_directory=True)
+            except OSError as error:
+                if sys.platform != "win32" or error.winerror != 1314:
+                    raise
+                # Una unión de directorios también sale de la raíz y no requiere
+                # el privilegio de crear enlaces simbólicos en Windows.
+                import _winapi
+                _winapi.CreateJunction(str(externo), str(salida))
             with patch("gancho_reglas.RAIZ", raiz):
                 self.assertIsNone(gancho.relativa(raiz, "salida/externo.md"))
+                self.assertIsNone(gancho.relativa(raiz, str(externo / "externo.md")))
+                for ruta in (r"\\servidor\recurso\archivo", "C:archivo", "archivo:otro"):
+                    self.assertIsNone(gancho.relativa(raiz, ruta))
                 self.assertEqual(gancho.relativa(raiz, str(raiz / "interno.md")), "interno.md")
+                self.assertEqual(gancho.relativa(raiz, (raiz / "interno.md").as_posix()), "interno.md")
 
     def test_integracion_json_del_selector_desde_subdirectorio(self):
         entrada = evento("*** Update File: components/ObservationHistoryModal.tsx\n"

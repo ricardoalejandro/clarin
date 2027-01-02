@@ -33,6 +33,7 @@ export function HandoffPanel({ profile, onChange }: ProfilePanel) {
       </div>
       <div className="space-y-2">
         <TextField
+          field="handoff_prompt"
           label="Antes de derivar"
           max={500}
           rows={3}
@@ -45,6 +46,7 @@ export function HandoffPanel({ profile, onChange }: ProfilePanel) {
         </p>}
       </div>
       <TextField
+        field="handoff_notice"
         label="Cuando acepta"
         max={500}
         rows={3}
@@ -148,7 +150,7 @@ export function ExamplesPanel({ profile, onChange, onTry }: ProfilePanel & { onT
       )}
       <ol className="divide-y divide-slate-200">
         {rows.map((row, i) => (
-          <li key={row.id} className="pb-4 pt-1">
+          <li key={row.id} data-design-row={row.id} className="pb-4 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-1">
               <span className="text-xs font-semibold text-slate-500">Ejemplo {i + 1}</span>
               <div className="flex flex-wrap items-center">
@@ -177,7 +179,7 @@ export function ExamplesPanel({ profile, onChange, onTry }: ProfilePanel & { onT
                   id={'question-' + row.id}
                   className={input + ' mt-1 resize-y font-normal'}
                   rows={3}
-                  maxLength={600}
+                  aria-invalid={Array.from(row.question.trim()).length > 600}
                   value={row.question}
                   placeholder="¿Puedo ir con un amigo?"
                   onChange={(e) => patch(row.id, { question: e.target.value })}
@@ -188,7 +190,7 @@ export function ExamplesPanel({ profile, onChange, onTry }: ProfilePanel & { onT
                 <textarea
                   className={input + ' mt-1 resize-y bg-emerald-50/40 font-normal'}
                   rows={3}
-                  maxLength={1200}
+                  aria-invalid={Array.from(row.answer.trim()).length > 1200}
                   value={row.answer}
                   placeholder="Escribe la respuesta ideal…"
                   onChange={(e) => patch(row.id, { answer: e.target.value })}
@@ -200,7 +202,7 @@ export function ExamplesPanel({ profile, onChange, onTry }: ProfilePanel & { onT
       </ol>
       {!!rows.length && (
         <p className="text-right text-xs text-slate-500">
-          {rows.reduce((n, e) => n + Array.from(e.question + e.answer).length, 0)}/8000 caracteres
+          {rows.reduce((n, e) => n + Array.from(e.question.trim()).length + Array.from(e.answer.trim()).length, 0)}/8000 caracteres
         </p>
       )}
     </>

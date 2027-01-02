@@ -1,3 +1,13 @@
+## 2027-01-02 · v1.0.85
+
+### Observaciones
+- En Leads, Eventos, Programas y Asistencia el historial se abre a pantalla completa, también mientras carga.
+
+### Clarín Agents
+- Configurar con IA empieza con Astra en nivel bajo. Puedes cambiarlo sin alterar el modelo que responde por WhatsApp.
+- Si un cambio supera un límite, puedes revisar la sección afectada sin perder tu consulta. Cuando ya hay 20 ejemplos, puedes pedir que se ajuste uno existente.
+- Prueba privada y Sugerencia muestran el énfasis de WhatsApp. Al editar sigues viendo los marcadores originales.
+
 ## 2026-12-31 · v1.0.84
 
 ### Clarín Agents

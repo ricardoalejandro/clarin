@@ -14,11 +14,11 @@ import {
   type Snapshot,
   type TrialTurn,
 } from './botStudio'
-import { dialogueError, draftChanges, selectedProfile, validProposal } from './designProposal'
+import { designInputIssue, type DraftChange, dialogueError, draftChanges, selectedProfile, validProposal } from './designProposal'
 import { instructionError, newInstructionId } from './instructions'
 import type { Result } from './useBotWorkspace'
 import {
-  designEngines,
+  defaultDesignEngine,
   effortName,
   type Decision,
   type DesignAttempt,
@@ -29,8 +29,17 @@ import {
 import { DesignComposer, useDesignScreens } from './DesignComposer'
 import { EditChange, editableChange, EnginePanel, ProgressPanel, ReviewReport } from './DesignReview'
 import { knowledgeError, requestSelectionError } from './designProfile'
+import { designFeedback, type ReviewTarget } from './designFeedback'
 import { configureRequests } from './RequestGuide'
 import layout from './DesignComposer.module.css'
+
+// New rows may get another UUID on the next proposal. Match those by
+// content within the same list. Existing fields retain their stable ID.
+function exclusionKey(change: DraftChange) {
+  if (change.before !== undefined) return change.id
+  const list = change.rule ? 'rule' : change.id.startsWith('entry-') ? 'entry' : 'example'
+  return list + ':' + change.after.trim().replace(/\s+/gu, ' ').toLowerCase()
+}
 
 type Suggestion = { base: Profile; next: Profile; applied: boolean; partial?: boolean }
 type Turn = TrialTurn & { engine?: string; captures?: number; scope?: string }
@@ -44,6 +53,7 @@ type Props = {
   revision?: number
   recoveredRevision?: number
   prompt?: { text: string }
+  onReview?: (target: ReviewTarget) => void
   onKey: () => void
   onAsk: (
     profile: Profile,
@@ -66,6 +76,7 @@ export function DesignChat({
   recoveredRevision,
   prompt,
   onKey,
+  onReview,
   onAsk,
   onApply,
   onPending,
@@ -76,13 +87,15 @@ export function DesignChat({
   const [lastDraft, setLastDraft] = useState<Profile>()
   const [lastRevision, setLastRevision] = useState(revision)
   const [suggestion, setSuggestion] = useState<Suggestion>()
-  const [excluded, setExcluded] = useState<Set<string>>(() => new Set())
+  const [rejected, setRejected] = useState<Set<string>>(() => new Set())
   const [editing, setEditing] = useState<string>()
+  const [review, setReview] = useState<{target: ReviewTarget; draft: Profile; revision: number}>()
   const [failure, setFailure] = useState('')
   const [chooseEngine, setChooseEngine] = useState(false)
   const [notice, setNotice] = useState('')
   const [showModels, setShowModels] = useState(false)
-  const [engine, setEngine] = useState<DesignEngine>(designEngines[0])
+  const [engine, setEngine] = useState<DesignEngine>(defaultDesignEngine)
+  useEffect(() => { setEngine(defaultDesignEngine) }, [revision])
   const [progress, setProgress] = useState<Progress>()
   const [report, setReport] = useState<DesignResponse>()
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -104,13 +117,15 @@ export function DesignChat({
   const pending = !!suggestion && !suggestion.applied
   const changes = suggestion ? draftChanges(suggestion.base, suggestion.next) : []
   const ruleCount = changes.filter((change) => change.rule).length
+  const excluded = new Set(changes.filter(change => rejected.has(exclusionKey(change))).map(change => change.id))
   const selected = suggestion ? selectedProfile(suggestion.base, suggestion.next, excluded) : profile
   const invalid =
     pending && !outdated && excluded.size && suggestion
       ? instructionError(selected.instructions || []) ||
         knowledgeError(selected) ||
         dialogueError(selected) ||
-        requestSelectionError(suggestion.base, suggestion.next, excluded)
+        requestSelectionError(suggestion.base, suggestion.next, excluded) ||
+        (!validProposal({message:'Revisión', profile:selected}, suggestion.base) ? 'Revisa la combinación de cambios seleccionados.' : '')
       : ''
   const reason = !snapshot.encryption_ready
     ? 'El servidor necesita cifrado para usar OpenAI.'
@@ -118,7 +133,7 @@ export function DesignChat({
       ? 'Conecta la clave de la cuenta para configurar por chat.'
       : !privateRemaining(snapshot)
         ? 'Se agotó el cupo diario de consultas privadas.'
-        : knowledgeError(profile)
+        : designInputIssue(profile)?.message
   const ready =
     !busy &&
     !progress &&
@@ -167,8 +182,16 @@ export function DesignChat({
     composer.current?.focus()
   }, [prompt, busy])
 
+  useEffect(() => {
+    if (review && (revision !== review.revision || profileDiffers(review.draft, profile))) {
+      setReview(undefined)
+      setFailure('')
+    }
+  }, [profile, revision, review])
+
   function edit(value: string) {
     setFailure('')
+    setReview(undefined)
     setChooseEngine(false)
     setNotice('')
     setQuestion(value)
@@ -182,15 +205,16 @@ export function DesignChat({
     setReport(undefined)
     setEditing(undefined)
     setShowModels(false)
-    setExcluded(new Set())
+    setRejected(new Set())
     screens.clear()
     edit('')
     composer.current?.focus()
   }
 
   async function submit(deep = false) {
-    if (!ready || task.current || (!question.trim() && !deep)) return
+    if (!ready || task.current || (deep && privateRemaining(snapshot) < 3) || (!question.trim() && !deep)) return
     setFailure('')
+    setReview(undefined)
     setChooseEngine(false)
     setNotice('')
     setShowModels(false)
@@ -217,14 +241,21 @@ export function DesignChat({
       })
       if (task.current !== controller || !result) return
       const view = result.result
-      if (controller.signal.aborted || view.status === 'cancelled') {
-        setNotice('Consulta cancelada. Conservamos tus indicaciones. Las consultas ya iniciadas pueden consumir saldo.')
+      if (view.status === 'discarded') {
+        setNotice('La consulta ya había terminado. Descartamos el resultado. Puede consumir saldo.')
+        return
+      }
+      if (view.status === 'cancelled') {
+        setNotice('Consulta cancelada. Conservamos tus indicaciones.' + (view.submitted ? ' Las consultas ya iniciadas pueden consumir saldo.' : ''))
         return
       }
       const proposal = view.proposal
-      if (!validProposal(proposal, input)) {
+      if (controller.signal.aborted || view.status === 'failed' || !validProposal(proposal, input)) {
+        const feedback = designFeedback(view, input)
+        const filtered = trialFailure(view.detail ? { success: false, error: view.detail } : undefined)
+        setReview(feedback.target ? { target: feedback.target, draft: profile, revision } : undefined)
         const detail =
-          result.trialError || trialFailure(view.detail ? { success: false, error: view.detail } : undefined)
+          result.trialError || (view.status === 'failed' && !view.issue && filtered !== trialFailure() ? filtered : feedback.message)
         const failed =
           deep && view.status === 'failed'
             ? [
@@ -232,7 +263,8 @@ export function DesignChat({
                 view.scenarios === 'failed' && 'conversaciones de prueba',
               ].filter(Boolean)
             : []
-        setFailure(failed.length ? 'Revisión incompleta · ' + failed.join(' y ') + '. ' + detail : detail)
+        setFailure(view.failed_phase === 'synthesizing' ? 'No se completó la síntesis. ' + detail :
+          failed.length ? 'Revisión incompleta · ' + failed.join(' y ') + '. ' + detail : detail)
         setChooseEngine(!!view.choose_engine)
         return
       }
@@ -255,14 +287,14 @@ export function DesignChat({
       setDecisions(resolved.slice(-12))
       setLastDraft(profile)
       setLastRevision(revision)
-      setExcluded(new Set())
+      if (outdated || revision !== lastRevision) setRejected(new Set())
       setSuggestion(
         profileDiffers(proposal.profile, profile)
           ? { base: profile, next: proposal.profile, applied: false }
           : undefined
       )
       setReport(
-        deep ? { status: view.status, detail: view.detail, findings: view.findings, missing: view.missing } : undefined
+        deep ? { status: view.status, detail: view.detail ? trialFailure({success:false, error:view.detail}) : undefined, findings: view.findings, missing: view.missing } : undefined
       )
       refocus.current = true
       setTurns([
@@ -457,9 +489,10 @@ export function DesignChat({
                                 disabled={busy || stale || !!outdated || !!editing}
                                 className="h-4 w-4 shrink-0 accent-emerald-700"
                                 onChange={() =>
-                                  setExcluded((previous) => {
+                                  setRejected((previous) => {
                                     const updated = new Set(previous)
-                                    if (!updated.delete(id)) updated.add(id)
+                                    const key = exclusionKey(change)
+                                    if (!updated.delete(key)) updated.add(key)
                                     return updated
                                   })
                                 }
@@ -549,7 +582,7 @@ export function DesignChat({
                     onClick={() => {
                       onApply(selected)
                       setLastDraft(selected)
-                      setExcluded(new Set())
+                      setRejected(new Set())
                       setSuggestion({ ...suggestion, next: selected, applied: true, partial: !!excluded.size })
                     }}
                   >
@@ -598,6 +631,8 @@ export function DesignChat({
         {failure && !stale && (
           <div role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">
             <p>{failure}</p>
+            {review && onReview && <button type="button" className="min-h-11 font-semibold underline underline-offset-4"
+              onClick={() => onReview(review.target)}>{review.target.label}</button>}
             {chooseEngine && (
               <button
                 className={quiet + ' !px-0 !text-xs !text-rose-800 underline'}

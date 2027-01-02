@@ -400,3 +400,46 @@ export function setCaretOffset(el: HTMLElement, offset: number) {
   sel.removeAllRanges()
   sel.addRange(range)
 }
+
+/** Reconstruct WhatsApp-formatted text from DOM nodes (preserves *, _, ~, ` markers on copy) */
+function domToWhatsApp(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
+  if (node.nodeType !== Node.ELEMENT_NODE) return ''
+  const el = node as HTMLElement
+  if (el.dataset.whatsappIgnore === 'true') return ''
+  const tag = el.tagName.toLowerCase()
+  const inner = Array.from(el.childNodes).map(domToWhatsApp).join('')
+  if (el.dataset.whatsappPrefix !== undefined) return `${el.dataset.whatsappPrefix}${inner}`
+  switch (tag) {
+    case 'strong': case 'b': return `*${inner}*`
+    case 'em': case 'i': return `_${inner}_`
+    case 'del': case 's': return `~${inner}~`
+    case 'code': return el.parentElement?.tagName.toLowerCase() === 'pre' ? inner : `\`${inner}\``
+    case 'pre': return `\`\`\`${inner}\`\`\``
+    case 'img': return (el as HTMLImageElement).alt || ''
+    case 'br': return '\n'
+    default: return inner
+  }
+}
+
+// A selection starting and ending inside the same strong/em element
+// loses that ancestor in cloneContents. Restore it only for complete spans.
+export function copyWhatsAppSelection(event: React.ClipboardEvent<HTMLElement>) {
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed) return
+  const range = selection.getRangeAt(0)
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return
+  const fragment = range.cloneContents()
+  let text = Array.from(fragment.childNodes).map(domToWhatsApp).join('')
+  let el = range.commonAncestorContainer instanceof HTMLElement
+    ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement
+  while (el && el !== event.currentTarget) {
+    if (el.matches('strong,b,em,i,del,s,code,pre') && range.toString() === el.textContent) {
+      text = domToWhatsApp(el)
+    }
+    el = el.parentElement
+  }
+  if (!text) return
+  event.preventDefault()
+  event.clipboardData.setData('text/plain', text)
+}

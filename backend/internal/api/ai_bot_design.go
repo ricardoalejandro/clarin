@@ -139,8 +139,8 @@ func (s *Server) designAIBot(design aiBotDesigner, deep bool) fiber.Handler {
 						if !aibot.ValidFindings(proposal.Findings, in.Profile, opts.Agenda) {
 							err = aibot.ErrUnsafe
 						}
-					} else if !proposal.ValidFor(in.Profile) {
-						err = aibot.ErrUnsafe
+					} else {
+						err = proposal.ValidateFor(in.Profile)
 					}
 				}
 			}
@@ -165,6 +165,9 @@ func (s *Server) designAIBot(design aiBotDesigner, deep bool) fiber.Handler {
 			// Compatible one-shot route for older clients. The studio always
 			// supplies an operation ID, avoiding a long-lived gateway request.
 			proposal, err := call(c.Context(), opts)
+			if e, ok := err.(*aibot.DesignIssue); ok {
+				return aiBad(c, 422, e.Error())
+			}
 			switch err {
 			case nil:
 				return c.JSON(fiber.Map{"success": true, "proposal": proposal, "engine": in.Engine})
@@ -187,6 +190,18 @@ func (s *Server) designAIBot(design aiBotDesigner, deep bool) fiber.Handler {
 			return aiFailure(c, err)
 		}
 		if ctx != nil {
+			if deep {
+				if err := s.repos.Bot.CheckReviewBudget(ctx, owner.actor); err != nil {
+					for _, screen := range screens {
+						clear(screen)
+					}
+					if err == repository.ErrAIPrivateDaily {
+						err = errReviewBudget
+					}
+					s.designJobs.finish(job, aibot.Design{}, err)
+					return c.Status(202).JSON(s.designJobs.view(job))
+				}
+			}
 			opts.Screens = screens
 			go s.designJobs.execute(ctx, job, opts, deep, call)
 		}

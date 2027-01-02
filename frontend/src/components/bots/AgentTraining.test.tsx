@@ -8,7 +8,7 @@ import { ExamplesPanel, HandoffPanel } from './AgentTraining'
 import { ChatMemory, MemorySettings } from './AgentMemory'
 import { defaultContext } from './conversationContext'
 import { blankProfile, editorFor, profileDiffers, proposalSection, type Profile } from './botStudio'
-import { draftChanges, selectedProfile, validProposal } from './designProposal'
+import { designInputIssue, draftChanges, selectedProfile, validProposal } from './designProposal'
 
 vi.mock('@/lib/api', () => ({ api: vi.fn() }))
 afterEach(() => {
@@ -48,6 +48,21 @@ describe('Agentes IA', () => {
         { ...original, dialogues: [{ ...dialogue, disabled: false }] }
       )
     ).toBe('knowledge')
+  })
+  it('acepta el último emoji sin truncar el campo y bloquea el guardado al superar el límite', () => {
+    render(<Form />)
+    click('Añadir ejemplo')
+    const answer = screen.getByLabelText('Agente')
+    const text = 'e'.repeat(1195) + '😊'.repeat(5)
+    const profile = { ...start, dialogues: [{ id: '1', question: 'Hola', answer: text }] }
+    fireEvent.change(answer, { target: { value: text } })
+    expect(answer).not.toHaveAttribute('maxlength')
+    expect(answer).toHaveAttribute('aria-invalid', 'false')
+    expect(designInputIssue(profile)).toBeUndefined()
+    fireEvent.change(answer, { target: { value: text + '😊' } })
+    expect(answer).toHaveAttribute('aria-invalid', 'true')
+    expect(designInputIssue({ ...profile, dialogues: [{ ...profile.dialogues[0], answer: text + '😊' }] }))
+      .toMatchObject({ section: 'examples' })
   })
   it('añade, pausa, edita y elimina ejemplos sin alterar el resto del borrador', () => {
     render(<Form />)

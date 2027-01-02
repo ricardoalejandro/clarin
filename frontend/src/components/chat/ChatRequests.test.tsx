@@ -176,7 +176,8 @@ describe('chat requests', () => {
     act(() => invalidate())
     await within(panel()).findByText(/Cambió la sesión/)
     expect(within(panel()).queryByText('Elena Prado')).toBeNull()
-    expect(screen.queryByTitle('2 solicitudes por revisar')).toBeNull()
+    // The badge uses its own scheduled summary request, independent of the panel.
+    await waitFor(() => expect(screen.queryByTitle('2 solicitudes por revisar')).toBeNull())
   })
 
   it('reuses an uncertain operation and prevents simultaneous double submission', async () => {

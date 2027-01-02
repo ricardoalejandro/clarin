@@ -53,7 +53,7 @@ func TestAIBotDesignIntakePolicyAndSourceRows(t *testing.T) {
 		{`"full_name"`, `"age"`}, {`"full_name"`, `"mobile"`}, {`"full_name"`, `"password"`},
 		{`"shared_when_explicit":["email"]`, `"shared_when_explicit":["full_name"]`},
 	} {
-		if _, err := parseDesign(strings.Replace(raw, change[0], change[1], 1), p); err != ErrUnsafe {
+		if _, err := parseDesign(strings.Replace(raw, change[0], change[1], 1), p); !errors.Is(err, ErrUnsafe) {
 			t.Errorf("invalid request proposal accepted: %s", change[1])
 		}
 	}
@@ -108,7 +108,7 @@ func TestAIBotDesignKnowledgeAndClarifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{`"model":"gpt-6.3-astra"`, `"effort":"max"`, `"tools":[]`, `"store":false`, `"type":"input_image"`, accepted.Answer, "Precios", "Analiza la captura."} {
+	for _, required := range []string{`"model":"gpt-6.3-astra"`, `"effort":"low"`, `"tools":[]`, `"store":false`, `"type":"input_image"`, accepted.Answer, "Precios", "Analiza la captura."} {
 		if !strings.Contains(string(data), required) {
 			t.Fatalf("missing design context %s", required)
 		}
@@ -122,7 +122,7 @@ func TestAIBotDesignKnowledgeAndClarifications(t *testing.T) {
 		t.Fatal("unsupported reasoning mode accepted")
 	}
 	tone := `{"message":"Usa el tono de la base.","changes":[{"field":"tone","value":"inherit"}],"instruction_edits":[],"instruction_additions":[]}`
-	if _, err = parseDesign(tone, p); err != ErrUnsafe {
+	if _, err = parseDesign(tone, p); !errors.Is(err, ErrUnsafe) {
 		t.Fatal("inherited tone accepted without a voice")
 	}
 	p.Voice = domain.AcroVoiceID
@@ -159,7 +159,7 @@ func TestAIBotDesignProviderNeverFallsBack(t *testing.T) {
 		{400, `{"error":{"param":"reasoning.effort","message":"sensitive"}}`, ErrDesignEffort},
 		{403, `{"error":{}}`, ErrDesignAccess}, {401, "", ErrKey}, {404, "", ErrDesignAccess}, {429, "", ErrQuota},
 		{200, `{"status":"incomplete","model":"gpt-6.3-astra"}`, ErrDesignIncomplete},
-		{200, `{"status":"completed","model":"gpt-6.3-astra","reasoning":{"effort":"low"}}`, ErrDesignEffort},
+		{200, `{"status":"completed","model":"gpt-6.3-astra","reasoning":{"effort":"max"}}`, ErrDesignEffort},
 		{200, strings.Replace(sample(`{"message":"solo el inicio"}`), Model, "gpt-6.3-astra", 1), ErrDesignIncomplete},
 	} {
 		count := 0

@@ -10,6 +10,7 @@ export const designEngines = [
   { model: 'gpt-6.1-terra', effort: 'none' },
   { model: 'gpt-6-luna', effort: 'none' },
 ] as const
+export const defaultDesignEngine = designEngines.find(item => item.model === 'gpt-6.3-astra' && item.effort === 'low')!
 export type DesignEngine = (typeof designEngines)[number]
 export const effortName = { max: 'máximo', low: 'bajo', none: 'sin razonamiento' }
 export type Decision = { id: string; revision: number; scope: string; question: string; answer: string }
@@ -27,11 +28,15 @@ export type Progress = {
     | 'failed'
     | 'stale'
     | 'cancelled'
+    | 'discarded'
   rules?: Phase
   scenarios?: Phase
   waiting_for_capacity?: boolean
 }
 export type DesignResponse = Partial<Progress> & {
+  issue?: { code: string; field?: string; number?: number; actual?: number; limit?: number }
+  failed_phase?: 'designing' | 'reviewing' | 'synthesizing'
+  submitted?: boolean
   error?: string
   operation_id?: string
   engine?: DesignEngine
@@ -51,7 +56,7 @@ export type DesignAttempt = {
 }
 
 const root = '/api/ai-bots/design'
-const terminal = ['complete', 'partial', 'cancelled', 'stale', 'failed']
+const terminal = ['complete', 'partial', 'cancelled', 'discarded', 'stale', 'failed']
 const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve()
@@ -104,12 +109,24 @@ export async function runDesign(
     const task = new AbortController()
     const timeout = window.setTimeout(() => task.abort(), 5000)
     try {
-      await api(path, { ...options, signal: task.signal, method: 'DELETE', authMode: 'background' })
+      return await api<BotResult>(path, { ...options, signal: task.signal, method: 'DELETE', authMode: 'background' })
     } finally {
       window.clearTimeout(timeout)
     }
   }
   const cancelled: Result = { success: true, data: { status: 'cancelled' } }
+  const unknown = () => failure('No pudimos confirmar el resultado. Reenviar puede consumir saldo. Referencia ' + id.slice(0, 8))
+  const stop = async (): Promise<Result> => {
+    if (!submitted) return cancelled
+    const response = await remove(progressPath)
+    if (response.accessInterrupted || response.status === 401 || response.status === 403) return response
+    const view = response.data
+    if (response.success && view?.success && view.account_id === account && view.operation_id === id &&
+        view.engine?.model === attempt.engine.model && view.engine.effort === attempt.engine.effort &&
+        (view.status === 'cancelled' || view.status === 'discarded'))
+      return { success: true, data: { status: view.status, submitted: true } }
+    return failure('Dejamos de esperar. No pudimos confirmar si la consulta se detuvo. Puede consumir saldo. Referencia ' + id.slice(0, 8))
+  }
   if (parent.aborted || attempt.signal.aborted) return cancelled
   parent.addEventListener('abort', cancel, { once: true })
   attempt.signal.addEventListener('abort', cancel, { once: true })
@@ -117,7 +134,7 @@ export async function runDesign(
     if (attempt.files.length) attempt.progress({ status: 'uploading' })
     let size = 0
     for (const file of attempt.files) {
-      if (signal.aborted) return cancelled
+      if (signal.aborted) return stop()
       const body = new FormData()
       // Use a neutral name. Screenshot metadata and even the original filename
       // might identify the sender. The server decodes and re-encodes the image.
@@ -128,7 +145,7 @@ export async function runDesign(
         body,
         signal,
       })
-      if (signal.aborted) return cancelled
+      if (signal.aborted) return stop()
       if (response.accessInterrupted || response.status === 401 || response.status === 403)
         return { ...response, data: undefined }
       const image = response.data
@@ -165,7 +182,7 @@ export async function runDesign(
       ...(attempt.deep ? { deep_review_confirmed: true } : {}),
       ...(attempt.decisions.length ? { decisions: attempt.decisions } : {}),
     })
-    if (signal.aborted) return cancelled
+    if (signal.aborted) return stop()
     submitted = true
     attempt.progress({ status: attempt.deep ? 'reviewing' : 'designing' })
     let result = await api<BotResult>(attempt.deep ? root + '/reviews' : root, {
@@ -174,19 +191,21 @@ export async function runDesign(
       body,
       signal,
     })
-    if (signal.aborted) return cancelled
+    if (signal.aborted) return stop()
     // A gateway can lose the 202 even if the worker has already started.
     // Recover only by reading the id we generated, never by retrying the POST.
-    if (!result.success && (result.accessInterrupted || (result.status && (result.status < 500 || result.data))))
+    const rejected = result.data?.success === false && typeof result.data.error === 'string'
+    if (!result.success && (result.accessInterrupted || (result.status && (result.status < 500 || rejected))))
       return result
-    let uncertain = result.success ? undefined : result
+    // api() can also return an empty success when JSON was truncated.
+    let uncertain = !result.success || result.data == null
     let notFound = 0
     let failedReads = 0
     let polls = 0
     while (!signal.aborted) {
       const view = result.data
-      if (result.success) {
-        if (uncertain && !view?.operation_id) return uncertain
+      if (result.success && view != null) {
+        if (uncertain && !view?.operation_id) return unknown()
         if (
           view?.success !== true ||
           view.operation_id !== id ||
@@ -203,7 +222,7 @@ export async function runDesign(
         )
           return failure('No se pudo verificar la propuesta para esta cuenta.')
         files.length = 0 // transferred atomically to the job
-        uncertain = undefined
+        uncertain = false
         if (terminal.includes(view.status)) return result
         if (!['reviewing', 'synthesizing', 'designing'].includes(view.status))
           return failure('Actualiza el editor para leer la consulta de diseño.')
@@ -214,21 +233,21 @@ export async function runDesign(
         if (result.accessInterrupted) return result
         if (result.status === 404 && uncertain) {
           // The first lookup may precede registration on a slow connection.
-          if (++notFound >= 2) return uncertain
-        } else if (result.status && result.status < 500 && result.status !== 429) return result
-        failedReads++
+          if (++notFound >= 2) return unknown()
+        } else if (result.status === 404) return unknown()
+        else if (!result.success && result.status && result.status < 500 && result.status !== 429) return result
+        if (++failedReads >= 5) return unknown()
         attempt.progress({ status: 'recovering' })
       }
       const delay = failedReads ? Math.min(5000, failedReads * 950) : polls++ < 4 ? 450 : 1300
       await pause(delay, signal)
-      if (signal.aborted) return cancelled
+      if (signal.aborted) return stop()
       result = await api<BotResult>(progressPath, { ...options, signal, authMode: 'background' })
     }
-    return cancelled
+    return stop()
   } finally {
     parent.removeEventListener('abort', cancel)
     attempt.signal.removeEventListener('abort', cancel)
-    if (submitted && signal.aborted) await remove(progressPath)
     for (const file of files) void remove(root + '/attachments/' + file)
   }
 }

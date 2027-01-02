@@ -1,0 +1,16 @@
+{
+  "summary": "Historial de Observaciones maximizado, Astra bajo para configurar agentes, recuperación de propuestas y formato de respuestas de WhatsApp.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "queries",
+  "migrations": [],
+  "configuration": [],
+  "storage": false,
+  "checks": [
+    "Comprobar el cupo diario de la cuenta y de pruebas privadas. Con dos consultas restantes, la revisión profunda debe detenerse antes de reservar o consumir saldo.",
+    "Esperar el cierre de las consultas de diseño en curso para preservar sus resultados temporales. Actualizar backend y auxiliar antes del frontend.",
+    "Comprobar salud y versión, abrir el historial desde cada acceso y comprobar que Contactos conserva su vista integrada.",
+    "En una cuenta de ensayo revisar el nivel inicial del diseñador, una propuesta con 20 ejemplos y las vistas de lectura y edición sin activar agentes ni enviar mensajes."
+  ],
+  "compatible": true,
+  "recovery": "La versión anterior mantiene la lectura y escritura de perfiles. Conservar los datos y esperar a que finalicen los trabajos en curso. Si se autoriza la reversión, restaurar los servicios coordinados y recargar la interfaz. No repetir envíos o consultas de resultado incierto."
+}

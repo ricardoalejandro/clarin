@@ -101,7 +101,9 @@ func payload(profile domain.AIBotProfile, question string, history []domain.AIBo
 	if profile.Voice == domain.AcroVoiceID {
 		instructions += "\n" + domain.AcroVoiceCore() + voiceRules
 		props["neutral"] = map[string]any{"type": "boolean"}
-		required = append(required, "neutral")
+		props["formal"] = map[string]any{"type": "boolean"}
+		props["plain"] = map[string]any{"type": "boolean"}
+		required = append(required, "neutral", "formal", "plain")
 	}
 	if policy := profile.EffectiveRequestPolicy(); policy != nil {
 		instructions += instructionsForIntake(profile)
@@ -435,11 +437,14 @@ func parseAgentReply(data []byte, p domain.AIBotProfile) (domain.AIBotReply, err
 	policy := p.EffectiveRequestPolicy()
 	var raw json.RawMessage
 	var neutral *bool
+	var formal, plain bool
 	if policy != nil {
 		fields["request"] = &raw
 	}
 	if p.Voice != "" {
 		fields["neutral"] = &neutral
+		fields["formal"] = &formal
+		fields["plain"] = &plain
 	}
 	if pending {
 		fields["evidence"] = &value.Evidence
@@ -452,7 +457,7 @@ func parseAgentReply(data []byte, p domain.AIBotProfile) (domain.AIBotReply, err
 	if p.RuntimeConversation.QuoteCount > 0 {
 		fields["keep_quotes"] = &memory
 	}
-	if err := decodeModelFields(text, fields, "keep_quotes"); err != nil {
+	if err := decodeModelFields(text, fields, "keep_quotes", "formal", "plain"); err != nil {
 		return empty, err
 	}
 	// Never forward any bytes from a protected turn, even if other
@@ -472,6 +477,7 @@ func parseAgentReply(data []byte, p domain.AIBotProfile) (domain.AIBotReply, err
 	var obs domain.AIObservation
 	obs.Follow = follow
 	obs.Neutral = neutral != nil && *neutral
+	obs.Formal, obs.Plain = formal, plain
 	if policy != nil && value.Intent != "request_update" && value.Intent != "invite" && string(raw) != "null" {
 		return empty, ErrUnsafe
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/naperu/clarin/internal/domain"
 )
@@ -83,14 +84,30 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 		body := strings.TrimSpace(generated.Text)
 		// When the visitor also asked a question, the answer already opens
 		// the message. Go straight to the missing fields after that.
-		warmOpening := body == "" && !obs.Neutral
-		plan := resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, warmOpening)
-		if !plan.Reply.Clarification && body != "" && !unsupportedReceipt.MatchString(body) && !privateRecallDataInReply(body) && domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) {
+		style := intakeStyle{institutional: p.Voice == domain.AcroVoiceID, formal: obs.Formal, plain: obs.Plain}
+		warmOpening := style.institutional && body == "" && !obs.Neutral && !obs.Plain
+		plan := resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, warmOpening, style)
+		safeBody := body != "" && !unsupportedReceipt.MatchString(body) && !privateRecallDataInReply(body)
+		if safeBody && !plan.Reply.Clarification && !domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) && style.institutional && !style.plain {
+			// Recompose without decoration before giving up the public answer.
+			style.plain = true
+			plan = resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, false, style)
+		}
+		if !plan.Reply.Clarification && safeBody && domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) {
 			plan.Reply.Text = body + "\n" + plan.Reply.Text
 		}
 		return plan
 	}
-	decision := p.AttachReplyImage(p.ModelHandoff(generated, p.RuntimeOfferPending, question))
+	decision := p.ModelHandoff(generated, p.RuntimeOfferPending, question)
+	if p.Voice == domain.AcroVoiceID && decision.MediaIndex > 0 && decision.MediaIndex <= len(p.RuntimeImageIDs) &&
+		utf8.RuneCountInString(decision.Text) > domain.AIAgentCaptionLimit {
+		limit := domain.AIAgentCaptionLimit
+		if !p.RuntimeConversation.Presented {
+			limit -= utf8.RuneCountInString(p.Introduction(true)) + 2
+		}
+		decision.Text = fitCaptionEmphasis(decision.Text, limit)
+	}
+	decision = p.AttachReplyImage(decision)
 	// The optional explanation is model text. Discard a suspect explanation
 	// without dropping the operator's question or accepting on the user's
 	// behalf. Apply the usual receipt check to the remaining prompt too.
@@ -101,6 +118,31 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 		return clarifyIntake("No puedo confirmar una gestión ni garantizar una plaza. ¿Qué te gustaría consultar?")
 	}
 	return TurnPlan{Reply: decision}
+}
+
+// Only for a generated image caption before review. If space is tight,
+// prefer removing a pair of emphasis markers to dropping the image. Never
+// truncate words, rewrite links or code, or modify an already approved text.
+var captionEmphasis = regexp.MustCompile(`(?:^|\s)\*([\pL\pN][\pL\pN :-]{0,96}[\pL\pN])\*(?:[.,!?;]|\s|$)`)
+
+func fitCaptionEmphasis(body string, limit int) string {
+	over := utf8.RuneCountInString(body) - limit
+	if over <= 0 || strings.ContainsRune(body, '`') || !strings.Contains(body, "*") {
+		return body
+	}
+	pairs := captionEmphasis.FindAllStringSubmatchIndex(body, (over+1)/2)
+	if len(pairs)*2 < over {
+		return body
+	}
+	var out strings.Builder
+	start := 0
+	for _, pair := range pairs {
+		out.WriteString(body[start : pair[2]-1])
+		out.WriteString(body[pair[2]:pair[3]])
+		start = pair[3] + 1
+	}
+	out.WriteString(body[start:])
+	return out.String()
 }
 
 func clarifyIntake(text string) TurnPlan {
@@ -119,18 +161,40 @@ func Present(p domain.AIBotProfile, r domain.AIBotReply, neutral bool) domain.AI
 		return r
 	}
 	body := r.Text
-	for _, hello := range []string{p.Introduction(false), p.Introduction(true), "¡Hola! 😊", "¡Hola!", "Hola 😊", "Hola, ", "Hola. "} {
-		if hello != "" && strings.HasPrefix(body, hello) {
-			body = strings.TrimSpace(strings.TrimPrefix(body, hello))
-			break
+	// A configured prompt may itself start with "¡Hola!". It is an
+	// authorization control and must survive verbatim.
+	if !r.AwaitingConfirmation || body != p.HandoffQuestion() {
+		for _, hello := range []string{p.Introduction(false), p.Introduction(true), "¡Hola! 😊", "¡Hola!", "Hola 😊", "Hola, ", "Hola. "} {
+			if hello != "" && strings.HasPrefix(body, hello) {
+				body = strings.TrimSpace(strings.TrimPrefix(body, hello))
+				break
+			}
 		}
 	}
 	// The welcome already supplies this gesture. Leave the paragraph
 	// breaks and the agenda's date and location markers intact.
 	if strings.Contains(intro, "😊") {
-		body = strings.TrimSpace(strings.TrimPrefix(strings.ReplaceAll(body, " 😊", ""), "😊"))
+		body = strings.TrimSpace(strings.TrimPrefix(body, "😊"))
+		for _, welcome := range []string{"¡Qué gusto recibirte!", "¡Qué gusto recibirle!", "¡Bienvenido!", "¡Bienvenida!"} {
+			if tail, ok := strings.CutPrefix(body, welcome+" 😊"); ok {
+				body = welcome + tail
+				break
+			}
+		}
 	}
 	combined := strings.TrimSpace(intro + "\n\n" + body)
+	limit := domain.AIBotMaxReply
+	if r.ImageID != "" {
+		limit = domain.AIAgentCaptionLimit
+	}
+	if !domain.SafeAIBotText(combined, limit) {
+		// Keep the identity and prefer a shorter greeting to losing the caption.
+		short := p.Introduction(true) + "\n\n"
+		if r.ImageID != "" {
+			body = fitCaptionEmphasis(body, limit-utf8.RuneCountInString(short))
+		}
+		combined = strings.TrimSpace(short + body)
+	}
 	if !domain.SafeAIBotText(combined, domain.AIBotMaxReply) {
 		if r.AwaitingConfirmation {
 			combined = intro + "\n\n" + p.HandoffQuestion()
@@ -206,7 +270,8 @@ func activityFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, o ob
 	return key, title, title != ""
 }
 
-func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationContext, question string, pending bool, o observation, warmOpening bool) TurnPlan {
+func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationContext, question string, pending bool, o observation, warmOpening bool, style intakeStyle) TurnPlan {
+	original := o // some operations expand to new observations bound to the current turn
 	uncertain := clarifyIntake("¿A qué persona y actividad te refieres? Así puedo ayudarte con la solicitud correcta.")
 	if c.Blocked {
 		return clarifyIntake("No puedo verificar los datos de la solicitud en este momento. Puedo orientarte sobre las actividades o ayudarte a contactar con el equipo.")
@@ -290,7 +355,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 					people = append(people, c.People[idx])
 				}
 			}
-			return groupStatus(policy, c, people)
+			return style.groupStatus(policy, c, people)
 		}
 		if len(o.Participants) == 1 {
 			a := o.Participants[0]
@@ -299,7 +364,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 				return uncertain
 			}
 		}
-		return statusFor(policy, c, idx)
+		return style.statusFor(policy, c, idx)
 	}
 	if len(o.Participants) == 0 {
 		return uncertain
@@ -568,19 +633,19 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			if len(positions) == 1 && idx >= existing && r.Role == "companion" && policy.Purpose == "event_interest" {
 				label = "" // the first question already identifies the companion
 			}
-			text := askMissing(policy, *r, c, idx >= existing && i == 0)
+			text := askMissingStyled(policy, *r, c, idx >= existing && i == 0, style)
 			if len(invalid[idx]) > 0 {
 				text = "Hay un dato que necesito verificar. " + text
 			}
 			parts = append(parts, label+text)
 			plan.Question = "fields"
 		case r.Kind == "cancellation" && r.State == "pending":
-			parts = append(parts, label+"Tu pedido de cancelación queda pendiente de revisión por el equipo.")
+			parts = append(parts, label+style.address("Tu", "Su")+" pedido de cancelación queda pendiente de revisión por el equipo.")
 		case r.State == "reviewed":
 			parts = append(parts, label+"El equipo ya revisó la solicitud. La revisión no confirma una plaza.")
 		case before.State == "pending" && !progress:
 			if len(positions) == 1 && slices.ContainsFunc(o.Participants[i].Fields, func(f observedField) bool { return f.Declined }) {
-				parts = append(parts, label+"Está bien, puedes omitir los datos opcionales. La solicitud sigue pendiente de revisión.")
+				parts = append(parts, label+style.address("Está bien, puedes omitir los datos opcionales.", "Está bien, puede omitir los datos opcionales.")+" La solicitud sigue pendiente de revisión.")
 			} else {
 				parts = append(parts, label+"La solicitud ya está pendiente de revisión.")
 			}
@@ -595,7 +660,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			if len(positions) == 1 && policy.Purpose == "event_interest" {
 				label = ""
 			}
-			parts = append(parts, label+firstReceipt(policy, *r, c, len(positions) == 1))
+			parts = append(parts, label+style.firstReceipt(policy, *r, c, len(positions) == 1))
 		}
 	}
 	plan.People = work.People
@@ -613,7 +678,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		parts = append(parts, text+" La participación aún está por confirmar.")
 	}
 	if len(offers) > 0 {
-		optional := optionalPrompt(policy, offers, work.People, positions)
+		optional := style.optionalPrompt(policy, offers, work.People, positions)
 		if optional != "" {
 			parts = append(parts, optional)
 		}
@@ -629,9 +694,17 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 	}
 	msg := strings.Join(parts, "\n")
 	if warmOpening && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
-		msg = "Con mucho gusto 😊 " + msg
+		if style.formal {
+			msg = "Con mucho gusto. " + msg
+		} else {
+			msg = "Con mucho gusto 😊 " + msg
+		}
 	}
 	if !domain.SafeAIBotText(msg, 1090) {
+		if warmOpening || (style.institutional && !style.plain) {
+			style.plain = true
+			return resolveObservation(policy, c, question, pending, original, false, style)
+		}
 		return clarifyIntake("Para revisar bien cada solicitud, ¿podrías enviarme los datos de una persona a la vez?")
 	}
 	plan.Reply = domain.AIBotReply{Text: msg}

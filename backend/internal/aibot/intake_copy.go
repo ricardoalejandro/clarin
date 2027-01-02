@@ -28,13 +28,42 @@ func participantLabel(r domain.AIRequestPerson, i int) string {
 	return "Acompañante " + strconv.Itoa(max(i, 1))
 }
 
+type intakeStyle struct {
+	institutional, formal, plain bool
+}
+
+// Only select between local phrases. Never rewrite the operator's text,
+// participant names, agenda titles or the model's free-form answer.
+func (s intakeStyle) address(familiar, formal string) string {
+	if s.formal {
+		return formal
+	}
+	return familiar
+}
+
+func (s intakeStyle) emphasis(value string) string {
+	if !s.institutional || s.plain || strings.ContainsAny(value, "*\n") || value == "" {
+		return value
+	}
+	return "*" + value + "*"
+}
+
 func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, first bool) string {
+	return askMissingStyled(p, r, c, first, intakeStyle{})
+}
+
+func askMissingStyled(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, first bool, style intakeStyle) string {
 	var pending, available []string
 	fields := missing(p, r)
 	for _, k := range fields {
 		if k == "participation_date" {
 			for _, s := range offeredDates(c, r.Activity) {
 				_, label := sessionDetails(s)
+				if date, hour, ok := strings.Cut(label, " · "); ok {
+					label = date + " · " + style.emphasis(hour)
+				} else {
+					label = style.emphasis(label)
+				}
 				available = append(available, label)
 			}
 		}
@@ -45,34 +74,40 @@ func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AI
 		}
 		if k == "full_name" || k == "email" || k == "mobile" || k == "city" {
 			if r.Role == "primary" {
-				article = "tu "
+				article = style.address("tu ", "su ")
 			} else if first && r.Role == "companion" {
 				article = "su "
 			}
 		}
-		pending = append(pending, article+fieldLabels[k])
+		field := fieldLabels[k]
+		if len(fields) <= 2 {
+			field = style.emphasis(field)
+		}
+		pending = append(pending, article+field)
 	}
-	intro, question := "", "¿Me compartes "
+	intro, question := "", style.address("¿Me compartes ", "¿Me comparte ")
 	if first {
-		intro, question = intakePurpose(p, r), "¿me compartes "
+		intro, question = style.intakePurpose(p, r), style.address("¿me compartes ", "¿me comparte ")
 	}
 	msg := intro + question + humanList(pending) + "?"
 	if len(fields) == 1 && fields[0] == "participation_date" && len(available) > 1 {
-		msg = "¿Qué fecha prefieres?"
-		if first {
-			msg = intro + "¿qué fecha prefieres?"
-		}
+		verb := style.address("prefieres", "prefiere")
 		if r.Role == "companion" {
-			msg = "¿Qué fecha prefiere tu acompañante?"
-			if first {
-				msg = intro + "¿qué fecha prefiere?"
+			verb = "prefiere"
+			if !first {
+				verb += style.address(" tu acompañante", " su acompañante")
 			}
+		}
+		msg = intro + "¿Qué fecha " + verb + "?"
+		if first {
+			msg = intro + "¿qué fecha " + verb + "?"
 		}
 	}
 	if len(available) > 0 && len(available) <= domain.MaxEventSessions {
-		msg += "\n• " + strings.Join(available, "\n• ")
+		marker := "\n• "
+		msg += marker + strings.Join(available, marker)
 		if len(available) > 1 {
-			msg += "\nPuedes elegir varias fechas."
+			msg += style.address("\nPuedes elegir varias fechas.", "\nPuede elegir varias fechas.")
 		}
 	}
 	if len(available) == 0 && slices.Contains(fields, "participation_date") && !slices.ContainsFunc(c.Sessions, func(s domain.AIAgentSession) bool { return s.ActivityID == r.Activity && !s.Disabled }) {
@@ -83,10 +118,10 @@ func askMissing(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AI
 
 // These fragments use the validated participant and agenda, never a model
 // assertion of success. The worker releases the composed text only on commit.
-func intakePurpose(p *domain.AIRequestPolicy, r domain.AIRequestPerson) string {
-	subject := "tu solicitud"
+func (style intakeStyle) intakePurpose(p *domain.AIRequestPolicy, r domain.AIRequestPerson) string {
+	subject := style.address("tu solicitud", "su solicitud")
 	if r.Role == "companion" {
-		subject = "la solicitud de tu acompañante"
+		subject = style.address("la solicitud de tu acompañante", "la solicitud de su acompañante")
 	}
 	switch p.Purpose {
 	case "event_interest":
@@ -159,7 +194,7 @@ func currentRequestDate(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c d
 	return " para el " + strings.ReplaceAll(strings.ReplaceAll(r.DateLabels(), " / ", " y el "), " · ", " a las ")
 }
 
-func firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, single bool) string {
+func (style intakeStyle) firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, single bool) string {
 	if p.Purpose != "event_interest" {
 		return "Recibí la solicitud para que el equipo la revise."
 	}
@@ -167,7 +202,7 @@ func firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.
 	subject := "la solicitud"
 	if single {
 		if r.Role == "primary" {
-			subject = "tu solicitud"
+			subject = style.address("tu solicitud", "su solicitud")
 		}
 		if first := strings.Fields(r.Fields["full_name"]); len(first) > 0 && fullName(r.Fields["full_name"]) {
 			if r.Role == "primary" {
@@ -178,13 +213,16 @@ func firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.
 		}
 	}
 	when := currentRequestDate(p, r, c)
+	if when != "" && style.institutional {
+		when = " para el " + style.emphasis(strings.TrimPrefix(when, " para el "))
+	}
 	if !single {
 		return "Solicitud recibida" + when + "."
 	}
-	return thanks + "Recibí " + subject + when + ". Falta que el equipo la revise. La participación aún está por confirmar."
+	return thanks + "Recibí " + subject + when + ". Falta que el equipo la revise. La participación aún está " + style.emphasis("por confirmar") + "."
 }
 
-func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, people []domain.AIRequestPerson, targets []int) string {
+func (style intakeStyle) optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, people []domain.AIRequestPerson, targets []int) string {
 	var labels []string
 	for _, k := range policy.Optional {
 		ids := offers[k]
@@ -213,14 +251,14 @@ func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, peo
 			label += " de cada persona"
 		} else if len(targets) > 1 || people[ids[0]].Role != "primary" {
 			if people[ids[0]].Role == "primary" {
-				label = "tu " + fieldLabels[k]
+				label = style.address("tu ", "su ") + fieldLabels[k]
 			} else if len(targets) == 1 && people[ids[0]].Fields["full_name"] == "" {
-				label += " de tu acompañante"
+				label += style.address(" de tu acompañante", " de su acompañante")
 			} else {
 				label += " de " + participantLabel(people[ids[0]], ids[0])
 			}
 		} else if k == "age" || k == "mobile" {
-			label = "tu " + fieldLabels[k]
+			label = style.address("tu ", "su ") + fieldLabels[k]
 		}
 		labels = append(labels, label)
 	}
@@ -234,12 +272,12 @@ func optionalPrompt(policy *domain.AIRequestPolicy, offers map[string][]int, peo
 			suffix = "Estos datos son opcionales."
 		}
 	}
-	return "Si deseas, también puedes compartir " + humanList(labels) + ". " + suffix
+	return style.address("Si deseas, también puedes compartir ", "Si desea, también puede compartir ") + humanList(labels) + ". " + suffix
 }
 
 // Only quote public hours from the current agenda. Group the people by
 // session so that no names, contact information or private IDs are needed.
-func requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) []string {
+func (style intakeStyle) requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) []string {
 	if c.Blocked || !p.AllowCompanions || p.Purpose != "event_interest" || len(people) < 2 {
 		return nil
 	}
@@ -287,12 +325,12 @@ func requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, p
 		group := slots[hour]
 		var labels []string
 		if group.primary {
-			labels = append(labels, "tú")
+			labels = append(labels, style.address("tú", "usted"))
 		}
 		if group.companions == 1 {
 			label := "un acompañante"
 			if primary && len(people) == 2 && len(c.People) == 2 {
-				label = "tu acompañante"
+				label = style.address("tu acompañante", "su acompañante")
 			}
 			labels = append(labels, label)
 		} else if group.companions > 1 {
@@ -303,7 +341,7 @@ func requestedDates(p *domain.AIRequestPolicy, c domain.AIConversationContext, p
 	return dates
 }
 
-func groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) TurnPlan {
+func (style intakeStyle) groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) TurnPlan {
 	var pending, reviewed, incomplete int
 	for _, r := range people {
 		switch r.State {
@@ -336,7 +374,7 @@ func groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, peop
 		lines = append(lines, "• "+strconv.Itoa(state.count)+" "+label)
 	}
 	const note = "La revisión no confirma una plaza."
-	if dates := requestedDates(p, c, people); len(dates) > 0 {
+	if dates := style.requestedDates(p, c, people); len(dates) > 0 {
 		full := append(slices.Clone(lines), dates...)
 		if domain.SafeAIBotText(strings.Join(full, "\n")+"\n"+note, 1000) {
 			lines = full
@@ -346,20 +384,20 @@ func groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, peop
 	return TurnPlan{Intake: true, Reply: domain.AIBotReply{Text: strings.Join(lines, "\n")}}
 }
 
-func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, idx int) TurnPlan {
+func (style intakeStyle) statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, idx int) TurnPlan {
 	r := c.People[idx]
 	out := TurnPlan{Intake: true}
-	subject := "Tu solicitud"
+	subject := style.address("Tu solicitud", "Su solicitud")
 	if r.Role == "companion" {
-		subject = "La solicitud de tu acompañante"
+		subject = style.address("La solicitud de tu acompañante", "La solicitud de su acompañante")
 	}
 	date := currentRequestDate(p, r, c)
 	switch {
 	case r.State == "draft":
 		out.Question = fieldsQuestion(p, c, idx)
-		out.Reply.Text = askMissing(p, r, c, false)
+		out.Reply.Text = askMissingStyled(p, r, c, false, style)
 	case r.Kind == "cancellation" && r.State == "reviewed":
-		out.Reply.Text = "El equipo revisó tu pedido de cancelación. Puedo ayudarte a consultar el resultado."
+		out.Reply.Text = style.address("El equipo revisó tu pedido de cancelación. Puedo ayudarte a consultar el resultado.", "El equipo revisó su pedido de cancelación. Puedo ayudarle a consultar el resultado.")
 	case r.Kind == "cancellation":
 		out.Reply.Text = "El pedido de cancelación sigue pendiente de revisión por el equipo."
 	case r.State == "reviewed":
@@ -368,7 +406,7 @@ func statusFor(p *domain.AIRequestPolicy, c domain.AIConversationContext, idx in
 		out.Reply.Text = subject + date + " está pendiente de revisión por el equipo. Eso no confirma una plaza."
 	}
 	if r.State != "draft" && r.Kind != "cancellation" && date == "" && r.Session != "" && p.Allows("participation_date") {
-		out.Reply.Text += " La sesión que elegiste ya no coincide con la agenda vigente."
+		out.Reply.Text += style.address(" La sesión que elegiste ya no coincide con la agenda vigente.", " La sesión que eligió ya no coincide con la agenda vigente.")
 	}
 	return out
 }

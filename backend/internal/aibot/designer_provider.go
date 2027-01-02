@@ -25,7 +25,7 @@ type DesignEngine struct {
 
 func (m DesignEngine) Effective() (DesignEngine, bool) {
 	if m == (DesignEngine{}) {
-		return DesignEngine{"gpt-6.3-astra", "max"}, true
+		return DesignEngine{"gpt-6.3-astra", "low"}, true
 	}
 	switch m.Model {
 	case "gpt-6.3-astra":
@@ -225,8 +225,11 @@ func suggest(ctx context.Context, transport http.RoundTripper, key string, curre
 		Status    string
 		Reasoning struct{ Effort string }
 	}
-	if json.Unmarshal(data, &envelope) != nil || envelope.Model != engine.Model {
-		return Design{}, ErrUnsafe
+	if json.Unmarshal(data, &envelope) != nil || envelope.Model == "" {
+		return Design{}, issue("unreadable")
+	}
+	if envelope.Model != engine.Model {
+		return Design{}, issue("model_mismatch")
 	}
 	if envelope.Status == "incomplete" {
 		return Design{}, ErrDesignIncomplete
@@ -235,8 +238,14 @@ func suggest(ctx context.Context, transport http.RoundTripper, key string, curre
 		return Design{}, ErrDesignEffort
 	}
 	text, err := finalText(data, engine.Model)
-	if err != nil || strings.Contains(text, key) {
-		return Design{}, ErrUnsafe
+	if err != nil {
+		if errors.Is(err, errModelRefusal) {
+			return Design{}, issue("refusal")
+		}
+		return Design{}, issue("unreadable")
+	}
+	if strings.Contains(text, key) {
+		return Design{}, issue("credential")
 	}
 	if opts.Phase == CheckRules || opts.Phase == CheckScenarios {
 		findings, err := parseReview(text, current, opts.Agenda)
@@ -246,7 +255,25 @@ func suggest(ctx context.Context, transport http.RoundTripper, key string, curre
 		return Design{Findings: findings}, nil
 	}
 	if !completeDesignOutput(text) {
-		return Design{}, ErrDesignIncomplete
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(text), &fields) != nil || fields == nil {
+			return Design{}, issue("unreadable")
+		}
+		var ops []struct{ Field string }
+		if json.Unmarshal(fields["changes"], &ops) == nil {
+			for _, op := range ops {
+				switch op.Field {
+				case "model", "voice", "memory_enabled", "conversation_context", "follow_up", "sessions", "articles", "event_ids", "avatar":
+					return Design{}, issue("protected")
+				}
+			}
+		}
+		for name := range designSchema()["properties"].(map[string]any) {
+			if fields[name] == nil {
+				return Design{}, ErrDesignIncomplete
+			}
+		}
+		return Design{}, issue("unreadable")
 	}
 	return parseDesign(text, current)
 }

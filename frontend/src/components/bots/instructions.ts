@@ -46,7 +46,7 @@ export function validInstructionProposal(previous: Instruction[] = [], next: Ins
     const owner = owners.get(normalizedText(row.text))
     if (owner && owner !== row.id) return false
     const original = previous[index]
-    return original ? row.id === original.id && !!row.disabled === !!original.disabled : !row.disabled
+    return original ? row.id === original.id && !!row.disabled === !!original.disabled && (!original.disabled || original.text === row.text) : !row.disabled
   })
 }
 

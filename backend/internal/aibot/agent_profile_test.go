@@ -44,10 +44,10 @@ func TestAgentTrainingProjection(t *testing.T) {
 
 func TestAgentDesignerExamples(t *testing.T) {
 	base := profile()
-	base.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "Hola", Answer: "Saludos", Disabled: true}}
+	base.Dialogues = []domain.AIAgentDialogue{{ID: uuid.NewString(), Question: "Hola", Answer: "Saludos"}}
 	text := `{"message":"Propuesta","changes":[{"field":"handoff_mode","value":"confirm"},{"field":"handoff_prompt","value":"¿Deseas continuar?"}],"instruction_edits":[],"instruction_additions":[],"dialogue_changes":[{"number":1,"question":"Hola","answer":"Buenas"},{"number":0,"question":"¿Hay turnos?","answer":"Dime qué día."}]}`
 	d, err := parseDesign(text, base)
-	if err != nil || len(d.Profile.Dialogues) != 2 || d.Profile.Dialogues[0].ID != base.Dialogues[0].ID || !d.Profile.Dialogues[0].Disabled || base.Dialogues[0].Answer != "Saludos" || d.Profile.HandoffMode != "confirm" || base.Equal(d.Profile) {
+	if err != nil || len(d.Profile.Dialogues) != 2 || d.Profile.Dialogues[0].ID != base.Dialogues[0].ID || d.Profile.Dialogues[0].Disabled || base.Dialogues[0].Answer != "Saludos" || d.Profile.HandoffMode != "confirm" || base.Equal(d.Profile) {
 		t.Fatal("proposal lost identity or changed original")
 	}
 	for _, bad := range []string{strings.Replace(text, "¿Hay turnos?", " hola ", 1), strings.Replace(text, "confirm", "bad", 1), strings.Replace(text, "confirm", "direct", 1), strings.Replace(text, "handoff_prompt", "memory_enabled", 1), strings.Replace(text, "number\":1", "number\":2", 1)} {

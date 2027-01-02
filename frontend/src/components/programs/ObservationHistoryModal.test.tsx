@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginAuthIdentityChange, completeAuthIdentityChange } from '@/lib/authScope'
 import ObservationHistoryModal, { type HistoryObservation } from '@/components/ObservationHistoryModal'
 
 const fetchMock = vi.fn()
@@ -134,4 +135,68 @@ describe('observation history mutation capabilities', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox')).toHaveValue('')
   })
+})
+
+it('usa toda la ventana desde la carga hasta la lectura y devuelve el foco', () => {
+  const view = (loading: boolean, isOpen = true) => <><button>Historial</button><ObservationHistoryModal {...props} loading={loading} isOpen={isOpen} /></>
+  const mounted = render(view(false, false))
+  const origin = screen.getByText('Historial')
+  origin.focus()
+  mounted.rerender(view(true))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.parentElement).toHaveClass('app-viewport', 'fixed')
+  expect(dialog).toHaveClass('w-full','h-full')
+  expect(dialog.className).not.toMatch(/max-w-|max-h-|zoom-in/)
+  mounted.rerender(view(false))
+  expect(screen.getByRole('dialog')).toBe(dialog)
+  dialog.focus()
+  mounted.rerender(view(false, false))
+  expect(origin).toHaveFocus()
+})
+
+it('mantiene la consulta móvil separada del formulario de solo añadir', () => {
+  const view = render(<ObservationHistoryModal {...props} mutationMode="append-only" initialComposerOpen={false} />)
+  expect(screen.getByText('Historia del contacto')).toBeVisible()
+  const list = screen.getByRole('dialog').lastElementChild!
+  list.scrollTop = 123
+  fireEvent.scroll(list)
+  fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }))
+  expect(screen.getByRole('textbox')).toBeVisible()
+  expect(screen.queryByText('Historia del contacto')).toBeNull()
+  expect(screen.queryByText(/1 registro/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Filtrar observaciones' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Ocultar formulario' })).toBeNull()
+  view.rerender(<ObservationHistoryModal {...props} mutationMode="read-only" />)
+  expect(screen.getByText('Historia del contacto')).toBeVisible()
+  expect(screen.getByRole('dialog').lastElementChild?.scrollTop).toBe(123)
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('devuelve el foco a la lista si la fila desapareció durante la consulta', () => {
+  const view = (row: boolean, isOpen: boolean) => <><div role="list">{row && <button>Ver historial</button>}</div><ObservationHistoryModal {...props} isOpen={isOpen} /></>
+  const mounted = render(view(true, false))
+  screen.getByText('Ver historial').focus()
+  mounted.rerender(view(true, true))
+  screen.getByRole('dialog').focus()
+  mounted.rerender(view(false, true))
+  mounted.rerender(view(false, false))
+  expect(screen.getByRole('list')).toHaveFocus()
+  expect(screen.getByRole('list')).not.toHaveAttribute('tabindex')
+})
+
+it('invalida la ventana y una escritura pendiente al cambiar de cuenta', async () => {
+  let resolve!: (response: Response) => void
+  fetchMock.mockImplementationOnce(() => new Promise<Response>(done => { resolve = done }))
+  const onObservationChange = vi.fn()
+  const onClose = vi.fn()
+  render(<ObservationHistoryModal {...props} onClose={onClose} onObservationChange={onObservationChange} />)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Nota de la primera cuenta' } })
+  const add = clickCallback(screen.getByRole('button', { name: 'Agregar' }))
+  await act(async () => { void add() })
+  act(() => { beginAuthIdentityChange(); completeAuthIdentityChange() })
+  expect(onClose).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => { resolve(success()); await add() })
+  expect(onObservationChange).not.toHaveBeenCalled()
+  expect(fetchMock).toHaveBeenCalledOnce()
 })

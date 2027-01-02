@@ -13,6 +13,8 @@ type AIObservation struct {
 	Follow   AIFollowSignal
 	Proposal string
 	Neutral  bool
+	Formal   bool
+	Plain    bool
 }
 
 // The working snapshot is built separately for a private rehearsal or a

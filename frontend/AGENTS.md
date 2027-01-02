@@ -18,7 +18,7 @@ Verification commands are `npm run typecheck`, `npm run test:unit`, and
 `npm run build`. Next.js 16 removed `next lint`; Clarin has no configured ESLint
 baseline, and type checking must not be presented as a lint run.
 
-Desde la raíz, ejecutar `python3 -B scripts/qa/reglas.py leer frontend/src/…` con las rutas reales y aplicar las guías indicadas antes de editar. Desde frontend usar `python3 -B ../scripts/qa/reglas.py leer src/…`.
+Seguir [las instrucciones generales](../AGENTS.md) antes de analizar, proponer o editar, también en tareas de solo lectura. Desde la raíz, ejecutar `python3 -B scripts/qa/reglas.py leer frontend/src/…` con las rutas reales y aplicar las guías indicadas. Desde frontend usar `python3 -B ../scripts/qa/reglas.py leer src/…`.
 
 ## Clarin Interface Design Invariants
 
