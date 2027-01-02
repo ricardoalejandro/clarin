@@ -1,7 +1,7 @@
 # Backend de Clarín
 
 Seguir primero [las instrucciones generales](../AGENTS.md). Desde backend, ejecutar
-`python3 -B ../scripts/qa/reglas.py leer internal/…` con rutas reales. Leer los contratos y procedimientos seleccionados antes de editar.
+`python3 -B ../scripts/qa/reglas.py leer internal/…` con rutas reales. Leer los contratos y procedimientos seleccionados antes de analizar, proponer o editar, también en tareas de solo lectura.
 
 - Derivar cuenta, usuario, sesión y permisos en el servidor. Mantener las consultas, el almacenamiento, las cachés y la distribución de eventos dentro de ese ámbito. No fiarse de identificadores del cliente para conceder acceso.
 - Revisar el trayecto desde el controlador hasta el servicio, repositorio y datos. Conservar respuestas compatibles y comprobar accesos denegados, reintentos y concurrencia según corresponda.

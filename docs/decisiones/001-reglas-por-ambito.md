@@ -6,12 +6,14 @@
 
 ## Flujo para quien pide un cambio
 
-1. **Pedido y alcance.** Identificar la intención, las pantallas afectadas y qué debe mantenerse. Si se pide un análisis, esperar autorización para editar. Una orden que autoriza explícitamente el cambio ya es suficiente.
+1. **Pedido y alcance.** Identificar la intención y las pantallas afectadas. Aplicar la lectura de [AGENTS.md](../../AGENTS.md) antes de recomendar cambios, incluso para un análisis sin edición. Si se pide un informe, entregar el informe sin modificar la aplicación. Una orden que autoriza explícitamente el cambio ya es suficiente.
 2. **Implementación y pruebas del equipo.** Consultar las reglas. Si una petición admite dos interpretaciones y una de ellas rompe un acuerdo, explicar la consecuencia y consultar únicamente ese punto. Si ya se decidió sustituir la regla, registrar motivo y alcance. Actualizar las pruebas correspondientes en la misma rama.
 3. **Validación del usuario.** Entregar el PR, las pruebas realizadas, las limitaciones y una forma concreta de probar la versión cuando corresponda. La validación del usuario complementa la del equipo. Señalar cualquier fallo que siga abierto.
 4. **Publicación.** La aprobación del cambio, la fusión y el pase son decisiones distintas. Seguir [el procedimiento de entrega](../reglas/entrega.md) ante la orden aplicable. Una intervención en producción requiere la instrucción expresa correspondiente.
 
-## Consultar antes de tocar archivos
+## Consultar antes del análisis y la edición
+
+Ejemplo de solo lectura. Para un TXT sobre el tamaño de Observaciones, consultar el diálogo y sus accesos en Leads, Eventos, Programas y Asistencia. Revisar por separado el historial integrado de Contactos. Así se distingue la decisión de tamaño pendiente del acuerdo de reutilizar la ventana. El selector trabaja con las rutas que explican el comportamiento aunque ningún archivo vaya a cambiar.
 
 Con Python 3.12 y Git, desde la raíz del proyecto, sin dependencias adicionales para el selector.
 

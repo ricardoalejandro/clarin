@@ -7,8 +7,9 @@ import sys
 
 RAIZ = Path(__file__).resolve().parents[2]
 AVISO = (
-    "Clarín · Antes de editar, consulta AGENTS.md y ejecuta desde la raíz "
-    "python3 -B scripts/qa/reglas.py leer <rutas>. Lee también las guías indicadas."
+    "Clarín · Antes de analizar, proponer o editar, incluso en solo lectura o para un TXT, "
+    "consulta AGENTS.md y ejecuta desde la raíz python3 -B scripts/qa/reglas.py leer "
+    "<rutas del producto>. Lee las reglas y cada SKILL.md indicado."
 )
 PENDIENTE = "No se pudo resumir todo el cambio. " + AVISO
 CABECERA = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", re.M)
@@ -17,7 +18,15 @@ REFERENCIA = re.compile(r"[-+] ([\w@./+\[\]-]+)")
 
 
 def relativa(cwd: Path, nombre: str) -> str | None:
-    if not re.fullmatch(r"[\w@./+\[\] -]+", nombre) or nombre.startswith("//"):
+    texto = nombre
+    if sys.platform == "win32":
+        texto = nombre.replace("\\", "/")
+        # Aceptar la unidad del repositorio solo en rutas absolutas locales.
+        if re.match(r"^[A-Za-z]:/", texto):
+            if texto[:2].casefold() != RAIZ.drive.casefold():
+                return None
+            texto = texto[2:]
+    if not re.fullmatch(r"[\w@./+\[\] -]+", texto) or texto.startswith("//"):
         return None
     try:
         ruta = (cwd / nombre).resolve().relative_to(RAIZ)
@@ -43,7 +52,7 @@ def resumen(parche: str, cwd: Path) -> str:
         return PENDIENTE
     # Ningún comando de la sesión se evalúa. Las rutas son argumentos tras --.
     resultado = subprocess.run(
-        [sys.executable, "-E", "-s", "-B", str(lector), "leer", "--resumen", "--", *rutas],
+        [sys.executable, "-E", "-s", "-X", "utf8", "-B", str(lector), "leer", "--resumen", "--", *rutas],
         cwd=RAIZ, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         encoding="utf-8", timeout=4,
     )

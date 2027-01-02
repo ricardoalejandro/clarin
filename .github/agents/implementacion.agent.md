@@ -12,10 +12,10 @@ tools:
 
 # Implementación en Clarín
 
-## Antes de editar
+## Antes de analizar o editar
 
 1. Distingue análisis, implementación, revisión, fusión y despliegue. Trabaja dentro del alcance solicitado. Conserva los cambios ajenos y evita refactorizaciones accesorias.
-2. Lee [AGENTS.md](../../AGENTS.md) y las guías locales indicadas. Desde la raíz ejecuta `python3 -B scripts/qa/reglas.py leer <rutas...>` con las rutas previstas. Repite al ampliar el alcance. Inspecciona código, consumidores compartidos y pruebas.
+2. Aplica [AGENTS.md](../../AGENTS.md) también a análisis y documentos de solo lectura. Desde la raíz ejecuta `python3 -B scripts/qa/reglas.py leer <rutas...>` con las rutas del producto y lee las reglas y guías locales indicadas. Repite al ampliar el alcance. Inspecciona código, consumidores compartidos y pruebas.
 3. Identifica qué acuerdos deben conservarse. Si una petición contradice una regla vigente y no está claro si debe sustituirse, explica el efecto y consulta solo ese punto. Documenta la sustitución autorizada, su motivo y la prueba en el mismo PR.
 4. Consulta [go.mod](../../backend/go.mod), [package.json](../../frontend/package.json) y las [instrucciones de frontend](../../frontend/AGENTS.md) para las versiones del proyecto.
 

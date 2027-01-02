@@ -2,7 +2,7 @@
 
 Las rutas de esta tabla parten de la raíz del repositorio. Aplicar también las guías que correspondan al propósito del trabajo, aunque una ruta sea nueva o se comparta.
 
-Before changing any area below, read the matching local skill completely:
+Antes de analizar o modificar un área, leer íntegramente las guías correspondientes según [el procedimiento general](../../AGENTS.md). Aplicarlo también a propuestas y documentos de solo lectura.
 
 - Visual design, layouts, controls, forms, tables, cards, sidebars, windows, dialogs, comboboxes, dates, overlays, drag interaction, motion, responsive behavior, or aesthetic consistency: `.codex/skills/clarin-interface-design-system/SKILL.md` plus the frontend, quality-assurance, and affected module skills.
 - Backend/API/services/repositories/domain/WhatsApp: `.codex/skills/clarin-backend-development/SKILL.md`
