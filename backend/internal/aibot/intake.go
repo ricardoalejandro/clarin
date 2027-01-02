@@ -54,6 +54,7 @@ var unsupportedReceipt = regexp.MustCompile(`(?i)\b(?:` +
 	`(?:inscrib[ií](?:mos)?|registr[eé]|reserv[eé]|agend[eé]|anot[eé]|cancel[eé]|guard[eé]|recib[ií]) (?:a|tu|su|sus|los|tus|la|el|tú)` +
 	`|(?:est[aá]s?|qued(?:as|a|aste|ó|aron)|fuiste|han sido|ya|plaza|cupo|vacante|inscripci[oó]n|reserva) (?:ya )?(?:reservad|confirmad|asegurad|inscrit|registrad|garantizad|agendad|guardad|anotad|cancelad)[oa]s?` +
 	`|(?:te|los|les|la|lo) (?:he |hemos |acabo de )?(?:inscrit[oa]s?|inscrib[ií](?:mos)?|registr[eé]|registramos|registrad[oa]s?|anot[eé]|anotamos)` +
+	`|reservas?[\s*_~]+(?:ya[\s*_~]+)?(?:(?:est[aá]n?|qued(?:a|ó|aron))[\s*_~]+)?(?:listas?|confirmadas?)` +
 	`|ya (?:tengo|tenemos) (?:ese dato|esos datos|tus datos|tu correo|tu nombre)` +
 	`|(?:datos|solicitud) (?:recibid[ao]s?|registrad[ao]s?|guardad[ao]s?))(?:$|[^\pL\pN_])`)
 
@@ -79,15 +80,31 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 			return clarifyIntake("¿Podrías precisar qué deseas solicitar?")
 		}
 		if o.Operation == "invite" {
-			return invitation(policy, p.RuntimeConversation, o, question, generated.Text)
+			if !p.RuntimeOfferPending && len(o.Participants) == 0 && o.Activity <= 1 {
+				if plan, ok := weekdayInvitation(policy, p.RuntimeConversation, question, obs.Formal); ok {
+					return modelInvitation(plan, obs.Presentation, p.RuntimeConversation, "")
+				}
+			}
+			return modelInvitation(invitation(policy, p.RuntimeConversation, o, question, generated.Text, obs.Formal), obs.Presentation, p.RuntimeConversation, generated.Text)
 		}
 		body := strings.TrimSpace(generated.Text)
 		// When the visitor also asked a question, the answer already opens
 		// the message. Go straight to the missing fields after that.
-		style := intakeStyle{institutional: p.Voice == domain.AcroVoiceID, formal: obs.Formal, plain: obs.Plain}
+		style := intakeStyle{institutional: p.Voice == domain.AcroVoiceID, formal: obs.Formal, plain: obs.Plain, neutral: obs.Neutral}
+		if o.Operation == "status" || len(o.Participants) == 1 && o.Participants[0].Role == "primary" && (o.Operation == "start" || o.Operation == "accept" || o.Operation == "supply" || o.Operation == "all_dates") {
+			style.presentation = obs.Presentation
+		}
 		warmOpening := style.institutional && body == "" && !obs.Neutral && !obs.Plain
 		plan := resolveObservation(policy, p.RuntimeConversation, question, p.RuntimeOfferPending, o, warmOpening, style)
 		safeBody := body != "" && !unsupportedReceipt.MatchString(body) && !privateRecallDataInReply(body)
+		if safeBody && (bookingClaim.MatchString(body) || reminderClaim.MatchString(body) || incompatibleBooking.MatchString(body)) {
+			for _, change := range plan.Changes {
+				if plan.People[change.Slot].Reserved {
+					safeBody = false
+					break
+				}
+			}
+		}
 		if safeBody && !plan.Reply.Clarification && !domain.SafeAIBotText(body+"\n"+plan.Reply.Text, 1100) && style.institutional && !style.plain {
 			// Recompose without decoration before giving up the public answer.
 			style.plain = true
@@ -116,6 +133,11 @@ func ResolveTurn(p domain.AIBotProfile, generated domain.AIBotReply, question st
 	}
 	if decision.HandoffReason == "" && !decision.Handoff && unsupportedReceipt.MatchString(decision.Text) {
 		return clarifyIntake("No puedo confirmar una gestión ni garantizar una plaza. ¿Qué te gustaría consultar?")
+	}
+	if decision.Clarification && !p.RuntimeOfferPending && decision.HandoffReason == "" && !decision.AwaitingConfirmation {
+		if plan, ok := weekdayInvitation(p.EffectiveRequestPolicy(), p.RuntimeConversation, question, obs.Formal); ok {
+			return plan
+		}
 	}
 	return TurnPlan{Reply: decision}
 }
@@ -573,6 +595,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 	plan := TurnPlan{Intake: true}
 	var parts []string
 	newReceipts := 0
+	booking, manualReminder := automaticBooking(policy, c, key)
 	offers := map[string][]int{}
 	mobileAlreadyOffered := slices.ContainsFunc(c.People, func(v domain.AIRequestPerson) bool {
 		return (v.Activity == key || v.Activity == policy.Purpose) && (slices.Contains(v.Offered, "mobile") || slices.Contains(v.Declined, "mobile") || v.Fields["mobile"] != "")
@@ -603,6 +626,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			}
 			if r.Kind != "cancellation" {
 				r.Kind, r.State = "cancellation", "pending"
+				r.ManualReminder = false
 				changes[i].Progress = true
 			}
 		} else if len(missing(policy, *r)) == 0 && progress {
@@ -610,8 +634,14 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 				r.Kind = "change"
 			}
 			r.State = "pending"
+			// A policy change alone must never turn a previous request into
+			// a reservation. A date correction has to qualify independently.
+			if before.State == "" || before.State == "draft" || before.Session != r.Session || !slices.Equal(before.ExtraDates, r.ExtraDates) {
+				r.Reserved = booking && r.Kind != "cancellation" && activeRequestSession(policy, *r, c)
+				r.ManualReminder = r.Reserved && manualReminder && (r.ChannelConsent == nil || *r.ChannelConsent)
+			}
 		}
-		if r.Kind != "cancellation" {
+		if r.Kind != "cancellation" && !r.Reserved && !booking {
 			for _, k := range policy.Optional {
 				if r.Fields[k] != "" || slices.Contains(r.Offered, k) || slices.Contains(r.Declined, k) || k == "mobile" && (c.Phone != "absent" || mobileAlreadyOffered) {
 					continue
@@ -641,6 +671,12 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 			plan.Question = "fields"
 		case r.Kind == "cancellation" && r.State == "pending":
 			parts = append(parts, label+style.address("Tu", "Su")+" pedido de cancelación queda pendiente de revisión por el equipo.")
+		case r.Reserved && r.Kind != "cancellation":
+			if msg := approvedCopy(style.presentation, "reserved", *r, c, ""); len(positions) == 1 && r.Role == "primary" && !before.Reserved && msg != "" && activeRequestSession(policy, *r, c) {
+				parts = append(parts, msg)
+			} else {
+				parts = append(parts, label+style.bookingStatus(policy, *r, c))
+			}
 		case r.State == "reviewed":
 			parts = append(parts, label+"El equipo ya revisó la solicitud. La revisión no confirma una plaza.")
 		case before.State == "pending" && !progress:
@@ -693,7 +729,7 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	msg := strings.Join(parts, "\n")
-	if warmOpening && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
+	if warmOpening && style.presentation.When != "collect" && c.Presented && len(c.People) == 0 && len(positions) == 1 && strings.HasPrefix(plan.Question, "fields") {
 		if style.formal {
 			msg = "Con mucho gusto. " + msg
 		} else {
@@ -701,6 +737,10 @@ func resolveObservation(policy *domain.AIRequestPolicy, c domain.AIConversationC
 		}
 	}
 	if !domain.SafeAIBotText(msg, 1090) {
+		if style.presentation.Message != "" {
+			style.presentation = domain.AIRequestPresentation{}
+			return resolveObservation(policy, c, question, pending, original, false, style)
+		}
 		if warmOpening || (style.institutional && !style.plain) {
 			style.plain = true
 			return resolveObservation(policy, c, question, pending, original, false, style)

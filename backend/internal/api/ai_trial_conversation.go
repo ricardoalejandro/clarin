@@ -123,6 +123,10 @@ func (state trialConversation) attach(cipher *whatsappcloud.TokenCipher, scope [
 		sample := make([]fiber.Map, 0, len(state.People))
 		for _, row := range state.People {
 			item := fiber.Map{"role": row.Role, "state": row.State, "kind": row.Kind, "activity": row.Title, "session": row.DateLabels(), "fields": row.Fields}
+			if row.Reserved {
+				item["reserved"] = true
+				item["manual_reminder"] = row.ManualReminder
+			}
 			if row.ChannelConsent != nil {
 				item["channel_consent"] = *row.ChannelConsent
 			}

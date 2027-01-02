@@ -107,11 +107,12 @@ function Contents({ kind, p, pictures }: { kind: SectionKey; p: Profile; picture
       {p.articles?.map(a => <Detail key={a.id} title={a.title} disabled={a.disabled}>
         {[a.text, a.from && 'Desde ' + a.from, a.until && 'Hasta ' + a.until, a.image_id && ('Con imagen' + (a.send_when ? ' · ' + a.send_when : ''))].filter(Boolean).join('\n')}
       </Detail>)}
-      {p.sessions?.map(s => <Detail key={s.id} title={s.title} disabled={s.disabled}>{[s.starts_at.replace('T', ' '), s.location].filter(Boolean).join(' · ')}</Detail>)}
+      {p.sessions?.map(s => <Detail key={s.id} title={s.title} disabled={s.disabled}>{[s.starts_at.replace('T', ' '), s.location,
+        s.auto_reserve ? 'Reserva automática' : 'Revisión del equipo', s.manual_reminder && 'Recordatorio a cargo del equipo'].filter(Boolean).join(' · ')}</Detail>)}
     </>
     case 'images': return <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       {pictures?.map((picture, i) => <figure key={i} className="space-y-1">
-        {/* Only locally uploaded, signed, server-validated JPEG and PNG image data. */}
+        {/* Only server-validated JPEG and PNG data, never file-provided URLs. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={picture.src} alt={picture.label} className="aspect-square w-full rounded-xl border border-slate-200 bg-slate-50 object-contain" />
         <figcaption className="truncate text-xs text-slate-600">{picture.label}</figcaption>

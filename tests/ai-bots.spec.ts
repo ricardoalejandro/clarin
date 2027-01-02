@@ -2056,6 +2056,72 @@ test('Agentes · copiar solo la voz en móvil no cambia el horario, la publicaci
   app.verify()
 })
 
+for (const width of [375, 1440]) test('Agentes · revisar copia externa sin tocar el agente publicado a ' + width + ' px', async ({ page }) => {
+  const app = await openStudio(page, width)
+  const source = app.data.bots[0]
+  const before = structuredClone(source)
+  const sections = { knowledge: { text: 'Los talleres locales se atienden los sábados.' } }
+  const file = { format: 'clarin-agent', schema_version: 1, sections, signature: 'external-fixture' }
+  const draft = { ...profile, name: 'Mi copia', knowledge: sections.knowledge.text }
+  const calls: string[] = []
+  await page.route('**/api/ai-bots/transfer/**', route => {
+    const req = route.request()
+    const body = req.postDataJSON()
+    expect(body.file).toEqual(file)
+    if (!body.external_copy) {
+      expect(body.target.bot_id).toBe(source.id)
+      calls.push('reject')
+      return route.fulfill({ status: 422, json: { success: false, account_id: account, external_available: true } })
+    }
+    expect(body.target).toEqual({ revision: 0, key_revision: 1 })
+    const ok = { success: true, account_id: account, external_copy: true }
+    if (!body.selection.sections.length) {
+      calls.push('inspect')
+      return route.fulfill({ json: { ...ok, sections, available: ['knowledge'] } })
+    }
+    expect(body.selection).toMatchObject({ sections: ['knowledge'], replace: [] })
+    expect(body.name).toBe(draft.name)
+    if (req.url().endsWith('/preview')) {
+      calls.push('compare')
+      return route.fulfill({ json: { ...ok, draft, token: 'review-fixture' } })
+    }
+    expect(body).toMatchObject({ reviewed_external: true, token: 'review-fixture' })
+    calls.push('confirm')
+    if (width === 375) app.payload.encryption_ready = false
+    app.data.bots.push({ ...source, profile: draft, id: 'copy', publication: null, revision: 1, tested: false })
+    return route.fulfill({ json: { ...ok, bot_id: 'copy' } })
+  })
+  await button(page, 'Importar o exportar agente').click()
+  await button(page, 'Importar archivo').click()
+  await page.getByLabel('Elegir archivo de agente').setInputFiles({
+    name: 'agente.clarin-agent (1).json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)),
+  })
+  await button(page, 'Revisar como copia externa').click()
+  await page.getByLabel('Nombre del nuevo agente').fill(draft.name)
+  await expect(page.getByLabel('Destino del archivo')).toHaveCount(0)
+  await button(page, 'Seleccionar todo').click()
+  await button(page, 'Comparar').click()
+  const review = page.getByRole('dialog', { name: 'Revisar cambios' })
+  await expect(review).toBeVisible()
+  await review.getByText('Información verificada', { exact: true }).click()
+  await expect(review.getByText(draft.knowledge)).toBeVisible()
+  expect(await review.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await expect(button(page, 'Crear borrador')).toBeDisabled()
+  expect(calls).toEqual(['reject', 'inspect', 'compare'])
+  await review.getByRole('checkbox', { name: /He revisado el contenido/ }).check()
+  await button(page, 'Crear borrador').click()
+  await expect(review).toBeHidden()
+  await expect(page.getByText(/Borrador guardado\. Revisa/)).toBeVisible()
+  if (width === 375) {
+    await button(page, 'Cerrar aviso').click()
+    await expect(page.getByText(/El servidor debe habilitar el cifrado para usar OpenAI/)).toBeVisible()
+  }
+  expect(calls).toEqual(['reject', 'inspect', 'compare', 'confirm'])
+  expect(source).toEqual(before)
+  expect(app.actions).toEqual([])
+  app.verify()
+})
+
 for (const width of [320, 375, 1024, 1440]) test('Solicitud privada guiada con acompañante y agenda a ' + width + ' px', async ({ page }) => {
   const studio = await openStudio(page, width, 'intake')
   const trial = nav(page, /Prueba/)

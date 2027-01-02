@@ -58,18 +58,28 @@ func (s *Server) aiExport(c *fiber.Ctx) error {
 }
 
 type aiTransferPlan struct {
-	Operation uuid.UUID                `json:"operation_id"`
-	Target    repository.AIDraftTarget `json:"target"`
-	Name      string                   `json:"name,omitempty"`
-	Selection agentfile.Selection      `json:"selection"`
+	Operation    uuid.UUID                `json:"operation_id"`
+	Target       repository.AIDraftTarget `json:"target"`
+	Name         string                   `json:"name,omitempty"`
+	Selection    agentfile.Selection      `json:"selection"`
+	ExternalCopy bool                     `json:"external_copy,omitempty"`
 }
 type aiTransferInput struct {
 	aiTransferPlan
-	File  agentfile.File `json:"file"`
-	Token string         `json:"token,omitempty"`
+	File             agentfile.File `json:"file"`
+	Token            string         `json:"token,omitempty"`
+	ReviewedExternal bool           `json:"reviewed_external,omitempty"`
 }
 
 func (body aiTransferInput) fingerprint() string {
+	if body.ExternalCopy {
+		// Foreign signatures cannot stand in for a digest of the contents.
+		// Bind even unselected sections and binary data to this review.
+		return agentfile.Fingerprint(struct {
+			Plan aiTransferPlan
+			File agentfile.File
+		}{body.aiTransferPlan, body.File})
+	}
 	return agentfile.Fingerprint(struct {
 		Plan      aiTransferPlan
 		Signature string
@@ -102,18 +112,31 @@ func (s *Server) aiTransfer(confirm bool) fiber.Handler {
 			(body.Target.BotID != uuid.Nil && body.Name != "") {
 			return agentFileError(c, agentfile.Invalid)
 		}
-		if err := body.File.Verify(s.cfg.JWTSecret); err != nil {
-			return agentFileError(c, err)
+		inspect := len(body.Selection.Sections) == 0
+		verify := body.File.Verify(s.cfg.JWTSecret)
+		if body.ExternalCopy {
+			if verify == nil || body.Target.BotID != uuid.Nil || body.Target.Revision != 0 ||
+				len(body.Selection.Replace) != 0 || confirm != body.ReviewedExternal || body.File.ValidateExternal() != nil {
+				return agentFileError(c, agentfile.Invalid)
+			}
+		} else if verify != nil {
+			// Never downgrade a signed import automatically. Only inspection
+			// can offer a separate, untrusted copy. Return no unverified data.
+			if inspect && !confirm && body.File.ValidateExternal() == nil {
+				return c.Status(422).JSON(fiber.Map{"success": false, "account_id": actor.Account,
+					"external_available": true, "error": "No se pudo verificar el origen del archivo. Puede proceder de otra instalación o haber sido modificado."})
+			}
+			return agentFileError(c, verify)
 		}
 		ctx, cancel := context.WithTimeout(c.Context(), 60*time.Second)
 		defer cancel()
-		inspect := len(body.Selection.Sections) == 0
 		body.Name = strings.TrimSpace(body.Name)
 		digest := body.fingerprint()
 		if confirm && (inspect || !scope.Valid(s.cfg.JWTSecret, false, digest, body.Token, time.Now())) {
 			return aiBad(c, 409, "Cambió la selección o caducó la comparación. Vuelve a comparar antes de importar.")
 		}
-		op := repository.AIDraftImport{Target: body.Target}
+		op := repository.AIDraftImport{Target: body.Target, ExternalCopy: body.ExternalCopy,
+			ExternalVoice: body.ExternalCopy && body.Selection.Has(agentfile.Voice)}
 		if confirm {
 			op.Operation = body.Operation
 			op.Fingerprint = digest
@@ -126,6 +149,24 @@ func (s *Server) aiTransfer(confirm bool) fiber.Handler {
 			return aiDraftSaved(c, state.ReplayID)
 		}
 		out := fiber.Map{"success": true, "account_id": actor.Account}
+		if body.ExternalCopy {
+			out["external_copy"] = true
+			// A foreign file grants neither the catalog nor authority to
+			// promise reservations. These require local, deliberate choices.
+			if body.File.Sections.Voice != nil && !state.CatalogEnabled {
+				body.File.Sections.Voice = nil
+				out["voice_excluded"] = true
+				if len(body.File.Available()) == 0 {
+					return aiBad(c, 422, "El archivo solo incluye la voz de Nueva Acrópolis. Pide que habiliten su plantilla en esta cuenta.")
+				}
+			}
+			if agenda := body.File.Sections.Agenda; agenda != nil {
+				for i := range agenda.Sessions {
+					agenda.Sessions[i].AutoReserve = false
+					agenda.Sessions[i].ManualReminder = false
+				}
+			}
+		}
 		var images []repository.AIImage
 		if inspect || body.Selection.Has(agentfile.Images) {
 			images, err = inspectTransferImages(actor, body.File.Assets)

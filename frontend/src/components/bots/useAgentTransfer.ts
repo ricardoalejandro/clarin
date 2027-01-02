@@ -35,6 +35,12 @@ export function useAgentTransfer(account: string, user: string, onAccessFailure:
       })
       if (active.current !== task || !mounted.current) return
       if (onAccessFailure(result, { action: write ? 'save' : 'load' })) return
+      // A rejected signature is never a successful inspection. Keep only the
+      // invitation to start a separate, explicitly reviewed new draft.
+      if (!task.signal.aborted && !write && path === '/transfer/preview' && result.status === 422 &&
+          result.data?.account_id === account && result.data.external_available === true) {
+        return { external_available: true } as TransferResult
+      }
       if (task.signal.aborted || !result.success || result.data?.success !== true || result.data.account_id !== account) {
         const uncertain = write && (task.signal.aborted || !result.status || result.status >= 500 && result.status !== 507)
         setError(uncertain ? 'No se pudo confirmar el guardado. Vuelve a intentar sin cambiar la selección o actualiza la lista de agentes.'

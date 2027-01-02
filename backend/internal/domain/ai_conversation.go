@@ -12,9 +12,16 @@ import (
 type AIObservation struct {
 	Follow   AIFollowSignal
 	Proposal string
-	Neutral  bool
-	Formal   bool
-	Plain    bool
+	// Conditional copy from the same model turn. Never authorizes a write.
+	Presentation AIRequestPresentation
+	Neutral      bool
+	Formal       bool
+	Plain        bool
+}
+
+type AIRequestPresentation struct {
+	When    string `json:"when"`
+	Message string `json:"message"`
 }
 
 // The working snapshot is built separately for a private rehearsal or a
@@ -46,6 +53,9 @@ type AIRecall struct {
 // One row per participant, keyed by a local ID rather than customer data.
 // Only the encrypted private-trial envelope serializes this type as a whole.
 type AIRequestPerson struct {
+	// The operator's review state is independent of the customer's reservation.
+	Reserved       bool              `json:"reserved,omitempty"`
+	ManualReminder bool              `json:"manual_reminder,omitempty"`
 	ExtraDates     []AIRequestDate   `json:"extra_dates,omitempty"`
 	ChannelConsent *bool             `json:"channel_consent,omitempty"`
 	ID             string            `json:"id,omitempty"`

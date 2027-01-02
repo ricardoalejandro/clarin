@@ -29,7 +29,8 @@ func participantLabel(r domain.AIRequestPerson, i int) string {
 }
 
 type intakeStyle struct {
-	institutional, formal, plain bool
+	presentation                          domain.AIRequestPresentation
+	institutional, formal, plain, neutral bool
 }
 
 // Only select between local phrases. Never rewrite the operator's text,
@@ -88,6 +89,9 @@ func askMissingStyled(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c dom
 	intro, question := "", style.address("¿Me compartes ", "¿Me comparte ")
 	if first {
 		intro, question = style.intakePurpose(p, r), style.address("¿me compartes ", "¿me comparte ")
+		if automatic, _ := automaticBooking(p, c, r.Activity); automatic {
+			intro = style.bookingIntro(r)
+		}
 	}
 	msg := intro + question + humanList(pending) + "?"
 	if len(fields) == 1 && fields[0] == "participation_date" && len(available) > 1 {
@@ -102,6 +106,9 @@ func askMissingStyled(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c dom
 		if first {
 			msg = intro + "¿qué fecha " + verb + "?"
 		}
+	}
+	if text := approvedCopy(style.presentation, "collect", r, c, humanList(pending)); text != "" {
+		msg = text
 	}
 	if len(available) > 0 && len(available) <= domain.MaxEventSessions {
 		marker := "\n• "
@@ -195,6 +202,9 @@ func currentRequestDate(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c d
 }
 
 func (style intakeStyle) firstReceipt(p *domain.AIRequestPolicy, r domain.AIRequestPerson, c domain.AIConversationContext, single bool) string {
+	if msg := approvedCopy(style.presentation, "received", r, c, ""); single && !r.Reserved && msg != "" {
+		return msg
+	}
 	if p.Purpose != "event_interest" {
 		return "Recibí la solicitud para que el equipo la revise."
 	}
@@ -342,8 +352,12 @@ func (style intakeStyle) requestedDates(p *domain.AIRequestPolicy, c domain.AICo
 }
 
 func (style intakeStyle) groupStatus(p *domain.AIRequestPolicy, c domain.AIConversationContext, people []domain.AIRequestPerson) TurnPlan {
-	var pending, reviewed, incomplete int
+	var pending, reviewed, incomplete, reserved int
 	for _, r := range people {
+		if r.Reserved && r.Kind != "cancellation" && currentRequestDate(p, r, c) != "" {
+			reserved++
+			continue
+		}
 		switch r.State {
 		case "pending":
 			pending++
@@ -360,6 +374,7 @@ func (style intakeStyle) groupStatus(p *domain.AIRequestPolicy, c domain.AIConve
 		count     int
 		one, many string
 	}{
+		{reserved, "reserva confirmada", "reservas confirmadas"},
 		{pending, "pendiente de revisión", "pendientes de revisión"},
 		{reviewed, "revisada por el equipo", "revisadas por el equipo"},
 		{incomplete, "con datos por completar", "con datos por completar"},
@@ -380,7 +395,9 @@ func (style intakeStyle) groupStatus(p *domain.AIRequestPolicy, c domain.AIConve
 			lines = full
 		}
 	}
-	lines = append(lines, note)
+	if reserved == 0 {
+		lines = append(lines, note)
+	}
 	return TurnPlan{Intake: true, Reply: domain.AIBotReply{Text: strings.Join(lines, "\n")}}
 }
 
@@ -400,6 +417,16 @@ func (style intakeStyle) statusFor(p *domain.AIRequestPolicy, c domain.AIConvers
 		out.Reply.Text = style.address("El equipo revisó tu pedido de cancelación. Puedo ayudarte a consultar el resultado.", "El equipo revisó su pedido de cancelación. Puedo ayudarle a consultar el resultado.")
 	case r.Kind == "cancellation":
 		out.Reply.Text = "El pedido de cancelación sigue pendiente de revisión por el equipo."
+	case r.Reserved:
+		// A status read must not make a new promise of a reminder.
+		r.ManualReminder = false
+		if activeRequestSession(p, r, c) {
+			out.Reply.Text = approvedCopy(style.presentation, "reserved", r, c, "")
+		}
+		if out.Reply.Text == "" {
+			out.Reply.Text = style.bookingStatus(p, r, c)
+		}
+		return out
 	case r.State == "reviewed":
 		out.Reply.Text = "El equipo revisó la solicitud" + date + ". Esto no confirma una plaza."
 	default:

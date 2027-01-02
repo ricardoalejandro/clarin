@@ -278,6 +278,14 @@ func applyVersioned(ctx context.Context, db *pgxpool.Pool, revision string, allo
 // Each migration must supply a read-only query returning one boolean. It runs
 // before the transaction commits, and again on subsequent status checks.
 var migrationChecks = map[string]string{
+	"202701090001_ai_request_reservations": `SELECT count(*)=2 AND EXISTS (
+        SELECT FROM pg_constraint WHERE conrelid=to_regclass('ai_chat_requests')
+        AND conname='ai_request_reservation_valid' AND contype='c' AND convalidated
+        AND pg_get_expr(conbin,conrelid) LIKE '%manual_reminder%reserved%state%session_id%participation_date%')
+        FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+        WHERE a.attrelid=to_regclass('ai_chat_requests') AND a.attname IN('reserved','manual_reminder')
+          AND NOT a.attisdropped AND a.attnotnull AND a.atttypid='boolean'::regtype
+          AND a.attgenerated='' AND pg_get_expr(d.adbin,d.adrelid)='false'`,
 	"202701080001_event_sessions": eventSessionsCheck,
 	"202701080003_ai_suggestions": aiSuggestionsMigrationCheck,
 	"202701080004_ai_followups": `SELECT to_regclass('ai_agent_followups') IS NOT NULL

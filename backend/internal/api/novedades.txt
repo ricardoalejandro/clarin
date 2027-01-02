@@ -1,3 +1,10 @@
+## 2027-01-02 · v1.0.87
+
+### Clarín Agents
+- En Agenda puedes confirmar reservas de una actividad al recibir los datos obligatorios. La IA redacta el cierre con tus instrucciones y ejemplos. En Chats puedes distinguir la reserva de la revisión del equipo.
+- Si alguien elige un día concreto y acepta participar, el agente conserva esa fecha y pide los datos que falten.
+- Si no se reconoce el origen de un archivo de agente, puedes revisar su contenido y crear un borrador independiente. Las reservas y los recordatorios se habilitan por separado.
+
 ## 2027-01-02 · v1.0.85
 
 ### Observaciones

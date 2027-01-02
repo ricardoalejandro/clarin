@@ -50,7 +50,7 @@ Usar 970 caracteres de personalidad, 11 instrucciones de 5303 caracteres en conj
 
 - F2.01 Presentarse y responder al inicio. Mantener el trato sin repetir saludos ni datos.
 - F2.02 Separar dos solicitudes, corregir solo la fecha de la persona indicada y continuar atendiendo.
-- F2.03 Diferenciar pendiente, fallo de guardado y revisión. Evitar promesas de plaza.
+- F2.03 Diferenciar pendiente, fallo de guardado y revisión. Solo una [reserva local autorizada y guardada](reservas-agente.md) permite confirmar la reserva.
 - F2.04 Respetar sobriedad y peticiones sin emojis. Mantener la voz propia de otros perfiles.
 - F2.05 Mantener el texto aprobado y ejecutar cada efecto una sola vez. Diferenciar fallo previo de imagen de entrega incierta.
 - F2.06 Evitar duplicar el gesto inicial y conservar los posteriores. Priorizar adjunto, fecha y pregunta sobre adornos.

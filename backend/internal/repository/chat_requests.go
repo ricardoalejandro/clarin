@@ -78,6 +78,8 @@ type ChatRequestFields struct {
 }
 
 type ChatRequest struct {
+	Reserved       bool              `json:"reserved,omitempty"`
+	ManualReminder bool              `json:"manual_reminder,omitempty"`
 	ChannelConsent *bool             `json:"channel_consent,omitempty"`
 	Dates          []string          `json:"participation_dates,omitempty"`
 	ID             uuid.UUID         `json:"id"`
@@ -127,7 +129,7 @@ const chatRequestDeviceSQL = `COALESCE(NULLIF(TRIM(d.name),''), NULLIF(d.phone,'
 const chatRequestAgentSQL = `COALESCE(NULLIF(TRIM(b.profile->>'name'),''),'Agente anterior')`
 const chatRequestProjectionSQL = `SELECT r.id,r.chat_id,COALESCE(NULLIF(TRIM(ct.name),''),NULLIF(TRIM(c.name),''),'Conversación'),
 	r.device_id,` + chatRequestDeviceSQL + `,d.provider,r.bot_id,` + chatRequestAgentSQL + `,
-	r.group_id,r.activity_name,COALESCE(r.session_label,''),r.extra_dates,r.channel_consent,r.role,r.fields,r.state,r.kind,r.revision,r.updated_at,r.reviewed_at,
+	r.group_id,r.activity_name,COALESCE(r.session_label,''),r.extra_dates,r.channel_consent,r.reserved,r.manual_reminder,r.role,r.fields,r.state,r.kind,r.revision,r.updated_at,r.reviewed_at,
 	COALESCE(reviewer.display_name,''),
 	COALESCE((SELECT m.status FROM messages m WHERE m.account_id=r.account_id AND m.id=r.notice_outgoing_id
 		AND m.chat_id=r.chat_id AND m.device_id=r.device_id AND m.is_from_me AND m.status IN ('delivered','read','failed')
@@ -139,7 +141,7 @@ const chatRequestProjectionSQL = `SELECT r.id,r.chat_id,COALESCE(NULLIF(TRIM(ct.
 func scanChatRequest(row pgx.Row) (item ChatRequest, err error) {
 	var extra []domain.AIRequestDate
 	err = row.Scan(&item.ID, &item.ChatID, &item.ChatName, &item.DeviceID, &item.DeviceName, &item.Provider, &item.BotID, &item.AgentName,
-		&item.GroupID, &item.ActivityName, &item.SessionLabel, &extra, &item.ChannelConsent, &item.Role, &item.Fields, &item.State, &item.Kind, &item.Revision, &item.UpdatedAt,
+		&item.GroupID, &item.ActivityName, &item.SessionLabel, &extra, &item.ChannelConsent, &item.Reserved, &item.ManualReminder, &item.Role, &item.Fields, &item.State, &item.Kind, &item.Revision, &item.UpdatedAt,
 		&item.ReviewedAt, &item.Reviewer, &item.Notice)
 	if len(extra) > 0 {
 		item.Dates = []string{item.Fields.ParticipationDate}

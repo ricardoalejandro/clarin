@@ -1,0 +1,16 @@
+{
+  "summary": "Reserva local por actividad, redacción condicional del agente y copia externa revisada de archivos de agentes.",
+  "services": ["backend", "mcp-file-egress", "frontend"],
+  "database": "expand",
+  "migrations": ["202701090001_ai_request_reservations"],
+  "configuration": [],
+  "storage": true,
+  "checks": [
+    "Aplicar la migración antes del backend. Comprobar los dos indicadores de reserva y recordatorio, ambos desactivados para solicitudes existentes.",
+    "Coordinar backend y auxiliar antes de habilitar la interfaz. Esperar el cierre de propuestas en curso y verificar salud, versión, cuotas y acceso al almacenamiento.",
+    "Con datos ficticios, comprobar prueba privada, revisión manual y reserva en Agenda. Confirmar que la validación fallida no anuncia éxito y que Sugerencia exige aprobación.",
+    "Probar una copia externa con imagen, revisar selección y verificar borrador sin publicación, reservas ni recordatorios activos. Comprobar reintento sin duplicados."
+  ],
+  "compatible": false,
+  "recovery": "Pausar los agentes afectados con autorización y conservar datos, archivos y operaciones. Evitar versiones anteriores que desconozcan las reservas. Comprobar manualmente envíos inciertos sin repetirlos. Corregir hacia delante con servicios compatibles."
+}

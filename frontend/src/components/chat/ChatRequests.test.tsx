@@ -87,6 +87,22 @@ describe('chat requests', () => {
   })
   afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
+  it('conserva la confirmación al revisar y distingue el recordatorio de un aviso fallido', async () => {
+    rows = [{ ...owner, reserved: true, manual_reminder: true, notice: 'failed' },
+      { ...guest, reserved: true, manual_reminder: true, kind: 'cancellation' }]
+    render(<Workspace />)
+    const view = within(panel())
+    expect(await view.findByText('Reserva confirmada')).toBeVisible()
+    expect(view.getByText('Recordatorio manual')).toBeVisible()
+    expect(view.getByText(/No se pudo enviar el aviso/)).toBeVisible()
+    fireEvent.click(view.getByRole('button', { name: 'Ver datos de Elena Prado' }))
+    expect(view.getByText(/A cargo del equipo/)).toBeVisible()
+    fireEvent.click(view.getByRole('button', { name: 'Marcar revisada la solicitud de Elena Prado' }))
+    expect(await view.findByText('Revisada')).toBeVisible()
+    expect(view.getByText('Reserva confirmada')).toBeVisible()
+    expect(attempts).toHaveLength(1)
+  })
+
   it.each([true, false])('keeps the dates and WhatsApp decision together for one participant (%s)', async (allowed) => {
     rows = [{ ...owner, participation_dates: ['2031-01-18', '2031-01-22'], channel_consent: allowed,
       session_label: 'Sábado 18 de enero · 17:00 / Miércoles 22 de enero · 18:30' }]

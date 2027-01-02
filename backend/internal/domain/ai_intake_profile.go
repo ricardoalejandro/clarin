@@ -65,12 +65,14 @@ type AIKnowledgeEntry struct {
 // IDs are stable across time edits. A participant belongs to an activity
 // and can request another session without becoming a second person.
 type AIAgentSession struct {
-	ID         string `json:"id"`
-	ActivityID string `json:"activity_id"`
-	Title      string `json:"title"`
-	StartsAt   string `json:"starts_at"`
-	Location   string `json:"location,omitempty"`
-	Disabled   bool   `json:"disabled,omitempty"`
+	AutoReserve    bool   `json:"auto_reserve,omitempty"`
+	ManualReminder bool   `json:"manual_reminder,omitempty"`
+	ID             string `json:"id"`
+	ActivityID     string `json:"activity_id"`
+	Title          string `json:"title"`
+	StartsAt       string `json:"starts_at"`
+	Location       string `json:"location,omitempty"`
+	Disabled       bool   `json:"disabled,omitempty"`
 }
 
 type AIRequestPolicy struct {
@@ -248,6 +250,7 @@ func (p *AIBotProfile) validateLocalPolicy() error {
 	}
 	p.Sessions = slices.Clone(p.Sessions)
 	titles := map[string]string{}
+	booking := map[string][2]bool{}
 	moments := map[string]bool{}
 	for i := range p.Sessions {
 		s := &p.Sessions[i]
@@ -261,6 +264,14 @@ func (p *AIBotProfile) validateLocalPolicy() error {
 			return errors.New("Todas las sesiones de la actividad deben usar el mismo título.")
 		}
 		titles[s.ActivityID] = s.Title
+		mode := [2]bool{s.AutoReserve, s.ManualReminder}
+		if s.ManualReminder && !s.AutoReserve {
+			return errors.New("El aviso de recordatorio requiere reserva automática.")
+		}
+		if prev, exists := booking[s.ActivityID]; exists && prev != mode {
+			return errors.New("Todas las fechas de una actividad deben usar la misma configuración de reserva y recordatorio.")
+		}
+		booking[s.ActivityID] = mode
 		key := s.ActivityID + "/" + t.UTC().Format(time.RFC3339)
 		if moments[key] {
 			return errors.New("La actividad ya tiene una sesión a esa hora.")
