@@ -120,20 +120,23 @@ describe('Vista previa de observaciones en las listas de Eventos y Leads', () =>
 describe('Historial de la fila seleccionada', () => {
   const props = { name: 'Ana', onClose: vi.fn(), onObservationChange: vi.fn() }
 
-  it('carga las páginas de un lead bajo demanda y conserva el historial al refrescar la fila', async () => {
+  it.each([
+    { label: 'un lead', ids: { leadId: 'lead-1' }, endpoint: '/api/leads/lead-1/interactions?' },
+    { label: 'un participante', ids: { participantId: 'p', eventId: 'e', contactId: 'c' }, endpoint: '/api/interactions?participant_id=p&' },
+  ])('carga 201 notas de $label sin duplicarlas y conserva el historial al refrescar la fila', async ({ ids, endpoint }) => {
     const entries = Array.from({ length: 200 }, (_, index) => ({ ...second, id: String(index) }))
     const query = vi.spyOn(client, 'api')
       .mockResolvedValueOnce({ success: true, data: { success: true, interactions: entries } })
       .mockResolvedValueOnce({ success: true, data: { success: true, interactions: [entries[199], { ...second, id: 'older' }] } })
     const view = render(<ObservationListPreview entries={entries.slice(0, 5)} onHistory={vi.fn()} />)
     expect(query).not.toHaveBeenCalled()
-    view.rerender(<ObservationListHistory {...props} leadId="lead-1" />)
+    view.rerender(<ObservationListHistory {...props} {...ids} />)
     expect(await screen.findByText('Ana · 201 registros')).toBeVisible()
-    view.rerender(<ObservationListHistory {...props} leadId="lead-1" onObservationChange={vi.fn()} />)
+    view.rerender(<ObservationListHistory {...props} {...ids} onObservationChange={vi.fn()} />)
     expect(screen.getByText('Ana · 201 registros')).toBeVisible()
     expect(query.mock.calls.map(([url]) => url)).toEqual([
-      '/api/leads/lead-1/interactions?limit=200&offset=0',
-      '/api/leads/lead-1/interactions?limit=200&offset=200',
+      endpoint + 'limit=200&offset=0',
+      endpoint + 'limit=200&offset=200',
     ])
   })
 

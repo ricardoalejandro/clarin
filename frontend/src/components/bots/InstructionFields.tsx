@@ -178,7 +178,7 @@ export function InstructionFields({ instructions, onChange, onDesign, disabled, 
         const description = id + '-' + row.id
         const toggle = row.disabled ? 'Reanudar instrucción' : 'Pausar instrucción'
         const Toggle = row.disabled ? Play : Pause
-        return <li key={row.id} className="flex min-w-0 items-center p-1">
+        return <li key={row.id} data-design-row={row.id} className="flex min-w-0 items-center p-1">
           <button type="button" disabled={disabled} title="Editar instrucción"
             onClick={() => setAction({ mode: 'edit', row })}
             className="flex min-h-11 min-w-0 flex-1 items-start gap-2.5 rounded-xl p-2 text-left transition-colors hover:bg-slate-50 focus-visible:outline-emerald-700 disabled:opacity-50 motion-reduce:transition-none">

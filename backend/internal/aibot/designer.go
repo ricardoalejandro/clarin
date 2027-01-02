@@ -50,8 +50,8 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&result) != nil || decoder.Decode(&struct{}{}) != io.EOF ||
 		result.Changes == nil || result.Edits == nil || result.Additions == nil ||
-		len(result.Edits) > len(base.Instructions) || len(base.Instructions)+len(result.Additions) > domain.AIBotMaxInstructions {
-		return Design{}, ErrUnsafe
+		len(result.Edits) > len(base.Instructions) {
+		return Design{}, issue("unreadable")
 	}
 	current := base.Clone()
 	// Only content fields and instruction text are editable. Routing, the
@@ -60,7 +60,10 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 		"topics": &current.Topics, "boundaries": &current.Boundaries, "knowledge": &current.Knowledge, "handoff_prompt": &current.HandoffPrompt, "handoff_mode": &current.HandoffMode, "handoff_notice": &current.HandoffNotice}
 	for _, change := range result.Changes {
 		field, value := targets[change.Field], strings.TrimSpace(change.Value)
-		if field == nil || value == "" || (change.Field == "handoff_mode" && value != "confirm") ||
+		if field == nil {
+			return Design{}, issue("protected")
+		}
+		if value == "" || (change.Field == "handoff_mode" && value != "confirm") ||
 			(change.Field == "tone" && value == "inherit" && base.Voice == "") {
 			return Design{}, ErrUnsafe
 		}
@@ -72,7 +75,7 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 	edited := map[int]bool{}
 	for _, edit := range result.Edits {
 		if edit.Number < 1 || edit.Number > len(base.Instructions) || edited[edit.Number] {
-			return Design{}, ErrUnsafe
+			return Design{}, rowIssue("row", "instructions", 0)
 		}
 		edited[edit.Number] = true
 		current.Instructions[edit.Number-1].Text = edit.Text
@@ -83,7 +86,7 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 	changed := map[int]bool{}
 	for _, d := range result.Dialogues {
 		if d.Number == nil || *d.Number < 0 || *d.Number > len(base.Dialogues) || changed[*d.Number] {
-			return Design{}, ErrUnsafe
+			return Design{}, rowIssue("row", "dialogues", 0)
 		}
 		if *d.Number == 0 {
 			current.Dialogues = append(current.Dialogues, domain.AIAgentDialogue{ID: uuid.NewString(), Question: d.Question, Answer: d.Answer})
@@ -97,7 +100,7 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 	entries := map[int]bool{}
 	for _, entry := range result.Entries {
 		if entry.Number == nil || *entry.Number < 0 || *entry.Number > len(base.KnowledgeEntries) || entries[*entry.Number] || base.Knowledge != "" {
-			return Design{}, ErrUnsafe
+			return Design{}, rowIssue("row", "knowledge_entries", 0)
 		}
 		if *entry.Number == 0 {
 			current.KnowledgeEntries = append(current.KnowledgeEntries, domain.AIKnowledgeEntry{ID: uuid.NewString(), Title: entry.Title, Text: entry.Text})
@@ -108,27 +111,39 @@ func parseDesign(text string, base domain.AIBotProfile) (Design, error) {
 		}
 	}
 	if len(result.Requests) > 1 || (len(result.Requests) == 1 && !result.Requests[0].apply(&current)) {
-		return Design{}, ErrUnsafe
+		return Design{}, issue("policy")
 	}
 	proposal := Design{Message: result.Message, Profile: current,
 		ClarificationScope: strings.TrimSpace(result.ClarificationScope), ResolvedScope: strings.TrimSpace(result.ResolvedScope)}
-	if !proposal.ValidFor(base) {
-		return Design{}, ErrUnsafe
+	if err := proposal.ValidateFor(base); err != nil {
+		return Design{}, err
 	}
 	return proposal, nil
 }
 
 // ValidFor also guards the HTTP boundary if the designer implementation changes.
 func (d *Design) ValidFor(base domain.AIBotProfile) bool {
+	return d.ValidateFor(base) == nil
+}
+
+func (d *Design) ValidateFor(base domain.AIBotProfile) error {
+	if d.Profile.Model != base.Model || d.Profile.Voice != base.Voice || d.Profile.Avatar != base.Avatar || !slices.Equal(d.Profile.Sessions, base.Sessions) || !slices.Equal(d.Profile.EventIDs, base.EventIDs) || !slices.Equal(d.Profile.Articles, base.Articles) || d.Profile.MemoryEnabled != base.MemoryEnabled || d.Profile.ConversationContext != base.ConversationContext || d.Profile.FollowUp != base.FollowUp || d.Profile.Examples != base.Examples {
+		return issue("protected")
+	}
+	if e := proposalIssue(base, d.Profile); e != nil {
+		return e
+	}
+	if !d.validContent(base) {
+		return issue("invalid")
+	}
+	return nil
+}
+
+func (d *Design) validContent(base domain.AIBotProfile) bool {
 	if !domain.SafeAIBotText(d.Message, MaxTurnLength) || strings.TrimSpace(d.Message) == "" ||
 		!domain.SafeAIBotText(d.ClarificationScope, 100) || !domain.SafeAIBotText(d.ResolvedScope, 100) ||
-		d.Profile.ValidateDraft() != nil || d.Profile.Model != base.Model ||
-		d.Profile.Voice != base.Voice || !slices.Equal(d.Profile.Sessions, base.Sessions) ||
-		len(d.Profile.KnowledgeEntries) < len(base.KnowledgeEntries) ||
-		d.Profile.Avatar != base.Avatar || d.Profile.MemoryEnabled != base.MemoryEnabled ||
-		d.Profile.ConversationContext != base.ConversationContext || d.Profile.FollowUp != base.FollowUp ||
-		!slices.Equal(d.Profile.Articles, base.Articles) || !slices.Equal(d.Profile.EventIDs, base.EventIDs) ||
-		d.Profile.Examples != base.Examples || len(d.Profile.Dialogues) < len(base.Dialogues) ||
+		d.Profile.ValidateDraft() != nil || len(d.Profile.KnowledgeEntries) < len(base.KnowledgeEntries) ||
+		len(d.Profile.Dialogues) < len(base.Dialogues) ||
 		len(d.Profile.Instructions) < len(base.Instructions) {
 		return false
 	}

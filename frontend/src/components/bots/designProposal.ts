@@ -1,8 +1,8 @@
 import { sameFollow } from './followUp'
 import { sameContext, validContext } from './conversationContext'
-import { defaultBotModel, sameAgenda, type Profile } from './botStudio'
-import { instructionChanges, validInstructionProposal } from './instructions'
-import { policySignature, policySummary, validEntryProposal, validRequestProposal } from './designProfile'
+import { defaultBotModel, sameAgenda, type Profile, type Section } from './botStudio'
+import { instructionError, instructionChanges, validInstructionProposal } from './instructions'
+import { knowledgeError, policySignature, policySummary, validEntryProposal, validRequestProposal } from './designProfile'
 import type { Proposal } from './useBotWorkspace'
 
 const labels = {
@@ -63,6 +63,35 @@ export function dialogueError(profile: Profile) {
   return ''
 }
 
+// Count Unicode code points after trimming, as the server does. A browser
+// maxlength counts UTF-16 units and would truncate otherwise valid emojis.
+const textLimits = [
+  ['name', 64, 'profile', 'Nombre'],
+  ['personality', 1000, 'profile', 'Personalidad'],
+  ['topics', 1500, 'profile', 'Qué puede responder'],
+  ['boundaries', 1500, 'profile', 'Cuándo derivar'],
+  ['handoff_prompt', 500, 'handoff', 'Antes de derivar'],
+  ['handoff_notice', 500, 'handoff', 'Cuando acepta'],
+  ['examples', 2000, 'examples', 'Ejemplos anteriores'],
+] as const
+
+export function designInputIssue(profile: Profile): { section: Section; message: string } | undefined {
+  for (const [field, max, section, label] of textLimits) {
+    if (Array.from((profile[field] ?? '').trim()).length > max)
+      return { section, message: label + ' admite hasta ' + max + ' caracteres.' }
+  }
+  for (const article of profile.articles ?? []) {
+    if (Array.from(article.text.trim()).length > 3000 || Array.from((article.send_when ?? '').trim()).length > 300)
+      return { section: 'agenda', message: 'Usa hasta 3000 caracteres de contenido y 300 para indicar cuándo enviar la imagen.' }
+  }
+  const instructions = instructionError(profile.instructions ?? [])
+  if (instructions) return { section: 'instructions', message: instructions }
+  const examples = dialogueError(profile)
+  if (examples) return { section: 'examples', message: examples }
+  const knowledge = knowledgeError(profile)
+  if (knowledge) return { section: 'knowledge', message: knowledge }
+}
+
 export function validProposal(proposal: Proposal | undefined, input: Profile): proposal is Proposal {
   const next = proposal?.profile
   return (
@@ -97,6 +126,9 @@ export function validProposal(proposal: Proposal | undefined, input: Profile): p
         Object.hasOwn(labels, field)
     ) &&
     fields.every((field) => typeof next[field] === 'string' && (!input[field].trim() || !!next[field].trim())) &&
+    !/[\r\n\t]/.test(next.name) &&
+    textLimits.every(([field, limit]) =>
+        typeof (next[field] ?? '') === 'string' && Array.from((next[field] ?? '').trim()).length <= limit) &&
     input.avatar === next.avatar &&
     input.voice === next.voice &&
     input.examples === next.examples &&
@@ -132,11 +164,13 @@ export function validProposal(proposal: Proposal | undefined, input: Profile): p
       return (
         !input.dialogues?.some(
           (other) => other.id !== row.id && normalize(other.question) === normalize(row.question)
-        ) && (original ? original.id === row.id && !!original.disabled === !!row.disabled : !row.disabled)
+        ) && (original ? original.id === row.id && !!original.disabled === !!row.disabled && (!original.disabled || (row.question === original.question && row.answer === original.answer)) : !row.disabled)
       )
     }) &&
     validInstructionProposal(input.instructions, next.instructions) &&
     validEntryProposal(input, next) &&
+    (input.knowledge_entries ?? []).every((row, i) => !row.disabled ||
+      (next.knowledge_entries?.[i]?.text === row.text && next.knowledge_entries[i].title === row.title)) &&
     validRequestProposal(input, next)
   )
 }

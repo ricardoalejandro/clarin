@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
-import { designEngines, runDesign, type DesignAttempt } from './designRun'
+import { defaultDesignEngine, designEngines, runDesign, type DesignAttempt } from './designRun'
 import { botOptions } from './useBotWorkspace'
 
 vi.mock('@/lib/api', () => ({ api: vi.fn() }))
@@ -14,7 +14,7 @@ function configure(custom: Partial<DesignAttempt> = {}) {
   const progress = vi.fn()
   const fileError = vi.fn()
   const attempt: DesignAttempt = {
-    engine: designEngines[0],
+    engine: defaultDesignEngine,
     files: [],
     decisions: [],
     deep: false,
@@ -60,7 +60,7 @@ describe('Trabajo privado de diseño', () => {
 
   it('una reconexión consulta la misma operación sin repetir el POST ni reducir el esfuerzo', async () => {
     vi.useFakeTimers()
-    const { start, progress } = configure()
+    const { start, progress } = configure({ engine: designEngines[0] })
     request
       .mockResolvedValueOnce({ success: false })
       .mockImplementationOnce(async () => operation('designing', request.mock.calls[0][1]?.body))
@@ -100,11 +100,14 @@ describe('Trabajo privado de diseño', () => {
     expect(request).toHaveBeenCalledTimes(2)
   })
 
-  it('recupera un 502 del portal antes del 202 aunque el primer GET se adelante al registro', async () => {
+  it.each([
+    { success: false, status: 502, data: { error: 'gateway' } },
+    { success: true, status: 202, data: undefined },
+  ])('recupera HTTP $status sin cuerpo útil aunque el primer GET se adelante al registro', async response => {
     vi.useFakeTimers()
     const { start } = configure({ deep: true })
     request
-      .mockResolvedValueOnce({ success: false, status: 502 })
+      .mockResolvedValueOnce(response)
       .mockResolvedValueOnce({ success: false, status: 404 })
       .mockImplementationOnce(async () => operation('complete', request.mock.calls[0][1]?.body))
     const result = start()
@@ -116,7 +119,7 @@ describe('Trabajo privado de diseño', () => {
 
   it('no reintenta cuando Clarín ya explicó el rechazo ni cuando ha caducado la sesión', async () => {
     for (const rejection of [
-      { status: 503, data: { error: 'No se pudo abrir la clave' } },
+      { status: 503, data: { success: false, error: 'No se pudo abrir la clave' } },
       { status: 401, accessInterrupted: true },
       { status: 403 },
     ]) {
@@ -144,7 +147,7 @@ describe('Trabajo privado de diseño', () => {
     const { start, controller } = configure({ deep: true })
     request
       .mockImplementationOnce(async (_, o) => operation('reviewing', o?.body))
-      .mockResolvedValueOnce({ success: true })
+      .mockImplementationOnce(async () => operation('cancelled', request.mock.calls[0][1]?.body))
     const pending = start()
     await Promise.resolve()
     controller.abort()
@@ -157,10 +160,23 @@ describe('Trabajo privado de diseño', () => {
     })
     expect((await configure().start()).success).toBe(false)
   })
+  it('descarta un resultado ya calculado sin confundirlo con una cancelación', async () => {
+    const { start, controller } = configure()
+    request
+      .mockImplementationOnce(async (_, opts) => operation('designing', opts?.body))
+      .mockImplementationOnce(async () => operation('discarded', request.mock.calls[0][1]?.body))
+    const pending = start()
+    await Promise.resolve()
+    controller.abort()
+    expect((await pending).data).toEqual({ status: 'discarded', submitted: true })
+    expect(request.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('descarta un esfuerzo distinto, resultados sin operación y datos inválidos del servidor', async () => {
     for (const patch of [
       { operation_id: undefined },
-      { engine: designEngines[1] },
+      { engine: designEngines[0] },
       { success: false },
       { findings: {} },
     ]) {
@@ -174,4 +190,26 @@ describe('Trabajo privado de diseño', () => {
     }
     expect(request.mock.calls).toHaveLength(4)
   })
+})
+
+it('una desconexión en DELETE no se presenta como cancelación confirmada',async()=>{
+  const {start,controller}=configure()
+  request.mockImplementationOnce(async(_,o)=>operation('designing',o?.body))
+    .mockResolvedValueOnce({success:false,status:404})
+  const result=start()
+  await Promise.resolve()
+  controller.abort()
+  expect((await result).error).toMatch(/No pudimos confirmar si la consulta se detuvo/)
+  expect(request.mock.calls.filter(([,options])=>options?.method==='POST')).toHaveLength(1)
+})
+
+it('un 200 con estado fallido es terminal y no repite el envío',async()=>{
+  vi.useFakeTimers()
+  const {start}=configure()
+  request.mockImplementationOnce(async(_,o)=>operation('designing',o?.body))
+    .mockImplementationOnce(async()=>operation('failed',request.mock.calls[0][1]?.body))
+  const result=start()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect((await result).data?.status).toBe('failed')
+  expect(request).toHaveBeenCalledTimes(2)
 })

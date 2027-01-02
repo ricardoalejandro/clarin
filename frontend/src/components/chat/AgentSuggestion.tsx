@@ -1,5 +1,6 @@
 'use client'
 
+import { renderFormattedText, copyWhatsAppSelection } from '@/lib/whatsappFormat'
 import { useEffect, useRef, useState } from 'react'
 import { Check, Clock3, Image as Picture, Loader2, Pencil, RefreshCw, Send, Sparkles, Trash2, X } from 'lucide-react'
 import { apiBlob } from '@/lib/api'
@@ -78,7 +79,8 @@ export function AgentSuggestion({ draft, account, user, busy, compact, onAction,
     if (deadline <= Date.now()) { setExpired(true); return }
     if (!busy) onAction(action, action === 'approve' && changed ? text : undefined)
   }
-  const canSend = !busy && !!text.trim() && Array.from(text).length <= 1200 && (!draft.image_id || !!image || changed)
+  const overLimit = Array.from(text).length > 1200
+  const canSend = !busy && !!text.trim() && !overLimit && (!draft.image_id || !!image || changed)
   const label = changed ? 'Enviar edición' : 'Aprobar y enviar'
   if (expired) return <div role="status" className="mx-2 mb-1 flex items-center justify-between rounded-2xl bg-white px-4 text-xs text-slate-600 shadow-sm">
     La sugerencia venció. No se envió.
@@ -96,12 +98,13 @@ export function AgentSuggestion({ draft, account, user, busy, compact, onAction,
         : <span className="flex items-center gap-1 py-2 text-xs text-slate-600"><Picture aria-hidden size={15} />{imageError ? 'Imagen no disponible' : 'Cargando imagen…'}</span>)}
       {editing ? <textarea value={text} ref={editor} aria-label="Editar respuesta sugerida" disabled={busy} rows={3}
         className="max-h-[18dvh] min-w-0 flex-1 resize-none rounded-xl bg-slate-50 px-2 py-1 text-sm leading-5 outline-1 outline-violet-200 focus:outline-violet-500"
-        maxLength={1200} onChange={event => setText(event.target.value)} onKeyDown={event => {
+        aria-invalid={overLimit} onChange={event => setText(event.target.value)} onKeyDown={event => {
           event.stopPropagation()
           if (event.key === 'Escape' && !event.nativeEvent.isComposing) { setEditing(false); setText(draft.text); editButton.current?.focus() }
         }} />
-      : <p className="max-h-[min(15dvh,100px)] min-w-0 flex-1 overflow-y-auto overscroll-contain whitespace-pre-wrap text-sm leading-5 text-slate-800 [overflow-wrap:anywhere]">{draft.text}</p>}
+      : <div onCopy={copyWhatsAppSelection} className="max-h-[min(15dvh,100px)] min-w-0 flex-1 overflow-y-auto overscroll-contain whitespace-pre-wrap text-sm leading-5 text-slate-800 [overflow-wrap:anywhere]">{renderFormattedText(draft.text)}</div>}
     </div>
+    {editing && overLimit && <p role="alert" className="mt-1 text-xs text-rose-700">Acorta la respuesta a 1.200 caracteres para enviarla.</p>}
     {(draft.effect || changed) && <p className="mt-1 text-xs text-slate-500">{changed ? 'Se enviará solo el texto editado.' : draft.effect && effectCopy[draft.effect]}</p>}
     {discard ? <div className="flex min-h-11 items-center justify-between gap-1 text-xs">
       <span>¿Descartar esta sugerencia?</span>

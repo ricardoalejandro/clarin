@@ -342,7 +342,7 @@ func TestIntakeOneResponseCallNoToolsOrIdentifiers(t *testing.T) {
 	p.RuntimeConversation.People[0].ID = "private-participant-id"
 	p.RuntimeConversation.People[0].Group = "private-group-id"
 	calls := 0
-	answer := `{"intent":"answer","safety":"clear","text":"La charla es gratuita.","neutral":false,"media_index":0,"request":null}`
+	answer := `{"intent":"answer","safety":"clear","text":"La charla es gratuita.","neutral":true,"formal":true,"plain":true,"media_index":0,"request":null}`
 	rt := testTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		body, _ := io.ReadAll(req.Body)
@@ -363,7 +363,8 @@ func TestIntakeOneResponseCallNoToolsOrIdentifiers(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sample(answer)))}, nil
 	})
 	reply, err := respond(context.Background(), rt, "sk-"+strings.Repeat("q", 32), p, "¿Cuánto cuesta?", nil)
-	if err != nil || reply.Text != "La charla es gratuita." || calls != 1 {
+	if err != nil || reply.Text != "La charla es gratuita." || calls != 1 ||
+		!reply.Observation.Neutral || !reply.Observation.Formal || !reply.Observation.Plain {
 		t.Fatal(err, calls, reply)
 	}
 }
@@ -502,7 +503,7 @@ func TestIntakeCopyExplainsPurposeAndDoesNotAnnounceAPlace(t *testing.T) {
 	// The participant retains the old selected session. Neither the previous
 	// nor the new time can be asserted on behalf of the participant.
 	p.RuntimeConversation.Sessions[1].StartsAt = "2027-01-09T18:30:00-05:00"
-	revised := firstReceipt(p.RequestPolicy, receipt.People[0], p.RuntimeConversation, true)
+	revised := intakeStyle{}.firstReceipt(p.RequestPolicy, receipt.People[0], p.RuntimeConversation, true)
 	if strings.Contains(revised, "17:00") || strings.Contains(revised, "18:30") {
 		t.Fatal(revised)
 	}
@@ -721,7 +722,7 @@ func TestIntakeStatusEchoesOnlyTheCurrentRequestedSlot(t *testing.T) {
 			case "cancellation":
 				r.Kind = "cancellation"
 			}
-			out := statusFor(policy, c, 0)
+			out := intakeStyle{}.statusFor(policy, c, 0)
 			text := out.Reply.Text
 			wantDate := v == "same" || v == "reviewed" || v == "companion"
 			wantWarning := !wantDate && v != "withdrawn field" && v != "cancellation"
@@ -1366,7 +1367,7 @@ func TestGroupDatesUseOnlyVerifiedSessionsAndRoles(t *testing.T) {
 			case "cancelled":
 				c.People[1].Kind = "cancellation"
 			}
-			if dates := requestedDates(r.RequestPolicy, *c, c.People); len(dates) > 0 {
+			if dates := (intakeStyle{}).requestedDates(r.RequestPolicy, *c, c.People); len(dates) > 0 {
 				t.Fatal(mode, dates)
 			}
 		})
@@ -1516,5 +1517,117 @@ func TestIntakeMixedTurnLeadsWithTheAnswerAndAsksOnlyOnce(t *testing.T) {
 	r.Observation.Neutral = true
 	if got := ResolveTurn(p, r, in); got.Reply.Text != withoutIntro || !reflect.DeepEqual(got.Changes, out.Changes) {
 		t.Fatal(got)
+	}
+}
+
+func TestPresentationKeepsMeaningfulSmileAndCaption(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Presented = false
+	for _, body := range []string{"Te esperamos en el taller 😊", "¡Qué gusto recibirte! 😊\n\nTe esperamos en el taller 😊"} {
+		out := Present(p, domain.AIBotReply{Text: body}, false)
+		if !strings.HasSuffix(out.Text, "Te esperamos en el taller 😊") || strings.Count(out.Text, "😊") != 2 {
+			t.Fatal(out.Text)
+		}
+	}
+	for _, limit := range []int{domain.AIAgentCaptionLimit, domain.AIBotMaxReply} {
+		body := strings.Repeat("a", limit-chars(p.Introduction(true))-2)
+		r := domain.AIBotReply{Text: body}
+		if limit == domain.AIAgentCaptionLimit {
+			r.ImageID = "asset"
+		}
+		got := Present(p, r, false)
+		if got.ImageID != r.ImageID || !strings.HasSuffix(got.Text, body) || chars(got.Text) != limit {
+			t.Fatal("lost original caption")
+		}
+	}
+}
+
+func TestIntakeVoiceIsLocalAndIndependentOfEffects(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Presented = true
+	const input = "Elena Prado, sábado"
+	r := simulatedReply(t, p, "start", "respuesta *libre*", person("n1", input, field("full_name", "Elena Prado"), dateField("sábado", 2)))
+	result := ResolveTurn(p, r, input)
+	if !strings.Contains(result.Reply.Text, "tu *correo electrónico*") || !strings.HasPrefix(result.Reply.Text, "respuesta *libre*") {
+		t.Fatal(result)
+	}
+	r.Observation.Neutral = true
+	r.Observation.Formal = true
+	r.Observation.Plain = true
+	r.Text = ""
+	next := ResolveTurn(p, r, input)
+	if strings.ContainsAny(next.Reply.Text, "*😊") || !strings.Contains(next.Reply.Text, "su correo electrónico") || !reflect.DeepEqual(next.Changes, result.Changes) {
+		t.Fatal(next)
+	}
+}
+
+func TestVoicePreservesConfiguredConsentEvenWithGreeting(t *testing.T) {
+	p := rehearsal(t)
+	p.HandoffPrompt = "¡Hola! 😊 El equipo tardará unos minutos. ¿Le paso con una persona?"
+	p.HandoffNotice = "¡Hola! El equipo continuará por aquí."
+	for _, explanation := range []string{"", "Necesitamos una revisión."} {
+		offer := ResolveTurn(p, domain.AIBotReply{Text: explanation, AwaitingConfirmation: true}, "¿Alguien puede revisarlo?").Reply
+		got := Present(p, offer, false)
+		if !got.AwaitingConfirmation || got.Handoff || !strings.HasSuffix(got.Text, p.HandoffPrompt) || !strings.HasPrefix(got.Text, p.Introduction(true)) {
+			t.Fatal(got)
+		}
+	}
+	p.RuntimeOfferPending = true
+	notice := ResolveTurn(p, domain.AIBotReply{Consent: "accept", Evidence: "sí"}, "sí").Reply
+	if got := Present(p, notice, false); got != p.HandoffReply("accepted") || got.Text != p.HandoffNotice {
+		t.Fatal(got)
+	}
+}
+
+func TestVoiceCaptionAtLimitPreservesQuestionAndDate(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeImageIDs = []string{"asset"}
+	for _, presented := range []bool{false, true} {
+		p.RuntimeConversation.Presented = presented
+		intro := ""
+		if !presented {
+			intro = p.Introduction(true) + "\n\n"
+		}
+		const suffix = " *Sábado 9 de enero* a las 18:30. ¿Qué fecha prefiere?"
+		body := strings.Repeat("ó", domain.AIAgentCaptionLimit-len([]rune(intro))-len([]rune(suffix))+2) + suffix
+		answer := domain.AIBotReply{Text: body, MediaIndex: 1}
+		got := Present(p, ResolveTurn(p, answer, "¿Cuándo?").Reply, false)
+		if got.Text != intro+strings.ReplaceAll(body, "*", "") || chars(got.Text) != domain.AIAgentCaptionLimit || got.ImageID != "asset" {
+			t.Fatal("expected the full caption and image")
+		}
+		answer.Text += " Más información."
+		if long := Present(p, ResolveTurn(p, answer, "¿Cuándo?").Reply, false); long.ImageID != "" || !strings.HasSuffix(long.Text, answer.Text) {
+			t.Fatal("changed an already oversized caption")
+		}
+	}
+	for _, text := range []string{"*sin cerrar", "https://a.example/*lun*/", "*lunes* y *martes*"} {
+		if got := fitCaptionEmphasis(text, chars(text)-6); got != text {
+			t.Fatalf("unsafe fallback %q", got)
+		}
+	}
+}
+
+func TestVoiceFormalOptionalAndIndependentProfiles(t *testing.T) {
+	p := rehearsal(t)
+	p.RuntimeConversation.Presented = true
+	p.RuntimeConversation.Phone = "absent"
+	const input = "Elena Prado"
+	reply := simulatedReply(t, p, "start", "", person("n1", input, field("full_name", input)))
+	reply.Observation.Formal = true
+	reply.Observation.Neutral = true
+	out := ResolveTurn(p, reply, input)
+	for _, fragment := range []string{"su solicitud", "¿me comparte su *correo electrónico*", "Si desea, también puede compartir", "su edad", "su celular", "Puede elegir varias fechas."} {
+		if !strings.Contains(out.Reply.Text, fragment) {
+			t.Errorf("missing %s in %s", fragment, out.Reply.Text)
+		}
+	}
+	if strings.ContainsAny(out.Reply.Text, "😊") {
+		t.Fatal(out)
+	}
+	p.Voice = ""
+	regular := simulatedReply(t, p, "start", "", person("n1", input, field("full_name", input)))
+	ordinary := ResolveTurn(p, regular, input)
+	if strings.ContainsAny(ordinary.Reply.Text, "*😊") || !reflect.DeepEqual(out.Changes, ordinary.Changes) || !reflect.DeepEqual(out.People, ordinary.People) || ordinary.Question != out.Question {
+		t.Fatal("style changed a permission, question or participant")
 	}
 }

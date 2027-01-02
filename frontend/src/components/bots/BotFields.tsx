@@ -48,15 +48,16 @@ function Choice({ active, onSelect, icon: Icon, label, hint }: { active: boolean
   </button>
 }
 
-export function TextField({ label, hint, value, max, rows, onChange, optional = false }: {
-  label: string; hint: string; value: string; max: number; rows: number; onChange: (value: string) => void; optional?: boolean
+export function TextField({ field, label, hint, value, max, rows, onChange, optional = false }: {
+  field?: keyof Profile; label: string; hint: string; value: string; max: number; rows: number; onChange: (value: string) => void; optional?: boolean
 }) {
+  const count = Array.from(value.trim()).length
   return <label className="block space-y-1.5">
     <span className="flex items-center justify-between gap-2">
       <span className="font-semibold text-slate-800">{label}{optional && <span className="ml-1.5 text-xs font-normal text-slate-500">Opcional</span>}</span>
-      <span className="text-[11px] font-normal tabular-nums text-slate-500" aria-hidden>{value.length}/{max}</span>
+      <span className="text-[11px] font-normal tabular-nums text-slate-500" aria-hidden>{count}/{max}</span>
     </span>
-    <textarea className={input + ' min-h-20 resize-y'} rows={rows} maxLength={max} value={value} onChange={e => onChange(e.target.value)} placeholder={hint} />
+    <textarea data-design-field={field} className={input + ' min-h-20 resize-y'} rows={rows} aria-invalid={count > max} value={value} onChange={e => onChange(e.target.value)} placeholder={hint} />
   </label>
 }
 
@@ -87,7 +88,7 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
       {starterProfiles.map(item => <button key={item.title} type="button" className={button + ' border border-slate-200 bg-white !px-1 text-xs text-slate-700 hover:border-emerald-500 hover:text-emerald-800'} onClick={() => onChange(item.profile)}>{item.title}</button>)}
     </div>}
     <label className="block space-y-1.5 font-semibold text-slate-800">Nombre del agente
-      <input autoComplete="off" className={input + ' min-h-11 font-normal'} maxLength={64} placeholder="Ej. Luna · Atención al cliente" value={profile.name} onChange={e => onChange({ name: e.target.value })} />
+      <input data-design-field="name" autoComplete="off" className={input + ' min-h-11 font-normal'} aria-invalid={Array.from(profile.name.trim()).length > 64} placeholder="Ej. Luna · Atención al cliente" value={profile.name} onChange={e => onChange({ name: e.target.value })} />
     </label>
     <CharacterPicker profile={profile} change={onChange} />
     <fieldset className="min-w-0">
@@ -116,9 +117,9 @@ export function ProfileFields({ profile, snapshot, onChange, onDesign, wide }: {
         {profile.tone === 'inherit' ? 'Se usa el tono de Nueva Acrópolis.' : 'Tu elección de tono tiene prioridad sobre el estilo de la base.'}
       </p>}
     </fieldset>
-    <TextField label={profile.voice ? 'Matices de tu filial' : 'Personalidad'} optional={!!profile.voice} hint={profile.voice ? 'Añade preferencias de trato para esta filial.' : 'Cómo se presenta, qué lenguaje usa y cómo guía cada conversación.'} value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
-    <TextField label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
-    <TextField label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
+    <TextField field="personality" label={profile.voice ? 'Matices de tu filial' : 'Personalidad'} optional={!!profile.voice} hint={profile.voice ? 'Añade preferencias de trato para esta filial.' : 'Cómo se presenta, qué lenguaje usa y cómo guía cada conversación.'} value={profile.personality} onChange={personality => onChange({ personality })} max={1000} rows={3} />
+    <TextField field="topics" label="Qué puede responder" hint="Ej. Horarios de atención, sedes y requisitos de inscripción." value={profile.topics} onChange={topics => onChange({ topics })} max={1500} rows={3} />
+    <TextField field="boundaries" label="Cuándo derivar al equipo" hint="Ej. Si piden un descuento, un reembolso o confirmar una reserva." value={profile.boundaries} onChange={boundaries => onChange({ boundaries })} max={1500} rows={3} />
     <Note icon={UserRoundCheck}>El agente siempre pide confirmación antes de pasar la consulta al equipo. Personaliza la pregunta y el aviso en Atención humana.</Note>
   </>
 }

@@ -422,6 +422,17 @@ func (r *BotRepository) ActivateAI(ctx context.Context, actor AIBotActor, change
 // Count attempts rather than successful completions, including ambiguous
 // outcomes. The key-row lock serializes reservations across replicas.
 func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid.UUID, daily int) error {
+	return aiBudgetFor(ctx, tx, account, bot, chat, daily, 1)
+}
+
+// Check all three daily slots before starting a deep review. Actual phases
+// still reserve and account separately under the account lock.
+func (r *BotRepository) CheckReviewBudget(ctx context.Context, actor AIBotActor) error {
+	return r.aiWrite(ctx, actor, func(tx pgx.Tx) error {
+		return aiBudgetFor(ctx, tx, actor.Account, uuid.Nil, nil, 0, 3)
+	})
+}
+func aiBudgetFor(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid.UUID, daily, slots int) error {
 	// Evaluate rolling windows after acquiring the account lock, even if a
 	// competing reservation held it across midnight. Read limits and usage
 	// together so the hot path has no extra round trip.
@@ -448,10 +459,10 @@ func aiBudget(ctx context.Context, tx pgx.Tx, account, bot uuid.UUID, chat *uuid
 		return err
 	}
 	if chat == nil {
-		if total >= l.AccountDaily || private >= l.PrivateDaily {
+		if l.AccountDaily-total < slots || l.PrivateDaily-private < slots {
 			return ErrAIPrivateDaily
 		}
-		if minute >= l.AccountMinute || privateMinute >= l.PrivateMinute {
+		if slots == 1 && (minute >= l.AccountMinute || privateMinute >= l.PrivateMinute) {
 			return ErrAIPrivateRate
 		}
 	} else if total >= l.AccountDaily || published >= daily || minute >= l.AccountMinute || conversation >= l.ChatTenMinutes {

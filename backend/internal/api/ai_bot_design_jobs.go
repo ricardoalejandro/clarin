@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -33,6 +34,8 @@ type designJob struct {
 	state       designState
 }
 type designState struct {
+	Issue        *aibot.DesignIssue `json:"issue,omitempty"`
+	FailedPhase  string             `json:"failed_phase,omitempty"`
 	Success      bool               `json:"success"`
 	Account      uuid.UUID          `json:"account_id"`
 	ID           uuid.UUID          `json:"operation_id"`
@@ -48,6 +51,7 @@ type designState struct {
 	Proposal     *aibot.Design      `json:"proposal,omitempty"`
 }
 
+var errReviewBudget = errors.New("Necesitas 3 consultas disponibles para la revisión profunda.")
 var errDesignBusy = errors.New("Ya hay una consulta de diseño en curso. Espera a que termine.")
 var errDesignScreens = errors.New("Revisa tus capturas. Admitimos hasta tres y 8 MB en total. Si caducaron, vuelve a enviar la consulta.")
 var errDesignReplay = errors.New("La consulta corresponde a otro borrador o sesión. Actualiza la configuración antes de continuar.")
@@ -128,12 +132,21 @@ func (j *aiDesignJobs) lookup(id uuid.UUID, owner designOwner) *designJob {
 func (j *aiDesignJobs) stop(job *designJob, status string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if status == "cancelled" && !job.running {
+		// Deleting a completed result cannot cancel a provider call retroactively.
+		if job.state.Status != "complete" && job.state.Status != "partial" {
+			return
+		}
+		status = "discarded"
+	}
 	job.cancel()
 	state := &job.state
 	state.Status = status
 	state.Proposal = nil
 	state.Findings = nil
 	state.Detail = ""
+	state.Issue = nil
+	state.FailedPhase = ""
 	state.ChooseEngine = false
 	if state.Rules == "running" {
 		state.Rules = status
@@ -166,7 +179,44 @@ func (j *aiDesignJobs) finish(job *designJob, proposal aibot.Design, err error) 
 		return
 	}
 	if err != nil {
+		state.FailedPhase = state.Status
+		if state.Rules == "running" {
+			state.Rules = "failed"
+		}
+		if state.Scenarios == "running" {
+			state.Scenarios = "failed"
+		}
 		state.Status = "failed"
+		state.Findings = nil
+		state.Issue, _ = err.(*aibot.DesignIssue)
+		// Keep the opaque reference useful after this in-memory result expires.
+		// Never log the provider response, prompt or error text.
+		code := "unknown"
+		if state.Issue != nil {
+			code = state.Issue.Code
+		} else {
+			switch err {
+			case aibot.ErrDesignIncomplete:
+				code = "incomplete"
+			case aibot.ErrDesignAccess, aibot.ErrDesignEffort:
+				code = "engine"
+			case aibot.ErrTimeout, context.DeadlineExceeded:
+				code = "timeout"
+			case aibot.ErrNetwork, aibot.ErrUnavailable, aibot.ErrCertificate:
+				code = "unavailable"
+			case aibot.ErrKey:
+				code = "key"
+			case repository.ErrAIPrivateRate, repository.ErrAIPrivateDaily, repository.ErrAIBotLimit, errReviewBudget:
+				code = "capacity"
+			case aibot.ErrQuota:
+				code = "provider_limit"
+			case aibot.ErrDesignInput:
+				code = "input"
+			default:
+				state.Issue = &aibot.DesignIssue{Code: "invalid"}
+			}
+		}
+		slog.Warn("design_failed", "operation", state.ID.String(), "phase", state.FailedPhase, "code", code)
 		state.Detail = designDetail(err)
 		state.ChooseEngine = err == aibot.ErrDesignAccess || err == aibot.ErrDesignEffort
 		return
@@ -178,8 +228,14 @@ func (j *aiDesignJobs) finish(job *designJob, proposal aibot.Design, err error) 
 	state.Proposal = &proposal
 }
 func designDetail(err error) string {
+	if e, ok := err.(*aibot.DesignIssue); ok {
+		return e.Error()
+	}
+	if err == aibot.ErrUnsafe {
+		return "No pudimos validar la propuesta. Tu borrador sigue intacto."
+	}
 	switch err {
-	case aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrQuota, aibot.ErrUnavailable, aibot.ErrUnsafe,
+	case errReviewBudget, aibot.ErrCertificate, aibot.ErrNetwork, aibot.ErrTimeout, aibot.ErrKey, aibot.ErrQuota, aibot.ErrUnavailable,
 		aibot.ErrDesignAccess, aibot.ErrDesignEffort, aibot.ErrDesignInput, aibot.ErrDesignIncomplete,
 		repository.ErrAIPrivateRate, repository.ErrAIPrivateDaily, repository.ErrAIBotLimit:
 		return err.Error()

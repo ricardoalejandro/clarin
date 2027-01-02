@@ -13,7 +13,7 @@
 
 ## Consultar antes del análisis y la edición
 
-Ejemplo de solo lectura. Para un TXT sobre el tamaño de Observaciones, consultar el diálogo y sus accesos en Leads, Eventos, Programas y Asistencia. Revisar por separado el historial integrado de Contactos. Así se distingue la decisión de tamaño pendiente del acuerdo de reutilizar la ventana. El selector trabaja con las rutas que explican el comportamiento aunque ningún archivo vaya a cambiar.
+Ejemplo de solo lectura. Para un TXT sobre el tamaño de Observaciones, consultar el diálogo y sus accesos en Leads, Eventos, Programas y Asistencia. Revisar por separado el historial integrado de Contactos. Consultar por separado las decisiones de tamaño inicial y de reutilización de la ventana. El selector trabaja con las rutas que explican el comportamiento aunque ningún archivo vaya a cambiar.
 
 Con Python 3.12 y Git, desde la raíz del proyecto, sin dependencias adicionales para el selector.
 

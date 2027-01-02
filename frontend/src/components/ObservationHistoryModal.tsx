@@ -2,12 +2,13 @@
 
 import { ObservationEditor } from '@/components/observations/ObservationEditor'
 import { ObservationText } from '@/components/observations/ObservationText'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react'
+import { getAuthScope, isAuthIdentityChanging, subscribeAuthScope } from '@/lib/authScope'
 import { createPortal } from 'react-dom'
 import { X, Clock, FileText, Phone, Trash2, Plus, XCircle, ChevronDown, Filter, SlidersHorizontal, CalendarCheck2 } from 'lucide-react'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
-import { useDialogTabTrap } from '@/components/programs/useDialogTabTrap'
+import { restoreDialogFocus, useDialogTabTrap } from '@/components/programs/useDialogTabTrap'
 import { OPERATIONAL_OVERLAY_LAYERS } from '@/components/operational-overlay/operationalOverlayLayers'
 import { useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
 import OperationalDatePicker from '@/components/operational-date/OperationalDatePicker'
@@ -66,7 +67,7 @@ interface ObservationHistoryModalProps {
 const PAGE_SIZE = 20
 
 export default function ObservationHistoryModal({
-  isOpen,
+  isOpen: requestedOpen,
   onClose,
   leadId,
   participantId,
@@ -87,6 +88,11 @@ export default function ObservationHistoryModal({
   onRetry,
   protectDraftOnClose = false,
 }: ObservationHistoryModalProps) {
+  const [scopeChanged, setScopeChanged] = useState(false)
+  const isOpen = requestedOpen && !scopeChanged
+  useEffect(() => {
+    if (!requestedOpen) setScopeChanged(false)
+  }, [requestedOpen])
   const kommoEnabled = typeof window !== 'undefined' && localStorage.getItem('kommo_enabled') === 'true'
   const [observations, setObservations] = useState<HistoryObservation[]>(initialObservations)
   const [filterType, setFilterType] = useState('')
@@ -96,7 +102,7 @@ export default function ObservationHistoryModal({
   // Filters and composer are independent: opening a filter must not expose the
   // write controls, and adding one observation must not collapse the composer.
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [composerOpen, setComposerOpen] = useState(false)
+  const [composerOpen, setComposerOpen] = useState(isOpen && initialComposerOpen)
 
   // Add observation form
   const [newType, setNewType] = useState<'note' | 'call'>(defaultNewType)
@@ -128,12 +134,27 @@ export default function ObservationHistoryModal({
   const [loadingMore, setLoadingMore] = useState(false)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const readingPosition = useRef(0)
   const modalRef = useRef<HTMLDivElement>(null)
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null)
   const isOpenRef = useRef(isOpen)
   const viewIdentityRef = useRef('')
   const viewGenerationRef = useRef(0)
   const mutationRef = useRef<{ generation: number } | null>(null)
+
+  useEffect(() => {
+    if (!isOpen) return
+    const scope = getAuthScope()
+    const invalidate = () => {
+      if (!isOpenRef.current || (getAuthScope() === scope && !isAuthIdentityChanging(scope))) return
+      isOpenRef.current = false
+      viewGenerationRef.current++
+      setScopeChanged(true)
+      onClose()
+    }
+    invalidate()
+    return subscribeAuthScope(invalidate)
+  }, [isOpen, onClose])
 
   const viewIdentity = !isOpen
     ? 'closed'
@@ -161,10 +182,14 @@ export default function ObservationHistoryModal({
     && (!manage || policyRef.current.mutationMode === 'manage')
     && (!type || Boolean(attendanceContext) || policyRef.current.allowedNewTypes.includes(type))
   const deleteConfirmationVisible = Boolean(pendingDeleteId) && isOpen && mutationMode === 'manage'
+  // Mobile uses append-only for two separate entries. “Ver historial”
+  // opens the list, “Nueva” goes straight to an isolated composer.
+  const addingOnly = mutationMode === 'append-only' && composerOpen
   const discardVisible = isOpen && discardRequested
   useDialogTabTrap(isOpen && !deleteConfirmationVisible && !discardVisible, modalRef)
   useDialogTabTrap(deleteConfirmationVisible, deleteDialogRef)
   useDialogTabTrap(discardVisible, discardDialogRef)
+  useOperationalOverlayRegistration(isOpen, `observation-history:${viewIdentity}`)
   useOperationalOverlayRegistration(deleteConfirmationVisible, `observation-history-delete:${viewIdentity}`)
   useOperationalOverlayRegistration(discardVisible, `observation-history-discard:${viewIdentity}`)
   const requestClose = () => {
@@ -183,28 +208,27 @@ export default function ObservationHistoryModal({
   }, [])
 
   // Sync observations when prop changes
-  useEffect(() => { setObservations(initialObservations) }, [initialObservations])
+  useLayoutEffect(() => { setObservations(initialObservations) }, [initialObservations])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setTextDrafts({ note: '', call: '' }); setFormats({ note: false, call: false })
     setNewType(defaultNewType)
     setSaving(false)
     setActionError('')
     setPendingDeleteId(null)
     setDiscardRequested(false)
+    setFilterType(''); setFilterFrom(''); setFilterTo('')
     setFiltersOpen(false)
+    readingPosition.current = 0
+    setVisibleCount(PAGE_SIZE)
     setComposerOpen(isOpen && initialComposerOpen)
     // Capability/viewport changes deliberately do not change this identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewIdentity])
 
-  // Reset state when modal closes
-  useEffect(() => {
-    if (!isOpen) {
-      setFilterType(''); setFilterFrom(''); setFilterTo(''); setTextDrafts({ note: '', call: '' }); setFormats({ note: false, call: false }); setNewType(defaultNewType)
-      setFiltersOpen(false); setComposerOpen(false); setVisibleCount(PAGE_SIZE); setActionError('')
-    }
-  }, [defaultNewType, isOpen])
+  useLayoutEffect(() => {
+    if (scrollRef.current && !loading && !errorMessage) scrollRef.current.scrollTop = readingPosition.current
+  }, [viewIdentity, addingOnly, loading, errorMessage])
 
   useEffect(() => {
     if (!composerOpen || mutationMode === 'read-only') return
@@ -214,8 +238,20 @@ export default function ObservationHistoryModal({
 
   useEffect(() => {
     if (!isOpen) return
-    const frame = requestAnimationFrame(() => modalRef.current?.focus({ preventScroll: true }))
-    return () => cancelAnimationFrame(frame)
+    const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    // A refreshed virtual row can disappear before the dialog closes.
+    const list = origin?.closest<HTMLElement>('[role="list"], [role="grid"], .overflow-y-auto, .overflow-auto, table, main')
+    const frame = requestAnimationFrame(() => {
+      if (!modalRef.current?.contains(document.activeElement)) modalRef.current?.focus({ preventScroll: true })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (restoreDialogFocus([origin]) || !list?.isConnected) return
+      const hadTabIndex = list.hasAttribute('tabindex')
+      if (!hadTabIndex) list.tabIndex = -1
+      restoreDialogFocus([list])
+      if (!hadTabIndex) list.removeAttribute('tabindex')
+    }
   }, [isOpen])
 
   // Escape key — capture phase to prevent parent handlers from firing
@@ -295,7 +331,7 @@ export default function ObservationHistoryModal({
     )
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [isOpen, observations.length, filterType, filterFrom, filterTo])
+  }, [isOpen, observations.length, filterType, filterFrom, filterTo, loading, errorMessage, addingOnly])
 
   const handleAdd = async () => {
     if (!canMutate(false, effectiveNewType) || mutationRef.current?.generation === viewGenerationRef.current
@@ -385,11 +421,11 @@ export default function ObservationHistoryModal({
     }
   }
 
-  if (!isOpen) return null
+  if (!isOpen || typeof document === 'undefined') return null
 
-  const hasFilters = !!(filterType || filterFrom || filterTo)
+  const hasFilters = mutationMode !== 'append-only' && !!(filterType || filterFrom || filterTo)
 
-  const filtered = observations.filter(obs => {
+  const filtered = !hasFilters ? observations : observations.filter(obs => {
     if (filterType && obs.type !== filterType) return false
     if (filterFrom && new Date(obs.created_at) < new Date(filterFrom)) return false
     if (filterTo) {
@@ -414,22 +450,32 @@ export default function ObservationHistoryModal({
     : t === 'email' ? 'bg-purple-50 text-purple-700 border-purple-200/60'
     : 'bg-orange-50 text-orange-700 border-orange-200/60'
 
-  return (
-    <div className="app-viewport fixed inset-0 z-[90] flex items-stretch justify-center bg-black/50 p-0 backdrop-blur-sm animate-in fade-in duration-150 sm:items-center sm:p-4" onClick={requestClose}>
-      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="observation-history-modal-title" className="flex h-[var(--app-height)] w-full max-w-3xl flex-col overflow-hidden rounded-none border border-slate-200/60 bg-white shadow-2xl outline-none animate-in zoom-in-95 duration-200 sm:h-auto sm:max-h-[85vh] sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+  return createPortal(
+    <div className="app-viewport fixed inset-0 flex overflow-hidden overscroll-none bg-white [container-type:size]" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.dialog }} onClick={requestClose}>
+      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="observation-history-modal-title" className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-white outline-none" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white shrink-0">
+        <div className="flex items-center justify-between px-3 py-2 sm:px-5 sm:py-3 [@container(max-height:540px)]:py-1 border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white shrink-0">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center">
+            <div className="hidden h-8 w-8 shrink-0 rounded-lg bg-emerald-100 sm:flex items-center justify-center">
               <Clock className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="min-w-0">
               <h2 id="observation-history-modal-title" className="text-sm font-semibold text-slate-900">{attendanceContext ? 'Observaciones de asistencia' : 'Historial de Observaciones'}</h2>
-              <p className="truncate text-[11px] text-slate-500">{name || 'Sin nombre'} · {observations.length} registro{observations.length !== 1 ? 's' : ''}</p>
-              {programId && !attendanceContext && <p className="mt-1 text-[11px] text-slate-500">Historial del contacto por origen. Las nuevas notas pertenecen a este programa.</p>}
+              <p className="truncate text-[11px] text-slate-500">{name || 'Sin nombre'}{!addingOnly && ` · ${observations.length} registro${observations.length === 1 ? '' : 's'}`}</p>
+              {programId && !attendanceContext && <p className="mt-1 text-[11px] text-slate-500 [@container(max-height:540px)]:sr-only">Historial del contacto por origen. Las nuevas notas pertenecen a este programa.</p>}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {mutationMode !== 'read-only' && !addingOnly && <button
+              type="button"
+              onClick={() => { setComposerOpen(value => !value); setActionError('') }}
+              aria-expanded={composerOpen}
+              title={composerOpen ? 'Ocultar formulario' : 'Nueva observación'}
+              className={`inline-flex h-11 w-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold transition focus-visible:ring-2 focus-visible:ring-emerald-500 sm:w-auto sm:px-3 ${composerOpen ? 'border border-slate-200 bg-slate-50 text-slate-600' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}
+            >
+              {composerOpen ? <ChevronDown className="h-4 w-4 rotate-180" /> : <Plus className="h-4 w-4" />}
+              <span className="sr-only sm:not-sr-only">{composerOpen ? 'Ocultar formulario' : 'Nueva observación'}</span>
+            </button>}
             {mutationMode !== 'append-only' && <button
               type="button"
               onClick={() => setFiltersOpen(value => !value)}
@@ -446,17 +492,9 @@ export default function ObservationHistoryModal({
           </div>
         </div>
 
-        {mutationMode !== 'read-only' && (
-          <div className="shrink-0 border-b border-slate-100 bg-white px-4 py-2">
-            <button type="button" onClick={() => { setComposerOpen(value => !value); setActionError('') }} className={`inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${composerOpen ? 'border border-slate-200 bg-slate-50 text-slate-600' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`} aria-expanded={composerOpen}>
-              {composerOpen ? <><ChevronDown className="h-4 w-4 rotate-180" /> Ocultar formulario</> : <><Plus className="h-4 w-4" /> Nueva observación</>}
-            </button>
-          </div>
-        )}
-
         {/* Filters are independent from the observation composer. */}
         {filtersOpen && mutationMode !== 'append-only' && (
-          <div className="min-h-0 max-h-[25dvh] overflow-y-auto border-b border-slate-100 bg-slate-50/50 animate-in slide-in-from-top-2 duration-150">
+          <div className="min-h-0 max-h-[min(25cqh,10rem)] overflow-y-auto overscroll-contain border-b border-slate-100 bg-slate-50/50 animate-in slide-in-from-top-2 duration-150">
             <div className="px-5 py-2.5 flex items-end gap-3 flex-wrap">
               {!attendanceContext && <div>
                 <label className="text-[10px] text-slate-500 uppercase tracking-wider mb-0.5 block font-semibold">Tipo</label>
@@ -488,7 +526,7 @@ export default function ObservationHistoryModal({
         )}
 
         {composerOpen && mutationMode !== 'read-only' && (
-          <div className="min-h-0 max-h-[55dvh] overflow-y-auto animate-in border-b border-slate-100 bg-slate-50/50 slide-in-from-top-2 duration-150">
+          <div className="min-h-0 max-h-[65cqh] overflow-y-auto overscroll-contain animate-in border-b border-slate-100 bg-slate-50/50 slide-in-from-top-2 duration-150">
             <div className="px-5 py-2.5">
               <div className="flex items-center gap-1.5 mb-1.5">
                 {!attendanceContext && allowedNewTypes.includes('note') && <button
@@ -510,7 +548,7 @@ export default function ObservationHistoryModal({
                   <Phone className="w-3 h-3" /> Llamada
                 </button>}
               </div>
-              <div className="flex flex-col gap-2 min-[390px]:flex-row">
+              <div className="flex gap-2">
                 <ObservationEditor
                   formatted={formats[effectiveNewType]}
                   onFormatChange={setDraftFormat}
@@ -531,9 +569,9 @@ export default function ObservationHistoryModal({
                   type="button"
                   onClick={handleAdd}
                   disabled={!newText.trim() || saving}
-                  className="flex min-h-11 w-full shrink-0 items-center justify-center gap-1.5 self-stretch rounded-lg bg-emerald-600 px-3 py-1.5 text-xs text-white transition hover:bg-emerald-700 disabled:opacity-50 min-[390px]:w-auto min-[390px]:self-end"
+                  className="sticky bottom-0 flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 self-end rounded-lg bg-emerald-600 px-3 py-1.5 text-xs text-white transition hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  {saving ? <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-white" /> : <Plus className="w-3 h-3" />}
+                  {saving ? <div className="animate-spin rounded-full h-3 w-3 border-b-2 border-white" /> : <Plus className="hidden h-3 w-3 min-[390px]:block" />}
                   Agregar
                 </button>
               </div>
@@ -556,7 +594,9 @@ export default function ObservationHistoryModal({
         )}
 
         {/* Content — observations list */}
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-5 py-3">
+        {!addingOnly && <div ref={scrollRef} onScroll={event => {
+          if (!loading && !errorMessage) readingPosition.current = event.currentTarget.scrollTop
+        }} className="min-h-[min(20cqh,5rem)] flex-1 overflow-y-auto overscroll-contain px-5 py-3">
           {loading ? (
             <div className="space-y-2 py-2" aria-label="Cargando observaciones">
               <div className="h-16 animate-pulse rounded-xl bg-slate-100" />
@@ -614,7 +654,7 @@ export default function ObservationHistoryModal({
               )}
             </div>
           )}
-        </div>
+        </div>}
       </div>
       {discardVisible && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 flex items-center justify-center bg-slate-950/50 p-4" style={{ zIndex: OPERATIONAL_OVERLAY_LAYERS.confirmation }} onClick={event => event.stopPropagation()}>
@@ -635,6 +675,6 @@ export default function ObservationHistoryModal({
           </div>
         </div>, document.body,
       )}
-    </div>
+    </div>, document.body,
   )
 }

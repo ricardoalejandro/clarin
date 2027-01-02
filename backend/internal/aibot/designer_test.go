@@ -27,7 +27,7 @@ func instructionProfile() domain.AIBotProfile {
 func TestAIBotDesignerEditsByNumberAndAddsRows(t *testing.T) {
 	base := instructionProfile()
 	expected := base.Clone()
-	expected.Instructions[1].Text = "Usa una lista numerada."
+	expected.Instructions[0].Text = "Usa una lista numerada."
 	expected.Instructions[2].Text = "Haz una pregunta de cierre breve."
 	transport := testTransport(func(r *http.Request) (*http.Response, error) {
 		var body struct {
@@ -60,7 +60,7 @@ func TestAIBotDesignerEditsByNumberAndAddsRows(t *testing.T) {
 			}
 		}
 		output := `{"message":" Revisa los cambios. ","changes":[],
-			"instruction_edits":[{"number":3,"text":"Haz una pregunta de cierre breve."},{"number":2,"text":" Usa una lista numerada. "}],
+			"instruction_edits":[{"number":3,"text":"Haz una pregunta de cierre breve."},{"number":1,"text":" Usa una lista numerada. "}],
 			"instruction_additions":[" Evita abreviaturas. "],"dialogue_changes":[],"knowledge_changes":[],"request_changes":[],"clarification_scope":"","resolved_scope":""}`
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(strings.Replace(sample(output), Model, "gpt-6.3-astra", 1)))}, nil
 	})
@@ -176,7 +176,7 @@ func TestAIBotModelsAndDesignContract(t *testing.T) {
 				switch request.Text.Format.Name {
 				case "assistant_draft":
 					expected = "gpt-6.3-astra"
-					if request.Model != expected || request.Reasoning.Effort != "max" || request.Budget < 8192 {
+					if request.Model != expected || request.Reasoning.Effort != "low" || request.Budget < 8192 {
 						t.Fatal("design model must be independent of the reply model")
 					}
 					if len(request.Input) != 4 || request.Input[3].Content != q || request.Input[2].Role != "assistant" {

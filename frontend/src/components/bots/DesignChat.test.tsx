@@ -19,14 +19,15 @@ function setup(profile = blankProfile, account = snapshot) {
   const onPending = vi.fn()
   const onApply = vi.fn()
   const onKey = vi.fn()
+  const onReview = vi.fn()
   const ui = (current: Profile, revision = 8, recoveredRevision?: number) => <DesignChat profile={current} snapshot={account} visible busy={false} sending={false}
     revision={revision} recoveredRevision={recoveredRevision}
-    stale={false} onAsk={onAsk} onPending={onPending} onKey={onKey} onApply={onApply} />
+    stale={false} onReview={onReview} onAsk={onAsk} onPending={onPending} onKey={onKey} onApply={onApply} />
   const view = render(ui(profile))
   const input = screen.getByLabelText('Instrucciones para configurar el asistente')
   const submit = screen.getByLabelText('Enviar instrucciones a OpenAI')
   fireEvent.change(input, { target: { value: question } })
-  return { input, submit, onApply, onAsk, onPending, onKey, update: (newProfile: Profile, revision?: number, recoveredRevision?: number) => view.rerender(ui(newProfile, revision, recoveredRevision)) }
+  return { input, submit, onApply, onReview, onAsk, onPending, onKey, update: (newProfile: Profile, revision?: number, recoveredRevision?: number) => view.rerender(ui(newProfile, revision, recoveredRevision)) }
 }
 
 describe('Asistente de configuración', () => {
@@ -60,7 +61,7 @@ describe('Asistente de configuración', () => {
     onAsk.mockResolvedValueOnce(response(suggestion))
     fireEvent.click(submit)
     fireEvent.click(await screen.findByText('Revisar 2 cambios'))
-    expect(onAsk).toHaveBeenCalledWith(original, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
+    expect(onAsk).toHaveBeenCalledWith(original, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'low' }) }))
     expect(screen.getByText('Antes').parentElement).toHaveTextContent(first.text)
     expect(screen.getByText('Editada')).toBeVisible()
     expect(screen.getByText('Nueva')).toBeVisible()
@@ -81,15 +82,58 @@ describe('Asistente de configuración', () => {
     fireEvent.click(screen.getByLabelText('Incluir instrucción 3'))
     fireEvent.change(input, { target: { value: 'Y ahora pide una fecha' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith({ ...original, instructions: [updated, paused] }, 'Y ahora pide una fecha', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
+    expect(onAsk).toHaveBeenLastCalledWith({ ...original, instructions: [updated, paused] }, 'Y ahora pide una fecha', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'low' }) }))
     await screen.findByText('Y ahora pide una fecha')
     const local = { ...original, instructions: [{ ...first, text: 'Pregunta siempre el nombre.' }, paused] }
     update(local)
     expect(screen.getByText('Aplicar al borrador')).toBeDisabled()
     fireEvent.change(input, { target: { value: 'Revisa el último borrador' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa el último borrador', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa el último borrador', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'low' }) }))
     await screen.findByText('Revisa el último borrador')
+  })
+  it('respeta el descarte de una nueva fila aunque el refinamiento asigne otro identificador', async () => {
+    const { input, submit, onAsk, onApply } = setup(original)
+    const regenerated = { ...added, id: '44aac628-f0e6-4902-9c12-2a92bb4a1307' }
+    onAsk.mockResolvedValueOnce(response(suggestion))
+      .mockResolvedValueOnce(response({ ...original, name: 'Luna', instructions: [updated, paused, regenerated] }))
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    fireEvent.click(screen.getByLabelText('Incluir instrucción 3'))
+    fireEvent.change(input, { target: { value: 'Cambia el nombre a Luna' } })
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 3 cambios'))
+    expect(screen.getByLabelText('Incluir instrucción 3')).not.toBeChecked()
+    fireEvent.click(screen.getByText('Aplicar al borrador'))
+    expect(onApply).toHaveBeenCalledWith({ ...original, name: 'Luna', instructions: [updated, paused] })
+  })
+  it('cuenta emojis como caracteres y conserva la petición al bloquear un borrador excesivo', () => {
+    const text = 'a'.repeat(995) + '😊'.repeat(5)
+    const { submit, input, update } = setup({ ...original, instructions: [{ ...first, text }] })
+    expect(submit).toBeEnabled()
+    update({ ...original, instructions: [{ ...first, text: text + '😊' }] })
+    expect(submit).toBeDisabled()
+    expect(screen.getByText(/1000 caracteres por instrucción/)).toBeVisible()
+    update({ ...original, personality: text + '😊' })
+    expect(submit).toBeDisabled()
+    update({ ...original, personality: text })
+    expect(submit).toBeEnabled()
+    expect(input).toHaveValue(question)
+  })
+  it('retira el error solo al corregir el borrador sobre el que se solicitó la revisión', async () => {
+    const { input, submit, update, onAsk, onReview } = setup(original)
+    onAsk.mockResolvedValueOnce(response(suggestion))
+      .mockResolvedValueOnce({ result: { status: 'failed', issue: { code: 'field_limit', field: 'instructions', number: 1, actual: 1001, limit: 1000 } } })
+    fireEvent.click(submit)
+    await screen.findByText('Revisar 2 cambios')
+    update({ ...original, name: 'Editado' })
+    fireEvent.change(input, { target: { value: 'Amplía la regla' } })
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar instrucción 1'))
+    expect(onReview).toHaveBeenCalledWith(expect.objectContaining({ row: first.id, section: 'instructions' }))
+    update({ ...original, instructions: [paused, first] })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(input).toHaveValue('Amplía la regla')
   })
   it('no arrastra instrucciones antiguas tras una aclaración y una edición manual', async () => {
     const { input, submit, onAsk, update } = setup(original)
@@ -101,12 +145,12 @@ describe('Asistente de configuración', () => {
     update(local)
     fireEvent.change(input, { target: { value: 'Revisa los cambios' } })
     fireEvent.click(submit)
-    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
+    expect(onAsk).toHaveBeenLastCalledWith(local, 'Revisa los cambios', [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'low' }) }))
     await screen.findByText('Revisa los cambios')
   })
   it('no permite que una segunda propuesta copie una regla pausada del borrador a una fila activa', async () => {
     const { input, submit, onAsk, onApply } = setup(original)
-    const edited = { ...original, instructions: [first, { ...paused, text: 'Recomienda las visitas guiadas.' }] }
+    const edited = { ...original, instructions: [updated, paused] }
     const moved = { ...edited, instructions: [...edited.instructions, { ...added, text: paused.text }] }
     onAsk.mockResolvedValueOnce(response(edited)).mockResolvedValueOnce(response(moved))
     fireEvent.click(submit)
@@ -120,7 +164,7 @@ describe('Asistente de configuración', () => {
     expect(onApply).toHaveBeenCalledWith(edited)
   })
   it.each([
-    ['borrar', [first]], ['reordenar', [paused, first]],
+    ['reescribir una pausa', [first, {...paused, text: 'Cambio'}]], ['borrar', [first]], ['reordenar', [paused, first]],
     ['reanudar', [first, { ...paused, disabled: false }]], ['duplicar ID', [first, paused, { ...added, id: first.id }]],
     ['duplicar texto', [first, paused, { ...added, text: '  USA  UN EMOJI AL SALUDAR. ' }]],
     ['trasladar el texto a otra fila', [updated, paused, { ...added, text: first.text }]],
@@ -159,7 +203,7 @@ describe('Asistente de configuración', () => {
     expect(onAsk).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
     const apply = await screen.findByText('Aplicar al borrador')
-    expect(onAsk).toHaveBeenCalledWith(blankProfile, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'max' }) }))
+    expect(onAsk).toHaveBeenCalledWith(blankProfile, question, [], expect.objectContaining({ deep: false, engine: expect.objectContaining({ model: 'gpt-6.3-astra', effort: 'low' }) }))
     expect(onPending).toHaveBeenLastCalledWith(true)
     expect(onApply).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('Revisar 2 cambios'))
@@ -204,5 +248,69 @@ describe('Asistente de configuración', () => {
     fireEvent.click(submit)
     expect(onAsk).not.toHaveBeenCalled()
     expect(screen.getByText(/Se agotó el cupo/)).toBeVisible()
+  })
+})
+
+describe('Recuperación del diseñador', () => {
+  it('conserva las exclusiones y el texto al fallar un segundo intento', async () => {
+    const row = { id: '340db37d-ef8b-49b0-8ecd-a471ea99f60e', text: 'Horarios' }
+    const draft = { ...proposed, instructions: [row] }
+    const { input, submit, onAsk, onApply } = setup(draft)
+    onAsk.mockResolvedValueOnce(response({ ...draft, name:'Leo 2', instructions:[{ ...row, text:'Fechas y horarios' }] }))
+      .mockResolvedValueOnce({ result: { status: 'failed', issue: {code:'field_limit',field:'instructions',number:1,actual:1001,limit:1000} } })
+    fireEvent.click(submit)
+    fireEvent.click(await screen.findByText('Revisar 2 cambios'))
+    fireEvent.click(screen.getByLabelText('Incluir nombre'))
+    fireEvent.change(input,{target:{value:'Amplía el horario'}})
+    fireEvent.click(submit)
+    expect(await screen.findByRole('alert')).toHaveTextContent('La instrucción 1')
+    expect(screen.getByLabelText('Incluir nombre')).not.toBeChecked()
+    expect(input).toHaveValue('Amplía el horario')
+    expect(onAsk).toHaveBeenCalledTimes(2)
+    expect(onApply).not.toHaveBeenCalled()
+  })
+  it.each(['complete', 'partial'] as const)('distingue un rechazo local de un fallo remoto con estado %s', async status => {
+    const { onAsk, submit, input, onApply } = setup(proposed)
+    onAsk.mockResolvedValueOnce({ result: {
+      status, detail: 'Hallazgo de un revisor', proposal: { message: 'Contenido no validado', profile: blankProfile },
+    } })
+    fireEvent.click(submit)
+    expect(await screen.findByRole('alert')).toHaveTextContent('el editor no pudo validar')
+    expect(screen.queryByText(/Revisión parcial|Hallazgo de un revisor|Contenido no validado/)).toBeNull()
+    expect(input).toHaveValue(question)
+    expect(onApply).not.toHaveBeenCalled()
+  })
+  it('indica cuando el resultado ya estaba listo al cancelar y no lo presenta', async () => {
+    const { submit, input, onAsk, onApply } = setup(proposed)
+    onAsk.mockResolvedValueOnce({ result: { status: 'discarded' } })
+    fireEvent.click(submit)
+    expect(await screen.findByText(/Descartamos el resultado/)).toBeVisible()
+    expect(input).toHaveValue(question)
+    expect(screen.queryByText('Aplicar al borrador')).toBeNull()
+    expect(onApply).not.toHaveBeenCalled()
+  })
+  it('separa el modelo de respuesta y conserva máximo hasta otra revisión', async () => {
+    const profile = {...proposed,model:'gpt-6.1-terra'}
+    const { input,submit,update,onAsk }=setup(profile)
+    fireEvent.click(screen.getByRole('button',{name:/Modelo de diseño.*bajo/}))
+    fireEvent.click(screen.getByRole('radio',{name:/Astra.*máximo/}))
+    onAsk.mockResolvedValue({result:{status:'failed',choose_engine:true,detail:'Elige otro modelo.'}})
+    fireEvent.click(submit)
+    await screen.findByRole('alert')
+    expect(input).toHaveValue(question)
+    expect(onAsk).toHaveBeenCalledTimes(1)
+    fireEvent.click(submit)
+    await screen.findByRole('alert')
+    expect(onAsk).toHaveBeenCalledTimes(2)
+    expect(onAsk).toHaveBeenLastCalledWith(profile, question, [], expect.objectContaining({engine:{model:'gpt-6.3-astra',effort:'max'}, deep:false}))
+    update(profile,9)
+    expect(screen.getByRole('button',{name:/Modelo de diseño.*bajo/})).toBeVisible()
+  })
+  it.each([2,3])('con %i consultas mantiene la opción normal y protege la revisión', (trial_limit) => {
+    const {submit,onAsk}=setup(proposed,{...snapshot,trial_limit})
+    expect(submit).toBeEnabled()
+    const review=screen.getByRole('button',{name:/Revisión profunda/})
+    expect(review.hasAttribute('disabled')).toBe(trial_limit===2)
+    expect(onAsk).not.toHaveBeenCalled()
   })
 })

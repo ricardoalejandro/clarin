@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { Check, CheckCheck, Download, FileText, Clock, AlertCircle, RefreshCw, Reply, Forward, Star, SmilePlus, BarChart3, Trash2, MapPin, Phone, Eye, Mic, Ban, Pencil, Plus, ChevronDown, Loader2, Info, Copy } from 'lucide-react'
 import { highlightFormattedText } from './chatSearchText'
 import { chatViewerOwnsEscape } from './chatExperience'
-import { renderFormattedText } from '@/lib/whatsappFormat'
+import { copyWhatsAppSelection, renderFormattedText } from '@/lib/whatsappFormat'
 import { Message, PollOption } from '@/types/chat'
 import { splitEmojiSegments } from '@/utils/appleEmoji'
 import dynamic from 'next/dynamic'
@@ -22,27 +22,6 @@ import MessageLinkPreview from './MessageLinkPreview'
 import { forwardingLabel, forwardActionIssue } from './messageForwarding'
 import { hasUnavailableGroupText } from './messageContent'
 import { OPERATIONAL_OVERLAY_LAYERS, useOperationalOverlayPortal, useOperationalOverlayRegistration } from '@/components/operational-window/OperationalOverlayContext'
-
-/** Reconstruct WhatsApp-formatted text from DOM nodes (preserves *, _, ~, ` markers on copy) */
-function domToWhatsApp(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
-  if (node.nodeType !== Node.ELEMENT_NODE) return ''
-  const el = node as HTMLElement
-  if (el.dataset.whatsappIgnore === 'true') return ''
-  const tag = el.tagName.toLowerCase()
-  const inner = Array.from(el.childNodes).map(domToWhatsApp).join('')
-  if (el.dataset.whatsappPrefix !== undefined) return `${el.dataset.whatsappPrefix}${inner}`
-  switch (tag) {
-    case 'strong': case 'b': return `*${inner}*`
-    case 'em': case 'i': return `_${inner}_`
-    case 'del': case 's': return `~${inner}~`
-    case 'code': return el.parentElement?.tagName.toLowerCase() === 'pre' ? inner : `\`${inner}\``
-    case 'pre': return `\`\`\`${inner}\`\`\``
-    case 'img': return (el as HTMLImageElement).alt || ''
-    case 'br': return '\n'
-    default: return inner
-  }
-}
 
 const EmojiPickerReact = dynamic(() => import('./LocalizedEmojiPicker'), {
   ssr: false,
@@ -819,16 +798,7 @@ function MessageBubble({ message, highlightQuery, contactName, isGroup = false, 
             <div
               data-chat-message-text=""
               className={styles.messageText}
-              onCopy={(e) => {
-                const sel = window.getSelection()
-                if (!sel || sel.rangeCount === 0) return
-                const fragment = sel.getRangeAt(0).cloneContents()
-                const text = Array.from(fragment.childNodes).map(domToWhatsApp).join('')
-                if (text) {
-                  e.preventDefault()
-                  e.clipboardData.setData('text/plain', text)
-                }
-              }}
+              onCopy={copyWhatsAppSelection}
             >
               <div className="inline">{highlightFormattedText(renderFormattedText(displayMentionText(message.body, message.mentions)), highlightQuery)}</div>
               {inlineTime && stamp}

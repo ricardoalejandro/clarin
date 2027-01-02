@@ -182,3 +182,15 @@ describe('Recuperación de una prueba privada', () => {
     expect(ask).toHaveBeenCalledTimes(1)
   })
 })
+
+it('interpreta el énfasis sin cambiar el texto del historial privado', async () => {
+  const answer = '*Sábado* 👩🏽‍💻\nhttps://example.org/taller_uno'
+  const { ask, submit } = trial(false,true,{result:{reply:{handoff:false,text:answer}}})
+  expect((await screen.findByText('Sábado')).tagName).toBe('STRONG')
+  expect(screen.getByRole('img',{name:'👩🏽‍💻'})).toBeVisible()
+  expect(screen.getByRole('link')).toHaveAttribute('href','https://example.org/taller_uno')
+  fireEvent.change(screen.getByRole('textbox',{name:'Pregunta de prueba'}),{target:{value:'¿Cuándo?'}})
+  fireEvent.click(submit)
+  expect(ask.mock.calls[1]).toContainEqual([expect.objectContaining({answer})])
+  await screen.findByText('De 9 a 18.')
+})

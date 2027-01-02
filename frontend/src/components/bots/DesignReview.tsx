@@ -82,10 +82,11 @@ const phases: Record<Progress['status'], string> = {
   designing: 'Preparando la propuesta…',
   reviewing: 'Contrastando el borrador…',
   synthesizing: 'Uniendo los hallazgos…',
-  recovering: 'Recuperando la consulta sin repetir el envío…',
+  recovering: 'Estamos comprobando si tu consulta se recibió…',
   complete: 'Revisión completa',
   partial: 'Revisión parcial',
   cancelled: 'Consulta cancelada',
+  discarded: 'Resultado descartado',
   failed: 'Revisión sin completar',
   stale: 'Cambió el borrador',
 }
@@ -251,7 +252,6 @@ export function EditChange({ change, base, proposed, close, onChange }: EditProp
           className={input}
           value={title}
           aria-label={entry ? 'Título propuesto' : 'Pregunta propuesta'}
-          maxLength={entry ? 100 : 600}
           onChange={(event) => setTitle(event.target.value)}
         />
       )}
@@ -288,7 +288,7 @@ export function EditChange({ change, base, proposed, close, onChange }: EditProp
       )}
       <div className="flex flex-wrap items-center gap-1">
         <span className="mr-auto text-[11px] text-slate-500">
-          {id !== 'tone' && Array.from(value).length + '/' + max}
+          {id !== 'tone' && Array.from(text).length + '/' + max}
         </span>
         <button type="button" className={quiet + ' !px-2 !text-xs'} onClick={close}>
           Cancelar

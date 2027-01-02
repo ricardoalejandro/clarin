@@ -171,7 +171,7 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 		}
 		p.Name = "Luz"
 		p.Topics = "Horarios de atención"
-		p.Instructions[1].Text = "Incluye un saludo inicial."
+		p.Instructions[0].Text = "Incluye la hora en formato de 24 horas."
 		p.Instructions = append(p.Instructions, domain.AIBotInstruction{ID: uuid.NewString(), Text: "Escribe frases cortas."})
 		return aibot.Design{Message: "¿Qué horario quieres comunicar?", Profile: p}, nil
 	})
@@ -297,8 +297,8 @@ func TestAIBotHTTPAndWorkerPostgres(t *testing.T) {
 	check(json.Unmarshal(request("POST", "/design", setup, 200, true), &proposed))
 	rows := proposed.Proposal.Profile.Instructions
 	if designs != 1 || proposed.Proposal.Profile.Name != "Luz" || proposed.Proposal.Profile.Model != "gpt-6.1-terra" ||
-		len(rows) != 3 || rows[0] != profile.Instructions[0] || rows[1].ID != profile.Instructions[1].ID || !rows[1].Disabled ||
-		rows[1].Text != "Incluye un saludo inicial." || rows[2].Disabled || rows[2].Text != "Escribe frases cortas." {
+		len(rows) != 3 || rows[1] != profile.Instructions[1] || rows[0].ID != profile.Instructions[0].ID || rows[0].Disabled ||
+		rows[0].Text != "Incluye la hora en formato de 24 horas." || rows[2].Disabled || rows[2].Text != "Escribe frases cortas." {
 		t.Fatal("designer suggested or spent outside its scope")
 	}
 	request("POST", path+"/activate", activate, 409, true)
